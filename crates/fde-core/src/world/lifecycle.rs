@@ -1,5 +1,5 @@
 //! Atomic World-level organizational mergers and dissolution into a successor.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use fde_types::{OrganizationId, PersonId, Quantity, ResourceId, Tick};
 use serde::{Deserialize, Serialize};
@@ -219,6 +219,14 @@ impl World {
                 w.institutions.dissolve(request.source, request.successor, &FormationConditions { leader: actor_eligibility.clone(), support: 100, minimum_support: 0, operating_capacity: capacity, minimum_capacity: 1, resource_support: 1, minimum_resource_support: 1 }, w.tick)
             }.map_err(WorldError::Institution)?;
             let office_remaps = result.office_remaps;
+            // Keep receipt-side provenance as well as the source's existing
+            // office_transferred marker. This lets ingress validate remaps even
+            // when no legal case happens to refer to the transferred office.
+            for (old, new) in &office_remaps {
+                w.institutions.organizations.get_mut(&request.successor).unwrap().history.push(
+                    format!("office_received_from:{}:{}:{}:{}", request.source.0, old.0, new.0, w.tick.get()),
+                );
+            }
             let moved: Vec<_> = result.moved.people;
             for person_id in &moved {
                 let person = w.people.get_mut(person_id).ok_or(WorldError::MissingPerson(*person_id))?;
@@ -252,19 +260,189 @@ impl World {
         if self
             .lifecycle_journal
             .windows(2)
-            .any(|pair| pair[0].sequence >= pair[1].sequence)
+            .any(|pair| pair[0].sequence.checked_add(1) != Some(pair[1].sequence))
+            || self
+                .lifecycle_journal
+                .first()
+                .is_some_and(|entry| entry.sequence != 1)
         {
             return Err(WorldError::InvalidReference);
         }
+        // Reconstruct office ownership before each transformation. The
+        // institutional merge allocates remapped IDs as max(pre-state IDs)+1
+        // in source-office order; replaying backward proves the journal rows
+        // against actual office state rather than trusting matching strings.
+        let mut office_ids: BTreeMap<OrganizationId, BTreeSet<fde_types::OfficeId>> = self
+            .institutions
+            .organizations
+            .iter()
+            .map(|(id, organization)| {
+                (
+                    *id,
+                    organization
+                        .offices
+                        .iter()
+                        .map(|office| office.id)
+                        .collect(),
+                )
+            })
+            .collect();
+        for entry in self.lifecycle_journal.iter().rev() {
+            let source_ids = office_ids
+                .get(&entry.source)
+                .ok_or(WorldError::InvalidReference)?;
+            if !source_ids.is_empty() {
+                return Err(WorldError::InvalidReference);
+            }
+            let mut rows = entry.office_remaps.clone();
+            rows.sort_by_key(|(old, _)| *old);
+            {
+                let successor_ids = office_ids
+                    .get_mut(&entry.successor)
+                    .ok_or(WorldError::InvalidReference)?;
+                for (_, new) in &rows {
+                    if !successor_ids.remove(new) {
+                        return Err(WorldError::InvalidReference);
+                    }
+                }
+            }
+            let pre_max = office_ids
+                .values()
+                .flat_map(|ids| ids.iter().map(|id| id.0))
+                .chain(rows.iter().map(|(old, _)| old.0))
+                .max()
+                .unwrap_or(0);
+            let mut next_id = pre_max;
+            for (old, new) in rows {
+                next_id = next_id.checked_add(1).ok_or(WorldError::InvalidReference)?;
+                if new.0 != next_id {
+                    return Err(WorldError::InvalidReference);
+                }
+                if office_ids.values().any(|ids| ids.contains(&old)) {
+                    return Err(WorldError::InvalidReference);
+                }
+                office_ids.get_mut(&entry.source).unwrap().insert(old);
+            }
+        }
+        let mut transformed_sources = std::collections::BTreeSet::new();
+        let mut previous_tick = None;
+        let mut previous_revision = 0;
+        let mut previous_ledger_boundary = 0;
         for entry in &self.lifecycle_journal {
             if entry.sequence == 0
                 || entry.tick > self.tick
                 || entry.explanation.is_empty()
+                || !transformed_sources.insert(entry.source)
                 || !self.institutions.organizations.contains_key(&entry.source)
                 || !self
                     .institutions
                     .organizations
                     .contains_key(&entry.successor)
+            {
+                return Err(WorldError::InvalidReference);
+            }
+            if previous_tick.is_some_and(|tick| tick > entry.tick)
+                || entry.rules_revision_before < previous_revision
+                || entry.ledger_boundary < previous_ledger_boundary
+            {
+                return Err(WorldError::InvalidReference);
+            }
+            previous_tick = Some(entry.tick);
+            previous_revision = entry.rules_revision_after;
+            previous_ledger_boundary = entry.ledger_boundary;
+            let before_snapshot = self
+                .rules_history
+                .iter()
+                .find(|snapshot| snapshot.revision == entry.rules_revision_before)
+                .ok_or(WorldError::InvalidReference)?;
+            let after_snapshot = self
+                .rules_history
+                .iter()
+                .find(|snapshot| snapshot.revision == entry.rules_revision_after)
+                .ok_or(WorldError::InvalidReference)?;
+            if before_snapshot.revision.checked_add(1) != Some(after_snapshot.revision)
+                || after_snapshot.captured_at != entry.tick
+                || after_snapshot.ledger_boundary != entry.ledger_boundary
+            {
+                return Err(WorldError::InvalidReference);
+            }
+            let source_org = &self.institutions.organizations[&entry.source];
+            let successor_org = &self.institutions.organizations[&entry.successor];
+            let transfer_prefix = "office_transferred:";
+            let transferred: Vec<(u64, u64)> = source_org
+                .history
+                .iter()
+                .filter_map(|event| {
+                    let rest = event.strip_prefix(transfer_prefix)?;
+                    let (office, tick) = rest.split_once(':')?;
+                    (tick.parse::<u64>().ok()? == entry.tick.get())
+                        .then(|| Some((office.parse::<u64>().ok()?, tick.parse::<u64>().ok()?)))?
+                })
+                .map(|(office, _)| (office, entry.tick.get()))
+                .collect();
+            let mut expected_sources: Vec<_> =
+                transferred.iter().map(|(office, _)| *office).collect();
+            expected_sources.sort_unstable();
+            let mut remap_sources: Vec<_> =
+                entry.office_remaps.iter().map(|(old, _)| old.0).collect();
+            remap_sources.sort_unstable();
+            let mut remap_targets: Vec<_> =
+                entry.office_remaps.iter().map(|(_, new)| new.0).collect();
+            remap_targets.sort_unstable();
+            if expected_sources != remap_sources
+                || remap_sources.windows(2).any(|pair| pair[0] == pair[1])
+                || remap_targets.windows(2).any(|pair| pair[0] == pair[1])
+                || entry.office_remaps.iter().any(|(old, new)| {
+                    let mut final_org = entry.successor;
+                    let mut final_office = *new;
+                    for later in self
+                        .lifecycle_journal
+                        .iter()
+                        .filter(|later| later.sequence > entry.sequence)
+                    {
+                        if later.source == final_org
+                            && let Some((_, mapped)) = later
+                                .office_remaps
+                                .iter()
+                                .find(|(from, _)| *from == final_office)
+                        {
+                            final_org = later.successor;
+                            final_office = *mapped;
+                        }
+                    }
+                    old == new
+                        || !self.institutions.organizations.get(&final_org).is_some_and(
+                            |organization| {
+                                organization
+                                    .offices
+                                    .iter()
+                                    .any(|office| office.id == final_office)
+                            },
+                        )
+                        || successor_org
+                            .history
+                            .iter()
+                            .filter(|event| {
+                                event
+                                    == &&format!(
+                                        "office_received_from:{}:{}:{}:{}",
+                                        entry.source.0,
+                                        old.0,
+                                        new.0,
+                                        entry.tick.get()
+                                    )
+                            })
+                            .count()
+                            != 1
+                })
+            {
+                return Err(WorldError::InvalidReference);
+            }
+            if entry.rules_revision_after
+                != entry
+                    .rules_revision_before
+                    .checked_add(1)
+                    .ok_or(WorldError::InvalidReference)?
             {
                 return Err(WorldError::InvalidReference);
             }
@@ -287,6 +465,46 @@ impl World {
                             && event.new_owner == entry.new_owner
                             && event.cause == cause
                     })
+                {
+                    return Err(WorldError::InvalidReference);
+                }
+            }
+        }
+        // World-authored receipt markers must never outlive or precede their
+        // journal entry. Plain institutional `office_transferred` history is
+        // intentionally excluded: it can predate World construction.
+        for (organization, institution) in &self.institutions.organizations {
+            for marker in institution
+                .history
+                .iter()
+                .filter(|event| event.starts_with("office_received_from:"))
+            {
+                let mut fields = marker.split(':');
+                let valid_prefix = fields.next() == Some("office_received_from");
+                let parsed = (
+                    fields.next().and_then(|value| value.parse::<u64>().ok()),
+                    fields.next().and_then(|value| value.parse::<u64>().ok()),
+                    fields.next().and_then(|value| value.parse::<u64>().ok()),
+                    fields.next().and_then(|value| value.parse::<u64>().ok()),
+                    fields.next().is_none(),
+                );
+                let (Some(source), Some(old), Some(new), Some(tick), true) = parsed else {
+                    return Err(WorldError::InvalidReference);
+                };
+                if !valid_prefix
+                    || self
+                        .lifecycle_journal
+                        .iter()
+                        .filter(|entry| {
+                            entry.source.0 == source
+                                && entry.successor == *organization
+                                && entry.tick.get() == tick
+                                && entry
+                                    .office_remaps
+                                    .contains(&(fde_types::OfficeId(old), fde_types::OfficeId(new)))
+                        })
+                        .count()
+                        != 1
                 {
                     return Err(WorldError::InvalidReference);
                 }

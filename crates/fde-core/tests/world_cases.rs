@@ -156,6 +156,180 @@ fn eligibility(person: PersonId) -> fde_core::institutions::Eligibility {
     }
 }
 
+fn lifecycle_world() -> (World, OrganizationId, OrganizationId, OrganizationId) {
+    use fde_core::institutions::LifecycleMode;
+
+    let (base, _) = fixture(LegalProfile::default(), 1, 0);
+    let source = COURT;
+    let middle = OrganizationId(8);
+    let final_org = OrganizationId(9);
+    let independent_court = OrganizationId(10);
+    let middle_holder = PersonId(3);
+    let final_holder = PersonId(4);
+    let court_staff = PersonId(5);
+    let mut people = base.people().clone();
+    for (id, name, organization) in [
+        (middle_holder, "Middle holder", middle),
+        (final_holder, "Final holder", final_org),
+        (court_staff, "Independent court staff", independent_court),
+    ] {
+        let mut person = Individual::new(id, name);
+        person.relations.membership = Some(organization);
+        people.insert(id, person);
+    }
+
+    let mut institutions = base.institutions().clone();
+    let source_org = institutions.organizations.get_mut(&source).unwrap();
+    source_org.set_lifecycle_mode(LifecycleMode::Dynamic);
+    source_org.capacities.push(("operating".into(), 1));
+    source_org.capacities.sort();
+
+    let mut middle_org = Organization::new(
+        middle,
+        "Middle successor",
+        GovernancePolicy::Decentralized { local_limit: 4 },
+    )
+    .unwrap();
+    middle_org.set_lifecycle_mode(LifecycleMode::Dynamic);
+    middle_org.capacities = vec![("operating".into(), 1)];
+    middle_org.add_member(middle_holder, Tick::ZERO).unwrap();
+    middle_org
+        .define_office(Office::new(
+            OfficeId(20),
+            "Middle unrelated office",
+            1,
+            vec![],
+        ))
+        .unwrap();
+    middle_org
+        .assign(
+            OfficeId(20),
+            &fde_core::institutions::Eligibility {
+                person: middle_holder,
+                alive: true,
+                in_custody: false,
+                skills: vec![],
+                support: 50,
+                member_of: vec![middle],
+            },
+            Tick::ZERO,
+            false,
+        )
+        .unwrap();
+
+    let mut final_organization = Organization::new(
+        final_org,
+        "Final successor",
+        GovernancePolicy::Decentralized { local_limit: 4 },
+    )
+    .unwrap();
+    final_organization.set_lifecycle_mode(LifecycleMode::Dynamic);
+    final_organization.capacities = vec![("operating".into(), 1)];
+    final_organization
+        .add_member(final_holder, Tick::ZERO)
+        .unwrap();
+    final_organization
+        .define_office(Office::new(
+            OfficeId(30),
+            "Final unrelated office",
+            1,
+            vec![],
+        ))
+        .unwrap();
+    final_organization
+        .assign(
+            OfficeId(30),
+            &fde_core::institutions::Eligibility {
+                person: final_holder,
+                alive: true,
+                in_custody: false,
+                skills: vec![],
+                support: 50,
+                member_of: vec![final_org],
+            },
+            Tick::ZERO,
+            false,
+        )
+        .unwrap();
+
+    let mut court = Organization::new(
+        independent_court,
+        "Independent Court",
+        GovernancePolicy::Decentralized { local_limit: 4 },
+    )
+    .unwrap();
+    court.capacities = vec![("legal_staff".into(), 1)];
+    court.add_member(court_staff, Tick::ZERO).unwrap();
+    institutions.organizations.insert(middle, middle_org);
+    institutions
+        .organizations
+        .insert(final_org, final_organization);
+    institutions.organizations.insert(independent_court, court);
+
+    let mut justice = base.justice().clone();
+    justice
+        .register_authority(fde_core::justice::AuthorityGrant {
+            organization: independent_court,
+            competencies: vec![
+                fde_core::justice::Competency::Investigate,
+                fde_core::justice::Competency::Prosecute,
+                fde_core::justice::Competency::Judge,
+                fde_core::justice::Competency::Appeal,
+            ],
+            jurisdictions: vec!["district".into()],
+        })
+        .unwrap();
+
+    let world = World::new(
+        base.tick(),
+        people,
+        base.economy().clone(),
+        institutions,
+        justice,
+        base.action_config().clone(),
+        base.decision_config().clone(),
+    )
+    .unwrap();
+    (world, source, middle, final_org)
+}
+
+fn authorize_transfer(request: &mut fde_core::world::LifecycleRequest, source_actor: PersonId) {
+    request.source_authorization.actor = source_actor;
+}
+
+fn prepare_detained_case(world: &mut World, case_id: &str) {
+    world
+        .apply_status(fde_core::world::StatusObservation {
+            input_id: format!("custody:{case_id}"),
+            subject: SUBJECT,
+            observed_at: Tick::ZERO,
+            change: LifeChange::Detained,
+            source: "host".into(),
+            proof: format!("confirmed:{case_id}"),
+        })
+        .unwrap();
+    world.enqueue_case(case(case_id)).unwrap();
+    world
+        .associate_case_offices(case_id, COURT, &[OfficeId(1)])
+        .unwrap();
+    world
+        .transition_case(case_id, CaseStage::Reported, COURT)
+        .unwrap();
+    world
+        .transition_case(case_id, CaseStage::Investigating, COURT)
+        .unwrap();
+    world
+        .add_case_evidence(case_id, incriminating(&format!("proof:{case_id}"), case_id))
+        .unwrap();
+    world
+        .transition_case(case_id, CaseStage::Accused, COURT)
+        .unwrap();
+    world
+        .transition_case(case_id, CaseStage::Hearing, COURT)
+        .unwrap();
+    world.set_tick(Tick::new(1)).unwrap();
+}
+
 fn profile(cost: LegalCost) -> LegalProfile {
     LegalProfile {
         decision: DecisionPolicy::Preponderance,
@@ -1116,4 +1290,839 @@ fn nonempty_legal_world_roundtrips_and_rejects_forged_cost_cursor_and_case_links
     let mut forged: serde_json::Value = serde_json::from_str(&json).unwrap();
     forged["justice"]["cases"]["json"]["subject"] = serde_json::json!(999);
     assert!(serde_json::from_value::<World>(forged).is_err());
+}
+
+#[test]
+fn suspended_case_office_must_survive_real_merger() {
+    use fde_core::institutions::LifecycleMode;
+    use fde_core::world::LifecycleRequest;
+
+    let (base, _) = fixture(LegalProfile::default(), 1, 0);
+    let successor = OrganizationId(8);
+    let voter = PersonId(3);
+    let mut people = base.people().clone();
+    let mut person = Individual::new(voter, "Successor voter");
+    person.relations.membership = Some(successor);
+    people.insert(voter, person);
+    let mut institutions = base.institutions().clone();
+    let source = institutions.organizations.get_mut(&COURT).unwrap();
+    source.set_lifecycle_mode(LifecycleMode::Dynamic);
+    source.capacities.push(("operating".into(), 1));
+    source.capacities.sort();
+    let mut target = Organization::new(
+        successor,
+        "Successor",
+        GovernancePolicy::Decentralized { local_limit: 1 },
+    )
+    .unwrap();
+    target.set_lifecycle_mode(LifecycleMode::Dynamic);
+    target.capacities = vec![("operating".into(), 1)];
+    target.add_member(voter, Tick::ZERO).unwrap();
+    institutions.organizations.insert(successor, target);
+    let mut world = World::new(
+        base.tick(),
+        people,
+        base.economy().clone(),
+        institutions,
+        base.justice().clone(),
+        base.action_config().clone(),
+        base.decision_config().clone(),
+    )
+    .unwrap();
+    world
+        .apply_status(fde_core::world::StatusObservation {
+            input_id: "custody".into(),
+            subject: SUBJECT,
+            observed_at: Tick::ZERO,
+            change: LifeChange::Detained,
+            source: "host".into(),
+            proof: "confirmed".into(),
+        })
+        .unwrap();
+    world.enqueue_case(case("pending")).unwrap();
+    world
+        .associate_case_offices("pending", COURT, &[OfficeId(1)])
+        .unwrap();
+    let mut request = LifecycleRequest::merge(COURT, successor, voter, Tick::ZERO);
+    request.source_authorization.actor = PersonId(2);
+    world.merge_organizations(request).unwrap();
+    world.validate().unwrap();
+    let restored: World = serde_json::from_str(&serde_json::to_string(&world).unwrap()).unwrap();
+    assert_eq!(restored, world);
+}
+
+#[test]
+fn lifecycle_journal_rejects_a_forged_office_remap() {
+    use fde_core::institutions::LifecycleMode;
+    use fde_core::world::LifecycleRequest;
+
+    let (base, _) = fixture(LegalProfile::default(), 1, 0);
+    let source = COURT;
+    let successor = OrganizationId(8);
+    let voter = PersonId(3);
+    let mut people = base.people().clone();
+    let mut person = Individual::new(voter, "Successor voter");
+    person.relations.membership = Some(successor);
+    people.insert(voter, person);
+    let mut institutions = base.institutions().clone();
+    let source_org = institutions.organizations.get_mut(&source).unwrap();
+    source_org.set_lifecycle_mode(LifecycleMode::Dynamic);
+    source_org.capacities.push(("operating".into(), 1));
+    source_org.capacities.sort();
+    let mut target = Organization::new(
+        successor,
+        "Successor",
+        GovernancePolicy::Decentralized { local_limit: 1 },
+    )
+    .unwrap();
+    target.set_lifecycle_mode(LifecycleMode::Dynamic);
+    target.capacities = vec![("operating".into(), 1)];
+    target.add_member(voter, Tick::ZERO).unwrap();
+    institutions.organizations.insert(successor, target);
+    let mut world = World::new(
+        base.tick(),
+        people,
+        base.economy().clone(),
+        institutions,
+        base.justice().clone(),
+        base.action_config().clone(),
+        base.decision_config().clone(),
+    )
+    .unwrap();
+    let mut request = LifecycleRequest::merge(source, successor, voter, Tick::ZERO);
+    request.source_authorization.actor = SUBJECT;
+    world.merge_organizations(request).unwrap();
+    assert_eq!(
+        world.lifecycle_journal()[0].office_remaps,
+        vec![(OfficeId(1), OfficeId(2))]
+    );
+
+    let mut forged = serde_json::to_value(&world).unwrap();
+    forged["lifecycle_journal"][0]["office_remaps"] = serde_json::json!([[1, 999]]);
+    assert!(
+        serde_json::from_value::<World>(forged).is_err(),
+        "journal remaps must match the canonical institutional transformation"
+    );
+}
+
+#[test]
+fn suspended_case_office_survives_dissolution_and_resolves_after_transfer() {
+    use fde_core::world::LifecycleRequest;
+
+    let (mut world, source, successor, _) = lifecycle_world();
+    world
+        .apply_status(fde_core::world::StatusObservation {
+            input_id: "dissolution-custody".into(),
+            subject: SUBJECT,
+            observed_at: Tick::ZERO,
+            change: LifeChange::Detained,
+            source: "host".into(),
+            proof: "confirmed".into(),
+        })
+        .unwrap();
+    world.enqueue_case(case("dissolution-innocence")).unwrap();
+    world
+        .associate_case_offices("dissolution-innocence", source, &[OfficeId(1)])
+        .unwrap();
+    world
+        .transition_case("dissolution-innocence", CaseStage::Reported, COURT)
+        .unwrap();
+    world
+        .transition_case("dissolution-innocence", CaseStage::Investigating, COURT)
+        .unwrap();
+    world
+        .add_case_evidence(
+            "dissolution-innocence",
+            incriminating("dissolution-proof", "dissolution-innocence"),
+        )
+        .unwrap();
+    world
+        .transition_case("dissolution-innocence", CaseStage::Accused, COURT)
+        .unwrap();
+    world
+        .transition_case("dissolution-innocence", CaseStage::Hearing, COURT)
+        .unwrap();
+    world.set_tick(Tick::new(1)).unwrap();
+    world
+        .record_case_finding("dissolution-innocence", COURT, Finding::Innocent)
+        .unwrap();
+    let original_links = serde_json::to_value(&world).unwrap()["cases"]["assignments"].clone();
+
+    let mut request = LifecycleRequest::dissolve(source, successor, PersonId(3), world.tick());
+    authorize_transfer(&mut request, PersonId(2));
+    world.dissolve_organization(request).unwrap();
+    assert_eq!(
+        serde_json::to_value(&world).unwrap()["cases"]["assignments"],
+        original_links,
+        "the immutable case-office association key retains its original organization/office"
+    );
+    assert_eq!(
+        world.lifecycle_journal()[0].office_remaps,
+        vec![(OfficeId(1), OfficeId(31))]
+    );
+    world.set_tick(Tick::new(2)).unwrap();
+    world
+        .apply_status(fde_core::world::StatusObservation {
+            input_id: "release-after-dissolution".into(),
+            subject: SUBJECT,
+            observed_at: Tick::new(2),
+            change: LifeChange::Released,
+            source: "host".into(),
+            proof: "released".into(),
+        })
+        .unwrap();
+    assert_eq!(
+        world.institutions().organizations[&successor].active_holder(OfficeId(31)),
+        Some(SUBJECT),
+        "the old association resolves to the transferred office"
+    );
+    assert_eq!(
+        world.institutions().organizations[&successor].active_holder(OfficeId(20)),
+        Some(PersonId(3)),
+        "an unrelated successor office remains untouched"
+    );
+    assert!(
+        world.institutions().organizations[&successor]
+            .offices
+            .iter()
+            .find(|office| office.id == OfficeId(31))
+            .unwrap()
+            .acting
+            .iter()
+            .all(|assignment| assignment.end.is_some())
+    );
+    world.validate().unwrap();
+    let json = serde_json::to_string(&world).unwrap();
+    assert_eq!(serde_json::from_str::<World>(&json).unwrap(), world);
+}
+
+#[test]
+fn same_tick_chained_merge_and_dissolution_resolve_original_case_link_at_final_office() {
+    use fde_core::world::LifecycleRequest;
+
+    let (mut world, source, middle, final_org) = lifecycle_world();
+    world
+        .apply_status(fde_core::world::StatusObservation {
+            input_id: "chain-custody".into(),
+            subject: SUBJECT,
+            observed_at: Tick::ZERO,
+            change: LifeChange::Detained,
+            source: "host".into(),
+            proof: "confirmed".into(),
+        })
+        .unwrap();
+    world.enqueue_case(case("chain-innocence")).unwrap();
+    world
+        .associate_case_offices("chain-innocence", source, &[OfficeId(1)])
+        .unwrap();
+    world
+        .transition_case("chain-innocence", CaseStage::Reported, COURT)
+        .unwrap();
+    world
+        .transition_case("chain-innocence", CaseStage::Investigating, COURT)
+        .unwrap();
+    world
+        .add_case_evidence(
+            "chain-innocence",
+            incriminating("chain-proof", "chain-innocence"),
+        )
+        .unwrap();
+    world
+        .transition_case("chain-innocence", CaseStage::Accused, COURT)
+        .unwrap();
+    world
+        .transition_case("chain-innocence", CaseStage::Hearing, COURT)
+        .unwrap();
+    world.set_tick(Tick::new(1)).unwrap();
+    world
+        .record_case_finding("chain-innocence", COURT, Finding::Innocent)
+        .unwrap();
+    let original_links = serde_json::to_value(&world).unwrap()["cases"]["assignments"].clone();
+
+    let mut merge = LifecycleRequest::merge(source, middle, PersonId(3), world.tick());
+    authorize_transfer(&mut merge, PersonId(2));
+    world.merge_organizations(merge).unwrap();
+    let after_merge = world.clone();
+    let mut failed_dissolution =
+        LifecycleRequest::dissolve(middle, final_org, SUBJECT, world.tick());
+    authorize_transfer(&mut failed_dissolution, PersonId(3));
+    assert!(world.dissolve_organization(failed_dissolution).is_err());
+    assert_eq!(
+        world, after_merge,
+        "a failed second transformation rolls back all stores"
+    );
+
+    let mut dissolution = LifecycleRequest::dissolve(middle, final_org, PersonId(4), world.tick());
+    authorize_transfer(&mut dissolution, PersonId(3));
+    world.dissolve_organization(dissolution).unwrap();
+    assert_eq!(
+        serde_json::to_value(&world).unwrap()["cases"]["assignments"],
+        original_links,
+        "both transformations preserve the historical association key byte-for-byte"
+    );
+    assert_eq!(
+        world.lifecycle_journal()[0].office_remaps,
+        vec![(OfficeId(1), OfficeId(31))]
+    );
+    assert_eq!(
+        world.lifecycle_journal()[1].office_remaps,
+        vec![(OfficeId(20), OfficeId(32)), (OfficeId(31), OfficeId(33))]
+    );
+    assert_eq!(
+        world.institutions().organizations[&final_org].active_holder(OfficeId(30)),
+        Some(PersonId(4)),
+        "the pre-existing final-organization office is not captured by an ID collision"
+    );
+    world.set_tick(Tick::new(2)).unwrap();
+    world
+        .apply_status(fde_core::world::StatusObservation {
+            input_id: "chain-release".into(),
+            subject: SUBJECT,
+            observed_at: Tick::new(2),
+            change: LifeChange::Released,
+            source: "host".into(),
+            proof: "released".into(),
+        })
+        .unwrap();
+    assert_eq!(
+        world.institutions().organizations[&final_org].active_holder(OfficeId(33)),
+        Some(SUBJECT)
+    );
+    assert_eq!(
+        world.institutions().organizations[&final_org].active_holder(OfficeId(32)),
+        Some(PersonId(3))
+    );
+    assert!(
+        world.institutions().organizations[&final_org]
+            .offices
+            .iter()
+            .find(|office| office.id == OfficeId(33))
+            .unwrap()
+            .acting
+            .iter()
+            .all(|assignment| assignment.end.is_some())
+    );
+    world.validate().unwrap();
+    let json = serde_json::to_string(&world).unwrap();
+    assert_eq!(serde_json::from_str::<World>(&json).unwrap(), world);
+}
+
+#[test]
+fn guilty_ended_assignment_link_remains_historical_when_its_office_is_merged() {
+    use fde_core::world::LifecycleRequest;
+
+    let (mut world, source, middle, _) = lifecycle_world();
+    world
+        .apply_status(fde_core::world::StatusObservation {
+            input_id: "guilty-transfer-custody".into(),
+            subject: SUBJECT,
+            observed_at: Tick::ZERO,
+            change: LifeChange::Detained,
+            source: "host".into(),
+            proof: "confirmed".into(),
+        })
+        .unwrap();
+    world.enqueue_case(case("guilty-transfer")).unwrap();
+    world
+        .associate_case_offices("guilty-transfer", source, &[OfficeId(1)])
+        .unwrap();
+    world
+        .transition_case("guilty-transfer", CaseStage::Reported, COURT)
+        .unwrap();
+    world
+        .transition_case("guilty-transfer", CaseStage::Investigating, COURT)
+        .unwrap();
+    world
+        .add_case_evidence(
+            "guilty-transfer",
+            incriminating("guilty-transfer-proof", "guilty-transfer"),
+        )
+        .unwrap();
+    world
+        .transition_case("guilty-transfer", CaseStage::Accused, COURT)
+        .unwrap();
+    world
+        .transition_case("guilty-transfer", CaseStage::Hearing, COURT)
+        .unwrap();
+    world.set_tick(Tick::new(1)).unwrap();
+    world
+        .record_case_finding("guilty-transfer", COURT, Finding::Guilty)
+        .unwrap();
+    let linked = serde_json::to_value(&world).unwrap()["cases"]["assignments"].clone();
+    assert_eq!(linked[0]["state"], "guilty_ended");
+
+    let mut request = LifecycleRequest::merge(source, middle, PersonId(3), world.tick());
+    authorize_transfer(&mut request, PersonId(2));
+    world.merge_organizations(request).unwrap();
+    let wire = serde_json::to_value(&world).unwrap();
+    assert_eq!(wire["cases"]["assignments"], linked);
+    assert_eq!(
+        wire["lifecycle_journal"][0]["office_remaps"],
+        serde_json::json!([[1, 31]])
+    );
+    world.validate().unwrap();
+    let json = serde_json::to_string(&world).unwrap();
+    assert_eq!(serde_json::from_str::<World>(&json).unwrap(), world);
+}
+
+#[test]
+fn innocence_and_appeal_restored_links_survive_transfer_after_restoration() {
+    use fde_core::world::LifecycleRequest;
+
+    let (mut innocent, source, middle, _) = lifecycle_world();
+    prepare_detained_case(&mut innocent, "restored-before-transfer");
+    innocent
+        .record_case_finding("restored-before-transfer", COURT, Finding::Innocent)
+        .unwrap();
+    innocent.set_tick(Tick::new(2)).unwrap();
+    innocent
+        .apply_status(fde_core::world::StatusObservation {
+            input_id: "release-before-transfer".into(),
+            subject: SUBJECT,
+            observed_at: Tick::new(2),
+            change: LifeChange::Released,
+            source: "host".into(),
+            proof: "released".into(),
+        })
+        .unwrap();
+    let innocent_link = serde_json::to_value(&innocent).unwrap()["cases"]["assignments"].clone();
+    assert_eq!(innocent_link[0]["state"], "restored");
+    let mut request = LifecycleRequest::merge(source, middle, PersonId(3), innocent.tick());
+    authorize_transfer(&mut request, SUBJECT);
+    innocent.merge_organizations(request).unwrap();
+    let innocent_wire = serde_json::to_value(&innocent).unwrap();
+    assert_eq!(innocent_wire["cases"]["assignments"], innocent_link);
+    assert_eq!(
+        innocent_wire["lifecycle_journal"][0]["office_remaps"],
+        serde_json::json!([[1, 31]])
+    );
+    assert_eq!(
+        innocent.institutions().organizations[&middle].active_holder(OfficeId(31)),
+        Some(SUBJECT)
+    );
+    innocent.validate().unwrap();
+    let snapshot = serde_json::to_string(&innocent).unwrap();
+    assert_eq!(serde_json::from_str::<World>(&snapshot).unwrap(), innocent);
+
+    let (mut appealed, source, middle, _) = lifecycle_world();
+    prepare_detained_case(&mut appealed, "appeal-restored-before-transfer");
+    appealed
+        .record_case_finding("appeal-restored-before-transfer", COURT, Finding::Guilty)
+        .unwrap();
+    appealed.set_tick(Tick::new(2)).unwrap();
+    appealed
+        .apply_status(fde_core::world::StatusObservation {
+            input_id: "appeal-release-before-transfer".into(),
+            subject: SUBJECT,
+            observed_at: Tick::new(2),
+            change: LifeChange::Released,
+            source: "host".into(),
+            proof: "released".into(),
+        })
+        .unwrap();
+    appealed.set_tick(Tick::new(3)).unwrap();
+    appealed
+        .transition_case("appeal-restored-before-transfer", CaseStage::Appeal, COURT)
+        .unwrap();
+    appealed.set_tick(Tick::new(5)).unwrap();
+    appealed
+        .transition_case("appeal-restored-before-transfer", CaseStage::Hearing, COURT)
+        .unwrap();
+    appealed.set_tick(Tick::new(6)).unwrap();
+    appealed
+        .record_case_finding("appeal-restored-before-transfer", COURT, Finding::Innocent)
+        .unwrap();
+    appealed
+        .restore_case_after_appeal(
+            "appeal-restored-before-transfer",
+            fde_core::institutions::RestorationConflictPolicy::DenyIfCardinalityExceeded,
+        )
+        .unwrap();
+    let appeal_link = serde_json::to_value(&appealed).unwrap()["cases"]["assignments"].clone();
+    assert_eq!(appeal_link[0]["state"], "restored");
+    assert_eq!(appeal_link[0]["restoration"]["kind"], "appeal_reversal");
+    let mut request = LifecycleRequest::merge(source, middle, PersonId(3), appealed.tick());
+    authorize_transfer(&mut request, SUBJECT);
+    appealed.merge_organizations(request).unwrap();
+    let appeal_wire = serde_json::to_value(&appealed).unwrap();
+    assert_eq!(appeal_wire["cases"]["assignments"], appeal_link);
+    assert_eq!(
+        appeal_wire["lifecycle_journal"][0]["office_remaps"],
+        serde_json::json!([[1, 31]])
+    );
+    assert_eq!(
+        appealed.institutions().organizations[&middle].active_holder(OfficeId(31)),
+        Some(SUBJECT)
+    );
+    appealed.validate().unwrap();
+    let snapshot = serde_json::to_string(&appealed).unwrap();
+    assert_eq!(serde_json::from_str::<World>(&snapshot).unwrap(), appealed);
+}
+
+#[test]
+fn unresolved_case_office_cannot_be_reassociated_through_a_lifecycle_remap() {
+    use fde_core::world::LifecycleRequest;
+
+    let (mut world, source, successor, _) = lifecycle_world();
+    world
+        .apply_status(fde_core::world::StatusObservation {
+            input_id: "association-remap-custody".into(),
+            subject: SUBJECT,
+            observed_at: Tick::ZERO,
+            change: LifeChange::Detained,
+            source: "host".into(),
+            proof: "confirmed".into(),
+        })
+        .unwrap();
+    world.enqueue_case(case("association-original")).unwrap();
+    world
+        .associate_case_offices("association-original", source, &[OfficeId(1)])
+        .unwrap();
+    let mut merge = LifecycleRequest::merge(source, successor, PersonId(3), Tick::ZERO);
+    authorize_transfer(&mut merge, PersonId(2));
+    world.merge_organizations(merge).unwrap();
+
+    let mut another_case = world.clone();
+    another_case
+        .enqueue_case(case("association-bypass"))
+        .unwrap();
+    let before_new_case_association = another_case.clone();
+    let new_case_rejected = another_case
+        .associate_case_offices("association-bypass", successor, &[OfficeId(31)])
+        .is_err();
+    let new_case_rolled_back = another_case == before_new_case_association;
+
+    let mut same_case = world;
+    let before_same_case_association = same_case.clone();
+    let same_case_rejected = same_case
+        .associate_case_offices("association-original", successor, &[OfficeId(31)])
+        .is_err();
+    let same_case_rolled_back = same_case == before_same_case_association;
+
+    assert!(
+        new_case_rejected,
+        "a remapped view of an unresolved historical assignment is already bound"
+    );
+    assert!(
+        new_case_rolled_back,
+        "failed association under a new case must roll back exactly"
+    );
+    assert!(
+        same_case_rejected,
+        "the same case cannot acquire a second key for its already-bound assignment"
+    );
+    assert!(
+        same_case_rolled_back,
+        "failed duplicate association must roll back exactly"
+    );
+}
+
+#[test]
+fn independent_court_finding_and_appeal_resolve_original_office_after_two_transfers() {
+    use fde_core::world::LifecycleRequest;
+
+    const INDEPENDENT_COURT: OrganizationId = OrganizationId(10);
+    let (mut world, source, middle, final_org) = lifecycle_world();
+    world
+        .apply_status(fde_core::world::StatusObservation {
+            input_id: "post-transfer-finding-custody".into(),
+            subject: SUBJECT,
+            observed_at: Tick::ZERO,
+            change: LifeChange::Detained,
+            source: "host".into(),
+            proof: "confirmed".into(),
+        })
+        .unwrap();
+    world.enqueue_case(case("post-transfer-appeal")).unwrap();
+    world
+        .associate_case_offices("post-transfer-appeal", source, &[OfficeId(1)])
+        .unwrap();
+    let initial_link = serde_json::to_value(&world).unwrap()["cases"]["assignments"][0].clone();
+
+    let mut merge = LifecycleRequest::merge(source, middle, PersonId(3), Tick::ZERO);
+    authorize_transfer(&mut merge, PersonId(2));
+    world.merge_organizations(merge).unwrap();
+    world
+        .transition_case(
+            "post-transfer-appeal",
+            CaseStage::Reported,
+            INDEPENDENT_COURT,
+        )
+        .unwrap();
+    world
+        .transition_case(
+            "post-transfer-appeal",
+            CaseStage::Investigating,
+            INDEPENDENT_COURT,
+        )
+        .unwrap();
+    world
+        .add_case_evidence(
+            "post-transfer-appeal",
+            incriminating("post-transfer-proof", "post-transfer-appeal"),
+        )
+        .unwrap();
+    world
+        .transition_case(
+            "post-transfer-appeal",
+            CaseStage::Accused,
+            INDEPENDENT_COURT,
+        )
+        .unwrap();
+    world
+        .transition_case(
+            "post-transfer-appeal",
+            CaseStage::Hearing,
+            INDEPENDENT_COURT,
+        )
+        .unwrap();
+    world.set_tick(Tick::new(1)).unwrap();
+    world
+        .record_case_finding("post-transfer-appeal", INDEPENDENT_COURT, Finding::Guilty)
+        .unwrap();
+    let guilty_wire = serde_json::to_value(&world).unwrap();
+    let guilty_link = &guilty_wire["cases"]["assignments"][0];
+    for key in [
+        "case_id",
+        "organization",
+        "office",
+        "person",
+        "started",
+        "associated_at",
+    ] {
+        assert_eq!(
+            guilty_link[key], initial_link[key],
+            "historical key field {key}"
+        );
+    }
+    assert_eq!(guilty_link["state"], "guilty_ended");
+    assert_eq!(
+        world.institutions().organizations[&middle]
+            .offices
+            .iter()
+            .find(|office| office.id == OfficeId(31))
+            .unwrap()
+            .titular
+            .iter()
+            .find(|assignment| assignment.person == SUBJECT)
+            .unwrap()
+            .end,
+        Some(Tick::new(1)),
+        "the actual post-transfer guilty finding ends the remapped title at its finding tick"
+    );
+    world.set_tick(Tick::new(2)).unwrap();
+    world
+        .apply_status(fde_core::world::StatusObservation {
+            input_id: "post-transfer-appeal-release".into(),
+            subject: SUBJECT,
+            observed_at: Tick::new(2),
+            change: LifeChange::Released,
+            source: "host".into(),
+            proof: "released".into(),
+        })
+        .unwrap();
+    let mut dissolution = LifecycleRequest::dissolve(middle, final_org, PersonId(4), world.tick());
+    authorize_transfer(&mut dissolution, PersonId(3));
+    world.dissolve_organization(dissolution).unwrap();
+    let after_second_transfer = serde_json::to_value(&world).unwrap();
+    assert_eq!(
+        after_second_transfer["cases"]["assignments"][0]["organization"],
+        initial_link["organization"]
+    );
+    assert_eq!(
+        after_second_transfer["cases"]["assignments"][0]["office"],
+        initial_link["office"]
+    );
+    assert_eq!(
+        after_second_transfer["lifecycle_journal"][1]["office_remaps"],
+        serde_json::json!([[20, 32], [31, 33]])
+    );
+
+    world.set_tick(Tick::new(3)).unwrap();
+    world
+        .transition_case("post-transfer-appeal", CaseStage::Appeal, INDEPENDENT_COURT)
+        .unwrap();
+    world.set_tick(Tick::new(5)).unwrap();
+    world
+        .transition_case(
+            "post-transfer-appeal",
+            CaseStage::Hearing,
+            INDEPENDENT_COURT,
+        )
+        .unwrap();
+    world.set_tick(Tick::new(6)).unwrap();
+    world
+        .record_case_finding("post-transfer-appeal", INDEPENDENT_COURT, Finding::Innocent)
+        .unwrap();
+    world
+        .restore_case_after_appeal(
+            "post-transfer-appeal",
+            fde_core::institutions::RestorationConflictPolicy::DenyIfCardinalityExceeded,
+        )
+        .unwrap();
+
+    let final_wire = serde_json::to_value(&world).unwrap();
+    let final_link = &final_wire["cases"]["assignments"][0];
+    for key in [
+        "case_id",
+        "organization",
+        "office",
+        "person",
+        "started",
+        "associated_at",
+    ] {
+        assert_eq!(
+            final_link[key], initial_link[key],
+            "historical key field {key}"
+        );
+    }
+    assert_eq!(final_link["state"], "restored");
+    assert_eq!(final_link["restoration"]["kind"], "appeal_reversal");
+    assert_eq!(
+        world.institutions().organizations[&final_org].active_holder(OfficeId(33)),
+        Some(SUBJECT),
+        "appeal reversal restores the linked title at the twice-remapped destination"
+    );
+    assert_eq!(
+        world.institutions().organizations[&final_org].active_holder(OfficeId(32)),
+        Some(PersonId(3)),
+        "the other transferred office remains unchanged"
+    );
+    assert_eq!(
+        world.institutions().organizations[&final_org].active_holder(OfficeId(30)),
+        Some(PersonId(4)),
+        "the pre-existing final-organization office remains unchanged"
+    );
+    assert!(
+        world.institutions().organizations[&final_org]
+            .offices
+            .iter()
+            .find(|office| office.id == OfficeId(33))
+            .unwrap()
+            .acting
+            .iter()
+            .all(|assignment| assignment.end.is_some())
+    );
+    world.validate().unwrap();
+    let snapshot = serde_json::to_string(&world).unwrap();
+    assert_eq!(serde_json::from_str::<World>(&snapshot).unwrap(), world);
+}
+
+#[test]
+fn independent_court_initial_innocence_finding_restores_office_after_merge() {
+    use fde_core::world::LifecycleRequest;
+
+    const INDEPENDENT_COURT: OrganizationId = OrganizationId(10);
+    let (mut world, source, successor, _) = lifecycle_world();
+    world
+        .apply_status(fde_core::world::StatusObservation {
+            input_id: "post-merge-innocence-custody".into(),
+            subject: SUBJECT,
+            observed_at: Tick::ZERO,
+            change: LifeChange::Detained,
+            source: "host".into(),
+            proof: "confirmed".into(),
+        })
+        .unwrap();
+    world.enqueue_case(case("post-merge-innocence")).unwrap();
+    world
+        .associate_case_offices("post-merge-innocence", source, &[OfficeId(1)])
+        .unwrap();
+    world
+        .transition_case(
+            "post-merge-innocence",
+            CaseStage::Reported,
+            INDEPENDENT_COURT,
+        )
+        .unwrap();
+    world
+        .transition_case(
+            "post-merge-innocence",
+            CaseStage::Investigating,
+            INDEPENDENT_COURT,
+        )
+        .unwrap();
+    world
+        .add_case_evidence(
+            "post-merge-innocence",
+            incriminating("post-merge-innocence-proof", "post-merge-innocence"),
+        )
+        .unwrap();
+    world
+        .transition_case(
+            "post-merge-innocence",
+            CaseStage::Accused,
+            INDEPENDENT_COURT,
+        )
+        .unwrap();
+    world
+        .transition_case(
+            "post-merge-innocence",
+            CaseStage::Hearing,
+            INDEPENDENT_COURT,
+        )
+        .unwrap();
+    let original_link = serde_json::to_value(&world).unwrap()["cases"]["assignments"][0].clone();
+
+    let mut merge = LifecycleRequest::merge(source, successor, PersonId(3), Tick::ZERO);
+    authorize_transfer(&mut merge, PersonId(2));
+    world.merge_organizations(merge).unwrap();
+    world.set_tick(Tick::new(1)).unwrap();
+    world
+        .apply_status(fde_core::world::StatusObservation {
+            input_id: "release-before-post-merge-finding".into(),
+            subject: SUBJECT,
+            observed_at: Tick::new(1),
+            change: LifeChange::Released,
+            source: "host".into(),
+            proof: "released".into(),
+        })
+        .unwrap();
+    assert_ne!(
+        world.institutions().organizations[&successor].active_holder(OfficeId(31)),
+        Some(SUBJECT),
+        "release alone must not restore the case-linked office"
+    );
+
+    world
+        .record_case_finding("post-merge-innocence", INDEPENDENT_COURT, Finding::Innocent)
+        .unwrap();
+    let wire = serde_json::to_value(&world).unwrap();
+    let link = &wire["cases"]["assignments"][0];
+    for key in [
+        "case_id",
+        "organization",
+        "office",
+        "person",
+        "started",
+        "associated_at",
+    ] {
+        assert_eq!(link[key], original_link[key], "historical key field {key}");
+    }
+    assert_eq!(link["state"], "restored");
+    assert_eq!(link["restoration"]["kind"], "initial_innocence");
+    assert_eq!(
+        world.institutions().organizations[&successor].active_holder(OfficeId(31)),
+        Some(SUBJECT),
+        "the post-transfer innocent finding resolves to the successor office"
+    );
+    assert_eq!(
+        world.institutions().organizations[&successor].active_holder(OfficeId(20)),
+        Some(PersonId(3)),
+        "the unrelated office is unchanged"
+    );
+    assert!(
+        world.institutions().organizations[&successor]
+            .offices
+            .iter()
+            .find(|office| office.id == OfficeId(31))
+            .unwrap()
+            .acting
+            .iter()
+            .all(|assignment| assignment.end.is_some()),
+        "initial innocence restoration ends temporary cover"
+    );
+    world.validate().unwrap();
+    let snapshot = serde_json::to_string(&world).unwrap();
+    assert_eq!(serde_json::from_str::<World>(&snapshot).unwrap(), world);
 }

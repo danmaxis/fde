@@ -215,3 +215,115 @@ fn fixture() -> (
     .unwrap();
     (world, source, target, account)
 }
+
+fn merged_office_fixture() -> World {
+    use fde_core::institutions::Office;
+    use fde_types::OfficeId;
+
+    let (base, source, target, _) = fixture();
+    let mut institutions = base.institutions().clone();
+    for (organization, office) in [(source, OfficeId(1)), (target, OfficeId(2))] {
+        institutions
+            .organizations
+            .get_mut(&organization)
+            .unwrap()
+            .define_office(Office::new(office, "Local office", 1, vec![]))
+            .unwrap();
+    }
+    let mut world = World::new(
+        base.tick(),
+        base.people().clone(),
+        base.economy().clone(),
+        institutions,
+        base.justice().clone(),
+        base.action_config().clone(),
+        base.decision_config().clone(),
+    )
+    .unwrap();
+    let mut request = LifecycleRequest::merge(source, target, PersonId(2), Tick::ZERO);
+    request.source_authorization.actor = PersonId(1);
+    world.merge_organizations(request).unwrap();
+    let restored: World = serde_json::from_value(serde_json::to_value(&world).unwrap()).unwrap();
+    assert_eq!(restored, world);
+    world
+}
+
+#[test]
+fn lifecycle_ingress_rejects_erased_office_remaps_without_case_links() {
+    let world = merged_office_fixture();
+    let mut snapshot = serde_json::to_value(&world).unwrap();
+    snapshot["lifecycle_journal"][0]["office_remaps"] = serde_json::json!([]);
+    assert!(serde_json::from_value::<World>(snapshot).is_err());
+}
+
+#[test]
+fn lifecycle_ingress_rejects_remap_to_unrelated_existing_office() {
+    let world = merged_office_fixture();
+    let mut snapshot = serde_json::to_value(&world).unwrap();
+    snapshot["lifecycle_journal"][0]["office_remaps"][0][1] = serde_json::json!(2);
+    assert!(serde_json::from_value::<World>(snapshot).is_err());
+}
+
+#[test]
+fn lifecycle_ingress_rejects_duplicate_office_remap_rows() {
+    let world = merged_office_fixture();
+    let mut snapshot = serde_json::to_value(&world).unwrap();
+    let remaps = snapshot["lifecycle_journal"][0]["office_remaps"]
+        .as_array_mut()
+        .unwrap();
+    remaps.push(remaps[0].clone());
+    assert!(serde_json::from_value::<World>(snapshot).is_err());
+}
+
+#[test]
+fn lifecycle_ingress_rejects_replayed_source_transfer() {
+    let world = merged_office_fixture();
+    let mut snapshot = serde_json::to_value(&world).unwrap();
+    let journal = snapshot["lifecycle_journal"].as_array_mut().unwrap();
+    let mut repeated = journal[0].clone();
+    repeated["sequence"] = serde_json::json!(2);
+    journal.push(repeated);
+    assert!(serde_json::from_value::<World>(snapshot).is_err());
+}
+
+#[test]
+fn lifecycle_ingress_requires_remap_rules_revision_boundary() {
+    let world = merged_office_fixture();
+    let mut snapshot = serde_json::to_value(&world).unwrap();
+    snapshot["lifecycle_journal"][0]["rules_revision_after"] =
+        snapshot["lifecycle_journal"][0]["rules_revision_before"].clone();
+    assert!(serde_json::from_value::<World>(snapshot).is_err());
+}
+
+#[test]
+fn lifecycle_ingress_rejects_coordinated_remap_marker_redirection() {
+    let world = merged_office_fixture();
+    let mut snapshot = serde_json::to_value(&world).unwrap();
+    snapshot["lifecycle_journal"][0]["office_remaps"][0][1] = serde_json::json!(2);
+    let history = snapshot["institutions"]["organizations"]["20"]["history"]
+        .as_array_mut()
+        .unwrap();
+    let received = history
+        .iter_mut()
+        .find(|event| event.as_str() == Some("office_received_from:10:1:3:0"))
+        .unwrap();
+    *received = serde_json::json!("office_received_from:10:1:2:0");
+    assert!(serde_json::from_value::<World>(snapshot).is_err());
+}
+
+#[test]
+fn lifecycle_ingress_rejects_nonexistent_but_consecutive_rule_revisions() {
+    let world = merged_office_fixture();
+    let mut snapshot = serde_json::to_value(&world).unwrap();
+    snapshot["lifecycle_journal"][0]["rules_revision_before"] = serde_json::json!(99);
+    snapshot["lifecycle_journal"][0]["rules_revision_after"] = serde_json::json!(100);
+    assert!(serde_json::from_value::<World>(snapshot).is_err());
+}
+
+#[test]
+fn lifecycle_ingress_rejects_erased_journal_with_transferred_offices() {
+    let world = merged_office_fixture();
+    let mut snapshot = serde_json::to_value(&world).unwrap();
+    snapshot["lifecycle_journal"] = serde_json::json!([]);
+    assert!(serde_json::from_value::<World>(snapshot).is_err());
+}

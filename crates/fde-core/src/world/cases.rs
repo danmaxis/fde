@@ -154,6 +154,30 @@ fn encode_world_event<T: Serialize>(kind: &str, value: &T) -> Result<String, Wor
 }
 
 impl World {
+    /// Resolve an immutable historical case-office key through the ordered
+    /// lifecycle journal. The link/audit identity itself is never rewritten.
+    fn resolve_case_office(
+        &self,
+        organization: OrganizationId,
+        office: fde_types::OfficeId,
+    ) -> Result<(OrganizationId, fde_types::OfficeId), WorldError> {
+        let (mut current_org, mut current_office) = (organization, office);
+        for entry in &self.lifecycle_journal {
+            if entry.source != current_org {
+                continue;
+            }
+            if let Some((_, mapped)) = entry
+                .office_remaps
+                .iter()
+                .find(|(old, _)| *old == current_office)
+            {
+                current_org = entry.successor;
+                current_office = *mapped;
+            }
+        }
+        Ok((current_org, current_office))
+    }
+
     pub fn case_cost_receipts(&self) -> &[CaseCostReceipt] {
         &self.cases.cost_receipts
     }
@@ -270,6 +294,8 @@ impl World {
                 .get(&organization)
                 .ok_or(WorldError::MissingOrganization(organization))?;
             for office_id in offices {
+                let (resolved_organization, resolved_office) =
+                    candidate.resolve_case_office(organization, *office_id)?;
                 let office = org
                     .offices
                     .iter()
@@ -296,14 +322,19 @@ impl World {
                     restoration: None,
                 };
                 let key = case_office_key(&link);
-                if candidate.cases.assignments.iter().any(|existing| {
-                    existing.organization == organization
-                        && existing.office == *office_id
-                        && existing.person == case.subject
-                        && existing.started == assignment.start
-                        && (existing.case_id == case_id
-                            || existing.state != AssignmentLinkState::Restored)
-                }) {
+                let already_linked = candidate.cases.assignments.iter().any(|existing| {
+                    candidate
+                        .resolve_case_office(existing.organization, existing.office)
+                        .is_ok_and(|(existing_org, existing_office)| {
+                            existing_org == resolved_organization
+                                && existing_office == resolved_office
+                                && existing.person == case.subject
+                                && existing.started == assignment.start
+                                && (existing.case_id == case_id
+                                    || existing.state != AssignmentLinkState::Restored)
+                        })
+                });
+                if already_linked {
                     return Err(WorldError::InvalidCase);
                 }
                 candidate
@@ -428,10 +459,11 @@ impl World {
                     && link.person == subject
                     && link.state == AssignmentLinkState::GuiltyEnded
             }) {
+                let (organization, office) = candidate.resolve_case_office(link.organization, link.office)?;
                 by_org
-                    .entry(link.organization)
+                    .entry(organization)
                     .or_default()
-                    .push(link.office);
+                    .push(office);
             }
             if by_org.is_empty() {
                 return Err(WorldError::InvalidCase);
@@ -446,7 +478,7 @@ impl World {
                 offices.dedup();
                 let request = AppealRestorationRequest {
                     person: subject,
-                    offices,
+                    offices: offices.clone(),
                     receipt: receipt.clone(),
                     tick: candidate.tick,
                     eligibility: eligibility.clone(),
@@ -459,12 +491,16 @@ impl World {
                     .ok_or(WorldError::InvalidReference)?
                     .restore_after_appeal(&request)
                     .map_err(WorldError::Institution)?;
-                for link in candidate.cases.assignments.iter_mut().filter(|link| {
+                let resolved_links: Vec<_> = candidate.cases.assignments.iter().filter(|link| {
                     link.case_id == case_id
-                        && link.organization == org_id
                         && link.person == subject
                         && link.state == AssignmentLinkState::GuiltyEnded
-                }) {
+                }).filter_map(|link| {
+                    candidate.resolve_case_office(link.organization, link.office).ok()
+                        .filter(|(organization, office)| *organization == org_id && offices.contains(office))
+                        .map(|_| case_office_key(link))
+                }).collect();
+                for link in candidate.cases.assignments.iter_mut().filter(|link| resolved_links.contains(&case_office_key(link))) {
                     link.state = AssignmentLinkState::Restored;
                     link.restoration = Some(AssignmentRestoration {
                         effect_index: finding_effect_index,
@@ -653,10 +689,15 @@ impl World {
                     && link.state == AssignmentLinkState::Suspended
             }) {
                 link.finding_effect_index = Some(effect_index);
-                by_org
-                    .entry(link.organization)
-                    .or_default()
-                    .push(link.office);
+            }
+            for link in self.cases.assignments.iter().filter(|link| {
+                link.case_id == case_id
+                    && link.person == subject
+                    && link.state == AssignmentLinkState::Suspended
+            }) {
+                let (organization, office) =
+                    self.resolve_case_office(link.organization, link.office)?;
+                by_org.entry(organization).or_default().push(office);
             }
             for (org_id, mut offices) in by_org {
                 offices.sort();
@@ -684,28 +725,44 @@ impl World {
                     &offices,
                 )
                 .map_err(WorldError::Institution)?;
-                for link in self.cases.assignments.iter_mut().filter(|link| {
-                    link.case_id == case_id
-                        && link.organization == org_id
-                        && link.person == subject
-                        && offices.contains(&link.office)
-                        && link.state == AssignmentLinkState::Suspended
-                }) {
+                let resolved_links: Vec<_> = self
+                    .cases
+                    .assignments
+                    .iter()
+                    .filter(|link| {
+                        link.case_id == case_id
+                            && link.person == subject
+                            && link.state == AssignmentLinkState::Suspended
+                    })
+                    .filter_map(|link| {
+                        self.resolve_case_office(link.organization, link.office)
+                            .ok()
+                            .filter(|(organization, office)| {
+                                *organization == org_id && offices.contains(office)
+                            })
+                            .map(|_| case_office_key(link))
+                    })
+                    .collect();
+                for link in self
+                    .cases
+                    .assignments
+                    .iter_mut()
+                    .filter(|link| resolved_links.contains(&case_office_key(link)))
+                {
                     link.state = AssignmentLinkState::GuiltyEnded;
                 }
             }
         } else {
-            let linked_orgs: BTreeSet<_> = self
-                .cases
-                .assignments
-                .iter()
-                .filter(|link| {
-                    link.case_id == case_id
-                        && link.person == subject
-                        && link.state == AssignmentLinkState::Suspended
-                })
-                .map(|link| link.organization)
-                .collect();
+            let mut linked_orgs = BTreeMap::<OrganizationId, Vec<fde_types::OfficeId>>::new();
+            for link in self.cases.assignments.iter().filter(|link| {
+                link.case_id == case_id
+                    && link.person == subject
+                    && link.state == AssignmentLinkState::Suspended
+            }) {
+                let (organization, office) =
+                    self.resolve_case_office(link.organization, link.office)?;
+                linked_orgs.entry(organization).or_default().push(office);
+            }
             for link in self.cases.assignments.iter_mut().filter(|link| {
                 link.case_id == case_id
                     && link.person == subject
@@ -729,19 +786,7 @@ impl World {
                 }
                 return Ok(());
             }
-            for org_id in linked_orgs {
-                let mut offices: Vec<_> = self
-                    .cases
-                    .assignments
-                    .iter()
-                    .filter(|link| {
-                        link.case_id == case_id
-                            && link.organization == org_id
-                            && link.person == subject
-                            && link.state == AssignmentLinkState::Suspended
-                    })
-                    .map(|link| link.office)
-                    .collect();
+            for (org_id, mut offices) in linked_orgs {
                 offices.sort();
                 offices.dedup();
                 let org = self
@@ -757,13 +802,30 @@ impl World {
                     &offices,
                 )
                 .map_err(WorldError::Institution)?;
-                for link in self.cases.assignments.iter_mut().filter(|link| {
-                    link.case_id == case_id
-                        && link.organization == org_id
-                        && link.person == subject
-                        && link.state == AssignmentLinkState::Suspended
-                        && offices.contains(&link.office)
-                }) {
+                let resolved_links: Vec<_> = self
+                    .cases
+                    .assignments
+                    .iter()
+                    .filter(|link| {
+                        link.case_id == case_id
+                            && link.person == subject
+                            && link.state == AssignmentLinkState::Suspended
+                    })
+                    .filter_map(|link| {
+                        self.resolve_case_office(link.organization, link.office)
+                            .ok()
+                            .filter(|(organization, office)| {
+                                *organization == org_id && offices.contains(office)
+                            })
+                            .map(|_| case_office_key(link))
+                    })
+                    .collect();
+                for link in self
+                    .cases
+                    .assignments
+                    .iter_mut()
+                    .filter(|link| resolved_links.contains(&case_office_key(link)))
+                {
                     link.state = AssignmentLinkState::Restored;
                     link.restoration = Some(AssignmentRestoration {
                         effect_index,
@@ -1235,15 +1297,17 @@ impl World {
             if case.subject != link.person {
                 return Err(WorldError::InvalidCase);
             }
+            let (resolved_org, resolved_office) =
+                self.resolve_case_office(link.organization, link.office)?;
             let org = self
                 .institutions
                 .organizations
-                .get(&link.organization)
+                .get(&resolved_org)
                 .ok_or(WorldError::InvalidReference)?;
             let office = org
                 .offices
                 .iter()
-                .find(|office| office.id == link.office)
+                .find(|office| office.id == resolved_office)
                 .ok_or(WorldError::InvalidReference)?;
             let assignment = office
                 .titular
