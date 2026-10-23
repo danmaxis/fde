@@ -5,6 +5,8 @@
 Code baseline: `7489b1b`; repository baseline: `ab7141b` on `master`.
 Verified G08-L1 implementation commit: `462e0fe`.
 Verified G08-L2 commits: `a779ea1` (exact scopes) and `4892231` (World integration).
+Verified G08-L3 commits: `dafa2e5` (registry) and `b8bf57d` (World integration).
+Current World snapshot schema: **3**.
 This is the current resumable plan. The [implementation ledger](../../IMPLEMENTATION.md)
 preserves earlier decisions and verification history; its last recovery assignments
 predate the completed recovery recorded below and are not active worker assignments.
@@ -44,27 +46,28 @@ The original specification remains under [FDE v0.2](../../FDE_Documentacao_v0.2/
   findings and restoration resolve current offices without rewriting original audit identity.
 - [x] G08-L2: paid legal history survives novation; exact, explicit successor
   authority and lifecycle-boundary corroboration preserve operational provenance.
+- [x] G08-L3: canonical asset and real-contract references participate in World
+  merge/dissolution with bootstrap/journal corroboration and complete Economy preservation.
 
-The rules-history and standalone registry items are recovered prerequisites,
-**not full lifecycle integration**. L1 and L2 close only the case-office and
-legal-history/authority slices.
-Simple World account/member mergers and dissolution-to-successor exist, but their
-complete acceptance packet remains open. Asset/contract labels are still refused
-by the current World lifecycle path; the standalone registry is not wired into it.
+The rules-history and standalone registry items were recovered prerequisites.
+L1–L3 now close case-office, legal-history/authority and canonical asset/contract
+reference integration for merger and dissolution. This is **not full lifecycle
+acceptance**: formation, splits/internal groups and operational/conflict-cost
+composition remain open.
 
 ## Remaining G08 plan
 
-**G08-L1 and G08-L2 are coordinator-verified; G08-L3 is next.** Production and
-test ownership has been released. Independent review recommended accepting the
-corrected L2 slice, and coordinator workspace/release verification passed.
-G08 remains open; G07 remains blocked.
+**G08-L1–L3 are coordinator-verified; G08-L4 is next.** All Luna workers have
+submitted and released editing ownership. Independent production review and
+coverage audit findings were resolved before coordinator acceptance. G08 remains
+open; G07 and G17 remain blocked.
 
 | ID | Status | Work and required proof |
 | --- | --- | --- |
 | G08-L1 | Verified slice | Original case-office keys retained through merge/dissolution chains; suspended, guilty-ended and restored history, post-transfer guilt/innocence/appeal, scoped restoration, rollback and JSON ingress covered. See evidence below. |
 | G08-L2 | Verified slice | Paid history survives novation; exact explicit successor scope, same-tick phase witnesses, rollback, ingress and bounded v1 migration verified. See final evidence below. |
-| G08-L3 | Ready — next | Integrate canonical assets and real contract references into World transformations. Preserve actual accounts, locations, reservations, cargo, escrow and liabilities; reject ambiguous local-label collisions atomically. Support necessary asset-only and contract-only references rather than inferring IDs from labels. |
-| G08-L4 | Pending | Compose formation, splits and internal groups with real people/resources/offices/relations and explicit lifecycle capability policies. No invented native faction materialization. |
+| G08-L3 | Verified slice | World canonical references, independent label namespaces, complete Economy preservation, same-tick chained transfers, collisions, validated ingress and bounded schema-v3 migration verified. See final evidence below. |
+| G08-L4 | Ready — next | Compose formation, splits and internal groups with real people/resources/offices/relations and explicit lifecycle capability policies. No invented native faction materialization. |
 | G08-O1 | Pending | Execute operational actions using actual local accounts and eligible personnel, authority, vehicle/facility/schedule bottlenecks. Assessment must not spend resources; successful execution must pay actual costs. |
 | G08-O2 | Pending | Compose strategic conflicts with validated achievable capacity and real resource costs for both parties. Test insufficient-funds rollback, capability limits and duplicate resolution. |
 | G08-A1 | Blocked by remaining G08 items | Independent integrated review, complete acceptance-catalogue audit, and coordinator full verification before accepting G08. |
@@ -357,7 +360,7 @@ restart were rerun to completion and are not treated as passing evidence.
 
 Decisions and known limits:
 
-- New Worlds serialize as **schema v2**. Unambiguous v1 legal history with no
+- L2 introduced **schema v2** (L3 subsequently advances it to v3). Unambiguous v1 legal history with no
   lifecycle changes migrates using checked original grants, ownership/debit
   evidence and recorded host confirmations; old identities and ledger entries
   remain intact. Headless v1 journals without legal history also migrate.
@@ -372,20 +375,20 @@ Decisions and known limits:
 - Boundary corroboration proves internal ordering consistency, not authenticity
   of an entirely coherently rewritten snapshot. External trust and input-log
   authenticity remain host/runtime responsibilities.
-- L3 canonical asset/contract integration, L4 transformations and O1/O2 operational
-  composition remain open. G08 is not accepted; G07/G17 remain blocked.
+- At L2 acceptance, L3 canonical asset/contract integration, L4 transformations and
+  O1/O2 operational composition remained open. G08 was not accepted.
 - Verified implementation is committed locally as `a779ea1` and `4892231`;
   the latter records the schema-v2 breaking change explicitly. No push was
   requested or performed.
 
 ### G08-L3 reconnaissance (read-only)
 
-The existing `AssetRegistry::Binding` requires both a canonical asset and a real
+At reconnaissance, `AssetRegistry::Binding` required both a canonical asset and a real
 contract. It cannot represent independent asset-only or contract-only label
 bindings, while institutional asset/contract labels live in separate namespaces.
-L3 must settle that explicit reference representation before World integration;
-labels must never be parsed into canonical IDs. World still has no registry field
-and deliberately refuses source labels during lifecycle operations.
+L3 needed to settle that explicit reference representation before World integration;
+labels must never be parsed into canonical IDs. World then had no registry field
+and deliberately refused source labels during lifecycle operations.
 
 Suggested disjoint ownership after L2 freezes: standalone reference model and
 asset tests; World registry persistence/validation plus lifecycle integration;
@@ -394,6 +397,208 @@ complete economy state, allowing only authorized ownership/history changes:
 reservations, cargo, escrow, real contracts and liabilities must survive. Reject
 unmapped labels, stale references and successor collisions atomically. No L3
 implementation or acceptance is claimed by this reconnaissance.
+
+### G08-L3 implementation packet
+
+- Add independent asset-label and real-contract-label collections in
+  `AssetRegistry`. Category namespaces remain separate; original combined
+  `Binding` checks and its 16 regressions remain unchanged.
+- Bootstrap World with an explicitly supplied registry; existing `World::new`
+  uses an empty registry and cannot silently accept unresolved labels. Active
+  institutional label sets must exactly match their canonical category bindings.
+- Transfer all source-owned canonical assets, including unlabeled assets, and
+  contract-only bindings within the existing account/institution transaction.
+  Reject same-category successor collisions; never parse a label into an ID.
+- Preserve the complete Economy except authorized account ownership/history
+  changes. Journal corroboration must validate same-tick chained asset transfers
+  and retained historical references on snapshot ingress.
+- Registry worker owns `assets.rs` and new `tests/asset_labels.rs`; World worker
+  owns `world.rs`, `world/lifecycle.rs` and new `world/assets.rs`; test worker owns
+  only new `tests/world_lifecycle_assets.rs`. Root manifests, original specs,
+  `AGENTS.md` and `IMPLEMENTATION.md` are not assigned for editing.
+- Snapshot schema evolution must retain unambiguous old label-free Worlds and
+  existing L2 legal migration, while rejecting unresolved legacy labels rather
+  than inventing canonical IDs. No L3 behavior has yet been accepted.
+
+Observed pre-implementation evidence:
+
+- `cargo test -p fde-core --test world_lifecycle_assets -- --nocapture`:
+  **0 passed, 1 failed**, merge returned `InvalidBinding`. The baseline fixture
+  can carry institutional labels but the existing World API cannot attach their
+  canonical registry. The expanded fixture will supply explicit real references.
+  Logs: `/tmp/opencode/fde-l3-world-red.log` and coordinator rerun
+  `/tmp/opencode/fde-l3-world-coordinator-red.log`.
+- Coordinator `cargo test -p fde-core --test world_asset_migration`:
+  **0 passed, 2 failed**. Legacy label strings were accepted without canonical
+  references; schema-v2 legal history needs an explicit upgrade to schema v3.
+  Log: `/tmp/opencode/fde-l3-migration-red.log`.
+
+World implementation is now authorized in its assigned files. Its immutable
+bootstrap registry plus lifecycle transfer witnesses will corroborate the final
+registry, including retained pre-World ownership history, without claiming
+authentication of entirely rewritten serialized input. Schema v3 migration may
+supply an empty registry only for unambiguous legacy label-free snapshots.
+Coordinator additionally owns `tests/world_asset_migration.rs`; no worker may
+edit that file or weaken its preservation assertions.
+
+Registry submission and coordinator checks:
+
+- Registry test-first API run failed to compile with missing symbols before
+  implementation (`/tmp/opencode/fde-l3-registry-red.log`). Ten new registry
+  tests and all 16 unchanged original asset tests subsequently passed.
+- Coordinator review found combined bindings incorrectly occupying both new
+  namespaces. Two new coordinator tests in `tests/asset_reference_namespaces.rs`
+  failed with `Duplicate` after correcting a nontransferable-resource fixture;
+  the earlier fixture error is not behavioral red evidence. The registry now
+  checks combined, asset-label and contract-label collisions separately, allowing
+  optional combined constraints to coexist with explicit label mappings.
+  Behavioral red log: `/tmp/opencode/fde-l3-namespaces-red.log`.
+- Coordinator rerun passed **48 tests** across original assets, new labels,
+  namespace coexistence, schema migration and existing legal lifecycle tests.
+  Log: `/tmp/opencode/fde-l3-registry-and-migration.log`.
+- The schema-v3 bump initially failed three old legal migration assertions that
+  hardcoded output version 2. Those assertions now require
+  `World::SCHEMA_VERSION`, preserving all original history/receipt checks;
+  the new schema migration test independently requires version 3.
+- A current-schema field-erasure regression passes: both registry fields are
+  mandatory for v3, even when empty. V2 legal history upgrades without changing
+  the Justice or Economy state; unresolved legacy labels are rejected.
+
+Registry edit ownership is released. Its worker is independently reviewing the
+World integration; composed tests and World implementation remain in progress.
+
+World's initial submission implements schema v3, immutable bootstrap registry
+replay and journal transfer witnesses. Eight initial composed tests passed, but
+the test worker explicitly identified missing in-transit cargo, arrears and paid
+receipt evidence. Those gaps and same-tick merge/dissolution coverage remain
+required before accepting L3; the earlier eight tests are not full acceptance.
+
+Coordinator added `legacy_transferred_label_history_requires_explicit_recovery`
+and observed **0 passed, 1 failed**: an old snapshot with cleared current labels
+but retained `asset_transferred:` history was accepted with an empty registry.
+The migration must reject such unrecoverable history rather than invent IDs.
+Log: `/tmp/opencode/fde-l3-legacy-history-red.log`. World source ownership is
+temporarily reassigned for this migration correction; independent review is
+read-only and the test worker continues only in its assigned test file.
+
+The migration correction passed coordinator tests. Five migration/provenance
+tests now cover v2 legal evidence preservation, current-schema field presence,
+unresolved current and historical labels, imported pre-World ownership history,
+nonempty downgrade rejection, and isolated registry erasure/redirection/location
+tampering with the bootstrap unchanged. Each mutated registry is first checked
+as contextually valid in isolation; World must still reject its inconsistency.
+Log: `/tmp/opencode/fde-l3-migration-green.log`.
+
+Registry changes are locally committed as `dafa2e5`, after coordinator reran all
+28 original/new registry and namespace tests and library Clippy. This is a
+verified prerequisite, not acceptance of World integration or G08. Independent
+World review found no concrete production defect and recommends acceptance
+conditional on the outstanding composed cargo/arrears/receipt tests and final
+coordinator verification. The original L2 external forgery harness still reports
+`REJECTED: InvalidLegalOrder` with the current source
+(`/tmp/opencode/fde-l3-l2-external-regression.log`). Nothing has been pushed.
+
+The expanded composed suite now has 11 passing tests, including an explicitly
+nonempty in-transit shipment, reserved remote-payment escrow, active arrears,
+and a real paid investigation receipt before same-tick merge then dissolution.
+The expected result is a complete Economy clone changed only by the two exact
+ownership remaps; the original receipt and ledger entry remain identical.
+
+An early workspace run stopped at **8 failing status tests** because their shared
+fixture still used an unresolved `headquarters` label with `World::new`.
+Coordinator upgraded that fixture to `new_with_assets` with a declared canonical
+headquarters and explicit asset-label binding. All original assertions remain;
+detention now additionally asserts the complete canonical registry is unchanged.
+Coordinator rerun passed all 11 composed tests and all 8 status tests.
+Logs: `/tmp/opencode/fde-l3-workspace-integration.log` (failure) and
+`/tmp/opencode/fde-l3-composed-final.log` (passing focused rerun).
+
+A final pure labeled-asset-only World regression was added separately from
+unlabeled assets and contract-only organizations. The composed suite now has
+12 tests. Independent coverage audit also requested exact escrow-reservation
+linkage and original contract-label identities; the final test follows the
+shipment's reservation ID and verifies account/resource/quantity/purpose/contract,
+then compares complete label-to-ContractId mappings allowing only the owner to
+change. All 12 tests pass with those stronger assertions.
+
+### G08-L3 coordinator acceptance evidence
+
+Independent World production review found no concrete blocker. Its conditional
+coverage requirements were completed and independently audited, then coordinator
+verification passed on frozen files. SHA-256 checks before and after verification
+confirmed that no worker changed the verified source/test files during the run.
+
+Changed files:
+
+- `crates/fde-core/src/assets.rs`: independent asset/contract bindings, isolated
+  namespace validation, additive legacy defaults and atomic organization remaps.
+- `crates/fde-core/src/world.rs`: private registry/bootstrap ownership, explicit
+  constructor, read-only inspection and schema-v3 migration/ingress dispatch.
+- `crates/fde-core/src/world/assets.rs`: contextual reference checks, bootstrap
+  replay through lifecycle witnesses, label equality and dissolved-owner checks.
+- `crates/fde-core/src/world/lifecycle.rs`: registry/account/institution transfer
+  transaction and captured source asset IDs plus category bindings.
+- `crates/fde-core/tests/asset_labels.rs`: 10 new registry regressions.
+- `crates/fde-core/tests/asset_reference_namespaces.rs`: 2 coordinator regressions.
+- `crates/fde-core/tests/world_asset_migration.rs`: 5 coordinator migration and
+  provenance tests, including contextually valid isolated registry mutations.
+- `crates/fde-core/tests/world_lifecycle_assets.rs`: 12 composed lifecycle tests.
+- `crates/fde-core/tests/world_legal_lifecycle.rs`: 3 output-version assertions
+  updated to require the current schema; historical evidence assertions unchanged.
+- `crates/fde-core/tests/world_status.rs`: canonical headquarters fixture and
+  additional whole-registry preservation assertion; all original checks retained.
+- `docs/progress/plan.md`: current status, evidence, decisions and next work.
+
+Final coordinator commands:
+
+```sh
+bash scripts/verify.sh
+cargo test -p fde-core --release --test assets --test asset_labels --test asset_reference_namespaces --test world_asset_migration --test world_lifecycle_assets --test world_lifecycle_merge --test world_legal_lifecycle --test world_status
+git diff --check
+```
+
+Observed: **315 workspace tests, 285 core-only tests and 83 selected release
+tests passed, zero failures**. Formatting, strict workspace/all-target Clippy and
+the transitive core dependency audit passed in the same verification run. The
+16 original standalone asset tests are unchanged and passing. Original specs,
+`AGENTS.md`, `IMPLEMENTATION.md`, dependency manifests and lockfile are unchanged.
+
+Logs: `/tmp/opencode/fde-l3-final-verification.log`,
+`/tmp/opencode/fde-l3-release-verification.log`,
+`/tmp/opencode/fde-l3-world-assets-final.log` and
+`/tmp/opencode/fde-l3-l2-external-regression.log`. File checksums are recorded in
+`/tmp/opencode/fde-l3-verified-files.sha256`; those temporary files are evidence,
+not versioned deliverables.
+
+Decisions and known limits:
+
+- World snapshots now use **schema v3**. Existing label-free v2 legal history
+  upgrades without rewriting Justice or Economy data. Existing unambiguous v1
+  legal migration is retained. Unresolved legacy labels, institutional label
+  transfer markers or nonempty registry metadata require explicit recovery;
+  canonical IDs are never inferred from label text.
+- Current-schema registry and bootstrap fields are mandatory, even if empty.
+  An explicitly supplied bootstrap may contain valid pre-World ownership history.
+- Asset-label and contract-label namespaces are separate. Combined bindings
+  retain their original own namespace and ownership checks as optional additional
+  constraints. Same-category successor collisions reject atomically, even when
+  the canonical contract is the same.
+- All source assets move, including unlabeled assets. Contract-only and labeled
+  asset-only organizations work without inventing the missing category. Account
+  IDs, locations, reservations, shipment cargo/escrow, real contracts/arrears,
+  legal receipts and original ledger entries remain unchanged by novation except
+  authorized ownership and appended ownership-history records.
+- There is no arbitrary runtime registry replacement/declaration API. The
+  bootstrap witness plus lifecycle replay covers the agreed mutation boundary;
+  later asset creation or other transformations need explicit validated APIs.
+- Provenance checking establishes internal consistency, not authentication of a
+  coherently rewritten entire snapshot. Host trust and replay/input-log integrity
+  remain outside this bounded L3 slice.
+- **Next: G08-L4** formation, splits and internal groups with real domain stores
+  and capability policies. G08-O1/O2 and integrated acceptance remain open;
+  G08 is not accepted and G07/G17 remain blocked. No push was requested/performed.
+- Verified L3 implementation is committed locally as `dafa2e5` and `b8bf57d`;
+  the latter explicitly records the schema-v3 breaking change.
 
 ## Baseline verification (historical)
 
