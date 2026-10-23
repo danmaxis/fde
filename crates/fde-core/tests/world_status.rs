@@ -1,6 +1,7 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use fde_core::{
+    assets::{AssetDescription, AssetId, AssetLabelBinding, AssetRegistry},
     economy::{AccountOwner, Economy},
     institutions::{Eligibility, GovernancePolicy, Institutions, Office, Organization},
     justice::{Justice, LegalProfile},
@@ -75,7 +76,30 @@ fn fixture(coholder: bool) -> World {
             "initial",
         )
         .unwrap();
-    World::new(
+    let mut assets = AssetRegistry::new();
+    let headquarters = AssetId::new("guard:headquarters").unwrap();
+    assets
+        .declare_asset(
+            headquarters.clone(),
+            organization.id,
+            None,
+            AssetDescription {
+                type_name: "facility".into(),
+                metadata: serde_json::Value::Null,
+            },
+            Tick::ZERO,
+            "initial headquarters",
+            0,
+        )
+        .unwrap();
+    assets
+        .bind_asset_label(
+            AssetLabelBinding::new(organization.id, "headquarters", headquarters),
+            &BTreeSet::from([organization.id]),
+            &economy,
+        )
+        .unwrap();
+    World::new_with_assets(
         Tick::ZERO,
         people,
         economy,
@@ -86,6 +110,7 @@ fn fixture(coholder: bool) -> World {
             templates: vec![],
         },
         DecisionConfig::default(),
+        assets,
     )
     .unwrap()
 }
@@ -106,6 +131,7 @@ fn confirmed_detention_preserves_title_and_assets_and_appoints_temporary() {
     let mut world = fixture(false);
     world.set_tick(Tick::new(1)).unwrap();
     let economy = world.economy().clone();
+    let assets = world.assets().clone();
     assert!(
         world
             .apply_status(input("arrest", 1, 1, LifeChange::Detained))
@@ -121,6 +147,7 @@ fn confirmed_detention_preserves_title_and_assets_and_appoints_temporary() {
     assert_eq!(office.acting[0].person, PersonId(2));
     assert!(office.acting[0].temporary);
     assert_eq!(world.economy(), &economy);
+    assert_eq!(world.assets(), &assets);
     assert_eq!(
         world.institutions().organizations[&OrganizationId(1)].assets,
         vec!["headquarters"]

@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{World, WorldError};
 use crate::{
+    assets::{AssetId, AssetLabelBinding, ContractLabelBinding},
     economy::{AccountOwner, OwnershipRemap},
     institutions::{AuthorizationRequest, FormationConditions, LifecycleMode},
     justice::{AuthorityScope, Competency},
@@ -117,6 +118,12 @@ pub struct LifecycleJournalEntry {
     pub tick: Tick,
     pub ledger_boundary: u64,
     pub old_owners: Vec<(crate::economy::AccountId, AccountOwner)>,
+    #[serde(default)]
+    pub transferred_asset_ids: Vec<AssetId>,
+    #[serde(default)]
+    pub transferred_asset_labels: Vec<AssetLabelBinding>,
+    #[serde(default)]
+    pub transferred_contract_labels: Vec<ContractLabelBinding>,
     pub new_owner: AccountOwner,
     pub office_remaps: Vec<(fde_types::OfficeId, fde_types::OfficeId)>,
     /// The exact selected legal scope; never expanded as a competency ×
@@ -547,11 +554,6 @@ impl World {
             if source.dissolved || successor.dissolved || source.lifecycle_mode != LifecycleMode::Dynamic {
                 return Err(WorldError::Institution("source/successor is not lifecycle eligible".into()));
             }
-            // Source-side arbitrary labels have no canonical asset type in the
-            // current domain model. Refuse rather than silently erase them.
-            if !source.assets.is_empty() || !source.contracts.is_empty() {
-                return Err(WorldError::InvalidBinding);
-            }
             let eligibility = w.eligibility();
             let actor_eligibility = eligibility.iter().find(|e| e.person == request.actor).ok_or(WorldError::MissingPerson(request.actor))?;
             if !actor_eligibility.alive || actor_eligibility.in_custody || !actor_eligibility.member_of.contains(&request.successor)
@@ -581,9 +583,22 @@ impl World {
             let existing_order_input_ids = w.legal_order_input_ids();
             let existing_legal_bindings = w.legal_binding_witnesses();
             let source_accounts: Vec<_> = w.economy.accounts.values().filter(|a| a.owner == AccountOwner::Organization(request.source)).map(|a| (a.id, a.owner)).collect();
+            let (transferred_asset_ids, transferred_asset_labels, transferred_contract_labels) = w.capture_asset_transfer_evidence(request.source);
             let remaps: Vec<_> = source_accounts.iter().map(|(account, owner)| OwnershipRemap { account: *account, expected_owner: *owner, new_owner: AccountOwner::Organization(request.successor) }).collect();
             let ledger_boundary = w.economy.ledger.last().map_or(0, |entry| entry.id.0);
+            let economy_before = w.economy.clone();
             if !remaps.is_empty() { w.economy.remap_ownership_batch(&remaps, w.tick, if operation == LifecycleOperation::Merge { "world_merge" } else { "world_dissolve" }).map_err(WorldError::Economy)?; }
+            let known: std::collections::BTreeSet<_> = w.institutions.organizations.keys().copied().collect();
+            w.assets.remap_organization(
+                request.source,
+                request.successor,
+                w.tick,
+                if operation == LifecycleOperation::Merge { "world_merge" } else { "world_dissolve" },
+                ledger_boundary,
+                &economy_before,
+                &w.economy,
+                &known,
+            ).map_err(|_| WorldError::InvalidBinding)?;
             let result = if operation == LifecycleOperation::Merge {
                 w.institutions.merge(request.source, request.successor, &FormationConditions { leader: actor_eligibility.clone(), support: 100, minimum_support: 0, operating_capacity: capacity, minimum_capacity: 1, resource_support: 1, minimum_resource_support: 1 }, w.tick)
             } else {
@@ -633,7 +648,7 @@ impl World {
             let rules_revision_before = w.rules_revision;
             w.rules_revision = w.rules_revision.checked_add(1).ok_or(WorldError::Overflow)?;
             let seq = u64::try_from(w.lifecycle_journal.len()).map_err(|_| WorldError::Overflow)?.checked_add(1).ok_or(WorldError::Overflow)?;
-            w.lifecycle_journal.push(LifecycleJournalEntry { sequence: seq, operation, source: request.source, successor: request.successor, tick: w.tick, ledger_boundary, old_owners: source_accounts, new_owner: AccountOwner::Organization(request.successor), office_remaps, authority_successions: request.authority_successions, max_issued_order_id, case_filing_lengths, justice_effect_length, existing_order_input_ids, existing_legal_bindings, rules_revision_before, rules_revision_after: w.rules_revision, explanation: "Both organizations authorized; canonical resources and capacity checked from World state".into() });
+            w.lifecycle_journal.push(LifecycleJournalEntry { sequence: seq, operation, source: request.source, successor: request.successor, tick: w.tick, ledger_boundary, old_owners: source_accounts, transferred_asset_ids, transferred_asset_labels, transferred_contract_labels, new_owner: AccountOwner::Organization(request.successor), office_remaps, authority_successions: request.authority_successions, max_issued_order_id, case_filing_lengths, justice_effect_length, existing_order_input_ids, existing_legal_bindings, rules_revision_before, rules_revision_after: w.rules_revision, explanation: "Both organizations authorized; canonical resources and capacity checked from World state".into() });
             w.capture_rules_snapshot()?;
             Ok(())
         })

@@ -10,6 +10,7 @@ use fde_types::{OrganizationId, PersonId, Quantity, ResourceId, Tick};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{
+    assets::AssetRegistry,
     economy::{AccountOwner, Economy},
     institutions::Institutions,
     justice::Justice,
@@ -17,6 +18,7 @@ use crate::{
 };
 
 mod actions;
+mod assets;
 mod cases;
 mod legal;
 mod lifecycle;
@@ -85,6 +87,8 @@ pub struct World {
     economy: Economy,
     institutions: Institutions,
     justice: Justice,
+    assets: AssetRegistry,
+    asset_bootstrap: AssetRegistry,
     actions: ActionTemplateConfig,
     decisions: DecisionConfig,
     rules_revision: u64,
@@ -109,6 +113,8 @@ struct WorldWire {
     economy: Economy,
     institutions: Institutions,
     justice: Justice,
+    assets: Option<AssetRegistry>,
+    asset_bootstrap: Option<AssetRegistry>,
     actions: ActionTemplateConfig,
     decisions: DecisionConfig,
     rules_revision: u64,
@@ -128,13 +134,20 @@ struct WorldWire {
 impl<'de> Deserialize<'de> for World {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let wire = WorldWire::deserialize(deserializer)?;
+        let schema_version = wire.schema_version;
+        let has_assets = wire.assets.is_some();
+        let has_asset_bootstrap = wire.asset_bootstrap.is_some();
+        let assets = wire.assets.unwrap_or_default();
+        let asset_bootstrap = wire.asset_bootstrap.unwrap_or_default();
         let mut world = Self {
-            schema_version: wire.schema_version,
+            schema_version,
             tick: wire.tick,
             people: wire.people,
             economy: wire.economy,
             institutions: wire.institutions,
             justice: wire.justice,
+            assets,
+            asset_bootstrap,
             actions: wire.actions,
             decisions: wire.decisions,
             rules_revision: wire.rules_revision,
@@ -154,7 +167,32 @@ impl<'de> Deserialize<'de> for World {
             world
                 .migrate_legacy_legal_history()
                 .map_err(serde::de::Error::custom)?;
+        }
+        if world.schema_version == 1 || world.schema_version == 2 {
+            if !world.assets.is_empty_registry()
+                || !world.asset_bootstrap.is_empty_registry()
+                || world.institutions.organizations.values().any(|org| {
+                    !org.assets.is_empty()
+                        || !org.contracts.is_empty()
+                        || org.history.iter().any(|event| {
+                            event.starts_with("asset_transferred:")
+                                || event.starts_with("contract_transferred:")
+                        })
+                })
+            {
+                return Err(serde::de::Error::custom(
+                    "legacy World contains asset data that cannot be migrated unambiguously",
+                ));
+            }
+            world.assets = AssetRegistry::new();
+            world.asset_bootstrap = AssetRegistry::new();
             world.schema_version = Self::SCHEMA_VERSION;
+        } else if world.schema_version == Self::SCHEMA_VERSION
+            && (!has_assets || !has_asset_bootstrap)
+        {
+            return Err(serde::de::Error::custom(
+                "schema 3 requires asset registry and bootstrap witness",
+            ));
         }
         world.validate().map_err(serde::de::Error::custom)?;
         Ok(world)
@@ -162,7 +200,7 @@ impl<'de> Deserialize<'de> for World {
 }
 
 impl World {
-    pub const SCHEMA_VERSION: u32 = 2;
+    pub const SCHEMA_VERSION: u32 = 3;
 
     pub fn new(
         tick: Tick,
@@ -173,6 +211,30 @@ impl World {
         actions: ActionTemplateConfig,
         decisions: DecisionConfig,
     ) -> Result<Self, WorldError> {
+        Self::new_with_assets(
+            tick,
+            people,
+            economy,
+            institutions,
+            justice,
+            actions,
+            decisions,
+            AssetRegistry::new(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_assets(
+        tick: Tick,
+        people: BTreeMap<PersonId, Individual>,
+        economy: Economy,
+        institutions: Institutions,
+        justice: Justice,
+        actions: ActionTemplateConfig,
+        decisions: DecisionConfig,
+        assets: AssetRegistry,
+    ) -> Result<Self, WorldError> {
+        let asset_bootstrap = assets.clone();
         let mut world = Self {
             schema_version: Self::SCHEMA_VERSION,
             tick,
@@ -180,6 +242,8 @@ impl World {
             economy,
             institutions,
             justice,
+            assets,
+            asset_bootstrap,
             actions,
             decisions,
             rules_revision: 1,
@@ -215,6 +279,7 @@ impl World {
         self.justice
             .validate()
             .map_err(|_| WorldError::InvalidJustice)?;
+        self.validate_asset_registry()?;
         self.actions
             .validate()
             .map_err(|_| WorldError::InvalidConfiguration)?;
@@ -386,6 +451,9 @@ impl World {
     }
     pub fn justice(&self) -> &Justice {
         &self.justice
+    }
+    pub fn assets(&self) -> &AssetRegistry {
+        &self.assets
     }
     pub fn action_config(&self) -> &ActionTemplateConfig {
         &self.actions

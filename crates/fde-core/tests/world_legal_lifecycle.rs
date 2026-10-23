@@ -838,7 +838,7 @@ fn schema_v1_without_lifecycle_legal_history_migrates_paid_bindings_and_unexecut
     let upgraded: World = serde_json::from_value(legacy).unwrap();
     upgraded.validate().unwrap();
     let upgraded_json = serde_json::to_value(&upgraded).unwrap();
-    assert_eq!(upgraded_json["schema_version"], 2);
+    assert_eq!(upgraded_json["schema_version"], World::SCHEMA_VERSION);
     assert_eq!(
         legacy_receipt_projection(&upgraded_json["cases"]["cost_receipts"][0]),
         old_receipt
@@ -887,7 +887,7 @@ fn schema_v1_executed_order_migrates_while_preserving_host_confirmation() {
     upgraded.validate().unwrap();
     assert_eq!(
         serde_json::to_value(&upgraded).unwrap()["schema_version"],
-        2
+        World::SCHEMA_VERSION
     );
     assert_eq!(upgraded.justice().orders, world.justice().orders);
     assert_eq!(
@@ -932,7 +932,7 @@ fn schema_v1_headless_world_with_lifecycle_journal_migrates_when_no_legal_histor
     upgraded.validate().unwrap();
     assert_eq!(
         serde_json::to_value(&upgraded).unwrap()["schema_version"],
-        2
+        World::SCHEMA_VERSION
     );
     assert_eq!(upgraded.lifecycle_journal(), world.lifecycle_journal());
 }
