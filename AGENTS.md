@@ -12,7 +12,7 @@ Read `FDE_Documentacao_v0.2/docs/` and `IMPLEMENTATION.md` before changing contr
 - Checked integer/fixed-point quantities, integer ticks, stable IDs, ordered collections and explicit versions. No wall time in canonical state.
 - Write a failing test first for behavior changes, observe it fail, implement, and run tests. Never weaken tests to obtain a pass.
 - Parallel workers edit only assigned files. Request shared-contract changes from the coordinator. Do not edit root Cargo.toml/Cargo.lock, AGENTS.md, or IMPLEMENTATION.md unless explicitly assigned.
-- Use the patch tool for file edits. No commits, pushing, destructive commands, or modifying source documentation/archives.
+- Use the patch tool for file edits.  No destructive commands or changes to original documentation. Use Conventional Commits; push only when explicitly requested.
 - Return changed files, exact failing/passing test evidence, decisions, and known gaps. Agent completion is not coordinator acceptance.
 
 ## Commit conventions
