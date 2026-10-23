@@ -88,6 +88,60 @@ pub struct Binding {
     asset: AssetId,
     contract: ContractId,
 }
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AssetLabelBinding {
+    organization: OrganizationId,
+    label: String,
+    asset: AssetId,
+}
+impl AssetLabelBinding {
+    pub fn new(organization: OrganizationId, label: impl Into<String>, asset: AssetId) -> Self {
+        Self {
+            organization,
+            label: label.into(),
+            asset,
+        }
+    }
+    pub fn organization(&self) -> OrganizationId {
+        self.organization
+    }
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+    pub fn asset(&self) -> &AssetId {
+        &self.asset
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ContractLabelBinding {
+    organization: OrganizationId,
+    label: String,
+    contract: ContractId,
+}
+impl ContractLabelBinding {
+    pub fn new(
+        organization: OrganizationId,
+        label: impl Into<String>,
+        contract: ContractId,
+    ) -> Self {
+        Self {
+            organization,
+            label: label.into(),
+            contract,
+        }
+    }
+    pub fn organization(&self) -> OrganizationId {
+        self.organization
+    }
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+    pub fn contract(&self) -> ContractId {
+        self.contract
+    }
+}
 impl Binding {
     pub fn new(
         organization: OrganizationId,
@@ -132,6 +186,10 @@ pub struct AssetRegistry {
     next_sequence: u64,
     assets: BTreeMap<AssetId, Asset>,
     bindings: Vec<Binding>,
+    #[serde(default)]
+    asset_labels: Vec<AssetLabelBinding>,
+    #[serde(default)]
+    contract_labels: Vec<ContractLabelBinding>,
 }
 
 #[derive(Deserialize)]
@@ -140,6 +198,10 @@ struct AssetRegistryWire {
     next_sequence: u64,
     assets: BTreeMap<AssetId, Asset>,
     bindings: Vec<Binding>,
+    #[serde(default)]
+    asset_labels: Vec<AssetLabelBinding>,
+    #[serde(default)]
+    contract_labels: Vec<ContractLabelBinding>,
 }
 
 impl<'de> Deserialize<'de> for AssetRegistry {
@@ -153,6 +215,8 @@ impl<'de> Deserialize<'de> for AssetRegistry {
             next_sequence: wire.next_sequence,
             assets: wire.assets,
             bindings: wire.bindings,
+            asset_labels: wire.asset_labels,
+            contract_labels: wire.contract_labels,
         };
         registry
             .validate_intrinsic()
@@ -215,6 +279,51 @@ fn validate_binding(
     Ok(())
 }
 
+fn validate_asset_label(
+    binding: &AssetLabelBinding,
+    assets: &BTreeMap<AssetId, Asset>,
+    known: &BTreeSet<OrganizationId>,
+) -> Result<(), AssetError> {
+    if !known.contains(&binding.organization) {
+        return Err(AssetError::UnknownOrganization);
+    }
+    if !valid_token(&binding.label, 128) {
+        return Err(AssetError::Malformed("binding label"));
+    }
+    let asset = assets.get(&binding.asset).ok_or(AssetError::UnknownAsset)?;
+    if asset.owner != binding.organization {
+        return Err(AssetError::InvalidState);
+    }
+    Ok(())
+}
+
+fn validate_contract_label(
+    binding: &ContractLabelBinding,
+    known: &BTreeSet<OrganizationId>,
+    economy: &Economy,
+) -> Result<(), AssetError> {
+    if !known.contains(&binding.organization) {
+        return Err(AssetError::UnknownOrganization);
+    }
+    if !valid_token(&binding.label, 128) {
+        return Err(AssetError::Malformed("binding label"));
+    }
+    let contract = economy
+        .contracts
+        .get(&binding.contract)
+        .ok_or(AssetError::UnknownContract)?;
+    let party = |account| {
+        economy
+            .accounts
+            .get(&account)
+            .is_some_and(|a| a.owner == AccountOwner::Organization(binding.organization))
+    };
+    if !party(contract.customer) && !party(contract.provider) {
+        return Err(AssetError::ContractNotOwned);
+    }
+    Ok(())
+}
+
 impl AssetRegistry {
     pub fn new() -> Self {
         Self {
@@ -222,6 +331,8 @@ impl AssetRegistry {
             next_sequence: 1,
             assets: BTreeMap::new(),
             bindings: Vec::new(),
+            asset_labels: Vec::new(),
+            contract_labels: Vec::new(),
         }
     }
     #[allow(clippy::too_many_arguments)]
@@ -269,6 +380,19 @@ impl AssetRegistry {
     pub fn asset(&self, id: &AssetId) -> Option<&Asset> {
         self.assets.get(id)
     }
+    pub fn assets(&self) -> &BTreeMap<AssetId, Asset> {
+        &self.assets
+    }
+    /// Whether the registry has no canonical assets or label references.
+    pub fn is_empty_registry(&self) -> bool {
+        self == &Self::new()
+    }
+    pub fn asset_labels(&self) -> &[AssetLabelBinding] {
+        &self.asset_labels
+    }
+    pub fn contract_labels(&self) -> &[ContractLabelBinding] {
+        &self.contract_labels
+    }
     pub fn binding(&self, organization: OrganizationId, label: &str) -> Option<&Binding> {
         self.bindings
             .iter()
@@ -303,6 +427,60 @@ impl AssetRegistry {
             .sort_by(|a, b| (a.organization, &a.label).cmp(&(b.organization, &b.label)));
         Ok(())
     }
+
+    pub fn bind_asset_label(
+        &mut self,
+        binding: AssetLabelBinding,
+        known: &BTreeSet<OrganizationId>,
+        economy: &Economy,
+    ) -> Result<(), AssetError> {
+        validate_asset_label(&binding, &self.assets, known)?;
+        if let Some(old) = self
+            .asset_labels
+            .iter()
+            .find(|old| old.organization == binding.organization && old.label == binding.label)
+        {
+            return if old == &binding {
+                Ok(())
+            } else {
+                Err(AssetError::Duplicate)
+            };
+        }
+        let mut next = self.clone();
+        next.asset_labels.push(binding);
+        next.asset_labels
+            .sort_by(|a, b| (a.organization, &a.label).cmp(&(b.organization, &b.label)));
+        next.validate(known, economy)?;
+        *self = next;
+        Ok(())
+    }
+
+    pub fn bind_contract_label(
+        &mut self,
+        binding: ContractLabelBinding,
+        known: &BTreeSet<OrganizationId>,
+        economy: &Economy,
+    ) -> Result<(), AssetError> {
+        validate_contract_label(&binding, known, economy)?;
+        if let Some(old) = self
+            .contract_labels
+            .iter()
+            .find(|old| old.organization == binding.organization && old.label == binding.label)
+        {
+            return if old == &binding {
+                Ok(())
+            } else {
+                Err(AssetError::Duplicate)
+            };
+        }
+        let mut next = self.clone();
+        next.contract_labels.push(binding);
+        next.contract_labels
+            .sort_by(|a, b| (a.organization, &a.label).cmp(&(b.organization, &b.label)));
+        next.validate(known, economy)?;
+        *self = next;
+        Ok(())
+    }
     pub fn remap_batch(
         &mut self,
         changes: &[OwnershipChange],
@@ -314,6 +492,12 @@ impl AssetRegistry {
         let mut next = self.clone();
         for binding in &self.bindings {
             validate_binding(binding, &self.assets, known, before)?;
+        }
+        for binding in &self.asset_labels {
+            validate_asset_label(binding, &self.assets, known)?;
+        }
+        for binding in &self.contract_labels {
+            validate_contract_label(binding, known, before)?;
         }
         let mut seen = BTreeSet::new();
         let mut transfers = BTreeMap::new();
@@ -377,6 +561,23 @@ impl AssetRegistry {
         });
         next.bindings.extend(carried);
 
+        let mut carried_labels = Vec::new();
+        next.asset_labels.retain(|binding| {
+            let Some((old_owner, new_owner)) = transfers.get(&binding.asset) else {
+                return true;
+            };
+            if binding.organization != *old_owner {
+                return true;
+            }
+            let mut moved = binding.clone();
+            moved.organization = *new_owner;
+            carried_labels.push(moved);
+            false
+        });
+        next.asset_labels.extend(carried_labels);
+        next.asset_labels
+            .sort_by(|a, b| (a.organization, &a.label).cmp(&(b.organization, &b.label)));
+
         for binding in bindings {
             validate_binding(binding, &next.assets, known, after)?;
         }
@@ -403,7 +604,75 @@ impl AssetRegistry {
         for binding in &next.bindings {
             validate_binding(binding, &next.assets, known, after)?;
         }
+        for binding in &next.asset_labels {
+            validate_asset_label(binding, &next.assets, known)?;
+        }
+        for binding in &next.contract_labels {
+            validate_contract_label(binding, known, after)?;
+        }
         *self = next;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn remap_organization(
+        &mut self,
+        source: OrganizationId,
+        successor: OrganizationId,
+        tick: Tick,
+        cause: &str,
+        operation_boundary: u64,
+        before: &Economy,
+        after: &Economy,
+        known: &BTreeSet<OrganizationId>,
+    ) -> Result<(), AssetError> {
+        if !known.contains(&source) || !known.contains(&successor) {
+            return Err(AssetError::UnknownOrganization);
+        }
+        if source == successor {
+            return Err(AssetError::InvalidState);
+        }
+        if !valid_token(cause, 256) {
+            return Err(AssetError::Malformed("ownership cause"));
+        }
+        self.validate(known, before)?;
+        let mut next = self.clone();
+        let mut contract_labels = Vec::new();
+        next.contract_labels.retain(|binding| {
+            if binding.organization != source {
+                return true;
+            }
+            let mut moved = binding.clone();
+            moved.organization = successor;
+            contract_labels.push(moved);
+            false
+        });
+        let changes: Vec<_> = next
+            .assets
+            .values()
+            .filter(|asset| asset.owner == source)
+            .map(|asset| OwnershipChange {
+                asset: asset.id.clone(),
+                expected_owner: source,
+                new_owner: successor,
+                tick,
+                cause: cause.to_owned(),
+                operation_boundary,
+            })
+            .collect();
+        // Keep this operation atomic while reusing the established ownership-history and combined-binding remap.
+        let mut with_no_contract_labels = next.clone();
+        with_no_contract_labels.contract_labels.clear();
+        with_no_contract_labels.remap_batch(&changes, &[], before, after, known)?;
+        with_no_contract_labels.contract_labels = next.contract_labels;
+        with_no_contract_labels
+            .contract_labels
+            .extend(contract_labels);
+        with_no_contract_labels
+            .contract_labels
+            .sort_by(|a, b| (a.organization, &a.label).cmp(&(b.organization, &b.label)));
+        with_no_contract_labels.validate(known, after)?;
+        *self = with_no_contract_labels;
         Ok(())
     }
     pub fn from_json_with_context(
@@ -432,6 +701,12 @@ impl AssetRegistry {
         }
         for binding in &self.bindings {
             validate_binding(binding, &self.assets, known, economy)?;
+        }
+        for binding in &self.asset_labels {
+            validate_asset_label(binding, &self.assets, known)?;
+        }
+        for binding in &self.contract_labels {
+            validate_contract_label(binding, known, economy)?;
         }
         Ok(())
     }
@@ -474,9 +749,12 @@ impl AssetRegistry {
         if max_seq >= self.next_sequence || self.next_sequence != expected_next {
             return Err(AssetError::InvalidState);
         }
-        let mut binding_keys = BTreeSet::new();
+        let mut combined_binding_keys = BTreeSet::new();
+        let mut asset_label_keys = BTreeSet::new();
+        let mut contract_label_keys = BTreeSet::new();
         for binding in &self.bindings {
-            if !binding_keys.insert((binding.organization, binding.label.clone())) {
+            let key = (binding.organization, binding.label.clone());
+            if !combined_binding_keys.insert(key) {
                 return Err(AssetError::Duplicate);
             }
             if !valid_token(&binding.label, 128) {
@@ -489,6 +767,38 @@ impl AssetRegistry {
             if asset.owner != binding.organization {
                 return Err(AssetError::InvalidState);
             }
+        }
+        for binding in &self.asset_labels {
+            if !asset_label_keys.insert((binding.organization, binding.label.clone())) {
+                return Err(AssetError::Duplicate);
+            }
+            if !valid_token(&binding.label, 128)
+                || self
+                    .assets
+                    .get(&binding.asset)
+                    .is_none_or(|asset| asset.owner != binding.organization)
+            {
+                return Err(AssetError::InvalidState);
+            }
+        }
+        for binding in &self.contract_labels {
+            if !contract_label_keys.insert((binding.organization, binding.label.clone())) {
+                return Err(AssetError::Duplicate);
+            }
+            if !valid_token(&binding.label, 128) {
+                return Err(AssetError::Malformed("binding label"));
+            }
+        }
+        if self
+            .asset_labels
+            .windows(2)
+            .any(|w| (w[0].organization, &w[0].label) >= (w[1].organization, &w[1].label))
+            || self
+                .contract_labels
+                .windows(2)
+                .any(|w| (w[0].organization, &w[0].label) >= (w[1].organization, &w[1].label))
+        {
+            return Err(AssetError::InvalidState);
         }
         Ok(())
     }
