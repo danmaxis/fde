@@ -4,6 +4,7 @@
 
 Code baseline: `7489b1b`; repository baseline: `ab7141b` on `master`.
 Verified G08-L1 implementation commit: `462e0fe`.
+Verified G08-L2 commits: `a779ea1` (exact scopes) and `4892231` (World integration).
 This is the current resumable plan. The [implementation ledger](../../IMPLEMENTATION.md)
 preserves earlier decisions and verification history; its last recovery assignments
 predate the completed recovery recorded below and are not active worker assignments.
@@ -41,25 +42,28 @@ The original specification remains under [FDE v0.2](../../FDE_Documentacao_v0.2/
 - [x] Standalone canonical asset registry and explicit real-contract bindings, with atomic remaps and validated ingress.
 - [x] G08-L1: historical case-office keys survive merger/dissolution chains;
   findings and restoration resolve current offices without rewriting original audit identity.
+- [x] G08-L2: paid legal history survives novation; exact, explicit successor
+  authority and lifecycle-boundary corroboration preserve operational provenance.
 
 The rules-history and standalone registry items are recovered prerequisites,
-**not full lifecycle integration**. L1 closes only the case-office slice.
+**not full lifecycle integration**. L1 and L2 close only the case-office and
+legal-history/authority slices.
 Simple World account/member mergers and dissolution-to-successor exist, but their
 complete acceptance packet remains open. Asset/contract labels are still refused
 by the current World lifecycle path; the standalone registry is not wired into it.
 
 ## Remaining G08 plan
 
-**G08-L1 is coordinator-verified; G08-L2 is next.** GPT-6 Luna workers used
-disjoint production/test ownership and independent read-only review. All workers
-have finished and released their files. No worker is active. Accepting this
-bounded slice does not accept G08 or unblock G07.
+**G08-L1 and G08-L2 are coordinator-verified; G08-L3 is next.** Production and
+test ownership has been released. Independent review recommended accepting the
+corrected L2 slice, and coordinator workspace/release verification passed.
+G08 remains open; G07 remains blocked.
 
 | ID | Status | Work and required proof |
 | --- | --- | --- |
 | G08-L1 | Verified slice | Original case-office keys retained through merge/dissolution chains; suspended, guilty-ended and restored history, post-transfer guilt/innocence/appeal, scoped restoration, rollback and JSON ingress covered. See evidence below. |
-| G08-L2 | Ready — next | Preserve historical legal-cost receipts and bindings through account novation. Define and implement operational authority succession; a dissolved source must not retain unchecked operational authority. Test paid historical costs and post-transfer case operations. |
-| G08-L3 | Pending | Integrate canonical assets and real contract references into World transformations. Preserve actual accounts, locations, reservations, cargo, escrow and liabilities; reject ambiguous local-label collisions atomically. Support necessary asset-only and contract-only references rather than inferring IDs from labels. |
+| G08-L2 | Verified slice | Paid history survives novation; exact explicit successor scope, same-tick phase witnesses, rollback, ingress and bounded v1 migration verified. See final evidence below. |
+| G08-L3 | Ready — next | Integrate canonical assets and real contract references into World transformations. Preserve actual accounts, locations, reservations, cargo, escrow and liabilities; reject ambiguous local-label collisions atomically. Support necessary asset-only and contract-only references rather than inferring IDs from labels. |
 | G08-L4 | Pending | Compose formation, splits and internal groups with real people/resources/offices/relations and explicit lifecycle capability policies. No invented native faction materialization. |
 | G08-O1 | Pending | Execute operational actions using actual local accounts and eligible personnel, authority, vehicle/facility/schedule bottlenecks. Assessment must not spend resources; successful execution must pay actual costs. |
 | G08-O2 | Pending | Compose strategic conflicts with validated achievable capacity and real resource costs for both parties. Test insufficient-funds rollback, capability limits and duplicate resolution. |
@@ -175,8 +179,8 @@ Decisions and remaining limits:
   coherently rewritten snapshot. Legacy World snapshots with office transfers
   but without received-office provenance have no migration implemented here;
   persistence compatibility/versioning still needs G07 review.
-- L2 paid legal history and operational authority succession remain unresolved;
-  the tests intentionally do not grant a dissolved source authority by inference.
+- At L1 acceptance, L2 paid legal history and authority succession remained
+  unresolved; the L1 tests did not grant a dissolved source authority by inference.
 - G08 remains open for L2–L4 and operational/conflict composition. After explicit
   authorization, `ebad6c5` records the commit-permission update and `462e0fe`
   records the verified L1 implementation/tests. No push was requested or performed.
@@ -191,6 +195,205 @@ receipt/binding identity and ledger evidence, disable dissolved-source operation
 and require explicit competency/jurisdiction authority for successor operations.
 Account ownership alone must not confer legal powers. No L2 code or acceptance
 is claimed by this audit.
+
+### G08-L2 implementation and review history
+
+Coordinator reproduced the new repository regressions with:
+
+```sh
+cargo test -p fde-core --test world_legal_lifecycle
+```
+
+Before production changes: **0 passed, 4 failed**. Paid legal history blocked a
+real lifecycle transfer with `InvalidBinding`; dissolved-source case reporting,
+order issuance and order execution were incorrectly accepted. Logs:
+`/tmp/opencode/fde-l2-tests-red.log` and
+`/tmp/opencode/fde-l2-coordinator-red.log`.
+
+Approved bounded contract:
+
+- Original legal grants, account bindings, filings, orders and paid receipts keep
+  their historical identities. Successor settlement accounts must be explicitly
+  bound; no account is guessed or binding rewritten.
+- `LifecycleRequest.authority_successions` is empty by default. Explicit ordered
+  competency/jurisdiction pairs may pass to the specified successor only when
+  the source held those exact powers before the transformation. Neither stock,
+  offices, staffing nor organizational ownership implies legal authority.
+- Exact scalar authority scopes supplement historical Justice grants; they must
+  not create new Cartesian-product combinations when organizations hold different
+  competencies in different jurisdictions. World validates their journal origin.
+- World legal uses retain their lifecycle sequence so same-tick transformations
+  cannot retroactively authorize an operation. Dissolved authorities cannot
+  perform new operations, while old receipts and orders retain real provenance.
+- Legal staffing/capacity remains separate. Succession cannot manufacture staff
+  capacity or resources, and failed operations roll back their audit metadata too.
+
+Disjoint implementation ownership was `world/cases.rs` and `world/lifecycle.rs`
+for the production worker; `justice.rs` and new `tests/justice_authority_scopes.rs`
+for the shared-contract worker; and new `tests/world_legal_lifecycle.rs` for the
+integration-test worker. Coordinator retained root integration, adversarial
+coverage, progress and acceptance. Those submissions were not gate acceptance.
+
+The shared Justice contract was submitted and independently inspected by the
+coordinator. Four exact-scope tests (including a coordinator-added scoped
+judgment/history case) and all twelve existing Justice tests passed in
+`/tmp/opencode/fde-l2-justice-coordinator.log`.
+
+Further observed coordinator regressions in `tests/world_cases.rs`:
+
+- Equal same-tick legal costs could exchange their actual ledger receipt IDs
+  (`/tmp/opencode/fde-l2-receipt-identity-red.log`).
+- A pre-dissolved bootstrap authority could still issue orders without a World
+  lifecycle journal (`/tmp/opencode/fde-l2-bootstrap-red.log`).
+- An appeal by a different active court invalidated the original judge's finding
+  provenance (`/tmp/opencode/fde-l2-appeal-authority-red.log`).
+- Valid preexisting uncosted case history could no longer enter through
+  `World::new` (`/tmp/opencode/fde-l2-bootstrap-history-red.log`).
+- A pre-dissolution sequence could authorize an order dated after dissolution,
+  or a same-tick stamp could rewrite its original issuer
+  (`/tmp/opencode/fde-l2-authority-timing-red.log` and
+  `/tmp/opencode/fde-l2-authority-stamp-red.log`).
+
+Each targeted command failed **0 passed, 1 failed** before its correction. These
+findings required correction before final acceptance. The coordinator
+owns the new `world.rs` bootstrap initialization hook and explicit snapshot
+schema v2 dispatch. Unambiguous v1 legal snapshots will migrate with checked
+ledger/provenance reconstruction; snapshots whose lifecycle ordering cannot be
+recovered must fail rather than invent an authority sequence. New-format audit
+metadata cannot be discarded by merely claiming the old schema version.
+
+The first coordinator rerun after wiring schema-v2 dispatch stopped at `E0599`
+for the not-yet-submitted `migrate_legacy_legal_history` hook. This temporary
+cross-file integration blocker is not counted as a test result or final-tree
+verification (`/tmp/opencode/fde-l2-coordinator-review-cases.log`).
+
+Production subsequently submitted the bootstrap and migration hooks, exact
+finding-filing links, typed legal-use/order/binding/settlement audit markers and
+authority-sequence timing checks. Coordinator narrow verification passed 25
+World case tests, 4 exact-scope tests, 13 lifecycle tests and 11 rules-history
+tests. Two legacy compatibility fixtures still contained v2-only order-audit
+fields/markers; the test worker compared the actual `e66ffc7` v1 structures and
+corrected only that projection, retaining all migration assertions.
+
+Coordinator `bash scripts/verify.sh` initially stopped at formatting differences
+in two new test files. Style-only patch corrections retained every assertion;
+the rerun passed **283 workspace tests and 253 core-only tests**, formatting,
+strict workspace/all-target Clippy and transitive core dependency audit.
+Release verification passed **46 tests** across `world_cases`,
+`world_legal_lifecycle` and `justice_authority_scopes`. Logs:
+`/tmp/opencode/fde-l2-final-verification.log` and
+`/tmp/opencode/fde-l2-release-verification.log`. At that run final independent
+review was pending; those passing runs did not accept G08.
+
+Final independent review **held acceptance** after an external harness rewrote
+a successor order's issuer, sequence, audit row and mirrored history marker to
+claim pre-transfer source authority. The unchanged lifecycle entry did not yet
+corroborate that claim. Coordinator added the order repro and analogous filing
+and execution regressions to `tests/world_cases.rs` and ran:
+
+```sh
+cargo test -p fde-core --test world_cases lifecycle_boundary_rejects_coordinated_same_tick
+```
+
+Observed: **0 passed, 3 failed** with acceptance of the forged snapshots. Log:
+`/tmp/opencode/fde-l2-coordinated-authority-red.log`. Earlier green totals are not
+final acceptance evidence. Correction will capture actual pre-transformation
+order-ID, filing-count, effect-count and execution-input boundaries in each
+lifecycle entry, then constrain legal-use phases against those independent
+boundary records. This is internal consistency checking, not authentication of
+a wholly coherently rewritten canonical state.
+
+### G08-L2 coordinator acceptance evidence
+
+The corrected journal captures pre-transformation order IDs, per-case filing
+counts, effect counts, order-input IDs and legal-binding keys. Legal uses must
+fall between the prior and next lifecycle boundaries, even when all operations
+share one tick. Independent final review reran the original external forgery
+harness and recommended accepting this bounded slice. Coordinator independently
+reran it and observed **`REJECTED: InvalidLegalOrder`**.
+
+Changed files:
+
+- `crates/fde-core/src/justice.rs`: exact scalar `AuthorityScope` and validated
+  historical authorization without Cartesian-product scope expansion.
+- `crates/fde-core/src/world.rs`: schema-v2 dispatch, checked v1 migration and
+  bootstrap initialization for preexisting valid uncosted legal history.
+- `crates/fde-core/src/world/cases.rs`: historical binding/receipt validation,
+  current authority checks, exact finding-filing identity and typed operation audits.
+- `crates/fde-core/src/world/lifecycle.rs`: opt-in authority succession, effective
+  scope replay and independent pre-transformation legal-operation boundaries.
+- `crates/fde-core/tests/justice_authority_scopes.rs`: 4 new exact-scope tests.
+- `crates/fde-core/tests/world_legal_lifecycle.rs`: 17 new composed/migration tests.
+- `crates/fde-core/tests/world_cases.rs`: 9 additional coordinator regressions.
+- `docs/progress/plan.md`: current results, next slice and remaining limits.
+
+Final coordinator commands:
+
+```sh
+bash scripts/verify.sh
+cargo test -p fde-core --release --test world_legal_lifecycle --test world_cases --test justice_authority_scopes --test world_lifecycle_merge --test world_rules_history
+cargo run --offline --manifest-path /tmp/opencode/fde-l2-final-world-audit/Cargo.toml
+git diff --check
+```
+
+Observed after the boundary correction and server restart:
+
+- **286 workspace tests and 256 core-only tests passed, zero failures.**
+- Formatting, strict workspace/all-target Clippy and transitive core dependency
+  audit passed in that same run.
+- **73 release tests passed** across the five listed case, authority, lifecycle
+  and rules-history targets.
+- The three coordinated same-tick reattribution regressions pass, and the
+  independent external harness rejects its formerly accepted order forgery.
+- The v1 headless fixture explicitly omits all new journal watermark keys;
+  successful migration therefore exercises the actual zero/empty defaults.
+- No existing assertion was weakened. Original specifications/archives,
+  dependency manifests and lockfile were not changed.
+
+Logs: `/tmp/opencode/fde-l2-final-verification.log`,
+`/tmp/opencode/fde-l2-release-verification.log`, and
+`/tmp/opencode/fde-l2-external-audit-final.log`. Runs interrupted by the server
+restart were rerun to completion and are not treated as passing evidence.
+
+Decisions and known limits:
+
+- New Worlds serialize as **schema v2**. Unambiguous v1 legal history with no
+  lifecycle changes migrates using checked original grants, ownership/debit
+  evidence and recorded host confirmations; old identities and ledger entries
+  remain intact. Headless v1 journals without legal history also migrate.
+- V1 legal history mixed with lifecycle transformations, ambiguous ownership or
+  debit evidence, and deferred/rejected order inputs lacking a recorded executor
+  are rejected rather than assigned invented provenance. Wider compatibility
+  remains a G07 persistence concern.
+- Historical grants and paid receipts are not rewritten. Successor powers must
+  be explicitly selected under both organizations' governance approval; successor
+  payment accounts must be explicitly bound. Staff/capacity is never created by
+  a grant, and dissolved authorities cannot perform new legal operations.
+- Boundary corroboration proves internal ordering consistency, not authenticity
+  of an entirely coherently rewritten snapshot. External trust and input-log
+  authenticity remain host/runtime responsibilities.
+- L3 canonical asset/contract integration, L4 transformations and O1/O2 operational
+  composition remain open. G08 is not accepted; G07/G17 remain blocked.
+- Verified implementation is committed locally as `a779ea1` and `4892231`;
+  the latter records the schema-v2 breaking change explicitly. No push was
+  requested or performed.
+
+### G08-L3 reconnaissance (read-only)
+
+The existing `AssetRegistry::Binding` requires both a canonical asset and a real
+contract. It cannot represent independent asset-only or contract-only label
+bindings, while institutional asset/contract labels live in separate namespaces.
+L3 must settle that explicit reference representation before World integration;
+labels must never be parsed into canonical IDs. World still has no registry field
+and deliberately refuses source labels during lifecycle operations.
+
+Suggested disjoint ownership after L2 freezes: standalone reference model and
+asset tests; World registry persistence/validation plus lifecycle integration;
+new composed asset/lifecycle regressions. Preserve account IDs and compare the
+complete economy state, allowing only authorized ownership/history changes:
+reservations, cargo, escrow, real contracts and liabilities must survive. Reject
+unmapped labels, stale references and successor collisions atomically. No L3
+implementation or acceptance is claimed by this reconnaissance.
 
 ## Baseline verification (historical)
 
