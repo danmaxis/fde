@@ -222,6 +222,7 @@ fn legacy_v1_snapshot(world: &World) -> serde_json::Value {
                 "case_filing_lengths",
                 "justice_effect_length",
                 "existing_order_input_ids",
+                "existing_internal_group_ids",
                 "existing_legal_bindings",
             ] {
                 entry.as_object_mut().unwrap().remove(field);
@@ -924,6 +925,7 @@ fn schema_v1_headless_world_with_lifecycle_journal_migrates_when_no_legal_histor
         "case_filing_lengths",
         "justice_effect_length",
         "existing_order_input_ids",
+        "existing_internal_group_ids",
         "existing_legal_bindings",
     ] {
         assert!(legacy["lifecycle_journal"][0].get(field).is_none());

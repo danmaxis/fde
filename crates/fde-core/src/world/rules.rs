@@ -19,6 +19,50 @@ pub struct RulesSnapshot {
     pub actors: std::collections::BTreeMap<fde_types::PersonId, ActorBinding>,
     pub bindings: Vec<ActionBinding>,
     pub lifecycle_policy: LifecyclePolicy,
+    /// Group identities already present when this rules revision was captured.
+    #[serde(default)]
+    pub existing_internal_group_ids: std::collections::BTreeSet<u64>,
+}
+
+// A typed wire preserves JSON's numeric-ID map-key decoding; flattening an
+// arbitrary snapshot through Serde content loses that decoding for actor IDs.
+#[derive(Deserialize)]
+struct RulesSnapshotWire {
+    revision: u64,
+    captured_at: fde_types::Tick,
+    ledger_boundary: u64,
+    ownership_sequence: u64,
+    actions: ActionTemplateConfig,
+    decisions: DecisionConfig,
+    actors: std::collections::BTreeMap<fde_types::PersonId, ActorBinding>,
+    bindings: Vec<ActionBinding>,
+    lifecycle_policy: LifecyclePolicy,
+    #[serde(default, deserialize_with = "super::explicit_group_ids")]
+    existing_internal_group_ids: Option<std::collections::BTreeSet<u64>>,
+}
+
+pub(super) fn deserialize_rules_history<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<super::GroupWitnessWire<RulesSnapshot>>, D::Error> {
+    let records = Vec::<RulesSnapshotWire>::deserialize(deserializer)?;
+    Ok(records
+        .into_iter()
+        .map(|record| super::GroupWitnessWire {
+            existing_internal_group_ids: record.existing_internal_group_ids,
+            state: RulesSnapshot {
+                revision: record.revision,
+                captured_at: record.captured_at,
+                ledger_boundary: record.ledger_boundary,
+                ownership_sequence: record.ownership_sequence,
+                actions: record.actions,
+                decisions: record.decisions,
+                actors: record.actors,
+                bindings: record.bindings,
+                lifecycle_policy: record.lifecycle_policy,
+                existing_internal_group_ids: std::collections::BTreeSet::new(),
+            },
+        })
+        .collect())
 }
 
 impl World {
@@ -41,6 +85,12 @@ impl World {
             actors: self.actors.clone(),
             bindings: self.bindings.clone(),
             lifecycle_policy: self.lifecycle_policy.clone(),
+            existing_internal_group_ids: self
+                .institutions
+                .internal_groups
+                .keys()
+                .copied()
+                .collect(),
         };
         if let Some(last) = self.rules_history.last()
             && snapshot.revision <= last.revision
@@ -58,6 +108,24 @@ impl World {
             .ok_or(WorldError::InvalidConfiguration)
     }
 
+    pub(super) fn internal_group_id_matches_rules_revision(&self, id: u64, revision: u64) -> bool {
+        let Some(index) = self
+            .rules_history
+            .iter()
+            .position(|snapshot| snapshot.revision == revision)
+        else {
+            return false;
+        };
+        let existed_at_capture = self.rules_history[index]
+            .existing_internal_group_ids
+            .contains(&id);
+        let existed_before_next = self.rules_history.get(index + 1).map_or_else(
+            || self.institutions.internal_groups.contains_key(&id),
+            |snapshot| snapshot.existing_internal_group_ids.contains(&id),
+        );
+        !existed_at_capture && existed_before_next
+    }
+
     pub(super) fn validate_rules_history(&self) -> Result<(), WorldError> {
         if self.rules_history.is_empty()
             || self
@@ -72,6 +140,9 @@ impl World {
                 pair[0].captured_at > pair[1].captured_at
                     || pair[0].ledger_boundary > pair[1].ledger_boundary
                     || pair[0].ownership_sequence > pair[1].ownership_sequence
+                    || !pair[0]
+                        .existing_internal_group_ids
+                        .is_subset(&pair[1].existing_internal_group_ids)
             })
             || self.rules_history.last().is_none_or(|last| {
                 last.revision != self.rules_revision
@@ -95,6 +166,10 @@ impl World {
                 .map_err(|_| WorldError::InvalidConfiguration)?;
             snapshot.lifecycle_policy.validate()?;
             if snapshot.captured_at > self.tick
+                || snapshot
+                    .existing_internal_group_ids
+                    .iter()
+                    .any(|id| !self.institutions.internal_groups.contains_key(id))
                 || snapshot.ledger_boundary
                     > self.economy.ledger.last().map_or(0, |entry| entry.id.0)
                 || snapshot.ownership_sequence

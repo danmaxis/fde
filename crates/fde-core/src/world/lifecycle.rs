@@ -140,6 +140,9 @@ pub struct LifecycleJournalEntry {
     pub justice_effect_length: usize,
     #[serde(default)]
     pub existing_order_input_ids: BTreeSet<String>,
+    /// Group identities present before this transformation, including bootstrap groups.
+    #[serde(default)]
+    pub existing_internal_group_ids: BTreeSet<u64>,
     /// Canonical (authority, stage code, resource, account) keys already
     /// bound before this transformation.
     #[serde(default)]
@@ -272,6 +275,30 @@ impl World {
                 self.lifecycle_journal[index]
                     .existing_order_input_ids
                     .contains(input_id)
+            },
+        );
+        !existed_before && existed_before_next
+    }
+
+    pub(super) fn internal_group_id_matches_lifecycle_sequence(
+        &self,
+        id: u64,
+        sequence: u64,
+    ) -> bool {
+        let Some((prior, next)) = self.authority_phase_bounds(sequence) else {
+            return false;
+        };
+        let existed_before = prior.is_some_and(|index| {
+            self.lifecycle_journal[index]
+                .existing_internal_group_ids
+                .contains(&id)
+        });
+        let existed_before_next = next.map_or_else(
+            || self.institutions.internal_groups.contains_key(&id),
+            |index| {
+                self.lifecycle_journal[index]
+                    .existing_internal_group_ids
+                    .contains(&id)
             },
         );
         !existed_before && existed_before_next
@@ -581,6 +608,7 @@ impl World {
                 .collect();
             let justice_effect_length = w.justice.effects.len();
             let existing_order_input_ids = w.legal_order_input_ids();
+            let existing_internal_group_ids = w.institutions.internal_groups.keys().copied().collect();
             let existing_legal_bindings = w.legal_binding_witnesses();
             let source_accounts: Vec<_> = w.economy.accounts.values().filter(|a| a.owner == AccountOwner::Organization(request.source)).map(|a| (a.id, a.owner)).collect();
             let (transferred_asset_ids, transferred_asset_labels, transferred_contract_labels) = w.capture_asset_transfer_evidence(request.source);
@@ -648,7 +676,7 @@ impl World {
             let rules_revision_before = w.rules_revision;
             w.rules_revision = w.rules_revision.checked_add(1).ok_or(WorldError::Overflow)?;
             let seq = u64::try_from(w.lifecycle_journal.len()).map_err(|_| WorldError::Overflow)?.checked_add(1).ok_or(WorldError::Overflow)?;
-            w.lifecycle_journal.push(LifecycleJournalEntry { sequence: seq, operation, source: request.source, successor: request.successor, tick: w.tick, ledger_boundary, old_owners: source_accounts, transferred_asset_ids, transferred_asset_labels, transferred_contract_labels, new_owner: AccountOwner::Organization(request.successor), office_remaps, authority_successions: request.authority_successions, max_issued_order_id, case_filing_lengths, justice_effect_length, existing_order_input_ids, existing_legal_bindings, rules_revision_before, rules_revision_after: w.rules_revision, explanation: "Both organizations authorized; canonical resources and capacity checked from World state".into() });
+            w.lifecycle_journal.push(LifecycleJournalEntry { sequence: seq, operation, source: request.source, successor: request.successor, tick: w.tick, ledger_boundary, old_owners: source_accounts, transferred_asset_ids, transferred_asset_labels, transferred_contract_labels, new_owner: AccountOwner::Organization(request.successor), office_remaps, authority_successions: request.authority_successions, max_issued_order_id, case_filing_lengths, justice_effect_length, existing_order_input_ids, existing_internal_group_ids, existing_legal_bindings, rules_revision_before, rules_revision_after: w.rules_revision, explanation: "Both organizations authorized; canonical resources and capacity checked from World state".into() });
             w.capture_rules_snapshot()?;
             Ok(())
         })
@@ -677,10 +705,13 @@ impl World {
             .unwrap_or(0);
         let final_bindings = self.legal_binding_witnesses();
         let final_input_ids = self.legal_order_input_ids();
+        let final_group_ids: BTreeSet<_> =
+            self.institutions.internal_groups.keys().copied().collect();
         let mut prior_order_boundary = 0;
         let mut prior_case_lengths = BTreeMap::<String, usize>::new();
         let mut prior_effect_length = 0;
         let mut prior_input_ids = BTreeSet::new();
+        let mut prior_group_ids = BTreeSet::new();
         let mut prior_bindings = BTreeSet::new();
         for entry in &self.lifecycle_journal {
             if entry.max_issued_order_id < prior_order_boundary
@@ -692,6 +723,10 @@ impl World {
                     .iter()
                     .any(|id| !final_input_ids.contains(id))
                 || !prior_input_ids.is_subset(&entry.existing_order_input_ids)
+                || !entry
+                    .existing_internal_group_ids
+                    .is_subset(&final_group_ids)
+                || !prior_group_ids.is_subset(&entry.existing_internal_group_ids)
                 || entry
                     .existing_legal_bindings
                     .windows(2)
@@ -731,6 +766,7 @@ impl World {
             prior_case_lengths = entry.case_filing_lengths.clone();
             prior_effect_length = entry.justice_effect_length;
             prior_input_ids = entry.existing_order_input_ids.clone();
+            prior_group_ids = entry.existing_internal_group_ids.clone();
             prior_bindings = entry.existing_legal_bindings.iter().cloned().collect();
         }
         // Reconstruct office ownership before each transformation. The

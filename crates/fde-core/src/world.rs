@@ -20,6 +20,7 @@ use crate::{
 mod actions;
 mod assets;
 mod cases;
+mod groups;
 mod legal;
 mod lifecycle;
 mod movement;
@@ -27,6 +28,7 @@ mod rules;
 use actions::PendingAction;
 pub use actions::{ActionBinding, ActionOutcome, ActorBinding, Provision, SettlementReceipt};
 pub use cases::{CaseCostReceipt, OrderExecutionInput, WorldConfirmation};
+pub use groups::{InternalGroupFormationRequest, InternalGroupReceipt};
 use legal::StatusStore;
 pub use legal::{LifeChange, StatusObservation};
 pub use lifecycle::{LifecycleJournalEntry, LifecycleOperation, LifecyclePolicy, LifecycleRequest};
@@ -127,13 +129,80 @@ struct WorldWire {
     cases: cases::PrivateWorldCaseState,
     movement: MovementStore,
     lifecycle_policy: LifecyclePolicy,
-    lifecycle_journal: Vec<LifecycleJournalEntry>,
-    rules_history: Vec<RulesSnapshot>,
+    lifecycle_journal: Vec<GroupWitnessWire<LifecycleJournalEntry>>,
+    #[serde(deserialize_with = "rules::deserialize_rules_history")]
+    rules_history: Vec<GroupWitnessWire<RulesSnapshot>>,
+}
+
+/// Preserve field presence only at ingress so legacy defaults cannot erase
+/// witnesses required by newer World-authored group receipts.
+#[derive(Deserialize)]
+struct GroupWitnessWire<T> {
+    #[serde(default, deserialize_with = "explicit_group_ids")]
+    existing_internal_group_ids: Option<std::collections::BTreeSet<u64>>,
+    #[serde(flatten)]
+    state: T,
+}
+
+fn explicit_group_ids<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<std::collections::BTreeSet<u64>>, D::Error> {
+    std::collections::BTreeSet::deserialize(deserializer).map(Some)
 }
 
 impl<'de> Deserialize<'de> for World {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let wire = WorldWire::deserialize(deserializer)?;
+        let mut wire = WorldWire::deserialize(deserializer)?;
+        let has_group_receipts = wire
+            .institutions
+            .history
+            .iter()
+            .chain(
+                wire.institutions
+                    .internal_groups
+                    .values()
+                    .flat_map(|group| &group.history),
+            )
+            .any(|entry| entry.starts_with("world_internal_group_created:"));
+        if has_group_receipts
+            && (wire
+                .lifecycle_journal
+                .iter()
+                .any(|entry| entry.existing_internal_group_ids.is_none())
+                || wire
+                    .rules_history
+                    .iter()
+                    .any(|entry| entry.existing_internal_group_ids.is_none()))
+        {
+            return Err(serde::de::Error::custom(
+                "World group receipts require explicit phase witnesses",
+            ));
+        }
+        let bootstrap_groups: std::collections::BTreeSet<_> =
+            wire.institutions.internal_groups.keys().copied().collect();
+        wire.status
+            .prepare_group_witnesses(&bootstrap_groups, has_group_receipts)
+            .map_err(serde::de::Error::custom)?;
+        let lifecycle_journal = wire
+            .lifecycle_journal
+            .into_iter()
+            .map(|mut entry| {
+                entry.state.existing_internal_group_ids = entry
+                    .existing_internal_group_ids
+                    .unwrap_or_else(|| bootstrap_groups.clone());
+                entry.state
+            })
+            .collect();
+        let rules_history = wire
+            .rules_history
+            .into_iter()
+            .map(|mut entry| {
+                entry.state.existing_internal_group_ids = entry
+                    .existing_internal_group_ids
+                    .unwrap_or_else(|| bootstrap_groups.clone());
+                entry.state
+            })
+            .collect();
         let schema_version = wire.schema_version;
         let has_assets = wire.assets.is_some();
         let has_asset_bootstrap = wire.asset_bootstrap.is_some();
@@ -160,8 +229,8 @@ impl<'de> Deserialize<'de> for World {
             cases: wire.cases,
             movement: wire.movement,
             lifecycle_policy: wire.lifecycle_policy,
-            lifecycle_journal: wire.lifecycle_journal,
-            rules_history: wire.rules_history,
+            lifecycle_journal,
+            rules_history,
         };
         if world.schema_version == 1 {
             world
@@ -430,6 +499,7 @@ impl World {
         self.validate_cases()?;
         self.validate_movement()?;
         self.validate_lifecycle()?;
+        self.validate_internal_groups()?;
         self.validate_rules_history()?;
         self.validate_actions()
     }

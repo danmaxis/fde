@@ -35,6 +35,8 @@ pub struct StatusObservation {
 struct StatusEvent {
     input_id: String,
     changed: bool,
+    #[serde(default, deserialize_with = "super::explicit_group_ids")]
+    existing_internal_group_ids: Option<BTreeSet<u64>>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -43,7 +45,82 @@ pub(super) struct StatusStore {
     events: Vec<StatusEvent>,
 }
 
+impl StatusStore {
+    pub(super) fn prepare_group_witnesses(
+        &mut self,
+        bootstrap: &BTreeSet<u64>,
+        tracked_groups: bool,
+    ) -> Result<(), WorldError> {
+        for event in &mut self.events {
+            if event.existing_internal_group_ids.is_none() {
+                if tracked_groups {
+                    return Err(WorldError::InvalidObservation);
+                }
+                event.existing_internal_group_ids = Some(bootstrap.clone());
+            }
+        }
+        Ok(())
+    }
+}
+
 impl World {
+    pub(super) fn group_id_matches_status_history(&self, id: u64, created_at: Tick) -> bool {
+        self.status.events.iter().all(|event| {
+            let Some(groups) = &event.existing_internal_group_ids else {
+                return false;
+            };
+            let Some(input) = self.status.observations.get(&event.input_id) else {
+                return false;
+            };
+            if groups.contains(&id) {
+                created_at <= input.observed_at
+            } else {
+                input.observed_at <= created_at
+            }
+        })
+    }
+
+    pub(super) fn group_person_availability(
+        &self,
+        person: PersonId,
+        group: u64,
+        created_at: Tick,
+    ) -> Option<(bool, bool)> {
+        let current = self.people.get(&person)?;
+        let mut alive = current.life == LifeState::Alive;
+        let mut detained = matches!(current.legal_status, LegalStatus::Detained { .. });
+        for event in self
+            .status
+            .events
+            .iter()
+            .rev()
+            .filter(|event| event.changed)
+        {
+            let input = self.status.observations.get(&event.input_id)?;
+            if input.subject == person {
+                match input.change {
+                    LifeChange::Dead => alive = true,
+                    LifeChange::Detained => detained = false,
+                    LifeChange::Released => detained = true,
+                }
+            }
+        }
+        for event in self.status.events.iter().filter(|event| event.changed) {
+            let input = self.status.observations.get(&event.input_id)?;
+            let groups = event.existing_internal_group_ids.as_ref()?;
+            let before_creation = input.observed_at < created_at
+                || (input.observed_at == created_at && !groups.contains(&group));
+            if input.subject == person && before_creation {
+                match input.change {
+                    LifeChange::Dead => alive = false,
+                    LifeChange::Detained => detained = true,
+                    LifeChange::Released => detained = false,
+                }
+            }
+        }
+        Some((alive, detained))
+    }
+
     pub(super) fn status_observation(&self, input_id: &str) -> Option<&StatusObservation> {
         self.status.observations.get(input_id)
     }
@@ -94,7 +171,17 @@ impl World {
         let mut seen = BTreeSet::new();
         let mut latest = BTreeMap::<PersonId, &StatusObservation>::new();
         let mut last_tick = Tick::ZERO;
+        let final_groups: BTreeSet<_> = self.institutions.internal_groups.keys().copied().collect();
+        let mut prior_groups = BTreeSet::new();
         for event in &self.status.events {
+            let groups = event
+                .existing_internal_group_ids
+                .as_ref()
+                .ok_or(WorldError::InvalidObservation)?;
+            if !prior_groups.is_subset(groups) || !groups.is_subset(&final_groups) {
+                return Err(WorldError::InvalidObservation);
+            }
+            prior_groups = groups.clone();
             let input = self
                 .status
                 .observations
@@ -170,6 +257,8 @@ impl World {
         {
             return Err(WorldError::InvalidObservation);
         }
+        let existing_internal_group_ids =
+            Some(self.institutions.internal_groups.keys().copied().collect());
         let person = self
             .people
             .get_mut(&observation.subject)
@@ -216,6 +305,7 @@ impl World {
         self.status.events.push(StatusEvent {
             input_id: observation.input_id.clone(),
             changed,
+            existing_internal_group_ids,
         });
         self.status
             .observations
