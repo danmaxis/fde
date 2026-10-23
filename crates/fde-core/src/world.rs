@@ -1,0 +1,467 @@
+//! Validated, synchronous composition boundary for the G08 domain stores.
+//!
+//! The World is the sole owner of the canonical clock and of the subsystem
+//! stores. Subsystem fields remain public in their own modules, but are not
+//! exposed mutably through this composition boundary.
+
+use std::collections::BTreeMap;
+
+use fde_types::{OrganizationId, PersonId, Quantity, ResourceId, Tick};
+use serde::{Deserialize, Deserializer, Serialize};
+
+use crate::{
+    economy::{AccountOwner, Economy},
+    institutions::Institutions,
+    justice::Justice,
+    people::{ActionTemplateConfig, DecisionConfig, Individual},
+};
+
+mod actions;
+mod cases;
+mod legal;
+mod lifecycle;
+mod movement;
+mod rules;
+use actions::PendingAction;
+pub use actions::{ActionBinding, ActionOutcome, ActorBinding, Provision, SettlementReceipt};
+pub use cases::{CaseCostReceipt, OrderExecutionInput, WorldConfirmation};
+use legal::StatusStore;
+pub use legal::{LifeChange, StatusObservation};
+pub use lifecycle::{LifecycleJournalEntry, LifecycleOperation, LifecyclePolicy, LifecycleRequest};
+use movement::MovementStore;
+pub use movement::{
+    CurrentPosition, JourneyStatus, MovementAuthority, PositionEvent, PositionEventKind,
+    RelocationObservation, RouteAvailability, RouteObservation, TravelCost, TravelFee,
+    TravelJourney, TravelOutcome, TravelReceipt,
+};
+pub use rules::RulesSnapshot;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum WorldError {
+    InvalidPeople,
+    InvalidEconomy,
+    InvalidInstitutions,
+    InvalidJustice,
+    InvalidConfiguration,
+    MissingPerson(PersonId),
+    MissingOrganization(OrganizationId),
+    RetrogradeTick,
+    InvalidReference,
+    InvalidBinding,
+    InfeasibleAction,
+    Busy,
+    MissingPendingAction,
+    InvalidReceipt,
+    InvalidReservation,
+    ConfigurationLocked,
+    InvalidObservation,
+    InvalidCase,
+    InvalidLegalOrder,
+    ConflictingInput,
+    Institution(String),
+    Overflow,
+    Economy(crate::economy::EconomyError),
+    People(crate::people::PeopleError),
+    InvalidMovement,
+    InvalidRoute,
+    InvalidRelocation,
+    MissingJourney,
+}
+
+impl std::fmt::Display for WorldError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for WorldError {}
+
+/// Serializable composed state. The contained stores are deliberately private;
+/// callers inspect immutable references and mutate through validated methods.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct World {
+    schema_version: u32,
+    tick: Tick,
+    people: BTreeMap<PersonId, Individual>,
+    economy: Economy,
+    institutions: Institutions,
+    justice: Justice,
+    actions: ActionTemplateConfig,
+    decisions: DecisionConfig,
+    rules_revision: u64,
+    actors: BTreeMap<PersonId, ActorBinding>,
+    bindings: Vec<ActionBinding>,
+    pending: BTreeMap<PersonId, PendingAction>,
+    receipts: Vec<SettlementReceipt>,
+    next_transaction: u64,
+    status: StatusStore,
+    cases: cases::PrivateWorldCaseState,
+    movement: MovementStore,
+    lifecycle_policy: LifecyclePolicy,
+    lifecycle_journal: Vec<LifecycleJournalEntry>,
+    rules_history: Vec<RulesSnapshot>,
+}
+
+#[derive(Deserialize)]
+struct WorldWire {
+    schema_version: u32,
+    tick: Tick,
+    people: BTreeMap<PersonId, Individual>,
+    economy: Economy,
+    institutions: Institutions,
+    justice: Justice,
+    actions: ActionTemplateConfig,
+    decisions: DecisionConfig,
+    rules_revision: u64,
+    actors: BTreeMap<PersonId, ActorBinding>,
+    bindings: Vec<ActionBinding>,
+    pending: BTreeMap<PersonId, PendingAction>,
+    receipts: Vec<SettlementReceipt>,
+    next_transaction: u64,
+    status: StatusStore,
+    cases: cases::PrivateWorldCaseState,
+    movement: MovementStore,
+    lifecycle_policy: LifecyclePolicy,
+    lifecycle_journal: Vec<LifecycleJournalEntry>,
+    rules_history: Vec<RulesSnapshot>,
+}
+
+impl<'de> Deserialize<'de> for World {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = WorldWire::deserialize(deserializer)?;
+        let world = Self {
+            schema_version: wire.schema_version,
+            tick: wire.tick,
+            people: wire.people,
+            economy: wire.economy,
+            institutions: wire.institutions,
+            justice: wire.justice,
+            actions: wire.actions,
+            decisions: wire.decisions,
+            rules_revision: wire.rules_revision,
+            actors: wire.actors,
+            bindings: wire.bindings,
+            pending: wire.pending,
+            receipts: wire.receipts,
+            next_transaction: wire.next_transaction,
+            status: wire.status,
+            cases: wire.cases,
+            movement: wire.movement,
+            lifecycle_policy: wire.lifecycle_policy,
+            lifecycle_journal: wire.lifecycle_journal,
+            rules_history: wire.rules_history,
+        };
+        world.validate().map_err(serde::de::Error::custom)?;
+        Ok(world)
+    }
+}
+
+impl World {
+    pub const SCHEMA_VERSION: u32 = 1;
+
+    pub fn new(
+        tick: Tick,
+        people: BTreeMap<PersonId, Individual>,
+        economy: Economy,
+        institutions: Institutions,
+        justice: Justice,
+        actions: ActionTemplateConfig,
+        decisions: DecisionConfig,
+    ) -> Result<Self, WorldError> {
+        let mut world = Self {
+            schema_version: Self::SCHEMA_VERSION,
+            tick,
+            people,
+            economy,
+            institutions,
+            justice,
+            actions,
+            decisions,
+            rules_revision: 1,
+            actors: BTreeMap::new(),
+            bindings: Vec::new(),
+            pending: BTreeMap::new(),
+            receipts: Vec::new(),
+            next_transaction: 1,
+            status: StatusStore::default(),
+            cases: cases::PrivateWorldCaseState::default(),
+            movement: MovementStore::default(),
+            lifecycle_policy: LifecyclePolicy::default(),
+            lifecycle_journal: Vec::new(),
+            rules_history: Vec::new(),
+        };
+        world.refresh_resources()?;
+        world.capture_rules_snapshot()?;
+        world.validate()?;
+        Ok(world)
+    }
+
+    pub fn validate(&self) -> Result<(), WorldError> {
+        if self.schema_version != Self::SCHEMA_VERSION || self.rules_revision == 0 {
+            return Err(WorldError::InvalidConfiguration);
+        }
+        self.economy
+            .validate()
+            .map_err(|_| WorldError::InvalidEconomy)?;
+        self.institutions
+            .validate()
+            .map_err(|_| WorldError::InvalidInstitutions)?;
+        self.justice
+            .validate()
+            .map_err(|_| WorldError::InvalidJustice)?;
+        self.actions
+            .validate()
+            .map_err(|_| WorldError::InvalidConfiguration)?;
+        self.decisions
+            .validate()
+            .map_err(|_| WorldError::InvalidConfiguration)?;
+
+        for (id, person) in &self.people {
+            if *id != person.id {
+                return Err(WorldError::InvalidPeople);
+            }
+            person.validate().map_err(|_| WorldError::InvalidPeople)?;
+            if person.last_event_tick.is_some_and(|at| at > self.tick) {
+                return Err(WorldError::InvalidPeople);
+            }
+            if (person.activity.is_some() || person.suspended_activity.is_some())
+                && !self.pending.contains_key(id)
+            {
+                return Err(WorldError::InvalidReservation);
+            }
+            for organization in [
+                person.relations.membership,
+                person.relations.employment,
+                person.relations.protection,
+            ]
+            .into_iter()
+            .flatten()
+            .chain(person.relations.supplied_by.iter().copied())
+            {
+                if !self.institutions.organizations.contains_key(&organization) {
+                    return Err(WorldError::MissingOrganization(organization));
+                }
+            }
+            let memberships: Vec<_> = self
+                .institutions
+                .organizations
+                .values()
+                .filter(|organization| {
+                    organization
+                        .members
+                        .iter()
+                        .any(|member| member.person == *id && member.left.is_none())
+                })
+                .map(|organization| organization.id)
+                .collect();
+            if memberships.as_slice() != person.relations.membership.as_slice() {
+                return Err(WorldError::InvalidReference);
+            }
+        }
+        if self
+            .economy
+            .ledger
+            .iter()
+            .any(|entry| entry.tick > self.tick)
+        {
+            return Err(WorldError::InvalidEconomy);
+        }
+        for account in self.economy.accounts.values() {
+            match account.owner {
+                AccountOwner::Person(id) if !self.people.contains_key(&id) => {
+                    return Err(WorldError::MissingPerson(id));
+                }
+                AccountOwner::Organization(id)
+                    if !self.institutions.organizations.contains_key(&id) =>
+                {
+                    return Err(WorldError::MissingOrganization(id));
+                }
+                _ => {}
+            }
+        }
+        for event in self.economy.ownership_history.values().flatten() {
+            if event.tick > self.tick {
+                return Err(WorldError::InvalidEconomy);
+            }
+            for owner in [event.previous_owner, Some(event.new_owner)]
+                .into_iter()
+                .flatten()
+            {
+                match owner {
+                    AccountOwner::Person(id) if !self.people.contains_key(&id) => {
+                        return Err(WorldError::MissingPerson(id));
+                    }
+                    AccountOwner::Organization(id)
+                        if !self.institutions.organizations.contains_key(&id) =>
+                    {
+                        return Err(WorldError::MissingOrganization(id));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for (id, organization) in &self.institutions.organizations {
+            if *id != organization.id {
+                return Err(WorldError::InvalidReference);
+            }
+            for member in &organization.members {
+                if !self.people.contains_key(&member.person) {
+                    return Err(WorldError::MissingPerson(member.person));
+                }
+                if member.joined > self.tick || member.left.is_some_and(|at| at > self.tick) {
+                    return Err(WorldError::InvalidInstitutions);
+                }
+            }
+            for office in &organization.offices {
+                for assignment in office
+                    .titular
+                    .iter()
+                    .chain(&office.acting)
+                    .chain(&office.history)
+                {
+                    let person = self
+                        .people
+                        .get(&assignment.person)
+                        .ok_or(WorldError::MissingPerson(assignment.person))?;
+                    if assignment.start > self.tick
+                        || assignment.end.is_some_and(|at| at > self.tick)
+                        || (assignment.end.is_none()
+                            && !assignment.suspended
+                            && (person.life != crate::people::LifeState::Alive
+                                || matches!(
+                                    person.legal_status,
+                                    crate::people::LegalStatus::Detained { .. }
+                                )))
+                    {
+                        return Err(WorldError::InvalidInstitutions);
+                    }
+                }
+            }
+            if organization.resources != self.owned_resources(*id)? {
+                return Err(WorldError::InvalidEconomy);
+            }
+        }
+        for authority in &self.justice.authorities {
+            if !self
+                .institutions
+                .organizations
+                .contains_key(&authority.organization)
+            {
+                return Err(WorldError::MissingOrganization(authority.organization));
+            }
+        }
+        for case in self.justice.cases.values() {
+            if !self.people.contains_key(&case.subject) {
+                return Err(WorldError::MissingPerson(case.subject));
+            }
+        }
+        self.validate_status()?;
+        self.validate_cases()?;
+        self.validate_movement()?;
+        self.validate_lifecycle()?;
+        self.validate_rules_history()?;
+        self.validate_actions()
+    }
+
+    pub const fn tick(&self) -> Tick {
+        self.tick
+    }
+    pub const fn rules_revision(&self) -> u64 {
+        self.rules_revision
+    }
+    pub fn people(&self) -> &BTreeMap<PersonId, Individual> {
+        &self.people
+    }
+    pub fn economy(&self) -> &Economy {
+        &self.economy
+    }
+    pub fn institutions(&self) -> &Institutions {
+        &self.institutions
+    }
+    pub fn justice(&self) -> &Justice {
+        &self.justice
+    }
+    pub fn action_config(&self) -> &ActionTemplateConfig {
+        &self.actions
+    }
+    pub fn decision_config(&self) -> &DecisionConfig {
+        &self.decisions
+    }
+    pub fn lifecycle_policy(&self) -> &LifecyclePolicy {
+        &self.lifecycle_policy
+    }
+    pub fn lifecycle_journal(&self) -> &[LifecycleJournalEntry] {
+        &self.lifecycle_journal
+    }
+
+    fn owned_resources(
+        &self,
+        owner: OrganizationId,
+    ) -> Result<Vec<(ResourceId, Quantity)>, WorldError> {
+        let mut totals = BTreeMap::<ResourceId, Quantity>::new();
+        for account in self
+            .economy
+            .accounts
+            .values()
+            .filter(|account| account.owner == AccountOwner::Organization(owner))
+        {
+            for (resource, balance) in &account.balances {
+                for amount in [
+                    balance.available,
+                    balance.reserved,
+                    balance.in_transit,
+                    balance.inaccessible,
+                ] {
+                    let total = totals.entry(*resource).or_insert(Quantity::ZERO);
+                    *total = total.checked_add(amount).ok_or(WorldError::Overflow)?;
+                }
+            }
+        }
+        Ok(totals
+            .into_iter()
+            .filter(|(_, amount)| *amount != Quantity::ZERO)
+            .collect())
+    }
+
+    fn refresh_resources(&mut self) -> Result<(), WorldError> {
+        let summaries = self
+            .institutions
+            .organizations
+            .keys()
+            .map(|id| Ok((*id, self.owned_resources(*id)?)))
+            .collect::<Result<Vec<_>, WorldError>>()?;
+        for (id, resources) in summaries {
+            self.institutions
+                .organizations
+                .get_mut(&id)
+                .expect("known organization")
+                .resources = resources;
+        }
+        Ok(())
+    }
+
+    fn transaction<R>(
+        &mut self,
+        apply: impl FnOnce(&mut Self) -> Result<R, WorldError>,
+    ) -> Result<R, WorldError> {
+        self.validate()?;
+        let mut candidate = self.clone();
+        let result = apply(&mut candidate)?;
+        candidate.refresh_resources()?;
+        candidate.validate()?;
+        *self = candidate;
+        Ok(result)
+    }
+
+    /// Advance the canonical clock monotonically. Candidate validation precedes
+    /// assignment so rejected operations cannot partially mutate the World.
+    pub fn set_tick(&mut self, tick: Tick) -> Result<(), WorldError> {
+        if tick < self.tick {
+            return Err(WorldError::RetrogradeTick);
+        }
+        let mut candidate = self.clone();
+        candidate.tick = tick;
+        candidate.validate()?;
+        *self = candidate;
+        Ok(())
+    }
+}

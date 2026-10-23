@@ -1,0 +1,13 @@
+[package]
+name = "fde-environment"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+fde-types = { path = "../fde-types" }
+fde-environment-api = { path = "../fde-environment-api" }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+fde-core = { path = "../fde-core" }

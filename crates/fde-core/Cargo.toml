@@ -1,0 +1,9 @@
+[package]
+name = "fde-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+fde-types = { path = "../fde-types" }
+serde.workspace = true
+serde_json.workspace = true

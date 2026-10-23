@@ -1,0 +1,1406 @@
+//! Atomic composition of legal workflow, real legal costs, offices and orders.
+use std::collections::{BTreeMap, BTreeSet};
+
+use fde_types::{OrganizationId, PersonId, Tick};
+use serde::{Deserialize, Serialize};
+
+use super::{LifeChange, StatusObservation, World, WorldError};
+use crate::{
+    economy::{AccountId, AccountOwner, LedgerId, LedgerMovement},
+    institutions::{
+        AppealRestorationRequest, AssignmentEndReason, Eligibility, RestorationConflictPolicy,
+    },
+    justice::{
+        CapabilityConfirmation, CaseStage, ExecutionConfirmation, Finding, JusticeEffect,
+        LegalCase, OrderAction,
+    },
+    people::{LegalStatus, LifeState},
+};
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CaseCostReceipt {
+    pub effect_index: usize,
+    pub case_id: String,
+    pub authority: OrganizationId,
+    pub stage: CaseStage,
+    pub account: AccountId,
+    pub ledger_id: LedgerId,
+    pub settled_at: Tick,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum AssignmentLinkState {
+    Suspended,
+    GuiltyEnded,
+    Restored,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+struct CaseAssignmentLink {
+    case_id: String,
+    organization: OrganizationId,
+    office: fde_types::OfficeId,
+    person: PersonId,
+    started: Tick,
+    associated_at: Tick,
+    finding_effect_index: Option<usize>,
+    state: AssignmentLinkState,
+    restoration: Option<AssignmentRestoration>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RestorationKind {
+    InitialInnocence,
+    AppealReversal,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+struct AssignmentRestoration {
+    effect_index: usize,
+    at: Tick,
+    kind: RestorationKind,
+    input_id: Option<String>,
+    replacement_started: Option<Tick>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Ord, PartialOrd)]
+struct CaseFindingKey {
+    case_id: String,
+    effect_index: usize,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Ord, PartialOrd)]
+struct CaseOfficeKey {
+    case_id: String,
+    organization: OrganizationId,
+    office: fde_types::OfficeId,
+    person: PersonId,
+    started: Tick,
+    associated_at: Tick,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+struct OrderInputRecord {
+    input: OrderExecutionInput,
+    executed: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+struct LegalAccountBinding {
+    authority: OrganizationId,
+    stage: CaseStage,
+    resource: fde_types::ResourceId,
+    account: AccountId,
+}
+
+/// Private, validated World-only linkage. Justice effects themselves are never
+/// supplied by callers; this state proves their one-time World application.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub(super) struct PrivateWorldCaseState {
+    authority_accounts: Vec<LegalAccountBinding>,
+    cost_receipts: Vec<CaseCostReceipt>,
+    effect_cursor: usize,
+    assignments: Vec<CaseAssignmentLink>,
+    pending_restoration: BTreeSet<CaseFindingKey>,
+    order_inputs: BTreeMap<String, OrderInputRecord>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct OrderExecutionInput {
+    pub input_id: String,
+    pub order_id: u64,
+    pub target: PersonId,
+    pub action: OrderAction,
+    pub observed_at: Tick,
+    pub confirmation: WorldConfirmation,
+    pub source: String,
+    pub proof: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorldConfirmation {
+    Pending,
+    Rejected,
+    Confirmed,
+}
+
+fn legal_stage_order(stage: CaseStage) -> u8 {
+    match stage {
+        CaseStage::Investigating => 0,
+        CaseStage::Hearing => 1,
+        CaseStage::Appeal => 2,
+        _ => 3,
+    }
+}
+
+fn case_office_key(link: &CaseAssignmentLink) -> CaseOfficeKey {
+    CaseOfficeKey {
+        case_id: link.case_id.clone(),
+        organization: link.organization,
+        office: link.office,
+        person: link.person,
+        started: link.started,
+        associated_at: link.associated_at,
+    }
+}
+
+fn encode_world_event<T: Serialize>(kind: &str, value: &T) -> Result<String, WorldError> {
+    serde_json::to_string(value)
+        .map(|payload| format!("{kind}:{payload}"))
+        .map_err(|_| WorldError::InvalidCase)
+}
+
+impl World {
+    pub fn case_cost_receipts(&self) -> &[CaseCostReceipt] {
+        &self.cases.cost_receipts
+    }
+
+    pub fn queued_cases(&self) -> &[String] {
+        &self.justice.queue
+    }
+
+    pub fn bind_legal_account(
+        &mut self,
+        authority: OrganizationId,
+        stage: CaseStage,
+        resource: fde_types::ResourceId,
+        account: AccountId,
+    ) -> Result<(), WorldError> {
+        self.transaction(|candidate| {
+            let economic_account = candidate
+                .economy
+                .account(account)
+                .map_err(WorldError::Economy)?;
+            let (competency, configured) = match stage {
+                CaseStage::Investigating => (
+                    crate::justice::Competency::Investigate,
+                    candidate.justice.profile.investigation_cost,
+                ),
+                CaseStage::Hearing => (
+                    crate::justice::Competency::Judge,
+                    candidate.justice.profile.hearing_cost,
+                ),
+                CaseStage::Appeal => (
+                    crate::justice::Competency::Appeal,
+                    candidate.justice.profile.appeal_cost,
+                ),
+                _ => return Err(WorldError::InvalidBinding),
+            };
+            if economic_account.owner != AccountOwner::Organization(authority)
+                || !candidate
+                    .institutions
+                    .organizations
+                    .contains_key(&authority)
+                || configured.amount == fde_types::Quantity::ZERO
+                || configured.resource != resource
+                || !candidate.justice.authorities.iter().any(|grant| {
+                    grant.organization == authority && grant.competencies.contains(&competency)
+                })
+                || candidate.cases.authority_accounts.iter().any(|binding| {
+                    binding.authority == authority
+                        && binding.stage == stage
+                        && binding.resource == resource
+                })
+            {
+                return Err(WorldError::InvalidBinding);
+            }
+            candidate
+                .cases
+                .authority_accounts
+                .push(LegalAccountBinding {
+                    authority,
+                    stage,
+                    resource,
+                    account,
+                });
+            candidate.cases.authority_accounts.sort_by_key(|binding| {
+                (
+                    binding.authority,
+                    legal_stage_order(binding.stage),
+                    binding.resource,
+                )
+            });
+            Ok(())
+        })
+    }
+
+    pub fn enqueue_case(&mut self, case: LegalCase) -> Result<(), WorldError> {
+        self.transaction(|candidate| {
+            if case.opened > candidate.tick
+                || !candidate.people.contains_key(&case.subject)
+                || candidate.people[&case.subject].life != LifeState::Alive
+            {
+                return Err(WorldError::InvalidCase);
+            }
+            candidate
+                .justice
+                .enqueue(case.clone())
+                .map_err(|_| WorldError::InvalidCase)?;
+            Ok(())
+        })
+    }
+
+    /// Explicitly bind this case to pre-existing custody-suspended offices.
+    /// Case creation alone never infers which pending case caused an old arrest.
+    pub fn associate_case_offices(
+        &mut self,
+        case_id: &str,
+        organization: OrganizationId,
+        offices: &[fde_types::OfficeId],
+    ) -> Result<(), WorldError> {
+        self.transaction(|candidate| {
+            let case = candidate
+                .justice
+                .cases
+                .get(case_id)
+                .ok_or(WorldError::InvalidCase)?;
+            if offices.is_empty()
+                || offices.windows(2).any(|pair| pair[0] >= pair[1])
+                || case.opened > candidate.tick
+                || !candidate.status_was_detained_at(case.subject, candidate.tick)
+            {
+                return Err(WorldError::InvalidCase);
+            }
+            let org = candidate
+                .institutions
+                .organizations
+                .get(&organization)
+                .ok_or(WorldError::MissingOrganization(organization))?;
+            for office_id in offices {
+                let office = org
+                    .offices
+                    .iter()
+                    .find(|office| office.id == *office_id)
+                    .ok_or(WorldError::InvalidReference)?;
+                let assignment = office
+                    .titular
+                    .iter()
+                    .find(|assignment| {
+                        assignment.person == case.subject
+                            && assignment.end.is_none()
+                            && assignment.suspended
+                    })
+                    .ok_or(WorldError::InvalidCase)?;
+                let link = CaseAssignmentLink {
+                    case_id: case_id.to_owned(),
+                    organization,
+                    office: *office_id,
+                    person: case.subject,
+                    started: assignment.start,
+                    associated_at: candidate.tick,
+                    finding_effect_index: None,
+                    state: AssignmentLinkState::Suspended,
+                    restoration: None,
+                };
+                let key = case_office_key(&link);
+                if candidate.cases.assignments.iter().any(|existing| {
+                    existing.organization == organization
+                        && existing.office == *office_id
+                        && existing.person == case.subject
+                        && existing.started == assignment.start
+                        && (existing.case_id == case_id
+                            || existing.state != AssignmentLinkState::Restored)
+                }) {
+                    return Err(WorldError::InvalidCase);
+                }
+                candidate
+                    .justice
+                    .history
+                    .push(encode_world_event("world_case_office_associated", &key)?);
+                candidate.cases.assignments.push(link);
+            }
+            candidate.sort_case_office_links();
+            Ok(())
+        })
+    }
+
+    pub fn add_case_evidence(
+        &mut self,
+        case_id: &str,
+        evidence: crate::justice::Evidence,
+    ) -> Result<(), WorldError> {
+        self.transaction(|candidate| {
+            if evidence.tick > candidate.tick
+                || evidence
+                    .source
+                    .is_some_and(|source| !candidate.people.contains_key(&source))
+            {
+                return Err(WorldError::InvalidCase);
+            }
+            candidate
+                .justice
+                .add_evidence(case_id, evidence)
+                .map_err(|_| WorldError::InvalidCase)
+        })
+    }
+
+    pub fn transition_case(
+        &mut self,
+        case_id: &str,
+        to: CaseStage,
+        authority: OrganizationId,
+    ) -> Result<(), WorldError> {
+        self.transaction(|candidate| {
+            let case = candidate
+                .justice
+                .cases
+                .get(case_id)
+                .ok_or(WorldError::InvalidCase)?;
+            if case.opened > candidate.tick {
+                return Err(WorldError::InvalidCase);
+            }
+            if to == CaseStage::Investigating || to == CaseStage::Hearing {
+                candidate.require_legal_staff(authority, to, case_id)?;
+            }
+            candidate
+                .justice
+                .transition(case_id, to, authority, candidate.tick)
+                .map_err(|_| WorldError::InvalidCase)?;
+            candidate.apply_case_effects()
+        })
+    }
+
+    pub fn record_case_finding(
+        &mut self,
+        case_id: &str,
+        authority: OrganizationId,
+        finding: Finding,
+    ) -> Result<(), WorldError> {
+        self.transaction(|candidate| {
+            candidate.require_legal_staff(authority, CaseStage::Hearing, case_id)?;
+            let subject = candidate
+                .justice
+                .cases
+                .get(case_id)
+                .ok_or(WorldError::InvalidCase)?
+                .subject;
+            candidate
+                .justice
+                .record_finding(case_id, authority, finding, candidate.tick)
+                .map_err(|_| WorldError::InvalidCase)?;
+            candidate.apply_case_effects()?;
+            if !matches!(
+                candidate.people[&subject].legal_status,
+                LegalStatus::Detained { .. }
+            ) {
+                let status = match finding {
+                    Finding::Guilty => LegalStatus::Convicted { at: candidate.tick },
+                    Finding::Innocent => LegalStatus::Acquitted { at: candidate.tick },
+                };
+                candidate
+                    .people
+                    .get_mut(&subject)
+                    .unwrap()
+                    .set_legal_status(status, candidate.tick)
+                    .map_err(WorldError::People)?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn restore_case_after_appeal(
+        &mut self,
+        case_id: &str,
+        conflict_policy: RestorationConflictPolicy,
+    ) -> Result<(), WorldError> {
+        self.transaction(|candidate| {
+            let receipt = candidate
+                .justice
+                .appeal_restoration_receipt(case_id)
+                .map_err(|_| WorldError::InvalidCase)?;
+            let subject = receipt.subject();
+            let finding_effect_index = candidate.justice.effects.iter().position(|effect| matches!(effect,
+                JusticeEffect::LegalFinding { case_id: found_case, subject: found_subject, finding: Finding::Innocent, tick, .. }
+                if found_case == case_id && *found_subject == subject && *tick == receipt.finding_tick()
+            )).ok_or(WorldError::InvalidCase)?;
+            if candidate.people.get(&subject).is_none_or(|person| {
+                person.life != LifeState::Alive
+                    || matches!(person.legal_status, LegalStatus::Detained { .. })
+            }) {
+                return Err(WorldError::InvalidCase);
+            }
+            let mut by_org: BTreeMap<OrganizationId, Vec<fde_types::OfficeId>> = BTreeMap::new();
+            for link in candidate.cases.assignments.iter().filter(|link| {
+                link.case_id == case_id
+                    && link.person == subject
+                    && link.state == AssignmentLinkState::GuiltyEnded
+            }) {
+                by_org
+                    .entry(link.organization)
+                    .or_default()
+                    .push(link.office);
+            }
+            if by_org.is_empty() {
+                return Err(WorldError::InvalidCase);
+            }
+            let eligibility = candidate
+                .legal_eligibility()
+                .into_iter()
+                .find(|item| item.person == subject)
+                .ok_or(WorldError::InvalidCase)?;
+            for (org_id, mut offices) in by_org {
+                offices.sort();
+                offices.dedup();
+                let request = AppealRestorationRequest {
+                    person: subject,
+                    offices,
+                    receipt: receipt.clone(),
+                    tick: candidate.tick,
+                    eligibility: eligibility.clone(),
+                    conflict_policy,
+                };
+                candidate
+                    .institutions
+                    .organizations
+                    .get_mut(&org_id)
+                    .ok_or(WorldError::InvalidReference)?
+                    .restore_after_appeal(&request)
+                    .map_err(WorldError::Institution)?;
+                for link in candidate.cases.assignments.iter_mut().filter(|link| {
+                    link.case_id == case_id
+                        && link.organization == org_id
+                        && link.person == subject
+                        && link.state == AssignmentLinkState::GuiltyEnded
+                }) {
+                    link.state = AssignmentLinkState::Restored;
+                    link.restoration = Some(AssignmentRestoration {
+                        effect_index: finding_effect_index,
+                        at: candidate.tick,
+                        kind: RestorationKind::AppealReversal,
+                        input_id: None,
+                        replacement_started: Some(candidate.tick),
+                    });
+                    candidate.justice.history.push(encode_world_event("world_case_office_restored", &(case_office_key(link), link.restoration.clone().expect("set above")))?);
+                }
+            }
+            candidate.sort_case_office_links();
+            Ok(())
+        })
+    }
+
+    fn require_legal_staff(
+        &self,
+        authority: OrganizationId,
+        stage: CaseStage,
+        case_id: &str,
+    ) -> Result<(), WorldError> {
+        let organization = self
+            .institutions
+            .organizations
+            .get(&authority)
+            .ok_or(WorldError::MissingOrganization(authority))?;
+        let declared = organization
+            .capacities
+            .iter()
+            .find(|(name, _)| name == "legal_staff")
+            .map_or(0, |(_, capacity)| *capacity);
+        let available = organization
+            .members
+            .iter()
+            .filter(|member| {
+                member.left.is_none()
+                    && member.joined <= self.tick
+                    && self.people.get(&member.person).is_some_and(|person| {
+                        person.life == LifeState::Alive
+                            && !matches!(person.legal_status, LegalStatus::Detained { .. })
+                            && !matches!(
+                                self.current_position(member.person),
+                                Some(super::CurrentPosition::InTransit { .. })
+                            )
+                    })
+            })
+            .count() as u64;
+        let occupied = self
+            .justice
+            .cases
+            .values()
+            .filter(|case| case.id != case_id && case.stage == stage)
+            .filter(|case| {
+                case.filings
+                    .last()
+                    .is_some_and(|filing| filing.stage == stage && filing.authority == authority)
+            })
+            .count() as u64;
+        if declared == 0 || available == 0 || occupied >= declared.min(available) {
+            return Err(WorldError::InvalidCase);
+        }
+        Ok(())
+    }
+
+    fn apply_case_effects(&mut self) -> Result<(), WorldError> {
+        let start = self.cases.effect_cursor;
+        if start > self.justice.effects.len() {
+            return Err(WorldError::InvalidCase);
+        }
+        for index in start..self.justice.effects.len() {
+            let effect = self.justice.effects[index].clone();
+            match effect {
+                JusticeEffect::CaseCostIntent {
+                    case_id,
+                    authority,
+                    stage,
+                    resource,
+                    amount,
+                } => {
+                    let account = self
+                        .cases
+                        .authority_accounts
+                        .iter()
+                        .find(|binding| {
+                            binding.authority == authority
+                                && binding.stage == stage
+                                && binding.resource == resource
+                        })
+                        .map(|binding| binding.account)
+                        .ok_or(WorldError::InvalidBinding)?;
+                    if amount != fde_types::Quantity::ZERO {
+                        self.economy
+                            .consume(account, resource, amount, self.tick)
+                            .map_err(WorldError::Economy)?;
+                        let ledger = self.economy.ledger.last().ok_or(WorldError::InvalidCase)?;
+                        self.cases.cost_receipts.push(CaseCostReceipt {
+                            effect_index: index,
+                            case_id,
+                            authority,
+                            stage,
+                            account,
+                            ledger_id: ledger.id,
+                            settled_at: self.tick,
+                        });
+                    }
+                }
+                JusticeEffect::LegalFinding {
+                    case_id,
+                    subject,
+                    finding,
+                    ..
+                } => {
+                    self.apply_finding_to_offices(&case_id, subject, finding, index, None)?;
+                }
+                _ => {}
+            }
+            self.cases.effect_cursor = index + 1;
+        }
+        Ok(())
+    }
+
+    fn apply_finding_to_offices(
+        &mut self,
+        case_id: &str,
+        subject: PersonId,
+        finding: Finding,
+        effect_index: usize,
+        release_input: Option<&str>,
+    ) -> Result<(), WorldError> {
+        let alive = self
+            .people
+            .get(&subject)
+            .is_some_and(|person| person.life == LifeState::Alive);
+        if !alive {
+            return Ok(());
+        }
+        let eligibility = self.legal_eligibility();
+        if finding == Finding::Guilty {
+            // A direct guilty finding links currently active titular service to
+            // this exact finding effect. Pre-existing suspended service must
+            // have been explicitly associated by associate_case_offices.
+            for organization in self.institutions.organizations.values() {
+                for office in &organization.offices {
+                    if office
+                        .titular
+                        .iter()
+                        .any(|a| a.person == subject && a.end.is_none() && !a.suspended)
+                    {
+                        if self.cases.assignments.iter().any(|link| {
+                            link.case_id == case_id
+                                && link.organization == organization.id
+                                && link.office == office.id
+                                && link.person == subject
+                        }) {
+                            continue;
+                        }
+                        let assignment = office
+                            .titular
+                            .iter()
+                            .find(|a| a.person == subject && a.end.is_none())
+                            .expect("active holder selected");
+                        let link = CaseAssignmentLink {
+                            case_id: case_id.into(),
+                            organization: organization.id,
+                            office: office.id,
+                            person: subject,
+                            started: assignment.start,
+                            associated_at: self.tick,
+                            finding_effect_index: Some(effect_index),
+                            state: AssignmentLinkState::Suspended,
+                            restoration: None,
+                        };
+                        self.justice.history.push(encode_world_event(
+                            "world_case_office_associated",
+                            &case_office_key(&link),
+                        )?);
+                        self.cases.assignments.push(link);
+                    }
+                }
+            }
+            let mut by_org = BTreeMap::<OrganizationId, Vec<fde_types::OfficeId>>::new();
+            for link in self.cases.assignments.iter_mut().filter(|link| {
+                link.case_id == case_id
+                    && link.person == subject
+                    && link.state == AssignmentLinkState::Suspended
+            }) {
+                link.finding_effect_index = Some(effect_index);
+                by_org
+                    .entry(link.organization)
+                    .or_default()
+                    .push(link.office);
+            }
+            for (org_id, mut offices) in by_org {
+                offices.sort();
+                offices.dedup();
+                let org = self
+                    .institutions
+                    .organizations
+                    .get_mut(&org_id)
+                    .ok_or(WorldError::InvalidReference)?;
+                if org.offices.iter().any(|office| {
+                    offices.contains(&office.id)
+                        && office
+                            .titular
+                            .iter()
+                            .any(|a| a.person == subject && a.end.is_none() && !a.suspended)
+                }) {
+                    org.suspend(subject, self.tick, &eligibility)
+                        .map_err(WorldError::Institution)?;
+                }
+                org.resolve_suspension_for_offices(
+                    subject,
+                    crate::institutions::Finding::Guilty,
+                    self.tick,
+                    &eligibility,
+                    &offices,
+                )
+                .map_err(WorldError::Institution)?;
+                for link in self.cases.assignments.iter_mut().filter(|link| {
+                    link.case_id == case_id
+                        && link.organization == org_id
+                        && link.person == subject
+                        && offices.contains(&link.office)
+                        && link.state == AssignmentLinkState::Suspended
+                }) {
+                    link.state = AssignmentLinkState::GuiltyEnded;
+                }
+            }
+        } else {
+            let linked_orgs: BTreeSet<_> = self
+                .cases
+                .assignments
+                .iter()
+                .filter(|link| {
+                    link.case_id == case_id
+                        && link.person == subject
+                        && link.state == AssignmentLinkState::Suspended
+                })
+                .map(|link| link.organization)
+                .collect();
+            for link in self.cases.assignments.iter_mut().filter(|link| {
+                link.case_id == case_id
+                    && link.person == subject
+                    && link.state == AssignmentLinkState::Suspended
+            }) {
+                link.finding_effect_index = Some(effect_index);
+            }
+            if matches!(
+                self.people[&subject].legal_status,
+                LegalStatus::Detained { .. }
+            ) {
+                if !linked_orgs.is_empty() {
+                    let pending = CaseFindingKey {
+                        case_id: case_id.to_owned(),
+                        effect_index,
+                    };
+                    self.cases.pending_restoration.insert(pending.clone());
+                    self.justice
+                        .history
+                        .push(encode_world_event("world_restoration_pending", &pending)?);
+                }
+                return Ok(());
+            }
+            for org_id in linked_orgs {
+                let mut offices: Vec<_> = self
+                    .cases
+                    .assignments
+                    .iter()
+                    .filter(|link| {
+                        link.case_id == case_id
+                            && link.organization == org_id
+                            && link.person == subject
+                            && link.state == AssignmentLinkState::Suspended
+                    })
+                    .map(|link| link.office)
+                    .collect();
+                offices.sort();
+                offices.dedup();
+                let org = self
+                    .institutions
+                    .organizations
+                    .get_mut(&org_id)
+                    .ok_or(WorldError::InvalidReference)?;
+                org.resolve_suspension_for_offices(
+                    subject,
+                    crate::institutions::Finding::Innocent,
+                    self.tick,
+                    &eligibility,
+                    &offices,
+                )
+                .map_err(WorldError::Institution)?;
+                for link in self.cases.assignments.iter_mut().filter(|link| {
+                    link.case_id == case_id
+                        && link.organization == org_id
+                        && link.person == subject
+                        && link.state == AssignmentLinkState::Suspended
+                        && offices.contains(&link.office)
+                }) {
+                    link.state = AssignmentLinkState::Restored;
+                    link.restoration = Some(AssignmentRestoration {
+                        effect_index,
+                        at: self.tick,
+                        kind: RestorationKind::InitialInnocence,
+                        input_id: release_input.map(str::to_owned),
+                        replacement_started: None,
+                    });
+                    self.justice.history.push(encode_world_event(
+                        "world_case_office_restored",
+                        &(
+                            case_office_key(link),
+                            link.restoration.clone().expect("just assigned"),
+                        ),
+                    )?);
+                }
+            }
+            if let Some(input_id) = release_input {
+                self.cases.pending_restoration.remove(&CaseFindingKey {
+                    case_id: case_id.to_owned(),
+                    effect_index,
+                });
+                self.justice.history.push(encode_world_event(
+                    "world_restoration_completed",
+                    &(
+                        CaseFindingKey {
+                            case_id: case_id.to_owned(),
+                            effect_index,
+                        },
+                        input_id,
+                        self.tick,
+                    ),
+                )?);
+            }
+        }
+        self.sort_case_office_links();
+        Ok(())
+    }
+
+    pub(super) fn restore_pending_case_assignments(
+        &mut self,
+        subject: PersonId,
+        release_input: &str,
+    ) -> Result<(), WorldError> {
+        let cases: Vec<_> = self
+            .cases
+            .pending_restoration
+            .iter()
+            .filter(|key| {
+                self.justice.cases.get(&key.case_id).is_some_and(|case| {
+                    case.subject == subject && case.outcome == Some(Finding::Innocent)
+                })
+            })
+            .cloned()
+            .collect();
+        for key in cases {
+            self.apply_finding_to_offices(
+                &key.case_id,
+                subject,
+                Finding::Innocent,
+                key.effect_index,
+                Some(release_input),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn sort_case_office_links(&mut self) {
+        self.cases.assignments.sort_by_key(|link| {
+            (
+                link.case_id.clone(),
+                link.organization,
+                link.office,
+                link.person,
+                link.started,
+            )
+        });
+    }
+
+    fn legal_eligibility(&self) -> Vec<Eligibility> {
+        self.people
+            .values()
+            .map(|person| Eligibility {
+                person: person.id,
+                alive: person.life == LifeState::Alive,
+                in_custody: matches!(person.legal_status, LegalStatus::Detained { .. }),
+                skills: self
+                    .actors
+                    .get(&person.id)
+                    .map(|actor| {
+                        actor
+                            .skills
+                            .iter()
+                            .filter(|(_, level)| **level > 0)
+                            .map(|(skill, _)| skill.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                support: person
+                    .relations
+                    .membership
+                    .map(|org| (i32::from(person.reputation(org)) + 100) / 2)
+                    .unwrap_or(0),
+                member_of: person.relations.membership.into_iter().collect(),
+            })
+            .collect()
+    }
+
+    pub fn issue_legal_order(
+        &mut self,
+        issuer: OrganizationId,
+        target: PersonId,
+        action: OrderAction,
+        jurisdiction: &str,
+        expiry: Option<Tick>,
+    ) -> Result<u64, WorldError> {
+        self.transaction(|candidate| {
+            if !candidate.people.contains_key(&target) {
+                return Err(WorldError::MissingPerson(target));
+            }
+            let order = candidate
+                .justice
+                .issue_order(issuer, target, action, jurisdiction, candidate.tick, expiry)
+                .map_err(|_| WorldError::InvalidLegalOrder)?;
+            Ok(order.id)
+        })
+    }
+
+    pub fn execute_legal_order(
+        &mut self,
+        input: OrderExecutionInput,
+        executor: OrganizationId,
+    ) -> Result<bool, WorldError> {
+        if let Some(old) = self.cases.order_inputs.get(&input.input_id) {
+            return if old.input == input {
+                Ok(false)
+            } else {
+                Err(WorldError::ConflictingInput)
+            };
+        }
+        self.transaction(|candidate| {
+            if input.input_id.trim().is_empty()
+                || input.source.trim().is_empty()
+                || input.proof.trim().is_empty()
+                || input.observed_at != candidate.tick
+            {
+                return Err(WorldError::InvalidLegalOrder);
+            }
+            let order = candidate
+                .justice
+                .orders
+                .iter()
+                .find(|order| order.id == input.order_id)
+                .cloned()
+                .ok_or(WorldError::InvalidLegalOrder)?;
+            if order.target != input.target
+                || order.action != input.action
+                || order.issued > input.observed_at
+            {
+                return Err(WorldError::InvalidLegalOrder);
+            }
+            if input.confirmation != WorldConfirmation::Confirmed {
+                candidate.cases.order_inputs.insert(
+                    input.input_id.clone(),
+                    OrderInputRecord {
+                        input,
+                        executed: false,
+                    },
+                );
+                return Ok(false);
+            }
+            let capability = CapabilityConfirmation::verified(
+                order.id,
+                order.target,
+                order.action,
+                input.observed_at,
+                input.proof.clone(),
+            )
+            .map_err(|_| WorldError::InvalidLegalOrder)?;
+            candidate
+                .justice
+                .confirm_execution(
+                    &order,
+                    executor,
+                    ExecutionConfirmation::Confirmed,
+                    candidate.tick,
+                    Some(&capability),
+                )
+                .map_err(|_| WorldError::InvalidLegalOrder)?;
+            if order.action == OrderAction::Custody {
+                candidate.apply_status_inner(StatusObservation {
+                    input_id: format!("legal-order:{}", input.input_id),
+                    subject: order.target,
+                    observed_at: candidate.tick,
+                    change: LifeChange::Detained,
+                    source: input.source.clone(),
+                    proof: input.proof.clone(),
+                })?;
+            }
+            candidate.cases.order_inputs.insert(
+                input.input_id.clone(),
+                OrderInputRecord {
+                    input,
+                    executed: true,
+                },
+            );
+            candidate.apply_case_effects()?;
+            Ok(true)
+        })
+    }
+
+    pub(super) fn validate_cases(&self) -> Result<(), WorldError> {
+        if self.cases.effect_cursor != self.justice.effects.len()
+            || self
+                .cases
+                .cost_receipts
+                .windows(2)
+                .any(|pair| pair[0].effect_index >= pair[1].effect_index)
+        {
+            return Err(WorldError::InvalidCase);
+        }
+        for binding in &self.cases.authority_accounts {
+            let (competency, cost) = match binding.stage {
+                CaseStage::Investigating => (
+                    crate::justice::Competency::Investigate,
+                    self.justice.profile.investigation_cost,
+                ),
+                CaseStage::Hearing => (
+                    crate::justice::Competency::Judge,
+                    self.justice.profile.hearing_cost,
+                ),
+                CaseStage::Appeal => (
+                    crate::justice::Competency::Appeal,
+                    self.justice.profile.appeal_cost,
+                ),
+                _ => return Err(WorldError::InvalidBinding),
+            };
+            if !self
+                .institutions
+                .organizations
+                .contains_key(&binding.authority)
+                || self
+                    .economy
+                    .account(binding.account)
+                    .map_err(WorldError::Economy)?
+                    .owner
+                    != AccountOwner::Organization(binding.authority)
+                || cost.amount == fde_types::Quantity::ZERO
+                || cost.resource != binding.resource
+                || !self.justice.authorities.iter().any(|grant| {
+                    grant.organization == binding.authority
+                        && grant.competencies.contains(&competency)
+                })
+                || self
+                    .cases
+                    .authority_accounts
+                    .iter()
+                    .filter(|other| {
+                        other.authority == binding.authority
+                            && other.stage == binding.stage
+                            && other.resource == binding.resource
+                    })
+                    .count()
+                    != 1
+            {
+                return Err(WorldError::InvalidBinding);
+            }
+        }
+        if self.cases.authority_accounts.windows(2).any(|pair| {
+            (
+                pair[0].authority,
+                legal_stage_order(pair[0].stage),
+                pair[0].resource,
+            ) >= (
+                pair[1].authority,
+                legal_stage_order(pair[1].stage),
+                pair[1].resource,
+            )
+        }) {
+            return Err(WorldError::InvalidBinding);
+        }
+        for authority in &self.justice.authorities {
+            if !self
+                .institutions
+                .organizations
+                .contains_key(&authority.organization)
+            {
+                return Err(WorldError::InvalidReference);
+            }
+        }
+        for case in self.justice.cases.values() {
+            if case.opened > self.tick
+                || case.stage_since > self.tick
+                || case.evidence.iter().any(|e| {
+                    e.tick > self.tick
+                        || e.source
+                            .is_some_and(|source| !self.people.contains_key(&source))
+                })
+                || case.filings.iter().any(|filing| {
+                    filing.tick > self.tick
+                        || !self
+                            .institutions
+                            .organizations
+                            .contains_key(&filing.authority)
+                })
+            {
+                return Err(WorldError::InvalidCase);
+            }
+        }
+        for order in &self.justice.orders {
+            if order.issued > self.tick
+                || order.executed_at.is_some_and(|at| at > self.tick)
+                || !self.people.contains_key(&order.target)
+                || !self.institutions.organizations.contains_key(&order.issuer)
+                || order.executor.is_some_and(|executor| {
+                    !self.institutions.organizations.contains_key(&executor)
+                })
+            {
+                return Err(WorldError::InvalidLegalOrder);
+            }
+        }
+        let mut receipt_indices = BTreeSet::new();
+        let mut receipt_ledgers = BTreeSet::new();
+        for receipt in &self.cases.cost_receipts {
+            let effect = self
+                .justice
+                .effects
+                .get(receipt.effect_index)
+                .ok_or(WorldError::InvalidCase)?;
+            let (case_id, authority, stage, resource, amount) = match effect {
+                JusticeEffect::CaseCostIntent {
+                    case_id,
+                    authority,
+                    stage,
+                    resource,
+                    amount,
+                } => (case_id, authority, stage, resource, amount),
+                _ => return Err(WorldError::InvalidCase),
+            };
+            let entry = self
+                .economy
+                .ledger
+                .iter()
+                .find(|entry| entry.id == receipt.ledger_id)
+                .ok_or(WorldError::InvalidCase)?;
+            if !receipt_indices.insert(receipt.effect_index)
+                || !receipt_ledgers.insert(receipt.ledger_id)
+                || receipt.effect_index >= self.cases.effect_cursor
+                || receipt.case_id != *case_id
+                || receipt.authority != *authority
+                || receipt.stage != *stage
+                || !self.cases.authority_accounts.iter().any(|binding| {
+                    binding.authority == *authority
+                        && binding.stage == *stage
+                        && binding.resource == *resource
+                        && binding.account == receipt.account
+                })
+                || entry.from != Some(receipt.account)
+                || entry.to.is_some()
+                || entry.resource != *resource
+                || entry.quantity != *amount
+                || entry.tick != receipt.settled_at
+                || entry.tick > self.tick
+                || entry.movement != LedgerMovement::Sink
+                || entry.operation != "consume"
+            {
+                return Err(WorldError::InvalidCase);
+            }
+        }
+        for (index, effect) in self.justice.effects.iter().enumerate() {
+            if index < self.cases.effect_cursor {
+                if let JusticeEffect::CaseCostIntent { amount, .. } = effect
+                    && *amount != fde_types::Quantity::ZERO
+                    && !receipt_indices.contains(&index)
+                {
+                    return Err(WorldError::InvalidCase);
+                }
+            } else if matches!(effect, JusticeEffect::CaseCostIntent { amount, .. } if *amount == fde_types::Quantity::ZERO)
+            {
+                continue;
+            }
+        }
+        if self.cases.assignments.windows(2).any(|pair| {
+            (
+                pair[0].case_id.as_str(),
+                pair[0].organization,
+                pair[0].office,
+                pair[0].person,
+                pair[0].started,
+            ) >= (
+                pair[1].case_id.as_str(),
+                pair[1].organization,
+                pair[1].office,
+                pair[1].person,
+                pair[1].started,
+            )
+        }) {
+            return Err(WorldError::InvalidCase);
+        }
+        let mut association_events = BTreeSet::new();
+        let mut restoration_events = Vec::new();
+        let mut pending_events = BTreeSet::new();
+        let mut completed_restorations = BTreeSet::new();
+        for event in &self.justice.history {
+            if let Some(payload) = event.strip_prefix("world_case_office_associated:") {
+                association_events.insert(
+                    serde_json::from_str::<CaseOfficeKey>(payload)
+                        .map_err(|_| WorldError::InvalidCase)?,
+                );
+            } else if let Some(payload) = event.strip_prefix("world_case_office_restored:") {
+                restoration_events.push(
+                    serde_json::from_str::<(CaseOfficeKey, AssignmentRestoration)>(payload)
+                        .map_err(|_| WorldError::InvalidCase)?,
+                );
+            } else if let Some(payload) = event.strip_prefix("world_restoration_pending:") {
+                pending_events.insert(
+                    serde_json::from_str::<CaseFindingKey>(payload)
+                        .map_err(|_| WorldError::InvalidCase)?,
+                );
+            } else if let Some(payload) = event.strip_prefix("world_restoration_completed:") {
+                let (key, _input_id, _tick): (CaseFindingKey, String, Tick) =
+                    serde_json::from_str(payload).map_err(|_| WorldError::InvalidCase)?;
+                completed_restorations.insert(key);
+            }
+        }
+        let expected_associations: BTreeSet<_> =
+            self.cases.assignments.iter().map(case_office_key).collect();
+        if association_events != expected_associations {
+            return Err(WorldError::InvalidCase);
+        }
+        let expected_restorations: Vec<_> = self
+            .cases
+            .assignments
+            .iter()
+            .filter_map(|link| {
+                link.restoration
+                    .as_ref()
+                    .map(|restoration| (case_office_key(link), restoration.clone()))
+            })
+            .collect();
+        if restoration_events.len() != expected_restorations.len()
+            || expected_restorations.iter().any(|expected| {
+                restoration_events
+                    .iter()
+                    .filter(|actual| *actual == expected)
+                    .count()
+                    != 1
+            })
+        {
+            return Err(WorldError::InvalidCase);
+        }
+        let unresolved: BTreeSet<_> = pending_events
+            .difference(&completed_restorations)
+            .cloned()
+            .collect();
+        if unresolved != self.cases.pending_restoration
+            || completed_restorations
+                .iter()
+                .any(|key| !pending_events.contains(key))
+        {
+            return Err(WorldError::InvalidCase);
+        }
+        for link in &self.cases.assignments {
+            let case = self
+                .justice
+                .cases
+                .get(&link.case_id)
+                .ok_or(WorldError::InvalidCase)?;
+            if case.subject != link.person {
+                return Err(WorldError::InvalidCase);
+            }
+            let org = self
+                .institutions
+                .organizations
+                .get(&link.organization)
+                .ok_or(WorldError::InvalidReference)?;
+            let office = org
+                .offices
+                .iter()
+                .find(|office| office.id == link.office)
+                .ok_or(WorldError::InvalidReference)?;
+            let assignment = office
+                .titular
+                .iter()
+                .chain(&office.history)
+                .find(|assignment| {
+                    assignment.person == link.person && assignment.start == link.started
+                })
+                .ok_or(WorldError::InvalidCase)?;
+            if link.associated_at > self.tick
+                || link.started > link.associated_at
+                || case.opened > link.associated_at
+            {
+                return Err(WorldError::InvalidCase);
+            }
+            if let Some(effect_index) = link.finding_effect_index {
+                let expected_finding = match link.state {
+                    AssignmentLinkState::GuiltyEnded => Finding::Guilty,
+                    AssignmentLinkState::Restored
+                        if link.restoration.as_ref().is_some_and(|restoration| {
+                            restoration.kind == RestorationKind::AppealReversal
+                        }) =>
+                    {
+                        Finding::Guilty
+                    }
+                    AssignmentLinkState::Restored | AssignmentLinkState::Suspended => {
+                        Finding::Innocent
+                    }
+                };
+                if !matches!(self.justice.effects.get(effect_index), Some(JusticeEffect::LegalFinding { case_id: effect_case, subject, finding, tick, .. })
+                    if effect_case == &link.case_id && *subject == link.person && *finding == expected_finding && *tick <= self.tick)
+                {
+                    return Err(WorldError::InvalidCase);
+                }
+            }
+            let valid = match link.state {
+                AssignmentLinkState::Suspended => {
+                    assignment.person == link.person
+                        && link.finding_effect_index.is_none_or(|index| matches!(self.justice.effects.get(index), Some(JusticeEffect::LegalFinding { case_id, subject, finding: Finding::Innocent, .. }) if case_id == &link.case_id && *subject == link.person))
+                }
+                AssignmentLinkState::GuiltyEnded => {
+                    assignment.end_reason == Some(AssignmentEndReason::GuiltyFinding)
+                        && link.finding_effect_index.is_some_and(|index| matches!(self.justice.effects.get(index), Some(JusticeEffect::LegalFinding { case_id, subject, finding: Finding::Guilty, tick, .. }) if case_id == &link.case_id && *subject == link.person && assignment.end == Some(*tick)))
+                        && link.restoration.is_none()
+                }
+                AssignmentLinkState::Restored => {
+                    let Some(restoration) = &link.restoration else { return Err(WorldError::InvalidCase) };
+                    let exact_finding = matches!(self.justice.effects.get(restoration.effect_index), Some(JusticeEffect::LegalFinding { case_id, subject, finding: Finding::Innocent, tick, .. }) if case_id == &link.case_id && *subject == link.person && *tick <= restoration.at);
+                    let appeal_valid = restoration.kind != RestorationKind::AppealReversal || (assignment.end_reason == Some(AssignmentEndReason::GuiltyFinding)
+                        && case.filings.iter().position(|filing| filing.stage == CaseStage::Appeal).is_some_and(|appeal_at| case.filings.iter().enumerate().any(|(i, filing)| i < appeal_at && filing.stage == CaseStage::Convicted)));
+                    let release_valid = restoration.input_id.as_ref().is_none_or(|input_id| self.status_observation(input_id).is_some_and(|observation| observation.subject == link.person && observation.change == LifeChange::Released && observation.observed_at == restoration.at));
+                    let replacement_valid = restoration.replacement_started.is_none_or(|started| started == restoration.at && office.titular.iter().chain(&office.history).any(|candidate| candidate.person == link.person && candidate.start == started));
+                    exact_finding && appeal_valid && release_valid && replacement_valid && assignment.person == link.person
+                }
+            };
+            if !valid {
+                return Err(WorldError::InvalidCase);
+            }
+        }
+        for pending in &self.cases.pending_restoration {
+            if !self
+                .justice
+                .cases
+                .get(&pending.case_id)
+                .is_some_and(|case| case.outcome == Some(Finding::Innocent))
+            {
+                return Err(WorldError::InvalidCase);
+            }
+        }
+        let mut seen_ids = BTreeSet::new();
+        let mut executed_orders = BTreeSet::new();
+        for (id, record) in &self.cases.order_inputs {
+            let input = &record.input;
+            if id != &input.input_id
+                || id.trim().is_empty()
+                || !seen_ids.insert(id)
+                || input.source.trim().is_empty()
+                || input.proof.trim().is_empty()
+                || input.observed_at > self.tick
+                || (record.executed != (input.confirmation == WorldConfirmation::Confirmed))
+            {
+                return Err(WorldError::InvalidLegalOrder);
+            }
+            let order = self
+                .justice
+                .orders
+                .iter()
+                .find(|order| order.id == input.order_id)
+                .ok_or(WorldError::InvalidLegalOrder)?;
+            if order.target != input.target
+                || order.action != input.action
+                || order.issued > input.observed_at
+                || (record.executed
+                    && (!order.executed || order.executed_at != Some(input.observed_at)))
+            {
+                return Err(WorldError::InvalidLegalOrder);
+            }
+            if record.executed {
+                if !executed_orders.insert(order.id) {
+                    return Err(WorldError::InvalidLegalOrder);
+                }
+                let effect_matches = self.justice.effects.iter().any(|effect| match effect {
+                    JusticeEffect::PhysicalCustodyIntent {
+                        order_id,
+                        subject,
+                        proof_id,
+                    } => {
+                        *order_id == order.id
+                            && *subject == input.target
+                            && proof_id == &input.proof
+                    }
+                    JusticeEffect::VirtualRestriction {
+                        order_id,
+                        subject,
+                        expiry,
+                    } => {
+                        *order_id == order.id && *subject == input.target && *expiry == order.expiry
+                    }
+                    JusticeEffect::OtherOrderExecuted {
+                        order_id,
+                        subject,
+                        action,
+                        proof_id,
+                    } => {
+                        *order_id == order.id
+                            && *subject == input.target
+                            && *action == input.action
+                            && proof_id == &input.proof
+                    }
+                    _ => false,
+                });
+                if !effect_matches {
+                    return Err(WorldError::InvalidLegalOrder);
+                }
+                if input.action == OrderAction::Custody {
+                    let status = self
+                        .status_observation(&format!("legal-order:{id}"))
+                        .ok_or(WorldError::InvalidLegalOrder)?;
+                    if status.subject != input.target
+                        || status.observed_at != input.observed_at
+                        || status.change != LifeChange::Detained
+                        || status.source != input.source
+                        || status.proof != input.proof
+                    {
+                        return Err(WorldError::InvalidLegalOrder);
+                    }
+                }
+            }
+        }
+        if self
+            .justice
+            .orders
+            .iter()
+            .any(|order| order.executed != executed_orders.contains(&order.id))
+        {
+            return Err(WorldError::InvalidLegalOrder);
+        }
+        Ok(())
+    }
+}
