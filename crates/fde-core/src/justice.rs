@@ -20,6 +20,19 @@ pub struct AuthorityGrant {
     pub competencies: Vec<Competency>,
     pub jurisdictions: Vec<String>,
 }
+
+/// A single competency/jurisdiction authorization pair.
+///
+/// Unlike [`AuthorityGrant`], this does not grant the Cartesian product of
+/// multiple competencies and jurisdictions. World uses these entries for
+/// explicitly scoped operational authority while retaining original grants as
+/// historical evidence.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+pub struct AuthorityScope {
+    pub organization: OrganizationId,
+    pub competency: Competency,
+    pub jurisdiction: String,
+}
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CaseStage {
@@ -363,6 +376,7 @@ pub enum JusticeEffect {
 pub struct Justice {
     pub profile: LegalProfile,
     pub authorities: Vec<AuthorityGrant>,
+    pub authority_scopes: Vec<AuthorityScope>,
     pub cases: BTreeMap<String, LegalCase>,
     pub orders: Vec<LegalOrder>,
     pub history: Vec<String>,
@@ -377,6 +391,8 @@ pub struct Justice {
 struct JusticeWire {
     profile: LegalProfile,
     authorities: Vec<AuthorityGrant>,
+    #[serde(default)]
+    authority_scopes: Vec<AuthorityScope>,
     cases: BTreeMap<String, LegalCase>,
     orders: Vec<LegalOrder>,
     history: Vec<String>,
@@ -393,6 +409,7 @@ impl<'de> Deserialize<'de> for Justice {
         let s = Self {
             profile: w.profile,
             authorities: w.authorities,
+            authority_scopes: w.authority_scopes,
             cases: w.cases,
             orders: w.orders,
             history: w.history,
@@ -419,6 +436,7 @@ impl Justice {
         Ok(Self {
             profile,
             authorities: vec![],
+            authority_scopes: vec![],
             cases: BTreeMap::new(),
             orders: vec![],
             history: vec![],
@@ -467,6 +485,17 @@ impl Justice {
         {
             return Err("invalid authority grants".into());
         }
+        if self
+            .authority_scopes
+            .iter()
+            .any(|scope| scope.jurisdiction.trim().is_empty())
+            || self
+                .authority_scopes
+                .windows(2)
+                .any(|pair| pair[0] >= pair[1])
+        {
+            return Err("invalid authority scopes".into());
+        }
         if self.orders.windows(2).any(|w| w[0].id >= w[1].id)
             || self.orders.iter().any(|o| {
                 o.id == 0
@@ -479,17 +508,9 @@ impl Justice {
                         at < o.issued || o.expiry.is_some_and(|expiry| at > expiry)
                     })
                     || o.executor.is_some_and(|executor| {
-                        !self.authorities.iter().any(|a| {
-                            a.organization == executor
-                                && a.competencies.contains(&Competency::ExecuteOrder)
-                                && a.jurisdictions.contains(&o.jurisdiction)
-                        })
+                        !self.has_authority(executor, Competency::ExecuteOrder, &o.jurisdiction)
                     })
-                    || !self.authorities.iter().any(|a| {
-                        a.organization == o.issuer
-                            && a.competencies.contains(&Competency::IssueOrder)
-                            && a.jurisdictions.contains(&o.jurisdiction)
-                    })
+                    || !self.has_authority(o.issuer, Competency::IssueOrder, &o.jurisdiction)
             })
             || self.orders.last().is_some_and(|o| self.next_order <= o.id)
         {
@@ -533,23 +554,23 @@ impl Justice {
                     f.tick < c.opened
                         || f.tick > c.stage_since
                         || f.note.trim().is_empty()
-                        || !self.authorities.iter().any(|a| {
-                            a.organization == f.authority
-                                && a.jurisdictions.contains(&c.jurisdiction)
-                                && a.competencies.contains(&match f.stage {
-                                    CaseStage::Observed
-                                    | CaseStage::Reported
-                                    | CaseStage::Investigating
-                                    | CaseStage::InsufficientEvidence
-                                    | CaseStage::Archived => Competency::Investigate,
-                                    CaseStage::Accused => Competency::Prosecute,
-                                    CaseStage::Appeal => Competency::Appeal,
-                                    CaseStage::Hearing
-                                    | CaseStage::Convicted
-                                    | CaseStage::Acquitted
-                                    | CaseStage::Finalized => Competency::Judge,
-                                })
-                        })
+                        || !self.has_authority(
+                            f.authority,
+                            match f.stage {
+                                CaseStage::Observed
+                                | CaseStage::Reported
+                                | CaseStage::Investigating
+                                | CaseStage::InsufficientEvidence
+                                | CaseStage::Archived => Competency::Investigate,
+                                CaseStage::Accused => Competency::Prosecute,
+                                CaseStage::Appeal => Competency::Appeal,
+                                CaseStage::Hearing
+                                | CaseStage::Convicted
+                                | CaseStage::Acquitted
+                                | CaseStage::Finalized => Competency::Judge,
+                            },
+                            &c.jurisdiction,
+                        )
                 })
                 || expected_stage.is_some_and(|stage| last.is_none_or(|f| f.stage != stage))
                 || (c.stage != CaseStage::Observed && last.is_none_or(|f| f.tick != c.stage_since))
@@ -816,12 +837,35 @@ impl Justice {
         self.authorities.sort_by_key(|x| x.organization);
         Ok(())
     }
+    pub fn register_authority_scope(&mut self, scope: AuthorityScope) -> Result<(), String> {
+        if scope.jurisdiction.trim().is_empty() || self.authority_scopes.contains(&scope) {
+            return Err("invalid or duplicate authority scope".into());
+        }
+        self.authority_scopes.push(scope);
+        self.authority_scopes.sort();
+        Ok(())
+    }
+    pub(crate) fn has_authority(
+        &self,
+        id: OrganizationId,
+        competency: Competency,
+        jurisdiction: &str,
+    ) -> bool {
+        self.authorities.iter().any(|grant| {
+            grant.organization == id
+                && grant.competencies.contains(&competency)
+                && grant
+                    .jurisdictions
+                    .iter()
+                    .any(|scope| scope == jurisdiction)
+        }) || self.authority_scopes.iter().any(|scope| {
+            scope.organization == id
+                && scope.competency == competency
+                && scope.jurisdiction == jurisdiction
+        })
+    }
     fn authorize(&self, id: OrganizationId, c: Competency, j: &str) -> Result<(), String> {
-        if self.authorities.iter().any(|a| {
-            a.organization == id
-                && a.competencies.contains(&c)
-                && a.jurisdictions.iter().any(|x| x == j)
-        }) {
+        if self.has_authority(id, c, j) {
             Ok(())
         } else {
             Err("no competency or jurisdiction".into())
