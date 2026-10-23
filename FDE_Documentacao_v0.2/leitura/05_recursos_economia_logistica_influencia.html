@@ -1,0 +1,137 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FDE 05 — Recursos, economia, logística e influência</title><link rel="stylesheet" href="style.css"></head><body><aside><h1>FACTION DYNAMICS<br>ENGINE</h1><div class="subtitle">Documentação técnica · v0.2 · 21/10/2026</div><nav><a href="index.html">← Índice geral</a><h2>Fundamentos</h2><a href="01_visao_principios_escopo.html">01 · Visão de produto, princípios e limites</a><a href="02_mundo_territorios_mapas.html">02 · Mundo e mapas do laboratório; extensão espacial opcional</a><a href="03_npcs_necessidades_autonomia.html">03 · NPCs, necessidades, autonomia e decisões</a><a href="04_faccoes_governanca_ciclo_de_vida.html">04 · Facções, governança, cargos e ciclo de vida</a><a href="05_recursos_economia_logistica_influencia.html" class="active">05 · Recursos, economia, logística e influência</a><a href="06_justica_policia_conflitos.html">06 · Polícia, justiça, infrações e conflitos</a><h2>Engenharia e MVP</h2><a href="07_motor_tempo_eventos_determinismo.html">07 · Motor de simulação, ticks, eventos e determinismo</a><a href="08_arquitetura_rust_api_dados.html">08 · Arquitetura Rust, contratos, módulos e persistência</a><a href="09_dashboard_mapas_debug_web.html">09 · Dashboard web, mapas, observabilidade e debug</a><a href="10_roadmap_testes_modding_licencas.html">10 · MVP, evolução, testes, adaptação para mods e publicação</a><h2>Arquitetura e integração v0.2</h2><a href="11_fronteiras_fde_laboratorio_adaptadores.html">11 · Fronteiras: motor, ambiente, laboratório e adaptadores</a><a href="12_contratos_de_ambiente_e_recursos.html">12 · Ambiente opcional, ontologia de recursos e proveniência</a><a href="13_estrategias_de_integracao_cartografica.html">13 · Estratégias de mapa para mods: opções, custos e recomendação</a><a href="14_protocolo_adapter_sincronizacao.html">14 · Contrato de adaptadores, negociação de capacidades e sincronização</a><a href="15_especificacao_exclusiva_laboratorio_mvp.html">15 · Simulation Lab: especificação exclusiva do MVP web</a><a href="16_fontes_riscos_licenciamento.html">16 · Fontes técnicas, riscos de integração, patentes e publicação</a><a href="17_decisoes_contratos_testes_de_portabilidade.html">17 · ADRs, contratos de portabilidade e testes de arquitetura</a></nav></aside><main><article><h1>FDE-05 — Recursos, economia, logística e influência</h1>
+<blockquote>
+<p><strong>Escopo principal:</strong> economia abstrata do Core; produção natural por terreno é opção de ambiente/laboratório. Consulte o <a href="11_fronteiras_fde_laboratorio_adaptadores.html">mapa de fronteiras</a>.</p>
+</blockquote>
+<blockquote>
+<p><strong>FDE v0.1 · Modelo econômico inicial</strong><br />
+Dependências: <a href="02_mundo_territorios_mapas.html">mundo</a>, <a href="03_npcs_necessidades_autonomia.html">NPCs</a>, <a href="04_faccoes_governanca_ciclo_de_vida.html">facções</a>.</p>
+</blockquote>
+<h2>1. Princípio central</h2>
+<p><strong>Ter recursos não significa ter capacidade, influência ou poder.</strong> Um estoque só contribui para uma operação quando pode ser acessado, transportado, combinado com outros insumos e empregado por pessoas/instituições competentes. Influência é relacional: depende de quem precisa de quem, de confiança, legitimidade e capacidade de prestar ou impedir serviços.</p>
+<p>A economia inicial deve ser simples, porém com conservação de recursos verificável; não virar um simulador macroeconômico completo antes de termos um ciclo emergente demonstrável.</p>
+<h2>2. Tipos de recursos e classificação</h2>
+<h3>Recursos de estoque (MVP)</h3>
+<table>
+<thead>
+<tr>
+  <th>ID</th>
+  <th>Unidade lógica</th>
+  <th>Produção/obtenção</th>
+  <th>Demanda principal</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><code>credits</code></td>
+  <td>crédito</td>
+  <td>trabalho, vendas, contratos, impostos</td>
+  <td>salários, compras, manutenção</td>
+</tr>
+<tr>
+  <td><code>food</code></td>
+  <td>unidade</td>
+  <td>agricultura, caça, importação</td>
+  <td>alimentação, sustento</td>
+</tr>
+<tr>
+  <td><code>water</code></td>
+  <td>unidade</td>
+  <td>rios, poços, purificação, comércio</td>
+  <td>consumo, serviços</td>
+</tr>
+<tr>
+  <td><code>fuel</code></td>
+  <td>unidade</td>
+  <td>importação/refino abstrato, compra</td>
+  <td>transporte e patrulhas</td>
+</tr>
+<tr>
+  <td><code>wood</code></td>
+  <td>unidade</td>
+  <td>extração florestal</td>
+  <td>construção/manutenção futura</td>
+</tr>
+</tbody>
+</table>
+<p>Créditos exigem origem econômica e podem ser transferidos, sem criação implícita por uma transação de compra/venda. Produção e tributos podem ser fontes parametrizadas, registradas no livro de razões; tributo <strong>transfere</strong> riqueza, não duplica. Uma facção pode emprestar dinheiro mais tarde, mas crédito/debito bancário não integra o MVP.</p>
+<h3>Não estocáveis na mesma escala</h3>
+<ul>
+<li><strong>Trabalho:</strong> capacidade por disponibilidade, habilidade e horário, não item consumível em depósito.</li>
+<li><strong>Informação:</strong> fatos, documentos e acesso, com qualidade/permissão; não funciona como commodity universal.</li>
+<li><strong>Legitimidade e confiança:</strong> avaliações sociais/institucionais, sem <code>wallet</code> convertível em qualquer mercadoria.</li>
+<li><strong>Infraestrutura:</strong> ativos persistentes com manutenção, integridade, titularidade, capacidade e localização.</li>
+</ul>
+<h2>3. Contabilidade e estoques</h2>
+<p>Usar <code>LedgerEntry</code> com operação, origem/destino, recurso, quantidade e causa; e <code>InventoryBalance</code> derivado ou validado. Transferências entre entidades devem ser atômicas: débito e crédito juntos, nunca saldo negativo. Distinguir:</p>
+<ul>
+<li><code>available</code>: utilizável agora.</li>
+<li><code>reserved</code>: comprometido com ação futura.</li>
+<li><code>in_transit</code>: custodiado por uma remessa.</li>
+<li><code>inaccessible</code>: existe mas não pode ser usado por falta de acesso/autoridade.</li>
+</ul>
+<p>Para cada recurso conservado, em um intervalo: <code>estoque_final = estoque_inicial + produção + importações - consumo - exportações - perdas</code>. Exibir fontes e sumidouros autorizados. Evitar <em>double spend</em> (usar simultaneamente um mesmo lote em duas operações).</p>
+<h2>4. Produção por tick</h2>
+<p>O terreno representa <strong>potencial</strong>; produção requer pelo menos um produtor ou instalação operante. Fórmula parametrizada:</p>
+<p><code>output = min(capacidade_instalação, potencial_terreno, capacidade_trabalho, disponibilidade_insumos)</code> com correções explícitas de eficiência/acesso.</p>
+<p>É aceitável uma fazenda abstrata gerar 5 unidades por dia sem calcular cada planta. O trabalho dos NPCs pode ser agregado por turno. Consumo também pode ser diário, ainda que o tick seja horário. Registre eventos <code>ProductionCompleted</code>, <code>ConsumptionApplied</code>, <code>ProductionBlocked</code>, citando insumos e gargalos.</p>
+<h2>5. Capacidade operacional e gargalos</h2>
+<p>Para atividade <code>a</code> com demandas unitárias <code>d(a,r)</code> e estoque utilizável <code>q(r)</code>, a quantidade máxima é:</p>
+<p><code>max_operations(a) = min_r floor(q(r)/d(a,r))</code>, limitada também por trabalhadores elegíveis, veículos, horário, infraestrutura, autoridade e localização.</p>
+<p><strong>Exemplo de patrulha:</strong> 2 guardas disponíveis, 1 veículo, 10 combustível; se 12 agentes, 3 veículos e 20 combustível, a capacidade é 2 patrulhas. Se o comandante morreu mas existe delegação, a capacidade pode continuar; se nenhuma pessoa pode autorizá-las, operações que exigem autorização aguardam apesar do combustível.</p>
+<p>Capacidade <strong>não é execução</strong>: o sistema ainda deve escolher se faz patrulhas, pagar custos e registrar a ação. UI pode mostrar capacidade potencial e quantidade de fato executada separadamente.</p>
+<h2>6. Comércio, trabalho, contratos e preços</h2>
+<p>O MVP deve permitir acordos simples entre organizações e independentes:</p>
+<ol>
+<li>Oferta: origem oferece X unidades por preço Y e validade T.</li>
+<li>Aceite: ambas as partes verificam capacidade de entregar/pagar e elegibilidade.</li>
+<li>Reserva: mercadoria/créditos reservados; contratos explícitos.</li>
+<li>Execução: transferência local ou remessa logística.</li>
+<li>Liquidação: custos e estoque aplicados; falha/cancelamento registrados.</li>
+</ol>
+<p>Os preços iniciais podem ser fixos por região com ajuste determinístico por escassez relativa; evitar mercados de leilão complexos. Salários são pagamentos contratados, com débito da organização e crédito ao NPC. Salário atrasado é evento jurídico/econômico e influencia confiança, mas não determina automaticamente deserção.</p>
+<h2>7. Logística e conectividade</h2>
+<p>Recursos em região A não ficam instantaneamente disponíveis na B. Rotas de transporte possuem duração, capacidade, risco, tarifas e status. Para o MVP, usar grafo de regiões e remessas discretas; bloqueios podem gerar atrasos, perdas ou desvios. Estoques podem pertencer à organização e estar fisicamente em armazéns distintos.</p>
+<p>A ausência de entrega de combustível deve afetar patrulhas <strong>onde a patrulha ocorre</strong>, e não apenas o número global de estoque. Adotar estoques regionais e visão agregada por facção, preservando a localização dos bens.</p>
+<h2>8. Influência, dependência e externalidades</h2>
+<p>Representar relações assimétricas: <code>Dependence(A,B,resource)</code> é diferente de <code>Dependence(B,A,resource)</code>. Uma empresa fornece água à guarda; a guarda fornece segurança à empresa. Um vendedor independente pode depender de ambos sem integrar nenhum.</p>
+<p>Condições de influência incluem:</p>
+<ul>
+<li>dependência de recurso/serviço insubstituível;</li>
+<li>confiança baseada em entregas e reputação;</li>
+<li>legitimidade e autoridade aplicável;</li>
+<li>risco percebido de recusa;</li>
+<li>alternativas comerciais e geográficas.</li>
+</ul>
+<p>Efeitos indiretos sobre terceiros são <strong>externalidades</strong>: mais patrulhas podem favorecer comerciantes independentes; uma ponte destruída afeta empresas que não participaram do conflito. Calcular externalidades por variáveis de território e rede de relações, evitando regras especiais para um personagem específico.</p>
+<h2>9. Exemplo de ciclo econômico emergente</h2>
+<p><strong>Situação:</strong> Guarda com 20 combustível e 12 agentes consegue executar 2 patrulhas. Um fornecedor independente entrega 30 combustível. Capacidade sobe até o gargalo dos 3 veículos, se decisões e orçamento permitirem. Mais segurança reduz risco observado nas rotas. Entregas de alimentos aumentam. Comerciantes ampliam atividade e tributos aumentam. Uma facção clandestina perde parte das receitas do mercado paralelo, revisa suas operações; pode competir legalmente, migrar ou intensificar práticas ilícitas dependendo de decisões e oportunidades. Cada passo deve ter evento e vínculo causal.</p>
+<p><strong>Intervenção alternativa:</strong> a guarda prende o diretor do fornecedor; contratos ficam suspensos; o combustível pode permanecer em depósito, mas ficar sem autorização de venda/retirada. O resultado econômico não é idêntico à morte do diretor.</p>
+<h2>10. Métricas e painéis</h2>
+<ul>
+<li>estoques disponíveis/reservados/em trânsito por região e facção;</li>
+<li>throughput de produção e consumo por ciclo;</li>
+<li>percentuais de operações inviáveis por gargalo;</li>
+<li>salários pagos/atrasados;</li>
+<li>preços regionais e escassez;</li>
+<li>mapa de dependências bilaterais;</li>
+<li>custo logístico e tempo de entrega;</li>
+<li>impactos indiretos em independentes.</li>
+</ul>
+<h2>11. Testes de domínio</h2>
+<ol>
+<li>Transferência de 10 créditos preserva soma entre duas carteiras.</li>
+<li>Consumo bloqueia saldo negativo, com motivo registrável.</li>
+<li>Recursos no caminho não aparecem disponíveis na origem/destino.</li>
+<li>Uma região com floresta mas sem trabalhadores produz 0 madeira.</li>
+<li>Facção rica sem motoristas/veículos não realiza 3 remessas em paralelo.</li>
+<li>Aumento de água no mercado não altera diretamente o <code>member_of</code> dos clientes independentes.</li>
+<li>Relação de dependência pode ser desigual entre as direções.</li>
+<li>Aumentar um insumo não altera capacidade quando o gargalo é outro.</li>
+</ol>
+<h2>12. Fases posteriores</h2>
+<p>Doenças e saúde pública detalhadas, crédito financeiro, cadeias industriais multietapas, estoques perecíveis, inflação, moeda múltipla, tributos com orçamento governamental e comportamento de mercado avançado serão considerados quando o circuito mínimo estiver robusto. Ver <a href="10_roadmap_testes_modding_licencas.html">FDE-10</a>.</p>
+<h2>13. Economia sem terreno: contratos versus extração ambiental</h2>
+<p><strong>O catálogo de recursos pertence ao cenário, não ao Core.</strong> Créditos, água, madeira, combustível e alimentos são os recursos de teste do laboratório, e não um inventário obrigatório de todos os jogos. O Core deve aceitar outra economia contendo apenas orçamento, provisões e serviços. Uma economia válida pode receber <code>supply_food=10/day</code> de uma instalação nativa ou contrato comercial, sem saber onde cresce o alimento.</p>
+<p>Distinguir <code>Feature</code> (rio), <code>Opportunity</code> (água potencial), <code>ExtractionSource</code> (purificador), <code>Stock</code> (água tratada), <code>Service</code> (capacidade de abastecimento) e <code>Flow</code> (entrega concluída). A produção por tile descrita anteriormente é uma <strong>implementação exclusiva do ambiente sintético</strong>, não a forma universal de a economia trabalhar.</p>
+<p>Quando Fallout 4 já computa água de assentamentos, mapear o indicador como capacidade de serviço observada e não gerar uma segunda produção FDE. Em RimWorld, usar inventários e produção documentada; não presumir que rio implica água potável. Em Kingdom Come, não inferir coleta programática só porque água existe como item. <a href="12_contratos_de_ambiente_e_recursos.html">FDE-12</a>.</p>
+<div class="pager"><a href="04_faccoes_governanca_ciclo_de_vida.html">← Documento anterior</a><a href="index.html">Índice</a><a href="06_justica_policia_conflitos.html">Próximo documento →</a></div></article><div class="sitefooter">FDE — especificação de engenharia, não código implementado nem parecer jurídico. Exemplos são propostos e devem ser validados.</div></main></body></html>

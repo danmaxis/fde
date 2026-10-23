@@ -1,0 +1,115 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FDE 06 — Polícia, justiça, infrações e conflitos</title><link rel="stylesheet" href="style.css"></head><body><aside><h1>FACTION DYNAMICS<br>ENGINE</h1><div class="subtitle">Documentação técnica · v0.2 · 21/10/2026</div><nav><a href="index.html">← Índice geral</a><h2>Fundamentos</h2><a href="01_visao_principios_escopo.html">01 · Visão de produto, princípios e limites</a><a href="02_mundo_territorios_mapas.html">02 · Mundo e mapas do laboratório; extensão espacial opcional</a><a href="03_npcs_necessidades_autonomia.html">03 · NPCs, necessidades, autonomia e decisões</a><a href="04_faccoes_governanca_ciclo_de_vida.html">04 · Facções, governança, cargos e ciclo de vida</a><a href="05_recursos_economia_logistica_influencia.html">05 · Recursos, economia, logística e influência</a><a href="06_justica_policia_conflitos.html" class="active">06 · Polícia, justiça, infrações e conflitos</a><h2>Engenharia e MVP</h2><a href="07_motor_tempo_eventos_determinismo.html">07 · Motor de simulação, ticks, eventos e determinismo</a><a href="08_arquitetura_rust_api_dados.html">08 · Arquitetura Rust, contratos, módulos e persistência</a><a href="09_dashboard_mapas_debug_web.html">09 · Dashboard web, mapas, observabilidade e debug</a><a href="10_roadmap_testes_modding_licencas.html">10 · MVP, evolução, testes, adaptação para mods e publicação</a><h2>Arquitetura e integração v0.2</h2><a href="11_fronteiras_fde_laboratorio_adaptadores.html">11 · Fronteiras: motor, ambiente, laboratório e adaptadores</a><a href="12_contratos_de_ambiente_e_recursos.html">12 · Ambiente opcional, ontologia de recursos e proveniência</a><a href="13_estrategias_de_integracao_cartografica.html">13 · Estratégias de mapa para mods: opções, custos e recomendação</a><a href="14_protocolo_adapter_sincronizacao.html">14 · Contrato de adaptadores, negociação de capacidades e sincronização</a><a href="15_especificacao_exclusiva_laboratorio_mvp.html">15 · Simulation Lab: especificação exclusiva do MVP web</a><a href="16_fontes_riscos_licenciamento.html">16 · Fontes técnicas, riscos de integração, patentes e publicação</a><a href="17_decisoes_contratos_testes_de_portabilidade.html">17 · ADRs, contratos de portabilidade e testes de arquitetura</a></nav></aside><main><article><h1>FDE-06 — Polícia, justiça, infrações e conflitos</h1>
+<blockquote>
+<p><strong>Escopo principal:</strong> regras sociais/jurídicas do Core; ações policiais físicas no jogo dependem de capacidades do adaptador. Consulte o <a href="11_fronteiras_fde_laboratorio_adaptadores.html">mapa de fronteiras</a>.</p>
+</blockquote>
+<blockquote>
+<p><strong>FDE v0.1 · Domínio institucional e jurídico simulado</strong><br />
+Este documento define <strong>mecânicas fictícias de jogo</strong>, não descreve nem recomenda procedimentos policiais reais.</p>
+</blockquote>
+<h2>1. Por que órgãos de justiça também são facções?</h2>
+<p>A simulação trata polícia, promotorias, tribunais e órgãos de fiscalização como <strong>organizações com recursos, cargos, pessoal, interesses internos e restrições operacionais</strong>. Elas compartilham a infraestrutura institucional com empresas, guildas, militares e organizações clandestinas, mas não devem possuir automaticamente os mesmos poderes jurídicos.</p>
+<p><strong>Autoridade legal ≠ capacidade efetiva:</strong> o tribunal pode emitir uma decisão, mas sua execução depende de competência, meios e cooperação de outros órgãos; a polícia pode reunir provas, mas não tem, por isso, autorização genérica para julgar.</p>
+<h2>2. Tipos de organização institucional</h2>
+<table>
+<thead>
+<tr>
+  <th>Tipo</th>
+  <th>Competências ficcionais possíveis</th>
+  <th>Limites necessários</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Polícia/guarda</td>
+  <td>Patrulha, investigação, detenção autorizada</td>
+  <td>Jurisdição e regras de competência</td>
+</tr>
+<tr>
+  <td>Agência fiscalizadora</td>
+  <td>Inspeção, sanção administrativa</td>
+  <td>Não condena criminalmente sem processo próprio</td>
+</tr>
+<tr>
+  <td>Promotoria/órgão acusador</td>
+  <td>Apresenta acusações e pedidos</td>
+  <td>Depende de provas e foro competente</td>
+</tr>
+<tr>
+  <td>Tribunal</td>
+  <td>Julga e emite decisões</td>
+  <td>Independência variável pelo regime; processo rastreável</td>
+</tr>
+<tr>
+  <td>Governo executivo</td>
+  <td>Orçamento e políticas públicas</td>
+  <td>Sujeição ao sistema jurídico modelado</td>
+</tr>
+<tr>
+  <td>Organização criminosa</td>
+  <td>Comércio ilegal, proteção coercitiva</td>
+  <td>Não equivale a poder legal, ainda que controle área</td>
+</tr>
+</tbody>
+</table>
+<p>A precisão jurídico-histórica pode ser perfil de cenário. O FDE não precisa simular uma legislação real universal: apenas fornecer motor para competências e processos explícitos.</p>
+<h2>3. Estados de um caso</h2>
+<pre><code class="language-text">ObservedIncident → Reported → UnderInvestigation
+  → InsufficientEvidence / Archived
+  → Accused → Hearing → Convicted / Acquitted
+  → Appeal(optional) → Finalized
+</code></pre>
+<p>É permitido que um mundo use caminhos distintos, mas cada transição deve ter pré-condições verificáveis, autoridade responsável, custo e evento causal. <strong>Acusado ≠ culpado; detido ≠ condenado; desacreditado ≠ legalmente punido</strong>. O resultado jurídico e a reputação social permanecem separados.</p>
+<h2>4. Dados mínimos de processos e evidências</h2>
+<pre><code class="language-text">LegalCase { id, jurisdiction, subject, complainant?, allegations,
+            evidence_refs, assigned_investigators,
+            court?, stage, filings, deadlines, outcomes }
+Evidence { id, source_actor?, origin_event, reliability,
+           accessibility, timestamp_tick, legal_admissibility }
+Order { id, issuing_authority, target?, action, scope, expiry }
+</code></pre>
+<p>Provas não precisam ser minijogos complexos no MVP. Podem resultar de observação, registros comerciais ou denúncias. Evitar que o motor converta uma única pontuação <code>evidence &gt; 50</code> em condenação automática universal: política do tribunal e requisitos do cenário determinam desfechos, com insumos explicitados no debug.</p>
+<h2>5. Prisão, custódia e disponibilidade</h2>
+<p>Prisões são eventos de estado de custódia, não remoção equivalente a morte. Diferenciar:</p>
+<ul>
+<li>ordem emitida vs. executada;</li>
+<li>prisão temporária vs. pena cumprida;</li>
+<li>custódia física vs. cargo administrativo;</li>
+<li>absolvição vs. restabelecimento de confiança.</li>
+</ul>
+<p>Se um NPC é detido, verificar se sua organização mantém salários, pode nomear interino, consegue receber correspondência ou transferir poderes. A aplicação desses efeitos depende de regras, não de um resultado predeterminado por tipo de evento.</p>
+<h2>6. Desmoralização e reputação</h2>
+<p>Reputação é <strong>por observador ou grupo</strong>, não exclusivamente global. Alegações, provas públicas, julgamento, propaganda e notícias modificam a percepção de agentes com acesso à informação. Uma acusação falsa pode prejudicar a autoridade que a promove; um condenado pode ainda receber apoio de seus seguidores. Guardar sempre <code>source</code>, <code>confidence</code>, <code>audience</code> e causa.</p>
+<p>Para o MVP, reputação pode variar por organização/grupo e lugar; não é necessário implementar um mecanismo sofisticado de rumor viral.</p>
+<h2>7. Capacidade das instituições judiciais</h2>
+<p>Polícia consome efetivo, transporte, combustível, infraestrutura e tempo. Tribunais consomem disponibilidade de julgadores, servidores e instalações; promotorias consomem investigadores/procuradores e informações. Filas de processos crescem quando entrada &gt; capacidade, gerando atrasos verificáveis. Corrupção e favoritismo <strong>podem</strong> fazer parte de cenários futuros, mas exigem regras de conflito de interesses e comportamento para não se resumirem a um fator aleatório sem explicação.</p>
+<p>Uma região pode ter competência legal plena e capacidade operacional zero. A ausência de patrulhas afeta risco nas estradas, mas não revoga automaticamente jurisdição.</p>
+<h2>8. Organização criminosa versus facção de lei</h2>
+<p>Ambas disputam recursos e posições, porém uma pode exercer atividades clandestinas e a outra processos legais. Um sindicato ilegal pode controlar mercados de forma informal e ainda ter contratos legítimos. Um órgão de lei pode depender de um fornecedor investigado. Essas relações podem coexistir e gerar tensões, mas não devem forçar hostilidade permanente em toda interação.</p>
+<p>Cadeia exemplo:</p>
+<ol>
+<li>Contrabandistas aumentam receitas quando fiscalização cai.</li>
+<li>Conseguem pagar melhor a transportadores independentes.</li>
+<li>A guarda obtém recursos para ampliar patrulhas.</li>
+<li>Um magistrado indefere parte das medidas por insuficiência de provas.</li>
+<li>Aumenta a confiança de cidadãos no tribunal, enquanto a guarda procura melhorar seu trabalho investigativo.</li>
+</ol>
+<p>Não usar «ordem de prisão» como botão instantâneo de remoção de NPC: modelar recursos, competência, execução e possíveis falhas de maneira proporcional ao nível de detalhe.</p>
+<h2>9. Conflitos não precisam ser militares</h2>
+<p><code>Conflict</code> pode envolver competição comercial, dissidência institucional, litígio, disputa territorial, bloqueio logístico ou hostilidade armada. No MVP, conflitos armados serão representados por eventos estratégicos e custos agregados, <strong>não</strong> por combate tático detalhado. O mapa pode mostrar regiões de tensão sem gerar automaticamente encontros de batalha.</p>
+<h2>10. Capacidades especiais por adaptador de mod</h2>
+<p>Em um RPG, NPCs de quest e facções nativas podem estar protegidos. O adaptador define <code>can_arrest</code>, <code>can_kill</code>, <code>can_modify_affiliation</code>, <code>can_override_hostility</code>, <code>can_replace_office_holder</code>. Se não puder executar comando de prisão, o core não deve assumir que a prisão aconteceu; manter pendência ou falha reconciliável. Nunca aplicar coerção jurídica fictícia como substituto de script essencial quebrado.</p>
+<h2>11. Testes de aceitação</h2>
+<ul>
+<li>Denúncia sem prova suficiente não gera condenação obrigatória.</li>
+<li>Prisão de líder aciona disponibilidade e eventual delegação, sem apagar a organização.</li>
+<li>Tribunal sem pessoal acumula casos, não os encerra magicamente.</li>
+<li>Guarda sem combustível não executa patrulha, mesmo se tiver competência legal.</li>
+<li>Reputação pode permanecer baixa após absolvição sem bug no estado jurídico.</li>
+<li>Organizações de lei podem entrar em disputa de jurisdição sem tornar todos os seus agentes automaticamente inimigos.</li>
+<li>A mesma infração é avaliada segundo o perfil jurídico do cenário, com trilha causal documentada.</li>
+</ul>
+<h2>12. Pendências</h2>
+<p>Definir o primeiro <em>legal profile</em> do cenário (fictício), mecanismo de testes de prova, parâmetros de prazo e quais casos ganham NPCs processuais explícitos. O foco inicial será modelar investigação simples, detenção e restituição de disponibilidade; acusação, julgamento e recursos são extensões estruturadas e graduais.</p>
+<h2>13. Justiça sem mapa e limites da projeção</h2>
+<p>Casos, acusações, credibilidade, jurisdição institucional e decisões processuais não exigem geometria. A custódia <strong>física</strong> de um NPC nativo, entretanto, exige mecanismo concreto no jogo e confirmação do adaptador. Na ausência disso, o Core pode marcar restrições institucionais virtuais apenas quando a UI declarar que não há prisão física confirmada. Não representar uma alteração de papel institucional como prisão nativa. Ver <a href="14_protocolo_adapter_sincronizacao.html">FDE-14</a>.</p>
+<div class="pager"><a href="05_recursos_economia_logistica_influencia.html">← Documento anterior</a><a href="index.html">Índice</a><a href="07_motor_tempo_eventos_determinismo.html">Próximo documento →</a></div></article><div class="sitefooter">FDE — especificação de engenharia, não código implementado nem parecer jurídico. Exemplos são propostos e devem ser validados.</div></main></body></html>

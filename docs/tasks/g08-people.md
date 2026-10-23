@@ -1,0 +1,15 @@
+# G08 worker: complete individuals
+
+Blocked until G13 acceptance. Read AGENTS.md, domain-acceptance.md P01-P08, execution contract and FDE-03/06. Own only `crates/fde-core/src/people.rs` and `crates/fde-core/tests/people.rs`; coordinator owns module exports/manifests. Depend only fde-types and serde; no imports from economy/institutions/providers.
+
+Implement finite full individual behavior, not placeholders:
+
+- Population of typed stable PersonIds, optional membership, distinct employment/residence/protection/supply relations. Health separate from life/custody enums, histories preserved; validated identity/reference updates; dead persons never become alive or act after acquittal.
+- All six needs, bounded integers and configurable decay/activity effects/relief. Mapping mode native-observed/synthetic/aggregate/unsupported prevents duplicate need updates. Config validates ranges and arithmetic; no wall clock or hidden second simulation tick.
+- Facts distinct from beliefs with subject/value/source/perceived confidence/observed/expiry/scope. Belief-based route risk/price/job/supplier decisions differ coherently from omniscient state. Explicit conversation/information transfer, not viral rumor simulation.
+- Audience-specific reputation/trust/fear with provenance/cause; allegations/conviction/innocence/desmoralization differ, and acquittal does not automatically restore reputation.
+- Schedules, commitments, activities with duration and interruption. Death/custody/resource loss interrupt physical activity; return cancellation/reservation references for orchestrator release instead of mutating another module's ledger.
+- Costed action candidates/intents for eating/purchase, work, rest, safety/protection, socialization/information, comfort and wellbeing. Generate feasibility before scores; score need relief/economic gain/commitment/affinity/cost/perceived risk/principles using configurable traits/weights and checked arithmetic. Explain accepted/rejected candidates and tie policy. Death/custody eligibility checked before decisions. Do not create food/money; emit intents whose costs must be paid by World before committing relief.
+- Apply committed effects explicitly; support death/detention/release/desertion with distinct state/history. Deserter remains employed/resident unless separately changed. All methods error atomically, validate configs and serialized state, and use ordered maps with JSON-safe keys.
+
+Tests FIRST with observed failures, then full named tests for independent eats/works relation separation, all six needs/actions, native mapping no double decay, false/stale beliefs and information transfer, audience-specific reputation/acquittal, interrupt/reservation release, deterministic choice/traits/feasibility/ties, dead/custody rejection, serialization and invalid-input atomicity. Use supplied immutable feasibility/budget summaries, never trust `apply_effect` as proof resources were paid; document World transaction hook. Report API summary, exact tests, changed files and genuine gaps. No subagents/commits/root edits.

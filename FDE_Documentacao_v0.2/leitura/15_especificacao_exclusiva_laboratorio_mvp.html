@@ -1,0 +1,88 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FDE 15 — Simulation Lab: especificação exclusiva do MVP web</title><link rel="stylesheet" href="style.css"></head><body><aside><h1>FACTION DYNAMICS<br>ENGINE</h1><div class="subtitle">Documentação técnica · v0.2 · 21/10/2026</div><nav><a href="index.html">← Índice geral</a><h2>Fundamentos</h2><a href="01_visao_principios_escopo.html">01 · Visão de produto, princípios e limites</a><a href="02_mundo_territorios_mapas.html">02 · Mundo e mapas do laboratório; extensão espacial opcional</a><a href="03_npcs_necessidades_autonomia.html">03 · NPCs, necessidades, autonomia e decisões</a><a href="04_faccoes_governanca_ciclo_de_vida.html">04 · Facções, governança, cargos e ciclo de vida</a><a href="05_recursos_economia_logistica_influencia.html">05 · Recursos, economia, logística e influência</a><a href="06_justica_policia_conflitos.html">06 · Polícia, justiça, infrações e conflitos</a><h2>Engenharia e MVP</h2><a href="07_motor_tempo_eventos_determinismo.html">07 · Motor de simulação, ticks, eventos e determinismo</a><a href="08_arquitetura_rust_api_dados.html">08 · Arquitetura Rust, contratos, módulos e persistência</a><a href="09_dashboard_mapas_debug_web.html">09 · Dashboard web, mapas, observabilidade e debug</a><a href="10_roadmap_testes_modding_licencas.html">10 · MVP, evolução, testes, adaptação para mods e publicação</a><h2>Arquitetura e integração v0.2</h2><a href="11_fronteiras_fde_laboratorio_adaptadores.html">11 · Fronteiras: motor, ambiente, laboratório e adaptadores</a><a href="12_contratos_de_ambiente_e_recursos.html">12 · Ambiente opcional, ontologia de recursos e proveniência</a><a href="13_estrategias_de_integracao_cartografica.html">13 · Estratégias de mapa para mods: opções, custos e recomendação</a><a href="14_protocolo_adapter_sincronizacao.html">14 · Contrato de adaptadores, negociação de capacidades e sincronização</a><a href="15_especificacao_exclusiva_laboratorio_mvp.html" class="active">15 · Simulation Lab: especificação exclusiva do MVP web</a><a href="16_fontes_riscos_licenciamento.html">16 · Fontes técnicas, riscos de integração, patentes e publicação</a><a href="17_decisoes_contratos_testes_de_portabilidade.html">17 · ADRs, contratos de portabilidade e testes de arquitetura</a></nav></aside><main><article><h1>FDE-15 — Simulation Lab: especificação exclusiva do MVP web</h1>
+<blockquote>
+<p><strong>Classificação: LABORATÓRIO — não é obrigação do FDE Core nem dos adaptadores.</strong> Este documento é o único lugar em que os tamanhos dos mapas, o terreno em tiles, o desenho de NPCs e a UI são requisitos diretos. <strong>Relacionados:</strong> <a href="02_mundo_territorios_mapas.html">FDE-02</a>, <a href="09_dashboard_mapas_debug_web.html">FDE-09</a>, <a href="11_fronteiras_fde_laboratorio_adaptadores.html">FDE-11</a> e <a href="13_estrategias_de_integracao_cartografica.html">FDE-13</a>.</p>
+</blockquote>
+<h2>1. Por que manter um laboratório próprio</h2>
+<p>Sem a dependência de um jogo comercial, é possível inventar situações extremas, repetir seeds, pausar um tick, injetar eventos e registrar todas as causas. O laboratório não é uma 'versão simplificada de Fallout': é um <strong>harness de pesquisa</strong>, com ambiente sintético e visualização em duas escalas.</p>
+<p>A consequência de design é explícita: um recurso ou terreno pode existir aqui e <strong>não existir no próximo mod</strong>. O que deve continuar portável é a dinâmica econômica e institucional, não a representação gráfica.</p>
+<h2>2. Cenário padrão e resolução</h2>
+<ul>
+<li>Mapa mundial ortogonal <strong>24×24 células</strong>; resolução parametrizável.</li>
+<li>Quadrante local <strong>32×32 tiles</strong> para uma região selecionada; carregamento sob demanda.</li>
+<li>Três facções: Guarda Regional, Consórcio Água Viva e Mercadores da Sombra.</li>
+<li><strong>30–50 NPCs persistentes</strong>, incluindo líderes, trabalhadores e independentes.</li>
+<li>Terrenos: planície, floresta, montanha, rio, rural e urbano.</li>
+<li>Recursos demonstrativos: créditos, água tratada, alimentos, combustível, madeira.</li>
+<li>Instalações: poço/purificador, fazenda, oficina, posto de guarda, mercado e depósito.</li>
+<li>Necessidades: saciedade, energia, segurança, socialização, conforto e bem-estar.</li>
+<li>Tick conceitual inicial = uma hora; sistemas podem ter cadências diárias.</li>
+</ul>
+<p>Estes parâmetros são <strong>fixtures do laboratório</strong>; nenhum será codificado como constante de domínio no <code>fde-core</code>.</p>
+<h2>3. Geração e importação</h2>
+<p>O ambiente do laboratório pode ser (a) gerado proceduralmente com seed, (b) definido em JSON canônico ou (c) importado de mapas Tiled via conversor. O <strong>formato Tiled não é o formato do Core</strong> e não faz parte da API de modding. A conversão importa apenas atributos de cenário, instalações e conectividade.</p>
+<p>Um cenário mínimo declara localizações, adjacências, instalações, potenciais de produção, pontos de spawn e regras de extração. A interface não deve deduzir essas regras da cor/textura do tile.</p>
+<pre><code class="language-yaml">lab_world:
+  kind: orthogonal_grid
+  width: 24
+  height: 24
+  quadrant_size: [32, 32]
+  seed: 42011
+  terrain_rules:
+    forest: {potential: [wood], base_movement_cost: 2}
+    river: {potential: [raw_water], crossing: bridge_or_ford}
+    farm: {potential: [food], requires_facility: farmstead}
+  facilities:
+    - {id: treatment_01, region: north, type: treatment_plant,
+       outputs: [treated_water], requires: [workers, raw_water_access]}
+</code></pre>
+<p>Essas propriedades são <strong>inventadas para o laboratório</strong>. <code>river</code> sozinho só dá potencial de extração. Uma usina que use <code>raw_water_access</code> e trabalhadores pode oferecer água tratada conforme uma receita do cenário.</p>
+<h2>4. Visualização do mundo</h2>
+<p>O mapa mundial mostra terrenos, locais, influência, controle, instalações e rede viária. Um clique seleciona região, abre inspector e permite entrar no quadrante. Camadas de calor opcionais: escassez, presença de facções, capacidade, risco de crime e bem-estar agregado.</p>
+<p>O mapa do quadrante apresenta construções esquemáticas, NPCs geométricos com cores de facção e símbolos adicionais para estado (morto, preso, independente). <strong>Nunca usar somente cor</strong>: contorno, nome e ícone de status permitem acessibilidade e diferenciam independentes de facções.</p>
+<p>NPCs são entidades do Core; representações temporárias no browser não têm identidade própria. Sprite animado não substitui NPC persistente.</p>
+<h2>5. Movimento e tempo</h2>
+<p>No mapa local, usar A* sobre tiles do laboratório para animação e atividades físicas demonstrativas. No mapa mundial, usar grafo de regiões/rotas. Para não duplicar trajetória, o Core ou provedor sintético confirma a nova localização lógica; Phaser apenas interpola entre estados confirmados. Pausar ou esconder a UI não afeta decisões.</p>
+<p>Um NPC pode estar em <code>region A</code>, <code>facility market</code> e <code>local tile (6,8)</code> simultaneamente, mas cada posição é derivada da mesma identidade e época. Ao viajar, passa a estado <code>in_transit</code>, com origem/destino e conclusão prevista. Transições precisam ser atômicas e não criar clones.</p>
+<h2>6. Rotina e satisfação de necessidades</h2>
+<p>Uma pessoa independente pode acordar, comprar comida, trabalhar, socializar e descansar. Uma pessoa afiliada também tem necessidades e pode recusar trabalho arriscado quando condições forem inadequadas. O laboratório deve mostrar ao menos uma decisão de urgência, uma decisão econômica e uma decisão relacionada a facção.</p>
+<p>A avaliação pode usar utilidade limitada/heurísticas determinísticas com seed controlada. Não implementar modelos generativos de diálogo no MVP; explicabilidade exige regras e inputs registrados.</p>
+<h2>7. Tabelas, inspetores e debug</h2>
+<p>Visões obrigatórias:</p>
+<ol>
+<li><strong>Visão geral:</strong> seed, tick, throughput, número de NPCs, incidentes, eventos.</li>
+<li><strong>Mundo:</strong> seleção e camadas temáticas.</li>
+<li><strong>Quadrante:</strong> personagens e atividades locais.</li>
+<li><strong>Facção:</strong> orçamento, contratos, estoque, liderança, coesão, legitimidade.</li>
+<li><strong>NPC:</strong> filiação, trabalho, moradia, necessidades, crenças e ações recentes.</li>
+<li><strong>Eventos:</strong> timeline, severidade, entidade, localização, cadeia causal.</li>
+<li><strong>Lab Controls:</strong> play/pause/step/N steps, speed, reset, injeção.</li>
+</ol>
+<p>Injeções devem gerar comandos com IDs. Não permitir mutação direta do estado pelo inspector. Gráficos históricos podem vir de ECharts; rede de dependências de Cytoscape.js, ambos opcionais até o primeiro corte vertical.</p>
+<h2>8. Cenário de validação integrado</h2>
+<p><strong>Tick inicial:</strong> um posto policial possui orçamento e combustível para quatro patrulhas por dia. Consórcio fornece parte da água para a cidade. Mercadores comercializam itens escassos. Comerciantes independentes respondem a preços e segurança.</p>
+<p><strong>Choque 1:</strong> interrupção de combustível faz diminuir patrulhamento. <strong>Efeito:</strong> risco percebido sobe, parte do comércio muda de rota, receitas mudam. <strong>Choque 2:</strong> comandante preso: sucessão e divisão interna. <strong>Efeito:</strong> autorização de operações torna-se mais lenta. <strong>Choque 3:</strong> jogador de laboratório transfere combustível e observa recuperação parcial, com outros gargalos restantes.</p>
+<p>Uma cadeia de pelo menos cinco eventos deve ser verificável e clicável. Nada disso precisa existir como animação em jogo real.</p>
+<h2>9. Arquitetura exclusiva de UI</h2>
+<pre><code class="language-text">fde-core (Rust puro) ← fde-runtime ← fde-server (Axum/SSE)
+                                       ↑
+                         Vue dashboard + Phaser
+                                  ↑
+                       Tiled importer opcional
+</code></pre>
+<p>O importador abastece <strong>o cenário sintético</strong>, não configura o Core como engine de tiles. Toda alteração relevante retorna por API validada e aparece em event log. SSE transmite deltas e o frontend faz ressincronização por snapshot após queda de conexão.</p>
+<h2>10. Casos de teste visuais</h2>
+<ul>
+<li>Abrir o mapa, trocar de quadrante e retornar não altera hash do Core.</li>
+<li>NPC independente mantém ID, necessidades e ação mesmo fora da tela.</li>
+<li>Destruir ponte no laboratório altera custo do provedor espacial, não diretamente reputação de facção.</li>
+<li>Sem trabalhador/instalação, rio não credita água tratada.</li>
+<li>Aplicar filtro de uma facção não esconde NPCs do processo de simulação; apenas da tela.</li>
+<li>O dashboard acompanha simulação headless via SSE sem Phaser ativo.</li>
+<li>Uma mudança na cor da facção não modifica hostilidade ou afiliação.</li>
+<li>Snapshot carregado reproduz a posição dos NPCs; animações são reconstruídas da posição canônica.</li>
+</ul>
+<h2>11. O que deliberadamente não pertence ao MVP</h2>
+<p>Clima complexo, navmesh 3D, terreno de jogo comercial, árvores familiares completas, agricultura detalhada, múltiplos servidores, combate tático pleno, pathfinding remoto, sistema de quests, fala gerada por LLM e economia de preços global realista. Adiar esses sistemas protege a razão de existir do projeto: demonstrar causalidade social e organizacional com testes reproduzíveis.</p>
+<h2>12. Critério de pronto</h2>
+<p>O laboratório é aceito quando um desenvolvedor sem jogo instalado consegue rodar CLI + UI web e reproduzir exatamente os efeitos de escassez, sucessão, decisões de independentes e recuperação, com todos os detalhes causais. Seu mapa não precisa reproduzir a geografia de Fallout, RDR2 ou outro título para cumprir sua função.</p>
+<div class="pager"><a href="14_protocolo_adapter_sincronizacao.html">← Documento anterior</a><a href="index.html">Índice</a><a href="16_fontes_riscos_licenciamento.html">Próximo documento →</a></div></article><div class="sitefooter">FDE — especificação de engenharia, não código implementado nem parecer jurídico. Exemplos são propostos e devem ser validados.</div></main></body></html>

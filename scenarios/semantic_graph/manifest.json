@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "source": "adapter:curated_manifest",
+  "map_mode": "semantic_graph",
+  "disclaimer": "Example fictitious locations; not a real game export",
+  "locations": [
+    {"id":"market", "kind":"market", "name":"Mercado", "position":null},
+    {"id":"guard_post", "kind":"security_base", "name":"Posto", "position":null},
+    {"id":"village", "kind":"settlement", "name":"Vila", "position":null}
+  ],
+  "edges": [
+    {"id":"road_1", "from":"market", "to":"guard_post", "cost":2, "unit":"abstract_cost", "bidirectional":true},
+    {"id":"road_2", "from":"market", "to":"village", "cost":5, "unit":"abstract_cost", "bidirectional":true}
+  ],
+  "capabilities": {
+    "observe_native_life_state":"limited",
+    "read_native_inventory":"unknown",
+    "read_native_terrain":"unsupported",
+    "create_native_faction":"unsupported"
+  }
+}

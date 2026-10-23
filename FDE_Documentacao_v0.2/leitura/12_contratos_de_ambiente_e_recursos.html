@@ -1,0 +1,207 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FDE 12 — Ambiente opcional, ontologia de recursos e proveniência</title><link rel="stylesheet" href="style.css"></head><body><aside><h1>FACTION DYNAMICS<br>ENGINE</h1><div class="subtitle">Documentação técnica · v0.2 · 21/10/2026</div><nav><a href="index.html">← Índice geral</a><h2>Fundamentos</h2><a href="01_visao_principios_escopo.html">01 · Visão de produto, princípios e limites</a><a href="02_mundo_territorios_mapas.html">02 · Mundo e mapas do laboratório; extensão espacial opcional</a><a href="03_npcs_necessidades_autonomia.html">03 · NPCs, necessidades, autonomia e decisões</a><a href="04_faccoes_governanca_ciclo_de_vida.html">04 · Facções, governança, cargos e ciclo de vida</a><a href="05_recursos_economia_logistica_influencia.html">05 · Recursos, economia, logística e influência</a><a href="06_justica_policia_conflitos.html">06 · Polícia, justiça, infrações e conflitos</a><h2>Engenharia e MVP</h2><a href="07_motor_tempo_eventos_determinismo.html">07 · Motor de simulação, ticks, eventos e determinismo</a><a href="08_arquitetura_rust_api_dados.html">08 · Arquitetura Rust, contratos, módulos e persistência</a><a href="09_dashboard_mapas_debug_web.html">09 · Dashboard web, mapas, observabilidade e debug</a><a href="10_roadmap_testes_modding_licencas.html">10 · MVP, evolução, testes, adaptação para mods e publicação</a><h2>Arquitetura e integração v0.2</h2><a href="11_fronteiras_fde_laboratorio_adaptadores.html">11 · Fronteiras: motor, ambiente, laboratório e adaptadores</a><a href="12_contratos_de_ambiente_e_recursos.html" class="active">12 · Ambiente opcional, ontologia de recursos e proveniência</a><a href="13_estrategias_de_integracao_cartografica.html">13 · Estratégias de mapa para mods: opções, custos e recomendação</a><a href="14_protocolo_adapter_sincronizacao.html">14 · Contrato de adaptadores, negociação de capacidades e sincronização</a><a href="15_especificacao_exclusiva_laboratorio_mvp.html">15 · Simulation Lab: especificação exclusiva do MVP web</a><a href="16_fontes_riscos_licenciamento.html">16 · Fontes técnicas, riscos de integração, patentes e publicação</a><a href="17_decisoes_contratos_testes_de_portabilidade.html">17 · ADRs, contratos de portabilidade e testes de arquitetura</a></nav></aside><main><article><h1>FDE-12 — Ambiente opcional, ontologia de recursos e proveniência</h1>
+<blockquote>
+<p><strong>Classificação:</strong> extensão contratual do FDE, não subsistema obrigatório. <strong>Relacionados:</strong> <a href="05_recursos_economia_logistica_influencia.html">FDE-05</a>, <a href="11_fronteiras_fde_laboratorio_adaptadores.html">FDE-11</a>, <a href="13_estrategias_de_integracao_cartografica.html">FDE-13</a> e <a href="14_protocolo_adapter_sincronizacao.html">FDE-14</a>.</p>
+</blockquote>
+<h2>1. O problema real</h2>
+<p>Uma paisagem não determina, por si só, a economia de um jogo. Um rio pode ser (a) obstáculo visual, (b) fonte de água para uma máquina, (c) via navegável, (d) fonte de pesca, (e) recurso extraível ou (f) apenas cenário. Em Fallout 4, há indicadores de água dos assentamentos derivados de bombas/purificadores, e purificadores podem exigir água para instalação; <strong>não é necessário nem correto concluir que todo rio é um estoque de água consumível pelo FDE</strong>. Em RimWorld, mapas possuem células e terreno, mas o jogo básico trabalha com necessidades específicas como comida e descanso; terreno aquático não se torna automaticamente uma barra de sede. Em Kingdom Come: Deliverance, existe água como item/bebida, mas não se deve presumir uma API de captação dinâmica de todo curso d'água. Ver <a href="16_fontes_riscos_licenciamento.html">fontes técnicas</a>.</p>
+<p>O FDE precisa de uma linguagem econômica comum sem impor uma interpretação universal da geografia. Para isso, distinguimos <strong>observação física</strong>, <strong>oportunidade</strong>, <strong>serviço</strong>, <strong>estoque</strong> e <strong>direito de acesso</strong>.</p>
+<h2>2. Tipos separados</h2>
+<table>
+<thead>
+<tr>
+  <th>Tipo</th>
+  <th>Pergunta respondida</th>
+  <th>Exemplo</th>
+  <th>Pode existir sem mapa?</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><code>Feature</code></td>
+  <td>O que há no lugar?</td>
+  <td>Rio, mata, instalação, ponte</td>
+  <td>Sim, como atributo declarado</td>
+</tr>
+<tr>
+  <td><code>Opportunity</code></td>
+  <td>O que <em>poderia</em> ser obtido?</td>
+  <td>Potencial de pesca, fertilidade</td>
+  <td>Sim</td>
+</tr>
+<tr>
+  <td><code>ExtractionSource</code></td>
+  <td>O que <em>pode ser produzido</em> sob condições?</td>
+  <td>Serraria, purificador</td>
+  <td>Sim</td>
+</tr>
+<tr>
+  <td><code>Stock</code></td>
+  <td>Quem detém quantas unidades disponíveis?</td>
+  <td>Água tratada, combustível, créditos</td>
+  <td>Sim</td>
+</tr>
+<tr>
+  <td><code>Service</code></td>
+  <td>Qual capacidade é ofertada?</td>
+  <td>Distribuir água, transportar, proteger</td>
+  <td>Sim</td>
+</tr>
+<tr>
+  <td><code>AccessPolicy</code></td>
+  <td>Quem está autorizado ou apto?</td>
+  <td>Contrato, jurisdição, bloqueio, custo</td>
+  <td>Sim</td>
+</tr>
+<tr>
+  <td><code>Flow</code></td>
+  <td>O que foi efetivamente transferido?</td>
+  <td>Entrega de 10 unidades ao quartel</td>
+  <td>Sim</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Invariante fundamental:</strong> um <code>Feature(river)</code> não deve gerar unidades <code>Stock(potable_water)</code> sem uma regra explícita envolvendo infraestrutura, tecnologia, acesso e produção.</p>
+<h2>3. Um catálogo de recursos extensível</h2>
+<p>O Core fornece o mecanismo de quantidades, transações e receitas; o cenário ou adaptador define os tipos. Exemplos:</p>
+<pre><code class="language-yaml">resource_catalog:
+  - id: credits
+    kind: fungible
+    unit: credit
+    owner_scope: individual_or_organization
+  - id: provisions
+    kind: stock
+    unit: ration
+    portable: true
+  - id: treated_water
+    kind: stock
+    unit: liter_equivalent
+  - id: policing
+    kind: service
+    unit: patrol_capacity_per_day
+  - id: public_trust
+    kind: attribute
+    unit: score_0_100
+    transferable: false
+</code></pre>
+<p><code>public_trust</code> não é estocável nem vendável: usa regras de percepção. O motor não permite criar uma transação de estoque desse tipo. <code>policing</code> é capacidade de serviço, não inventário de 'patrulhas'. O catálogo valida dimensões e conversões; valores financeiros podem usar inteiros escalados e quantidades fracionárias podem usar fixed point.</p>
+<h2>4. Provedor de ambiente: superfície pequena</h2>
+<p>Em vez de um objeto <code>WorldMap</code> universal, disponibilizar <strong>consultas opcionais por capacidade</strong>. Exemplo de pseudocódigo em Rust (interfaces sujeitas a revisão):</p>
+<pre><code class="language-rust">pub enum Availability&lt;T&gt; {
+    Known { value: T, observed_at: u64, source: SourceId },
+    Unknown,
+    Unsupported,
+    TemporarilyUnavailable,
+}
+
+pub trait LocationProvider {
+    fn location_of(&amp;self, actor: EntityId) -&gt; Availability&lt;LocationId&gt;;
+    fn travel_cost(&amp;self, from: LocationId, to: LocationId)
+        -&gt; Availability&lt;TravelCost&gt;;
+}
+
+pub trait ResourceOpportunityProvider {
+    fn opportunities_at(&amp;self, location: LocationId)
+        -&gt; Availability&lt;Vec&lt;Opportunity&gt;&gt;;
+}
+
+pub trait FacilityProvider {
+    fn productive_facilities(&amp;self, location: LocationId)
+        -&gt; Availability&lt;Vec&lt;FacilityReport&gt;&gt;;
+}
+</code></pre>
+<p>O desenho real deve preferir snapshots imutáveis de observações, para não fazer chamadas ao jogo durante a avaliação de decisões. Um adaptador <strong>não é obrigado</strong> a implementar todos os traits. Informação desconhecida é diferente de inexistência: <code>Unknown</code> não significa 'não há água'.</p>
+<h2>5. Proveniência, validade e confiança</h2>
+<p>Toda observação importada do jogo deve registrar <code>source_game</code>, <code>source_id</code>, <code>observed_at</code>, <code>expires_at</code> ou TTL, <code>scope</code>, <code>confidence</code> e <code>schema_version</code>. Exemplo:</p>
+<pre><code class="language-json">{
+  &quot;schema_version&quot;: 1,
+  &quot;observation_id&quot;: &quot;fo4-workshop-water-0004&quot;,
+  &quot;kind&quot;: &quot;service_capacity&quot;,
+  &quot;subject&quot;: &quot;settlement:sanctuary&quot;,
+  &quot;capability&quot;: &quot;supply_treated_water&quot;,
+  &quot;quantity&quot;: 30,
+  &quot;unit&quot;: &quot;abstract_service_units_per_day&quot;,
+  &quot;observed_tick&quot;: 400,
+  &quot;valid_until_tick&quot;: 424,
+  &quot;authority&quot;: &quot;game&quot;,
+  &quot;provenance&quot;: &quot;adapter:workshop_rating&quot;
+}
+</code></pre>
+<p>O valor <code>30</code> é <strong>ilustrativo e hipotético</strong>, não um valor real de Sanctuary. O campo é abstração de serviço; se o jogo não revelar estoque de água potável, não criar estoque físico correspondente. A conversão deve ser declarada no perfil do adaptador e sujeita a testes.</p>
+<h2>6. Catálogo de capacidades, não de terrenos</h2>
+<p>O laboratório tem <code>terrain_river</code>, <code>terrain_forest</code>, <code>terrain_farm</code> e extratores. Um adaptador de Fallout 4 talvez ofereça <code>settlement_water_rating</code> e <code>settlement_food_rating</code>. RimWorld pode fornecer produção agrícola, estoques de comida e rotas para caravanas. Kingdom Come pode oferecer inventários, mercados e localidades, conforme suas APIs demonstráveis. <strong>Todos podem gerar <code>SupplyCapacity</code> compatíveis, sem compartilhar a mesma geometria.</strong></p>
+<table>
+<thead>
+<tr>
+  <th>Pergunta do motor</th>
+  <th>Laboratório</th>
+  <th>Fallout 4 (exemplo de mapeamento)</th>
+  <th>RimWorld (exemplo de mapeamento)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Quantos alimentos a facção pode fornecer?</td>
+  <td>Fazendas + trabalhadores e estoques</td>
+  <td>Indicadores de assentamento ou inventários suportados</td>
+  <td>Inventários e produção observável</td>
+</tr>
+<tr>
+  <td>Há rota entre A e B?</td>
+  <td>Grafo de estradas sintético</td>
+  <td>Conexão semântica entre locais definidos</td>
+  <td>Caminhos/caravanas quando expostos</td>
+</tr>
+<tr>
+  <td>Existe rio neste tile?</td>
+  <td>Sim</td>
+  <td><code>Unsupported</code> salvo API confirmada</td>
+  <td>Opcional, se exportar terreno</td>
+</tr>
+<tr>
+  <td>Um cidadão pode comprar comida?</td>
+  <td>Mercado simulado</td>
+  <td>Comércio/serviço mapeado, se disponível</td>
+  <td>Trabalho e comércio mapeados</td>
+</tr>
+</tbody>
+</table>
+<p>São <strong>estratégias propostas</strong>, não afirmações de que os jogos expõem as mesmas APIs nem implementações realizadas.</p>
+<h2>7. Modelos de produção</h2>
+<h3>7.1. Modelo de produção por contrato</h3>
+<p>A facção recebe oferta de <code>provisions=10/day</code> independentemente de relevo: útil para jogos sem economia territorial exposta. A entrega ainda exige pagamento, contrato válido e acesso.</p>
+<h3>7.2. Modelo por instalação</h3>
+<p>A instalação observada fornece produção sob condições. Exemplo: <code>purifier_production = min(capacity, available_power, required_inputs)</code>; evento de dano reduz sua capacidade. O provedor é autoridade quanto à disponibilidade física; o FDE pode administrar <strong>somente o componente econômico adicional sob sua responsabilidade</strong>.</p>
+<h3>7.3. Modelo por terreno explorável</h3>
+<p>Usado no laboratório. O potencial por tile é transformado por trabalhadores, ferramentas e regeneração. Este modelo <strong>não é obrigatório</strong> para nenhum mod.</p>
+<h2>8. Quem calcula a produção e evita dupla contagem?</h2>
+<p>Definir <code>production_authority: game | fde</code> por fluxo. Quando o jogo calcula produção de água do assentamento, o FDE lê capacidade observada e decide consequências políticas, <strong>sem creditar simultaneamente água produzida por seu próprio sistema</strong>. Se houver um <code>synthetic_fde_stock</code> usado apenas na economia do mod, sua conversão para itens nativos deve ocorrer em pontos bem definidos, com comando confirmado.</p>
+<p>Exemplo de configuração:</p>
+<pre><code class="language-yaml">flow_binding:
+  native_metric: workshop_water_rating
+  fde_service: supply_treated_water
+  authority: game
+  import_mode: capacity_snapshot
+  export_mode: none
+  refresh_interval_ticks: 24
+  fallback_when_missing: unknown_disable_dependent_rules
+</code></pre>
+<p>Não é apropriado exportar <code>+20 water</code> como item se a origem era apenas uma <em>rating</em> de produção: grandezas diferentes precisam de conversão explícita.</p>
+<h2>9. Ausência e degradação controlada</h2>
+<ul>
+<li>Sem <code>ResourceOpportunityProvider</code>: extração ambiental fica desabilitada, mas comércio e salários continuam.</li>
+<li>Sem <code>LocationProvider</code>: NPCs mantêm relações/necessidades abstratas; logística pode usar custos padrão <strong>somente se explicitamente configurados pelo cenário</strong>.</li>
+<li>Sem acesso aos inventários nativos: economia trabalha com orçamento abstrato ou indicadores, identificados claramente como tais.</li>
+<li>Sem atualização por longo período: observações tornam-se <code>stale</code>; regras sensíveis pausam e registram motivo.</li>
+</ul>
+<h2>10. Testes necessários</h2>
+<ol>
+<li><code>river=true</code> e ausência de instalação não geram água por tick.</li>
+<li>Capacidade de água de assentamento pode mudar por observação sem gerar itens nativos.</li>
+<li><code>Unknown</code>, <code>Unsupported</code>, <code>0</code> e <code>Known(value&gt;0)</code> produzem comportamentos distintos.</li>
+<li>Origem <code>game</code> não recebe produção duplicada do FDE.</li>
+<li>A mesma sequência de observações ordenadas reproduz o mesmo histórico econômico.</li>
+<li>Regras institucionais funcionam mesmo sem <code>LocationProvider</code> e sem <code>ResourceOpportunityProvider</code>.</li>
+</ol>
+<h2>11. Gatilhos para ampliar a abstração</h2>
+<p>Somente incorporar rios, biomas, clima, altitude ou tiles ao contrato quando um caso funcional exigir e pelo menos um adaptador ou o laboratório fornecer dados verificáveis. A abstração deve evoluir por <strong>necessidades comprovadas</strong>, nunca por imaginar todas as propriedades de todos os jogos de antemão.</p>
+<div class="pager"><a href="11_fronteiras_fde_laboratorio_adaptadores.html">← Documento anterior</a><a href="index.html">Índice</a><a href="13_estrategias_de_integracao_cartografica.html">Próximo documento →</a></div></article><div class="sitefooter">FDE — especificação de engenharia, não código implementado nem parecer jurídico. Exemplos são propostos e devem ser validados.</div></main></body></html>

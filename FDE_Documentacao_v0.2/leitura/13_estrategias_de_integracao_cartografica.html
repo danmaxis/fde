@@ -1,0 +1,154 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FDE 13 — Estratégias de mapa para mods: opções, custos e recomendação</title><link rel="stylesheet" href="style.css"></head><body><aside><h1>FACTION DYNAMICS<br>ENGINE</h1><div class="subtitle">Documentação técnica · v0.2 · 21/10/2026</div><nav><a href="index.html">← Índice geral</a><h2>Fundamentos</h2><a href="01_visao_principios_escopo.html">01 · Visão de produto, princípios e limites</a><a href="02_mundo_territorios_mapas.html">02 · Mundo e mapas do laboratório; extensão espacial opcional</a><a href="03_npcs_necessidades_autonomia.html">03 · NPCs, necessidades, autonomia e decisões</a><a href="04_faccoes_governanca_ciclo_de_vida.html">04 · Facções, governança, cargos e ciclo de vida</a><a href="05_recursos_economia_logistica_influencia.html">05 · Recursos, economia, logística e influência</a><a href="06_justica_policia_conflitos.html">06 · Polícia, justiça, infrações e conflitos</a><h2>Engenharia e MVP</h2><a href="07_motor_tempo_eventos_determinismo.html">07 · Motor de simulação, ticks, eventos e determinismo</a><a href="08_arquitetura_rust_api_dados.html">08 · Arquitetura Rust, contratos, módulos e persistência</a><a href="09_dashboard_mapas_debug_web.html">09 · Dashboard web, mapas, observabilidade e debug</a><a href="10_roadmap_testes_modding_licencas.html">10 · MVP, evolução, testes, adaptação para mods e publicação</a><h2>Arquitetura e integração v0.2</h2><a href="11_fronteiras_fde_laboratorio_adaptadores.html">11 · Fronteiras: motor, ambiente, laboratório e adaptadores</a><a href="12_contratos_de_ambiente_e_recursos.html">12 · Ambiente opcional, ontologia de recursos e proveniência</a><a href="13_estrategias_de_integracao_cartografica.html" class="active">13 · Estratégias de mapa para mods: opções, custos e recomendação</a><a href="14_protocolo_adapter_sincronizacao.html">14 · Contrato de adaptadores, negociação de capacidades e sincronização</a><a href="15_especificacao_exclusiva_laboratorio_mvp.html">15 · Simulation Lab: especificação exclusiva do MVP web</a><a href="16_fontes_riscos_licenciamento.html">16 · Fontes técnicas, riscos de integração, patentes e publicação</a><a href="17_decisoes_contratos_testes_de_portabilidade.html">17 · ADRs, contratos de portabilidade e testes de arquitetura</a></nav></aside><main><article><h1>FDE-13 — Estratégias de mapa para mods: opções, custos e recomendação</h1>
+<blockquote>
+<p><strong>Classificação:</strong> estudo de viabilidade e decisão arquitetural. <strong>Recomendação:</strong> integração inicialmente <strong>sem exportação obrigatória de mapa</strong>, com locais e conexões semânticas; enriquecimento seletivo quando comprovado. <strong>Relacionados:</strong> <a href="02_mundo_territorios_mapas.html">FDE-02</a>, <a href="11_fronteiras_fde_laboratorio_adaptadores.html">FDE-11</a>, <a href="12_contratos_de_ambiente_e_recursos.html">FDE-12</a> e <a href="14_protocolo_adapter_sincronizacao.html">FDE-14</a>.</p>
+</blockquote>
+<h2>1. Pergunta de pesquisa</h2>
+<p>Uma simulação de facções precisa conhecer o mapa completo do jogo para funcionar? <strong>Não.</strong> Precisa conhecer localizações e ligações apenas para regras que dependam de deslocamento, jurisdição, produção espacial ou controle de território. A maior parte das regras de governança, abastecimento abstrato, reputação, emprego, sucessão e contratos funciona com entidades e relacionamentos sem coordenadas.</p>
+<p>O desafio maior não é desenhar o mapa no dashboard: é descobrir <strong>o que o jogo expõe, quando expõe, se os dados são atualizados e quais consequências o mod consegue aplicar sem quebrar seu mundo</strong>.</p>
+<h2>2. Opções avaliadas</h2>
+<h3>A — Sem mapa no FDE: facções e relações apenas</h3>
+<p><strong>Entrada:</strong> IDs nativos, líderes, membros, estoques ou indicadores, relações entre instituições. <strong>Vantagens:</strong> esforço mínimo, nenhuma exportação de terreno, robustez contra carregamento por células, aplicável a qualquer mod com eventos básicos. <strong>Limitação:</strong> nada de custos de viagem, rotas e controle local automático. <strong>Uso recomendado:</strong> modo mínimo e fallback obrigatório.</p>
+<h3>B — Grafo semântico de lugares, rotas e instalações (recomendado)</h3>
+<p><strong>Entrada:</strong> assentamentos, mercados, bases, distritos e conexões identificadas. A geografia pode vir de leitura seletiva da API do jogo <strong>ou de um manifesto estático feito pelo modder</strong>. <strong>Vantagens:</strong> logística, influência regional, migração e jurisdição viáveis; dados relativamente pequenos; não exige parsear geometria proprietária. <strong>Riscos:</strong> distâncias abstratas e cobertura incompleta. <strong>Mitigação:</strong> rótulo <code>mode=semantic_graph</code>, pesos calibráveis e proveniência por aresta.</p>
+<h3>C — Exportação parcial sob demanda</h3>
+<p><strong>Entrada:</strong> informações limitadas à região corrente: NPCs, postos, estabelecimentos, obstáculos ou tiles selecionados. <strong>Vantagens:</strong> permite inspecionar regiões e acompanhar impactos locais sem exportar o mundo inteiro. <strong>Riscos:</strong> APIs que veem só células carregadas, custos de polling, expiração de dados. <strong>Uso:</strong> segundo estágio opcional.</p>
+<h3>D — Importação offline de dados e mapas existentes</h3>
+<p><strong>Entrada:</strong> dados estáticos, arquivos autorizados de modding, XMLs de assentamentos ou cenas que possuam documentação. <strong>Vantagens:</strong> mapa inicial mais fiel, poucas consultas em tempo real. <strong>Riscos:</strong> formatos de versões, trabalho manual, licenças e incompatibilidade com mudanças do save. <strong>Uso:</strong> enriquecimento de adaptadores específicos, nunca pré-requisito universal.</p>
+<h3>E — Extração completa de mapa, navmesh ou worldspace</h3>
+<p><strong>Entrada:</strong> grandes estruturas de geometria, terrenos e conectividade. <strong>Vantagens:</strong> possível fidelidade espacial alta. <strong>Riscos:</strong> APIs heterogêneas, custo de engenharia, limitações de acesso, incompatibilidade legal/técnica, memória, alterações de versão e imprecisão em interiores. <strong>Uso:</strong> evitar como caminho inicial.</p>
+<h3>F — Proxy procedural gerado pelo FDE</h3>
+<p><strong>Entrada:</strong> posições e conexões mínimas; o laboratório fabrica quadrantes para <strong>visualização ilustrativa</strong>. <strong>Vantagens:</strong> ótimo para demonstrar dinâmica em web. <strong>Risco:</strong> representar topografia não verdadeira como se fosse a do jogo. <strong>Uso:</strong> permitido no laboratório; em mod, apenas representação claramente abstrata, nunca fonte de verdade sobre terreno real.</p>
+<h2>3. Matriz comparativa</h2>
+<p>Notas relativas propostas de 1 (desfavorável) a 5 (favorável), <strong>avaliação de design, não benchmark medido</strong>.</p>
+<table>
+<thead>
+<tr>
+  <th>Opção</th>
+  <th style="text-align:right">Baixo custo de implementação</th>
+  <th style="text-align:right">Portabilidade</th>
+  <th style="text-align:right">Geografia fiel</th>
+  <th style="text-align:right">Suporta logística</th>
+  <th style="text-align:right">Robustez de atualização</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>A — Sem mapa</td>
+  <td style="text-align:right">5</td>
+  <td style="text-align:right">5</td>
+  <td style="text-align:right">1</td>
+  <td style="text-align:right">1</td>
+  <td style="text-align:right">5</td>
+</tr>
+<tr>
+  <td><strong>B — Grafo semântico</strong></td>
+  <td style="text-align:right"><strong>4</strong></td>
+  <td style="text-align:right"><strong>5</strong></td>
+  <td style="text-align:right"><strong>3</strong></td>
+  <td style="text-align:right"><strong>4</strong></td>
+  <td style="text-align:right"><strong>4</strong></td>
+</tr>
+<tr>
+  <td>C — Consulta local</td>
+  <td style="text-align:right">3</td>
+  <td style="text-align:right">3</td>
+  <td style="text-align:right">4</td>
+  <td style="text-align:right">3</td>
+  <td style="text-align:right">2</td>
+</tr>
+<tr>
+  <td>D — Importação offline</td>
+  <td style="text-align:right">2</td>
+  <td style="text-align:right">2</td>
+  <td style="text-align:right">4</td>
+  <td style="text-align:right">4</td>
+  <td style="text-align:right">2</td>
+</tr>
+<tr>
+  <td>E — Extração integral</td>
+  <td style="text-align:right">1</td>
+  <td style="text-align:right">1</td>
+  <td style="text-align:right">5</td>
+  <td style="text-align:right">5</td>
+  <td style="text-align:right">1</td>
+</tr>
+<tr>
+  <td>F — Proxy procedural</td>
+  <td style="text-align:right">4</td>
+  <td style="text-align:right">5</td>
+  <td style="text-align:right">1 (real)</td>
+  <td style="text-align:right">2</td>
+  <td style="text-align:right">4</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Decisão: adotar B e obrigatoriamente suportar A.</strong> Adicionar C e D como provedores opcionais. E não é pré-requisito; F fica restrito ao laboratório/projeção esquemática.</p>
+<h2>4. O grafo mínimo</h2>
+<pre><code class="language-json">{
+  &quot;schema_version&quot;: 1,
+  &quot;source&quot;: &quot;adapter:manual_manifest&quot;,
+  &quot;map_mode&quot;: &quot;semantic_graph&quot;,
+  &quot;locations&quot;: [
+    {&quot;id&quot;:&quot;loc:market&quot;,&quot;kind&quot;:&quot;market&quot;,&quot;name&quot;:&quot;Mercado&quot;,&quot;position&quot;:null},
+    {&quot;id&quot;:&quot;loc:fort&quot;,&quot;kind&quot;:&quot;security_base&quot;,&quot;name&quot;:&quot;Posto da Guarda&quot;,&quot;position&quot;:null},
+    {&quot;id&quot;:&quot;loc:village&quot;,&quot;kind&quot;:&quot;settlement&quot;,&quot;name&quot;:&quot;Vila&quot;,&quot;position&quot;:null}
+  ],
+  &quot;edges&quot;: [
+    {&quot;id&quot;:&quot;e1&quot;,&quot;from&quot;:&quot;loc:market&quot;,&quot;to&quot;:&quot;loc:fort&quot;,&quot;cost&quot;:2,&quot;mode&quot;:&quot;road&quot;,&quot;bidirectional&quot;:true},
+    {&quot;id&quot;:&quot;e2&quot;,&quot;from&quot;:&quot;loc:market&quot;,&quot;to&quot;:&quot;loc:village&quot;,&quot;cost&quot;:5,&quot;mode&quot;:&quot;route&quot;,&quot;bidirectional&quot;:true}
+  ]
+}
+</code></pre>
+<p><code>cost</code> são <strong>unidades abstratas versionadas e documentadas</strong>, não minutos reais sem fonte. <code>position: null</code> é legítimo. O mapa web pode aplicar layout de grafo automático e exibir essas localidades sem fingir um mapa topográfico fiel. Cada nó pode ter facções presentes, controle, proprietários e jurisdição como relações separadas.</p>
+<h2>5. Experimentos por jogo</h2>
+<h3>Fallout 4</h3>
+<p>Primeiro alvo: assentamentos selecionados, indicadores de workshop, vínculos de comércio/rotas <strong>somente se o adaptador conseguir observá-los ou receber um manifesto</strong>, NPCs/organizações suportados e eventos de alteração. A existência de sistema nativo de água e alimento em assentamentos não torna rios genéricos recursos naturais FDE. Um rio pode ser um requisito de colocação de purificador sem nunca precisar virar um nó ou tile exportado. Fontes: documentação comunitária de <code>WorkshopScript</code> e itens de assentamento em <a href="16_fontes_riscos_licenciamento.html">FDE-16</a>.</p>
+<p><strong>PoC:</strong> dois assentamentos, um fornecedor, uma guarda; importar capacidade de água e reduzir patrulhas após escassez de recursos declarados. Nada de leitura completa de worldspace.</p>
+<h3>Red Dead Redemption 2</h3>
+<p>Primeiro alvo: cidades, acampamentos, estradas conceituais e gangues. Em vez de capturar o terreno, manter um manifesto de locais conhecidos e amarrar NPCs nativos à localização observada quando disponível. A disponibilidade de APIs para grupos de relacionamento não equivale a uma API de economia territorial completa. <strong>PoC:</strong> gangue perde suprimentos, patrulhas reduzem e jornal/debug registra mudanças; confirmar em jogo cada efeito físico.</p>
+<h3>RimWorld</h3>
+<p>Tem malhas de células, mapas locais e dados de mundo; conforme API de mod e versão, o adaptador pode fornecer localização de assentamentos, estoques e características regionais. <strong>PoC:</strong> importar um assentamento e capacidade logística; exportação detalhada de terreno é opcional para inspeção local. Um rio no tile do jogo não implica, sozinho, produção de água potável.</p>
+<h3>Bannerlord</h3>
+<p>Campanha oferece reinos, clãs, assentamentos e grupos móveis. Preferir localidades e conectividade/custos derivados de APIs ou dados declarados. <strong>PoC:</strong> cadeias de abastecimento entre cidade e vila, perda de líderes e efeito em recrutamento. As cenas táticas locais não precisam ser exportadas ao FDE.</p>
+<h3>Kingdom Come: Deliverance</h3>
+<p>As ferramentas oficiais baseadas em CRYENGINE permitem examinar dados e cenas, mas isso <strong>não é prova de que exista uma API runtime para enumerar mundo inteiro ou controlar todos NPCs</strong>. Começar com cidades/aldeias e mercados em manifesto curado. Provar depois, com spike específico, quais eventos e entidades podem ser observados e modificados. Não adotar 'rio gera água' por associação temática.</p>
+<h3>OpenMW / Morrowind</h3>
+<p>A API Lua distingue scripts globais de locais e células ativas de inativas. Esse modelo ilustra precisamente por que o FDE deve aceitar observações parciais com validade temporal. Pode-se mapear assentamentos e células relevantes sem exigir leitura indiscriminada de todos os objetos.</p>
+<h2>6. Importação e sincronização progressivas</h2>
+<pre><code class="language-text">Manifesto estático / Observações autorizadas
+               |
+          Validação de IDs
+               |
+     Grafo semântico versionado
+               |
+      Enriquecimento seletivo
+               |
+    Ambiente consultável pelo FDE
+               |
+     Decisões / pedidos de efeito
+               |
+      Adapter valida e confirma
+</code></pre>
+<p><strong>Bootstrap:</strong> construir nós estáveis uma vez (IDs persistentes). <strong>Atualização:</strong> aplicar alterações incrementais como <code>route_blocked</code>, <code>location_control_changed</code>, <code>facility_disabled</code>. <strong>Reconciliação:</strong> comparar snapshots nas ocasiões apropriadas. <strong>Remoção:</strong> nunca deletar nó ainda referenciado por entidade sem plano de migração.</p>
+<h2>7. Casos difíceis e tratamento</h2>
+<ul>
+<li><strong>Interiores/instâncias:</strong> usar <code>LocationId</code> distinto e ligação <code>inside_of</code>; não deduzir coordenadas globais.</li>
+<li><strong>Local não carregado:</strong> última observação fica marcada como antiga, não como posição atual.</li>
+<li><strong>NPC se teletransporta por script:</strong> fato de jogo atualiza localização lógica; não simular caminhada inexistente.</li>
+<li><strong>Fast travel:</strong> deslocamento físico nativo prevalece; FDE registra acontecimento, não inventa trajeto retroativo.</li>
+<li><strong>Ponte destruída:</strong> evento altera aresta; não recalcular um navmesh global no Core.</li>
+<li><strong>Rotas dinâmicas desconhecidas:</strong> <code>Unknown</code> exige fallback configurado, não travessia automática.</li>
+<li><strong>Mudança de mapa/versão:</strong> fingerprints de nós, IDs estáveis e relatório de itens não resolvidos.</li>
+</ul>
+<h2>8. Plano de prova de viabilidade (spikes)</h2>
+<ol>
+<li><strong>Sem jogo:</strong> construir 3 nós e 2 arestas, simular 1.000 ticks, provar logística e inexistência de dependência de mapa.</li>
+<li><strong>Manifesto estático:</strong> adicionar 12 locais curados manualmente; inspecionar integração HTTP e dashboard.</li>
+<li><strong>Jogo candidato:</strong> observar 1 local e 1 indicador em runtime, sem alteração de save.</li>
+<li><strong>Fato → Core:</strong> importar um evento real de NPC/produção para a simulação.</li>
+<li><strong>Core → jogo:</strong> produzir um único efeito reversível e confirmado.</li>
+<li><strong>Após sucesso:</strong> verificar se terreno detalhado acrescenta algo ao gameplay que justifique custo.</li>
+</ol>
+<h3>Critério de escolha final</h3>
+<p>A alternativa B será rejeitada apenas se <strong>uma mecânica prioritária for comprovadamente impossível</strong> sem geometria detalhada. Nesse caso, ampliar somente o adaptador afetado. A prioridade é preservar modabilidade e confiança no estado, não maximizar fidelidade cartográfica da interface web.</p>
+<div class="pager"><a href="12_contratos_de_ambiente_e_recursos.html">← Documento anterior</a><a href="index.html">Índice</a><a href="14_protocolo_adapter_sincronizacao.html">Próximo documento →</a></div></article><div class="sitefooter">FDE — especificação de engenharia, não código implementado nem parecer jurídico. Exemplos são propostos e devem ser validados.</div></main></body></html>

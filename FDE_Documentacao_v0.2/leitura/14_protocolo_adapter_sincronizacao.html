@@ -1,0 +1,199 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FDE 14 — Contrato de adaptadores, negociação de capacidades e sincronização</title><link rel="stylesheet" href="style.css"></head><body><aside><h1>FACTION DYNAMICS<br>ENGINE</h1><div class="subtitle">Documentação técnica · v0.2 · 21/10/2026</div><nav><a href="index.html">← Índice geral</a><h2>Fundamentos</h2><a href="01_visao_principios_escopo.html">01 · Visão de produto, princípios e limites</a><a href="02_mundo_territorios_mapas.html">02 · Mundo e mapas do laboratório; extensão espacial opcional</a><a href="03_npcs_necessidades_autonomia.html">03 · NPCs, necessidades, autonomia e decisões</a><a href="04_faccoes_governanca_ciclo_de_vida.html">04 · Facções, governança, cargos e ciclo de vida</a><a href="05_recursos_economia_logistica_influencia.html">05 · Recursos, economia, logística e influência</a><a href="06_justica_policia_conflitos.html">06 · Polícia, justiça, infrações e conflitos</a><h2>Engenharia e MVP</h2><a href="07_motor_tempo_eventos_determinismo.html">07 · Motor de simulação, ticks, eventos e determinismo</a><a href="08_arquitetura_rust_api_dados.html">08 · Arquitetura Rust, contratos, módulos e persistência</a><a href="09_dashboard_mapas_debug_web.html">09 · Dashboard web, mapas, observabilidade e debug</a><a href="10_roadmap_testes_modding_licencas.html">10 · MVP, evolução, testes, adaptação para mods e publicação</a><h2>Arquitetura e integração v0.2</h2><a href="11_fronteiras_fde_laboratorio_adaptadores.html">11 · Fronteiras: motor, ambiente, laboratório e adaptadores</a><a href="12_contratos_de_ambiente_e_recursos.html">12 · Ambiente opcional, ontologia de recursos e proveniência</a><a href="13_estrategias_de_integracao_cartografica.html">13 · Estratégias de mapa para mods: opções, custos e recomendação</a><a href="14_protocolo_adapter_sincronizacao.html" class="active">14 · Contrato de adaptadores, negociação de capacidades e sincronização</a><a href="15_especificacao_exclusiva_laboratorio_mvp.html">15 · Simulation Lab: especificação exclusiva do MVP web</a><a href="16_fontes_riscos_licenciamento.html">16 · Fontes técnicas, riscos de integração, patentes e publicação</a><a href="17_decisoes_contratos_testes_de_portabilidade.html">17 · ADRs, contratos de portabilidade e testes de arquitetura</a></nav></aside><main><article><h1>FDE-14 — Contrato de adaptadores, negociação de capacidades e sincronização</h1>
+<blockquote>
+<p><strong>Classificação:</strong> especificação de integração futura, não API publicada. <strong>Relacionados:</strong> <a href="08_arquitetura_rust_api_dados.html">FDE-08</a>, <a href="11_fronteiras_fde_laboratorio_adaptadores.html">FDE-11</a>, <a href="12_contratos_de_ambiente_e_recursos.html">FDE-12</a> e <a href="13_estrategias_de_integracao_cartografica.html">FDE-13</a>.</p>
+</blockquote>
+<h2>1. Princípio de integração</h2>
+<p><strong>O FDE solicita consequências; o jogo decide quais efeitos nativos são possíveis.</strong> O adaptador não é simples transportador de eventos: é o tradutor autorizado de capacidades, escalas de recursos, identidades, tempo e estado do save.</p>
+<p>No laboratório tudo pode ser canônico no Rust. Em mods a autoridade é dividida. O FDE não pode 'matar' um NPC de quest ou criar facção plenamente nativa apenas porque seu próprio modelo aceitou um comando. Também não deve considerar um NPC preso até que uma ação nativa seja confirmada — salvo se a prisão for <strong>puramente institucional virtual</strong>, assim rotulada e sem alegar remoção física.</p>
+<h2>2. Interface do adaptador</h2>
+<pre><code class="language-rust">pub trait GameAdapter {
+    fn identity(&amp;self) -&gt; AdapterIdentity;
+    fn capabilities(&amp;self) -&gt; CapabilityReport;
+    fn read_observations(&amp;mut self, cursor: ObservationCursor)
+        -&gt; Result&lt;ObservationBatch, AdapterError&gt;;
+    fn plan_effect(&amp;self, request: &amp;EffectRequest)
+        -&gt; Result&lt;EffectPlan, AdapterError&gt;;
+    fn apply_effect(&amp;mut self, plan: &amp;EffectPlan)
+        -&gt; Result&lt;EffectReceipt, AdapterError&gt;;
+    fn verify_effect(&amp;self, receipt: &amp;EffectReceipt)
+        -&gt; Result&lt;EffectVerification, AdapterError&gt;;
+}
+</code></pre>
+<p>É pseudocódigo de contrato. O pacote não deve obrigar um objeto de jogo a implementar traits Rust por FFI; C#, Lua ou um subprocesso podem implementar o mesmo protocolo serializado.</p>
+<h2>3. Relatório de capacidades tipado</h2>
+<pre><code class="language-yaml">adapter_id: fallout4_experimental
+api_version: 1
+world_data:
+  mode: semantic_graph
+  native_world_export: false
+  observation_of_locations: limited
+  geographic_tiles: unsupported
+resources:
+  workshop_water_rating: read_only
+  synthetic_credits: read_write_fde
+people:
+  observe_death: limited
+  move_actor: unsupported
+  arrest_actor: unsupported
+organizations:
+  virtual_internal_groups: supported
+  create_native_faction: unsupported
+projection:
+  adjust_patrol_spawn: unknown
+  set_native_hostility: unknown
+</code></pre>
+<p>Os valores acima são <strong>contratos ilustrativos e conservadores</strong>, não declarações verificadas sobre um mod já escrito. <code>supported</code>, <code>limited</code>, <code>read_only</code>, <code>unknown</code>, <code>unsupported</code> nunca devem ser convertidos em simples <code>true/false</code> quando houver condições importantes.</p>
+<h2>4. Identidades e referências</h2>
+<p>Usar <code>fde_entity_id</code> interno, <code>native_form_id</code>/ID do jogo (quando existir), <code>adapter_id</code>, <code>save_id</code>, versão do conteúdo, persistência e época de carregamento. Uma associação pode ficar <code>unresolved</code> em save diferente ou após atualização de mod. Não reutilizar IDs de NPC morto para personagem novo. Entidades puramente FDE usam namespace separado e nunca se passam por NPCs nativos.</p>
+<h2>5. Entrada: eventos e observações</h2>
+<p><strong>Eventos</strong> são acontecimentos detectados uma vez (<code>npc_died</code>, <code>leader_arrested</code>, <code>trade_completed</code>). <strong>Observações</strong> são medidas de estado (<code>workshop_water_rating=30</code>, <code>is_quest_essential=true</code>, <code>npc_at=market</code>). Não converter repetição de snapshot em múltiplos eventos de produção ou morte.</p>
+<p>Cada mensagem contém <code>message_id</code>, <code>source</code>, <code>source_sequence</code>, <code>save_epoch</code>, <code>schema_version</code>, momento/tick observável, sujeito, tipo, payload, validade e proveniência. A ordenação deve ser estável e versões incompatíveis explicitadas.</p>
+<pre><code class="language-json">{
+  &quot;schema_version&quot;: 1,
+  &quot;message_id&quot;: &quot;fo4:save03:event:000045&quot;,
+  &quot;source_sequence&quot;: 45,
+  &quot;save_epoch&quot;: &quot;save03&quot;,
+  &quot;kind&quot;: &quot;event&quot;,
+  &quot;type&quot;: &quot;npc_died&quot;,
+  &quot;native_subject&quot;: &quot;actor:123&quot;,
+  &quot;fde_subject&quot;: &quot;npc:guard_03&quot;,
+  &quot;occurred_at_game_time&quot;: &quot;game-specific-time-encoded&quot;,
+  &quot;observed_at_fde_tick&quot;: 900,
+  &quot;metadata&quot;: {&quot;source&quot;:&quot;game_observation&quot;}
+}
+</code></pre>
+<h2>6. Saída: pedidos de efeito, não mutações otimistas</h2>
+<ol>
+<li>Core propõe <code>reduce_available_patrols</code> ou <code>assign_office_successor</code>.</li>
+<li>Projection verifica se é uma mudança <strong>nativa</strong> ou uma mudança <strong>virtual FDE</strong>.</li>
+<li>Adaptador valida conflito com quests/estado e produz <code>EffectPlan</code>.</li>
+<li>Aplicação retorna recibo <code>applied</code>, <code>rejected</code>, <code>deferred</code> ou <code>partial</code>.</li>
+<li>Verificação compara estado nativo; caso divergente, emite <code>projection_failed</code> e reconcilia.</li>
+</ol>
+<pre><code class="language-json">{
+  &quot;effect_id&quot;:&quot;fde:effect:891&quot;,
+  &quot;effect&quot;:&quot;adjust_patrol_budget&quot;,
+  &quot;target&quot;:&quot;native_group:guard&quot;,
+  &quot;requested_value&quot;:-2,
+  &quot;unit&quot;:&quot;patrol_slots&quot;,
+  &quot;expected_native_version&quot;:&quot;snapshot-112&quot;,
+  &quot;idempotency_key&quot;:&quot;fde:891:save03&quot;
+}
+</code></pre>
+<p>A transformação de <code>patrol_budget</code> em NPCs efetivos depende de adaptador que suporte isso. Se não suportar, manter o efeito apenas como <strong>capacidade institucional abstrata</strong>, claramente indicado no dashboard, e não prometer que o jogador verá menos patrulhas.</p>
+<h2>7. Autoridade por fluxo</h2>
+<table>
+<thead>
+<tr>
+  <th>Dado/efeito</th>
+  <th>Autoridade padrão em mods</th>
+  <th>Leitura</th>
+  <th>Escrita</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Vida, inventário e coordenadas de NPC nativo</td>
+  <td>Jogo</td>
+  <td>Observações</td>
+  <td>Somente via efeito validado</td>
+</tr>
+<tr>
+  <td>Água/food ratings de assentamento</td>
+  <td>Jogo</td>
+  <td>Observação de capacidade</td>
+  <td>Não escrever no MVP</td>
+</tr>
+<tr>
+  <td>Caixa abstrato e dívidas FDE</td>
+  <td>FDE</td>
+  <td>Snapshot FDE</td>
+  <td>Transações FDE</td>
+</tr>
+<tr>
+  <td>Cargo FDE sem vínculo nativo</td>
+  <td>FDE</td>
+  <td>Snapshot FDE</td>
+  <td>Regras FDE</td>
+</tr>
+<tr>
+  <td>Afiliado nativo e hostilidade</td>
+  <td>Jogo</td>
+  <td>Observação</td>
+  <td>Operação nativa e confirmação</td>
+</tr>
+<tr>
+  <td>Evento de legitimidade percebida</td>
+  <td>FDE</td>
+  <td>Event log</td>
+  <td>Regras FDE</td>
+</tr>
+</tbody>
+</table>
+<p>Quando nenhum lado dispõe de dados válidos, a resposta é <code>unknown</code>. Em caso de desacordo, o esquema de autoridade determina reconciliação; a decisão nunca é 'quem atualizou por último' indiscriminadamente.</p>
+<h2>8. Relógios e sincronização</h2>
+<p>O laboratório usa ticks FDE por hora simulada. Um jogo pode ter tempo acelerado, pausar ao abrir inventário, avançar ao dormir ou viajar, carregar saves anteriores e operar cenas instanciadas. O adaptador deve publicar um <code>ClockMapping</code> de época, escalas e avanço observado. Nunca equiparar um frame da engine a um tick institucional.</p>
+<ul>
+<li><code>realtime_paced</code>: tick FDE avança conforme passagem de tempo no jogo.</li>
+<li><code>discrete_observed</code>: FDE avança em dias/horas notificadas.</li>
+<li><code>batch_catch_up</code>: avanço agregado com máximo de ticks e política explícita para ausência do jogador.</li>
+<li><code>paused</code>: modo de leitura; FDE não avança.</li>
+</ul>
+<p>Se o jogo carregar save antigo, trocar o <code>save_epoch</code> e carregar snapshot FDE correspondente. Não executar retroativamente ações irreversíveis com base em eventos de outra época.</p>
+<h2>9. Estado, snapshot, log e replay</h2>
+<p>Quatro artefatos separados: <code>scenario</code> (regras/entidades iniciais), <code>observations</code> (entradas do jogo, versionadas), <code>snapshot</code> (estado FDE + RNG + offsets) e <code>commands/events</code> (intenções e resultados). Replay é válido <strong>para o mesmo conjunto de entradas externas e versão da simulação</strong>, e não promete reproduzir toda a física do jogo. Registrar hashing do estado canônico e fingerprint de adaptador.</p>
+<h2>10. Ausência de mapa e fallback</h2>
+<p>Se <code>map_mode=none</code>, subcomponentes dependentes de deslocamento ficam desabilitados. Se <code>semantic_graph</code>, custos são inferidos <strong>apenas</strong> de arestas conhecidas e perfil de rotas. Se <code>detailed</code>, tiles/proximidade podem enriquecer decisões, mas esse modo não deve alterar retroativamente a identidade dos lugares existentes.</p>
+<p>Quando o jogador está em célula não carregada, a observação pode ficar antiga. O FDE pode continuar economia por contratos, mas não deve simular 'NPC nativo caminhou até X' sem suporte do jogo.</p>
+<h2>11. Estratégias de integração binária</h2>
+<table>
+<thead>
+<tr>
+  <th>Estratégia</th>
+  <th>Vantagens</th>
+  <th>Riscos</th>
+  <th>Recomendação</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Processo local + HTTP/JSON</td>
+  <td>Isolamento, linguagem independente, debug web existente</td>
+  <td>Execução paralela, comunicação, deploy</td>
+  <td><strong>Primeiro spike</strong></td>
+</tr>
+<tr>
+  <td>Arquivos JSON + polling</td>
+  <td>Simples e tolerante a linguagens restritas</td>
+  <td>Latência, arquivos parciais, sincronização</td>
+  <td>Fallback para prova de conceito</td>
+</tr>
+<tr>
+  <td>Rust via ABI C</td>
+  <td>Latência menor, distribuição integrada</td>
+  <td>ABI, lifetime, panic/FFI, plataforma</td>
+  <td>Só após PoC</td>
+</tr>
+<tr>
+  <td>WASM com host apropriado</td>
+  <td>Sandbox e potencial portabilidade</td>
+  <td>Capacidade do jogo de hospedar runtime, limites</td>
+  <td>Investigação posterior</td>
+</tr>
+</tbody>
+</table>
+<p>O IPC deve usar escrita atômica em caso de arquivos (arquivo temporário + rename seguro), timeouts e limites de payload. Só oferecer API local restrita ao loopback; controles de origem/CORS e autenticidade devem ser avaliados se apps externos puderem emitir comandos.</p>
+<h2>12. Testes de contrato</h2>
+<ul>
+<li>O mesmo <code>message_id</code> importado duas vezes não duplica efeitos.</li>
+<li>Morte relatada no jogo precede consulta de cargo; sucesso de sucessão não ressuscita NPC.</li>
+<li><code>unsupported</code> rejeita criação de facção nativa sem estados fantasma.</li>
+<li>Falha após <code>apply_effect</code> e antes de <code>verify</code> permite recuperação idempotente.</li>
+<li>Carregar outro save invalida cursors antigos.</li>
+<li>Uma célula descarregada não implica que seus NPCs morreram/desapareceram.</li>
+<li>Nenhum dado de terreno é obrigatório no handshake inicial.</li>
+<li>Desligar a aplicação web não interrompe o motor ou altera o resultado.</li>
+</ul>
+<h2>13. Primeiro contrato de ponta a ponta</h2>
+<p>Criar um <strong>FakeGameAdapter</strong> no repositório, fornecendo dois locais, uma observação de <code>service_capacity</code>, morte de um NPC e somente <code>adjust_synthetic_patrol_budget</code>. Demonstrar evento → FDE → pedido → confirmação → dashboard e replay. Esse teste é o passo correto antes de investir na integração com qualquer jogo comercial.</p>
+<div class="pager"><a href="13_estrategias_de_integracao_cartografica.html">← Documento anterior</a><a href="index.html">Índice</a><a href="15_especificacao_exclusiva_laboratorio_mvp.html">Próximo documento →</a></div></article><div class="sitefooter">FDE — especificação de engenharia, não código implementado nem parecer jurídico. Exemplos são propostos e devem ser validados.</div></main></body></html>

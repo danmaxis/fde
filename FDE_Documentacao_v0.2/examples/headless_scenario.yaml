@@ -1,0 +1,21 @@
+# Exemplo CONCEITUAL, não validado por parser FDE implementado.
+schema_version: 1
+scenario_id: city_supply_without_map
+clock: {unit: hour, seed: 1042}
+capabilities:
+  geography: none
+  detailed_terrain: false
+  natural_extraction: false
+resources:
+  - {id: credits, kind: stock, unit: credit}
+  - {id: provisions, kind: stock, unit: ration}
+organizations:
+  - {id: guard, name: Guarda Municipal, resources: {credits: 200, provisions: 30}}
+  - {id: merchants, name: Guilda Comercial, resources: {credits: 300, provisions: 100}}
+npcs:
+  - {id: n1, name: Comandante, affiliation: guard, office: guard_commander, alive: true}
+  - {id: n2, name: Comerciante Independente, affiliation: null, alive: true}
+offices:
+  - {id: guard_commander, organization: guard, incumbent: n1, succession: seniority}
+contracts:
+  - {provider: merchants, customer: guard, kind: provisions, amount: 10, cadence: daily}

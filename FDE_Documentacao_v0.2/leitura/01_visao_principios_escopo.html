@@ -1,0 +1,169 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FDE 01 — Visão de produto, princípios e limites</title><link rel="stylesheet" href="style.css"></head><body><aside><h1>FACTION DYNAMICS<br>ENGINE</h1><div class="subtitle">Documentação técnica · v0.2 · 21/10/2026</div><nav><a href="index.html">← Índice geral</a><h2>Fundamentos</h2><a href="01_visao_principios_escopo.html" class="active">01 · Visão de produto, princípios e limites</a><a href="02_mundo_territorios_mapas.html">02 · Mundo e mapas do laboratório; extensão espacial opcional</a><a href="03_npcs_necessidades_autonomia.html">03 · NPCs, necessidades, autonomia e decisões</a><a href="04_faccoes_governanca_ciclo_de_vida.html">04 · Facções, governança, cargos e ciclo de vida</a><a href="05_recursos_economia_logistica_influencia.html">05 · Recursos, economia, logística e influência</a><a href="06_justica_policia_conflitos.html">06 · Polícia, justiça, infrações e conflitos</a><h2>Engenharia e MVP</h2><a href="07_motor_tempo_eventos_determinismo.html">07 · Motor de simulação, ticks, eventos e determinismo</a><a href="08_arquitetura_rust_api_dados.html">08 · Arquitetura Rust, contratos, módulos e persistência</a><a href="09_dashboard_mapas_debug_web.html">09 · Dashboard web, mapas, observabilidade e debug</a><a href="10_roadmap_testes_modding_licencas.html">10 · MVP, evolução, testes, adaptação para mods e publicação</a><h2>Arquitetura e integração v0.2</h2><a href="11_fronteiras_fde_laboratorio_adaptadores.html">11 · Fronteiras: motor, ambiente, laboratório e adaptadores</a><a href="12_contratos_de_ambiente_e_recursos.html">12 · Ambiente opcional, ontologia de recursos e proveniência</a><a href="13_estrategias_de_integracao_cartografica.html">13 · Estratégias de mapa para mods: opções, custos e recomendação</a><a href="14_protocolo_adapter_sincronizacao.html">14 · Contrato de adaptadores, negociação de capacidades e sincronização</a><a href="15_especificacao_exclusiva_laboratorio_mvp.html">15 · Simulation Lab: especificação exclusiva do MVP web</a><a href="16_fontes_riscos_licenciamento.html">16 · Fontes técnicas, riscos de integração, patentes e publicação</a><a href="17_decisoes_contratos_testes_de_portabilidade.html">17 · ADRs, contratos de portabilidade e testes de arquitetura</a></nav></aside><main><article><h1>FDE-01 — Visão de produto, princípios e limites</h1>
+<blockquote>
+<p><strong>Escopo principal:</strong> visão de produto e domínio FDE. <strong>Não define</strong> o mapa como obrigatório. Consulte o <a href="11_fronteiras_fde_laboratorio_adaptadores.html">mapa de fronteiras</a>.</p>
+</blockquote>
+<blockquote>
+<p><strong>Projeto:</strong> Faction Dynamics Engine (FDE) · <strong>Versão documental:</strong> 0.1 · <strong>Estado:</strong> especificação inicial · <strong>Data:</strong> 21/10/2026<br />
+<strong>Natureza:</strong> definição de produto. Decisões são propostas de design, não funcionalidades já implementadas.</p>
+</blockquote>
+<h2>1. Resumo executivo</h2>
+<p>O <strong>Faction Dynamics Engine</strong> é uma biblioteca de simulação socioeconômica e político-institucional escrita em <strong>Rust</strong>, independente de jogos. Seu propósito é criar um mundo persistente onde indivíduos, organizações, instituições e territórios interagem mesmo sem a presença de um jogador. Recursos determinam o que uma facção consegue realizar; pessoas têm necessidades e interesses próprios; mortes, prisões, denúncias, crises financeiras e escolhas de governança afetam o funcionamento das organizações. O simulador será observável por um <strong>dashboard web</strong> com mapas em duas escalas, linha do tempo de eventos e inspeção causal.</p>
+<p>O primeiro produto será um <strong>laboratório de simulação</strong> autônomo, e não um jogo completo. Uma segunda fase poderá disponibilizar <strong>adaptadores para mods</strong> de RPGs e jogos de estratégia. O núcleo não pode depender de Phaser, do servidor HTTP, de scripts de jogos, da interface gráfica nem de marcas ou universos proprietários.</p>
+<h2>2. Problema que queremos resolver</h2>
+<p>Jogos costumam ter facções com reputação, controle territorial e antagonismo predeterminados. Muitos registram resultados de missões, mas não modelam consistentemente as relações entre abastecimento, capacidade de atuação, governança, população e legitimidade. O FDE quer permitir, por exemplo:</p>
+<ol>
+<li>Um comerciante independente fornece combustível a uma guarda local.</li>
+<li>A guarda retoma patrulhas antes suspensas pela escassez.</li>
+<li>O risco em uma estrada diminui; mais moradores e fornecedores passam a utilizá-la.</li>
+<li>A arrecadação e a disponibilidade de alimentos crescem.</li>
+<li>Uma organização clandestina perde receita e precisa decidir entre reorganizar-se, negociar ou mudar de mercado.</li>
+<li>Um oficial implicado em desvio de verba pode ser investigado, preso ou absolvido, com consequências diferentes sobre o cargo e a instituição.</li>
+</ol>
+<p>Esses encadeamentos devem surgir <strong>das regras e dos estados</strong>, não de um roteiro especial para cada situação.</p>
+<h2>3. Princípios de projeto</h2>
+<table>
+<thead>
+<tr>
+  <th>Código</th>
+  <th>Princípio</th>
+  <th>Consequência de projeto</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>P01</td>
+  <td>Autonomia do mundo</td>
+  <td>A simulação avança sem avatar, jogador ou câmera carregada.</td>
+</tr>
+<tr>
+  <td>P02</td>
+  <td>Autonomia individual</td>
+  <td>Afiliação é opcional; necessidades pessoais permanecem relevantes mesmo para filiados.</td>
+</tr>
+<tr>
+  <td>P03</td>
+  <td>Instituições ≠ pessoas</td>
+  <td>Cargos persistem quando ocupantes morrem, somem ou são presos.</td>
+</tr>
+<tr>
+  <td>P04</td>
+  <td>Recursos ≠ influência ≠ poder</td>
+  <td>Recursos só produzem efeito quando convertidos em capacidade e relações.</td>
+</tr>
+<tr>
+  <td>P05</td>
+  <td>Estado ≠ percepção</td>
+  <td>Um NPC pode decidir com informação incompleta ou equivocada.</td>
+</tr>
+<tr>
+  <td>P06</td>
+  <td>Território ≠ propriedade ≠ jurisdição</td>
+  <td>Presença e controle de uma região podem ser compartilhados ou contestados.</td>
+</tr>
+<tr>
+  <td>P07</td>
+  <td>Emergência explicável</td>
+  <td>Toda decisão relevante emite causa, regra, entradas e alterações de estado.</td>
+</tr>
+<tr>
+  <td>P08</td>
+  <td>Determinismo operacional</td>
+  <td>Mesma versão, seed, cenário e comandos ordenados → mesmo resultado.</td>
+</tr>
+<tr>
+  <td>P09</td>
+  <td>Portabilidade</td>
+  <td>Adaptadores traduzem capacidades; nenhum jogo define o domínio central.</td>
+</tr>
+<tr>
+  <td>P10</td>
+  <td>Degradação coerente</td>
+  <td>Se um jogo não representa cisões nativas, a transformação é restringida/adaptada.</td>
+</tr>
+<tr>
+  <td>P11</td>
+  <td>Simplicidade visual deliberada</td>
+  <td>Mapas quadriculados e figuras geométricas; debug vale mais que realismo gráfico.</td>
+</tr>
+<tr>
+  <td>P12</td>
+  <td>Propriedade intelectual responsável</td>
+  <td>Inspiração conceitual, sem copiar códigos, assets ou implementar sem revisão reivindicações patenteadas.</td>
+</tr>
+</tbody>
+</table>
+<h2>4. Objetivos e não objetivos</h2>
+<p><strong>Objetivos do MVP:</strong> simular 3 facções com 12–50 NPCs persistentes, incluindo independentes; recursos básicos e gargalos; um mundo em tiles e um quadrante navegável; movimento e rotinas simplificadas; morte/prisão/desmoralização de líderes; sucessão institucional simples; execução por ticks determinísticos; painel web com inspeção de entidades, mapa e causalidade; comandos de intervenção e testes repetíveis.</p>
+<p><strong>Não objetivos do MVP:</strong> multiplayer, gráficos 3D, combate tático complexo, clima sofisticado, agricultura por planta, genealogia, linguagem natural generativa, geração autônoma de quests, integração direta com um RPG comercial, publicação de um universo proprietário, economia totalmente realista, simular cada morador de cidades grandes como um agente individual.</p>
+<h2>5. Perfis de uso</h2>
+<p><strong>Desenvolvedor de regras:</strong> pausa o mundo, injeta recursos, mata um líder de teste, inspeciona eventos e verifica invariantes. <strong>Designer de cenários:</strong> edita regiões, objetos e regras por JSON/Tiled. <strong>Pesquisador de comportamento emergente:</strong> reproduz a mesma seed com políticas diferentes, exporta métricas. <strong>Criador de mod:</strong> traduz eventos do jogo para comandos do core e materializa efeitos permitidos pelo adaptador. <strong>Jogador observador:</strong> acompanha o mapa, seleciona indivíduos e entende as transformações históricas.</p>
+<h2>6. História principal de produto</h2>
+<blockquote>
+<p>Em um mundo que funciona sem mim, quero alterar recursos, relações ou pessoas e acompanhar consequências realistas e explicáveis em indivíduos, facções e territórios — inclusive aquelas que eu não pretendia causar.</p>
+</blockquote>
+<h3>Histórias derivadas</h3>
+<ul>
+<li>Como NPC independente, posso residir ou negociar em áreas controladas por várias organizações sem precisar me filiar a nenhuma.</li>
+<li>Como organização, posso ter recursos sem dispor dos profissionais, rotas ou legitimidade para empregá-los.</li>
+<li>Como instituição judicial, posso avaliar processos conforme competências e disponibilidade, sem converter toda acusação em condenação automática.</li>
+<li>Como usuário do dashboard, posso saber <strong>por que</strong> a disponibilidade de patrulhas caiu e de onde veio a escassez.</li>
+<li>Como autor de adaptador, posso limitar o conjunto de fenômenos a situações representáveis pelo jogo-alvo.</li>
+</ul>
+<h2>7. Unidades conceituais do domínio</h2>
+<ul>
+<li><strong>Pessoa / NPC:</strong> identidade, necessidades, habilidades, crenças, compromissos, localização, atividades.</li>
+<li><strong>Organização / facção:</strong> conjunto de pessoas, papéis, normas, ativos, recursos e relacionamentos; pode ser polícia, tribunal, milícia, empresa, sindicato, guilda etc.</li>
+<li><strong>Grupo interno:</strong> coalizão, ala ou departamento de uma organização, não necessariamente uma facção nativa distinta.</li>
+<li><strong>Cargo:</strong> posição institucional independente do ocupante e com regra de sucessão.</li>
+<li><strong>Território:</strong> local com geografia, recursos, população, infraestruturas e relações de presença/controle/jurisdição.</li>
+<li><strong>Ação:</strong> decisão executável sujeita a custo, condições e duração.</li>
+<li><strong>Evento:</strong> registro do fato ocorrido, suas alterações e razões rastreáveis.</li>
+<li><strong>Projeção:</strong> tradução do estado FDE para as capacidades de uma engine externa.</li>
+</ul>
+<h2>8. Métricas de sucesso</h2>
+<ol>
+<li><strong>Correção:</strong> invariantes de saldos, filiação, cargos e causalidade sem violações em testes automatizados.</li>
+<li><strong>Reprodutibilidade:</strong> hash do estado e da sequência de eventos idêntico em execuções equivalentes.</li>
+<li><strong>Observabilidade:</strong> rastrear até a causa de pelo menos cinco tipos de efeitos indiretos (escassez → patrulha, etc.).</li>
+<li><strong>Autonomia:</strong> cenário produz transferências, decisões e efeitos sem comandos de usuário.</li>
+<li><strong>Neutralidade visual:</strong> abrir/fechar o quadrante não altera estado econômico/institucional.</li>
+<li><strong>Portabilidade:</strong> nenhum módulo de <code>fde-core</code> importa web, renderização ou engine de terceiros.</li>
+<li><strong>Facilidade de adoção:</strong> rodar cenário e dashboard localmente com comandos documentados.</li>
+</ol>
+<h2>9. Decisões registradas e hipóteses</h2>
+<p><strong>Decidido:</strong> Rust para o core; simulação autônoma primeiro; visualização web; mundo e quadrante; NPCs independentes; instituições policiais/judiciais também são organizações; criar novas facções é opcional por jogo; modo observação + intervenção de debug; arquitetura orientada a eventos e explicabilidade.</p>
+<p><strong>Propostas a validar:</strong> 1 tick = 1 hora; mundo 24×24 e quadrante 32×32; Axum/SSE, Vue/TypeScript, Phaser e Tiled; licença Apache 2.0 para código, CC BY-SA 4.0 para documentação; bibliotecas ECS apenas se justificadas por medição.</p>
+<h2>10. Relação com outros documentos</h2>
+<p>Continue em <a href="02_mundo_territorios_mapas.html">FDE-02 (Mundo)</a>, <a href="03_npcs_necessidades_autonomia.html">FDE-03 (Agentes)</a>, <a href="07_motor_tempo_eventos_determinismo.html">FDE-07 (Tempo e eventos)</a> e <a href="10_roadmap_testes_modding_licencas.html">FDE-10 (Roadmap)</a>.</p>
+<h2>11. Quatro escopos explícitos (decisão v0.2)</h2>
+<p>O projeto possui quatro produtos conceituais diferentes: (1) <strong>FDE Core</strong>, obrigatório, agnóstico de cenário; (2) <strong>Environment Provider</strong>, serviço opcional que traduz localização, acessibilidade e oportunidades em capacidades; (3) <strong>Game Adapter/Projection</strong>, integração específica de jogo que lê observações e confirma efeitos; e (4) <strong>Simulation Lab</strong>, demonstrador web com mapas, cenários sintéticos e debug. O requisito de visualizar um mundo 24×24 e quadrantes 32×32 é <strong>exclusivo do laboratório</strong>. Não será obrigatório em Fallout, RimWorld, Bannerlord ou Kingdom Come.</p>
+<p>O FDE pode executar um cenário de governança com pessoas, cargos, estoques e contratos <strong>sem uma única célula espacial</strong>. Rios, relevo e produção por tile só aparecem quando o ambiente oferece essas capacidades. Veja <a href="11_fronteiras_fde_laboratorio_adaptadores.html">FDE-11</a> e <a href="12_contratos_de_ambiente_e_recursos.html">FDE-12</a>.</p>
+<h3>Separação operacional</h3>
+<table>
+<thead>
+<tr>
+  <th>Preocupação</th>
+  <th>Quem a implementa</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Salários, legitimidade, morte de líder, sucessão</td>
+  <td>FDE Core</td>
+</tr>
+<tr>
+  <td>Água de purificador, acesso a fonte e rota conhecida</td>
+  <td>Provedor de ambiente ou adaptador, se disponível</td>
+</tr>
+<tr>
+  <td>Criar terreno e personagens geométricos para testes</td>
+  <td>Simulation Lab</td>
+</tr>
+<tr>
+  <td>Ler NPCs e efetivar mudanças físicas dentro de Fallout/RimWorld</td>
+  <td>Game Adapter + Projection</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Critério:</strong> a cadeia causal institucional deve permanecer funcional se removermos os módulos de mapas e o frontend.</p>
+<div class="pager"><span></span><a href="index.html">Índice</a><a href="02_mundo_territorios_mapas.html">Próximo documento →</a></div></article><div class="sitefooter">FDE — especificação de engenharia, não código implementado nem parecer jurídico. Exemplos são propostos e devem ser validados.</div></main></body></html>

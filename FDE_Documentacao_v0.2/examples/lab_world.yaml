@@ -1,0 +1,21 @@
+# Exemplo CONCEITUAL de ambiente exclusivo do Simulation Lab.
+schema_version: 1
+lab_environment:
+  mode: orthogonal_grid
+  world_size: [24, 24]
+  local_quadrant_size: [32, 32]
+  terrain_types: [plain, forest, mountain, river, rural, urban]
+  seed: 2940
+  rules:
+    river:
+      opportunity: raw_water
+      stock_per_tick: 0  # Sem extrator declarado NÃO gera água tratada.
+    rural:
+      opportunity: agriculture
+      stock_per_tick: 0  # Requer fazenda e trabalho.
+  facilities:
+    - id: farm_01
+      type: farm
+      location: region_10
+      inputs: [workers]
+      output: provisions

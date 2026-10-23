@@ -1,0 +1,117 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FDE 04 — Facções, governança, cargos e ciclo de vida</title><link rel="stylesheet" href="style.css"></head><body><aside><h1>FACTION DYNAMICS<br>ENGINE</h1><div class="subtitle">Documentação técnica · v0.2 · 21/10/2026</div><nav><a href="index.html">← Índice geral</a><h2>Fundamentos</h2><a href="01_visao_principios_escopo.html">01 · Visão de produto, princípios e limites</a><a href="02_mundo_territorios_mapas.html">02 · Mundo e mapas do laboratório; extensão espacial opcional</a><a href="03_npcs_necessidades_autonomia.html">03 · NPCs, necessidades, autonomia e decisões</a><a href="04_faccoes_governanca_ciclo_de_vida.html" class="active">04 · Facções, governança, cargos e ciclo de vida</a><a href="05_recursos_economia_logistica_influencia.html">05 · Recursos, economia, logística e influência</a><a href="06_justica_policia_conflitos.html">06 · Polícia, justiça, infrações e conflitos</a><h2>Engenharia e MVP</h2><a href="07_motor_tempo_eventos_determinismo.html">07 · Motor de simulação, ticks, eventos e determinismo</a><a href="08_arquitetura_rust_api_dados.html">08 · Arquitetura Rust, contratos, módulos e persistência</a><a href="09_dashboard_mapas_debug_web.html">09 · Dashboard web, mapas, observabilidade e debug</a><a href="10_roadmap_testes_modding_licencas.html">10 · MVP, evolução, testes, adaptação para mods e publicação</a><h2>Arquitetura e integração v0.2</h2><a href="11_fronteiras_fde_laboratorio_adaptadores.html">11 · Fronteiras: motor, ambiente, laboratório e adaptadores</a><a href="12_contratos_de_ambiente_e_recursos.html">12 · Ambiente opcional, ontologia de recursos e proveniência</a><a href="13_estrategias_de_integracao_cartografica.html">13 · Estratégias de mapa para mods: opções, custos e recomendação</a><a href="14_protocolo_adapter_sincronizacao.html">14 · Contrato de adaptadores, negociação de capacidades e sincronização</a><a href="15_especificacao_exclusiva_laboratorio_mvp.html">15 · Simulation Lab: especificação exclusiva do MVP web</a><a href="16_fontes_riscos_licenciamento.html">16 · Fontes técnicas, riscos de integração, patentes e publicação</a><a href="17_decisoes_contratos_testes_de_portabilidade.html">17 · ADRs, contratos de portabilidade e testes de arquitetura</a></nav></aside><main><article><h1>FDE-04 — Facções, governança, cargos e ciclo de vida</h1>
+<blockquote>
+<p><strong>Escopo principal:</strong> instituições do Core; facções nativas e sua representação pertencem ao adaptador. Consulte o <a href="11_fronteiras_fde_laboratorio_adaptadores.html">mapa de fronteiras</a>.</p>
+</blockquote>
+<blockquote>
+<p><strong>FDE v0.1 · Instituições e organizações</strong><br />
+Dependências: <a href="03_npcs_necessidades_autonomia.html">agentes</a>, <a href="05_recursos_economia_logistica_influencia.html">recursos</a>, <a href="06_justica_policia_conflitos.html">justiça</a>.</p>
+</blockquote>
+<h2>1. A organização como entidade autônoma</h2>
+<p>Uma facção não é apenas uma cor, um time de combate ou um valor de reputação. Ela é uma <strong>organização persistente</strong> com objetivo, membros, recursos, regras, estrutura decisória, ativos e relações externas. Um tribunal, uma guarda municipal, uma gangue, uma empresa, uma associação de moradores e um exército usam a mesma estrutura de base, mas possuem <strong>competências e processos distintos</strong>.</p>
+<p>As organizações têm autonomia parcial: seu funcionamento resulta de decisões de indivíduos, regras institucionais, recursos e pressões externas. O simulador não deve transformar automaticamente o desejo do líder em ação executada.</p>
+<h2>2. Modelo de organização</h2>
+<pre><code class="language-yaml">organization:
+  id: regional_guard
+  type: law_enforcement
+  charter: enforce_regional_law
+  governance:
+    model: appointed_command
+    decision_policy: chain_of_command
+    succession: deputy_if_eligible
+  resources: { credits: 200, fuel: 40, food: 20 }
+  capacities: { patrol: 3, investigation: 1 }
+  legitimacy: 64
+  cohesion: 72
+  members: [npc_01, npc_02]
+  offices: [commander, deputy, investigator]
+</code></pre>
+<p>Esse exemplo é ilustrativo; os campos canônicos serão versionados nos schemas e podem ser normalizados por ID.</p>
+<h2>3. Pessoa, membro e cargo não são sinônimos</h2>
+<p><strong>Office:</strong> posto abstrato que continua existindo após morte ou prisão do ocupante, com requisitos, atribuições, escopo e regra de vacância. <strong>OfficeAssignment:</strong> período durante o qual o indivíduo o ocupa, registrando início e fim. <strong>Membership:</strong> relação da pessoa com a organização, não pressupõe posse de cargo. <strong>Delegation:</strong> atribuição temporária de autoridade quando um cargo principal está vago ou indisponível.</p>
+<p>Invariantes: no máximo um ocupante titular por cargo singular; <code>dead</code> não pode ocupar cargo operacional ativo; uma prisão pode gerar <em>acting occupant</em> sem apagar o titular, conforme regra; transferências de mandato preservam histórico.</p>
+<h2>4. Modelos de governança propostos</h2>
+<table>
+<thead>
+<tr>
+  <th>Modelo</th>
+  <th>Processo decisório</th>
+  <th>Falha característica</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Comando hierárquico</td>
+  <td>Autoridade ordenada por cargo/delegação</td>
+  <td>Dependência de liderança e coordenação</td>
+</tr>
+<tr>
+  <td>Conselho</td>
+  <td>Deliberação com quórum/votos</td>
+  <td>Atraso e bloqueio por coalizões</td>
+</tr>
+<tr>
+  <td>Democracia</td>
+  <td>Representação/eleições periódicas</td>
+  <td>Instabilidade de apoio e agenda</td>
+</tr>
+<tr>
+  <td>Diretoria empresarial</td>
+  <td>Conselho, acionistas ou contratos</td>
+  <td>Incentivos financeiros conflitantes</td>
+</tr>
+<tr>
+  <td>Organização carismática</td>
+  <td>Autoridade concentrada na pessoa</td>
+  <td>Sucessão frágil e fragmentação</td>
+</tr>
+<tr>
+  <td>Rede descentralizada</td>
+  <td>Acordos locais com autonomia</td>
+  <td>Coordenação global limitada</td>
+</tr>
+</tbody>
+</table>
+<p>Para o MVP, implementar <strong>comando simples</strong> e <strong>sucessão por substituto elegível</strong>. As demais políticas devem ser parametrizáveis e registradas como extensões, não <em>stubs</em> que prometem comportamento inexistente.</p>
+<h2>5. Estado institucional e resiliência</h2>
+<p>Não reduzir facção a <code>power_score</code>. Medir múltiplas dimensões: <code>legitimacy</code>, <code>cohesion</code>, <code>administrative_capacity</code>, <code>economic_resilience</code>, <code>operational_readiness</code>, <code>external_dependence</code>. Não transformar todas em moeda universal; representar indicadores dimensionados, com origem identificável e atualização determinística.</p>
+<p><strong>Resiliência</strong> mede capacidade de manter funções após perdas. Uma guarda com vice nomeado, reservas e contratos diversificados pode manter operações depois da morte do comandante. Uma rede criminosa dependente de um financiador pode perder logística e fragmentar-se.</p>
+<h2>6. Morte, prisão e desmoralização de líderes</h2>
+<p>Sequência institucional:</p>
+<ol>
+<li>Evento físico, jurídico ou reputacional modifica a disponibilidade/credibilidade de um indivíduo.</li>
+<li><code>OfficeSystem</code> verifica restrições da função e o estatuto.</li>
+<li>Se necessário, abre vacância, suspensão ou delegação.</li>
+<li><code>GovernanceSystem</code> identifica sucessores/coalizões, custos e prazos.</li>
+<li><code>CapacitySystem</code> recalcula quais operações podem continuar.</li>
+<li>Outras organizações observam os resultados <strong>conforme acesso à informação</strong>, não por telepatia.</li>
+</ol>
+<p>Uma desmoralização pode não remover ninguém: basta diminuir apoio e capacidade de conseguir cooperação. Prisão não equivale à condenação; morte não equivale a deslegitimação. Um líder morto pode virar símbolo que fortalece a coesão.</p>
+<h2>7. Cisões e novas facções como capacidade opcional</h2>
+<p>Três políticas por cenário/adaptador:</p>
+<ul>
+<li><code>fixed</code>: preserva organizações; crises se resolvem por substituição, colapso operacional e mudanças internas.</li>
+<li><code>internal_only</code>: permite grupos dissidentes e coalizões, mantendo identidade de facção externa.</li>
+<li><code>dynamic</code>: permite fundar, dividir, fundir e dissolver organizações completas, <strong>somente quando a plataforma consegue materializar o resultado</strong>.</li>
+</ul>
+<p>O <strong>núcleo genérico</strong> pode ter capacidades organizacionais mais amplas que o jogo-alvo. O fluxo deve sempre verificar pré-condições e capacidade do adaptador <strong>antes de confirmar</strong> criação nativa. Em Fallout 4 ou RDR2, grupos internos podem existir na simulação sem fingir que o jogo criou uma facção completa. Em Bannerlord/RimWorld, adaptadores avançados podem representar organizações novas sob condições específicas.</p>
+<h3>Condições para cisão</h3>
+<p>Liderança dissidente elegível + base de membros + recursos de manutenção + apoio político + infraestrutura/local de operação. Não realizar cisão apenas porque um limite numérico caiu. Se a separação não for suportada, reter crise interna e materializar efeitos operacionais compatíveis. Registrar <code>TransformationDenied</code> ou <code>TransformationDowngraded</code> com causa.</p>
+<h2>8. Relações entre organizações</h2>
+<p>Grafo direcionado com propriedades separadas: confiança, hostilidade, dependência de recursos, cooperação jurídica, acordos e obrigações. A guarda pode depender do fornecimento de água de uma empresa ao mesmo tempo que investiga sua diretoria. Facções podem competir num mercado e cooperar na defesa de uma ponte.</p>
+<p>Jamais inferir vínculo diplomático apenas pela cor da facção na UI ou por afinidade pessoal de seu líder.</p>
+<h2>9. Exemplos narrativos sistêmicos</h2>
+<p><strong>Sucessão tranquila:</strong> comandante morre; vice assume conforme estatuto; patrulhas mantidas devido a estoques e pessoal; legitimidade cai pouco. <strong>Crise de conselho:</strong> presidente preso; conselho discute interino; contratos atrasam; fornecedores encarecem operações. <strong>Fragmentação em modo limitado:</strong> gangue perde financiadores e chefes, surgem departamentos dissidentes, mas pertencem à mesma facção nativa no jogo; o adaptador reduz ocupação das bases em vez de criar novo time de combate.</p>
+<h2>10. Critérios verificáveis</h2>
+<ul>
+<li>Remover líder não remove organização nem todos os seus recursos.</li>
+<li>Sucessão escolhe candidato elegível e registra fundamentos.</li>
+<li>Ausência de candidato reduz capacidade de decisões que exigem aquele cargo.</li>
+<li>Grupo interno não muda automaticamente a hostilidade nativa de NPCs em adaptador <code>internal_only</code>.</li>
+<li>Configuração <code>fixed</code> rejeita criação autônoma de nova facção.</li>
+<li>Uma facção pode manter recursos e perder legitimidade ou legitimidade e ficar sem recursos; são eixos independentes.</li>
+</ul>
+<h2>11. Fora de escopo inicial</h2>
+<p>Coalizões multipartidárias complexas, votação legislativa completa, revoluções com dezenas de subgrupos, genealogia dinástica e geração automática de constituições. Preparar interfaces para posterior extensão; não comprometer MVP com simulação política detalhada demais.</p>
+<h2>12. Independência em relação ao espaço e às facções nativas</h2>
+<p>A organização do Core é uma pessoa jurídica/social simulada, não necessariamente um objeto <code>Faction</code> nativo. Cargo, mandato, governança, decisão e cisão interna funcionam sem coordenadas. O adaptador pode projetar somente consequências observáveis e permitidas, como orçamento de patrulhas ou comércio. Criação de facção nativa deve ser confirmada individualmente, não deduzida de <code>OrganizationCreated</code> no FDE. Em jogos com estruturas rígidas, <code>fixed</code> ou <code>internal_only</code> evitam personagens aparentemente aliados na simulação mas hostis no jogo. <a href="14_protocolo_adapter_sincronizacao.html">FDE-14</a>.</p>
+<div class="pager"><a href="03_npcs_necessidades_autonomia.html">← Documento anterior</a><a href="index.html">Índice</a><a href="05_recursos_economia_logistica_influencia.html">Próximo documento →</a></div></article><div class="sitefooter">FDE — especificação de engenharia, não código implementado nem parecer jurídico. Exemplos são propostos e devem ser validados.</div></main></body></html>

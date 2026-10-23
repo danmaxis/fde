@@ -1,0 +1,267 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FDE 10 — MVP, evolução, testes, adaptação para mods e publicação</title><link rel="stylesheet" href="style.css"></head><body><aside><h1>FACTION DYNAMICS<br>ENGINE</h1><div class="subtitle">Documentação técnica · v0.2 · 21/10/2026</div><nav><a href="index.html">← Índice geral</a><h2>Fundamentos</h2><a href="01_visao_principios_escopo.html">01 · Visão de produto, princípios e limites</a><a href="02_mundo_territorios_mapas.html">02 · Mundo e mapas do laboratório; extensão espacial opcional</a><a href="03_npcs_necessidades_autonomia.html">03 · NPCs, necessidades, autonomia e decisões</a><a href="04_faccoes_governanca_ciclo_de_vida.html">04 · Facções, governança, cargos e ciclo de vida</a><a href="05_recursos_economia_logistica_influencia.html">05 · Recursos, economia, logística e influência</a><a href="06_justica_policia_conflitos.html">06 · Polícia, justiça, infrações e conflitos</a><h2>Engenharia e MVP</h2><a href="07_motor_tempo_eventos_determinismo.html">07 · Motor de simulação, ticks, eventos e determinismo</a><a href="08_arquitetura_rust_api_dados.html">08 · Arquitetura Rust, contratos, módulos e persistência</a><a href="09_dashboard_mapas_debug_web.html">09 · Dashboard web, mapas, observabilidade e debug</a><a href="10_roadmap_testes_modding_licencas.html" class="active">10 · MVP, evolução, testes, adaptação para mods e publicação</a><h2>Arquitetura e integração v0.2</h2><a href="11_fronteiras_fde_laboratorio_adaptadores.html">11 · Fronteiras: motor, ambiente, laboratório e adaptadores</a><a href="12_contratos_de_ambiente_e_recursos.html">12 · Ambiente opcional, ontologia de recursos e proveniência</a><a href="13_estrategias_de_integracao_cartografica.html">13 · Estratégias de mapa para mods: opções, custos e recomendação</a><a href="14_protocolo_adapter_sincronizacao.html">14 · Contrato de adaptadores, negociação de capacidades e sincronização</a><a href="15_especificacao_exclusiva_laboratorio_mvp.html">15 · Simulation Lab: especificação exclusiva do MVP web</a><a href="16_fontes_riscos_licenciamento.html">16 · Fontes técnicas, riscos de integração, patentes e publicação</a><a href="17_decisoes_contratos_testes_de_portabilidade.html">17 · ADRs, contratos de portabilidade e testes de arquitetura</a></nav></aside><main><article><h1>FDE-10 — MVP, evolução, testes, adaptação para mods e publicação</h1>
+<blockquote>
+<p><strong>Escopo principal:</strong> roadmap e MVP do laboratório; não representa requisitos mínimos de cada mod. Consulte o <a href="11_fronteiras_fde_laboratorio_adaptadores.html">mapa de fronteiras</a>.</p>
+</blockquote>
+<blockquote>
+<p><strong>FDE v0.1 · Plano executável de implementação</strong><br />
+<strong>Atenção jurídica:</strong> diretrizes de design, não parecer de liberdade de operação nem garantia de não infração.</p>
+</blockquote>
+<h2>1. Estratégia de entrega</h2>
+<p>Desenvolver o FDE primeiro como <strong>simulador Rust independente + interface web</strong>. Somente após validar os invariantes e as cadeias causais serão realizados adaptadores de mods. O primeiro lançamento do laboratório é uma ferramenta de investigação e prototipação, não um mod publicamente distribuído nem um jogo completo.</p>
+<p>O MVP deve provar: <strong>terreno → recursos → trabalho/logística → capacidade de facção → necessidades de NPCs → decisões → consequências socioinstitucionais</strong>, com independentes, líderes e organizações policiais/judiciais presentes.</p>
+<h2>2. Marcos de implementação</h2>
+<table>
+<thead>
+<tr>
+  <th>Marco</th>
+  <th>Entregas</th>
+  <th>Definição de pronto</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>M0 · Repositório e contratos</td>
+  <td>Workspace Rust, schemas, CI mínima, ADRs</td>
+  <td>Compila; testes básicos; dependências isoladas</td>
+</tr>
+<tr>
+  <td>M1 · Mundo e economia</td>
+  <td>24×24 mundo, 2 regiões com quadrantes, recursos, produção/consumo e remessas</td>
+  <td>Recursos conservados; rotas e gargalos demonstráveis</td>
+</tr>
+<tr>
+  <td>M2 · NPCs</td>
+  <td>30–50 persistentes, filiação opcional, seis necessidades, trabalho/descanso/deslocamento</td>
+  <td>Independentes sobrevivem/agem sem facção</td>
+</tr>
+<tr>
+  <td>M3 · Instituições</td>
+  <td>3 facções, cargos, sucessão e prisões/desmoralização básicas</td>
+  <td>Morte de líder não apaga organização; casos verificáveis</td>
+</tr>
+<tr>
+  <td>M4 · Simulação auditável</td>
+  <td>Tick determinístico, comandos, seed, replay, snapshots, eventos causais</td>
+  <td>Mesmo cenário/comandos → mesmo hash</td>
+</tr>
+<tr>
+  <td>M5 · Laboratório web</td>
+  <td>Vue+Phaser, mundo e quadrante, controles, timeline, inspetores, SSE</td>
+  <td>Uma cadeia causal completa pode ser inspecionada</td>
+</tr>
+<tr>
+  <td>M6 · Resiliência</td>
+  <td>Testes E2E, stress/benchmark, docs e exemplos</td>
+  <td>Rodar headless/web com instruções reproduzíveis</td>
+</tr>
+<tr>
+  <td>M7 · Spike de mod</td>
+  <td>Adaptador sem publicar, com 1 jogo-alvo e 1 fluxo end-to-end</td>
+  <td>Evento de jogo → FDE → consequência coerente no jogo</td>
+</tr>
+</tbody>
+</table>
+<p>Ordem pode ser ajustada para obter primeiro uma demonstração vertical de M1+M2+M4+M5. Não desenvolver todos os campos de justiça e governança antes de uma simulação mínima funcional.</p>
+<h2>3. Cenário de validação: Colônia de Fronteira</h2>
+<p><strong>Mundo do LAB (não requisito do FDE):</strong> 24×24 células com florestas, montanhas, rio, áreas rurais e uma vila. <strong>Quadrante:</strong> 32×32 tiles, instalações simplificadas, NPCs geométricos. <strong>Facções:</strong> Guarda Regional, Consórcio Água Viva e Mercadores da Sombra. <strong>População:</strong> 12–50 NPCs persistentes, incluindo trabalhadores e comerciantes independentes. <strong>Recursos:</strong> crédito, água, alimentos, combustível e madeira. <strong>Papéis institucionais:</strong> comandante, vice, diretoria, representantes; tribunal como instituição simples do cenário ou quarta facção numa expansão.</p>
+<h3>Experimento 1 — Escassez e segurança</h3>
+<p>Retirar combustível da Guarda. Esperado: menos patrulhas, indicador de risco regional potencialmente maior, alterações de rotas de independentes e oportunidades de mercado para outra organização. Não exigir que todos os independentes desertem ou fujam.</p>
+<h3>Experimento 2 — Liderança e sucessão</h3>
+<p>Prender o comandante; conferir suspensão/delegação do cargo e efeito na capacidade de autorização. Libertar deve restaurar disponibilidade física, mas não necessariamente retorno automático ao cargo. Repetir com morte para provar diferença.</p>
+<h3>Experimento 3 — Recursos e dependência</h3>
+<p>Injetar peças/água ou entregar combustível ao Consórcio/Guarda por transação auditada; observar crescimento de capacidade, fornecedores e mudanças em confiança/contratos. Verificar que recurso adicional não produz benefício quando há outro gargalo.</p>
+<h3>Experimento 4 — Independentes</h3>
+<p>NPC sem filiação trabalha, compra alimento, avalia segurança e muda de região se oportunidade supera custos. Residência em território de facção não lhe atribui membership.</p>
+<h3>Experimento 5 — Mudança de modo organizacional</h3>
+<p>Em <code>fixed</code>, pedido de nova facção é rejeitado. Em <code>internal_only</code>, crise cria grupo interno representável. Testar <code>dynamic</code> apenas no laboratório, quando houver implementação completa e persistência; no adaptador externo, validar capacidades nativas antes de aplicar.</p>
+<h2>4. Matriz de testes automatizados</h2>
+<table>
+<thead>
+<tr>
+  <th>Categoria</th>
+  <th>Verificação</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Invariantes</td>
+  <td>Estoques não negativos; unicidade de cargo; IDs válidos; posição consistente</td>
+</tr>
+<tr>
+  <td>Unitário</td>
+  <td>Produção, consumo, rotas, necessidades, eleição de sucessor</td>
+</tr>
+<tr>
+  <td>Regressão</td>
+  <td>Golden scenarios com seed e hashes fixos/versionados</td>
+</tr>
+<tr>
+  <td>Property-based</td>
+  <td>Transferências conservativas, capacidade limitada por insumos</td>
+</tr>
+<tr>
+  <td>Integração</td>
+  <td>N ticks geram efeitos indiretos e eventos causais corretos</td>
+</tr>
+<tr>
+  <td>Persistência</td>
+  <td>Snapshot/replay; versões incompatíveis falham explicitamente</td>
+</tr>
+<tr>
+  <td>API</td>
+  <td><code>POST step</code> idem/ordenado; paginação; erro estruturado; SSE resync</td>
+</tr>
+<tr>
+  <td>UI</td>
+  <td>Play/pause/step, seleção, mapa, filtro, causa, desconexão</td>
+</tr>
+<tr>
+  <td>Performance</td>
+  <td>1k/10k ticks e 100/1k agentes medidos antes de ECS/pooling</td>
+</tr>
+<tr>
+  <td>Compatibilidade</td>
+  <td>Projeção não confirma transformações impossíveis na engine</td>
+</tr>
+</tbody>
+</table>
+<p>Métricas podem incluir custo médio por tick, alocação estimada, nº de eventos/tick, taxa de ações inviáveis, saldos, efetivo, satisfação média, tempo de execução de contratos e percentual de estados explicáveis.</p>
+<h2>5. Testes técnicos antes de escolher bibliotecas opcionais</h2>
+<p><strong>Spike visual:</strong> Phaser versus PixiJS com mapa mundo 24×24, quadrante 32×32, 50 NPCs, zoom e seleção. <strong>Spike ABM/ECS:</strong> structs Rust simples versus <code>hecs</code> ou krABMaga com 100–1.000 agentes, snapshots, determinismo e explicações causais. Escolher por esforço/correção/portabilidade, não por quantidade de funcionalidades prontas. Tiled é ferramenta de autoria, não formato canônico de simulação.</p>
+<h2>6. Adaptadores de mod: políticas e limites</h2>
+<h3>Jogos e uso recomendado</h3>
+<table>
+<thead>
+<tr>
+  <th>Jogo</th>
+  <th>Força principal</th>
+  <th>Risco de integração</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Fallout 4</td>
+  <td>Assentamentos, recursos, vida cotidiana</td>
+  <td>NPCs de quest e relações nativas rígidas</td>
+</tr>
+<tr>
+  <td>Red Dead Redemption 2</td>
+  <td>Mundo povoado, gangues, lei, rotina</td>
+  <td>APIs de script e conteúdo proprietário; facções nativas incompletamente dinâmicas</td>
+</tr>
+<tr>
+  <td>Mount &amp; Blade II: Bannerlord</td>
+  <td>Clãs, líderes, prisioneiros, política, territórios</td>
+  <td>Complexidade da campanha/saves/mods</td>
+</tr>
+<tr>
+  <td>RimWorld</td>
+  <td>Agentes, recursos, comunidade, mods C#</td>
+  <td>Facções externas e governança requerem extensões</td>
+</tr>
+<tr>
+  <td>Fallout: New Vegas</td>
+  <td>Reputação e facções políticas</td>
+  <td>Estruturas de quest e compatibilidade de scripting</td>
+</tr>
+<tr>
+  <td>OpenMW/Morrowind</td>
+  <td>Mundo de RPG e API extensível</td>
+  <td>Necessidade de mapear sistemas institucionais novos</td>
+</tr>
+<tr>
+  <td>Starsector/X4</td>
+  <td>Economia, produção e domínio territorial</td>
+  <td>Hierarquias individuais menos centrais</td>
+</tr>
+</tbody>
+</table>
+<p>A tabela orienta <strong>spikes</strong>, não promete que um adaptador exista ou que cada engine aceite tudo. O mod enRAGE de RDR2 serviu como <strong>inspiração funcional</strong>, sem autorização presumida para reaproveitar seu código ou assets.</p>
+<h3>Contrato de capacidades</h3>
+<pre><code class="language-yaml">adapter:
+  game: fallout4
+  capabilities:
+    read_npc_death: true
+    change_resource_inventory: limited
+    change_native_relations: limited
+    create_native_faction: false
+    replace_quest_critical_npc: false
+  organization_policy: internal_only
+  unsupported_transition: reject_or_downgrade_with_trace
+</code></pre>
+<p>O arquivo é um <strong>contrato futuro proposto</strong>, não uma descrição validada do suporte real de Fallout 4. Cada adaptador implementa <code>query_capabilities()</code>, <code>read_native_events()</code>, <code>validate_projection()</code>, <code>apply_projection()</code>, <code>confirm_native_state()</code>. A confirmação no motor só pode ocorrer após validação/ack; um fracasso externo produz pendência ou reconciliação, não falsa história concluída.</p>
+<h2>7. Aspectos jurídicos e de propriedade intelectual</h2>
+<p>O projeto se inspira em ideias gerais de simulação de facções e emergências sistêmicas, mas deve ter <strong>implementação original</strong>. A família de patentes Warner relacionada ao Sistema Nêmesis inclui registros como <a href="https://patents.google.com/patent/US10926179B2/en">US10926179B2</a>, <a href="https://patents.google.com/patent/US11660540B2/en">US11660540B2</a>, <a href="https://patents.google.com/patent/US12201908B2/en">US12201908B2</a> e o pedido <a href="https://patents.google.com/patent/US20250108303A1/en">US20250108303A1</a>. <strong>Não afirmar segurança jurídica apenas por focar instituições ou por publicar código aberto</strong>; quando houver implementação definida e jurisdições de lançamento, fazer análise de <em>Freedom to Operate</em>, examinando reivindicações vigentes e sua abrangência com profissional especializado.</p>
+<p>O FDE deve evitar cópia de código, texto, nomes, arte, interfaces e dados proprietários de jogos/mods. A existência de um mod público semelhante não prova permissão de uso. As condições de distribuição dos adaptadores diferem por jogo e devem ser auditadas.</p>
+<h2>8. Licenciamento proposto</h2>
+<ul>
+<li><strong>Código do core e servidores:</strong> Apache License 2.0 (proposta, não declaração de licença já concedida).</li>
+<li><strong>Documentação e cenários narrativos originais:</strong> CC BY-SA 4.0 (proposta; para dados puros, avaliar CC0).</li>
+<li><strong>Assets genéricos criados pelo projeto:</strong> licença definida separadamente conforme autoria e compatibilidade.</li>
+<li><strong>Mods/adaptadores:</strong> licença própria compatível com regras do jogo e das bibliotecas incorporadas.</li>
+</ul>
+<p>Creative Commons <strong>não é licença recomendada para código de software</strong> e não autoriza automaticamente patentes de terceiros. A cláusula de patentes da Apache 2.0 cobre apenas direitos concedidos por contribuidores pertinentes, não direitos de terceiros.</p>
+<h2>9. Riscos e mitigação</h2>
+<table>
+<thead>
+<tr>
+  <th>Risco</th>
+  <th>Mitigação</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Explosão de escopo</td>
+  <td>MVP vertical; lista explícita de fora de escopo</td>
+</tr>
+<tr>
+  <td>Divergência entre mapa local e mundo</td>
+  <td>Uma fonte canônica; render sem lógica</td>
+</tr>
+<tr>
+  <td>Determinismo quebrado</td>
+  <td>RNG/ordem de execução versionados e golden tests</td>
+</tr>
+<tr>
+  <td>Falsas causalidades</td>
+  <td>Regras registram inputs e diffs no momento da decisão</td>
+</tr>
+<tr>
+  <td>Economia incoerente</td>
+  <td>Livro de razões, reservas e invariantes</td>
+</tr>
+<tr>
+  <td>Facções impossíveis em mods</td>
+  <td>Negotiation/projection, <code>fixed</code>/<code>internal_only</code></td>
+</tr>
+<tr>
+  <td>Performance</td>
+  <td>Benchmark antes de ECS, LOD sem dupla simulação</td>
+</tr>
+<tr>
+  <td>Patentes/copyright</td>
+  <td>FTO pré-lançamento, implementação e assets originais</td>
+</tr>
+<tr>
+  <td>Biblioteca abandonada</td>
+  <td>Interfaces pequenas e trocáveis</td>
+</tr>
+</tbody>
+</table>
+<h2>10. Critério de conclusão do MVP</h2>
+<p>Em máquina de desenvolvimento, o usuário abre o dashboard, carrega a Colônia de Fronteira, inicia/pausa/avança ticks, alterna entre mundo e quadrante, inspeciona um NPC independente e uma facção, injeta uma entrega de combustível e observa mudanças verificáveis em patrulhas, fluxos comerciais e necessidades. Em seguida, seleciona um evento e percorre <strong>sua cadeia causal</strong>. A CLI reproduz a mesma sequência com seed e comandos fixos; os hashes de estado conferem. Testes e instruções de execução acompanham o repositório.</p>
+<h2>11. Fontes técnicas iniciais e orientação</h2>
+<ul>
+<li>Rust: <a href="https://doc.rust-lang.org/book/">https://doc.rust-lang.org/book/</a></li>
+<li>Axum / SSE: <a href="https://docs.rs/axum/latest/axum/response/sse/">https://docs.rs/axum/latest/axum/response/sse/</a></li>
+<li>Phaser: <a href="https://docs.phaser.io/">https://docs.phaser.io/</a></li>
+<li>Template Vue+Phaser: <a href="https://github.com/phaserjs/template-vue-ts">https://github.com/phaserjs/template-vue-ts</a></li>
+<li>Vue: <a href="https://vuejs.org/guide/typescript/overview.html">https://vuejs.org/guide/typescript/overview.html</a></li>
+<li>Tiled JSON: <a href="https://doc.mapeditor.org/en/stable/reference/json-map-format/">https://doc.mapeditor.org/en/stable/reference/json-map-format/</a></li>
+<li>Patentes: links na seção 7.</li>
+</ul>
+<p>Estes links são documentação de referência e registros públicos; capacidades concretas de cada engine de jogo e seu estado na data da integração devem ser revalidados.</p>
+<h2>12. Plano revisado: MVP do laboratório ≠ mínimo de integração de mod</h2>
+<p>O MVP web descrito acima exige mapas sintéticos porque sua função é testar e depurar decisões espacializadas. <strong>Isso não configura obrigação de exportar mapas para o FDE.</strong> Antes do primeiro mod, implementar e testar um Core institucional/econômico headless sem regiões e um <code>FakeGameAdapter</code> com lugares abstratos. A integração real começa por IDs, localizações semânticas, observações de recursos e um único efeito confirmado, não por navmesh ou worldspace inteiro.</p>
+<p>A progressão de riscos e os testes de portabilidade estão em <a href="17_decisoes_contratos_testes_de_portabilidade.html">FDE-17</a>. Fontes e cautelas por jogo em <a href="16_fontes_riscos_licenciamento.html">FDE-16</a>.</p>
+<div class="pager"><a href="09_dashboard_mapas_debug_web.html">← Documento anterior</a><a href="index.html">Índice</a><a href="11_fronteiras_fde_laboratorio_adaptadores.html">Próximo documento →</a></div></article><div class="sitefooter">FDE — especificação de engenharia, não código implementado nem parecer jurídico. Exemplos são propostos e devem ser validados.</div></main></body></html>

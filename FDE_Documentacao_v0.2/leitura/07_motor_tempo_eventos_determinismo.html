@@ -1,0 +1,108 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FDE 07 — Motor de simulação, ticks, eventos e determinismo</title><link rel="stylesheet" href="style.css"></head><body><aside><h1>FACTION DYNAMICS<br>ENGINE</h1><div class="subtitle">Documentação técnica · v0.2 · 21/10/2026</div><nav><a href="index.html">← Índice geral</a><h2>Fundamentos</h2><a href="01_visao_principios_escopo.html">01 · Visão de produto, princípios e limites</a><a href="02_mundo_territorios_mapas.html">02 · Mundo e mapas do laboratório; extensão espacial opcional</a><a href="03_npcs_necessidades_autonomia.html">03 · NPCs, necessidades, autonomia e decisões</a><a href="04_faccoes_governanca_ciclo_de_vida.html">04 · Facções, governança, cargos e ciclo de vida</a><a href="05_recursos_economia_logistica_influencia.html">05 · Recursos, economia, logística e influência</a><a href="06_justica_policia_conflitos.html">06 · Polícia, justiça, infrações e conflitos</a><h2>Engenharia e MVP</h2><a href="07_motor_tempo_eventos_determinismo.html" class="active">07 · Motor de simulação, ticks, eventos e determinismo</a><a href="08_arquitetura_rust_api_dados.html">08 · Arquitetura Rust, contratos, módulos e persistência</a><a href="09_dashboard_mapas_debug_web.html">09 · Dashboard web, mapas, observabilidade e debug</a><a href="10_roadmap_testes_modding_licencas.html">10 · MVP, evolução, testes, adaptação para mods e publicação</a><h2>Arquitetura e integração v0.2</h2><a href="11_fronteiras_fde_laboratorio_adaptadores.html">11 · Fronteiras: motor, ambiente, laboratório e adaptadores</a><a href="12_contratos_de_ambiente_e_recursos.html">12 · Ambiente opcional, ontologia de recursos e proveniência</a><a href="13_estrategias_de_integracao_cartografica.html">13 · Estratégias de mapa para mods: opções, custos e recomendação</a><a href="14_protocolo_adapter_sincronizacao.html">14 · Contrato de adaptadores, negociação de capacidades e sincronização</a><a href="15_especificacao_exclusiva_laboratorio_mvp.html">15 · Simulation Lab: especificação exclusiva do MVP web</a><a href="16_fontes_riscos_licenciamento.html">16 · Fontes técnicas, riscos de integração, patentes e publicação</a><a href="17_decisoes_contratos_testes_de_portabilidade.html">17 · ADRs, contratos de portabilidade e testes de arquitetura</a></nav></aside><main><article><h1>FDE-07 — Motor de simulação, ticks, eventos e determinismo</h1>
+<blockquote>
+<p><strong>Escopo principal:</strong> motor de ticks e eventos do Core/runtime, independente de UI e de mapa. Consulte o <a href="11_fronteiras_fde_laboratorio_adaptadores.html">mapa de fronteiras</a>.</p>
+</blockquote>
+<blockquote>
+<p><strong>FDE v0.1 · Semântica de execução</strong><br />
+Este documento define contratos críticos para consistência, reproduzibilidade e explicabilidade.</p>
+</blockquote>
+<h2>1. Um relógio, vários subsistemas</h2>
+<p>Há apenas um relógio canônico (<code>SimClock</code>). <strong>Proposta de MVP:</strong> 1 tick = 1 hora simulada. Produção/consumo de certos recursos ocorre em janelas (turno, dia) e ações de diferentes durações são expressas em ticks inteiros. Tempo de CPU, FPS, pausas do navegador e velocidade de reprodução <strong>não</strong> alteram o tempo de domínio. A CLI pode avançar N ticks instantaneamente; o runtime web regula apenas a cadência real de invocação de <code>step()</code>.</p>
+<h2>2. Contrato de step</h2>
+<pre><code class="language-rust">pub struct StepResult {
+    pub tick: u64,
+    pub events: Vec&lt;DomainEvent&gt;,
+    pub changes: Vec&lt;StateChange&gt;,
+    pub metrics: TickMetrics,
+    pub state_hash: String,
+}
+
+pub fn step(&amp;mut self, commands: &amp;[Command]) -&gt; Result&lt;StepResult, SimError&gt;;
+</code></pre>
+<p>O core deve ser síncrono, sem dependência de Tokio. Runtime/web usa filas ordenadas e tem <strong>um único proprietário do estado mutável</strong> inicialmente. Comandos externos são gravados com <code>command_id</code>, <code>expected_tick</code>/versão, origem e ordem de aceitação para reprodução.</p>
+<h2>3. Pipeline inicial de tick</h2>
+<pre><code class="language-mermaid">flowchart TD
+  A[Receber e ordenar comandos] --&gt; B[Validar precondições]
+  B --&gt; C[Atualizar entregas e disponibilidade]
+  C --&gt; D[Produção e manutenção]
+  D --&gt; E[Consumo e pagamentos]
+  E --&gt; F[Atualizar necessidades]
+  F --&gt; G[Gerar ações factíveis]
+  G --&gt; H[Decisões de NPCs e organizações]
+  H --&gt; I[Resolver atividades e eventos]
+  I --&gt; J[Governança e vacâncias]
+  J --&gt; K[Validar invariantes e persistir traço]
+  K --&gt; L[Emitir diff métricas e hash]
+</code></pre>
+<p>A ordem é uma <strong>proposta</strong> a cristalizar como contrato versionado. Recursos consumidos por uma fase só ficam disponíveis numa fase subsequente quando a regra disser explicitamente. Transações atômicas e reservas evitam disputa silenciosa por saldos.</p>
+<h2>4. Estados, comandos, fatos e projeções</h2>
+<ul>
+<li><strong>Command:</strong> intenção submetida (<code>TransferResource</code>, <code>ArrestNpc</code>, <code>AdvanceTick</code>), pode falhar sem mudar o estado.</li>
+<li><strong>DomainEvent:</strong> fato aceito e ocorrido (<code>ResourceTransferred</code>, <code>NpcDetained</code>, <code>OfficeVacant</code>), deve referir ao comando ou evento que o causou.</li>
+<li><strong>StateChange:</strong> alterações precisas em atributos/coleções (<code>fuel 40 → 30</code>).</li>
+<li><strong>Snapshot:</strong> estado serializado consistente num tick; sem lógica implícita.</li>
+<li><strong>Projection:</strong> visão de leitura para UI/adapter, nunca outra fonte de verdade.</li>
+</ul>
+<p>Evitar chamar todo log de evento. Mensagem de diagnóstico (<code>tracing</code>) não substitui evento persistido. <code>StepResult</code> pode agregar dezenas de mudanças ligadas a uma cadeia causal.</p>
+<h2>5. Explicabilidade estruturada</h2>
+<p>Cada evento de decisão importante deve conter:</p>
+<pre><code class="language-json">{
+  &quot;event_id&quot;: &quot;evt-00428&quot;,
+  &quot;tick&quot;: 428,
+  &quot;kind&quot;: &quot;patrol_cancelled&quot;,
+  &quot;actor&quot;: &quot;regional_guard&quot;,
+  &quot;caused_by&quot;: [&quot;evt-00427&quot;],
+  &quot;rule_id&quot;: &quot;patrol.resource_gate.v1&quot;,
+  &quot;inputs&quot;: {&quot;fuel_available&quot;: 5, &quot;fuel_required&quot;: 10},
+  &quot;effects&quot;: [{&quot;path&quot;:&quot;capacity.patrol&quot;,&quot;before&quot;:1,&quot;after&quot;:0}],
+  &quot;reason_code&quot;: &quot;RESOURCE_SHORTAGE&quot;,
+  &quot;message&quot;: &quot;Combustível insuficiente para iniciar patrulha&quot;
+}
+</code></pre>
+<p><code>inputs</code> armazena apenas valores necessários para explicação e testes, sem duplicar todo o mundo. IDs causais permitem uma DAG de acontecimentos; múltiplas causas são possíveis. O inspetor não deve inventar retrospectivamente uma justificativa textual baseada apenas no estado final.</p>
+<h2>6. Determinismo e aleatoriedade</h2>
+<p><strong>Contrato:</strong> cenário canônico + versão do core + seed + versão das regras + comandos ordenados → mesmos eventos e hash final na mesma plataforma suportada. Para reprodutibilidade entre plataformas, escolher aritmética inteira/fixa para parâmetros sensíveis; nunca depender de ordem de iteração de <code>HashMap</code>, relógio do sistema, agendamento de threads, localização ou chamadas HTTP.</p>
+<p>Preferir <code>BTreeMap</code> ou sort por ID em operações determinísticas. RNG reprodutível (<code>rand_chacha</code>, versão fixada) com stream governado por identidade/sistema ou ordem estável de chamadas. A presença de um novo NPC não deveria mudar arbitrariamente os resultados aleatórios de todos os outros; stream derivado por <code>(seed, system_id, entity_id, tick)</code> é alternativa a validar. Registros devem anotar seed e estratégia usada.</p>
+<h3>Replay ≠ snapshot</h3>
+<ul>
+<li><strong>Snapshot:</strong> permite continuar a simulação de um estado específico, incluindo estado do RNG se houver RNG sequencial.</li>
+<li><strong>Replay:</strong> reconstitui execução inicial a partir de cenário, seed, versões e sequência de comandos. Hash dos ticks valida equivalência.</li>
+<li><strong>Event log:</strong> explica acontecimentos, mas não é garantia de replay completo se não capturar todos os estímulos externos.</li>
+</ul>
+<p>Especificar <code>schema_version</code>, <code>rules_version</code>, <code>engine_version</code> em snapshots e comandos. Migrações futuras devem ser explícitas.</p>
+<h2>7. Erros, invariantes e atomicidade</h2>
+<p>Exemplos de invariantes: saldo &gt;= 0; NPC morto não realiza ação física; no máximo um titular por cargo singular; cargo refere à organização correta; pessoa em viagem não está simultaneamente em duas regiões; recurso em trânsito não pode ser consumido duas vezes; se <code>active=false</code> por prisão, atividade incompatível é interrompida; evento causal referencia IDs existentes ou origem externa identificada.</p>
+<p>Executar verificações sempre em testes; em desenvolvimento, após cada tick. Em produção, aplicar validações essenciais e auditorias periódicas. Uma falha de comando deve ser <strong>rejeição explícita</strong>, não correção silenciosa.</p>
+<h2>8. Concorrência e performance</h2>
+<p>Para MVP, <strong>single-writer core</strong>. Runtime Axum e clientes SSE podem consultar snapshots de leitura sem interferir no tick. Manter estado interno, projeções somente leitura e fila de comandos; aplicar mudanças em fronteiras de tick. A renderização do quadrante opera com interpolação fora do core. Descartar/agrupar frames de UI é seguro; descartar eventos de domínio, não.</p>
+<p>Manter histórico de eventos limitado no servidor com exportação opcional; armazenar checkpoints em disco. Métricas de performance incluem tempo por fase, eventos/tick, NPCs avaliados e fila de comandos; números em milissegundos são diagnóstico e não entram no hash de simulação.</p>
+<h2>9. Instrumentação e cenários experimentais</h2>
+<p>O modo debug deve suportar:</p>
+<ul>
+<li><code>pause</code>, <code>resume</code>, <code>step_one</code>, <code>step_n</code>, <code>set_speed</code>, <code>reset(seed)</code>;</li>
+<li><code>inject_command</code> com validação, identificação e trilha de auditoria;</li>
+<li>inspeção dos candidatos de decisão e motivos de rejeição;</li>
+<li>eventos filtrados por NPC, território, organização e regra;</li>
+<li>visualização da árvore/DAG causal;</li>
+<li>métricas e comparação de séries com outra seed/experimento.</li>
+</ul>
+<p><code>step_n</code> impõe limite e evita bloquear servidor por períodos excessivos; execução por lotes com cancelamento é um refinamento posterior.</p>
+<h2>10. Testes obrigatórios</h2>
+<ol>
+<li>Duas execuções CLI do mesmo cenário e seed produzem hashes idênticos.</li>
+<li>Pausar impede progresso; <code>step_one</code> avança exatamente um tick.</li>
+<li>Comando inválido não modifica o estado.</li>
+<li>Injetar recursos produz evento com causa externa auditável.</li>
+<li>Causa de uma decisão é recuperável por <code>event_id</code>.</li>
+<li>Reproduzir comandos após snapshot coerente reconstrói estado esperado.</li>
+<li>Alternância de zoom/LOD não altera resultados.</li>
+<li>No caso de indisponibilidade de um líder, sucessão e efeitos posteriores surgem na ordem estabelecida.</li>
+<li>Métricas de duração são excluídas do hash canônico.</li>
+<li>Atualizações SSE podem ser perdidas pelo cliente sem perda de estado: reconexão solicita snapshot atual.</li>
+</ol>
+<h2>11. Riscos técnicos</h2>
+<p>Determinismo entre versões de dependências, eventos muito volumosos, loops causais infinitos, starvation de agentes, acoplamento entre sistemas e explosão de caminhos de decisão. Contramedidas: ordem de fases, limite de ações/tick, fila explícita de eventos, decisões versionadas, snapshots periódicos, diffs compactos e testes de propriedade.</p>
+<h2>12. Determinismo com observações externas e modos de ambiente</h2>
+<p>A execução determinística do Core depende da mesma sequência ordenada de observações, seed, cenário e versão, não de reproduzir toda a física de um jogo comercial. Observações ambientais devem ser coletadas antes do tick, carimbadas e validadas; o Core não pode consultar um jogo externo enquanto resolve uma decisão. Quando mapa estiver ausente, regras dependentes de pathfinding devem ser desabilitadas explicitamente, mas as demais seguem idênticas.</p>
+<p>Um snapshot de NPC nativo de célula descarregada não significa que o personagem morreu ou se mudou. <code>Unknown</code>, <code>Unsupported</code> e <code>Known(0)</code> produzem efeitos diferentes. Regras de produção nunca devem contar duas vezes o mesmo fluxo nativo. <a href="12_contratos_de_ambiente_e_recursos.html">FDE-12</a> e <a href="14_protocolo_adapter_sincronizacao.html">FDE-14</a>.</p>
+<div class="pager"><a href="06_justica_policia_conflitos.html">← Documento anterior</a><a href="index.html">Índice</a><a href="08_arquitetura_rust_api_dados.html">Próximo documento →</a></div></article><div class="sitefooter">FDE — especificação de engenharia, não código implementado nem parecer jurídico. Exemplos são propostos e devem ser validados.</div></main></body></html>

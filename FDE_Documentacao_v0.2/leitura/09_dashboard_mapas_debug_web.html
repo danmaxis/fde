@@ -1,0 +1,117 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FDE 09 — Dashboard web, mapas, observabilidade e debug</title><link rel="stylesheet" href="style.css"></head><body><aside><h1>FACTION DYNAMICS<br>ENGINE</h1><div class="subtitle">Documentação técnica · v0.2 · 21/10/2026</div><nav><a href="index.html">← Índice geral</a><h2>Fundamentos</h2><a href="01_visao_principios_escopo.html">01 · Visão de produto, princípios e limites</a><a href="02_mundo_territorios_mapas.html">02 · Mundo e mapas do laboratório; extensão espacial opcional</a><a href="03_npcs_necessidades_autonomia.html">03 · NPCs, necessidades, autonomia e decisões</a><a href="04_faccoes_governanca_ciclo_de_vida.html">04 · Facções, governança, cargos e ciclo de vida</a><a href="05_recursos_economia_logistica_influencia.html">05 · Recursos, economia, logística e influência</a><a href="06_justica_policia_conflitos.html">06 · Polícia, justiça, infrações e conflitos</a><h2>Engenharia e MVP</h2><a href="07_motor_tempo_eventos_determinismo.html">07 · Motor de simulação, ticks, eventos e determinismo</a><a href="08_arquitetura_rust_api_dados.html">08 · Arquitetura Rust, contratos, módulos e persistência</a><a href="09_dashboard_mapas_debug_web.html" class="active">09 · Dashboard web, mapas, observabilidade e debug</a><a href="10_roadmap_testes_modding_licencas.html">10 · MVP, evolução, testes, adaptação para mods e publicação</a><h2>Arquitetura e integração v0.2</h2><a href="11_fronteiras_fde_laboratorio_adaptadores.html">11 · Fronteiras: motor, ambiente, laboratório e adaptadores</a><a href="12_contratos_de_ambiente_e_recursos.html">12 · Ambiente opcional, ontologia de recursos e proveniência</a><a href="13_estrategias_de_integracao_cartografica.html">13 · Estratégias de mapa para mods: opções, custos e recomendação</a><a href="14_protocolo_adapter_sincronizacao.html">14 · Contrato de adaptadores, negociação de capacidades e sincronização</a><a href="15_especificacao_exclusiva_laboratorio_mvp.html">15 · Simulation Lab: especificação exclusiva do MVP web</a><a href="16_fontes_riscos_licenciamento.html">16 · Fontes técnicas, riscos de integração, patentes e publicação</a><a href="17_decisoes_contratos_testes_de_portabilidade.html">17 · ADRs, contratos de portabilidade e testes de arquitetura</a></nav></aside><main><article><h1>FDE-09 — Dashboard web, mapas, observabilidade e debug</h1>
+<blockquote>
+<p><strong>Escopo principal:</strong> dashboard do laboratório e monitor opcional; não é parte do FDE Core. Consulte o <a href="11_fronteiras_fde_laboratorio_adaptadores.html">mapa de fronteiras</a>.</p>
+</blockquote>
+<blockquote>
+<p><strong>FDE v0.1 · Interface do laboratório</strong><br />
+A interface é obrigatória para o MVP; não é a engine nem a fonte canônica das regras.</p>
+</blockquote>
+<h2>1. Objetivo de experiência</h2>
+<p>O dashboard deve permitir <strong>entender o estado do mundo, controlar o tempo, inspecionar pessoas e instituições e explicar a causa de mudanças importantes</strong>. A experiência visual combina duas escalas: mapa do mundo com produção por terreno, e quadrante com personagens geométricos, atividades e necessidades estilo The Sims 1. A interface usa componentes reutilizáveis; não deve virar um jogo completo de construção, combate ou narrativa antes de validar o FDE.</p>
+<h2>2. Stack recomendada</h2>
+<ul>
+<li><strong>Vue 3 + TypeScript + Vite:</strong> estrutura dos painéis e estado da UI.</li>
+<li><strong>Phaser:</strong> mapa do mundo, tiles do quadrante, câmeras, zoom, seleção e sprites simples; mantém apenas estado visual e interpolação.</li>
+<li><strong>Tiled:</strong> autoria de cenários e tiles, com importação para esquema do core; não necessário em runtime.</li>
+<li><strong>Axum REST + SSE:</strong> snapshots, comandos, eventos e notificações; SSE é suficiente porque o fluxo frequente é majoritariamente servidor → cliente, enquanto controles usam HTTP.</li>
+<li><strong>ECharts/Cytoscape.js:</strong> opções futuras para gráficos e relações; começar com gráficos e tabelas simples se isso reduzir o setup.</li>
+</ul>
+<p>Alternativa: PixiJS no lugar de Phaser se desejarmos reduzir abstrações gráficas. Decisão por spike: mundo 24×24, quadrante 32×32, 50 NPCs e seleção sem lógica duplicada.</p>
+<h2>3. Navegação do produto</h2>
+<pre><code class="language-text">[Visão geral] [Mapa do mundo] [Quadrante] [Facções]
+[NPCs] [Economia] [Instituições] [Eventos] [Debug]
+</code></pre>
+<p><strong>Barra superior persistente:</strong> nome do cenário, tick/dia/hora, status running/paused, seed, velocidade, latência do SSE e botões <code>Play / Pause / +1 tick / +N / Reset</code>.</p>
+<p><strong>Visão geral:</strong> total de NPCs e independentes, facções ativas, recursos agregados, crises atuais, instituições sem liderança e métricas de saúde do runtime. Gráficos com eixo temporal do tick, sem inferência enganosa de taxas por segundo real.</p>
+<h2>4. Mapa do mundo</h2>
+<p>Renderizar topografia simplificada: planície, floresta, montanha, rio, rural, urbano; rotas e pontes; assentamentos; ícones e contornos de organizações. Camadas alternáveis:</p>
+<ol>
+<li>Terreno e infraestrutura.</li>
+<li>Produção, recursos e estoques regionais.</li>
+<li>Presença e controle de organizações.</li>
+<li>Jurisdição policial/judiciária.</li>
+<li>Segurança e risco percebido de rotas.</li>
+<li>Necessidades agregadas e migração.</li>
+<li>Fluxos comerciais e gargalos.</li>
+<li>Eventos recentes por território.</li>
+</ol>
+<p>Ao selecionar região, mostrar <code>RegionInspector</code> (produção potencial, produção real, estoques, população independente/filiada, instalações, facções presentes e rotas). Botão <strong>Abrir quadrante</strong> usa <code>RegionId</code> e conserva o tick.</p>
+<h2>5. Mapa de quadrante</h2>
+<p>Tilemap ortogonal top-down com dimensão sugerida 32×32. Renderizar construções rudimentares, objetos de serviço, NPCs como formas geométricas coloridas por afiliação; independentes têm visual neutro e identificação acessível por texto. NPC selecionado mostra nome, cargo, local de trabalho, estado, necessidade principal, atividade, intenção, caminho e último evento.</p>
+<p>A posição renderizada pode interpolar dois snapshots de movimento; decisões e colisões continuam no Rust. Não iniciar ou parar decisões com <code>cameraVisible=true</code>; se não houver dados de detalhe, projetar posição simplificada estável.</p>
+<h2>6. Inspetores detalhados</h2>
+<h3>NPC inspector</h3>
+<p>Mostrar necessidades (saciedade, energia, segurança percebida, sociabilidade, conforto, bem-estar), dinheiro, inventário, saúde, filiação opcional, emprego, casa, papel institucional, relações, crenças relevantes, atividade atual, ações factíveis rejeitadas/aceitas e histórico. <strong>Diferenciar claramente fato, percepção e intenção.</strong></p>
+<h3>Faction inspector</h3>
+<p>Estoques por região, receitas e despesas, capacidade operacional, gargalos, cargos e ocupantes, reservas, coesão, legitimidade, grupos internos, acordos e dependências. Indicar se o cenário permite facções <code>fixed</code>, <code>internal_only</code> ou <code>dynamic</code>.</p>
+<h3>Legal inspector</h3>
+<p>Casos abertos, fase, órgão competente, recursos disponíveis, ordens emitidas/executadas, pessoa e cargo relacionados; visibilidade condicionada ao modo debug. Não representar simples denúncia como culpa estabelecida.</p>
+<h2>7. Event Timeline e Causality Inspector</h2>
+<p>Todo evento crítico pode ser filtrado por tick, região, organização, NPC, tipo, severidade e <code>rule_id</code>. Ao clicar, mostrar:</p>
+<ul>
+<li><strong>O que aconteceu:</strong> texto curto + dados estruturados.</li>
+<li><strong>Por que:</strong> fatos/condições avaliadas, regras, custos e gargalos.</li>
+<li><strong>O que mudou:</strong> atributos antes/depois, estoques, capacidades.</li>
+<li><strong>De onde veio:</strong> causas anteriores (<code>caused_by</code>), incluindo múltiplas causas.</li>
+<li><strong>O que desencadeou:</strong> efeitos posteriores observados e vinculados.</li>
+</ul>
+<p>Exemplo:</p>
+<pre><code class="language-text">Tick 211: NPC-13 deixou a Guarda
+  ↳ confiança abaixo do limite
+    ↳ salários atrasados por 3 ciclos
+      ↳ créditos insuficientes
+        ↳ remessa vendida não foi entregue
+          ↳ ponte da região 4 bloqueada
+</code></pre>
+<p>A árvore exibida é derivada dos eventos e de suas relações; a UI não inventa explicações com base em correlação visual.</p>
+<h2>8. Debug e intervenções</h2>
+<p>A barra de debug permite, com confirmação e registro de auditoria:</p>
+<ul>
+<li>injetar recursos ou simular transferência entre entidades;</li>
+<li>definir um bloqueio de rota;</li>
+<li>matar/prender/libertar NPC de teste;</li>
+<li>alterar reputação/crença segundo ação explícita;</li>
+<li>abrir/fechar instituições e ajustar capacidade em modo de desenvolvimento;</li>
+<li>exportar snapshot e comando/event log;</li>
+<li>reiniciar com outra seed ou comparar duas execuções.</li>
+</ul>
+<p>Comandos devem passar por endpoint versionado, schema e validador de domínio. O dashboard não pode alterar diretamente o objeto de NPC. Endpoints dev ficam em <code>127.0.0.1</code> por padrão; alerta visível caso configuração de bind seja alterada.</p>
+<h2>9. Fluxo de dados web</h2>
+<pre><code class="language-mermaid">sequenceDiagram
+  participant UI as Browser Vue/Phaser
+  participant API as Axum
+  participant RT as Runtime
+  participant CORE as Rust Core
+  UI-&gt;&gt;API: GET /simulation/state
+  API-&gt;&gt;RT: snapshot de leitura
+  RT--&gt;&gt;UI: JSON estado inicial
+  UI-&gt;&gt;API: GET /stream (SSE)
+  UI-&gt;&gt;API: POST /simulation/step
+  API-&gt;&gt;RT: comando validado
+  RT-&gt;&gt;CORE: step(comando)
+  CORE--&gt;&gt;RT: eventos + diff + hash
+  RT--&gt;&gt;UI: SSE tick/state_delta
+  UI-&gt;&gt;API: GET /events/{id}/causes
+  API--&gt;&gt;UI: grafo causal
+</code></pre>
+<p>O cliente compara <code>state_version</code>; se perder eventos ou reconectar após reinício, solicita novo snapshot em vez de confiar em deltas incompletos. UI pode reduzir FPS e agrupar renders sem eliminar eventos auditáveis.</p>
+<h2>10. Desempenho e acessibilidade</h2>
+<p>Renderizar somente região/tiles visíveis quando necessário; não criar componentes Vue para cada tile ou NPC no mapa. Usar Phaser canvas/WebGL e overlays HTML para detalhes. Estados de cores devem ter rótulos/ícones alternativos; tabelas navegáveis; texto legível. Meta inicial de UX: controle perceptivelmente responsivo com 50 NPCs, sem exigir GPU dedicada ou serviço externo.</p>
+<h2>11. Critérios de aceitação</h2>
+<ol>
+<li>Executar/passar/avançar exatamente um tick funciona sem refresh.</li>
+<li>Mundo e quadrante representam o mesmo estado e região selecionada.</li>
+<li>Alterar câmera ou abrir inspetor não avança tick.</li>
+<li>Seleção de NPC apresenta necessidade crítica, vínculo e atividade corretos.</li>
+<li>Timeline mostra evento de escassez e consequência de patrulha com causa rastreável.</li>
+<li>Desconexão SSE é exibida e recuperada por ressincronização.</li>
+<li>Debug registra transferência com ID de comando e regra aplicada.</li>
+<li>Cor de facção jamais substitui relação real de hostilidade.</li>
+<li>É possível exportar snapshot para reproduzir o cenário.</li>
+</ol>
+<h2>12. Decisões abertas</h2>
+<p>Detalhamento de interação do mapa, biblioteca de gráficos, mecanismo de seleção/touch, séries históricas em memória vs. disco, e visualização de fluxos logísticos são decisões de UI, não bloqueios arquiteturais do core. Ver <a href="08_arquitetura_rust_api_dados.html">FDE-08</a>.</p>
+<h2>13. Duas modalidades distintas de visualização</h2>
+<p><strong>Lab Mode:</strong> mapas 24×24 e quadrante 32×32, terreno gerado ou importado, sprites geométricos, pathfinding sintético e camadas de calor. <strong>Mod Monitor Mode:</strong> grafo semântico de lugares e facções, linhas temporais, indicadores e listas de NPCs; mapa de terreno somente se o adaptador o fornecer. O dashboard não deve construir um mapa falsamente fiel de Fallout 4/RDR2 por interpolação inventada. Layout de rede automático é uma visualização <strong>esquemática</strong>.</p>
+<p>Em ambos os casos, Vue/Phaser consomem projeções e comandos validados; não influem nas regras do Core. Uma tela 'mapa indisponível' com grafo de localidades é estado normal de um mod compatível. Ver <a href="13_estrategias_de_integracao_cartografica.html">FDE-13</a> e <a href="15_especificacao_exclusiva_laboratorio_mvp.html">FDE-15</a>.</p>
+<div class="pager"><a href="08_arquitetura_rust_api_dados.html">← Documento anterior</a><a href="index.html">Índice</a><a href="10_roadmap_testes_modding_licencas.html">Próximo documento →</a></div></article><div class="sitefooter">FDE — especificação de engenharia, não código implementado nem parecer jurídico. Exemplos são propostos e devem ser validados.</div></main></body></html>

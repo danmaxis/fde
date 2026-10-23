@@ -1,0 +1,170 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FDE 11 — Fronteiras: motor, ambiente, laboratório e adaptadores</title><link rel="stylesheet" href="style.css"></head><body><aside><h1>FACTION DYNAMICS<br>ENGINE</h1><div class="subtitle">Documentação técnica · v0.2 · 21/10/2026</div><nav><a href="index.html">← Índice geral</a><h2>Fundamentos</h2><a href="01_visao_principios_escopo.html">01 · Visão de produto, princípios e limites</a><a href="02_mundo_territorios_mapas.html">02 · Mundo e mapas do laboratório; extensão espacial opcional</a><a href="03_npcs_necessidades_autonomia.html">03 · NPCs, necessidades, autonomia e decisões</a><a href="04_faccoes_governanca_ciclo_de_vida.html">04 · Facções, governança, cargos e ciclo de vida</a><a href="05_recursos_economia_logistica_influencia.html">05 · Recursos, economia, logística e influência</a><a href="06_justica_policia_conflitos.html">06 · Polícia, justiça, infrações e conflitos</a><h2>Engenharia e MVP</h2><a href="07_motor_tempo_eventos_determinismo.html">07 · Motor de simulação, ticks, eventos e determinismo</a><a href="08_arquitetura_rust_api_dados.html">08 · Arquitetura Rust, contratos, módulos e persistência</a><a href="09_dashboard_mapas_debug_web.html">09 · Dashboard web, mapas, observabilidade e debug</a><a href="10_roadmap_testes_modding_licencas.html">10 · MVP, evolução, testes, adaptação para mods e publicação</a><h2>Arquitetura e integração v0.2</h2><a href="11_fronteiras_fde_laboratorio_adaptadores.html" class="active">11 · Fronteiras: motor, ambiente, laboratório e adaptadores</a><a href="12_contratos_de_ambiente_e_recursos.html">12 · Ambiente opcional, ontologia de recursos e proveniência</a><a href="13_estrategias_de_integracao_cartografica.html">13 · Estratégias de mapa para mods: opções, custos e recomendação</a><a href="14_protocolo_adapter_sincronizacao.html">14 · Contrato de adaptadores, negociação de capacidades e sincronização</a><a href="15_especificacao_exclusiva_laboratorio_mvp.html">15 · Simulation Lab: especificação exclusiva do MVP web</a><a href="16_fontes_riscos_licenciamento.html">16 · Fontes técnicas, riscos de integração, patentes e publicação</a><a href="17_decisoes_contratos_testes_de_portabilidade.html">17 · ADRs, contratos de portabilidade e testes de arquitetura</a></nav></aside><main><article><h1>FDE-11 — Fronteiras: motor, ambiente, laboratório e adaptadores</h1>
+<blockquote>
+<p><strong>Classificação:</strong> arquitetura transversal / decisão fundadora. <strong>Estado:</strong> proposta recomendada para v0.2. Leia antes de implementar qualquer módulo. <strong>Relacionados:</strong> <a href="01_visao_principios_escopo.html">FDE-01</a>, <a href="07_motor_tempo_eventos_determinismo.html">FDE-07</a>, <a href="08_arquitetura_rust_api_dados.html">FDE-08</a>, <a href="12_contratos_de_ambiente_e_recursos.html">FDE-12</a> e <a href="13_estrategias_de_integracao_cartografica.html">FDE-13</a>.</p>
+</blockquote>
+<h2>1. Decisão principal</h2>
+<p><strong>O FDE não é um jogo, uma engine gráfica nem um gerador obrigatório de terreno.</strong> É um sistema de dinâmica socioinstitucional e econômica, alimentado por fatos, capacidades e relações observáveis, capaz de funcionar com ou sem coordenadas espaciais. O simulador demonstrativo é <strong>um produto consumidor do FDE</strong>, não a especificação universal do motor.</p>
+<p>Essa distinção resolve um problema real de portabilidade: um rio tem aparência e propriedades diferentes em Fallout 4, RimWorld, Kingdom Come: Deliverance ou num mundo procedural feito para o laboratório. Não faz sentido introduzir <code>RiverTile</code> como uma dependência do comportamento institucional de um policial, de um comerciante ou de uma facção.</p>
+<h2>2. Quatro responsabilidades separadas</h2>
+<table>
+<thead>
+<tr>
+  <th>Camada</th>
+  <th>Responsabilidade</th>
+  <th>Não deve conter</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>FDE Core (obrigatório)</strong></td>
+  <td>Pessoas, organizações, cargos, necessidades declaradas, recursos econômicos, contratos, decisão, reputação, eventos e causalidade</td>
+  <td>Tiles, renderização, eventos de clique, asset de jogo, definição universal de rio</td>
+</tr>
+<tr>
+  <td><strong>FDE Environment (opcional)</strong></td>
+  <td>Serviços de localização, acessibilidade, fontes de recursos e risco ambiental, quando oferecidos</td>
+  <td>Regras de NPC específicas de Fallout/RimWorld, gráficos</td>
+</tr>
+<tr>
+  <td><strong>Game Adapter (por jogo)</strong></td>
+  <td>Traduz observações do jogo em fatos canônicos e decisões FDE em alterações compatíveis</td>
+  <td>Nova lógica política paralela, mapa inventado como se fosse verdadeiro</td>
+</tr>
+<tr>
+  <td><strong>Simulation Lab / MVP</strong></td>
+  <td>Ambiente sintético, mundo 24×24, quadrante 32×32, personagens geométricos, UI web, instrumentos e controles</td>
+  <td>Requisitos impostos a todos os adaptadores</td>
+</tr>
+</tbody>
+</table>
+<p>Um componente adicional, <strong>Projection/Sync</strong>, acompanha o runtime e trata confirmação de alterações, idempotência, limites, reconciliação e diferenças entre estados. Não possui uma segunda simulação social.</p>
+<h3>Diagrama de dependências</h3>
+<pre><code class="language-mermaid">flowchart TB
+  LAB[Laboratório web + Phaser + mundo sintético] --&gt; HOST[Runtime / Scheduler]
+  MOD[Adaptador do jogo] --&gt; BRIDGE[Bridge / Projection / Sync]
+  BRIDGE --&gt; HOST
+  HOST --&gt; CORE[FDE Core: pessoas, facções, recursos, decisões]
+  HOST --&gt; ENV[Environment API opcional]
+  LAB -. oferece .-&gt; ENV
+  MOD -. oferece ou não .-&gt; ENV
+  CORE -. consulta capacidades, sem dependência concreta .-&gt; ENV
+</code></pre>
+<p>O diagrama representa <strong>dependências de interfaces</strong>, não obriga o uso de um processo separado. O laboratório hospeda um provedor concreto de ambiente; um adaptador real pode fornecer somente dados semânticos.</p>
+<h2>3. O que é uma afirmação do núcleo?</h2>
+<p>O Core pode afirmar que <code>npc_17</code> pertence à Guarda, que possui um cargo de comandante, que <code>faction_2</code> tem uma dívida vencida e que a execução de uma patrulha requer determinada capacidade operacional. Essas informações são definidas no domínio do FDE, com proveniência.</p>
+<p>Ele <strong>não pode inferir</strong>, sem observação ou contrato, que existe um rio acessível perto da Guarda, que a água é potável, que um quadrante é atravessável ou que o jogo permite prender determinado NPC. Mesmo um dado fornecido pelo adaptador carrega validade espacial, temporal e semântica.</p>
+<h2>4. Núcleo sem mapa: exemplo completo</h2>
+<p>Uma simulação válida pode conter apenas:</p>
+<pre><code class="language-yaml">scenario_id: trade_and_law_v1
+clock: {tick_unit: hour}
+organizations: [city_guard, merchants_guild, smugglers]
+people: [guard_captain, independent_trader, trader_leader]
+locations:
+  - {id: market, type: district}
+  - {id: barracks, type: facility}
+connections:
+  - {from: market, to: barracks, travel_cost: 2}
+resources:
+  - {owner: city_guard, kind: credits, amount: 200}
+contracts:
+  - {provider: merchants_guild, customer: city_guard, service: provisions, units_per_day: 10}
+features:
+  geography: abstract_graph
+  source_extraction: false
+  institutional_succession: true
+</code></pre>
+<p>Não há grid, floresta, geometria nem água natural. Mesmo assim, podem ocorrer atraso salarial, prisão, falência, influência comercial e deserção. <code>provisions</code> é um bem ou serviço econômico acordado, não uma declaração de que o jogo possui terreno agrícola.</p>
+<h2>5. Núcleo com ambiente fornecido</h2>
+<p>Um laboratório pode adicionar <code>terrain=farm</code>, <code>production_potential=food</code>, <code>road_capacity</code>, coordenadas e personagens desenhados. O Core <strong>continua recebendo oportunidades de produção e custos</strong>, não imagens, tiles nem rios como objetos obrigatórios. O adaptador oferece uma projeção de ambiente adequada ao cenário e pode ser desativado sem recompilar as regras institucionais.</p>
+<h2>6. Matriz de propriedade e verdade</h2>
+<table>
+<thead>
+<tr>
+  <th>Informação</th>
+  <th>Autoridade usual no laboratório</th>
+  <th>Autoridade usual em mod</th>
+  <th>Política</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Vida e morte de NPC nativo</td>
+  <td>FDE</td>
+  <td>Jogo</td>
+  <td>No mod, fato observado pelo jogo prevalece</td>
+</tr>
+<tr>
+  <td>Inventário de item nativo</td>
+  <td>FDE</td>
+  <td>Jogo</td>
+  <td>Preferir leitura e reconciliação, não descontar duas vezes</td>
+</tr>
+<tr>
+  <td>Saldo de conta abstrata FDE</td>
+  <td>FDE</td>
+  <td>FDE</td>
+  <td>Aplicar com log e contrato de conversão</td>
+</tr>
+<tr>
+  <td>Localização física e colisão</td>
+  <td>Provedor sintético</td>
+  <td>Jogo</td>
+  <td>Core não move entidades nativas sem confirmação</td>
+</tr>
+<tr>
+  <td>Filiação institucional FDE</td>
+  <td>FDE</td>
+  <td>FDE, restrita pelo adaptador</td>
+  <td>Pode diferir de faction ID nativo, deve ser sinalizada</td>
+</tr>
+<tr>
+  <td>Afiliação/hostilidade nativa</td>
+  <td>Laboratório</td>
+  <td>Jogo</td>
+  <td>Nunca afirmar projeção até obter confirmação</td>
+</tr>
+<tr>
+  <td>Evento causal e decisão política</td>
+  <td>FDE</td>
+  <td>FDE</td>
+  <td>Derivado de fatos e políticas conhecidas</td>
+</tr>
+<tr>
+  <td>Cor, animação, câmera, zoom</td>
+  <td>Web</td>
+  <td>Jogo</td>
+  <td>Apenas apresentação</td>
+</tr>
+</tbody>
+</table>
+<p>A propriedade pode variar por entidade e operação: uma facção original do jogo e uma organização puramente virtual podem ter políticas de autoridade diferentes.</p>
+<h2>7. Recursos, capacidades e ações: fronteira semântica</h2>
+<p>O motor usa <strong>tipos de recursos nomeados pelo cenário</strong> e <em>serviços/capacidades</em>, como <code>supply_drinking_water</code>, <code>can_patrol</code>, <code>transport_capacity</code>. Não exige que exista no jogo um item inventariável chamado <code>water</code>. A função de adaptação pode associar <code>supply_drinking_water</code> à produção de um purificador em Fallout 4, à rede de fornecedores de uma vila medieval, ou a uma estação de tratamento no cenário sintético.</p>
+<p><strong>Não converter automaticamente atributos visuais em estoques.</strong> <code>terrain=river</code> não implica <code>water += X</code> por tick. Uma fonte precisa de regras de extração, acessibilidade, tecnologia, mão de obra e capacidade, se o cenário solicitar essa conversão.</p>
+<h2>8. As três formas de operação</h2>
+<ol>
+<li><strong>Headless institucional:</strong> nenhum <code>EnvironmentProvider</code>; dados e relações declarados; adequado para testes, benchmarks e jogos com pouca API espacial.</li>
+<li><strong>Híbrido semântico:</strong> adaptador publica locais, rotas, serviços e produção agregada; opção recomendada para o primeiro mod.</li>
+<li><strong>Geográfico detalhado:</strong> provedor publica tiles ou superfícies, geometrias e pathfinding; reservado ao laboratório ou ao jogo que realmente exponha esses dados com segurança.</li>
+</ol>
+<p>As três executam o mesmo pipeline de decisões institucionais. Cada regra declara a capacidade que requer; na ausência dela pode funcionar de forma abstrata, desativar-se explicitamente ou falhar de maneira controlada. <strong>Nunca substituir silenciosamente dados desconhecidos por zero, infinito ou disponibilidade irrestrita.</strong></p>
+<h2>9. Configuração de requisitos por subsistema</h2>
+<pre><code class="language-yaml">subsystems:
+  leadership: {requires: [people, organizations, offices]}
+  wage_payment: {requires: [balances, obligations]}
+  migration: {requires: [locations, connectivity], fallback: disable}
+  gathering: {requires: [extraction_sources], fallback: disable}
+  police_patrol: {requires: [operational_capacity], location_optional: true}
+</code></pre>
+<p>O campo <code>requires</code> é um contrato proposto. O loader faz uma pré-validação e emite uma lista explícita de módulos habilitados, degradados e desabilitados antes do primeiro tick.</p>
+<h2>10. Critérios de aceitação da separação</h2>
+<ul>
+<li>Rodar um cenário com três organizações, 15 pessoas e <strong>nenhuma célula espacial</strong> até o tick 1.000.</li>
+<li>Reproduzir o mesmo cenário de governança com um mapa sintético sem alterar as decisões não espaciais, mantidas todas as entradas iguais.</li>
+<li>Criar um adaptador fictício que só informe cidades e conexões; nenhuma regra essencial pode tentar ler um tile.</li>
+<li>Ao solicitar uma capacidade inexistente, receber resultado tipado <code>Unavailable</code>/<code>Unsupported</code>, jamais coordenadas ou recursos fabricados.</li>
+<li>Abrir/fechar o mapa web não modifica o hash do estado canônico.</li>
+</ul>
+<h2>11. Consequências e riscos</h2>
+<p>A abstração exige mais cuidado na identificação de quem detém a verdade, no catálogo de capacidades e no modelo de recursos. Esse custo é intencional. Evita o custo muito maior de reescrever a simulação quando um jogo não oferece API de terreno. O principal risco é abstrair excessivamente: <strong>só criar interfaces exigidas por dois casos concretos</strong>, começando pelo laboratório e por um adaptador de prova simplificado.</p>
+<div class="pager"><a href="10_roadmap_testes_modding_licencas.html">← Documento anterior</a><a href="index.html">Índice</a><a href="12_contratos_de_ambiente_e_recursos.html">Próximo documento →</a></div></article><div class="sitefooter">FDE — especificação de engenharia, não código implementado nem parecer jurídico. Exemplos são propostos e devem ser validados.</div></main></body></html>

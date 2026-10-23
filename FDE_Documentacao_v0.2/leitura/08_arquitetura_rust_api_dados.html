@@ -1,0 +1,235 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FDE 08 — Arquitetura Rust, contratos, módulos e persistência</title><link rel="stylesheet" href="style.css"></head><body><aside><h1>FACTION DYNAMICS<br>ENGINE</h1><div class="subtitle">Documentação técnica · v0.2 · 21/10/2026</div><nav><a href="index.html">← Índice geral</a><h2>Fundamentos</h2><a href="01_visao_principios_escopo.html">01 · Visão de produto, princípios e limites</a><a href="02_mundo_territorios_mapas.html">02 · Mundo e mapas do laboratório; extensão espacial opcional</a><a href="03_npcs_necessidades_autonomia.html">03 · NPCs, necessidades, autonomia e decisões</a><a href="04_faccoes_governanca_ciclo_de_vida.html">04 · Facções, governança, cargos e ciclo de vida</a><a href="05_recursos_economia_logistica_influencia.html">05 · Recursos, economia, logística e influência</a><a href="06_justica_policia_conflitos.html">06 · Polícia, justiça, infrações e conflitos</a><h2>Engenharia e MVP</h2><a href="07_motor_tempo_eventos_determinismo.html">07 · Motor de simulação, ticks, eventos e determinismo</a><a href="08_arquitetura_rust_api_dados.html" class="active">08 · Arquitetura Rust, contratos, módulos e persistência</a><a href="09_dashboard_mapas_debug_web.html">09 · Dashboard web, mapas, observabilidade e debug</a><a href="10_roadmap_testes_modding_licencas.html">10 · MVP, evolução, testes, adaptação para mods e publicação</a><h2>Arquitetura e integração v0.2</h2><a href="11_fronteiras_fde_laboratorio_adaptadores.html">11 · Fronteiras: motor, ambiente, laboratório e adaptadores</a><a href="12_contratos_de_ambiente_e_recursos.html">12 · Ambiente opcional, ontologia de recursos e proveniência</a><a href="13_estrategias_de_integracao_cartografica.html">13 · Estratégias de mapa para mods: opções, custos e recomendação</a><a href="14_protocolo_adapter_sincronizacao.html">14 · Contrato de adaptadores, negociação de capacidades e sincronização</a><a href="15_especificacao_exclusiva_laboratorio_mvp.html">15 · Simulation Lab: especificação exclusiva do MVP web</a><a href="16_fontes_riscos_licenciamento.html">16 · Fontes técnicas, riscos de integração, patentes e publicação</a><a href="17_decisoes_contratos_testes_de_portabilidade.html">17 · ADRs, contratos de portabilidade e testes de arquitetura</a></nav></aside><main><article><h1>FDE-08 — Arquitetura Rust, contratos, módulos e persistência</h1>
+<blockquote>
+<p><strong>Escopo principal:</strong> arquitetura proposta; detalhes de mapa e servidor pertencem a módulos distintos. Consulte o <a href="11_fronteiras_fde_laboratorio_adaptadores.html">mapa de fronteiras</a>.</p>
+</blockquote>
+<blockquote>
+<p><strong>FDE v0.1 · Arquitetura proposta, não código já escrito</strong><br />
+Referências de comportamento: <a href="03_npcs_necessidades_autonomia.html">FDE-03</a> a <a href="07_motor_tempo_eventos_determinismo.html">FDE-07</a>.</p>
+</blockquote>
+<h2>1. Arquitetura em camadas</h2>
+<pre><code class="language-mermaid">flowchart TB
+  UI[Vue + Phaser + Tiled import] &lt;--&gt;|HTTP / SSE| API[Axum API]
+  API &lt;--&gt; RT[fde-runtime: relógio, comandos, snapshots]
+  CLI[fde-cli] &lt;--&gt; RT
+  RT &lt;--&gt; CORE[fde-core: domínio + regras determinísticas]
+  CORE &lt;--&gt; SCENARIOS[JSON canônico + schemas]
+  MOD[Adaptadores futuros de jogos] &lt;--&gt; PROJ[Projection Layer futura]
+  PROJ &lt;--&gt; RT
+</code></pre>
+<p><strong>Proibição de dependências:</strong> <code>fde-core</code> não importa Axum/Tokio/Phaser, DOM, APIs nativas de jogo ou utilidades de UI. <code>fde-server</code> nunca toma decisões de domínio; valida e encaminha comandos. <code>fde-runtime</code> controla a cadência e acesso exclusivo ao core. <code>fde-cli</code> é executável headless para testes e benchmarks.</p>
+<h2>2. Estrutura de workspace</h2>
+<pre><code class="language-text">faction-dynamics/
+├── Cargo.toml                    # workspace
+├── crates/
+│   ├── fde-core/                 # tipos, sistemas, regras, simulação
+│   ├── fde-runtime/              # ciclo de vida, scheduler, snapshots
+│   ├── fde-server/               # Axum, HTTP, SSE, API
+│   └── fde-cli/                  # execução headless, exportação
+├── web/dashboard/                # Vue 3 + TS + Phaser
+├── schemas/                      # JSON Schema e exemplos
+├── scenarios/frontier_colony/    # mundo, tiles, agentes, facções
+├── docs/                         # especificações e ADRs
+└── tests/                        # integração e golden tests
+</code></pre>
+<p>A conversão de Tiled para formato canônico pode estar em um pequeno importador independente ou script de desenvolvimento; não obrigar Tiled no runtime.</p>
+<h2>3. Tipos de domínio</h2>
+<p>IDs fortemente tipados previnem confusão entre entidades:</p>
+<pre><code class="language-rust">#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub struct NpcId(pub u64);
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub struct FactionId(pub u64);
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub struct LocationId(pub u64); // opcional: não pressupõe coordenadas
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub struct OfficeId(pub u64);
+
+pub struct SocietyState {
+    pub npcs: std::collections::BTreeMap&lt;NpcId, Npc&gt;,
+    pub factions: std::collections::BTreeMap&lt;FactionId, Faction&gt;,
+    // cargos, estoques, contratos e eventos em módulos próprios
+}
+
+pub struct SimulationContext {
+    pub tick: u64,
+    pub society: SocietyState,
+    pub environment: Option&lt;EnvironmentSnapshot&gt;, // opcional, inclusive None
+    // regras, seed e sequência de entradas versionadas
+}
+</code></pre>
+<p>O trecho é esquemático, não API validada. Para quantidades/valores monetários, considerar <code>i64</code> escalado ou tipos específicos. Estados como vida e custódia devem ser enums; não várias flags incompatíveis.</p>
+<h2>4. Subsistemas centrais</h2>
+<table>
+<thead>
+<tr>
+  <th>Subsistema</th>
+  <th>Entradas</th>
+  <th>Saídas</th>
+  <th>Observação</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><code>EnvironmentSystem</code> (opcional)</td>
+  <td>Locais/rotas/oportunidades declaradas</td>
+  <td>Disponibilidade, custos de viagem</td>
+  <td>Provedor externo, laboratório ou ausente</td>
+</tr>
+<tr>
+  <td><code>EconomySystem</code></td>
+  <td>Produção, contratos, estoques</td>
+  <td>Transferências, escassez</td>
+  <td>Contabilidade consistente</td>
+</tr>
+<tr>
+  <td><code>NeedSystem</code></td>
+  <td>NPCs, atividades, ambiente</td>
+  <td>Necessidades e urgências</td>
+  <td>Independente de facções</td>
+</tr>
+<tr>
+  <td><code>DecisionSystem</code></td>
+  <td>Factíveis, crenças, objetivos</td>
+  <td>Decisões propostas</td>
+  <td>Política explicável</td>
+</tr>
+<tr>
+  <td><code>FactionSystem</code></td>
+  <td>Cargos, decisões e recursos</td>
+  <td>Capacidade, conflitos internos</td>
+  <td>Não controla UI</td>
+</tr>
+<tr>
+  <td><code>JusticeSystem</code></td>
+  <td>Casos, competência, ordens</td>
+  <td>Estados legais, ações autorizadas</td>
+  <td>Extensível por cenário</td>
+</tr>
+<tr>
+  <td><code>EventSystem</code></td>
+  <td>Comandos/fatos e efeitos</td>
+  <td>Causa, log, diffs</td>
+  <td>Campos auditáveis</td>
+</tr>
+<tr>
+  <td><code>ProjectionSystem</code></td>
+  <td>Estado canônico</td>
+  <td>Resumos para público específico</td>
+  <td>Não modifica verdade</td>
+</tr>
+</tbody>
+</table>
+<p>Interfaces explícitas devem impedir ciclos de dependência; o orquestrador do tick organiza as fases. Event handlers não devem disparar cascatas ilimitadas no mesmo tick.</p>
+<h2>5. ECS: decisão intencionalmente adiada</h2>
+<p>Para 30–50 NPCs, structs com coleções indexadas bastam. <strong>Não adotar Bevy ECS, hecs ou krABMaga só por serem populares.</strong> Avaliar essas opções num benchmark de 100/1.000/10.000 agentes e num spike que implemente persistência + rastreamento causal. <code>petgraph</code> pode ajudar em relações ou rotas, mas uma lista de arestas tipadas talvez seja mais simples no MVP.</p>
+<p>Critério: uma biblioteca entra quando simplificar o código ou resolver gargalo demonstrável, sem impor uma arquitetura incompatível com instituições e decisões.</p>
+<h2>6. APIs HTTP do laboratório web</h2>
+<p>Endpoints base <code>http://127.0.0.1:&lt;porta&gt;/api/v1</code>:</p>
+<table>
+<thead>
+<tr>
+  <th>Verbo/rota</th>
+  <th>Semântica</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><code>GET /simulation</code></td>
+  <td>Estado de execução, seed, tick, versões</td>
+</tr>
+<tr>
+  <td><code>GET /simulation/state</code></td>
+  <td>Snapshot/projeção consistente de leitura</td>
+</tr>
+<tr>
+  <td><code>POST /simulation/start</code></td>
+  <td>Retoma execução automática</td>
+</tr>
+<tr>
+  <td><code>POST /simulation/pause</code></td>
+  <td>Pausa sem avançar tick</td>
+</tr>
+<tr>
+  <td><code>POST /simulation/step</code></td>
+  <td>Avança exatamente N ticks validado</td>
+</tr>
+<tr>
+  <td><code>POST /simulation/reset</code></td>
+  <td>Reinicia cenário/seed</td>
+</tr>
+<tr>
+  <td><code>POST /simulation/speed</code></td>
+  <td>Altera taxa real de ticks</td>
+</tr>
+<tr>
+  <td><code>GET /factions</code>, <code>/factions/{id}</code></td>
+  <td>Facções e detalhes</td>
+</tr>
+<tr>
+  <td><code>GET /npcs</code>, <code>/npcs/{id}</code></td>
+  <td>NPCs e atributos relevantes</td>
+</tr>
+<tr>
+  <td><code>GET /lab/regions/{id}</code></td>
+  <td><strong>Somente no laboratório</strong>: terreno e dados regionais; rota opcional</td>
+</tr>
+<tr>
+  <td><code>GET /events</code></td>
+  <td>Feed paginado por tick, ator e tipo</td>
+</tr>
+<tr>
+  <td><code>GET /events/{id}/causes</code></td>
+  <td>Grafo causal da decisão</td>
+</tr>
+<tr>
+  <td><code>GET /metrics</code></td>
+  <td>Métricas por intervalo/facção</td>
+</tr>
+<tr>
+  <td><code>POST /debug/commands</code></td>
+  <td>Injeção auditada de comando de domínio</td>
+</tr>
+<tr>
+  <td><code>GET /stream</code></td>
+  <td>SSE com notificações/diffs</td>
+</tr>
+</tbody>
+</table>
+<p>O browser envia comandos, nunca muta <code>SocietyState</code> diretamente. Rotas de mutação apenas no servidor local e com validação de origem/CORS e proteção de endpoint de desenvolvimento. Não prometer autenticação pública no MVP.</p>
+<h2>7. Contratos de protocolo e sincronização</h2>
+<p>Todos os payloads incluem <code>schema_version</code>. Comandos têm <code>command_id</code> (idempotência), <code>expected_tick</code>/<code>expected_state_version</code> (controle otimista) e <code>payload</code>; respostas incluem <code>accepted</code>, <code>rejection_code</code>, <code>applied_tick</code>. Eventos SSE têm ID crescente e tipo (<code>tick</code>, <code>events</code>, <code>state_delta</code>, <code>resync_required</code>). Cliente reconecta por snapshot se pular versões ou reiniciar servidor.</p>
+<p>Um exemplo de comando:</p>
+<pre><code class="language-json">{
+  &quot;schema_version&quot;: 1,
+  &quot;command_id&quot;: &quot;user-006&quot;,
+  &quot;expected_tick&quot;: 100,
+  &quot;type&quot;: &quot;transfer_resource&quot;,
+  &quot;payload&quot;: {&quot;from&quot;:&quot;independent_02&quot;,&quot;to&quot;:&quot;regional_guard&quot;,&quot;resource&quot;:&quot;fuel&quot;,&quot;quantity&quot;:20}
+}
+</code></pre>
+<p>O endpoint pode aceitar/rejeitar a intenção; confirmação de ocorrência só vem após resolução no tick. Não misturar aceitação com execução bem-sucedida.</p>
+<h2>8. Persistência e modelos de arquivo</h2>
+<ul>
+<li><strong>Cenário:</strong> parâmetros, entidades iniciais, mapa e regras versão 1.0.</li>
+<li><strong>Snapshot:</strong> estado completo em tick T, versões + RNG state quando necessário.</li>
+<li><strong>Command log:</strong> estímulos externos para replay.</li>
+<li><strong>Event log:</strong> ocorrências com causas e diffs; pode ser grande.</li>
+<li><strong>Metrics:</strong> séries agregadas com retenção limitada/exportação.</li>
+</ul>
+<p>Começar com JSON legível e snapshots periódicos; compressão, SQLite ou formatos binários entram após medição. Evitar SQLite no núcleo por padrão, já que futuros adaptadores podem desejar outro backend.</p>
+<h2>9. Integração futura com mods</h2>
+<p>A portabilidade vem de um núcleo pequeno e uma <strong>Projection Layer</strong> que negocia capacidades. Três modelos possíveis: subprocesso local via JSON/HTTP, biblioteca nativa via ABI C, ou ponte específica via C#/Lua. Rust compilado como biblioteca não garante carregamento em todos os jogos; o adaptador precisa resolver arquitetura, segurança, threads, serialização, persistência e restrições de engine.</p>
+<p>Se <code>create_native_faction</code> não existe, a transformação é negada ou expressa como dissidência interna, com explicação e sem confirmar novos relacionamentos nativos inexistentes. Ver <a href="10_roadmap_testes_modding_licencas.html">FDE-10</a>.</p>
+<h2>10. Qualidade e fronteiras de teste</h2>
+<p>Testes unitários por sistema, integração de 1/24/240 ticks, <em>golden test</em> do cenário com seed fixa, snapshots/replay, testes de contratos HTTP, testes UI de reconexão, benchmarks headless e análise de cobertura dos invariantes. Rodar <code>cargo fmt</code>, <code>cargo clippy</code>, <code>cargo test</code>, build do frontend e, posteriormente, teste end-to-end do dashboard.</p>
+<h2>11. Decisões de tecnologia</h2>
+<ul>
+<li><strong>Escolha inicial:</strong> Rust estável, Serde/JSON, Axum/Tokio no servidor, Vue 3/TS, Phaser apenas para render/interação, Tiled para edição opcional.</li>
+<li><strong>Alternativas aceitas:</strong> PixiJS no mapa; biblioteca ECS se justificada; WASM como plataforma futura; Cytoscape/ECharts após MVP de mapa e timeline.</li>
+<li><strong>Não escolher por antecipação:</strong> banco de dados final, sistema de plugins binários, arquitetura distribuída, paralelismo em cada tick, motor gráfico 3D.</li>
+</ul>
+<p>Manter ADRs por decisão relevante, registrando contexto, opções, decisão, riscos e gatilhos de revisão.</p>
+<h2>12. Revisão de responsabilidade dos pacotes em v0.2</h2>
+<p>A versão v0.2 substitui o exemplo antigo com <code>regions</code> dentro de <code>WorldState</code> por <code>SocietyState { people, organizations, offices, balances, contracts, events }</code> e <code>SimulationContext { optional_environment: Option&lt;EnvironmentSnapshot&gt;, rules, clock }</code>. <code>RegionId</code> só é necessário em cenário com localizações; pode ser substituído por <code>LocationId</code> sem coordenadas. O Core não importa Tiled, Phaser, provider concreto nem parser de formato de jogo.</p>
+<p>Adicionar, sem obrigar dependência circular: <code>fde-environment-api</code> (traits pequenos e enums <code>Known/Unknown/Unsupported</code>), <code>fde-lab-world</code> (provedor sintético e tiles), <code>fde-adapter-protocol</code> (contratos serializáveis e autoridade), e <code>fde-projection</code> (reconciliação no host/runtime). <strong>Esses nomes representam uma decomposição recomendada, não crates já implementados</strong>.</p>
+<p>O endpoint <code>GET /map</code> pertence exclusivamente ao servidor do laboratório ou a uma projeção opcional e nunca deve ser necessário para processar um tick de salários. <a href="11_fronteiras_fde_laboratorio_adaptadores.html">FDE-11</a> e <a href="14_protocolo_adapter_sincronizacao.html">FDE-14</a>.</p>
+<div class="pager"><a href="07_motor_tempo_eventos_determinismo.html">← Documento anterior</a><a href="index.html">Índice</a><a href="09_dashboard_mapas_debug_web.html">Próximo documento →</a></div></article><div class="sitefooter">FDE — especificação de engenharia, não código implementado nem parecer jurídico. Exemplos são propostos e devem ser validados.</div></main></body></html>

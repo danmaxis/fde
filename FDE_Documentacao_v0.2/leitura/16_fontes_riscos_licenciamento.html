@@ -1,0 +1,230 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FDE 16 — Fontes técnicas, riscos de integração, patentes e publicação</title><link rel="stylesheet" href="style.css"></head><body><aside><h1>FACTION DYNAMICS<br>ENGINE</h1><div class="subtitle">Documentação técnica · v0.2 · 21/10/2026</div><nav><a href="index.html">← Índice geral</a><h2>Fundamentos</h2><a href="01_visao_principios_escopo.html">01 · Visão de produto, princípios e limites</a><a href="02_mundo_territorios_mapas.html">02 · Mundo e mapas do laboratório; extensão espacial opcional</a><a href="03_npcs_necessidades_autonomia.html">03 · NPCs, necessidades, autonomia e decisões</a><a href="04_faccoes_governanca_ciclo_de_vida.html">04 · Facções, governança, cargos e ciclo de vida</a><a href="05_recursos_economia_logistica_influencia.html">05 · Recursos, economia, logística e influência</a><a href="06_justica_policia_conflitos.html">06 · Polícia, justiça, infrações e conflitos</a><h2>Engenharia e MVP</h2><a href="07_motor_tempo_eventos_determinismo.html">07 · Motor de simulação, ticks, eventos e determinismo</a><a href="08_arquitetura_rust_api_dados.html">08 · Arquitetura Rust, contratos, módulos e persistência</a><a href="09_dashboard_mapas_debug_web.html">09 · Dashboard web, mapas, observabilidade e debug</a><a href="10_roadmap_testes_modding_licencas.html">10 · MVP, evolução, testes, adaptação para mods e publicação</a><h2>Arquitetura e integração v0.2</h2><a href="11_fronteiras_fde_laboratorio_adaptadores.html">11 · Fronteiras: motor, ambiente, laboratório e adaptadores</a><a href="12_contratos_de_ambiente_e_recursos.html">12 · Ambiente opcional, ontologia de recursos e proveniência</a><a href="13_estrategias_de_integracao_cartografica.html">13 · Estratégias de mapa para mods: opções, custos e recomendação</a><a href="14_protocolo_adapter_sincronizacao.html">14 · Contrato de adaptadores, negociação de capacidades e sincronização</a><a href="15_especificacao_exclusiva_laboratorio_mvp.html">15 · Simulation Lab: especificação exclusiva do MVP web</a><a href="16_fontes_riscos_licenciamento.html" class="active">16 · Fontes técnicas, riscos de integração, patentes e publicação</a><a href="17_decisoes_contratos_testes_de_portabilidade.html">17 · ADRs, contratos de portabilidade e testes de arquitetura</a></nav></aside><main><article><h1>FDE-16 — Fontes técnicas, riscos de integração, patentes e publicação</h1>
+<blockquote>
+<p><strong>Classificação:</strong> pesquisa contextual e gestão de riscos; não há parecer jurídico. <strong>Data-base:</strong> outubro de 2026. <strong>Relacionados:</strong> <a href="10_roadmap_testes_modding_licencas.html">FDE-10</a>, <a href="12_contratos_de_ambiente_e_recursos.html">FDE-12</a>, <a href="13_estrategias_de_integracao_cartografica.html">FDE-13</a>, <a href="14_protocolo_adapter_sincronizacao.html">FDE-14</a>.</p>
+</blockquote>
+<h2>1. Critérios para avaliar modding</h2>
+<p>Diferenciar sempre quatro dimensões:</p>
+<ol>
+<li><strong>Ler:</strong> o jogo ou mod fornece localização, inventário, estado de NPC, facção, serviços e mapa?</li>
+<li><strong>Escrever:</strong> é possível aplicar consequência no mundo sem violar invariantes do jogo, quests e saves?</li>
+<li><strong>Persistir:</strong> a alteração sobrevive a reload/fast travel e pode ser reconciliada?</li>
+<li><strong>Distribuir:</strong> o projeto pode ser instalado legalmente e sem extrair/republicar assets proprietários?</li>
+</ol>
+<p>Uma engine ter editor de mapas não prova que um mod runtime consegue exportar mapa completo. Uma API de eventos de NPCs não prova manipulação segura de facções.</p>
+<h2>2. Casos: água de rio como recurso</h2>
+<h3>Fallout 4</h3>
+<p>O jogo dispõe de métricas de água nos assentamentos e objetos de produção, inclusive purificadores associados a água e bombas em solo. Isso permite mapear <strong>capacidade de abastecimento de assentamento</strong> como um serviço FDE. Não é necessário exportar rios, e não seria correto supor que todo rio tem quantidade, qualidade e estoque modelados para NPCs. Fonte comunitária: <a href="https://fallout-archive.fandom.com/wiki/Water_%28Fallout_4%29">Fallout 4 settlement water</a>, <a href="https://fallout-archive.fandom.com/wiki/Fallout_4_settlement_items">Settlement items</a>, <a href="https://fallout.fandom.com/wiki/WorkshopScript.psc">WorkshopScript</a>.</p>
+<h3>RimWorld</h3>
+<p>O jogo trabalha com necessidades explicitamente modeladas, como alimentação e descanso. Uma célula de rio pode ter atributos de terreno e passagem, mas não se deve supor que 'água do rio' esteja representada como estoque econômico automaticamente potável/consumível na instalação básica. Fontes: <a href="https://rimworldwiki.com/wiki/Needs">Needs</a>, <a href="https://github.com/RimWorldMod/RimworldModdingFiles/blob/master/Defs/TerrainDefs/Terrain.xml">TerrainDefs</a>, <a href="https://rimworldwiki.com/wiki/Modding_Tutorials">Modding Tutorials</a>. Mods podem ampliar necessidades e tratamento de água; cada pacote exige um perfil separado.</p>
+<h3>Kingdom Come: Deliverance</h3>
+<p>Há água potável representada como item/bebida e contexto de poços na ambientação, mas <strong>isso não demonstra que rios são depósitos programáveis acessíveis por mod runtime</strong>. As ferramentas oficiais de modding permitem inspecionar dados e cenas, não garantem APIs completas para economia emergente. Fontes: <a href="https://kingdomcomedeliverance.wiki.gg/wiki/Drinking_water">Drinking water</a>, <a href="https://www.cryengine.com/news/view/official-modding-tools-released-for-kingdom-come-deliverance">ferramentas oficiais anunciadas pela CRYENGINE</a>.</p>
+<p><strong>Conclusão técnica:</strong> o Core pergunta por <code>supply_treated_water</code> ou <code>can_extract_water</code>, e não exige <code>RiverTile</code>. O mapeamento é contextual, documentado e testável.</p>
+<h2>3. Pesquisas e fontes para mapas/adaptadores</h2>
+<table>
+<thead>
+<tr>
+  <th>Jogo/ferramenta</th>
+  <th>Referência verificável</th>
+  <th>O que ela suporta como premissa de planejamento</th>
+  <th>O que <strong>não</strong> prova</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Bannerlord</td>
+  <td><a href="https://moddocs.bannerlord.com/">Moddocs oficiais</a>; <a href="https://docs.bannerlordmodding.com/_tutorials/new_settlements">Settlement/Modding comunitário</a></td>
+  <td>Mods C#, dados de assentamentos, estruturas de campanha</td>
+  <td>Exportação padronizada completa de terreno e relações para FDE</td>
+</tr>
+<tr>
+  <td>RimWorld</td>
+  <td><a href="https://rimworldwiki.com/wiki/Modding_Tutorials">Wiki de modding</a></td>
+  <td>Amplo ecossistema de dados e código de mods</td>
+  <td>Um protocolo FDE pronto ou estabilidade entre versões</td>
+</tr>
+<tr>
+  <td>OpenMW</td>
+  <td><a href="https://github.com/OpenMW/openmw/blob/master/docs/source/reference/lua-scripting/overview.rst">Visão geral Lua</a></td>
+  <td>Diferenças entre scripts globais, locais e células ativas</td>
+  <td>Acesso local irrestrito a qualquer célula descarregada</td>
+</tr>
+<tr>
+  <td>Kingdom Come</td>
+  <td><a href="https://www.cryengine.com/news/view/official-modding-tools-released-for-kingdom-come-deliverance">CRYENGINE modding tools</a></td>
+  <td>Ferramentas para dados e cenas</td>
+  <td>API runtime de leitura integral de mundo</td>
+</tr>
+<tr>
+  <td>Phaser</td>
+  <td><a href="https://docs.phaser.io/api-documentation/function/tilemaps">Tilemaps</a></td>
+  <td>Importação de arrays/Tiled JSON no laboratório</td>
+  <td>Dependência necessária ao Core</td>
+</tr>
+<tr>
+  <td>Tiled</td>
+  <td><a href="https://doc.mapeditor.org/en/latest/reference/json-map-format/">JSON</a>, <a href="https://doc.mapeditor.org/en/stable/manual/custom-properties/">custom properties</a></td>
+  <td>Autoria e exportação de cenário sintético</td>
+  <td>Formato cartográfico universal de mods</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Nenhum desses links substitui um spike no jogo instalado</strong>: versões, mod loaders e APIs mudam. Para RDR2, suporte de mods nativos/.NET requer verificação por build específica; não assumir poderes de manipulação de worldspace por analogia com mods de gameplay publicados.</p>
+<h2>4. Classificação de compatibilidade a ser preenchida por testes</h2>
+<table>
+<thead>
+<tr>
+  <th>Integração</th>
+  <th>Sem mapa</th>
+  <th>Grafo semântico</th>
+  <th>Exportação local</th>
+  <th>Efeito nativo confiável</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Fallout 4</td>
+  <td>Projeto viável</td>
+  <td>Manifesto + indicadores</td>
+  <td>A verificar</td>
+  <td>A provar por operação</td>
+</tr>
+<tr>
+  <td>RDR2</td>
+  <td>Projeto viável</td>
+  <td>Manifesto curado</td>
+  <td>A verificar</td>
+  <td>A provar por operação</td>
+</tr>
+<tr>
+  <td>RimWorld</td>
+  <td>Projeto viável</td>
+  <td>Dados de assentamentos/caravanas</td>
+  <td>Promissor; medir</td>
+  <td>A provar por operação</td>
+</tr>
+<tr>
+  <td>Bannerlord</td>
+  <td>Projeto viável</td>
+  <td>Campanha/assentamentos</td>
+  <td>Só se útil</td>
+  <td>A provar por operação</td>
+</tr>
+<tr>
+  <td>Kingdom Come</td>
+  <td>Projeto viável apenas se houver ponto de integração</td>
+  <td>Manifesto curado</td>
+  <td>Incerto</td>
+  <td>Incerto</td>
+</tr>
+<tr>
+  <td>OpenMW</td>
+  <td>Projeto viável</td>
+  <td>Células/locais</td>
+  <td>Potencial limitado por visibilidade</td>
+  <td>A provar</td>
+</tr>
+</tbody>
+</table>
+<p>'Viável' na primeira coluna indica que o <strong>Core aceita esse modo</strong>, não que foi demonstrado um adaptador que intercepte eventos daquele jogo.</p>
+<h2>5. Propriedade intelectual e patentes</h2>
+<p>As patentes Warner relacionadas ao chamado Sistema Nêmesis merecem análise cuidadosa: <a href="https://patents.google.com/patent/US10926179B2/en">US10926179B2</a>, <a href="https://patents.google.com/patent/US11660540B2/en">US11660540B2</a>, <a href="https://patents.google.com/patent/US12201908B2/en">US12201908B2</a> e o pedido publicado <a href="https://patents.google.com/patent/US20250108303A1/en">US20250108303A1</a>. Seus textos e status devem ser reexaminados no momento de lançamento.</p>
+<p><strong>Nenhuma arquitetura proposta assegura ausência de infração.</strong> A ideia de instituições e recursos é conceitualmente distinta de mecanismos centrados em hierarquia de NPCs, mas sequências envolvendo jogador → NPC → status hierárquico → comportamento de outro NPC podem merecer avaliação específica. A análise de liberdade de operação (<em>Freedom to Operate</em>) deve considerar o produto implementado, reivindicações aplicáveis, jurisdições, equivalentes e histórico legal, com profissional habilitado.</p>
+<p>O projeto não deve copiar código, assets, nomes, personagens, interfaces nem dados extraídos de jogos ou mods de terceiros. O uso de um mod conhecido como inspiração não concede licença para reutilizar sua implementação. Distribuir documentação aberta ou código de fonte aberta não concede direitos sobre patentes de terceiros.</p>
+<h2>6. Licenciamento proposto</h2>
+<table>
+<thead>
+<tr>
+  <th>Artefato</th>
+  <th>Licença em avaliação</th>
+  <th>Observação</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Núcleo Rust</td>
+  <td>Apache-2.0</td>
+  <td>Permissiva, contempla concessão limitada de patentes dos contribuidores conforme termos</td>
+</tr>
+<tr>
+  <td>Servidor, CLI, UI e adaptadores próprios</td>
+  <td>Apache-2.0, sujeito a dependências</td>
+  <td>Revisar regras de cada jogo</td>
+</tr>
+<tr>
+  <td>Textos originais de especificação</td>
+  <td>CC BY-SA 4.0</td>
+  <td>Crédito e compartilhamento na mesma licença/compatível</td>
+</tr>
+<tr>
+  <td>Cenários de teste e dados originais</td>
+  <td>CC0 ou CC BY 4.0</td>
+  <td>Definir conforme objetivo e autoria</td>
+</tr>
+<tr>
+  <td>Assets de jogos comerciais</td>
+  <td><strong>Não redistribuir</strong></td>
+  <td>Dependem da licença do titular</td>
+</tr>
+</tbody>
+</table>
+<p>A decisão de licenciar deverá vir acompanhada de <code>LICENSE</code>, <code>LICENSES</code> e política clara de contribuições. Creative Commons em geral não é a escolha recomendada para código fonte; ver <a href="https://creativecommons.org/faq/#can-i-apply-a-creative-commons-license-to-software">FAQ da CC</a>.</p>
+<h2>7. Principais riscos e critérios de encerramento</h2>
+<table>
+<thead>
+<tr>
+  <th>Risco</th>
+  <th>Consequência</th>
+  <th>Mitigação / teste</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Presumir mapa completo disponível</td>
+  <td>Mod inviável em jogo inicial</td>
+  <td>Grafo semântico e ambiente opcional</td>
+</tr>
+<tr>
+  <td>Presumir rio = água utilizável</td>
+  <td>Economia fictícia e números duplicados</td>
+  <td><code>Feature</code> diferente de <code>Stock</code> e <code>Service</code></td>
+</tr>
+<tr>
+  <td>Dupla simulação de produção</td>
+  <td>Recursos aparecem em duplicidade</td>
+  <td>Ownership por fluxo e reconciliação</td>
+</tr>
+<tr>
+  <td>NPC morto em jogo, vivo no Core</td>
+  <td>Decisões incoerentes</td>
+  <td>Eventos nativos com autoridade e revalidação</td>
+</tr>
+<tr>
+  <td>NPC virtual aparenta ser aliado sem ser</td>
+  <td>Combate/quest inconsistente</td>
+  <td>Projection valida hostilidade nativa</td>
+</tr>
+<tr>
+  <td>Mudança do save</td>
+  <td>IDs e observações inválidos</td>
+  <td><code>save_epoch</code> + snapshot associado</td>
+</tr>
+<tr>
+  <td>UI determina regra</td>
+  <td>Abuso de renderização e inconsistência</td>
+  <td>FDE Core headless como única fonte</td>
+</tr>
+<tr>
+  <td>Dependência de engine de mod não permitida</td>
+  <td>Bloqueio de distribuição</td>
+  <td>Verificar política de modding e distribuição</td>
+</tr>
+<tr>
+  <td>Implicações de patentes</td>
+  <td>Risco de lançamento</td>
+  <td>FTO antes da distribuição</td>
+</tr>
+</tbody>
+</table>
+<h2>8. Regras para afirmações no projeto</h2>
+<p>Usar os rótulos <strong>verificado por fonte</strong>, <strong>verificado em spike</strong>, <strong>hipótese</strong>, <strong>planejado</strong>, <strong>desconhecido</strong>. Um artigo ou documentação de jogo que demonstra um tipo de entidade não prova capacidade completa de leitura/escrita por mod. Métricas do laboratório são sintéticas; não apresentá-las como comportamento nativo dos jogos. Alterações das versões das APIs precisam reabrir avaliações anteriores.</p>
+<div class="pager"><a href="15_especificacao_exclusiva_laboratorio_mvp.html">← Documento anterior</a><a href="index.html">Índice</a><a href="17_decisoes_contratos_testes_de_portabilidade.html">Próximo documento →</a></div></article><div class="sitefooter">FDE — especificação de engenharia, não código implementado nem parecer jurídico. Exemplos são propostos e devem ser validados.</div></main></body></html>

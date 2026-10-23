@@ -1,0 +1,123 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FDE 02 — Mundo e mapas do laboratório; extensão espacial opcional</title><link rel="stylesheet" href="style.css"></head><body><aside><h1>FACTION DYNAMICS<br>ENGINE</h1><div class="subtitle">Documentação técnica · v0.2 · 21/10/2026</div><nav><a href="index.html">← Índice geral</a><h2>Fundamentos</h2><a href="01_visao_principios_escopo.html">01 · Visão de produto, princípios e limites</a><a href="02_mundo_territorios_mapas.html" class="active">02 · Mundo e mapas do laboratório; extensão espacial opcional</a><a href="03_npcs_necessidades_autonomia.html">03 · NPCs, necessidades, autonomia e decisões</a><a href="04_faccoes_governanca_ciclo_de_vida.html">04 · Facções, governança, cargos e ciclo de vida</a><a href="05_recursos_economia_logistica_influencia.html">05 · Recursos, economia, logística e influência</a><a href="06_justica_policia_conflitos.html">06 · Polícia, justiça, infrações e conflitos</a><h2>Engenharia e MVP</h2><a href="07_motor_tempo_eventos_determinismo.html">07 · Motor de simulação, ticks, eventos e determinismo</a><a href="08_arquitetura_rust_api_dados.html">08 · Arquitetura Rust, contratos, módulos e persistência</a><a href="09_dashboard_mapas_debug_web.html">09 · Dashboard web, mapas, observabilidade e debug</a><a href="10_roadmap_testes_modding_licencas.html">10 · MVP, evolução, testes, adaptação para mods e publicação</a><h2>Arquitetura e integração v0.2</h2><a href="11_fronteiras_fde_laboratorio_adaptadores.html">11 · Fronteiras: motor, ambiente, laboratório e adaptadores</a><a href="12_contratos_de_ambiente_e_recursos.html">12 · Ambiente opcional, ontologia de recursos e proveniência</a><a href="13_estrategias_de_integracao_cartografica.html">13 · Estratégias de mapa para mods: opções, custos e recomendação</a><a href="14_protocolo_adapter_sincronizacao.html">14 · Contrato de adaptadores, negociação de capacidades e sincronização</a><a href="15_especificacao_exclusiva_laboratorio_mvp.html">15 · Simulation Lab: especificação exclusiva do MVP web</a><a href="16_fontes_riscos_licenciamento.html">16 · Fontes técnicas, riscos de integração, patentes e publicação</a><a href="17_decisoes_contratos_testes_de_portabilidade.html">17 · ADRs, contratos de portabilidade e testes de arquitetura</a></nav></aside><main><article><h1>FDE-02 — Mundo e mapas do laboratório; extensão espacial opcional</h1>
+<blockquote>
+<p><strong>Escopo principal:</strong> mundo e mapas do <strong>Simulation Lab</strong>; ambiente é extensão opcional do FDE, não obrigação universal. Consulte o <a href="11_fronteiras_fde_laboratorio_adaptadores.html">mapa de fronteiras</a>.</p>
+</blockquote>
+<blockquote>
+<p><strong>FDE v0.1 · Especificação espacial</strong><br />
+Dependências: <a href="01_visao_principios_escopo.html">visão</a>, <a href="05_recursos_economia_logistica_influencia.html">economia</a>, <a href="07_motor_tempo_eventos_determinismo.html">motor</a>.</p>
+</blockquote>
+<h2>1. Duas escalas de visualização no laboratório</h2>
+<p>No <strong>Simulation Lab</strong>, a visualização expõe duas representações do <strong>mesmo estado</strong> (não são obrigatórias em qualquer mod):</p>
+<ul>
+<li><strong>Mapa mundial/macroscópico:</strong> grid de territórios ou células, com topografia, biomas, infraestrutura, produção agregada, assentamentos, rotas, população, jurisdição e influência. Inspirado em mapas de estratégia, com resolução inicialmente sugerida de <strong>24×24</strong>.</li>
+<li><strong>Mapa de quadrante/local:</strong> grid de detalhe de uma região selecionada, inicialmente <strong>32×32</strong> tiles, onde NPCs geométricos têm posições, deslocamentos e atividades observáveis em um estilo de leitura próximo a jogos táticos em tiles.</li>
+</ul>
+<p>A relação mundo→quadrante deve ser explícita: cada <code>RegionId</code> aponta para zero ou uma malha local carregável. O quadrante é uma <strong>visão e uma projeção de um conjunto de entidades</strong>, não outro universo nem outro relógio. Mudar zoom, seleção ou aba não avança ticks nem cria entidades.</p>
+<h2>2. Modelo geográfico mínimo <strong>do laboratório</strong></h2>
+<p>As estruturas abaixo são do <code>LabEnvironment</code>, não do <code>fde-core</code>. Jogos reais podem usar um grafo de locais sem mapa detalhado.</p>
+<pre><code class="language-text">World { id, width, height, regions, routes, calendar }
+Region { id, cell, terrain, productivity, deposits, infrastructure,
+         population, legal_jurisdictions, organizations_present,
+         control_claims, local_map_ref? }
+LocalMap { region_id, width, height, tiles, objects, anchors }
+LocalTile { terrain, walkable, traversal_cost, occupancy, place_ref? }
+Route { source, target, mode, distance, base_cost, capacity, status }
+</code></pre>
+<p>Identificadores estáveis e coordenadas inteiras. Use IDs separados de posições para permitir migração, comércio e mudanças no mapa. Uma pessoa possui <code>location</code> (região + coordenadas opcionais) e <code>travel_plan</code> (destino, progresso), nunca duas posições canônicas contraditórias.</p>
+<h2>3. Tipos de terreno e produção potencial</h2>
+<table>
+<thead>
+<tr>
+  <th>Tipo</th>
+  <th>Potenciais</th>
+  <th>Modificadores ambientais</th>
+  <th>Risco de desenho</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Planície</td>
+  <td>Agricultura, moradia, circulação</td>
+  <td>Deslocamento barato</td>
+  <td>Não gerar alimento sem trabalho/infraestrutura.</td>
+</tr>
+<tr>
+  <td>Floresta</td>
+  <td>Madeira, caça, coleta</td>
+  <td>Ocultação, movimento lento</td>
+  <td>Extração sujeita a regeneração.</td>
+</tr>
+<tr>
+  <td>Montanha</td>
+  <td>Pedra, minerais</td>
+  <td>Barreiras, defesa, transporte custoso</td>
+  <td>Reserva pode ser exaurível.</td>
+</tr>
+<tr>
+  <td>Rio</td>
+  <td>Água bruta potencial, pesca, transporte</td>
+  <td>Ponte/travessia, irrigação</td>
+  <td><strong>Não gera água potável automaticamente</strong>; exige fonte e processo declarados.</td>
+</tr>
+<tr>
+  <td>Área rural</td>
+  <td>Alimentos, fibras</td>
+  <td>Fazendas, silos, estradas</td>
+  <td>Terra cultivável ≠ produção automática máxima.</td>
+</tr>
+<tr>
+  <td>Área urbana</td>
+  <td>Comércio, serviços, arrecadação</td>
+  <td>Consumo, emprego, infraestrutura</td>
+  <td>Serviços dependem de insumos e pessoal.</td>
+</tr>
+</tbody>
+</table>
+<p>A produção do tile é um <strong>potencial</strong>. Fórmula exploratória (não definitiva):</p>
+<p><code>produção = potencial × fator_infraestrutura × fator_mão_de_obra × fator_acesso × fator_sazonalidade</code>.</p>
+<p>Um multiplicador pode ser 0. Para recursos finitos: <code>extração &lt;= reserva</code>. Para renováveis: <code>reserva_seguinte = min(capacidade_ecológica, reserva + regeneração - extração)</code>. O MVP deve manter regras simples e verificáveis.</p>
+<h2>4. Espaço político não é um campo único</h2>
+<p>Um território contém relações independentes:</p>
+<ul>
+<li><code>ownership</code>: propriedade de cada ativo (casa, fazenda, mina) e suas frações.</li>
+<li><code>presence</code>: agentes, instalações e atividades presentes.</li>
+<li><code>control</code>: capacidade de impor decisões ou impedir ações; pode ser contestada.</li>
+<li><code>jurisdiction</code>: qual órgão tem competência legal para polícia, tributação, julgamento etc.</li>
+<li><code>influence</code>: impacto econômico/social/cultural percebido, potencialmente multidimensional.</li>
+</ul>
+<p><strong>Exemplo:</strong> uma empresa possui o reservatório, a guarda controla a estrada, a prefeitura tem competência tributária e uma gangue extorque comerciantes. Não há necessidade de marcar toda a região como pertencente a um único grupo.</p>
+<h2>5. Rotas, conectividade e logística</h2>
+<p>No mundo, viagens ocorrem num <strong>grafo de regiões</strong>. Cada aresta tem capacidade, duração e custo calculados a partir do terreno e da infraestrutura. No quadrante, movimentos visíveis usam busca de caminhos como A* sobre tiles transitáveis. O custo global de uma viagem não depende de quantas vezes o jogador abre o mapa local.</p>
+<p>Para MVP, adotar remessas como entidades discretas <code>Shipment { cargo, quantity, origin, destination, route, eta, status }</code>. Mercadoria só fica disponível no destino <strong>após entrega</strong>. Estoques em trânsito não podem ser consumidos simultaneamente na origem e no destino. Obstáculos e bloqueios afetam <code>eta</code>, capacidade da rota, risco e disponibilidade.</p>
+<h2>6. Onde ficam os NPCs quando não são observados?</h2>
+<p>A persistência não depende de renderização. Todos os NPCs nomeados têm posição lógica e atividade. Se estiverem no quadrante selecionado, mostram-se como figuras simples coloridas conforme afiliação; independentes usam cor neutra e contorno/ícone opcional. Cor por facção é um recurso de UI, <strong>não</strong> uma regra de lealdade/hostilidade.</p>
+<p>Para NPCs distantes, usar uma agenda e progresso abstratos (trabalho/descanso/viagem). Para população de fundo, permitir representação agregada. A promoção de um agregado a NPC persistente é operação explícita, com seed/ID estável e sem criação duplicada.</p>
+<h2>7. Níveis de detalhe de simulação (LOD)</h2>
+<ol>
+<li><strong>LOD global:</strong> produção, consumo, contratos, jurisdições e relações agregadas em todas as regiões.</li>
+<li><strong>LOD persistente:</strong> necessidades e decisões discretas de NPCs nomeados em qualquer região.</li>
+<li><strong>LOD local visível:</strong> trajetória interpolada, sprites geométricos, animações e seleção de objetos.</li>
+</ol>
+<p>O LOD visual nunca pode alterar as decisões canônicas por estar renderizado. Eventos de interação física que existam apenas em jogos externos passam por um adaptador e são submetidos ao core como comandos observados. Para cumprir determinismo, distribuir RNG e resultados por identidade/evento ou definir ordenação estável de avaliação.</p>
+<h2>8. Elementos visuais e camadas</h2>
+<p><strong>Mapa do mundo:</strong> cores/ícones do terreno; estradas e rios; assentamentos; filtros de recursos, produção, segurança, migração, legitimidade, controle e jurisdição; seleção de regiões; navegação para quadrante.</p>
+<p><strong>Quadrante:</strong> tiles, edifícios, pontos de recursos, NPCs com cabeça/corpo geométricos, indicadores de ação e necessidades, caminho/atividade atual, escala e velocidade de reprodução. Zoom/pan, hover e seleção não influenciam o domínio.</p>
+<p>As propriedades Tiled podem alimentar os cenários como dados de importação. Manter <strong>formato canônico próprio</strong> no FDE para não atrelar regras ao esquema JSON do editor; importador Tiled trata layers e tags de terreno.</p>
+<h2>9. Exemplos de testes e invariantes</h2>
+<ul>
+<li><code>WorldCell(4,6)</code> referencia <code>RegionId(42)</code>; selecionar seu quadrante não produz novo tick.</li>
+<li>NPC muda de região durante viagem; nunca aparece simultaneamente em dois locais canônicos.</li>
+<li>Ponte bloqueada impede roteamento ou aciona rota alternativa com custo maior.</li>
+<li>Facção controla um distrito mas não possui todas as propriedades existentes nele.</li>
+<li>Produção rural cessa na ausência de mão de obra; potencial do solo permanece.</li>
+<li>Alternar LOD e câmera não modifica hash do estado da simulação após N ticks equivalentes.</li>
+</ul>
+<h2>10. Pendências e escolhas futuras</h2>
+<p>Biome/estação, agricultura detalhada, recursos minerais variados, clima, domínio marítimo, batalhas de mapa, construção procedural e geração de cidades estão <strong>fora do MVP</strong>. Definir escala física do tile e duração de viagens durante a implementação; antes disso, tratar distâncias como abstratas. Ver <a href="09_dashboard_mapas_debug_web.html">FDE-09</a> para UI e <a href="08_arquitetura_rust_api_dados.html">FDE-08</a> para estruturas de dados.</p>
+<h2>11. Limite arquitetural: espaço como capacidade, não pressuposto</h2>
+<p><strong>As seções 1–10 especificam prioritariamente o espaço do Simulation Lab, não do FDE Core.</strong> Os mapas sintéticos 24×24/32×32 são propostas do laboratório. Outros cenários podem operar sobre um <strong>grafo de lugares sem coordenadas</strong> ou inteiramente sem mapa. A unidade regional espacial não é obrigatória para salários, reputação, cargos ou transações.</p>
+<p>Na versão integrada a um jogo, o adaptador define o que sabe observar: assentamentos, bases e rotas; algumas células; ou geometria detalhada, quando realmente acessível. Desenhar um rio no laboratório não autoriza o Core a contabilizar água em mods. Rios e florestas são <code>Features</code>; água tratada e madeira são <code>Stocks</code> produzidos por <code>ExtractionSources</code> quando houver infraestrutura e permissões.</p>
+<p>Veja as três alternativas operacionais em <a href="11_fronteiras_fde_laboratorio_adaptadores.html">FDE-11</a>, os contratos opcionais em <a href="12_contratos_de_ambiente_e_recursos.html">FDE-12</a> e a decisão de integração cartográfica em <a href="13_estrategias_de_integracao_cartografica.html">FDE-13</a>.</p>
+<h3>Teste de fronteira</h3>
+<p>Carregar duas facções e NPCs com cargos em lugares abstratos A/B sem grid; processar escassez de orçamento, prisão e sucessão. Toda regra que exigir tiles para executar esse teste está violando a separação Core/Lab.</p>
+<div class="pager"><a href="01_visao_principios_escopo.html">← Documento anterior</a><a href="index.html">Índice</a><a href="03_npcs_necessidades_autonomia.html">Próximo documento →</a></div></article><div class="sitefooter">FDE — especificação de engenharia, não código implementado nem parecer jurídico. Exemplos são propostos e devem ser validados.</div></main></body></html>

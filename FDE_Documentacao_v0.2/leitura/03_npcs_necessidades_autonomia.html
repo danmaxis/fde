@@ -1,0 +1,161 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FDE 03 — NPCs, necessidades, autonomia e decisões</title><link rel="stylesheet" href="style.css"></head><body><aside><h1>FACTION DYNAMICS<br>ENGINE</h1><div class="subtitle">Documentação técnica · v0.2 · 21/10/2026</div><nav><a href="index.html">← Índice geral</a><h2>Fundamentos</h2><a href="01_visao_principios_escopo.html">01 · Visão de produto, princípios e limites</a><a href="02_mundo_territorios_mapas.html">02 · Mundo e mapas do laboratório; extensão espacial opcional</a><a href="03_npcs_necessidades_autonomia.html" class="active">03 · NPCs, necessidades, autonomia e decisões</a><a href="04_faccoes_governanca_ciclo_de_vida.html">04 · Facções, governança, cargos e ciclo de vida</a><a href="05_recursos_economia_logistica_influencia.html">05 · Recursos, economia, logística e influência</a><a href="06_justica_policia_conflitos.html">06 · Polícia, justiça, infrações e conflitos</a><h2>Engenharia e MVP</h2><a href="07_motor_tempo_eventos_determinismo.html">07 · Motor de simulação, ticks, eventos e determinismo</a><a href="08_arquitetura_rust_api_dados.html">08 · Arquitetura Rust, contratos, módulos e persistência</a><a href="09_dashboard_mapas_debug_web.html">09 · Dashboard web, mapas, observabilidade e debug</a><a href="10_roadmap_testes_modding_licencas.html">10 · MVP, evolução, testes, adaptação para mods e publicação</a><h2>Arquitetura e integração v0.2</h2><a href="11_fronteiras_fde_laboratorio_adaptadores.html">11 · Fronteiras: motor, ambiente, laboratório e adaptadores</a><a href="12_contratos_de_ambiente_e_recursos.html">12 · Ambiente opcional, ontologia de recursos e proveniência</a><a href="13_estrategias_de_integracao_cartografica.html">13 · Estratégias de mapa para mods: opções, custos e recomendação</a><a href="14_protocolo_adapter_sincronizacao.html">14 · Contrato de adaptadores, negociação de capacidades e sincronização</a><a href="15_especificacao_exclusiva_laboratorio_mvp.html">15 · Simulation Lab: especificação exclusiva do MVP web</a><a href="16_fontes_riscos_licenciamento.html">16 · Fontes técnicas, riscos de integração, patentes e publicação</a><a href="17_decisoes_contratos_testes_de_portabilidade.html">17 · ADRs, contratos de portabilidade e testes de arquitetura</a></nav></aside><main><article><h1>FDE-03 — NPCs, necessidades, autonomia e decisões</h1>
+<blockquote>
+<p><strong>Escopo principal:</strong> comportamento individual do Core; interfaces e necessidades nativas são configuradas por adaptador. Consulte o <a href="11_fronteiras_fde_laboratorio_adaptadores.html">mapa de fronteiras</a>.</p>
+</blockquote>
+<blockquote>
+<p><strong>FDE v0.1 · Projeto de agentes individuais</strong><br />
+Dependências: <a href="02_mundo_territorios_mapas.html">território</a>, <a href="05_recursos_economia_logistica_influencia.html">recursos</a>, <a href="07_motor_tempo_eventos_determinismo.html">tempo</a>.</p>
+</blockquote>
+<h2>1. Premissa fundamental</h2>
+<p><strong>Todo NPC é uma pessoa antes de ser membro de uma facção.</strong> Sua necessidade de comer, descansar, evitar riscos, estabelecer relações e sustentar uma vida pode entrar em conflito com ordens, carreira, lealdade ou ideologia. Afiliação é opcional e não substitui necessidades. Um independente pode viver numa área controlada por qualquer organização, pagar por serviços, ter contratos temporários e negociar com concorrentes sem jamais aceitar filiação.</p>
+<p>NPCs não devem receber conhecimento onisciente do mundo nem decisões impulsionadas diretamente pelo desejo do jogador. A simulação depende de <strong>utilidade percebida, restrições, compromissos e rotinas</strong>.</p>
+<h2>2. Identidade e estado</h2>
+<pre><code class="language-text">NPC {
+  id, name, traits, skills, location, home?, workplace?,
+  membership?: OrganizationId, roles: [OfficeId],
+  health, alive, legal_status, reputation, money, inventory,
+  needs, motivations, social_relations,
+  known_facts, commitments, current_activity, schedule
+}
+</code></pre>
+<p>Escolher <code>membership</code> singular no MVP simplifica a implementação, mas <strong>contratos, residência e serviços não são membership</strong>. Cargos podem conectar um indivíduo a uma organização; para múltiplas afiliações formais futuras, evoluir para relações explicitamente tipadas (<code>Membership</code>). Referências a NPC morto permanecem no histórico: morte não apaga identidade nem eventos.</p>
+<h2>3. Necessidades estilo The Sims 1</h2>
+<p>Proposta inicial de seis motivações 0–100, onde valor alto significa condição satisfeita:</p>
+<table>
+<thead>
+<tr>
+  <th>Necessidade</th>
+  <th>Redução</th>
+  <th>Ações restauradoras</th>
+  <th>Efeitos de baixa satisfação</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Saciedade</td>
+  <td>Tempo, trabalho, esforço</td>
+  <td>Comer; obter alimentos</td>
+  <td>Urgência, debilidade, queda de produtividade</td>
+</tr>
+<tr>
+  <td>Energia</td>
+  <td>Trabalho, vigília</td>
+  <td>Dormir, repousar</td>
+  <td>Menor produtividade, indisponibilidade</td>
+</tr>
+<tr>
+  <td>Segurança percebida</td>
+  <td>Ameaças, violência, boatos</td>
+  <td>Fugir, abrigo, escolta</td>
+  <td>Evitação, migração, busca de proteção</td>
+</tr>
+<tr>
+  <td>Sociabilidade</td>
+  <td>Isolamento prolongado</td>
+  <td>Conversar, visitar</td>
+  <td>Busca de companhia, redução de bem-estar</td>
+</tr>
+<tr>
+  <td>Conforto</td>
+  <td>Moradia inadequada, clima</td>
+  <td>Abrigo, higiene básica futura</td>
+  <td>Preferir melhores locais e empregos</td>
+</tr>
+<tr>
+  <td>Bem-estar</td>
+  <td>Acúmulo de estresse, frustração</td>
+  <td>Lazer, recuperação, apoio</td>
+  <td>Alteração de tolerância ao risco e rotinas</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Atenção:</strong> fome, energia e saúde não são intercambiáveis. <code>health</code> permanece atributo separado. O motor não precisa copiar integralmente as barras de The Sims nem suas regras específicas.</p>
+<p>Decaimento básico: <code>need_next = clamp(need_now - decay(activity, traits, environment) + relief(action), 0, 100)</code>. Usar aritmética fixa ou inteiros se operações de ponto flutuante colocarem reprodutibilidade em risco entre plataformas; definir estratégia no ADR arquitetural.</p>
+<h2>4. Sobrevivência e decisões</h2>
+<p>Cada agente possui uma lista de <strong>ações factíveis</strong>, gerada a partir de seus recursos, capacidade física, rotas, contexto jurídico e horários. Somente depois de filtrar pré-condições aplica uma política de escolha.</p>
+<p>Proposta de pontuação ilustrativa:</p>
+<p><code>score(a) = ganhos_necessidades + benefício_econômico + valor_de_compromissos + afinidade - custo - risco_percebido - violação_de_princípios</code>.</p>
+<p>Não impor escolha universal da ação com maior pontuação sem exceções: traços individuais (<code>aversão_ao_risco</code>, <code>altruísmo</code>, <code>disciplina</code>, <code>oportunismo</code>) alteram os pesos. Empates podem ser resolvidos por ID da ação ou sorteio determinístico. A política de decisão precisa registrar candidatos, restrições e pesos usados para explicabilidade.</p>
+<h3>Exemplo</h3>
+<p>Um trabalhador independente recebe duas ofertas: transportadora paga 15 créditos por dia numa rota perigosa; serraria paga 10 numa área segura. Um trabalhador com filhos, pouca energia e elevada aversão ao risco pode escolher a serraria. Outro, com dívidas e elevada tolerância ao risco, pode escolher a transportadora. Nenhum precisa aderir politicamente a uma facção.</p>
+<h2>5. Filiação, emprego, residência e aliança são relações diferentes</h2>
+<table>
+<thead>
+<tr>
+  <th>Relação</th>
+  <th>Significado</th>
+  <th>Pode coexistir com outra?</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><code>member_of</code></td>
+  <td>Participação organizacional formal</td>
+  <td>Sim, com residência/contrato</td>
+</tr>
+<tr>
+  <td><code>employed_by</code></td>
+  <td>Contrato de trabalho remunerado</td>
+  <td>Sim, mesmo sem filiação</td>
+</tr>
+<tr>
+  <td><code>resident_of</code></td>
+  <td>Habita um território</td>
+  <td>Sim, mesmo sob controle hostil</td>
+</tr>
+<tr>
+  <td><code>supplied_by</code></td>
+  <td>Compra ou recebe recursos</td>
+  <td>Sim, de múltiplas fontes</td>
+</tr>
+<tr>
+  <td><code>protected_by</code></td>
+  <td>Recebe proteção ou escolta</td>
+  <td>Sim, de um grupo sem filiação</td>
+</tr>
+<tr>
+  <td><code>trusts</code> / <code>fears</code></td>
+  <td>Percepções sociais</td>
+  <td>Sim, inclusive simultaneamente</td>
+</tr>
+<tr>
+  <td><code>has_jurisdiction_over</code></td>
+  <td>Relação institucional legal</td>
+  <td>Não implica associação voluntária</td>
+</tr>
+</tbody>
+</table>
+<p>Evitar inferir hostilidade de ausência de filiação. Cores de NPCs no dashboard representam membership e nunca são o único determinante de regras de comportamento.</p>
+<h2>6. Conhecimento, rumores e informação assimétrica</h2>
+<p>Modelar separadamente <code>WorldFact</code> (fato verdadeiro no estado de mundo) e <code>Belief</code> (crença de um ator). Uma crença contém assunto, valor alegado, fonte, confiabilidade percebida, idade e escopo. É possível afirmar falsamente que a Guarda está sem combustível; o NPC reage à percepção, não à verdade global.</p>
+<p>No MVP, limitar ao conjunto de informações necessárias para decisões: segurança de rotas, preços observados, disponibilidade de emprego, reputação de fornecedores e perigo local. <strong>Não simular difusão completa de rumores inicialmente</strong>. Atualização por observação direta ou mensagens explícitas com validade temporal.</p>
+<h2>7. Estado de vida, situação legal e reputação</h2>
+<ul>
+<li><strong>Morte:</strong> definitiva para o agente; disponibilidades operacional e institucional cessam; cargo pode ficar vago; inventário exige regra de transferência.</li>
+<li><strong>Prisão:</strong> estado jurídico/custódia, possivelmente temporário; não reduz automaticamente credibilidade nem elimina competência; impede ações que exigem liberdade física.</li>
+<li><strong>Desmoralização:</strong> alteração social de credibilidade, baseada em evidência percebida, confiança e alcance; pode aumentar apoio de aliados ao mesmo tempo em que reduz apoio de outros grupos.</li>
+<li><strong>Absolvição:</strong> muda status legal; não impõe recuperação automática de reputação.</li>
+<li><strong>Deserção/desfiliação:</strong> encerra membership formal segundo regras; não altera instantaneamente todas as relações de confiança, posse ou conhecimento.</li>
+</ul>
+<h2>8. Rotina, trabalho e disponibilidade</h2>
+<p>Um dia simulado divide-se em 24 ticks, se 1 tick = 1 hora. Definir <code>Schedule</code> por janelas e prioridades, não por scripts rígidos. Agentes precisam de lógica para trocar ação quando faltam recursos ou surgem urgências. Uma atividade pode ser interrompida e retomada, sempre registrando compromissos e reservas/consumos de recursos corretamente.</p>
+<p>Exemplo de rotina: dormir 22h–06h; buscar comida 06h; trabalhar 08h–17h; socializar 18h; reagir a perigo a qualquer momento. A rotina não é uma garantia: fome, prisão e fechamento da estrada podem impedi-la.</p>
+<h2>9. Interações sociais mínimas</h2>
+<p>Contrato de emprego, compra/venda, conversa de informação e prestação de serviço constituem a primeira camada. Relações pessoais avançadas, namoro, família, memória de combates e vinganças individuais ficam para fases posteriores, tanto por foco de produto quanto pelo cuidado com sobreposições com patentes de terceiros.</p>
+<h2>10. Testes de aceitação</h2>
+<ol>
+<li>Um NPC sem filiação consegue consumir alimentos e trabalhar para uma empresa, permanecendo independente.</li>
+<li>Território controlado pela Guarda não torna todos os residentes membros dela.</li>
+<li>Sem dinheiro e com fome, NPC tenta alternativas factíveis (trabalho, ajuda, migração); não cria comida sem custo.</li>
+<li>Membro cuja organização deixa de pagar pode faltar, buscar novo trabalho ou desertar conforme traços/regras.</li>
+<li>Prisão bloqueia patrulhamento, mas não impede a persistência do histórico, do cargo ou de vínculos pessoais.</li>
+<li>NPC escolhe uma rota com base em sua percepção; informação falsa pode gerar decisão subótima sem falha lógica.</li>
+<li>Alterar a câmera de observação não muda decisões.</li>
+<li>Duas execuções com mesmo cenário, seed e comandos geram escolhas idênticas.</li>
+</ol>
+<h2>11. Dúvidas de implementação</h2>
+<p>Determinar frequência de atualização de necessidades, precisão numérica, persistência dos NPCs de fundo e transição entre agregado ↔ persistente; decidir se a duração de ações admite frações de tick. Detalhes de <code>AgentScheduler</code> ficam em <a href="07_motor_tempo_eventos_determinismo.html">FDE-07</a>; a estrutura Rust em <a href="08_arquitetura_rust_api_dados.html">FDE-08</a>.</p>
+<h2>12. Necessidades base e necessidades mapeadas por jogo</h2>
+<p>Necessidades individuais são capacidades configuráveis, não obrigação de modificar as barras nativas do jogo. No laboratório o conjunto proposto é saciedade, energia, segurança, socialização, conforto e bem-estar. Em um mod, o adaptador deve classificar cada necessidade como <code>native_observed</code>, <code>fde_synthetic</code>, <code>mapped_aggregate</code> ou <code>unsupported</code>. Não subtrair fome no FDE e no jogo simultaneamente sem um contrato explícito que evite efeitos duplicados.</p>
+<p>Se um NPC de Fallout 4 não tiver uma barra nativa equivalente a socialização, o FDE pode simular esse indicador de maneira abstrata sem afirmar que ele existe na interface do jogo. Afiliação política, residência, trabalho e dependência continuam independentes do ambiente. Ver <a href="11_fronteiras_fde_laboratorio_adaptadores.html">FDE-11</a> e <a href="14_protocolo_adapter_sincronizacao.html">FDE-14</a>.</p>
+<div class="pager"><a href="02_mundo_territorios_mapas.html">← Documento anterior</a><a href="index.html">Índice</a><a href="04_faccoes_governanca_ciclo_de_vida.html">Próximo documento →</a></div></article><div class="sitefooter">FDE — especificação de engenharia, não código implementado nem parecer jurídico. Exemplos são propostos e devem ser validados.</div></main></body></html>
