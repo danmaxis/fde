@@ -8,6 +8,7 @@ use super::{World, WorldError};
 use crate::{
     economy::{AccountOwner, OwnershipRemap},
     institutions::{AuthorizationRequest, FormationConditions, LifecycleMode},
+    justice::{AuthorityScope, Competency},
 };
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -56,6 +57,10 @@ pub struct LifecycleRequest {
     pub tick: Tick,
     pub source_authorization: AuthorizationRequest,
     pub successor_authorization: AuthorizationRequest,
+    /// Exact legal competency/jurisdiction pairs to transfer. Empty by default;
+    /// organization and account succession never imply legal authority.
+    #[serde(default)]
+    pub authority_successions: Vec<AuthorityScope>,
     pub dissolve: bool,
 }
 
@@ -80,6 +85,7 @@ impl LifecycleRequest {
             tick,
             source_authorization: authorization(actor),
             successor_authorization: authorization(actor),
+            authority_successions: Vec::new(),
             dissolve: false,
         }
     }
@@ -113,12 +119,353 @@ pub struct LifecycleJournalEntry {
     pub old_owners: Vec<(crate::economy::AccountId, AccountOwner)>,
     pub new_owner: AccountOwner,
     pub office_remaps: Vec<(fde_types::OfficeId, fde_types::OfficeId)>,
+    /// The exact selected legal scope; never expanded as a competency ×
+    /// jurisdiction product beyond these individual pairs.
+    #[serde(default)]
+    pub authority_successions: Vec<AuthorityScope>,
+    /// Immutable pre-transform operation watermarks. These disambiguate
+    /// same-tick legal operations without changing domain timestamps.
+    #[serde(default)]
+    pub max_issued_order_id: u64,
+    #[serde(default)]
+    pub case_filing_lengths: BTreeMap<String, usize>,
+    #[serde(default)]
+    pub justice_effect_length: usize,
+    #[serde(default)]
+    pub existing_order_input_ids: BTreeSet<String>,
+    /// Canonical (authority, stage code, resource, account) keys already
+    /// bound before this transformation.
+    #[serde(default)]
+    pub existing_legal_bindings: Vec<(
+        OrganizationId,
+        u8,
+        fde_types::ResourceId,
+        crate::economy::AccountId,
+    )>,
     pub rules_revision_before: u64,
     pub rules_revision_after: u64,
     pub explanation: String,
 }
 
 impl World {
+    pub(super) fn current_authority_sequence(&self) -> u64 {
+        self.lifecycle_journal
+            .last()
+            .map_or(0, |entry| entry.sequence)
+    }
+
+    pub(super) fn authority_sequence_matches_tick(&self, sequence: u64, tick: Tick) -> bool {
+        let Ok(index) = usize::try_from(sequence) else {
+            return false;
+        };
+        if index > self.lifecycle_journal.len() {
+            return false;
+        }
+        (index == 0 || self.lifecycle_journal[index - 1].tick <= tick)
+            && (index == self.lifecycle_journal.len() || tick <= self.lifecycle_journal[index].tick)
+    }
+
+    fn authority_phase_bounds(&self, sequence: u64) -> Option<(Option<usize>, Option<usize>)> {
+        let index = usize::try_from(sequence).ok()?;
+        if index > self.lifecycle_journal.len() {
+            return None;
+        }
+        Some((
+            index.checked_sub(1),
+            (index < self.lifecycle_journal.len()).then_some(index),
+        ))
+    }
+
+    pub(super) fn order_id_matches_authority_sequence(&self, sequence: u64, order_id: u64) -> bool {
+        let Some((prior, next)) = self.authority_phase_bounds(sequence) else {
+            return false;
+        };
+        let lower = prior.map_or(0, |index| self.lifecycle_journal[index].max_issued_order_id);
+        let upper = next.map_or_else(
+            || {
+                self.justice
+                    .orders
+                    .iter()
+                    .map(|order| order.id)
+                    .max()
+                    .unwrap_or(0)
+            },
+            |index| self.lifecycle_journal[index].max_issued_order_id,
+        );
+        order_id > lower && order_id <= upper
+    }
+
+    pub(super) fn filing_index_matches_authority_sequence(
+        &self,
+        sequence: u64,
+        case_id: &str,
+        filing_index: usize,
+    ) -> bool {
+        let Some((prior, next)) = self.authority_phase_bounds(sequence) else {
+            return false;
+        };
+        let lower = prior.map_or(0, |index| {
+            self.lifecycle_journal[index]
+                .case_filing_lengths
+                .get(case_id)
+                .copied()
+                .unwrap_or(0)
+        });
+        let upper = next.map_or_else(
+            || {
+                self.justice
+                    .cases
+                    .get(case_id)
+                    .map_or(0, |case| case.filings.len())
+            },
+            |index| {
+                self.lifecycle_journal[index]
+                    .case_filing_lengths
+                    .get(case_id)
+                    .copied()
+                    .unwrap_or(0)
+            },
+        );
+        filing_index >= lower && filing_index < upper
+    }
+
+    pub(super) fn effect_index_matches_authority_sequence(
+        &self,
+        sequence: u64,
+        effect_index: usize,
+    ) -> bool {
+        let Some((prior, next)) = self.authority_phase_bounds(sequence) else {
+            return false;
+        };
+        let lower = prior.map_or(0, |index| {
+            self.lifecycle_journal[index].justice_effect_length
+        });
+        let upper = next.map_or(self.justice.effects.len(), |index| {
+            self.lifecycle_journal[index].justice_effect_length
+        });
+        effect_index >= lower && effect_index < upper
+    }
+
+    pub(super) fn input_id_matches_authority_sequence(
+        &self,
+        sequence: u64,
+        input_id: &str,
+    ) -> bool {
+        let Some((prior, next)) = self.authority_phase_bounds(sequence) else {
+            return false;
+        };
+        let existed_before = prior.is_some_and(|index| {
+            self.lifecycle_journal[index]
+                .existing_order_input_ids
+                .contains(input_id)
+        });
+        let existed_before_next = next.map_or_else(
+            || self.legal_order_input_ids().contains(input_id),
+            |index| {
+                self.lifecycle_journal[index]
+                    .existing_order_input_ids
+                    .contains(input_id)
+            },
+        );
+        !existed_before && existed_before_next
+    }
+
+    pub(super) fn binding_matches_authority_sequence(
+        &self,
+        sequence: u64,
+        binding: (
+            OrganizationId,
+            u8,
+            fde_types::ResourceId,
+            crate::economy::AccountId,
+        ),
+    ) -> bool {
+        let Some((prior, next)) = self.authority_phase_bounds(sequence) else {
+            return false;
+        };
+        let exists_before = prior.is_some_and(|index| {
+            self.lifecycle_journal[index]
+                .existing_legal_bindings
+                .binary_search(&binding)
+                .is_ok()
+        });
+        let exists_before_next = next.map_or_else(
+            || {
+                self.legal_binding_witnesses()
+                    .binary_search(&binding)
+                    .is_ok()
+            },
+            |index| {
+                self.lifecycle_journal[index]
+                    .existing_legal_bindings
+                    .binary_search(&binding)
+                    .is_ok()
+            },
+        );
+        !exists_before && exists_before_next
+    }
+
+    /// Replay original grants and the ordered explicit succession selections
+    /// through `sequence`. Dissolving a source removes all of its operational
+    /// scope, while historical Justice grants remain intact.
+    pub(super) fn authority_scopes_at(
+        &self,
+        sequence: u64,
+    ) -> Result<BTreeSet<AuthorityScope>, WorldError> {
+        if sequence > self.lifecycle_journal.len() as u64 {
+            return Err(WorldError::InvalidLegalOrder);
+        }
+        let mut scopes = BTreeSet::new();
+        for grant in &self.justice.authorities {
+            for competency in &grant.competencies {
+                for jurisdiction in &grant.jurisdictions {
+                    scopes.insert(AuthorityScope {
+                        organization: grant.organization,
+                        competency: *competency,
+                        jurisdiction: jurisdiction.clone(),
+                    });
+                }
+            }
+        }
+        for entry in self
+            .lifecycle_journal
+            .iter()
+            .take(usize::try_from(sequence).map_err(|_| WorldError::Overflow)?)
+        {
+            let mut selected = BTreeSet::new();
+            if entry
+                .authority_successions
+                .windows(2)
+                .any(|pair| pair[0] >= pair[1])
+                || entry.authority_successions.iter().any(|scope| {
+                    scope.organization != entry.successor
+                        || scope.jurisdiction.trim().is_empty()
+                        || !scopes.contains(&AuthorityScope {
+                            organization: entry.source,
+                            competency: scope.competency,
+                            jurisdiction: scope.jurisdiction.clone(),
+                        })
+                        || !selected.insert((scope.competency, scope.jurisdiction.clone()))
+                })
+            {
+                return Err(WorldError::InvalidLegalOrder);
+            }
+            scopes.retain(|scope| scope.organization != entry.source);
+            scopes.extend(entry.authority_successions.iter().cloned());
+        }
+        Ok(scopes)
+    }
+
+    pub(super) fn has_operational_authority_at(
+        &self,
+        organization: OrganizationId,
+        competency: Competency,
+        jurisdiction: &str,
+        sequence: u64,
+    ) -> bool {
+        let dissolved_after_sequence = self
+            .lifecycle_journal
+            .iter()
+            .any(|entry| entry.sequence > sequence && entry.source == organization);
+        let bootstrap_dissolved = self
+            .institutions
+            .organizations
+            .get(&organization)
+            .is_none_or(|org| org.dissolved)
+            && !dissolved_after_sequence;
+        !bootstrap_dissolved
+            && self.authority_scopes_at(sequence).is_ok_and(|scopes| {
+                scopes.contains(&AuthorityScope {
+                    organization,
+                    competency,
+                    jurisdiction: jurisdiction.to_owned(),
+                })
+            })
+    }
+
+    pub(super) fn has_current_operational_authority(
+        &self,
+        organization: OrganizationId,
+        competency: Competency,
+        jurisdiction: &str,
+    ) -> bool {
+        self.institutions
+            .organizations
+            .get(&organization)
+            .is_some_and(|org| !org.dissolved)
+            && self.has_operational_authority_at(
+                organization,
+                competency,
+                jurisdiction,
+                self.current_authority_sequence(),
+            )
+    }
+
+    pub(super) fn has_current_competency_authority(
+        &self,
+        organization: OrganizationId,
+        competency: Competency,
+    ) -> bool {
+        self.institutions
+            .organizations
+            .get(&organization)
+            .is_some_and(|org| !org.dissolved)
+            && self
+                .authority_scopes_at(self.current_authority_sequence())
+                .is_ok_and(|scopes| {
+                    scopes.iter().any(|scope| {
+                        scope.organization == organization && scope.competency == competency
+                    })
+                })
+    }
+
+    pub(super) fn validate_authority_successions(&self) -> Result<(), WorldError> {
+        let mut all_derived = BTreeSet::new();
+        for entry in &self.lifecycle_journal {
+            for scope in &entry.authority_successions {
+                all_derived.insert(scope.clone());
+            }
+        }
+        // Original grants are preserved in Justice.authorities. Only transfer
+        // scopes not already represented by an original grant belong in the
+        // dedicated scoped-authority store.
+        let original: BTreeSet<_> = self
+            .justice
+            .authorities
+            .iter()
+            .flat_map(|grant| {
+                grant.competencies.iter().flat_map(move |competency| {
+                    grant
+                        .jurisdictions
+                        .iter()
+                        .map(move |jurisdiction| AuthorityScope {
+                            organization: grant.organization,
+                            competency: *competency,
+                            jurisdiction: jurisdiction.clone(),
+                        })
+                })
+            })
+            .collect();
+        all_derived.retain(|scope| !original.contains(scope));
+        if self
+            .justice
+            .authority_scopes
+            .iter()
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            != all_derived
+            || self
+                .justice
+                .authority_scopes
+                .windows(2)
+                .any(|pair| pair[0] >= pair[1])
+        {
+            return Err(WorldError::InvalidLegalOrder);
+        }
+        self.authority_scopes_at(self.current_authority_sequence())?;
+        Ok(())
+    }
+
     pub(super) fn lifecycle_novation_allows(
         &self,
         account: crate::economy::AccountId,
@@ -181,6 +528,20 @@ impl World {
                 || request.dissolve != (operation == LifecycleOperation::Dissolve) {
                 return Err(WorldError::InvalidReference);
             }
+            if request.authority_successions.windows(2).any(|pair| pair[0] >= pair[1])
+                || request.authority_successions.iter().any(|scope| {
+                    scope.organization != request.successor
+                        || scope.jurisdiction.trim().is_empty()
+                        || !w.has_operational_authority_at(
+                            request.source,
+                            scope.competency,
+                            &scope.jurisdiction,
+                            w.current_authority_sequence(),
+                        )
+                })
+            {
+                return Err(WorldError::InvalidLegalOrder);
+            }
             let source = w.institutions.organizations.get(&request.source).ok_or(WorldError::MissingOrganization(request.source))?.clone();
             let successor = w.institutions.organizations.get(&request.successor).ok_or(WorldError::MissingOrganization(request.successor))?.clone();
             if source.dissolved || successor.dissolved || source.lifecycle_mode != LifecycleMode::Dynamic {
@@ -209,6 +570,16 @@ impl World {
             }
             let capacity = source.capacities.iter().chain(&successor.capacities).filter(|(key, _)| key == "operating").try_fold(0u64, |sum, (_, value)| sum.checked_add(*value)).ok_or(WorldError::Overflow)?;
             if capacity < w.lifecycle_policy.minimum_operating_capacity { return Err(WorldError::Institution("insufficient configured operating capacity".into())); }
+            let max_issued_order_id = w.justice.orders.iter().map(|order| order.id).max().unwrap_or(0);
+            let case_filing_lengths = w
+                .justice
+                .cases
+                .iter()
+                .map(|(case_id, case)| (case_id.clone(), case.filings.len()))
+                .collect();
+            let justice_effect_length = w.justice.effects.len();
+            let existing_order_input_ids = w.legal_order_input_ids();
+            let existing_legal_bindings = w.legal_binding_witnesses();
             let source_accounts: Vec<_> = w.economy.accounts.values().filter(|a| a.owner == AccountOwner::Organization(request.source)).map(|a| (a.id, a.owner)).collect();
             let remaps: Vec<_> = source_accounts.iter().map(|(account, owner)| OwnershipRemap { account: *account, expected_owner: *owner, new_owner: AccountOwner::Organization(request.successor) }).collect();
             let ledger_boundary = w.economy.ledger.last().map_or(0, |entry| entry.id.0);
@@ -219,6 +590,19 @@ impl World {
                 w.institutions.dissolve(request.source, request.successor, &FormationConditions { leader: actor_eligibility.clone(), support: 100, minimum_support: 0, operating_capacity: capacity, minimum_capacity: 1, resource_support: 1, minimum_resource_support: 1 }, w.tick)
             }.map_err(WorldError::Institution)?;
             let office_remaps = result.office_remaps;
+            for scope in &request.authority_successions {
+                if !w.justice.authority_scopes.contains(scope)
+                    && !w.justice.authorities.iter().any(|grant| {
+                        grant.organization == scope.organization
+                            && grant.competencies.contains(&scope.competency)
+                            && grant.jurisdictions.contains(&scope.jurisdiction)
+                    })
+                {
+                    w.justice
+                        .register_authority_scope(scope.clone())
+                        .map_err(|_| WorldError::InvalidLegalOrder)?;
+                }
+            }
             // Keep receipt-side provenance as well as the source's existing
             // office_transferred marker. This lets ingress validate remaps even
             // when no legal case happens to refer to the transferred office.
@@ -249,7 +633,7 @@ impl World {
             let rules_revision_before = w.rules_revision;
             w.rules_revision = w.rules_revision.checked_add(1).ok_or(WorldError::Overflow)?;
             let seq = u64::try_from(w.lifecycle_journal.len()).map_err(|_| WorldError::Overflow)?.checked_add(1).ok_or(WorldError::Overflow)?;
-            w.lifecycle_journal.push(LifecycleJournalEntry { sequence: seq, operation, source: request.source, successor: request.successor, tick: w.tick, ledger_boundary, old_owners: source_accounts, new_owner: AccountOwner::Organization(request.successor), office_remaps, rules_revision_before, rules_revision_after: w.rules_revision, explanation: "Both organizations authorized; canonical resources and capacity checked from World state".into() });
+            w.lifecycle_journal.push(LifecycleJournalEntry { sequence: seq, operation, source: request.source, successor: request.successor, tick: w.tick, ledger_boundary, old_owners: source_accounts, new_owner: AccountOwner::Organization(request.successor), office_remaps, authority_successions: request.authority_successions, max_issued_order_id, case_filing_lengths, justice_effect_length, existing_order_input_ids, existing_legal_bindings, rules_revision_before, rules_revision_after: w.rules_revision, explanation: "Both organizations authorized; canonical resources and capacity checked from World state".into() });
             w.capture_rules_snapshot()?;
             Ok(())
         })
@@ -257,6 +641,7 @@ impl World {
 
     pub(super) fn validate_lifecycle(&self) -> Result<(), WorldError> {
         self.lifecycle_policy.validate()?;
+        self.validate_authority_successions()?;
         if self
             .lifecycle_journal
             .windows(2)
@@ -267,6 +652,71 @@ impl World {
                 .is_some_and(|entry| entry.sequence != 1)
         {
             return Err(WorldError::InvalidReference);
+        }
+        let final_order_boundary = self
+            .justice
+            .orders
+            .iter()
+            .map(|order| order.id)
+            .max()
+            .unwrap_or(0);
+        let final_bindings = self.legal_binding_witnesses();
+        let final_input_ids = self.legal_order_input_ids();
+        let mut prior_order_boundary = 0;
+        let mut prior_case_lengths = BTreeMap::<String, usize>::new();
+        let mut prior_effect_length = 0;
+        let mut prior_input_ids = BTreeSet::new();
+        let mut prior_bindings = BTreeSet::new();
+        for entry in &self.lifecycle_journal {
+            if entry.max_issued_order_id < prior_order_boundary
+                || entry.max_issued_order_id > final_order_boundary
+                || entry.justice_effect_length < prior_effect_length
+                || entry.justice_effect_length > self.justice.effects.len()
+                || entry
+                    .existing_order_input_ids
+                    .iter()
+                    .any(|id| !final_input_ids.contains(id))
+                || !prior_input_ids.is_subset(&entry.existing_order_input_ids)
+                || entry
+                    .existing_legal_bindings
+                    .windows(2)
+                    .any(|pair| pair[0] >= pair[1])
+                || entry
+                    .existing_legal_bindings
+                    .iter()
+                    .any(|binding| final_bindings.binary_search(binding).is_err())
+            {
+                return Err(WorldError::InvalidReference);
+            }
+            for (case_id, length) in &entry.case_filing_lengths {
+                if *length
+                    > self
+                        .justice
+                        .cases
+                        .get(case_id)
+                        .ok_or(WorldError::InvalidReference)?
+                        .filings
+                        .len()
+                    || prior_case_lengths
+                        .get(case_id)
+                        .is_some_and(|prior| length < prior)
+                {
+                    return Err(WorldError::InvalidReference);
+                }
+            }
+            for (case_id, prior_length) in &prior_case_lengths {
+                if entry.case_filing_lengths.get(case_id).copied().unwrap_or(0) < *prior_length {
+                    return Err(WorldError::InvalidReference);
+                }
+            }
+            if !prior_bindings.is_subset(&entry.existing_legal_bindings.iter().cloned().collect()) {
+                return Err(WorldError::InvalidReference);
+            }
+            prior_order_boundary = entry.max_issued_order_id;
+            prior_case_lengths = entry.case_filing_lengths.clone();
+            prior_effect_length = entry.justice_effect_length;
+            prior_input_ids = entry.existing_order_input_ids.clone();
+            prior_bindings = entry.existing_legal_bindings.iter().cloned().collect();
         }
         // Reconstruct office ownership before each transformation. The
         // institutional merge allocates remapped IDs as max(pre-state IDs)+1

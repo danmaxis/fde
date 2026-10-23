@@ -26,6 +26,8 @@ pub struct CaseCostReceipt {
     pub account: AccountId,
     pub ledger_id: LedgerId,
     pub settled_at: Tick,
+    #[serde(default)]
+    pub authority_sequence: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -85,6 +87,10 @@ struct CaseOfficeKey {
 struct OrderInputRecord {
     input: OrderExecutionInput,
     executed: bool,
+    #[serde(default)]
+    executor: Option<OrganizationId>,
+    #[serde(default)]
+    authority_sequence: u64,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -93,6 +99,60 @@ struct LegalAccountBinding {
     stage: CaseStage,
     resource: fde_types::ResourceId,
     account: AccountId,
+    #[serde(default)]
+    authority_sequence: u64,
+    #[serde(default)]
+    ownership_sequence: u64,
+    #[serde(default)]
+    ledger_boundary: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+enum CaseAuthorityUseKey {
+    Filing {
+        case_id: String,
+        index: usize,
+    },
+    Finding {
+        case_id: String,
+        effect_index: usize,
+        filing_index: usize,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+struct CaseAuthorityUse {
+    key: CaseAuthorityUseKey,
+    authority: OrganizationId,
+    competency: crate::justice::Competency,
+    jurisdiction: String,
+    lifecycle_sequence: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+struct CaseCostSettlementAudit {
+    effect_index: usize,
+    ledger_id: LedgerId,
+    account: AccountId,
+    settled_at: Tick,
+    authority_sequence: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+struct OrderAuthorityAudit {
+    order_id: u64,
+    issuer: OrganizationId,
+    jurisdiction: String,
+    lifecycle_sequence: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+struct OrderExecutionAuthorityAudit {
+    input_id: String,
+    order_id: u64,
+    executor: OrganizationId,
+    jurisdiction: String,
+    lifecycle_sequence: u64,
 }
 
 /// Private, validated World-only linkage. Justice effects themselves are never
@@ -101,10 +161,20 @@ struct LegalAccountBinding {
 pub(super) struct PrivateWorldCaseState {
     authority_accounts: Vec<LegalAccountBinding>,
     cost_receipts: Vec<CaseCostReceipt>,
+    #[serde(default)]
+    cost_settlement_audit: Vec<CaseCostSettlementAudit>,
     effect_cursor: usize,
     assignments: Vec<CaseAssignmentLink>,
     pending_restoration: BTreeSet<CaseFindingKey>,
     order_inputs: BTreeMap<String, OrderInputRecord>,
+    #[serde(default)]
+    order_authority_sequences: BTreeMap<u64, u64>,
+    #[serde(default)]
+    order_authority_audits: Vec<OrderAuthorityAudit>,
+    #[serde(default)]
+    order_execution_authority_audits: Vec<OrderExecutionAuthorityAudit>,
+    #[serde(default)]
+    case_authority_uses: Vec<CaseAuthorityUse>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -136,6 +206,42 @@ fn legal_stage_order(stage: CaseStage) -> u8 {
     }
 }
 
+fn competency_for_transition(
+    from: CaseStage,
+    to: CaseStage,
+) -> Result<crate::justice::Competency, WorldError> {
+    use crate::justice::Competency;
+    match (to, from) {
+        (CaseStage::Reported, CaseStage::Observed)
+        | (CaseStage::Investigating, CaseStage::Reported)
+        | (
+            CaseStage::InsufficientEvidence | CaseStage::Archived,
+            CaseStage::Investigating | CaseStage::Reported,
+        ) => Ok(Competency::Investigate),
+        (CaseStage::Accused, CaseStage::Investigating) => Ok(Competency::Prosecute),
+        (CaseStage::Hearing, CaseStage::Accused | CaseStage::Appeal)
+        | (
+            CaseStage::Finalized,
+            CaseStage::Convicted
+            | CaseStage::Acquitted
+            | CaseStage::Archived
+            | CaseStage::InsufficientEvidence,
+        ) => Ok(Competency::Judge),
+        (CaseStage::Appeal, CaseStage::Convicted | CaseStage::Acquitted) => Ok(Competency::Appeal),
+        _ => Err(WorldError::InvalidCase),
+    }
+}
+
+fn binding_competency(stage: CaseStage) -> Result<crate::justice::Competency, WorldError> {
+    use crate::justice::Competency;
+    match stage {
+        CaseStage::Investigating => Ok(Competency::Investigate),
+        CaseStage::Hearing => Ok(Competency::Judge),
+        CaseStage::Appeal => Ok(Competency::Appeal),
+        _ => Err(WorldError::InvalidBinding),
+    }
+}
+
 fn case_office_key(link: &CaseAssignmentLink) -> CaseOfficeKey {
     CaseOfficeKey {
         case_id: link.case_id.clone(),
@@ -154,6 +260,527 @@ fn encode_world_event<T: Serialize>(kind: &str, value: &T) -> Result<String, Wor
 }
 
 impl World {
+    pub(super) fn legal_binding_witnesses(
+        &self,
+    ) -> Vec<(OrganizationId, u8, fde_types::ResourceId, AccountId)> {
+        let mut witnesses: Vec<_> = self
+            .cases
+            .authority_accounts
+            .iter()
+            .map(|binding| {
+                (
+                    binding.authority,
+                    legal_stage_order(binding.stage),
+                    binding.resource,
+                    binding.account,
+                )
+            })
+            .collect();
+        witnesses.sort();
+        witnesses
+    }
+
+    pub(super) fn legal_order_input_ids(&self) -> BTreeSet<String> {
+        self.cases.order_inputs.keys().cloned().collect()
+    }
+
+    /// Seed World-owned provenance for legal records already present in the
+    /// input stores supplied to `World::new`. This is deliberately separate
+    /// from deserialization: arbitrary snapshots cannot obtain missing audit
+    /// metadata merely by passing through a migration helper.
+    pub(super) fn initialize_case_authority_history(&mut self) -> Result<(), WorldError> {
+        if !self.justice.effects.is_empty()
+            || !self.cases.cost_receipts.is_empty()
+            || !self.cases.cost_settlement_audit.is_empty()
+            || !self.cases.case_authority_uses.is_empty()
+            || !self.cases.order_authority_sequences.is_empty()
+            || !self.cases.order_authority_audits.is_empty()
+            || !self.cases.order_execution_authority_audits.is_empty()
+            || self.justice.history.iter().any(|event| {
+                event.starts_with("world_case_authority_use:")
+                    || event.starts_with("world_order_authority:")
+                    || event.starts_with("world_order_execution_authority:")
+                    || event.starts_with("world_case_cost_settled:")
+                    || event.starts_with("world_legal_account_bound:")
+            })
+        {
+            return Err(WorldError::InvalidCase);
+        }
+        for (case_id, case) in &self.justice.cases {
+            for (index, filing) in case.filings.iter().enumerate() {
+                let competency = if filing.note == "finding" {
+                    crate::justice::Competency::Judge
+                } else {
+                    let from = index
+                        .checked_sub(1)
+                        .map(|prior| case.filings[prior].stage)
+                        .unwrap_or(CaseStage::Observed);
+                    competency_for_transition(from, filing.stage)?
+                };
+                let active = self
+                    .institutions
+                    .organizations
+                    .get(&filing.authority)
+                    .is_some_and(|org| !org.dissolved);
+                if !active
+                    || !self.justice.authorities.iter().any(|grant| {
+                        grant.organization == filing.authority
+                            && grant.competencies.contains(&competency)
+                            && grant.jurisdictions.contains(&case.jurisdiction)
+                    })
+                {
+                    return Err(WorldError::InvalidCase);
+                }
+                let use_record = CaseAuthorityUse {
+                    key: CaseAuthorityUseKey::Filing {
+                        case_id: case_id.clone(),
+                        index,
+                    },
+                    authority: filing.authority,
+                    competency,
+                    jurisdiction: case.jurisdiction.clone(),
+                    lifecycle_sequence: 0,
+                };
+                self.justice
+                    .history
+                    .push(encode_world_event("world_case_authority_use", &use_record)?);
+                self.cases.case_authority_uses.push(use_record);
+            }
+        }
+        self.cases
+            .case_authority_uses
+            .sort_by(|a, b| a.key.cmp(&b.key));
+        for order in &self.justice.orders {
+            let active = self
+                .institutions
+                .organizations
+                .get(&order.issuer)
+                .is_some_and(|org| !org.dissolved);
+            if order.executed
+                || !active
+                || !self.justice.authorities.iter().any(|grant| {
+                    grant.organization == order.issuer
+                        && grant
+                            .competencies
+                            .contains(&crate::justice::Competency::IssueOrder)
+                        && grant.jurisdictions.contains(&order.jurisdiction)
+                })
+            {
+                return Err(WorldError::InvalidLegalOrder);
+            }
+            self.cases.order_authority_sequences.insert(order.id, 0);
+            let audit = OrderAuthorityAudit {
+                order_id: order.id,
+                issuer: order.issuer,
+                jurisdiction: order.jurisdiction.clone(),
+                lifecycle_sequence: 0,
+            };
+            self.justice
+                .history
+                .push(encode_world_event("world_order_authority", &audit)?);
+            self.cases.order_authority_audits.push(audit);
+        }
+        Ok(())
+    }
+
+    /// Upgrade a schema-v1 snapshot whose legal authority timing is
+    /// unambiguous. Version 1 had no lifecycle-sequence audit, so legal uses
+    /// can be reconstructed only when no lifecycle transformation occurred.
+    pub(super) fn migrate_legacy_legal_history(&mut self) -> Result<(), WorldError> {
+        let marker_prefixes = [
+            "world_case_authority_use:",
+            "world_order_authority:",
+            "world_order_execution_authority:",
+            "world_case_cost_settled:",
+            "world_legal_account_bound:",
+        ];
+        let has_markers = self.justice.history.iter().any(|event| {
+            marker_prefixes
+                .iter()
+                .any(|prefix| event.starts_with(prefix))
+        });
+        let has_new_metadata = !self.cases.cost_settlement_audit.is_empty()
+            || !self.cases.case_authority_uses.is_empty()
+            || !self.cases.order_authority_sequences.is_empty()
+            || !self.cases.order_authority_audits.is_empty()
+            || !self.cases.order_execution_authority_audits.is_empty()
+            || !self.justice.authority_scopes.is_empty()
+            || self.cases.authority_accounts.iter().any(|binding| {
+                binding.authority_sequence != 0
+                    || binding.ownership_sequence != 0
+                    || binding.ledger_boundary != 0
+            })
+            || self
+                .cases
+                .cost_receipts
+                .iter()
+                .any(|receipt| receipt.authority_sequence != 0)
+            || self
+                .cases
+                .order_inputs
+                .values()
+                .any(|record| record.executor.is_some() || record.authority_sequence != 0)
+            || self
+                .lifecycle_journal
+                .iter()
+                .any(|entry| !entry.authority_successions.is_empty());
+        if has_markers || has_new_metadata {
+            return Err(WorldError::InvalidLegalOrder);
+        }
+
+        let has_legal_records = self
+            .justice
+            .cases
+            .values()
+            .any(|case| !case.filings.is_empty())
+            || !self.justice.orders.is_empty()
+            || !self.justice.effects.is_empty()
+            || !self.cases.authority_accounts.is_empty()
+            || !self.cases.cost_receipts.is_empty()
+            || !self.cases.assignments.is_empty()
+            || !self.cases.order_inputs.is_empty();
+        if !self.lifecycle_journal.is_empty() && has_legal_records {
+            return Err(WorldError::InvalidLegalOrder);
+        }
+        if !self.justice.authority_scopes.is_empty() {
+            return Err(WorldError::InvalidLegalOrder);
+        }
+        if !has_legal_records {
+            return Ok(());
+        }
+
+        // V1 predates scoped grants. A legal history without lifecycle changes
+        // can therefore be reconstructed only from active original grants.
+        for (case_id, case) in &self.justice.cases {
+            for (index, filing) in case.filings.iter().enumerate() {
+                let competency = if filing.note == "finding" {
+                    crate::justice::Competency::Judge
+                } else {
+                    let from = index
+                        .checked_sub(1)
+                        .map(|prior| case.filings[prior].stage)
+                        .unwrap_or(CaseStage::Observed);
+                    competency_for_transition(from, filing.stage)?
+                };
+                if !self
+                    .institutions
+                    .organizations
+                    .get(&filing.authority)
+                    .is_some_and(|org| !org.dissolved)
+                    || !self.justice.authorities.iter().any(|grant| {
+                        grant.organization == filing.authority
+                            && grant.competencies.contains(&competency)
+                            && grant.jurisdictions.contains(&case.jurisdiction)
+                    })
+                {
+                    return Err(WorldError::InvalidCase);
+                }
+                let record = CaseAuthorityUse {
+                    key: CaseAuthorityUseKey::Filing {
+                        case_id: case_id.clone(),
+                        index,
+                    },
+                    authority: filing.authority,
+                    competency,
+                    jurisdiction: case.jurisdiction.clone(),
+                    lifecycle_sequence: 0,
+                };
+                self.justice
+                    .history
+                    .push(encode_world_event("world_case_authority_use", &record)?);
+                self.cases.case_authority_uses.push(record);
+            }
+        }
+        for (effect_index, effect) in self.justice.effects.iter().enumerate() {
+            if let JusticeEffect::LegalFinding { case_id, .. } = effect {
+                let case = self
+                    .justice
+                    .cases
+                    .get(case_id)
+                    .ok_or(WorldError::InvalidCase)?;
+                let ordinal = self.justice.effects[..effect_index]
+                    .iter()
+                    .filter(|prior| {
+                        matches!(prior, JusticeEffect::LegalFinding { case_id: prior_case, .. } if prior_case == case_id)
+                    })
+                    .count();
+                let filing_index = case
+                    .filings
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, filing)| filing.note == "finding")
+                    .nth(ordinal)
+                    .map(|(index, _)| index)
+                    .ok_or(WorldError::InvalidCase)?;
+                let filing = &case.filings[filing_index];
+                if !self
+                    .institutions
+                    .organizations
+                    .get(&filing.authority)
+                    .is_some_and(|org| !org.dissolved)
+                    || !self.justice.authorities.iter().any(|grant| {
+                        grant.organization == filing.authority
+                            && grant
+                                .competencies
+                                .contains(&crate::justice::Competency::Judge)
+                            && grant.jurisdictions.contains(&case.jurisdiction)
+                    })
+                {
+                    return Err(WorldError::InvalidCase);
+                }
+                let record = CaseAuthorityUse {
+                    key: CaseAuthorityUseKey::Finding {
+                        case_id: case_id.clone(),
+                        effect_index,
+                        filing_index,
+                    },
+                    authority: filing.authority,
+                    competency: crate::justice::Competency::Judge,
+                    jurisdiction: case.jurisdiction.clone(),
+                    lifecycle_sequence: 0,
+                };
+                self.justice
+                    .history
+                    .push(encode_world_event("world_case_authority_use", &record)?);
+                self.cases.case_authority_uses.push(record);
+            }
+        }
+        self.cases
+            .case_authority_uses
+            .sort_by(|a, b| a.key.cmp(&b.key));
+
+        for binding in &mut self.cases.authority_accounts {
+            let competency = binding_competency(binding.stage)?;
+            let cost = match binding.stage {
+                CaseStage::Investigating => self.justice.profile.investigation_cost,
+                CaseStage::Hearing => self.justice.profile.hearing_cost,
+                CaseStage::Appeal => self.justice.profile.appeal_cost,
+                _ => return Err(WorldError::InvalidBinding),
+            };
+            let organization_active = self
+                .institutions
+                .organizations
+                .get(&binding.authority)
+                .is_some_and(|org| !org.dissolved);
+            if !organization_active
+                || cost.amount == fde_types::Quantity::ZERO
+                || cost.resource != binding.resource
+                || !self.justice.authorities.iter().any(|grant| {
+                    grant.organization == binding.authority
+                        && grant.competencies.contains(&competency)
+                })
+            {
+                return Err(WorldError::InvalidBinding);
+            }
+            let ownership = self
+                .economy
+                .ownership_history(binding.account)
+                .map_err(WorldError::Economy)?;
+            if ownership.len() != 1
+                || ownership[0].new_owner != AccountOwner::Organization(binding.authority)
+                || self
+                    .economy
+                    .account(binding.account)
+                    .map_err(WorldError::Economy)?
+                    .owner
+                    != AccountOwner::Organization(binding.authority)
+            {
+                return Err(WorldError::InvalidBinding);
+            }
+            let earliest_receipt = self
+                .cases
+                .cost_receipts
+                .iter()
+                .filter(|receipt| {
+                    receipt.authority == binding.authority
+                        && receipt.stage == binding.stage
+                        && receipt.account == binding.account
+                })
+                .map(|receipt| receipt.ledger_id.0)
+                .min();
+            binding.authority_sequence = 0;
+            binding.ownership_sequence = ownership[0].sequence;
+            binding.ledger_boundary = earliest_receipt
+                .and_then(|id| id.checked_sub(1))
+                .unwrap_or(ownership[0].ledger_boundary.0);
+        }
+        for binding in &self.cases.authority_accounts {
+            self.justice
+                .history
+                .push(encode_world_event("world_legal_account_bound", binding)?);
+        }
+
+        let mut receipt_effects = BTreeSet::new();
+        let mut receipt_ledgers = BTreeSet::new();
+        let mut receipts = self.cases.cost_receipts.clone();
+        receipts.sort_by_key(|receipt| receipt.effect_index);
+        for receipt in &mut receipts {
+            let effect = self
+                .justice
+                .effects
+                .get(receipt.effect_index)
+                .ok_or(WorldError::InvalidCase)?;
+            let (case_id, authority, stage, resource, amount) = match effect {
+                JusticeEffect::CaseCostIntent {
+                    case_id,
+                    authority,
+                    stage,
+                    resource,
+                    amount,
+                } => (case_id, authority, stage, resource, amount),
+                _ => return Err(WorldError::InvalidCase),
+            };
+            if receipt.case_id != *case_id
+                || receipt.authority != *authority
+                || receipt.stage != *stage
+                || !self.cases.authority_accounts.iter().any(|binding| {
+                    binding.authority == *authority
+                        && binding.stage == *stage
+                        && binding.resource == *resource
+                        && binding.account == receipt.account
+                })
+                || !receipt_effects.insert(receipt.effect_index)
+                || !receipt_ledgers.insert(receipt.ledger_id)
+            {
+                return Err(WorldError::InvalidCase);
+            }
+            let matches: Vec<_> = self
+                .economy
+                .ledger
+                .iter()
+                .filter(|entry| {
+                    entry.from == Some(receipt.account)
+                        && entry.to.is_none()
+                        && entry.resource == *resource
+                        && entry.quantity == *amount
+                        && entry.tick == receipt.settled_at
+                        && entry.movement == LedgerMovement::Sink
+                        && entry.operation == "consume"
+                })
+                .collect();
+            if matches.len() != 1
+                || matches[0].id != receipt.ledger_id
+                || self
+                    .economy
+                    .owner_at_ledger(receipt.account, receipt.ledger_id)
+                    .map_err(WorldError::Economy)?
+                    != AccountOwner::Organization(receipt.authority)
+            {
+                return Err(WorldError::InvalidCase);
+            }
+            receipt.authority_sequence = 0;
+            let audit = CaseCostSettlementAudit {
+                effect_index: receipt.effect_index,
+                ledger_id: receipt.ledger_id,
+                account: receipt.account,
+                settled_at: receipt.settled_at,
+                authority_sequence: 0,
+            };
+            self.justice
+                .history
+                .push(encode_world_event("world_case_cost_settled", &audit)?);
+            self.cases.cost_settlement_audit.push(audit);
+        }
+        self.cases.cost_receipts = receipts;
+        for (index, effect) in self.justice.effects.iter().enumerate() {
+            if let JusticeEffect::CaseCostIntent { amount, .. } = effect
+                && *amount != fde_types::Quantity::ZERO
+                && !receipt_effects.contains(&index)
+            {
+                return Err(WorldError::InvalidCase);
+            }
+        }
+        if !self.justice.effects.is_empty()
+            && self.cases.effect_cursor != self.justice.effects.len()
+        {
+            return Err(WorldError::InvalidCase);
+        }
+
+        if self
+            .cases
+            .order_inputs
+            .values()
+            .any(|record| !record.executed)
+        {
+            // V1 did not retain the executor for deferred/rejected input, so
+            // inventing an actor would make historical authority unverifiable.
+            return Err(WorldError::InvalidLegalOrder);
+        }
+        for order in &self.justice.orders {
+            if !self
+                .institutions
+                .organizations
+                .get(&order.issuer)
+                .is_some_and(|org| !org.dissolved)
+                || !self.justice.authorities.iter().any(|grant| {
+                    grant.organization == order.issuer
+                        && grant
+                            .competencies
+                            .contains(&crate::justice::Competency::IssueOrder)
+                        && grant.jurisdictions.contains(&order.jurisdiction)
+                })
+            {
+                return Err(WorldError::InvalidLegalOrder);
+            }
+            let sequence = 0;
+            self.cases
+                .order_authority_sequences
+                .insert(order.id, sequence);
+            let audit = OrderAuthorityAudit {
+                order_id: order.id,
+                issuer: order.issuer,
+                jurisdiction: order.jurisdiction.clone(),
+                lifecycle_sequence: sequence,
+            };
+            self.justice
+                .history
+                .push(encode_world_event("world_order_authority", &audit)?);
+            self.cases.order_authority_audits.push(audit);
+        }
+        for (input_id, record) in &mut self.cases.order_inputs {
+            let order = self
+                .justice
+                .orders
+                .iter()
+                .find(|order| order.id == record.input.order_id)
+                .ok_or(WorldError::InvalidLegalOrder)?;
+            let executor = order.executor.ok_or(WorldError::InvalidLegalOrder)?;
+            if !self
+                .institutions
+                .organizations
+                .get(&executor)
+                .is_some_and(|org| !org.dissolved)
+                || !self.justice.authorities.iter().any(|grant| {
+                    grant.organization == executor
+                        && grant
+                            .competencies
+                            .contains(&crate::justice::Competency::ExecuteOrder)
+                        && grant.jurisdictions.contains(&order.jurisdiction)
+                })
+            {
+                return Err(WorldError::InvalidLegalOrder);
+            }
+            record.executor = Some(executor);
+            record.authority_sequence = 0;
+            let audit = OrderExecutionAuthorityAudit {
+                input_id: input_id.clone(),
+                order_id: order.id,
+                executor,
+                jurisdiction: order.jurisdiction.clone(),
+                lifecycle_sequence: 0,
+            };
+            self.justice.history.push(encode_world_event(
+                "world_order_execution_authority",
+                &audit,
+            )?);
+            self.cases.order_execution_authority_audits.push(audit);
+        }
+        self.cases
+            .order_execution_authority_audits
+            .sort_by(|a, b| a.input_id.cmp(&b.input_id));
+        Ok(())
+    }
+
     /// Resolve an immutable historical case-office key through the ordered
     /// lifecycle journal. The link/audit identity itself is never rewritten.
     fn resolve_case_office(
@@ -213,16 +840,29 @@ impl World {
                 ),
                 _ => return Err(WorldError::InvalidBinding),
             };
+            let authority_sequence = candidate.current_authority_sequence();
+            let ownership_sequence = candidate
+                .economy
+                .ownership_history
+                .values()
+                .flat_map(|events| events.iter().map(|event| event.sequence))
+                .max()
+                .unwrap_or(0);
+            let ledger_boundary = candidate
+                .economy
+                .ledger
+                .last()
+                .map_or(0, |entry| entry.id.0);
+            let has_scope = candidate.has_current_competency_authority(authority, competency);
             if economic_account.owner != AccountOwner::Organization(authority)
-                || !candidate
+                || candidate
                     .institutions
                     .organizations
-                    .contains_key(&authority)
+                    .get(&authority)
+                    .is_none_or(|organization| organization.dissolved)
                 || configured.amount == fde_types::Quantity::ZERO
                 || configured.resource != resource
-                || !candidate.justice.authorities.iter().any(|grant| {
-                    grant.organization == authority && grant.competencies.contains(&competency)
-                })
+                || !has_scope
                 || candidate.cases.authority_accounts.iter().any(|binding| {
                     binding.authority == authority
                         && binding.stage == stage
@@ -239,6 +879,9 @@ impl World {
                     stage,
                     resource,
                     account,
+                    authority_sequence,
+                    ownership_sequence,
+                    ledger_boundary,
                 });
             candidate.cases.authority_accounts.sort_by_key(|binding| {
                 (
@@ -247,6 +890,20 @@ impl World {
                     binding.resource,
                 )
             });
+            let binding = candidate
+                .cases
+                .authority_accounts
+                .iter()
+                .find(|binding| {
+                    binding.authority == authority
+                        && binding.stage == stage
+                        && binding.resource == resource
+                })
+                .ok_or(WorldError::InvalidBinding)?;
+            candidate
+                .justice
+                .history
+                .push(encode_world_event("world_legal_account_bound", binding)?);
             Ok(())
         })
     }
@@ -383,6 +1040,13 @@ impl World {
             if case.opened > candidate.tick {
                 return Err(WorldError::InvalidCase);
             }
+            let from = case.stage;
+            let jurisdiction = case.jurisdiction.clone();
+            let competency = competency_for_transition(from, to)?;
+            let lifecycle_sequence = candidate.current_authority_sequence();
+            if !candidate.has_current_operational_authority(authority, competency, &jurisdiction) {
+                return Err(WorldError::InvalidCase);
+            }
             if to == CaseStage::Investigating || to == CaseStage::Hearing {
                 candidate.require_legal_staff(authority, to, case_id)?;
             }
@@ -390,6 +1054,30 @@ impl World {
                 .justice
                 .transition(case_id, to, authority, candidate.tick)
                 .map_err(|_| WorldError::InvalidCase)?;
+            let filing_index = candidate.justice.cases[case_id]
+                .filings
+                .len()
+                .checked_sub(1)
+                .ok_or(WorldError::InvalidCase)?;
+            let authority_use = CaseAuthorityUse {
+                key: CaseAuthorityUseKey::Filing {
+                    case_id: case_id.to_owned(),
+                    index: filing_index,
+                },
+                authority,
+                competency,
+                jurisdiction,
+                lifecycle_sequence,
+            };
+            candidate.justice.history.push(encode_world_event(
+                "world_case_authority_use",
+                &authority_use,
+            )?);
+            candidate.cases.case_authority_uses.push(authority_use);
+            candidate
+                .cases
+                .case_authority_uses
+                .sort_by(|a, b| a.key.cmp(&b.key));
             candidate.apply_case_effects()
         })
     }
@@ -402,17 +1090,77 @@ impl World {
     ) -> Result<(), WorldError> {
         self.transaction(|candidate| {
             candidate.require_legal_staff(authority, CaseStage::Hearing, case_id)?;
-            let subject = candidate
+            let case = candidate
                 .justice
                 .cases
                 .get(case_id)
-                .ok_or(WorldError::InvalidCase)?
-                .subject;
+                .ok_or(WorldError::InvalidCase)?;
+            let subject = case.subject;
+            let jurisdiction = case.jurisdiction.clone();
+            let lifecycle_sequence = candidate.current_authority_sequence();
+            if !candidate.has_current_operational_authority(
+                authority,
+                crate::justice::Competency::Judge,
+                &jurisdiction,
+            ) {
+                return Err(WorldError::InvalidCase);
+            }
             candidate
                 .justice
                 .record_finding(case_id, authority, finding, candidate.tick)
                 .map_err(|_| WorldError::InvalidCase)?;
+            let finding_filing_index = candidate.justice.cases[case_id]
+                .filings
+                .len()
+                .checked_sub(1)
+                .ok_or(WorldError::InvalidCase)?;
+            let finding_filing_use = CaseAuthorityUse {
+                key: CaseAuthorityUseKey::Filing {
+                    case_id: case_id.to_owned(),
+                    index: finding_filing_index,
+                },
+                authority,
+                competency: crate::justice::Competency::Judge,
+                jurisdiction: jurisdiction.clone(),
+                lifecycle_sequence,
+            };
+            candidate.justice.history.push(encode_world_event(
+                "world_case_authority_use",
+                &finding_filing_use,
+            )?);
+            candidate
+                .cases
+                .case_authority_uses
+                .push(finding_filing_use);
             candidate.apply_case_effects()?;
+            let effect_index = candidate
+                .justice
+                .effects
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(index, effect)| matches!(effect,
+                    JusticeEffect::LegalFinding { case_id: found_case, subject: found_subject, finding: found_finding, tick, .. }
+                    if found_case == case_id && *found_subject == subject && *found_finding == finding && *tick == candidate.tick
+                ).then_some(index))
+                .ok_or(WorldError::InvalidCase)?;
+            let finding_use = CaseAuthorityUse {
+                key: CaseAuthorityUseKey::Finding {
+                    case_id: case_id.to_owned(),
+                    effect_index,
+                    filing_index: finding_filing_index,
+                },
+                authority,
+                competency: crate::justice::Competency::Judge,
+                jurisdiction,
+                lifecycle_sequence,
+            };
+            candidate.justice.history.push(encode_world_event(
+                "world_case_authority_use",
+                &finding_use,
+            )?);
+            candidate.cases.case_authority_uses.push(finding_use);
+            candidate.cases.case_authority_uses.sort_by(|a, b| a.key.cmp(&b.key));
             if !matches!(
                 candidate.people[&subject].legal_status,
                 LegalStatus::Detained { .. }
@@ -593,11 +1341,39 @@ impl World {
                         .map(|binding| binding.account)
                         .ok_or(WorldError::InvalidBinding)?;
                     if amount != fde_types::Quantity::ZERO {
+                        let authority_sequence = self.current_authority_sequence();
+                        let binding = self
+                            .cases
+                            .authority_accounts
+                            .iter()
+                            .find(|binding| {
+                                binding.authority == authority
+                                    && binding.stage == stage
+                                    && binding.resource == resource
+                            })
+                            .ok_or(WorldError::InvalidBinding)?;
+                        if binding.authority_sequence > authority_sequence
+                            || self
+                                .institutions
+                                .organizations
+                                .get(&authority)
+                                .is_none_or(|org| org.dissolved)
+                            || !self
+                                .authority_scopes_at(authority_sequence)?
+                                .iter()
+                                .any(|scope| {
+                                    scope.organization == authority
+                                        && binding_competency(stage)
+                                            .is_ok_and(|competency| scope.competency == competency)
+                                })
+                        {
+                            return Err(WorldError::InvalidBinding);
+                        }
                         self.economy
                             .consume(account, resource, amount, self.tick)
                             .map_err(WorldError::Economy)?;
                         let ledger = self.economy.ledger.last().ok_or(WorldError::InvalidCase)?;
-                        self.cases.cost_receipts.push(CaseCostReceipt {
+                        let receipt = CaseCostReceipt {
                             effect_index: index,
                             case_id,
                             authority,
@@ -605,7 +1381,26 @@ impl World {
                             account,
                             ledger_id: ledger.id,
                             settled_at: self.tick,
-                        });
+                            authority_sequence,
+                        };
+                        self.cases
+                            .cost_settlement_audit
+                            .push(CaseCostSettlementAudit {
+                                effect_index: receipt.effect_index,
+                                ledger_id: receipt.ledger_id,
+                                account: receipt.account,
+                                settled_at: receipt.settled_at,
+                                authority_sequence: receipt.authority_sequence,
+                            });
+                        self.justice.history.push(encode_world_event(
+                            "world_case_cost_settled",
+                            &self
+                                .cases
+                                .cost_settlement_audit
+                                .last()
+                                .ok_or(WorldError::InvalidCase)?,
+                        )?);
+                        self.cases.cost_receipts.push(receipt);
                     }
                 }
                 JusticeEffect::LegalFinding {
@@ -946,10 +1741,33 @@ impl World {
             if !candidate.people.contains_key(&target) {
                 return Err(WorldError::MissingPerson(target));
             }
+            let lifecycle_sequence = candidate.current_authority_sequence();
+            if !candidate.has_current_operational_authority(
+                issuer,
+                crate::justice::Competency::IssueOrder,
+                jurisdiction,
+            ) {
+                return Err(WorldError::InvalidLegalOrder);
+            }
             let order = candidate
                 .justice
                 .issue_order(issuer, target, action, jurisdiction, candidate.tick, expiry)
                 .map_err(|_| WorldError::InvalidLegalOrder)?;
+            candidate
+                .cases
+                .order_authority_sequences
+                .insert(order.id, lifecycle_sequence);
+            let audit = OrderAuthorityAudit {
+                order_id: order.id,
+                issuer: order.issuer,
+                jurisdiction: order.jurisdiction.clone(),
+                lifecycle_sequence,
+            };
+            candidate
+                .justice
+                .history
+                .push(encode_world_event("world_order_authority", &audit)?);
+            candidate.cases.order_authority_audits.push(audit);
             Ok(order.id)
         })
     }
@@ -987,14 +1805,41 @@ impl World {
             {
                 return Err(WorldError::InvalidLegalOrder);
             }
+            let lifecycle_sequence = candidate.current_authority_sequence();
+            if !candidate.has_current_operational_authority(
+                executor,
+                crate::justice::Competency::ExecuteOrder,
+                &order.jurisdiction,
+            ) {
+                return Err(WorldError::InvalidLegalOrder);
+            }
+            let input_id = input.input_id.clone();
             if input.confirmation != WorldConfirmation::Confirmed {
                 candidate.cases.order_inputs.insert(
                     input.input_id.clone(),
                     OrderInputRecord {
                         input,
                         executed: false,
+                        executor: Some(executor),
+                        authority_sequence: lifecycle_sequence,
                     },
                 );
+                let audit = OrderExecutionAuthorityAudit {
+                    input_id: input_id.clone(),
+                    order_id: order.id,
+                    executor,
+                    jurisdiction: order.jurisdiction.clone(),
+                    lifecycle_sequence,
+                };
+                candidate.justice.history.push(encode_world_event(
+                    "world_order_execution_authority",
+                    &audit,
+                )?);
+                candidate.cases.order_execution_authority_audits.push(audit);
+                candidate
+                    .cases
+                    .order_execution_authority_audits
+                    .sort_by(|a, b| a.input_id.cmp(&b.input_id));
                 return Ok(false);
             }
             let capability = CapabilityConfirmation::verified(
@@ -1030,8 +1875,26 @@ impl World {
                 OrderInputRecord {
                     input,
                     executed: true,
+                    executor: Some(executor),
+                    authority_sequence: lifecycle_sequence,
                 },
             );
+            let audit = OrderExecutionAuthorityAudit {
+                input_id,
+                order_id: order.id,
+                executor,
+                jurisdiction: order.jurisdiction.clone(),
+                lifecycle_sequence,
+            };
+            candidate.justice.history.push(encode_world_event(
+                "world_order_execution_authority",
+                &audit,
+            )?);
+            candidate.cases.order_execution_authority_audits.push(audit);
+            candidate
+                .cases
+                .order_execution_authority_audits
+                .sort_by(|a, b| a.input_id.cmp(&b.input_id));
             candidate.apply_case_effects()?;
             Ok(true)
         })
@@ -1044,8 +1907,45 @@ impl World {
                 .cost_receipts
                 .windows(2)
                 .any(|pair| pair[0].effect_index >= pair[1].effect_index)
+            || self
+                .cases
+                .cost_settlement_audit
+                .windows(2)
+                .any(|pair| pair[0].effect_index >= pair[1].effect_index)
+            || self.cases.cost_settlement_audit.len() != self.cases.cost_receipts.len()
         {
             return Err(WorldError::InvalidCase);
+        }
+        let cost_markers = self
+            .justice
+            .history
+            .iter()
+            .filter_map(|event| event.strip_prefix("world_case_cost_settled:"))
+            .map(|payload| {
+                serde_json::from_str::<CaseCostSettlementAudit>(payload)
+                    .map_err(|_| WorldError::InvalidCase)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if cost_markers != self.cases.cost_settlement_audit {
+            return Err(WorldError::InvalidCase);
+        }
+        for receipt in &self.cases.cost_receipts {
+            if self
+                .cases
+                .cost_settlement_audit
+                .iter()
+                .filter(|audit| {
+                    audit.effect_index == receipt.effect_index
+                        && audit.ledger_id == receipt.ledger_id
+                        && audit.account == receipt.account
+                        && audit.settled_at == receipt.settled_at
+                        && audit.authority_sequence == receipt.authority_sequence
+                })
+                .count()
+                != 1
+            {
+                return Err(WorldError::InvalidCase);
+            }
         }
         for binding in &self.cases.authority_accounts {
             let (competency, cost) = match binding.stage {
@@ -1067,18 +1967,50 @@ impl World {
                 .institutions
                 .organizations
                 .contains_key(&binding.authority)
-                || self
-                    .economy
-                    .account(binding.account)
-                    .map_err(WorldError::Economy)?
-                    .owner
+                || binding.authority_sequence > self.current_authority_sequence()
+                || !self.binding_matches_authority_sequence(
+                    binding.authority_sequence,
+                    (
+                        binding.authority,
+                        legal_stage_order(binding.stage),
+                        binding.resource,
+                        binding.account,
+                    ),
+                )
+                || binding.ownership_sequence
+                    > self
+                        .economy
+                        .ownership_history
+                        .values()
+                        .flat_map(|events| events.iter().map(|event| event.sequence))
+                        .max()
+                        .unwrap_or(0)
+                || binding.ledger_boundary
+                    > self.economy.ledger.last().map_or(0, |entry| entry.id.0)
+                || self.owner_at_sequence(binding.account, binding.ownership_sequence)?
                     != AccountOwner::Organization(binding.authority)
+                || {
+                    let account = self
+                        .economy
+                        .account(binding.account)
+                        .map_err(WorldError::Economy)?;
+                    let boundary = self.economy.ledger.last().map_or(0, |entry| entry.id.0);
+                    account.owner != AccountOwner::Organization(binding.authority)
+                        && !self.lifecycle_novation_allows(
+                            binding.account,
+                            AccountOwner::Organization(binding.authority),
+                            account.owner,
+                            LedgerId(boundary.checked_add(1).ok_or(WorldError::InvalidBinding)?),
+                        )
+                }
                 || cost.amount == fde_types::Quantity::ZERO
                 || cost.resource != binding.resource
-                || !self.justice.authorities.iter().any(|grant| {
-                    grant.organization == binding.authority
-                        && grant.competencies.contains(&competency)
-                })
+                || !self
+                    .authority_scopes_at(binding.authority_sequence)?
+                    .iter()
+                    .any(|scope| {
+                        scope.organization == binding.authority && scope.competency == competency
+                    })
                 || self
                     .cases
                     .authority_accounts
@@ -1093,6 +2025,26 @@ impl World {
             {
                 return Err(WorldError::InvalidBinding);
             }
+        }
+        let mut binding_events = Vec::new();
+        for event in &self.justice.history {
+            if let Some(payload) = event.strip_prefix("world_legal_account_bound:") {
+                binding_events.push(
+                    serde_json::from_str::<LegalAccountBinding>(payload)
+                        .map_err(|_| WorldError::InvalidBinding)?,
+                );
+            }
+        }
+        if binding_events.len() != self.cases.authority_accounts.len()
+            || self.cases.authority_accounts.iter().any(|binding| {
+                binding_events
+                    .iter()
+                    .filter(|event| *event == binding)
+                    .count()
+                    != 1
+            })
+        {
+            return Err(WorldError::InvalidBinding);
         }
         if self.cases.authority_accounts.windows(2).any(|pair| {
             (
@@ -1182,6 +2134,8 @@ impl World {
                         && binding.stage == *stage
                         && binding.resource == *resource
                         && binding.account == receipt.account
+                        && binding.authority_sequence <= receipt.authority_sequence
+                        && binding.ledger_boundary < receipt.ledger_id.0
                 })
                 || entry.from != Some(receipt.account)
                 || entry.to.is_some()
@@ -1191,6 +2145,29 @@ impl World {
                 || entry.tick > self.tick
                 || entry.movement != LedgerMovement::Sink
                 || entry.operation != "consume"
+                || self
+                    .economy
+                    .owner_at_ledger(receipt.account, receipt.ledger_id)
+                    .map_err(WorldError::Economy)?
+                    != AccountOwner::Organization(receipt.authority)
+                || receipt.authority_sequence > self.current_authority_sequence()
+                || !self.effect_index_matches_authority_sequence(
+                    receipt.authority_sequence,
+                    receipt.effect_index,
+                )
+                || !self
+                    .authority_sequence_matches_tick(receipt.authority_sequence, receipt.settled_at)
+                || !self.has_operational_authority_at(
+                    receipt.authority,
+                    binding_competency(receipt.stage)?,
+                    self.justice
+                        .cases
+                        .get(&receipt.case_id)
+                        .ok_or(WorldError::InvalidCase)?
+                        .jurisdiction
+                        .as_str(),
+                    receipt.authority_sequence,
+                )
             {
                 return Err(WorldError::InvalidCase);
             }
@@ -1207,6 +2184,239 @@ impl World {
             {
                 continue;
             }
+        }
+        if self
+            .cases
+            .case_authority_uses
+            .windows(2)
+            .any(|pair| pair[0].key >= pair[1].key)
+        {
+            return Err(WorldError::InvalidCase);
+        }
+        let mut expected_case_uses = BTreeSet::new();
+        for (case_id, case) in &self.justice.cases {
+            for index in 0..case.filings.len() {
+                expected_case_uses.insert(CaseAuthorityUseKey::Filing {
+                    case_id: case_id.clone(),
+                    index,
+                });
+            }
+        }
+        for (effect_index, effect) in self.justice.effects.iter().enumerate() {
+            if let JusticeEffect::LegalFinding { case_id, .. } = effect {
+                let case = self
+                    .justice
+                    .cases
+                    .get(case_id)
+                    .ok_or(WorldError::InvalidCase)?;
+                let filing_index = case
+                    .filings
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, filing)| filing.note == "finding")
+                    .nth(
+                        self.justice.effects[..effect_index]
+                            .iter()
+                            .filter(|prior| {
+                                matches!(prior, JusticeEffect::LegalFinding { case_id: prior_case, .. } if prior_case == case_id)
+                            })
+                            .count(),
+                    )
+                    .map(|(index, _)| index)
+                    .ok_or(WorldError::InvalidCase)?;
+                expected_case_uses.insert(CaseAuthorityUseKey::Finding {
+                    case_id: case_id.clone(),
+                    effect_index,
+                    filing_index,
+                });
+            }
+        }
+        let actual_case_uses: BTreeSet<_> = self
+            .cases
+            .case_authority_uses
+            .iter()
+            .map(|record| record.key.clone())
+            .collect();
+        if actual_case_uses != expected_case_uses {
+            return Err(WorldError::InvalidCase);
+        }
+        let mut case_use_markers = self
+            .justice
+            .history
+            .iter()
+            .filter_map(|event| event.strip_prefix("world_case_authority_use:"))
+            .map(|payload| {
+                serde_json::from_str::<CaseAuthorityUse>(payload)
+                    .map_err(|_| WorldError::InvalidCase)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        case_use_markers.sort_by(|a, b| a.key.cmp(&b.key));
+        if case_use_markers != self.cases.case_authority_uses {
+            return Err(WorldError::InvalidCase);
+        }
+        for record in &self.cases.case_authority_uses {
+            if record.lifecycle_sequence > self.current_authority_sequence() {
+                return Err(WorldError::InvalidCase);
+            }
+            let phase_matches = match &record.key {
+                CaseAuthorityUseKey::Filing { case_id, index } => self
+                    .filing_index_matches_authority_sequence(
+                        record.lifecycle_sequence,
+                        case_id,
+                        *index,
+                    ),
+                CaseAuthorityUseKey::Finding {
+                    case_id,
+                    effect_index,
+                    filing_index,
+                } => {
+                    self.filing_index_matches_authority_sequence(
+                        record.lifecycle_sequence,
+                        case_id,
+                        *filing_index,
+                    ) && self.effect_index_matches_authority_sequence(
+                        record.lifecycle_sequence,
+                        *effect_index,
+                    )
+                }
+            };
+            let (expected_authority, expected_competency, expected_jurisdiction, use_tick) =
+                match &record.key {
+                    CaseAuthorityUseKey::Filing { case_id, index } => {
+                        let case = self
+                            .justice
+                            .cases
+                            .get(case_id)
+                            .ok_or(WorldError::InvalidCase)?;
+                        let filing = case.filings.get(*index).ok_or(WorldError::InvalidCase)?;
+                        let competency = if filing.note == "finding" {
+                            crate::justice::Competency::Judge
+                        } else {
+                            let from = index
+                                .checked_sub(1)
+                                .map(|prior| case.filings[prior].stage)
+                                .unwrap_or(CaseStage::Observed);
+                            competency_for_transition(from, filing.stage)?
+                        };
+                        (
+                            filing.authority,
+                            competency,
+                            case.jurisdiction.as_str(),
+                            filing.tick,
+                        )
+                    }
+                    CaseAuthorityUseKey::Finding {
+                        case_id,
+                        effect_index,
+                        filing_index,
+                    } => {
+                        let case = self
+                            .justice
+                            .cases
+                            .get(case_id)
+                            .ok_or(WorldError::InvalidCase)?;
+                        let finding_filing = case
+                            .filings
+                            .get(*filing_index)
+                            .ok_or(WorldError::InvalidCase)?;
+                        if finding_filing.note != "finding"
+                            || !matches!(self.justice.effects.get(*effect_index), Some(JusticeEffect::LegalFinding { case_id: effect_case, subject, finding, tick, .. }) if effect_case == case_id && *subject == case.subject && *tick == finding_filing.tick && finding_filing.stage == match finding { Finding::Guilty => CaseStage::Convicted, Finding::Innocent => CaseStage::Acquitted })
+                        {
+                            return Err(WorldError::InvalidCase);
+                        }
+                        (
+                            finding_filing.authority,
+                            crate::justice::Competency::Judge,
+                            case.jurisdiction.as_str(),
+                            finding_filing.tick,
+                        )
+                    }
+                };
+            if record.authority != expected_authority
+                || record.competency != expected_competency
+                || record.jurisdiction != expected_jurisdiction
+                || !phase_matches
+                || !self.authority_sequence_matches_tick(record.lifecycle_sequence, use_tick)
+                || !self.has_operational_authority_at(
+                    record.authority,
+                    record.competency,
+                    &record.jurisdiction,
+                    record.lifecycle_sequence,
+                )
+            {
+                return Err(WorldError::InvalidCase);
+            }
+        }
+        if self.cases.order_authority_sequences.len() != self.justice.orders.len() {
+            return Err(WorldError::InvalidLegalOrder);
+        }
+        let order_authority_markers = self
+            .justice
+            .history
+            .iter()
+            .filter_map(|event| event.strip_prefix("world_order_authority:"))
+            .map(|payload| {
+                serde_json::from_str::<OrderAuthorityAudit>(payload)
+                    .map_err(|_| WorldError::InvalidLegalOrder)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if order_authority_markers != self.cases.order_authority_audits
+            || self.cases.order_authority_audits.len() != self.justice.orders.len()
+            || self
+                .cases
+                .order_authority_audits
+                .windows(2)
+                .any(|pair| pair[0].order_id >= pair[1].order_id)
+        {
+            return Err(WorldError::InvalidLegalOrder);
+        }
+        for order in &self.justice.orders {
+            let sequence = *self
+                .cases
+                .order_authority_sequences
+                .get(&order.id)
+                .ok_or(WorldError::InvalidLegalOrder)?;
+            let audit = self
+                .cases
+                .order_authority_audits
+                .iter()
+                .find(|audit| audit.order_id == order.id)
+                .ok_or(WorldError::InvalidLegalOrder)?;
+            if audit.issuer != order.issuer
+                || audit.jurisdiction != order.jurisdiction
+                || audit.lifecycle_sequence != sequence
+                || !self.order_id_matches_authority_sequence(sequence, order.id)
+                || !self.authority_sequence_matches_tick(sequence, order.issued)
+                || !self.has_operational_authority_at(
+                    order.issuer,
+                    crate::justice::Competency::IssueOrder,
+                    &order.jurisdiction,
+                    sequence,
+                )
+            {
+                return Err(WorldError::InvalidLegalOrder);
+            }
+        }
+        let mut execution_markers = self
+            .justice
+            .history
+            .iter()
+            .filter_map(|event| event.strip_prefix("world_order_execution_authority:"))
+            .map(|payload| {
+                serde_json::from_str::<OrderExecutionAuthorityAudit>(payload)
+                    .map_err(|_| WorldError::InvalidLegalOrder)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        execution_markers.sort_by(|a, b| a.input_id.cmp(&b.input_id));
+        if execution_markers != self.cases.order_execution_authority_audits
+            || self
+                .cases
+                .order_execution_authority_audits
+                .windows(2)
+                .any(|pair| pair[0].input_id >= pair[1].input_id)
+            || self.cases.order_execution_authority_audits.len() != self.cases.order_inputs.len()
+        {
+            return Err(WorldError::InvalidLegalOrder);
         }
         if self.cases.assignments.windows(2).any(|pair| {
             (
@@ -1388,6 +2598,8 @@ impl World {
                 || input.proof.trim().is_empty()
                 || input.observed_at > self.tick
                 || (record.executed != (input.confirmation == WorldConfirmation::Confirmed))
+                || record.executor.is_none()
+                || record.authority_sequence > self.current_authority_sequence()
             {
                 return Err(WorldError::InvalidLegalOrder);
             }
@@ -1397,11 +2609,33 @@ impl World {
                 .iter()
                 .find(|order| order.id == input.order_id)
                 .ok_or(WorldError::InvalidLegalOrder)?;
+            let operation_audit = self
+                .cases
+                .order_execution_authority_audits
+                .iter()
+                .find(|audit| audit.input_id == *id)
+                .ok_or(WorldError::InvalidLegalOrder)?;
             if order.target != input.target
                 || order.action != input.action
                 || order.issued > input.observed_at
+                || operation_audit.order_id != order.id
+                || Some(operation_audit.executor) != record.executor
+                || operation_audit.jurisdiction != order.jurisdiction
+                || operation_audit.lifecycle_sequence != record.authority_sequence
+                || !self
+                    .input_id_matches_authority_sequence(record.authority_sequence, &input.input_id)
+                || !self
+                    .authority_sequence_matches_tick(record.authority_sequence, input.observed_at)
                 || (record.executed
-                    && (!order.executed || order.executed_at != Some(input.observed_at)))
+                    && (!order.executed
+                        || order.executed_at != Some(input.observed_at)
+                        || order.executor != record.executor))
+                || !self.has_operational_authority_at(
+                    record.executor.ok_or(WorldError::InvalidLegalOrder)?,
+                    crate::justice::Competency::ExecuteOrder,
+                    &order.jurisdiction,
+                    record.authority_sequence,
+                )
             {
                 return Err(WorldError::InvalidLegalOrder);
             }

@@ -128,7 +128,7 @@ struct WorldWire {
 impl<'de> Deserialize<'de> for World {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let wire = WorldWire::deserialize(deserializer)?;
-        let world = Self {
+        let mut world = Self {
             schema_version: wire.schema_version,
             tick: wire.tick,
             people: wire.people,
@@ -150,13 +150,19 @@ impl<'de> Deserialize<'de> for World {
             lifecycle_journal: wire.lifecycle_journal,
             rules_history: wire.rules_history,
         };
+        if world.schema_version == 1 {
+            world
+                .migrate_legacy_legal_history()
+                .map_err(serde::de::Error::custom)?;
+            world.schema_version = Self::SCHEMA_VERSION;
+        }
         world.validate().map_err(serde::de::Error::custom)?;
         Ok(world)
     }
 }
 
 impl World {
-    pub const SCHEMA_VERSION: u32 = 1;
+    pub const SCHEMA_VERSION: u32 = 2;
 
     pub fn new(
         tick: Tick,
@@ -190,6 +196,7 @@ impl World {
             rules_history: Vec::new(),
         };
         world.refresh_resources()?;
+        world.initialize_case_authority_history()?;
         world.capture_rules_snapshot()?;
         world.validate()?;
         Ok(world)

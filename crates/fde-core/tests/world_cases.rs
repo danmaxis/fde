@@ -2126,3 +2126,352 @@ fn independent_court_initial_innocence_finding_restores_office_after_merge() {
     let snapshot = serde_json::to_string(&world).unwrap();
     assert_eq!(serde_json::from_str::<World>(&snapshot).unwrap(), world);
 }
+
+#[test]
+fn identical_legal_costs_cannot_exchange_their_actual_ledger_receipts() {
+    let cost = LegalCost {
+        resource: ResourceId(1),
+        amount: q(10),
+    };
+    let (mut world, account) = fixture(
+        LegalProfile {
+            investigation_capacity: 2,
+            investigation_cost: cost,
+            ..LegalProfile::default()
+        },
+        2,
+        100,
+    );
+    world
+        .bind_legal_account(COURT, CaseStage::Investigating, ResourceId(1), account)
+        .unwrap();
+    for case_id in ["first-paid-case", "second-paid-case"] {
+        world.enqueue_case(case(case_id)).unwrap();
+        world
+            .transition_case(case_id, CaseStage::Reported, COURT)
+            .unwrap();
+        world
+            .transition_case(case_id, CaseStage::Investigating, COURT)
+            .unwrap();
+    }
+    assert_eq!(world.case_cost_receipts().len(), 2);
+    let mut snapshot = serde_json::to_value(&world).unwrap();
+    let first = snapshot["cases"]["cost_receipts"][0]["ledger_id"].clone();
+    let second = snapshot["cases"]["cost_receipts"][1]["ledger_id"].clone();
+    assert_ne!(first, second);
+    snapshot["cases"]["cost_receipts"][0]["ledger_id"] = second;
+    snapshot["cases"]["cost_receipts"][1]["ledger_id"] = first;
+    assert!(
+        serde_json::from_value::<World>(snapshot).is_err(),
+        "equal same-tick costs must retain their own exact payment identity"
+    );
+}
+
+#[test]
+fn dissolved_bootstrap_authority_cannot_issue_new_world_orders() {
+    let mut organization = Organization::new(
+        COURT,
+        "Historical court",
+        GovernancePolicy::Decentralized { local_limit: 1 },
+    )
+    .unwrap();
+    organization.dissolved = true;
+    let mut justice = Justice::new(LegalProfile::default()).unwrap();
+    justice
+        .register_authority(AuthorityGrant {
+            organization: COURT,
+            competencies: vec![Competency::IssueOrder],
+            jurisdictions: vec!["district".into()],
+        })
+        .unwrap();
+    let mut world = World::new(
+        Tick::ZERO,
+        BTreeMap::from([(SUBJECT, Individual::new(SUBJECT, "Subject"))]),
+        Economy::new(Catalogue::new(1)),
+        Institutions::new([organization]).unwrap(),
+        justice,
+        ActionTemplateConfig {
+            version: 1,
+            templates: vec![],
+        },
+        DecisionConfig::default(),
+    )
+    .unwrap();
+    let before = world.clone();
+    assert!(
+        world
+            .issue_legal_order(COURT, SUBJECT, OrderAction::Custody, "district", None)
+            .is_err()
+    );
+    assert_eq!(world, before);
+}
+
+#[test]
+fn appeal_by_another_authority_preserves_the_original_judges_provenance() {
+    use fde_core::world::LifecycleRequest;
+
+    let (mut world, source, successor, _) = lifecycle_world();
+    let appeal_court = OrganizationId(10);
+    prepare_detained_case(&mut world, "different-appeal-court");
+    world
+        .record_case_finding("different-appeal-court", COURT, Finding::Guilty)
+        .unwrap();
+    world.set_tick(Tick::new(2)).unwrap();
+    world
+        .apply_status(fde_core::world::StatusObservation {
+            input_id: "different-appeal-court-release".into(),
+            subject: SUBJECT,
+            observed_at: world.tick(),
+            change: LifeChange::Released,
+            source: "host".into(),
+            proof: "released".into(),
+        })
+        .unwrap();
+    let mut request = LifecycleRequest::merge(source, successor, PersonId(3), world.tick());
+    authorize_transfer(&mut request, PersonId(2));
+    world.merge_organizations(request).unwrap();
+    world.set_tick(Tick::new(3)).unwrap();
+    world
+        .transition_case("different-appeal-court", CaseStage::Appeal, appeal_court)
+        .unwrap();
+    world.set_tick(Tick::new(5)).unwrap();
+    world
+        .transition_case("different-appeal-court", CaseStage::Hearing, appeal_court)
+        .unwrap();
+    world.set_tick(Tick::new(6)).unwrap();
+    world
+        .record_case_finding("different-appeal-court", appeal_court, Finding::Innocent)
+        .unwrap();
+    world
+        .restore_case_after_appeal(
+            "different-appeal-court",
+            fde_core::institutions::RestorationConflictPolicy::DenyIfCardinalityExceeded,
+        )
+        .unwrap();
+    let case = &world.justice().cases["different-appeal-court"];
+    assert_eq!(
+        case.filings
+            .iter()
+            .find(|filing| filing.stage == CaseStage::Convicted)
+            .unwrap()
+            .authority,
+        COURT
+    );
+    assert_eq!(case.filings.last().unwrap().authority, appeal_court);
+    world.validate().unwrap();
+    let restored: World = serde_json::from_value(serde_json::to_value(&world).unwrap()).unwrap();
+    assert_eq!(restored, world);
+}
+
+#[test]
+fn world_construction_preserves_valid_preexisting_uncosted_case_history() {
+    let (base, _) = fixture(LegalProfile::default(), 1, 0);
+    let mut justice = base.justice().clone();
+    justice.enqueue(case("bootstrap-case")).unwrap();
+    justice
+        .transition("bootstrap-case", CaseStage::Reported, COURT, Tick::ZERO)
+        .unwrap();
+    justice.validate().unwrap();
+    let world = World::new(
+        base.tick(),
+        base.people().clone(),
+        base.economy().clone(),
+        base.institutions().clone(),
+        justice.clone(),
+        base.action_config().clone(),
+        base.decision_config().clone(),
+    )
+    .unwrap();
+    assert_eq!(world.justice().cases, justice.cases);
+    assert_eq!(world.justice().effects, justice.effects);
+    world.validate().unwrap();
+    let restored: World = serde_json::from_value(serde_json::to_value(&world).unwrap()).unwrap();
+    assert_eq!(restored, world);
+}
+
+fn ordered_authority_transfer_fixture(transfer_at: Tick) -> World {
+    use fde_core::{justice::AuthorityScope, world::LifecycleRequest};
+
+    let (mut world, source, successor, _) = lifecycle_world();
+    assert_eq!(
+        world
+            .issue_legal_order(source, SUBJECT, OrderAction::Custody, "district", None)
+            .unwrap(),
+        1
+    );
+    world.set_tick(transfer_at).unwrap();
+    let mut request = LifecycleRequest::merge(source, successor, PersonId(3), world.tick());
+    authorize_transfer(&mut request, SUBJECT);
+    request.authority_successions = vec![AuthorityScope {
+        organization: successor,
+        competency: Competency::IssueOrder,
+        jurisdiction: "district".into(),
+    }];
+    world.merge_organizations(request).unwrap();
+    world
+}
+
+#[test]
+fn historical_order_cannot_be_backdated_to_a_pre_dissolution_authority_sequence() {
+    let mut world = ordered_authority_transfer_fixture(Tick::new(1));
+    world.set_tick(Tick::new(2)).unwrap();
+    let mut snapshot = serde_json::to_value(&world).unwrap();
+    snapshot["justice"]["orders"][0]["issued"] = serde_json::json!(2);
+    assert!(
+        serde_json::from_value::<World>(snapshot).is_err(),
+        "a sequence valid before dissolution cannot authorize an order issued afterward"
+    );
+}
+
+#[test]
+fn same_tick_authority_stamp_cannot_rewrite_an_original_order_issuer() {
+    let world = ordered_authority_transfer_fixture(Tick::ZERO);
+    let mut snapshot = serde_json::to_value(&world).unwrap();
+    snapshot["justice"]["orders"][0]["issuer"] = serde_json::json!(8);
+    snapshot["cases"]["order_authority_sequences"]["1"] = serde_json::json!(1);
+    assert!(
+        serde_json::from_value::<World>(snapshot).is_err(),
+        "rewriting a same-tick stamp must not change the original issuing authority"
+    );
+}
+
+fn same_tick_legal_provenance_fixture() -> World {
+    use fde_core::{justice::AuthorityScope, world::LifecycleRequest};
+
+    let (mut world, source, successor, _) = lifecycle_world();
+    world
+        .issue_legal_order(source, SUBJECT, OrderAction::Custody, "district", None)
+        .unwrap();
+    let mut request = LifecycleRequest::merge(source, successor, PersonId(3), Tick::ZERO);
+    authorize_transfer(&mut request, SUBJECT);
+    request.authority_successions = [
+        Competency::Investigate,
+        Competency::IssueOrder,
+        Competency::ExecuteOrder,
+    ]
+    .into_iter()
+    .map(|competency| AuthorityScope {
+        organization: successor,
+        competency,
+        jurisdiction: "district".into(),
+    })
+    .collect();
+    world.merge_organizations(request).unwrap();
+    world
+}
+
+fn rewrite_authority_marker(
+    snapshot: &mut serde_json::Value,
+    prefix: &str,
+    authority_field: &str,
+    matches: impl Fn(&serde_json::Value) -> bool,
+) {
+    let mut count = 0;
+    for event in snapshot["justice"]["history"].as_array_mut().unwrap() {
+        let Some(payload) = event.as_str().and_then(|event| event.strip_prefix(prefix)) else {
+            continue;
+        };
+        let mut payload: serde_json::Value = serde_json::from_str(payload).unwrap();
+        if matches(&payload) {
+            payload[authority_field] = serde_json::json!(COURT.0);
+            payload["lifecycle_sequence"] = serde_json::json!(0);
+            *event = serde_json::json!(format!(
+                "{prefix}{}",
+                serde_json::to_string(&payload).unwrap()
+            ));
+            count += 1;
+        }
+    }
+    assert_eq!(count, 1);
+}
+
+#[test]
+fn lifecycle_boundary_rejects_coordinated_same_tick_order_reattribution() {
+    let mut world = same_tick_legal_provenance_fixture();
+    let order_id = world
+        .issue_legal_order(
+            OrganizationId(8),
+            SUBJECT,
+            OrderAction::Custody,
+            "district",
+            None,
+        )
+        .unwrap();
+    assert_eq!(order_id, 2);
+    let mut snapshot = serde_json::to_value(&world).unwrap();
+    snapshot["justice"]["orders"][1]["issuer"] = serde_json::json!(COURT.0);
+    snapshot["cases"]["order_authority_sequences"]["2"] = serde_json::json!(0);
+    let audit = snapshot["cases"]["order_authority_audits"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|audit| audit["order_id"] == order_id)
+        .unwrap();
+    audit["issuer"] = serde_json::json!(COURT.0);
+    audit["lifecycle_sequence"] = serde_json::json!(0);
+    rewrite_authority_marker(&mut snapshot, "world_order_authority:", "issuer", |audit| {
+        audit["order_id"] == order_id
+    });
+    assert!(serde_json::from_value::<World>(snapshot).is_err());
+}
+
+#[test]
+fn lifecycle_boundary_rejects_coordinated_same_tick_filing_reattribution() {
+    let mut world = same_tick_legal_provenance_fixture();
+    world.enqueue_case(case("post-transfer-filing")).unwrap();
+    world
+        .transition_case(
+            "post-transfer-filing",
+            CaseStage::Reported,
+            OrganizationId(8),
+        )
+        .unwrap();
+    let mut snapshot = serde_json::to_value(&world).unwrap();
+    snapshot["justice"]["cases"]["post-transfer-filing"]["filings"][0]["authority"] =
+        serde_json::json!(COURT.0);
+    let record = &mut snapshot["cases"]["case_authority_uses"][0];
+    record["authority"] = serde_json::json!(COURT.0);
+    record["lifecycle_sequence"] = serde_json::json!(0);
+    rewrite_authority_marker(
+        &mut snapshot,
+        "world_case_authority_use:",
+        "authority",
+        |_| true,
+    );
+    assert!(serde_json::from_value::<World>(snapshot).is_err());
+}
+
+#[test]
+fn lifecycle_boundary_rejects_coordinated_same_tick_execution_reattribution() {
+    let mut world = same_tick_legal_provenance_fixture();
+    world
+        .execute_legal_order(
+            OrderExecutionInput {
+                input_id: "post-transfer-execution".into(),
+                order_id: 1,
+                target: SUBJECT,
+                action: OrderAction::Custody,
+                observed_at: Tick::ZERO,
+                confirmation: WorldConfirmation::Confirmed,
+                source: "host".into(),
+                proof: "canonical confirmation".into(),
+            },
+            OrganizationId(8),
+        )
+        .unwrap();
+    let mut snapshot = serde_json::to_value(&world).unwrap();
+    snapshot["justice"]["orders"][0]["executor"] = serde_json::json!(COURT.0);
+    let record = &mut snapshot["cases"]["order_inputs"]["post-transfer-execution"];
+    record["executor"] = serde_json::json!(COURT.0);
+    record["authority_sequence"] = serde_json::json!(0);
+    let audit = &mut snapshot["cases"]["order_execution_authority_audits"][0];
+    audit["executor"] = serde_json::json!(COURT.0);
+    audit["lifecycle_sequence"] = serde_json::json!(0);
+    rewrite_authority_marker(
+        &mut snapshot,
+        "world_order_execution_authority:",
+        "executor",
+        |_| true,
+    );
+    assert!(serde_json::from_value::<World>(snapshot).is_err());
+}
