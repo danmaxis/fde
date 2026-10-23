@@ -6,7 +6,11 @@ Code baseline: `7489b1b`; repository baseline: `ab7141b` on `master`.
 Verified G08-L1 implementation commit: `462e0fe`.
 Verified G08-L2 commits: `a779ea1` (exact scopes) and `4892231` (World integration).
 Verified G08-L3 commits: `dafa2e5` (registry) and `b8bf57d` (World integration).
+Verified G08-L4a implementation: `9d2db62` (governed internal groups).
 Current World snapshot schema: **3**.
+Push requested to `origin/master` after L3, but blocked: the configured Forgejo
+token returned HTTP 401 and no matching stored credential was available. The
+remote was not updated; no credential was printed or persisted by this attempt.
 This is the current resumable plan. The [implementation ledger](../../IMPLEMENTATION.md)
 preserves earlier decisions and verification history; its last recovery assignments
 predate the completed recovery recorded below and are not active worker assignments.
@@ -48,6 +52,8 @@ The original specification remains under [FDE v0.2](../../FDE_Documentacao_v0.2/
   authority and lifecycle-boundary corroboration preserve operational provenance.
 - [x] G08-L3: canonical asset and real-contract references participate in World
   merge/dissolution with bootstrap/journal corroboration and complete Economy preservation.
+- [x] G08-L4a: governed internal-group creation uses real members/support,
+  preserves native/domain stores and retains validated historical receipts.
 
 The rules-history and standalone registry items were recovered prerequisites.
 L1–L3 now close case-office, legal-history/authority and canonical asset/contract
@@ -57,17 +63,20 @@ composition remain open.
 
 ## Remaining G08 plan
 
-**G08-L1–L3 are coordinator-verified; G08-L4 is next.** All Luna workers have
-submitted and released editing ownership. Independent production review and
-coverage audit findings were resolved before coordinator acceptance. G08 remains
-open; G07 and G17 remain blocked.
+**G08-L1–L3 and G08-L4a are coordinator-verified; L4 formation/split work is
+next.** All workers have submitted and released their files. Formation/split
+integration remains explicitly open: partial transfers cannot safely reuse
+full-dissolution authority or asset remaps. G08 remains open; G07 and G17 remain
+blocked. Requested publication is separately blocked by Forgejo authentication.
 
 | ID | Status | Work and required proof |
 | --- | --- | --- |
 | G08-L1 | Verified slice | Original case-office keys retained through merge/dissolution chains; suspended, guilty-ended and restored history, post-transfer guilt/innocence/appeal, scoped restoration, rollback and JSON ingress covered. See evidence below. |
 | G08-L2 | Verified slice | Paid history survives novation; exact explicit successor scope, same-tick phase witnesses, rollback, ingress and bounded v1 migration verified. See final evidence below. |
 | G08-L3 | Verified slice | World canonical references, independent label namespaces, complete Economy preservation, same-tick chained transfers, collisions, validated ingress and bounded schema-v3 migration verified. See final evidence below. |
-| G08-L4 | Ready — next | Compose formation, splits and internal groups with real people/resources/offices/relations and explicit lifecycle capability policies. No invented native faction materialization. |
+| G08-L4 | In progress — partial | Full formation/split/group composition and capability policies. L4a closes internal groups only; full L4 is not accepted. |
+| G08-L4a | Verified slice | Atomic, governed internal groups with canonical eligibility/support, parent preservation, historical availability and independent status/rules/lifecycle phase witnesses. |
+| G08-L4b | Ready — next | Formation/splits with selected real accounts/assets/contracts/offices, retained legal/rule history and explicit native capability/confirmation. No invented native faction materialization. |
 | G08-O1 | Pending | Execute operational actions using actual local accounts and eligible personnel, authority, vehicle/facility/schedule bottlenecks. Assessment must not spend resources; successful execution must pay actual costs. |
 | G08-O2 | Pending | Compose strategic conflicts with validated achievable capacity and real resource costs for both parties. Test insufficient-funds rollback, capability limits and duplicate resolution. |
 | G08-A1 | Blocked by remaining G08 items | Independent integrated review, complete acceptance-catalogue audit, and coordinator full verification before accepting G08. |
@@ -599,6 +608,196 @@ Decisions and known limits:
   G08 is not accepted and G07/G17 remain blocked. No push was requested/performed.
 - Verified L3 implementation is committed locally as `dafa2e5` and `b8bf57d`;
   the latter explicitly records the schema-v3 breaking change.
+
+### G08-L4a packet — internal groups, not full L4
+
+Read-only reconnaissance found that full formation/split needs selected account,
+asset/contract and office transfers, with independent legal phase semantics:
+splitting must not revoke all source powers as a dissolution does. Those remaining
+L4 requirements are not accepted or silently deferred by implementing groups.
+
+Agreed first slice:
+
+- World derives leader support/eligibility from canonical people and the existing
+  lifecycle support threshold, and requires real parent governance approval.
+- Fixed parents reject groups. Active internal-only/dynamic parents may create
+  groups without creating organizations, changing membership/native projection,
+  transferring resources, or granting legal authority.
+- Leader must be a live, free selected parent member. Selected members are ordered,
+  unique, nonempty, live active parent members. A detained non-leader can retain
+  group membership; membership does not grant operational authority.
+- Group creation is transactional, with typed receipts in institutional/group
+  histories and validated correspondence. Existing bootstrap groups remain valid.
+- Lifecycle entries capture pre-transformation group IDs so same-tick receipt
+  phases can be corroborated independently of mirrored audit claims.
+- Production worker owns only new `world/groups.rs`; test worker owns only new
+  `tests/world_internal_groups.rs`; reviewer is read-only. Coordinator owns root
+  wiring, lifecycle phase hooks, adversarial regressions and acceptance.
+- Production remains blocked until coordinator observes the approved missing-API
+  tests fail. No native formation/materialization API is implemented by this slice.
+
+L4a observed evidence and corrections:
+
+- Coordinator `cargo test -p fde-core --test world_internal_groups` failed with
+  the missing approved request type/method (3 compiler diagnostics), before
+  production authorization. Log: `/tmp/opencode/fde-l4a-coordinator-red.log`.
+- Root wiring and lifecycle group-ID phase witnesses are coordinator-owned;
+  production is restricted to new `world/groups.rs`. Receipts include the exact
+  authorization request as well as its result, retaining actor/ballot identity.
+- Initial test expectations were corrected from the source contract: neutral
+  reputation maps to support 50, and successful creation appends the existing
+  institutional marker plus the explicitly required World receipt marker.
+- Coordinator ingress regression rejected accepting a raw `member_left:` string
+  as proof of a World membership departure. Observed **4 passed, 1 failed** before
+  correction; World-created groups now require exact receipt/current membership
+  until a validated leave/split protocol exists. Markerless bootstrap groups
+  remain compatible. Log: `/tmp/opencode/fde-l4a-group-invariants-red.log`.
+- Another targeted ingress test changed only `created:0` to `created:999` while
+  retaining the exact World receipt and observed **0 passed, 1 failed**. The
+  creation-history timestamp must agree with the receipt rather than merely have
+  matching receipt copies. Log: `/tmp/opencode/fde-l4a-group-history-red.log`.
+
+L4a is not yet accepted. Full L4 formation/split and native materialization
+capability/confirmation remain open regardless of these focused test results.
+
+Independent review held L4a for receipt ingress invariants and historical policy
+provenance. Coordinator corrected an adversarial-test flaw: rewriting a receipt
+as a generic JSON map changed canonical field order, so prior rejection could be
+format-only. The tests now deserialize and reserialize the typed receipt before
+mutating both audit copies. The corrected run observed **0 passed, 1 failed**,
+accepting invalid leader, unknown/foreign authorizer, noncanonical name,
+unsupported threshold and empty decision reason. Log:
+`/tmp/opencode/fde-l4a-canonical-receipt-red.log`. Earlier format-only rejections
+are not acceptance evidence for those semantic checks.
+
+The agreed correction captures `rules_revision` in each receipt and compares its
+support threshold to the immutable rules snapshot. Rules snapshots also capture
+existing group IDs, with prior/next revision bounds, so a same-tick policy change
+cannot retroactively reattribute group creation to another threshold. Coordinator
+owns `world/rules.rs`; a format-only worker assignment may change whitespace but
+not its behavior or the coordinator's ingress assertions. Old markerless groups
+and omitted legacy watermark fields must remain valid without invented receipts.
+
+Further coordinator verification:
+
+- Missing witnesses with World-authored receipts were initially accepted:
+  **0 passed, 1 failed**, `/tmp/opencode/fde-l4a-missing-witness-red.log`.
+  Presence-aware ingress now rejects that case. Markerless legacy groups seed
+  their known bootstrap IDs in missing witness sets, without fabricated receipts.
+- A first full workspace run exposed **3 failing action roundtrips**: generic
+  Serde flattening lost numeric actor-map-key decoding in rules snapshots. A
+  typed rules-snapshot wire fixed this; all 13 action tests pass again without
+  assertion changes. Logs: `/tmp/opencode/fde-l4a-workspace-red.log` (early
+  failed run) and `/tmp/opencode/fde-l4a-actions-regression.log` (focused pass).
+- A wire regression separately verifies duplicate keys and null witness values
+  remain rejected, rather than weakening parsing while inspecting field presence.
+- Final review required actual creation-time life/custody checks. A raw death-field
+  mutation was initially invalid as an Individual and was not counted as semantic
+  evidence. Replacing the person with a valid `Individual::die(0)` result produced
+  **0 passed, 1 failed**: a bootstrap-dead selected member was accepted. Log:
+  `/tmp/opencode/fde-l4a-dead-member-red.log`.
+- Status observations now retain pre-observation group IDs. Historical availability
+  is reconstructed from status changes and those witnesses, preserving groups
+  whose members/leaders die or are detained later, including at the same tick.
+  Legacy omitted status witnesses are accepted only without World-authored receipts.
+- World currently has no people-reputation mutation API. Within this boundary,
+  recorded support must equal the actual immutable reputation-derived score,
+  not any earlier score appearing in bootstrap history. Future World reputation
+  mutation must add its own operation-time provenance before relaxing that check.
+
+Coordinator's 11 ingress regressions now pass, including canonical paired-marker
+forgeries, status witness erasure/redirection, valid same-tick later death and
+legacy bootstrap continuation. Log: `/tmp/opencode/fde-l4a-status-witness-review.log`.
+Independent final review and full verification remain pending.
+
+### G08-L4a coordinator acceptance evidence
+
+Independent final source review found no remaining production blocker. Its final
+condition concerned a test that edited life/custody fields directly while claiming
+a later status change. Coordinator replaced those raw edits with real
+`World::apply_status` operations at the same tick, retained every membership check,
+and added whole-World roundtrip equality. This is consistent with the new witness
+contract rather than weakening it. The early failing run is preserved at
+`/tmp/opencode/fde-l4a-history-fixture-red.log`; all corrected tests pass.
+
+Changed files:
+
+- `crates/fde-core/src/world/groups.rs`: public World request/receipt and atomic
+  creation; canonical mirrored audit records, historical membership/availability,
+  actual governance, exact support, and rule/status/lifecycle provenance checks.
+- `crates/fde-core/src/world.rs`: module/exports, validation hook, presence-aware
+  ingress and explicit legacy bootstrap witness preparation.
+- `crates/fde-core/src/world/legal.rs`: pre-observation group-ID witnesses and
+  historical life/custody reconstruction without retroactively rejecting actors
+  who become unavailable later.
+- `crates/fde-core/src/world/lifecycle.rs`: pre-transform group IDs and phase bounds.
+- `crates/fde-core/src/world/rules.rs`: rules revision group-ID witnesses and typed
+  wire decoding that preserves numeric actor-map keys and duplicate/null rejection.
+- `crates/fde-core/tests/world_internal_groups.rs`: 12 new composed group tests.
+- `crates/fde-core/tests/world_group_ingress.rs`: 11 coordinator ingress regressions.
+- `crates/fde-core/tests/world_group_availability.rs`: 6 availability/support tests;
+  initial targeted run observed 4 failures and 2 passes before correction.
+- `crates/fde-core/tests/world_group_wire.rs`: numeric-wire safety regression for
+  duplicate/null rejection; existing action roundtrips cover nonempty actor maps.
+- `crates/fde-core/tests/world_legal_lifecycle.rs`: legacy fixture explicitly omits
+  the new group watermark so the real legacy default path is tested.
+- `docs/progress/plan.md`: acceptance, next work and the blocked push.
+
+Final coordinator verification:
+
+```sh
+bash scripts/verify.sh
+cargo test -p fde-core --release --test world_group_availability --test world_group_ingress --test world_group_wire --test world_internal_groups --test world_status --test world_lifecycle_merge --test world_legal_lifecycle --test world_rules_history --test world_actions
+git diff --check
+```
+
+Observed **345 workspace tests, 315 core-only tests and 92 selected release tests
+passed, zero failures**. Formatting, strict workspace/all-target Clippy and the
+transitive core dependency audit passed. Source/test checksums remained unchanged
+through final verification. An initial summary calculation expected 102 release
+tests in error; the actual log contains 92 passing tests and that corrected total
+is used here. Protected specs, root manifests/lockfile, `AGENTS.md` and
+`IMPLEMENTATION.md` were not changed.
+
+Logs: `/tmp/opencode/fde-l4a-final-verification.log`,
+`/tmp/opencode/fde-l4a-release-verification.log`,
+`/tmp/opencode/fde-l4a-availability-red.log`,
+`/tmp/opencode/fde-l4a-availability-final-check.log`,
+`/tmp/opencode/fde-l4a-ingress-corrections.log` and
+`/tmp/opencode/fde-l4a-verified-files.sha256`.
+
+Decisions and known limits:
+
+- World schema remains **3**: the extension is additive, and markerless legacy
+  groups load without invented World receipts. Missing old witness fields seed
+  the known bootstrap IDs; World-authored receipts require explicit witnesses.
+- Rust callers constructing public `RulesSnapshot` or `LifecycleJournalEntry`
+  literals must supply the new group-ID witness fields; the implementation
+  commit records this source-level breaking change explicitly.
+- Group IDs are globally unique and not deleted/reused by this World API.
+  Native affiliation, hostility, organization identity, offices, stocks, canonical
+  assets/contracts and legal powers are not changed by joining an internal group.
+- Fixed/dissolved parents reject creation. Active internal-only/dynamic parents
+  use actual governance approval, canonical ordered living membership and derived
+  support. Detained nonleaders may belong; the leader and governance actors/voters
+  must have been alive/free at creation. Historical receipts survive later status
+  changes, including same-tick death or custody.
+- Current World people-reputation data is immutable after bootstrap. Supporting
+  a future reputation-mutating World operation requires explicit historical
+  support provenance, not accepting arbitrary earlier bootstrap scores.
+- This is internal consistency checking, not authentication of a coherently
+  rewritten complete snapshot or a substitute for the G07 ordered input log.
+- **Full L4 remains open.** Next implement selected formation/split transfers,
+  acting/titular office consistency, exact original case/rule/account history,
+  partial asset/contract remaps, resource/capacity preconditions and native
+  capability/individual confirmation. Membership departures need their own
+  validated protocol; raw history strings are not authorization.
+- G08-O1/O2 and integrated acceptance remain pending; G08 is not accepted and
+  G07/G17 remain blocked. The requested push to `origin/master` through `19e6b70`
+  has not occurred because the configured token returns HTTP 401. New L4a work
+  also remains local; no force-push or credential persistence was performed.
+- L4a implementation is committed locally as `9d2db62`. Next is G08-L4b, not
+  gate acceptance or operational/conflict-cost completion.
 
 ## Baseline verification (historical)
 
