@@ -7,6 +7,7 @@ Verified G08-L1 implementation commit: `462e0fe`.
 Verified G08-L2 commits: `a779ea1` (exact scopes) and `4892231` (World integration).
 Verified G08-L3 commits: `dafa2e5` (registry) and `b8bf57d` (World integration).
 Verified G08-L4a implementation: `9d2db62` (governed internal groups).
+Verified G08-L4b-1 implementation: World organizational split (see L4b-1 evidence below).
 Current World snapshot schema: **3**.
 Push requested to `origin/master` after L3, but blocked: the configured Forgejo
 token returned HTTP 401 and no matching stored credential was available. The
@@ -54,6 +55,9 @@ The original specification remains under [FDE v0.2](../../FDE_Documentacao_v0.2/
   merge/dissolution with bootstrap/journal corroboration and complete Economy preservation.
 - [x] G08-L4a: governed internal-group creation uses real members/support,
   preserves native/domain stores and retains validated historical receipts.
+- [x] G08-L4b-1: governed Dynamic split moves selected real members, Economy
+  accounts (owner history only) and offices into a core-only organization;
+  InternalOnly records a denial, Fixed rejects; ingress re-derives receipts.
 
 The rules-history and standalone registry items were recovered prerequisites.
 L1–L3 now close case-office, legal-history/authority and canonical asset/contract
@@ -76,7 +80,9 @@ blocked. Requested publication is separately blocked by Forgejo authentication.
 | G08-L3 | Verified slice | World canonical references, independent label namespaces, complete Economy preservation, same-tick chained transfers, collisions, validated ingress and bounded schema-v3 migration verified. See final evidence below. |
 | G08-L4 | In progress — partial | Full formation/split/group composition and capability policies. L4a closes internal groups only; full L4 is not accepted. |
 | G08-L4a | Verified slice | Atomic, governed internal groups with canonical eligibility/support, parent preservation, historical availability and independent status/rules/lifecycle phase witnesses. |
-| G08-L4b | Ready — next | Formation/splits with selected real accounts/assets/contracts/offices, retained legal/rule history and explicit native capability/confirmation. No invented native faction materialization. |
+| G08-L4b | In progress — partial | Formation/splits with selected real accounts/assets/contracts/offices, retained legal/rule history and explicit native capability/confirmation. No invented native faction materialization. |
+| G08-L4b-1 | Verified slice | Governed Dynamic split of members, owner-only account remaps and offices; InternalOnly denial receipts; historical support/authorizer/ballot ingress checks. Assets/contracts, formation and native confirmation remain open. |
+| G08-L4b-2 | Ready — next | Partial asset/contract remaps, formation from scratch (`form_from`), native confirmation/capability receipts, receipted group-member departures, case-linked/suspended office moves and same-tick rejoin via merge. |
 | G08-O1 | Pending | Execute operational actions using actual local accounts and eligible personnel, authority, vehicle/facility/schedule bottlenecks. Assessment must not spend resources; successful execution must pay actual costs. |
 | G08-O2 | Pending | Compose strategic conflicts with validated achievable capacity and real resource costs for both parties. Test insufficient-funds rollback, capability limits and duplicate resolution. |
 | G08-A1 | Blocked by remaining G08 items | Independent integrated review, complete acceptance-catalogue audit, and coordinator full verification before accepting G08. |
@@ -798,6 +804,86 @@ Decisions and known limits:
   also remains local; no force-push or credential persistence was performed.
 - L4a implementation is committed locally as `9d2db62`. Next is G08-L4b, not
   gate acceptance or operational/conflict-cost completion.
+
+### G08-L4b-1 packet and coordinator acceptance evidence
+
+Read-only recon (Sonnet) found `Institutions::split` moved only institutional
+mirrors: no Economy accounts, People membership, journal or ingress. The
+lifecycle journal assumes merge/dissolve-only replay, so splits use a separate
+`split_receipts` store. Coordinator contract: new public
+`OrganizationSplitRequest`, `SplitReceipt`, `SplitOutcome`, `SplitDenial`,
+`World::split_organization` and `World::split_receipts`. Workers: test worker
+owned only `tests/world_split.rs`; production worker owned new `world/split.rs`
+plus assigned minimal wiring and strictly additive validator extensions;
+independent reviewer read-only.
+
+Observed red evidence:
+
+- Missing approved API: `cargo test -p fde-core --test world_split` failed with
+  17 compiler diagnostics (E0432 imports, E0599 methods) only.
+  Log: `/tmp/opencode/fde-l4b1-coordinator-red.log`.
+- Independent review held the first implementation: ingress accepted a forged
+  receipt support of 100 (actual 50) and a forged authorizer (Hierarchical was
+  unconditionally allowed; no historical availability). Regression run observed
+  **20 passed, 3 failed** before correction. Log:
+  `/tmp/opencode/fde-l4b1-review-red.log`. The positive control for later
+  same-tick/later-tick death/detention already passed.
+- Coordinator made lint-only test edits (`type` aliases and
+  `slice::from_ref`) before review; no assertion changed.
+
+Changed files:
+
+- `crates/fde-core/src/world/split.rs` (new): request/receipt types, atomic split,
+  InternalOnly denial receipts, ingress cross-checks against organization history,
+  membership rows, `world_split` ownership events, re-derived moved resources,
+  rules/ledger windows, exact derived support and historical governance
+  (available actor/voters, governing-office holder, ballots, recorded moved board
+  weights).
+- `crates/fde-core/src/world.rs`: module/exports, `split_receipts` store with
+  `#[serde(default)]` wire and validation hook. Schema remains **3**.
+- `crates/fde-core/src/world/legal.rs`: additive status split-count witness
+  (`existing_split_receipts`, legacy default) ordering same-tick status versus split.
+- `crates/fde-core/src/world/lifecycle.rs`: office replay/chain follows split moves;
+  behavior identical without splits (reviewed).
+- `crates/fde-core/src/world/assets.rs`: owner unwind/replay interleaves split
+  ownership changes; stricter, not relaxed.
+- `crates/fde-core/src/world/cases.rs`: two read-only accessors.
+- `crates/fde-core/tests/world_split.rs`: 23 composed split tests.
+
+Final coordinator verification:
+
+```sh
+TMPDIR=/tmp/opencode bash scripts/verify.sh
+git diff --check
+```
+
+Observed exit 0: **368 workspace tests and 338 core-only tests passed (706 in the
+log), zero failures**; formatting, strict Clippy and the core dependency audit
+passed. Test checksum stayed `a11295dc…` through final verification. Log:
+`/tmp/opencode/fde-l4b1-final-verification.log`.
+
+Decisions and known limits:
+
+- Fixed or dissolved sources reject without a record. InternalOnly records a
+  `Denied(InternalOnly)` receipt only after World-level prechecks; it creates no
+  organization and moves nothing. Dynamic targets are core-only:
+  `native_confirmed == false`, `native_projection_pending == true`.
+- Accounts change owner only (`world_split` cause, shared tick/ledger boundary);
+  balances and ledgers are untouched. Accounts referenced by rules/action
+  bindings, actor wallets, legal/case-cost or asset bindings are rejected.
+  Reservations and shipments are account-keyed; escrow pairing is enforced by Economy.
+- Source keeps identity, governance, unselected offices and all legal authority.
+  Offices with suspended assignments, case links or unselected active holders,
+  and members in World group receipts, are rejected (deferred, not silently moved).
+- Same-tick merge of a split target back into its source fails in
+  `Institutions::merge` (duplicate `(person, joined)` membership row). It is
+  pre-existing and Err-only with full rollback; tracked for L4b-2.
+- Missing status split witnesses default to zero (fail-closed for availability),
+  not presence-aware rejection as for group receipts. A member joining at
+  exactly the split tick is not phase-ordered. Consistent rewriting of a whole
+  snapshot remains outside internal-consistency checks (G07 input log).
+- Full L4/L4b remain open; G08 is not accepted and G07/G17 remain blocked.
+  No push was requested for this slice.
 
 ## Baseline verification (historical)
 
