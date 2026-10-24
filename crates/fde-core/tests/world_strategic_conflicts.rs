@@ -1188,3 +1188,314 @@ fn independent_conflict_audits_reject_duplicate_and_malformed_markers() {
         assert!(serde_json::from_value::<World>(forged).is_err());
     }
 }
+#[test]
+fn strategic_cost_indicator_is_audited_without_extra_charge() {
+    // Justice's default scaling gives an indicator of 2 and 1, not a payment.
+    let expected = serde_json::json!({ "first": 2, "second": 1 });
+    let mut fx = opened(ConflictType::Commercial);
+    let ledger_before = fx.world.economy().ledger.len();
+    let first = guard_op(&fx, 1, 1, 2);
+    let second = other_op(&fx, 2, 1, 1);
+    let request = resolve_request(commit(first), commit(second));
+    let receipt = fx
+        .world
+        .resolve_strategic_conflict(request.clone())
+        .unwrap();
+    assert_eq!((receipt.first_power, receipt.second_power), (2, 1));
+    let receipt_json = serde_json::to_value(&receipt).unwrap();
+    assert_eq!(
+        receipt_json.get("strategic_cost").cloned(),
+        Some(expected.clone()),
+        "receipt JSON must carry the auditable strategic_cost indicator for powers (2,1)"
+    );
+    let payload = fx
+        .world
+        .justice()
+        .history
+        .iter()
+        .find_map(|event| event.strip_prefix("world_conflict_resolution:"))
+        .expect("resolution must leave an independent audit marker");
+    let audit: serde_json::Value = serde_json::from_str(payload).unwrap();
+    assert_eq!(audit.get("strategic_cost").cloned(), Some(expected.clone()));
+    assert_eq!(
+        audit.get("strategic_cost"),
+        receipt_json.get("strategic_cost")
+    );
+
+    // Only the operations' real inputs are charged.
+    assert_eq!(available(&fx.world, fx.g), q(10));
+    assert_eq!(available(&fx.world, fx.o), q(15));
+    let ops = fx.world.operation_receipts();
+    assert_eq!(ops.len(), 2);
+    assert_eq!(ops[0].costs, vec![(fx.g, FUEL, q(10))]);
+    assert_eq!(ops[1].costs, vec![(fx.o, FUEL, q(5))]);
+    assert_eq!(fx.world.economy().ledger.len() - ledger_before, 2);
+    check_ledger(&fx, &receipt);
+    fx.world.validate().unwrap();
+
+    let before = json(&fx.world);
+    let replay = fx.world.resolve_strategic_conflict(request).unwrap();
+    assert_eq!(replay, receipt);
+    assert_eq!(json(&fx.world), before, "replay must not mutate the World");
+    assert_eq!(fx.world.conflict_receipts().len(), 1);
+    assert_eq!(fx.world.operation_receipts().len(), 2);
+    assert_eq!(fx.world.economy().ledger.len() - ledger_before, 2);
+
+    let decoded: World = serde_json::from_str(&before).unwrap();
+    assert_eq!(decoded, fx.world);
+    assert_eq!(json(&decoded), before);
+    let roundtripped = serde_json::to_value(&decoded.conflict_receipts()[0]).unwrap();
+    assert_eq!(roundtripped.get("strategic_cost").cloned(), Some(expected));
+
+    let mut stripped = serde_json::to_value(&fx.world).unwrap();
+    stripped.as_object_mut().unwrap().remove(CONFLICT_RECEIPTS);
+    let loaded: World = serde_json::from_value(stripped).unwrap();
+    assert!(loaded.conflict_receipts().is_empty());
+    assert!(
+        loaded
+            .justice()
+            .history
+            .iter()
+            .any(|event| event.contains("\"strategic_cost\"")),
+        "the audit marker must survive receipt removal as independent evidence"
+    );
+}
+#[test]
+fn fractional_per_power_truncates_to_a_known_zero_indicator() {
+    let fx = opened(ConflictType::Commercial);
+    let mut value = serde_json::to_value(&fx.world).unwrap();
+    value["justice"]["profile"]["conflict_cost_per_power"] = serde_json::json!(1);
+    let mut world: World = serde_json::from_value(value).unwrap();
+    let ledger_before = world.economy().ledger.len();
+    let first = op(1, 1, GUARD, 1, fx.g, &[1], "veh-g1");
+    let second = op(2, 1, OTHER, 1, fx.o, &[2], "veh-o1");
+    let receipt = world
+        .resolve_strategic_conflict(resolve_request(commit(first), commit(second)))
+        .unwrap();
+    assert_eq!((receipt.first_power, receipt.second_power), (1, 1));
+    let zero = serde_json::json!({ "first": 0, "second": 0 });
+    let receipt_json = serde_json::to_value(&receipt).unwrap();
+    assert_eq!(
+        receipt_json.get("strategic_cost").cloned(),
+        Some(zero.clone())
+    );
+    let payload = world
+        .justice()
+        .history
+        .iter()
+        .find_map(|event| event.strip_prefix("world_conflict_resolution:"))
+        .unwrap();
+    let audit: serde_json::Value = serde_json::from_str(payload).unwrap();
+    assert_eq!(audit.get("strategic_cost").cloned(), Some(zero.clone()));
+    assert_eq!(available(&world, fx.g), q(15));
+    assert_eq!(available(&world, fx.o), q(15));
+    assert_eq!(world.economy().ledger.len() - ledger_before, 2);
+    world.validate().unwrap();
+    assert_eq!(
+        receipt.strategic_cost.as_ref().map(|c| c.first.scaled()),
+        Some(0)
+    );
+    let decoded: World = serde_json::from_str(&json(&world)).unwrap();
+    assert_eq!(decoded, world);
+    let roundtripped = serde_json::to_value(&decoded.conflict_receipts()[0]).unwrap();
+    assert_eq!(roundtripped.get("strategic_cost").cloned(), Some(zero));
+}
+
+#[test]
+fn pre_indicator_receipts_and_markers_roundtrip_and_replay_none() {
+    let mut fx = opened(ConflictType::Commercial);
+    let first = guard_op(&fx, 1, 1, 2);
+    let second = other_op(&fx, 2, 1, 1);
+    let request = resolve_request(commit(first), commit(second));
+    fx.world
+        .resolve_strategic_conflict(request.clone())
+        .unwrap();
+    // Removing the trailing field preserves the old marker's canonical order.
+    let suffix = ",\"strategic_cost\":{\"first\":2,\"second\":1}";
+    let mut legacy = serde_json::to_value(&fx.world).unwrap();
+    legacy[CONFLICT_RECEIPTS][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("strategic_cost");
+    let mut changed = 0;
+    for event in legacy["justice"]["history"].as_array_mut().unwrap() {
+        if let Some(text) = event.as_str()
+            && text.contains(suffix)
+        {
+            changed += 1;
+            *event = serde_json::json!(text.replace(suffix, ""));
+        }
+    }
+    assert_eq!(changed, 1);
+    let expected_history = legacy["justice"]["history"].clone();
+    let mut world: World = serde_json::from_value(legacy).unwrap();
+    world.validate().unwrap();
+    let receipt = &world.conflict_receipts()[0];
+    assert_eq!(receipt.strategic_cost, None, "legacy value stays absent");
+    assert!(
+        serde_json::to_value(receipt)
+            .unwrap()
+            .get("strategic_cost")
+            .is_none()
+    );
+    assert_eq!(
+        serde_json::to_value(world.justice()).unwrap()["history"],
+        expected_history
+    );
+    let text = json(&world);
+    let decoded: World = serde_json::from_str(&text).unwrap();
+    assert_eq!(decoded, world);
+    assert_eq!(json(&decoded), text);
+    let replay = world.resolve_strategic_conflict(request).unwrap();
+    assert_eq!(replay.strategic_cost, None);
+    assert_eq!(json(&world), text, "legacy replay must not mutate");
+}
+
+#[test]
+fn forged_and_malformed_indicators_fail_closed() {
+    let mut fx = opened(ConflictType::Commercial);
+    let first = guard_op(&fx, 1, 1, 2);
+    let second = other_op(&fx, 2, 1, 1);
+    fx.world
+        .resolve_strategic_conflict(resolve_request(commit(first), commit(second)))
+        .unwrap();
+    let original = serde_json::to_value(&fx.world).unwrap();
+    let genuine = ",\"strategic_cost\":{\"first\":2,\"second\":1}";
+    for (path, value) in [
+        (
+            vec![CONFLICT_RECEIPTS, "0", "strategic_cost", "first"],
+            serde_json::json!(9),
+        ),
+        (
+            vec![CONFLICT_RECEIPTS, "0", "strategic_cost"],
+            serde_json::json!("nine"),
+        ),
+        (
+            vec![CONFLICT_RECEIPTS, "0", "strategic_cost", "second"],
+            serde_json::json!(-1),
+        ),
+    ] {
+        let mut forged = original.clone();
+        set_json(&mut forged, &path, value);
+        assert!(serde_json::from_value::<World>(forged).is_err());
+    }
+    for replacement in [
+        ",\"strategic_cost\":{\"first\":9,\"second\":1}",
+        ",\"strategic_cost\":9",
+    ] {
+        let mut forged = original.clone();
+        for event in forged["justice"]["history"].as_array_mut().unwrap() {
+            if let Some(text) = event.as_str() {
+                *event = serde_json::json!(text.replace(genuine, replacement));
+            }
+        }
+        assert!(serde_json::from_value::<World>(forged).is_err());
+    }
+}
+
+#[test]
+fn receipt_stripped_marker_indicator_is_independently_bounded() {
+    let mut fx = opened(ConflictType::Commercial);
+    let first = guard_op(&fx, 1, 1, 2);
+    let second = other_op(&fx, 2, 1, 1);
+    fx.world
+        .resolve_strategic_conflict(resolve_request(commit(first), commit(second)))
+        .unwrap();
+    let original = serde_json::to_value(&fx.world).unwrap();
+    let genuine = ",\"strategic_cost\":{\"first\":2,\"second\":1}";
+    let inflated = ",\"strategic_cost\":{\"first\":2,\"second\":9}";
+    let mut stripped = original.clone();
+    stripped.as_object_mut().unwrap().remove(CONFLICT_RECEIPTS);
+    assert!(serde_json::from_value::<World>(stripped).is_ok());
+    let mut forged = original;
+    forged.as_object_mut().unwrap().remove(CONFLICT_RECEIPTS);
+    for event in forged["justice"]["history"].as_array_mut().unwrap() {
+        if let Some(text) = event.as_str() {
+            *event = serde_json::json!(text.replace(genuine, inflated));
+        }
+    }
+    assert!(
+        serde_json::from_value::<World>(forged).is_err(),
+        "a present stripped-receipt marker must match the immutable profile"
+    );
+}
+fn resolved_indicator_snapshot() -> serde_json::Value {
+    let mut fx = opened(ConflictType::Commercial);
+    let first = guard_op(&fx, 1, 1, 2);
+    let second = other_op(&fx, 2, 1, 1);
+    fx.world
+        .resolve_strategic_conflict(resolve_request(commit(first), commit(second)))
+        .unwrap();
+    serde_json::to_value(&fx.world).unwrap()
+}
+
+const MARKER_PREFIX: &str = "world_conflict_resolution:";
+const GENUINE_INDICATOR: &str = ",\"strategic_cost\":{\"first\":2,\"second\":1}";
+
+#[test]
+fn markerless_receipt_indicator_is_independently_bounded() {
+    let mut snapshot = resolved_indicator_snapshot();
+    let history = snapshot["justice"]["history"].as_array_mut().unwrap();
+    let before = history.len();
+    history.retain(|event| !event.as_str().is_some_and(|t| t.starts_with(MARKER_PREFIX)));
+    assert_eq!(before - history.len(), 1, "exactly one marker removed");
+    let control: World = serde_json::from_value(snapshot.clone()).unwrap();
+    let stored = control.conflict_receipts()[0].strategic_cost.as_ref();
+    assert_eq!(
+        serde_json::to_value(stored).unwrap(),
+        serde_json::json!({ "first": 2, "second": 1 }),
+        "markerless control keeps the genuine receipt indicator"
+    );
+    assert!(stored.is_some());
+    let mut forged = snapshot;
+    forged[CONFLICT_RECEIPTS][0]["strategic_cost"]["first"] = serde_json::json!(9);
+    assert!(
+        serde_json::from_value::<World>(forged).is_err(),
+        "receipt indicator must be bounded by the profile even with no marker"
+    );
+}
+
+#[test]
+fn receipt_indicator_removed_or_null_with_marker_present_fails_closed() {
+    let original = resolved_indicator_snapshot();
+    assert!(serde_json::from_value::<World>(original.clone()).is_ok());
+    let mut removed = original.clone();
+    assert!(
+        removed[CONFLICT_RECEIPTS][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("strategic_cost")
+            .is_some()
+    );
+    assert!(
+        serde_json::from_value::<World>(removed).is_err(),
+        "marker carries an indicator the receipt omits"
+    );
+    let mut nulled = original;
+    nulled[CONFLICT_RECEIPTS][0]["strategic_cost"] = serde_json::Value::Null;
+    assert!(
+        serde_json::from_value::<World>(nulled).is_err(),
+        "null receipt indicator must not match a marker carrying one"
+    );
+}
+
+#[test]
+fn marker_indicator_suffix_removed_with_receipt_present_fails_closed() {
+    let mut forged = resolved_indicator_snapshot();
+    let mut changed = 0;
+    for event in forged["justice"]["history"].as_array_mut().unwrap() {
+        if let Some(text) = event.as_str()
+            && text.starts_with(MARKER_PREFIX)
+            && text.contains(GENUINE_INDICATOR)
+        {
+            changed += 1;
+            *event = serde_json::json!(text.replace(GENUINE_INDICATOR, ""));
+        }
+    }
+    assert_eq!(changed, 1, "exactly one marker modified");
+    assert!(forged[CONFLICT_RECEIPTS][0]["strategic_cost"].is_object());
+    assert!(
+        serde_json::from_value::<World>(forged).is_err(),
+        "canonical legacy-shaped marker must not match a receipt that has an indicator"
+    );
+}

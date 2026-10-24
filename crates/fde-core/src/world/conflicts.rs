@@ -9,12 +9,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use fde_types::{OrganizationId, Tick};
+use fde_types::{OrganizationId, Quantity, Tick};
 use serde::{Deserialize, Serialize};
 
 use super::{OperationRequest, World, WorldError};
 use crate::justice::{
     Competency, ConflictOutcome, ConflictType, OpenConflictRequest, StrategicConflict,
+    StrategicCost,
 };
 
 /// A party's committed force: one operation it executes, or nothing.
@@ -49,6 +50,10 @@ pub struct ConflictReceipt {
     pub first_operation: Option<u64>,
     pub second_operation: Option<u64>,
     pub outcome: ConflictOutcome,
+    /// Informational only; real payments remain in the operation receipts.
+    /// Absent on legacy receipts and never synthesized on replay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategic_cost: Option<StrategicCost>,
 }
 
 fn outcome_of(first: u32, second: u32) -> ConflictOutcome {
@@ -73,6 +78,8 @@ struct ConflictAudit {
     first_operation: Option<u64>,
     second_operation: Option<u64>,
     outcome: ConflictOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    strategic_cost: Option<StrategicCost>,
 }
 
 fn check(condition: bool) -> Result<(), WorldError> {
@@ -81,6 +88,27 @@ fn check(condition: bool) -> Result<(), WorldError> {
     } else {
         Err(WorldError::InvalidReceipt)
     }
+}
+
+/// Matches Justice's checked, truncating scaling. The profile is immutable
+/// within World today; profile revisioning must add historical witnesses before
+/// allowing old indicators to be checked against a newer profile.
+fn expected_strategic_cost(
+    per_power: Quantity,
+    first_power: u32,
+    second_power: u32,
+) -> Result<StrategicCost, WorldError> {
+    let scaled = |power: u32| -> Result<Quantity, WorldError> {
+        let raw = i128::from(per_power.scaled())
+            .checked_mul(i128::from(power))
+            .ok_or(WorldError::Overflow)?;
+        let divided = i64::try_from(raw / 1_000).map_err(|_| WorldError::Overflow)?;
+        Quantity::from_scaled(divided).ok_or(WorldError::Overflow)
+    };
+    Ok(StrategicCost {
+        first: scaled(first_power)?,
+        second: scaled(second_power)?,
+    })
 }
 
 impl World {
@@ -221,6 +249,7 @@ impl World {
             .ok()
             .and_then(|len| len.checked_add(1))
             .ok_or(WorldError::Overflow)?;
+        let strategic_cost = Some(resolution.cost);
         let audit = ConflictAudit {
             conflict: request.conflict.clone(),
             first: conflict.first,
@@ -231,6 +260,7 @@ impl World {
             first_operation: sequences[0],
             second_operation: sequences[1],
             outcome: resolution.outcome,
+            strategic_cost: strategic_cost.clone(),
         };
         let json = serde_json::to_string(&audit).map_err(|_| WorldError::InvalidReceipt)?;
         self.justice.history.push(format!("{AUDIT_PREFIX}{json}"));
@@ -243,6 +273,7 @@ impl World {
             first_operation: sequences[0],
             second_operation: sequences[1],
             outcome: resolution.outcome,
+            strategic_cost,
         };
         self.conflict_receipts.push(receipt.clone());
         Ok(receipt)
@@ -278,7 +309,18 @@ impl World {
                         && audit.second_power == receipt.second_power
                         && audit.first_operation == receipt.first_operation
                         && audit.second_operation == receipt.second_operation
-                        && audit.outcome == receipt.outcome,
+                        && audit.outcome == receipt.outcome
+                        && audit.strategic_cost == receipt.strategic_cost,
+                )?;
+            }
+            if let Some(cost) = &receipt.strategic_cost {
+                check(
+                    *cost
+                        == expected_strategic_cost(
+                            self.justice.profile.conflict_cost_per_power,
+                            receipt.first_power,
+                            receipt.second_power,
+                        )?,
                 )?;
             }
             check(
@@ -363,6 +405,16 @@ impl World {
                     && conflict.outcome == Some(audit.outcome)
                     && audit.outcome == outcome_of(audit.first_power, audit.second_power),
             )?;
+            if let Some(cost) = &audit.strategic_cost {
+                check(
+                    *cost
+                        == expected_strategic_cost(
+                            self.justice.profile.conflict_cost_per_power,
+                            audit.first_power,
+                            audit.second_power,
+                        )?,
+                )?;
+            }
             let mut last_sequence = 0;
             for (party, power, sequence) in [
                 (conflict.first, audit.first_power, audit.first_operation),
