@@ -12,7 +12,8 @@ Verified G08-L4b-2 implementation: `5e8a745` (receipted native confirmation of s
 Verified G08-L4b-3 implementation: `77b27aa` (lifecycle consistency).
 Verified G08-L4b-4 implementation: `0c0e318` (asset and contract-label moves in splits).
 Verified G08-L4b-5 implementation: `c254afb` (suspended and case-linked office moves).
-Verified G08-L4b-7 implementation: operating capacity returns on merge/dissolve (see L4b-7 evidence below).
+Verified G08-L4b-7 implementation: `a4823bd` (operating capacity returns on merge/dissolve).
+Verified G08-L4b-6 implementation: receipted internal-group departures (see L4b-6 evidence below).
 Current World snapshot schema: **3**.
 Push requested to `origin/master` after L3, but blocked: the configured Forgejo
 token returned HTTP 401 and no matching stored credential was available. The
@@ -73,6 +74,8 @@ The original specification remains under [FDE v0.2](../../FDE_Documentacao_v0.2/
   case-office resolution follows splits, findings apply in the target.
 - [x] G08-L4b-7: merge/dissolve move operating capacity to the successor with
   journal witnesses; capacity is conserved across split and merge-back.
+- [x] G08-L4b-6: plain internal-group members depart through splits with
+  receipted departures; original group receipts are never rewritten.
 
 The rules-history and standalone registry items were recovered prerequisites.
 L1–L3 now close case-office, legal-history/authority and canonical asset/contract
@@ -102,7 +105,8 @@ blocked. Requested publication is separately blocked by Forgejo authentication.
 | G08-L4b-4 | Verified slice | Selected asset/label-closure and contract-label moves in splits; combined bindings atomic; binding-referenced accounts move only with all their bindings; split-aware registry replay. |
 | G08-L4b-5 | Verified slice | Suspended/case-linked office moves; split-aware case-office resolution; every titular/acting/temporary holder must move. |
 | G08-L4b-7 | Verified slice | Capacity returns on merge/dissolve; `moved_capacity` and `successor_capacity_before` journal witnesses; legacy only when both are absent. Relation ingress is a recorded non-claim. |
-| G08-L4b-6,8..10 | Planned — L4 completion | 6 receipted group-member departures; 8 World formation without minting; 9 opt-in Denied/Downgraded outcomes; 10 composed closure and docs. |
+| G08-L4b-6 | Verified slice | Receipted plain-member group departures; group leader/authorizer/voters still block; groups cannot be emptied; legacy witnesses derived. |
+| G08-L4b-8..10 | Planned — L4 completion | 8 World formation without minting; 9 opt-in Denied/Downgraded outcomes; 10 composed closure and docs. |
 | G08-O1 | Pending | Execute operational actions using actual local accounts and eligible personnel, authority, vehicle/facility/schedule bottlenecks. Assessment must not spend resources; successful execution must pay actual costs. |
 | G08-O2 | Pending | Compose strategic conflicts with validated achievable capacity and real resource costs for both parties. Test insufficient-funds rollback, capability limits and duplicate resolution. |
 | G08-A1 | Blocked by remaining G08 items | Independent integrated review, complete acceptance-catalogue audit, and coordinator full verification before accepting G08. |
@@ -1119,6 +1123,41 @@ Known limits and non-claims:
 - Organization relations are bootstrap data copied by core split/merge; World has
   no relation mutation API and no relation bootstrap witness, so ingress does not
   authenticate relations (snapshot authentication, not lifecycle behavior).
+
+### G08-L4b-6 packet and coordinator acceptance evidence
+
+`SplitReceipt.group_departures` and `InternalGroupReceipt.existing_split_receipts`
+(both `#[serde(default)]`). Plain members of the source's internal groups depart
+with the split; group leaders, authorizers and voters still block it; a split that
+would empty a group is rejected. Ingress replays departures from each group's
+original receipt and requires the exact `member_left_split` history.
+
+Observed red: compile red (12 missing-field diagnostics). Log:
+`/tmp/opencode/fde-l4b6-coordinator-red.log`. The production worker stopped on a
+fixture defect (the chained split's first hop gave the target no operating
+capacity, blocked by the pre-existing minimum); the coordinator set source capacity
+to 2 and moved 1 in that hop, plus lint/format fixes. No assertion changed.
+
+Independent review accepted with one SHOULD-FIX: a world from earlier L4b slices
+with a group created at a later tick than a split failed to load because legacy
+markers defaulted the witness to 0. Regression observed **9 passed, 1 failed**.
+Log: `/tmp/opencode/fde-l4b6-review-red.log`. Fix: absent witnesses are derived
+(splits strictly earlier, or same-tick with a lower lifecycle sequence); the
+legacy marker is rewritten to that canonical value only if it is exactly the
+canonical encoding without the field. Legacy worlds contain no departures, so the
+ambiguous same-tick case is read group-first safely.
+
+Changed files: `world.rs`, `world/groups.rs`, `world/split.rs`,
+`tests/world_split_groups.rs` (10 tests).
+
+Final coordinator verification (pending L4b-8/L4b-9 red test files set aside and
+restored with unchanged checksums): `TMPDIR=/tmp/opencode bash scripts/verify.sh`
+exit 0, **836 tests passed, zero failures**. Log:
+`/tmp/opencode/fde-l4b6-final-verification.log`.
+
+Known limits: group leaders, authorizers and voters cannot leave through a split;
+bootstrap groups without World receipts are only shape-checked (pre-existing);
+status split witnesses are not cross-checked against group witnesses.
 
 ## Baseline verification (historical)
 
