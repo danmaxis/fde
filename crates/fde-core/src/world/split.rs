@@ -90,6 +90,14 @@ pub struct SplitReceipt {
     pub rules_revision: u64,
     /// Always true: no native confirmation API exists in this slice.
     pub native_projection_pending: bool,
+    /// Operating capacity moved from the source to the target; 0 when denied
+    /// or when the split tracks no capacity (legacy receipts load as 0).
+    #[serde(default)]
+    pub moved_capacity: u64,
+    /// Source operating capacity just before the split when
+    /// `moved_capacity > 0`; 0 otherwise (legacy semantics).
+    #[serde(default)]
+    pub source_capacity_before: u64,
 }
 
 fn valid_name(name: &str) -> bool {
@@ -158,6 +166,18 @@ impl World {
     pub fn split_organization(
         &mut self,
         request: OrganizationSplitRequest,
+    ) -> Result<SplitReceipt, WorldError> {
+        self.split_organization_with_capacity(request, 0)
+    }
+
+    /// Like `split_organization`, additionally moving `moved_capacity` of the
+    /// source's operating capacity to the target (conserved, never minted).
+    /// Both the moved amount and the source remainder must reach the lifecycle
+    /// policy minimum. A denied (InternalOnly) split always records 0.
+    pub fn split_organization_with_capacity(
+        &mut self,
+        request: OrganizationSplitRequest,
+        moved_capacity: u64,
     ) -> Result<SplitReceipt, WorldError> {
         self.transaction(|world| {
             if request.tick != world.tick || request.authorization.tick != world.tick {
@@ -282,6 +302,8 @@ impl World {
                 moved_board_weights: Vec::new(),
                 rules_revision: world.rules_revision,
                 native_projection_pending: true,
+                moved_capacity: 0,
+                source_capacity_before: 0,
             };
             if source.lifecycle_mode == LifecycleMode::InternalOnly {
                 world.split_receipts.push(receipt.clone());
@@ -352,6 +374,14 @@ impl World {
             if capacity < minimum_capacity {
                 return Err(WorldError::InvalidConfiguration);
             }
+            if moved_capacity > 0 {
+                let remainder = capacity
+                    .checked_sub(moved_capacity)
+                    .ok_or(WorldError::InvalidConfiguration)?;
+                if moved_capacity < minimum_capacity || remainder < minimum_capacity {
+                    return Err(WorldError::InvalidConfiguration);
+                }
+            }
 
             let old_owners: Vec<_> = request
                 .accounts
@@ -380,26 +410,29 @@ impl World {
 
             world
                 .institutions
-                .split(SplitRequest {
-                    source: request.source,
-                    target: request.target,
-                    name: request.name.clone(),
-                    target_governance: request.target_governance.clone(),
-                    target_office_id: request.target_office_id,
-                    selection: Selection {
-                        people: request.members.clone(),
-                        assets: Vec::new(),
-                        contracts: Vec::new(),
-                        offices: request.offices.clone(),
-                        resources: moved_resources.clone(),
+                .split_with_capacity(
+                    SplitRequest {
+                        source: request.source,
+                        target: request.target,
+                        name: request.name.clone(),
+                        target_governance: request.target_governance.clone(),
+                        target_office_id: request.target_office_id,
+                        selection: Selection {
+                            people: request.members.clone(),
+                            assets: Vec::new(),
+                            contracts: Vec::new(),
+                            offices: request.offices.clone(),
+                            resources: moved_resources.clone(),
+                        },
+                        leader,
+                        support,
+                        minimum_support,
+                        capacity,
+                        minimum_capacity,
+                        tick: world.tick,
                     },
-                    leader,
-                    support,
-                    minimum_support,
-                    capacity,
-                    minimum_capacity,
-                    tick: world.tick,
-                })
+                    moved_capacity,
+                )
                 .map_err(WorldError::Institution)?;
             for member in &request.members {
                 world
@@ -411,6 +444,10 @@ impl World {
             }
 
             receipt.outcome = SplitOutcome::Split;
+            if moved_capacity > 0 {
+                receipt.moved_capacity = moved_capacity;
+                receipt.source_capacity_before = capacity;
+            }
             receipt.old_owners = old_owners;
             receipt.moved_resources = moved_resources;
             receipt.moved_board_weights = source
@@ -586,6 +623,9 @@ impl World {
             prior_witness = count;
         }
         let mut targets = BTreeSet::new();
+        // Operating capacity tracked per organization touched by a receipt
+        // that moved capacity.
+        let mut tracked_capacity = BTreeMap::<OrganizationId, u64>::new();
         let mut corroborated_events = BTreeSet::<(AccountId, u64)>::new();
         let mut previous: Option<&SplitReceipt> = None;
         for (index, receipt) in self.split_receipts.iter().enumerate() {
@@ -666,6 +706,8 @@ impl World {
                 SplitOutcome::Denied(SplitDenial::InternalOnly) => {
                     check(
                         source.lifecycle_mode == LifecycleMode::InternalOnly
+                            && receipt.moved_capacity == 0
+                            && receipt.source_capacity_before == 0
                             && receipt.old_owners.is_empty()
                             && receipt.moved_resources.is_empty()
                             && receipt.moved_board_weights.is_empty(),
@@ -676,6 +718,25 @@ impl World {
                         source.lifecycle_mode == LifecycleMode::Dynamic
                             && targets.insert(request.target),
                     )?;
+                    if receipt.moved_capacity == 0 {
+                        check(receipt.source_capacity_before == 0)?;
+                    } else {
+                        let minimum = snapshot.lifecycle_policy.minimum_operating_capacity;
+                        let remainder = receipt
+                            .source_capacity_before
+                            .checked_sub(receipt.moved_capacity)
+                            .ok_or(WorldError::InvalidReference)?;
+                        check(
+                            receipt.moved_capacity >= minimum
+                                && remainder >= minimum
+                                && tracked_capacity.get(&request.source).is_none_or(|tracked| {
+                                    *tracked == receipt.source_capacity_before
+                                })
+                                && !tracked_capacity.contains_key(&request.target),
+                        )?;
+                        tracked_capacity.insert(request.source, remainder);
+                        tracked_capacity.insert(request.target, receipt.moved_capacity);
+                    }
                     self.validate_applied_split(
                         index,
                         receipt,
@@ -686,6 +747,24 @@ impl World {
                     )?;
                 }
             }
+        }
+
+        for (organization, expected) in &tracked_capacity {
+            let organization = self
+                .institutions
+                .organizations
+                .get(organization)
+                .ok_or(WorldError::InvalidReference)?;
+            if organization.dissolved {
+                continue;
+            }
+            let actual = organization
+                .capacities
+                .iter()
+                .filter(|(key, _)| key == "operating")
+                .try_fold(0u64, |sum, (_, value)| sum.checked_add(*value))
+                .ok_or(WorldError::Overflow)?;
+            check(actual == *expected)?;
         }
 
         // No split artifact may exist without its receipt.

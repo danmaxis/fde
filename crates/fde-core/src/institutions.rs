@@ -300,14 +300,13 @@ impl Organization {
         {
             return Err("invalid organization".into());
         }
-        if self
+        if self.members.windows(2).any(|w| {
+            (w[0].person, w[0].joined, w[0].left.is_none())
+                >= (w[1].person, w[1].joined, w[1].left.is_none())
+        }) || self
             .members
-            .windows(2)
-            .any(|w| (w[0].person, w[0].joined) >= (w[1].person, w[1].joined))
-            || self
-                .members
-                .iter()
-                .any(|m| m.left.is_some_and(|left| left < m.joined))
+            .iter()
+            .any(|m| m.left.is_some_and(|left| left < m.joined))
             || self
                 .members
                 .windows(2)
@@ -348,10 +347,9 @@ impl Organization {
         }
         for pair in self.members.windows(2) {
             if pair[0].person == pair[1].person
-                && (pair[0].left.is_none_or(|left| left > pair[1].joined)
-                    || pair[0].joined == pair[1].joined)
+                && pair[0].left.is_none_or(|left| left > pair[1].joined)
             {
-                return Err("membership history overlaps or has duplicate join tick".into());
+                return Err("membership history overlaps or has duplicate open row".into());
             }
         }
         for o in &self.offices {
@@ -423,7 +421,8 @@ impl Organization {
             joined: t,
             left: None,
         });
-        self.members.sort_by_key(|m| (m.person, m.joined));
+        self.members
+            .sort_by_key(|m| (m.person, m.joined, m.left.is_none()));
         Ok(())
     }
     pub fn leave_member(&mut self, p: PersonId, t: Tick) -> Result<(), String> {
@@ -1509,6 +1508,19 @@ impl Institutions {
         Ok(())
     }
     pub fn split(&mut self, request: SplitRequest) -> Result<TransformationResult, String> {
+        self.split_with_capacity(request, 0)
+    }
+
+    /// Split that also moves `moved_capacity` of the source's "operating"
+    /// capacity to the target (conserved; zero keeps the previous behavior).
+    /// The moved amount and the source remainder must both reach
+    /// `request.minimum_capacity`; `request.capacity` is the source's current
+    /// operating capacity.
+    pub fn split_with_capacity(
+        &mut self,
+        request: SplitRequest,
+        moved_capacity: u64,
+    ) -> Result<TransformationResult, String> {
         let SplitRequest {
             source,
             target,
@@ -1626,8 +1638,31 @@ impl Institutions {
         {
             return Err("split member holds an office retained by source".into());
         }
+        if moved_capacity > 0 {
+            let remainder = capacity
+                .checked_sub(moved_capacity)
+                .ok_or("split moves more capacity than the source holds")?;
+            if moved_capacity < minimum_capacity || remainder < minimum_capacity {
+                return Err("split capacity below the minimum operating capacity".into());
+            }
+            let operating = next
+                .organizations
+                .get_mut(&source)
+                .unwrap()
+                .capacities
+                .iter_mut()
+                .find(|(key, _)| key == "operating")
+                .ok_or("source has no operating capacity")?;
+            if operating.1 != capacity {
+                return Err("split capacity does not match the source".into());
+            }
+            operating.1 = remainder;
+        }
         let mut dst = Organization::new(target, name, target_governance.clone())?;
         dst.lifecycle_mode = LifecycleMode::Dynamic;
+        if moved_capacity > 0 {
+            dst.capacities.push(("operating".into(), moved_capacity));
+        }
         dst.charter = src.charter.clone();
         dst.legitimacy = src.legitimacy;
         dst.cohesion = src.cohesion;
@@ -1706,7 +1741,8 @@ impl Institutions {
                 .ok_or("insufficient stock")?;
             dst.resources.push((*resource, *amount));
         }
-        dst.members.sort_by_key(|m| (m.person, m.joined));
+        dst.members
+            .sort_by_key(|m| (m.person, m.joined, m.left.is_none()));
         dst.offices.sort_by_key(|o| o.id);
         dst.assets.sort();
         dst.contracts.sort();
@@ -1906,7 +1942,9 @@ impl Institutions {
                 left: None,
             });
         }
-        target_org.members.sort_by_key(|m| (m.person, m.joined));
+        target_org
+            .members
+            .sort_by_key(|m| (m.person, m.joined, m.left.is_none()));
         for (person, weight) in &src.board_weights {
             if !target_org.board_weights.iter().any(|x| x.0 == *person) {
                 target_org.board_weights.push((*person, *weight));

@@ -1814,6 +1814,15 @@ impl World {
                 Err(WorldError::ConflictingInput)
             };
         }
+        // An id already used by a recorded native confirmation is taken
+        // (mirror of the native side's legal-order-id rejection).
+        if self
+            .native_confirmations
+            .iter()
+            .any(|receipt| receipt.input.input_id == input.input_id)
+        {
+            return Err(WorldError::ConflictingInput);
+        }
         self.transaction(|candidate| {
             if input.input_id.trim().is_empty()
                 || input.source.trim().is_empty()
