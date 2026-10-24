@@ -2,19 +2,52 @@
 
 **Status**: in progress — G08 is not accepted.
 
+## Legal staffing continuation after `5dfe147`
+
+Sonnet 5.5 constructed a regression using the real World case fixture and a
+cost-free operation occupying both court members. The coordinator applied it
+and observed **0 passed, 1 failed** at the intended assertion: an Investigating
+transition accepted while all members were operating. Idle-control advancement
+and operation occupancy checks passed before the failing assertion. Evidence:
+`/tmp/opencode/fde-legal-operation-red.log`.
+
+A bounded correction excludes active operation participants using the existing
+`is_operating` predicate. All **29 world_cases tests passed**, including atomic
+rejection and advancement after the operation ends. Coordinator full verification
+passed: **552 workspace tests, 522 core-only tests, one selected release
+regression**, formatting, strict Clippy and dependency boundary audit. Source
+and test checksums remained unchanged. Evidence:
+`/tmp/opencode/fde-legal-operation-green.log`,
+`/tmp/opencode/fde-legal-operation-verify.log`,
+`/tmp/opencode/fde-legal-operation-release.log`,
+`/tmp/opencode/fde-legal-operation.sha256`.
+Changed files are `world/cases.rs`, `tests/world_cases.rs` and this tracker.
+This does not resolve reverse-direction operation admission against
+anonymous legal staffing slots, cross-stage legal pool sharing, or personal
+activity/pending/native-request occupancy. No named legal assignments or new
+snapshot contract are inferred. G08-A1 remains open.
+
 ## Current continuation after `1b7f6c8`
 
 The coordinator reconciled Claude Code's newer L4 corrections and O1/O2 work
 instead of reapplying the old correction packet. Delegation now uses
 `claude -p --model sonnet`; the CLI reported `claude-sonnet-5-5`, as requested
 by the user. Sonnet constructs patches; the coordinator applies, reviews and
-executes them. No new push is authorized.
+executes them. The user subsequently authorized publication to `origin/master`.
+Initial fetch authentication attempts failed. The user supplied `.forgejo_token`
+and clarified it is dotenv-formatted; parsing its token value allowed fetch and
+non-force publication. No remote-only commits or incoming diff were present.
+Remote `refs/heads/master` was independently confirmed via `ls-remote` as
+`5dfe147366ead12b55c59bc28b61051cdfab6a31`. Credentials were used ephemerally,
+not printed or persisted in Git configuration. The new legal correction was
+not included in that publication.
 
 Baseline `scripts/verify.sh`: **547 workspace and 517 core-only tests passed**,
 plus formatting, strict Clippy and dependency audit. Evidence:
 `/tmp/opencode/fde-o2-coordinator-baseline.log`.
 
-Two bounded changes are under final verification:
+Two bounded changes completed final verification and were committed as
+`950f37e` and `76ca77a` (evidence recorded by `5dfe147`):
 
 - **Conflict provenance:** a new regression observed **0 passed, 1 failed**:
   deleting conflict receipts allowed changing Justice's outcome while retaining
