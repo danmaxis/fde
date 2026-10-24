@@ -19,6 +19,7 @@ Verified G08-L4b-9 implementation: `315769a` (explicit Denied/Downgraded split o
 Verified G08-L4b-10 closure: composed L4 lifecycle and same-tick membership rows (see L4b-10 evidence below).
 G08-L4 reaccepted after the R1–R8 and formation available-stock correction packet
 (see "Correction packet final verification" below). G08 as a whole is not accepted.
+Verified G08-L4b-11: recorded resource/infrastructure split denials (see L4b-11 evidence below).
 Current World snapshot schema: **3**.
 Publication through `3b06a8b` succeeded after the credential retry. The local
 `origin/master` tracking ref still points to that commit; no new fetch or push
@@ -229,9 +230,8 @@ matches replayed available balances at every ledger boundary. Recorded notes:
 - R4 measures `required_available` on the moved accounts only (as formation does),
   while merge measures source plus successor; a plain split moving a thin account
   is rejected even from a rich source.
-- `attempt_split` with insufficient available maintenance stock returns
-  `Err(InvalidConfiguration)` rather than recording a denial; spec 04 asks for a
-  recorded `TransformationDenied` with cause. Open follow-up, not claimed by L4b-9.
+- `attempt_split` with insufficient available maintenance stock returned
+  `Err(InvalidConfiguration)` rather than recording a denial; closed by L4b-11.
 - Snapshots saved by the unpublished `4ac3910` code are not all loadable: legacy
   merge entries re-serialized with explicit `0`/`null` capacity witnesses, and
   applied plain splits of reserved-only maintenance stock, are now rejected. No
@@ -261,6 +261,7 @@ matches replayed available balances at every ledger boundary. Recorded notes:
 | G08-L4b-6 | Verified slice | Receipted plain-member group departures; group leader/authorizer/voters still block; groups cannot be emptied; legacy witnesses derived. |
 | G08-L4b-8 | Verified slice | Formation from an existing organization; `FormationEvidence`; `formed_from` marker; capacity and required-available viability. Formation from scratch is a recorded non-claim. |
 | G08-L4b-9 | Verified slice | Opt-in `attempt_split` with `DowngradeGroup`; recorded denial causes and downgrade to an L4a internal group; existing entry points unchanged. |
+| G08-L4b-11 | Verified slice | `attempt_split` records Denied(InsufficientCapacity / InsufficientResources); `requested_capacity` witness derived for legacy receipts; refusal accounts must have been source-owned. |
 | G08-L4b-10 | Verified slice | Composed I06 closure test in one World with tamper checks; membership row key includes `left`, identical zero-length rows may repeat. |
 | G08-O1 | Pending | Execute operational actions using actual local accounts and eligible personnel, authority, vehicle/facility/schedule bottlenecks. Assessment must not spend resources; successful execution must pay actual costs. |
 | G08-O2 | Pending | Compose strategic conflicts with validated achievable capacity and real resource costs for both parties. Test insufficient-funds rollback, capability limits and duplicate resolution. |
@@ -1441,6 +1442,46 @@ organizations are trusted; group leaders/authorizers/voters cannot depart throug
 a split; bootstrap groups are shape-checked only; the `observed_at` window and
 intra-tick input log are deferred to G07. `docs/domain-acceptance.md` remains the
 unchanged requirements catalogue (I06).
+
+### G08-L4b-11 packet and coordinator acceptance evidence
+
+Spec 04 asks for unsupported splits to be recorded with a cause. `SplitDenial`
+gains `InsufficientCapacity` and `InsufficientResources`, recorded only by the
+opt-in `World::attempt_split` after every hard precheck, in the order FixedMode >
+InternalOnly/Downgraded > InsufficientSupport > InsufficientCapacity >
+InsufficientResources. Existing entry points keep `Err(InvalidConfiguration)` with
+a byte-equal World. `SplitReceipt.requested_capacity` is always serialized; a
+receipt without the field is legacy and derives it on load (Split ->
+`moved_capacity`, refusals -> 0); explicit null is a decode error. Ingress: applied
+splits require `requested_capacity == moved_capacity`; capacity denials are
+re-derived from `source_capacity_before` (checked against the source capacity at
+the receipt, rebuilt by undoing later hops; fails closed behind a legacy journal
+entry), `requested_capacity` and the snapshot minimum; resource denials replay
+available balances at `ledger_boundary` under the snapshot policy;
+`source_capacity_before` is zero for every other cause; every refusal's
+`request.accounts` must have been owned by the source at the receipt (all five
+causes).
+
+Observed red: compile red (15 diagnostics). Log:
+`/tmp/opencode/fde-l4b11-coordinator-red.log`. The coordinator added a type alias
+in the test file for a clippy `type_complexity` lint (no assertion change).
+Independent review: ACCEPT with one SHOULD-FIX (a resource denial could name a
+person-owned, nonexistent or foreign account). Regression observed **8 passed, 1
+failed** (three forgeries accepted). Log: `/tmp/opencode/fde-l4b11-review-red.log`.
+Fixed with an owner-at-receipt replay through later hops' `old_owners`.
+Regression tests also cover capacity denials followed by a merge into, and
+dissolution of, the source, and a same-tick denial after an applied split.
+
+Changed files: `world/split.rs`, `tests/world_split_viability_outcomes.rs` (9 tests).
+
+Final coordinator verification: `TMPDIR=/tmp/opencode bash scripts/verify.sh` exit
+0, **968 tests passed, zero failures**. Log:
+`/tmp/opencode/fde-l4b11-final-verification.log`.
+
+Known limits: `requested_capacity` on Fixed/InternalOnly/Support refusals is not
+verifiable (it cannot change the derived cause); other refusal request fields
+beyond accounts carry the earlier trusted-request limits; formation shortfalls
+still return `Err` (no opt-in formation attempt API).
 
 ## Baseline verification (historical)
 
