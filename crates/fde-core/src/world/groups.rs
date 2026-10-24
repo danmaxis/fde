@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use fde_types::{OrganizationId, PersonId, Tick};
 
-use super::{World, WorldError};
+use super::{SplitOutcome, World, WorldError};
 use crate::{
     institutions::{
         Authorization, AuthorizationRequest, GovernancePolicy, InternalGroupRequest, LifecycleMode,
@@ -39,6 +39,11 @@ pub struct InternalGroupReceipt {
     pub rules_revision: u64,
     pub authorization_request: AuthorizationRequest,
     pub authorization: Authorization,
+    /// `split_receipts.len()` when the group was created; orders a same-tick
+    /// creation against splits. Legacy receipts omit it (0, valid only when
+    /// the group predates every split).
+    #[serde(default)]
+    pub existing_split_receipts: u64,
 }
 
 impl World {
@@ -145,6 +150,8 @@ impl World {
                 rules_revision: world.rules_revision,
                 authorization_request,
                 authorization,
+                existing_split_receipts: u64::try_from(world.split_receipts.len())
+                    .map_err(|_| WorldError::Overflow)?,
             };
             let marker = receipt_marker(&receipt)?;
             world
@@ -173,6 +180,7 @@ impl World {
 
     pub(super) fn validate_internal_groups(&self) -> Result<(), WorldError> {
         let mut global = std::collections::BTreeMap::<u64, String>::new();
+        let mut receipts = std::collections::BTreeMap::<u64, InternalGroupReceipt>::new();
         for marker in self
             .institutions
             .history
@@ -180,10 +188,13 @@ impl World {
             .filter(|entry| entry.starts_with(RECEIPT_PREFIX))
         {
             let (receipt, canonical) = parse_receipt_marker(marker)?;
-            if global.insert(receipt.id, canonical).is_some() {
+            let id = receipt.id;
+            if global.insert(id, canonical).is_some() {
                 return Err(WorldError::InvalidReference);
             }
+            receipts.insert(id, receipt);
         }
+        let final_members = self.replay_group_departures(&receipts)?;
 
         let mut local_ids = std::collections::BTreeSet::new();
         for (id, group) in &self.institutions.internal_groups {
@@ -198,6 +209,7 @@ impl World {
                     return Err(WorldError::InvalidReference);
                 }
             }
+            self.group_departure_history_matches(group, local.is_none())?;
             let Some((receipt, canonical)) = local else {
                 continue; // Bootstrap groups predate World-authored markers.
             };
@@ -205,7 +217,7 @@ impl World {
                 || global.get(id) != Some(&canonical)
                 || receipt.id != *id
                 || receipt.name != group.name
-                || receipt.members != group.members
+                || final_members.get(id) != Some(&group.members)
                 || !creation_history_matches_receipt(group, &receipt, &canonical)
                 || receipt.created_at > self.tick
                 || receipt.authorization_request.tick != receipt.created_at
@@ -267,6 +279,7 @@ fn receipt_membership_is_valid(world: &World, receipt: &InternalGroupReceipt) ->
             *person,
             receipt.created_at,
             receipt.lifecycle_sequence,
+            usize::try_from(receipt.existing_split_receipts).ok(),
         ) && world
             .group_person_availability(*person, receipt.id, receipt.created_at)
             .is_some_and(|(alive, _)| alive)
@@ -276,6 +289,7 @@ fn receipt_membership_is_valid(world: &World, receipt: &InternalGroupReceipt) ->
         receipt.authorization_request.actor,
         receipt.created_at,
         receipt.lifecycle_sequence,
+        None,
     ) && person_available_at_phase(world, receipt, receipt.authorization_request.actor)
         && receipt
             .authorization_request
@@ -300,6 +314,7 @@ fn member_at_lifecycle_phase(
     person: fde_types::PersonId,
     tick: Tick,
     sequence: u64,
+    split_floor: Option<usize>,
 ) -> bool {
     let Some(org) = world.institutions.organizations.get(&organization) else {
         return false;
@@ -323,9 +338,22 @@ fn member_at_lifecycle_phase(
                 None => true,
                 Some(left) if left > tick => true,
                 Some(left) if left < tick => false,
-                Some(_) => world.lifecycle_journal.iter().any(|entry| {
-                    entry.source == organization && entry.tick == tick && entry.sequence > sequence
-                }),
+                Some(_) => {
+                    world.lifecycle_journal.iter().any(|entry| {
+                        entry.source == organization
+                            && entry.tick == tick
+                            && entry.sequence > sequence
+                    }) || split_floor.is_some_and(|floor| {
+                        // Closed by a split positioned after the creation.
+                        world.split_receipts.iter().skip(floor).any(|split| {
+                            split.outcome == SplitOutcome::Split
+                                && split.request.source == organization
+                                && split.request.tick == tick
+                                && split.lifecycle_sequence >= sequence
+                                && split.request.members.contains(&person)
+                        })
+                    })
+                }
             };
             joined && not_left
         })
@@ -350,6 +378,7 @@ fn authorization_matches_governance(world: &World, receipt: &InternalGroupReceip
         request.actor,
         receipt.created_at,
         receipt.lifecycle_sequence,
+        None,
     );
     let actor_is_available =
         actor_is_member && person_available_at_phase(world, receipt, request.actor);
@@ -450,6 +479,7 @@ fn council_ballots_at_phase(world: &World, receipt: &InternalGroupReceipt) -> (u
                 *person,
                 receipt.created_at,
                 receipt.lifecycle_sequence,
+                None,
             )
             || !person_available_at_phase(world, receipt, *person)
         {
@@ -484,6 +514,7 @@ fn board_ballots_at_phase(world: &World, receipt: &InternalGroupReceipt) -> (u64
                 *person,
                 receipt.created_at,
                 receipt.lifecycle_sequence,
+                None,
             )
             || !person_available_at_phase(world, receipt, *person)
             || parent
@@ -592,4 +623,226 @@ fn resolve_parent_after_lifecycle(
         }
     }
     Ok(parent)
+}
+
+/// Rewrite legacy receipt markers (written before `existing_split_receipts`)
+/// to the canonical encoding with a derived witness: the leading split
+/// receipts that precede the group (earlier tick, or same tick with a lower
+/// lifecycle sequence). Same-tick ambiguity reads as "group first"; legacy
+/// splits recorded no departures, so membership outcomes cannot differ. Only
+/// an exact legacy re-encoding is accepted; anything else is left untouched
+/// and fails the canonical comparison.
+pub(super) fn normalize_legacy_markers(history: &mut [String], splits: &[super::SplitReceipt]) {
+    for entry in history {
+        let Some(json) = entry.strip_prefix(RECEIPT_PREFIX) else {
+            continue;
+        };
+        let Ok(mut receipt) = serde_json::from_str::<InternalGroupReceipt>(json) else {
+            continue;
+        };
+        let derived = splits
+            .iter()
+            .take_while(|split| {
+                split.request.tick < receipt.created_at
+                    || (split.request.tick == receipt.created_at
+                        && split.lifecycle_sequence < receipt.lifecycle_sequence)
+            })
+            .count();
+        let Ok(derived) = u64::try_from(derived) else {
+            continue;
+        };
+        receipt.existing_split_receipts = derived;
+        let Ok(canonical) = receipt_marker(&receipt) else {
+            continue;
+        };
+        let legacy = canonical
+            .strip_suffix(&format!(",\"existing_split_receipts\":{derived}}}"))
+            .map(|prefix| format!("{prefix}}}"));
+        if legacy.as_deref() == Some(entry.as_str()) {
+            *entry = canonical;
+        }
+    }
+}
+
+fn group_parent_before_split(
+    world: &World,
+    id: u64,
+    receipt: &InternalGroupReceipt,
+    split_sequence: u64,
+) -> OrganizationId {
+    let mut parent = receipt.parent;
+    for entry in &world.lifecycle_journal {
+        if entry.sequence > receipt.lifecycle_sequence
+            && entry.sequence <= split_sequence
+            && entry.existing_internal_group_ids.contains(&id)
+            && entry.source == parent
+        {
+            parent = entry.successor;
+        }
+    }
+    parent
+}
+
+fn strictly_ascending<T: Ord>(items: &[T]) -> bool {
+    items.windows(2).all(|pair| pair[0] < pair[1])
+}
+
+impl World {
+    /// Replay split departures over every World-authored group and check the
+    /// receipts' recorded `group_departures` against the replay. Returns each
+    /// receipted group's expected current members.
+    fn replay_group_departures(
+        &self,
+        receipts: &std::collections::BTreeMap<u64, InternalGroupReceipt>,
+    ) -> Result<std::collections::BTreeMap<u64, Vec<PersonId>>, WorldError> {
+        let invalid = || WorldError::InvalidReference;
+        let splits = &self.split_receipts;
+        let mut expected: Vec<std::collections::BTreeMap<u64, Vec<PersonId>>> =
+            vec![std::collections::BTreeMap::new(); splits.len()];
+        let mut finals = std::collections::BTreeMap::new();
+        for (id, receipt) in receipts {
+            if !self.institutions.internal_groups.contains_key(id) {
+                continue;
+            }
+            let floor = usize::try_from(receipt.existing_split_receipts).map_err(|_| invalid())?;
+            if floor > splits.len() {
+                return Err(invalid());
+            }
+            for (index, split) in splits.iter().enumerate() {
+                let ordered = if index < floor {
+                    split.request.tick <= receipt.created_at
+                        && split.lifecycle_sequence <= receipt.lifecycle_sequence
+                } else {
+                    split.request.tick >= receipt.created_at
+                        && split.lifecycle_sequence >= receipt.lifecycle_sequence
+                };
+                if !ordered {
+                    return Err(invalid());
+                }
+            }
+            let mut members = receipt.members.clone();
+            for (index, split) in splits.iter().enumerate().skip(floor) {
+                if split.outcome != SplitOutcome::Split
+                    || group_parent_before_split(self, *id, receipt, split.lifecycle_sequence)
+                        != split.request.source
+                {
+                    continue;
+                }
+                let departed: Vec<PersonId> = members
+                    .iter()
+                    .filter(|person| split.request.members.contains(person))
+                    .copied()
+                    .collect();
+                if departed.is_empty() {
+                    continue;
+                }
+                // Leader, authorizer and voters pin the historical receipt.
+                let request = &receipt.authorization_request;
+                if departed.iter().any(|person| {
+                    *person == receipt.leader
+                        || *person == request.actor
+                        || request.votes.iter().any(|(voter, _, _)| voter == person)
+                }) {
+                    return Err(invalid());
+                }
+                members.retain(|person| !departed.contains(person));
+                if members.is_empty() {
+                    return Err(invalid());
+                }
+                expected[index].insert(*id, departed);
+            }
+            finals.insert(*id, members);
+        }
+        for (index, split) in splits.iter().enumerate() {
+            let recorded = &split.group_departures;
+            if split.outcome != SplitOutcome::Split && !recorded.is_empty() {
+                return Err(invalid());
+            }
+            let ids: Vec<u64> = recorded.iter().map(|(id, _)| *id).collect();
+            if !strictly_ascending(&ids) {
+                return Err(invalid());
+            }
+            for (id, people) in recorded {
+                if people.is_empty() || !strictly_ascending(people) {
+                    return Err(invalid());
+                }
+                let group = self
+                    .institutions
+                    .internal_groups
+                    .get(id)
+                    .ok_or_else(invalid)?;
+                if receipts.contains_key(id) {
+                    if expected[index].get(id) != Some(people) {
+                        return Err(invalid());
+                    }
+                } else if people.iter().any(|person| {
+                    !split.request.members.contains(person) || group.members.contains(person)
+                }) {
+                    // Bootstrap group: only the shape of the claim is known.
+                    return Err(invalid());
+                }
+            }
+            for (id, people) in &expected[index] {
+                if !recorded.iter().any(|(rid, rp)| rid == id && rp == people) {
+                    return Err(invalid());
+                }
+            }
+        }
+        Ok(finals)
+    }
+
+    /// A group's `member_left_split` history must match the recorded
+    /// departures exactly (World-authored groups) or cover them (bootstrap
+    /// groups, whose pre-L4b-6 departures were not receipted).
+    fn group_departure_history_matches(
+        &self,
+        group: &crate::institutions::InternalGroup,
+        bootstrap: bool,
+    ) -> Result<(), WorldError> {
+        let mut actual: Vec<&str> = group
+            .history
+            .iter()
+            .filter(|entry| entry.starts_with("member_left_split:"))
+            .map(String::as_str)
+            .collect();
+        actual.sort_unstable();
+        let mut recorded: Vec<String> = self
+            .split_receipts
+            .iter()
+            .flat_map(|split| {
+                split
+                    .group_departures
+                    .iter()
+                    .filter(|(id, _)| *id == group.id)
+                    .flat_map(move |(_, people)| {
+                        people.iter().map(move |person| {
+                            format!(
+                                "member_left_split:{}:{}",
+                                person.0,
+                                split.request.tick.get()
+                            )
+                        })
+                    })
+            })
+            .collect();
+        recorded.sort_unstable();
+        let ok = if bootstrap {
+            let mut remaining = actual;
+            recorded.iter().all(|entry| {
+                remaining
+                    .iter()
+                    .position(|candidate| *candidate == entry.as_str())
+                    .map(|at| remaining.remove(at))
+                    .is_some()
+            })
+        } else {
+            actual.len() == recorded.len()
+                && actual.iter().zip(&recorded).all(|(a, b)| *a == b.as_str())
+        };
+        if ok {
+            Ok(())
+        } else {
+            Err(WorldError::InvalidReference)
+        }
+    }
 }

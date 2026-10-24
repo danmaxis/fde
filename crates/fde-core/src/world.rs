@@ -163,6 +163,10 @@ fn explicit_group_ids<'de, D: Deserializer<'de>>(
 impl<'de> Deserialize<'de> for World {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let mut wire = WorldWire::deserialize(deserializer)?;
+        groups::normalize_legacy_markers(&mut wire.institutions.history, &wire.split_receipts);
+        for group in wire.institutions.internal_groups.values_mut() {
+            groups::normalize_legacy_markers(&mut group.history, &wire.split_receipts);
+        }
         let has_group_receipts = wire
             .institutions
             .history

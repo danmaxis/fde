@@ -5,8 +5,8 @@
 //!
 //! Assets and contract labels move only when named in `SplitHoldings`. This
 //! slice deliberately excludes formation from
-//! scratch, native confirmation, receipted group departures, case-linked or
-//! suspended office moves, and accounts that other stores bind.
+//! scratch and accounts that other stores bind. Plain internal-group members
+//! may leave their group with the split (receipted as `group_departures`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -110,6 +110,11 @@ pub struct SplitReceipt {
     /// Source-namespace contract labels moved to the target, ascending.
     #[serde(default)]
     pub moved_contract_labels: Vec<String>,
+    /// Plain internal-group members who left their group because they moved,
+    /// as `(group id, ascending people)` ascending by group id; empty when
+    /// denied or when no group member moved (legacy receipts load as empty).
+    #[serde(default)]
+    pub group_departures: Vec<(u64, Vec<PersonId>)>,
 }
 
 /// What a split moves besides members, accounts and offices.
@@ -291,8 +296,9 @@ impl World {
                 return Err(WorldError::InvalidConfiguration);
             }
 
-            // Members of a World-authored internal-group receipt of the
-            // source cannot depart: the receipt pins its member list.
+            // The leader, authorizer and voters of a World-authored
+            // internal-group receipt of the source cannot depart: the receipt
+            // is re-derived from them. Plain members may.
             if world
                 .group_receipt_people(request.source)?
                 .iter()
@@ -348,6 +354,7 @@ impl World {
                 moved_assets: Vec::new(),
                 moved_asset_labels: Vec::new(),
                 moved_contract_labels: Vec::new(),
+                group_departures: Vec::new(),
             };
             if source.lifecycle_mode == LifecycleMode::InternalOnly {
                 world.split_receipts.push(receipt.clone());
@@ -358,6 +365,26 @@ impl World {
                 strictly_ascending(&holdings.assets)
                     && strictly_ascending(&holdings.contract_labels),
             )?;
+
+            // Plain members of the source's internal groups leave them; a
+            // group is never emptied.
+            let mut group_departures = Vec::new();
+            for (id, group) in &world.institutions.internal_groups {
+                if group.parent != request.source {
+                    continue;
+                }
+                let departed: Vec<PersonId> = group
+                    .members
+                    .iter()
+                    .filter(|person| request.members.contains(person))
+                    .copied()
+                    .collect();
+                if departed.is_empty() {
+                    continue;
+                }
+                check(departed.len() < group.members.len())?;
+                group_departures.push((*id, departed));
+            }
 
             // Dynamic source: offices.
             for office_id in &request.offices {
@@ -513,6 +540,7 @@ impl World {
             receipt.moved_assets = holdings.assets;
             receipt.moved_asset_labels = moved_asset_labels;
             receipt.moved_contract_labels = holdings.contract_labels;
+            receipt.group_departures = group_departures;
             receipt.old_owners = old_owners;
             receipt.moved_resources = moved_resources;
             receipt.moved_board_weights = source
@@ -526,9 +554,9 @@ impl World {
         })
     }
 
-    /// People named by World-authored internal-group receipts whose parent is
-    /// (or currently resolves to) `organization`: members, leader, authorizer
-    /// and voters.
+    /// People pinned by World-authored internal-group receipts whose parent is
+    /// (or currently resolves to) `organization`: leader, authorizer and
+    /// voters. Plain members are not pinned.
     fn group_receipt_people(
         &self,
         organization: OrganizationId,
@@ -548,7 +576,6 @@ impl World {
                 .get(&receipt.id)
                 .map(|group| group.parent);
             if receipt.parent == organization || current_parent == Some(organization) {
-                people.extend(receipt.members.iter().copied());
                 people.insert(receipt.leader);
                 people.insert(receipt.authorization_request.actor);
                 people.extend(
@@ -787,7 +814,8 @@ impl World {
                             && receipt.moved_contract_labels.is_empty()
                             && receipt.old_owners.is_empty()
                             && receipt.moved_resources.is_empty()
-                            && receipt.moved_board_weights.is_empty(),
+                            && receipt.moved_board_weights.is_empty()
+                            && receipt.group_departures.is_empty(),
                     )?;
                 }
                 SplitOutcome::Split => {
