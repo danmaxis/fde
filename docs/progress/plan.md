@@ -20,7 +20,8 @@ Verified G08-L4b-10 closure: composed L4 lifecycle and same-tick membership rows
 G08-L4 reaccepted after the R1–R8 and formation available-stock correction packet
 (see "Correction packet final verification" below). G08 as a whole is not accepted.
 Verified G08-L4b-11: `6e78d96` (recorded resource/infrastructure split denials).
-Verified G08-O1a: operational configuration and read-only assessment (see O1a evidence below).
+Verified G08-O1a: `4ee547f` (operational configuration and read-only assessment).
+Verified G08-O1b: atomic costed operation execution with occupancy (see O1b evidence below).
 Current World snapshot schema: **3**.
 Publication through `3b06a8b` succeeded after the credential retry. The local
 `origin/master` tracking ref still points to that commit; no new fetch or push
@@ -266,7 +267,8 @@ matches replayed available balances at every ledger boundary. Recorded notes:
 | G08-L4b-10 | Verified slice | Composed I06 closure test in one World with tamper checks; membership row key includes `left`, identical zero-length rows may repeat. |
 | G08-O1 | In progress — partial | Execute operational actions using actual local accounts and eligible personnel, authority, vehicle/facility/schedule bottlenecks. Assessment must not spend resources; successful execution must pay actual costs. |
 | G08-O1a | Verified slice | Versioned operational configuration (templates, asset roles, schedule slots) and pure `assess_operation` with per-bottleneck limits. Execution not yet implemented. |
-| G08-O1b..e | Planned | b asset/schedule bookings; c atomic costed execution with WORLD receipts; d duration/interruption; e environment capability input. |
+| G08-O1b | Verified slice | `execute_operation` revalidates selection and capacity, pays count × per-operation costs from available stock through ledger-linked WORLD receipts, idempotent input, occupancy of people/assets/slots until `ends_at`. |
+| G08-O1c..d | Planned | c duration/interruption and cross-store busy interactions; d environment capability input. (Re-sliced: bookings were folded into O1b.) |
 | G08-O2 | Pending | Compose strategic conflicts with validated achievable capacity and real resource costs for both parties. Test insufficient-funds rollback, capability limits and duplicate resolution. |
 | G08-A1 | Blocked by remaining G08 items | Independent integrated review, complete acceptance-catalogue audit, and coordinator full verification before accepting G08. |
 
@@ -1527,6 +1529,51 @@ and suspended office holders still count as personnel; potential saturates at
 `u32::MAX` when one tiny cost is the only limit; historical snapshots are checked
 structurally, current configuration against current assets/organizations/resources
 (assets are never deleted, organizations only flagged dissolved).
+
+### G08-O1b packet and coordinator acceptance evidence
+
+`OperationRequest`/`OperationReceipt` and `World::execute_operation`,
+`World::operation_receipts` (JSON `operation_receipts`, serde default). Input
+identity is checked first (identical replay returns the original receipt;
+otherwise `ConflictingInput`). Execution revalidates tick, template, organization,
+accounts, authority, personnel (exactly count × requirement, eligible and idle),
+assets (owned now, with a required role; supersets allowed and occupied), and
+count <= the current assessed potential, then pays count × per-operation costs
+from available stock in ascending account order through
+`Economy::execute_costs` (op `consume`, Sink, cause `operation:{sequence}`), all
+in one transaction. Active receipts occupy their people and assets for
+`[tick, ends_at)` and consume schedule slots by count; assessment accounts for
+them. Ingress: dense sequences, unique inputs, template equals the snapshot in
+force, `ends_at`, cost totals, exact cost-line ↔ ledger-entry correspondence,
+every operation payment (consume/Sink/`operation:{n}`) owned by one receipt,
+account ownership at the ledger, asset ownership at the receipt, no overlapping
+occupancy, schedule limits.
+
+Observed red: compile red (32 diagnostics). Log:
+`/tmp/opencode/fde-o1b-coordinator-red.log`. The production worker stopped on a
+fixture defect (schedule test gave a role to a nonexistent asset, rejected by the
+O1a rule); the coordinator added the asset to that fixture and removed an unused
+`mut`. No assertion changed. Independent review held for one SHOULD-FIX: a forged
+`ledger_ids[0] = 0` panicked ingress (subtraction overflow). Regressions observed
+**8 passed, 2 failed** (that panic, and a host ledger entry whose free-form cause
+starts with `operation:` being rejected as an orphan payment). Log:
+`/tmp/opencode/fde-o1b-review-red.log`. Fixed with checked/saturating arithmetic
+and an exact operation-payment predicate.
+
+Changed files: `world.rs`, `world/operations.rs`,
+`tests/world_operations_execution.rs` (10 tests).
+
+Final coordinator verification: `TMPDIR=/tmp/opencode bash scripts/verify.sh` exit
+0, **1012 tests passed, zero failures**. Log:
+`/tmp/opencode/fde-o1b-final-verification.log`.
+
+Known limits: participant liveness/detention/idleness and organization authority
+at the receipt are trusted at ingress (no stored history; execution checks them);
+same-tick membership changes are accepted in either order; for zero-cost
+templates asset ownership is tick-only; request accounts without a cost line are
+not ownership-checked; the first-fit account split is not re-derived; personal
+actions, transfers, leaves and dissolution are not yet blocked during an active
+operation (O1c).
 
 ## Baseline verification (historical)
 
