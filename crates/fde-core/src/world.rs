@@ -42,7 +42,10 @@ pub use movement::{
 };
 pub use native::{NativeConfirmationInput, NativeConfirmationReceipt};
 pub use rules::RulesSnapshot;
-pub use split::{OrganizationSplitRequest, SplitDenial, SplitHoldings, SplitOutcome, SplitReceipt};
+pub use split::{
+    FormationEvidence, OrganizationSplitRequest, SplitDenial, SplitHoldings, SplitOutcome,
+    SplitReceipt,
+};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum WorldError {

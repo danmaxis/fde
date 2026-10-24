@@ -115,6 +115,20 @@ pub struct SplitReceipt {
     /// denied or when no group member moved (legacy receipts load as empty).
     #[serde(default)]
     pub group_departures: Vec<(u64, Vec<PersonId>)>,
+    /// Present iff this split formed a governed organization (L4b-8); legacy
+    /// receipts load as None.
+    #[serde(default)]
+    pub formation: Option<FormationEvidence>,
+}
+
+/// Evidence of a governed formation, derived by the World and re-derived on
+/// ingress; never caller-supplied support.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct FormationEvidence {
+    /// Nonempty, trimmed, no control characters.
+    pub charter: String,
+    /// Equals the receipt's `moved_resources`.
+    pub resource_support: Vec<(ResourceId, Quantity)>,
 }
 
 /// What a split moves besides members, accounts and offices.
@@ -223,6 +237,31 @@ impl World {
         &mut self,
         request: OrganizationSplitRequest,
         holdings: SplitHoldings,
+    ) -> Result<SplitReceipt, WorldError> {
+        self.split_or_form(request, holdings, None)
+    }
+
+    /// Governed formation of a new organization from a Dynamic source: the
+    /// split flow plus formation viability on actual state. Nothing is minted;
+    /// every attribute comes from the split, the charter from the request.
+    /// An InternalOnly source records a denied receipt without formation.
+    pub fn form_organization(
+        &mut self,
+        request: OrganizationSplitRequest,
+        holdings: SplitHoldings,
+        charter: String,
+    ) -> Result<SplitReceipt, WorldError> {
+        if !valid_name(&charter) {
+            return Err(WorldError::InvalidReference);
+        }
+        self.split_or_form(request, holdings, Some(charter))
+    }
+
+    fn split_or_form(
+        &mut self,
+        request: OrganizationSplitRequest,
+        holdings: SplitHoldings,
+        charter: Option<String>,
     ) -> Result<SplitReceipt, WorldError> {
         let moved_capacity = holdings.operating_capacity;
         self.transaction(|world| {
@@ -355,6 +394,7 @@ impl World {
                 moved_asset_labels: Vec::new(),
                 moved_contract_labels: Vec::new(),
                 group_departures: Vec::new(),
+                formation: None,
             };
             if source.lifecycle_mode == LifecycleMode::InternalOnly {
                 world.split_receipts.push(receipt.clone());
@@ -458,6 +498,30 @@ impl World {
                 }
             }
 
+            if charter.is_some() {
+                // Formation viability on actual state: operating
+                // infrastructure and required AVAILABLE resources of the
+                // moved accounts.
+                if moved_capacity == 0 || moved_capacity < minimum_capacity {
+                    return Err(WorldError::InvalidConfiguration);
+                }
+                for (resource, need) in &world.lifecycle_policy.required_available {
+                    let mut available = Quantity::ZERO;
+                    for account in &request.accounts {
+                        if let Some(balance) =
+                            world.economy.accounts[account].balances.get(resource)
+                        {
+                            available = available
+                                .checked_add(balance.available)
+                                .ok_or(WorldError::Overflow)?;
+                        }
+                    }
+                    if available < *need {
+                        return Err(WorldError::InvalidConfiguration);
+                    }
+                }
+            }
+
             let old_owners: Vec<_> = request
                 .accounts
                 .iter()
@@ -530,6 +594,23 @@ impl World {
                     .ok_or(WorldError::MissingPerson(*member))?
                     .relations
                     .membership = Some(request.target);
+            }
+            if let Some(charter) = &charter {
+                let formed = world
+                    .institutions
+                    .organizations
+                    .get_mut(&request.target)
+                    .ok_or(WorldError::InvalidReference)?;
+                formed.charter = vec![charter.clone()];
+                formed.history.push(format!(
+                    "formed_from:{}:{}",
+                    request.source.0,
+                    world.tick.get()
+                ));
+                receipt.formation = Some(FormationEvidence {
+                    charter: charter.clone(),
+                    resource_support: moved_resources.clone(),
+                });
             }
 
             receipt.outcome = SplitOutcome::Split;
@@ -815,7 +896,8 @@ impl World {
                             && receipt.old_owners.is_empty()
                             && receipt.moved_resources.is_empty()
                             && receipt.moved_board_weights.is_empty()
-                            && receipt.group_departures.is_empty(),
+                            && receipt.group_departures.is_empty()
+                            && receipt.formation.is_none(),
                     )?;
                 }
                 SplitOutcome::Split => {
@@ -846,6 +928,29 @@ impl World {
                         )?;
                         tracked_capacity.insert(request.source, remainder);
                         tracked_capacity.insert(request.target, receipt.moved_capacity);
+                    }
+                    if let Some(formation) = &receipt.formation {
+                        let policy = &snapshot.lifecycle_policy;
+                        check(
+                            valid_name(&formation.charter)
+                                && formation.resource_support == receipt.moved_resources
+                                && receipt.moved_capacity > 0
+                                && receipt.moved_capacity >= policy.minimum_operating_capacity
+                                && policy.required_available.iter().all(|(resource, need)| {
+                                    receipt
+                                        .moved_resources
+                                        .iter()
+                                        .find(|(held, _)| held == resource)
+                                        .is_some_and(|(_, total)| total >= need)
+                                })
+                                && self
+                                    .institutions
+                                    .organizations
+                                    .get(&request.target)
+                                    .is_some_and(|target| {
+                                        target.charter == [formation.charter.clone()]
+                                    }),
+                        )?;
                     }
                     self.validate_applied_split(
                         index,
@@ -900,7 +1005,17 @@ impl World {
                             && receipt.request.tick == tick
                     })
                 };
-                if entry.starts_with("split_from:") {
+                if entry.starts_with("formed_from:") {
+                    let (source, tick) =
+                        marker("formed_from:").ok_or(WorldError::InvalidReference)?;
+                    check(self.split_receipts.iter().any(|receipt| {
+                        receipt.formation.is_some()
+                            && receipt.outcome == SplitOutcome::Split
+                            && receipt.request.source == source
+                            && receipt.request.target == organization.id
+                            && receipt.request.tick == tick
+                    }))?;
+                } else if entry.starts_with("split_from:") {
                     let (source, tick) =
                         marker("split_from:").ok_or(WorldError::InvalidReference)?;
                     check(applied(source, organization.id, tick))?;
@@ -979,6 +1094,8 @@ impl World {
                 .filter(|entry| **entry == marker)
                 .count()
         };
+        let formed_marker = format!("formed_from:{}:{}", request.source.0, tick.get());
+        check(count(target, formed_marker) == usize::from(receipt.formation.is_some()))?;
         check(
             target.name == request.name
                 && target.governance == request.target_governance
