@@ -2,6 +2,37 @@
 
 **Status**: in progress — G08 is not accepted.
 
+## Institutional financing and political-regime addendum
+
+At the user's request, a separate Portuguese domain proposal was added:
+[Financing, institutional incentives and political regimes](../adendo-financiamento-instituicoes-regimes.md).
+It separates institutional revenue, worker/provider remuneration, real resource
+costs and informational strategic indicators. It covers non-democratic as well
+as democratic profiles without equating financing with legal authority or
+declaring new governance variants implemented. Original documentation is unchanged.
+
+The addendum records proposed accounting/authorization rules, anti-double-counting
+semantics, arrears, earmarking, political dependency and future acceptance tests.
+Additional financing sources and political profiles are proposed extensions,
+not silent additions to G08 acceptance. No runtime/API/schema change is included.
+
+## Strategic cost indicator continuation after `cc6075c`
+
+The legal staffing correction (`4007abd`) and verification/publication tracker
+(`cc6075c`) were published to `origin/master`; `ls-remote` confirmed
+`cc6075cccb673b23e1fd148237ea1c38781cf007`.
+
+Read-only Sonnet analysis confirmed that Justice calculates `StrategicCost`
+from `LegalProfile.conflict_cost_per_power`, but World retains only the outcome.
+The profile supplies no resource/account for an additional payment. The user
+explicitly chose **an auditable informational indicator**, not an additional
+charge. Actual costs remain the operations' real input consumption; do not
+invent a second debit, resource or account policy. Regression construction is
+blocked: Sonnet 5.5 exhausted its session quota before delivering a patch.
+No indicator regression or implementation was applied. Snapshot compatibility
+and independent audit consistency must be preserved. The separate financing
+addendum above does not turn this indicator into an extra charge. G08 remains open.
+
 ## Legal staffing continuation after `5dfe147`
 
 Sonnet 5.5 constructed a regression using the real World case fixture and a
