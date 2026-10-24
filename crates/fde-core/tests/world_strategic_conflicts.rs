@@ -1119,3 +1119,72 @@ fn dissolved_party_leaves_conflict_unresolvable() {
         fx.world.validate().unwrap();
     }
 }
+#[test]
+fn ingress_rejects_forged_justice_outcome_when_receipts_deleted() {
+    let world = ingress_world();
+    let receipt = &world.conflict_receipts()[0];
+    assert_eq!(receipt.request.conflict, CONFLICT);
+    assert_eq!((receipt.first_power, receipt.second_power), (2, 1));
+    assert_eq!(receipt.outcome, ConflictOutcome::FirstPrevails);
+    let original = serde_json::to_value(&world).unwrap();
+    assert!(serde_json::from_value::<World>(original.clone()).is_ok());
+    let mut forged = original.clone();
+    assert!(
+        forged
+            .as_object_mut()
+            .unwrap()
+            .remove(CONFLICT_RECEIPTS)
+            .is_some()
+    );
+    assert!(serde_json::from_value::<World>(forged.clone()).is_ok());
+    forged["justice"]["conflicts"][CONFLICT]["outcome"] = serde_json::json!("second_prevails");
+    for (history, old, new) in [(
+        &mut forged["justice"]["conflicts"][CONFLICT]["history"],
+        "resolved:0:FirstPrevails",
+        "resolved:0:SecondPrevails",
+    )] {
+        let mut changed = 0;
+        for event in history.as_array_mut().unwrap() {
+            if event == old {
+                *event = serde_json::json!(new);
+                changed += 1;
+            }
+        }
+        assert_eq!(changed, 1);
+    }
+    let mut changed = 0;
+    for event in forged["justice"]["history"].as_array_mut().unwrap() {
+        if event == "conflict_resolved:c1:FirstPrevails" {
+            *event = serde_json::json!("conflict_resolved:c1:SecondPrevails");
+            changed += 1;
+        }
+    }
+    assert_eq!(changed, 1);
+    assert_eq!(forged["operation_receipts"], original["operation_receipts"]);
+    assert_eq!(forged["economy"], original["economy"]);
+    assert!(serde_json::from_value::<Justice>(forged["justice"].clone()).is_ok());
+    assert!(
+        serde_json::from_value::<World>(forged).is_err(),
+        "forged outcome accepted after conflict receipts were deleted"
+    );
+}
+#[test]
+fn independent_conflict_audits_reject_duplicate_and_malformed_markers() {
+    let world = ingress_world();
+    let original = serde_json::to_value(&world).unwrap();
+    let marker = world
+        .justice()
+        .history
+        .iter()
+        .find(|entry| entry.starts_with("world_conflict_resolution:"))
+        .unwrap()
+        .clone();
+    for extra in [marker, "world_conflict_resolution:not-json".to_string()] {
+        let mut forged = original.clone();
+        forged["justice"]["history"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!(extra));
+        assert!(serde_json::from_value::<World>(forged).is_err());
+    }
+}

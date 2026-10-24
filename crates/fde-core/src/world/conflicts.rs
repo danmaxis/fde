@@ -7,7 +7,7 @@
 //! Losing transfers no assets or authority: the outcome is strategic and
 //! aggregate only.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use fde_types::{OrganizationId, Tick};
 use serde::{Deserialize, Serialize};
@@ -57,6 +57,22 @@ fn outcome_of(first: u32, second: u32) -> ConflictOutcome {
         std::cmp::Ordering::Less => ConflictOutcome::SecondPrevails,
         std::cmp::Ordering::Equal => ConflictOutcome::Stalemate,
     }
+}
+
+const AUDIT_PREFIX: &str = "world_conflict_resolution:";
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConflictAudit {
+    conflict: String,
+    first: OrganizationId,
+    second: OrganizationId,
+    tick: Tick,
+    first_power: u32,
+    second_power: u32,
+    first_operation: Option<u64>,
+    second_operation: Option<u64>,
+    outcome: ConflictOutcome,
 }
 
 fn check(condition: bool) -> Result<(), WorldError> {
@@ -205,6 +221,19 @@ impl World {
             .ok()
             .and_then(|len| len.checked_add(1))
             .ok_or(WorldError::Overflow)?;
+        let audit = ConflictAudit {
+            conflict: request.conflict.clone(),
+            first: conflict.first,
+            second: conflict.second,
+            tick: request.tick,
+            first_power,
+            second_power,
+            first_operation: sequences[0],
+            second_operation: sequences[1],
+            outcome: resolution.outcome,
+        };
+        let json = serde_json::to_string(&audit).map_err(|_| WorldError::InvalidReceipt)?;
+        self.justice.history.push(format!("{AUDIT_PREFIX}{json}"));
         let receipt = ConflictReceipt {
             sequence,
             request,
@@ -224,6 +253,7 @@ impl World {
     /// Justice conflict. Conflicts resolved without a receipt are legacy or
     /// initial Justice state and trusted as such.
     pub(super) fn validate_conflict_receipts(&self) -> Result<(), WorldError> {
+        let audits = self.conflict_audits()?;
         let mut conflicts = BTreeSet::new();
         let mut used = BTreeSet::new();
         let mut previous = Tick::ZERO;
@@ -241,6 +271,16 @@ impl World {
                 .conflicts
                 .get(&request.conflict)
                 .ok_or(WorldError::InvalidReceipt)?;
+            if let Some(audit) = audits.get(&request.conflict) {
+                check(
+                    audit.tick == request.tick
+                        && audit.first_power == receipt.first_power
+                        && audit.second_power == receipt.second_power
+                        && audit.first_operation == receipt.first_operation
+                        && audit.second_operation == receipt.second_operation
+                        && audit.outcome == receipt.outcome,
+                )?;
+            }
             check(
                 (request.actor == conflict.first || request.actor == conflict.second)
                     && receipt.kind == conflict.kind
@@ -291,5 +331,69 @@ impl World {
             }
         }
         Ok(())
+    }
+
+    /// Independent evidence survives removal of the receipt collection.
+    /// Unmarked bootstrap/older resolutions remain legacy, not authenticated.
+    fn conflict_audits(&self) -> Result<BTreeMap<String, ConflictAudit>, WorldError> {
+        let history = &self.justice.history;
+        let mut audits = BTreeMap::new();
+        let mut used = BTreeSet::new();
+        for (index, event) in history.iter().enumerate() {
+            let Some(json) = event.strip_prefix(AUDIT_PREFIX) else {
+                continue;
+            };
+            let audit: ConflictAudit =
+                serde_json::from_str(json).map_err(|_| WorldError::InvalidReceipt)?;
+            check(serde_json::to_string(&audit).ok().as_deref() == Some(json))?;
+            let conflict = self
+                .justice
+                .conflicts
+                .get(&audit.conflict)
+                .ok_or(WorldError::InvalidReceipt)?;
+            check(
+                index > 0
+                    && history[index - 1]
+                        == format!("conflict_resolved:{}:{:?}", audit.conflict, audit.outcome)
+                    && conflict.first == audit.first
+                    && conflict.second == audit.second
+                    && audit.tick <= self.tick
+                    && conflict.opened <= audit.tick
+                    && conflict.resolved_at == Some(audit.tick)
+                    && conflict.outcome == Some(audit.outcome)
+                    && audit.outcome == outcome_of(audit.first_power, audit.second_power),
+            )?;
+            let mut last_sequence = 0;
+            for (party, power, sequence) in [
+                (conflict.first, audit.first_power, audit.first_operation),
+                (conflict.second, audit.second_power, audit.second_operation),
+            ] {
+                match sequence {
+                    None => check(power == 0)?,
+                    Some(sequence) => {
+                        let operation = usize::try_from(sequence)
+                            .ok()
+                            .and_then(|s| s.checked_sub(1))
+                            .and_then(|i| self.operation_receipts.get(i))
+                            .ok_or(WorldError::InvalidReceipt)?;
+                        check(
+                            power != 0
+                                && sequence > last_sequence
+                                && used.insert(sequence)
+                                && operation.request.organization == party
+                                && operation.request.count == power
+                                && operation.request.tick == audit.tick
+                                && operation.template.jurisdiction == conflict.jurisdiction
+                                && (conflict.kind != ConflictType::Armed
+                                    || !operation.template.required_capabilities.is_empty()),
+                        )?;
+                        last_sequence = sequence;
+                    }
+                }
+            }
+            let key = audit.conflict.clone();
+            check(audits.insert(key, audit).is_none())?;
+        }
+        Ok(audits)
     }
 }
