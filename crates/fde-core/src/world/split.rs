@@ -212,6 +212,12 @@ pub enum SplitDenial {
     /// Derived leader support is below the policy minimum (recorded only by
     /// `attempt_split`).
     InsufficientSupport,
+    /// The source's operating capacity, or the requested move, violates the
+    /// policy minimum (recorded only by `attempt_split`).
+    InsufficientCapacity,
+    /// Available balances of the selected accounts fail the policy's
+    /// `required_available` (recorded only by `attempt_split`).
+    InsufficientResources,
 }
 
 /// Internal group created in place of a refused InternalOnly split.
@@ -235,6 +241,7 @@ pub enum SplitOutcome {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(from = "SplitReceiptWire")]
 pub struct SplitReceipt {
     /// 1-based and contiguous in `World::split_receipts()`.
     pub sequence: u64,
@@ -266,8 +273,13 @@ pub struct SplitReceipt {
     /// or when the split tracks no capacity (legacy receipts load as 0).
     #[serde(default)]
     pub moved_capacity: u64,
+    /// The `operating_capacity` the caller asked to move. Always serialized.
+    /// A receipt whose JSON lacks the field is legacy and derives it on load
+    /// (Split -> `moved_capacity`, Denied/Downgraded -> 0).
+    pub requested_capacity: u64,
     /// Source operating capacity just before the split when
-    /// `moved_capacity > 0`; 0 otherwise (legacy semantics).
+    /// `moved_capacity > 0` or the denial is `InsufficientCapacity`; 0
+    /// otherwise (legacy semantics).
     #[serde(default)]
     pub source_capacity_before: u64,
     /// Assets re-owned from the source to the target, ascending; empty when
@@ -289,6 +301,80 @@ pub struct SplitReceipt {
     /// receipts load as None.
     #[serde(default)]
     pub formation: Option<FormationEvidence>,
+}
+
+/// Ingress shape of `SplitReceipt`: field presence of `requested_capacity` is
+/// kept so only a genuinely absent field is treated as legacy (an explicit
+/// null or wrong type is a decoding error).
+#[derive(Deserialize)]
+struct SplitReceiptWire {
+    sequence: u64,
+    outcome: SplitOutcome,
+    request: OrganizationSplitRequest,
+    authorization: Authorization,
+    support: u32,
+    minimum_support: u32,
+    ledger_boundary: u64,
+    lifecycle_sequence: u64,
+    old_owners: Vec<(AccountId, AccountOwner)>,
+    moved_resources: Vec<(ResourceId, Quantity)>,
+    moved_board_weights: Vec<(PersonId, u64)>,
+    rules_revision: u64,
+    native_projection_pending: bool,
+    #[serde(default)]
+    moved_capacity: u64,
+    #[serde(default, deserialize_with = "explicit_requested_capacity")]
+    requested_capacity: Option<u64>,
+    #[serde(default)]
+    source_capacity_before: u64,
+    #[serde(default)]
+    moved_assets: Vec<AssetId>,
+    #[serde(default)]
+    moved_asset_labels: Vec<String>,
+    #[serde(default)]
+    moved_contract_labels: Vec<String>,
+    #[serde(default)]
+    group_departures: Vec<(u64, Vec<PersonId>)>,
+    #[serde(default)]
+    formation: Option<FormationEvidence>,
+}
+
+fn explicit_requested_capacity<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<u64>, D::Error> {
+    u64::deserialize(deserializer).map(Some)
+}
+
+impl From<SplitReceiptWire> for SplitReceipt {
+    fn from(wire: SplitReceiptWire) -> Self {
+        let requested_capacity = wire.requested_capacity.unwrap_or(match wire.outcome {
+            SplitOutcome::Split => wire.moved_capacity,
+            SplitOutcome::Denied(_) | SplitOutcome::Downgraded { .. } => 0,
+        });
+        Self {
+            sequence: wire.sequence,
+            outcome: wire.outcome,
+            request: wire.request,
+            authorization: wire.authorization,
+            support: wire.support,
+            minimum_support: wire.minimum_support,
+            ledger_boundary: wire.ledger_boundary,
+            lifecycle_sequence: wire.lifecycle_sequence,
+            old_owners: wire.old_owners,
+            moved_resources: wire.moved_resources,
+            moved_board_weights: wire.moved_board_weights,
+            rules_revision: wire.rules_revision,
+            native_projection_pending: wire.native_projection_pending,
+            moved_capacity: wire.moved_capacity,
+            requested_capacity,
+            source_capacity_before: wire.source_capacity_before,
+            moved_assets: wire.moved_assets,
+            moved_asset_labels: wire.moved_asset_labels,
+            moved_contract_labels: wire.moved_contract_labels,
+            group_departures: wire.group_departures,
+            formation: wire.formation,
+        }
+    }
 }
 
 /// Evidence of a governed formation, derived by the World and re-derived on
@@ -580,6 +666,7 @@ impl World {
                 rules_revision: world.rules_revision,
                 native_projection_pending: true,
                 moved_capacity: 0,
+                requested_capacity: moved_capacity,
                 source_capacity_before: 0,
                 moved_assets: Vec::new(),
                 moved_asset_labels: Vec::new(),
@@ -712,16 +799,21 @@ impl World {
                 .try_fold(0u64, |sum, (_, value)| sum.checked_add(*value))
                 .ok_or(WorldError::Overflow)?;
             let minimum_capacity = world.lifecycle_policy.minimum_operating_capacity;
-            if capacity < minimum_capacity {
-                return Err(WorldError::InvalidConfiguration);
-            }
-            if moved_capacity > 0 {
-                let remainder = capacity
-                    .checked_sub(moved_capacity)
-                    .ok_or(WorldError::InvalidConfiguration)?;
-                if moved_capacity < minimum_capacity || remainder < minimum_capacity {
+            let capacity_short = capacity < minimum_capacity
+                || (moved_capacity > 0
+                    && capacity
+                        .checked_sub(moved_capacity)
+                        .is_none_or(|remainder| {
+                            moved_capacity < minimum_capacity || remainder < minimum_capacity
+                        }));
+            if capacity_short {
+                if attempt.is_none() {
                     return Err(WorldError::InvalidConfiguration);
                 }
+                receipt.outcome = SplitOutcome::Denied(SplitDenial::InsufficientCapacity);
+                receipt.source_capacity_before = capacity;
+                world.split_receipts.push(receipt.clone());
+                return Ok(receipt);
             }
 
             if !world.has_required_available(
@@ -729,7 +821,12 @@ impl World {
                 ledger_boundary,
                 &world.lifecycle_policy,
             )? {
-                return Err(WorldError::InvalidConfiguration);
+                if attempt.is_none() {
+                    return Err(WorldError::InvalidConfiguration);
+                }
+                receipt.outcome = SplitOutcome::Denied(SplitDenial::InsufficientResources);
+                world.split_receipts.push(receipt.clone());
+                return Ok(receipt);
             }
             if charter.is_some() {
                 // Formation additionally requires operating infrastructure in
@@ -1253,6 +1350,51 @@ impl World {
                             && matches!(receipt.outcome, SplitOutcome::Denied(_))
                             && receipt.minimum_support > receipt.support
                     }
+                    SplitDenial::InsufficientCapacity => {
+                        let minimum = snapshot.lifecycle_policy.minimum_operating_capacity;
+                        let before = receipt.source_capacity_before;
+                        let requested = receipt.requested_capacity;
+                        source.lifecycle_mode == LifecycleMode::Dynamic
+                            && matches!(receipt.outcome, SplitOutcome::Denied(_))
+                            && receipt.minimum_support <= receipt.support
+                            && (before < minimum
+                                || (requested > 0
+                                    && before.checked_sub(requested).is_none_or(|remainder| {
+                                        requested < minimum || remainder < minimum
+                                    })))
+                            && self.capacity_before_receipt(
+                                request.source,
+                                receipt.lifecycle_sequence,
+                                index,
+                            )? == Some(before)
+                    }
+                    SplitDenial::InsufficientResources => {
+                        let minimum = snapshot.lifecycle_policy.minimum_operating_capacity;
+                        let requested = receipt.requested_capacity;
+                        source.lifecycle_mode == LifecycleMode::Dynamic
+                            && matches!(receipt.outcome, SplitOutcome::Denied(_))
+                            && receipt.minimum_support <= receipt.support
+                            && receipt.source_capacity_before == 0
+                            && !self.has_required_available(
+                                &request.accounts,
+                                receipt.ledger_boundary,
+                                &snapshot.lifecycle_policy,
+                            )?
+                            && self
+                                .capacity_before_receipt(
+                                    request.source,
+                                    receipt.lifecycle_sequence,
+                                    index,
+                                )?
+                                .is_some_and(|actual| {
+                                    actual >= minimum
+                                        && (requested == 0
+                                            || (requested >= minimum
+                                                && actual
+                                                    .checked_sub(requested)
+                                                    .is_some_and(|remainder| remainder >= minimum)))
+                                })
+                    }
                 })?;
                 if let SplitOutcome::Downgraded { cause, group_id } = &receipt.outcome {
                     check(
@@ -1271,9 +1413,19 @@ impl World {
                             }),
                     )?;
                 }
+                // Every named account existed and belonged to the source at
+                // this receipt's position (later remaps undone, fail closed).
+                for account in &request.accounts {
+                    check(
+                        self.owner_before_receipt(*account, receipt.lifecycle_sequence, index)?
+                            == Some(AccountOwner::Organization(request.source)),
+                    )?;
+                }
                 check(
                     receipt.moved_capacity == 0
-                        && receipt.source_capacity_before == 0
+                        && (receipt.source_capacity_before == 0
+                            || receipt.outcome
+                                == SplitOutcome::Denied(SplitDenial::InsufficientCapacity))
                         && receipt.moved_assets.is_empty()
                         && receipt.moved_asset_labels.is_empty()
                         && receipt.moved_contract_labels.is_empty()
@@ -1295,6 +1447,7 @@ impl World {
                             && strictly_ascending(&receipt.moved_asset_labels)
                             && strictly_ascending(&receipt.moved_contract_labels),
                     )?;
+                    check(receipt.requested_capacity == receipt.moved_capacity)?;
                     if receipt.moved_capacity == 0 {
                         check(receipt.source_capacity_before == 0)?;
                     } else {
@@ -1576,6 +1729,88 @@ impl World {
             receipt.moved_resources
                 == self.ledger_totals_at(&request.accounts, receipt.ledger_boundary)?,
         )
+    }
+
+    /// Owner of `account` just before the receipt at `index`: the current owner
+    /// with every later remap (merge/dissolve/applied split) undone. `None`
+    /// when the account does not exist.
+    fn owner_before_receipt(
+        &self,
+        account: AccountId,
+        lifecycle_sequence: u64,
+        index: usize,
+    ) -> Result<Option<AccountOwner>, WorldError> {
+        let Some(current) = self.economy.accounts.get(&account) else {
+            return Ok(None);
+        };
+        let mut owner = current.owner;
+        let floor = (lifecycle_sequence, index.saturating_add(1));
+        for (key, hop) in self.lifecycle_timeline().into_iter().rev() {
+            if key <= floor {
+                break;
+            }
+            let old_owners = match hop {
+                Hop::Journal(entry) => &entry.old_owners,
+                Hop::Split(receipt) => &receipt.old_owners,
+            };
+            if let Some((_, previous)) = old_owners.iter().find(|(id, _)| *id == account) {
+                owner = *previous;
+            }
+        }
+        Ok(Some(owner))
+    }
+
+    /// The source's total operating capacity just before the receipt at
+    /// `index`, re-derived by undoing every later capacity-moving hop from the
+    /// current state. `None` when a later legacy journal entry hides it.
+    fn capacity_before_receipt(
+        &self,
+        organization: OrganizationId,
+        lifecycle_sequence: u64,
+        index: usize,
+    ) -> Result<Option<u64>, WorldError> {
+        let mut capacity = self
+            .institutions
+            .organizations
+            .get(&organization)
+            .ok_or(WorldError::InvalidReference)?
+            .capacities
+            .iter()
+            .filter(|(key, _)| key == "operating")
+            .try_fold(0u64, |sum, (_, value)| sum.checked_add(*value))
+            .ok_or(WorldError::Overflow)?;
+        let floor = (lifecycle_sequence, index.saturating_add(1));
+        for (key, hop) in self.lifecycle_timeline().into_iter().rev() {
+            if key <= floor {
+                break;
+            }
+            match hop {
+                Hop::Journal(entry) => {
+                    if entry.source == organization {
+                        if entry.moved_capacity == 0 && entry.successor_capacity_before.is_none() {
+                            return Ok(None);
+                        }
+                        capacity = entry.moved_capacity;
+                    } else if entry.successor == organization {
+                        capacity = capacity
+                            .checked_sub(entry.moved_capacity)
+                            .ok_or(WorldError::InvalidReference)?;
+                    }
+                }
+                Hop::Split(receipt) => {
+                    if receipt.request.source == organization {
+                        capacity = capacity
+                            .checked_add(receipt.moved_capacity)
+                            .ok_or(WorldError::Overflow)?;
+                    } else if receipt.request.target == organization {
+                        capacity = capacity
+                            .checked_sub(receipt.moved_capacity)
+                            .ok_or(WorldError::InvalidReference)?;
+                    }
+                }
+            }
+        }
+        Ok(Some(capacity))
     }
 
     fn has_required_available(
