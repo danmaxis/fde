@@ -693,8 +693,17 @@ impl World {
         let mut tracked_capacity = BTreeMap::<OrganizationId, u64>::new();
         let mut corroborated_events = BTreeSet::<(AccountId, u64)>::new();
         let mut previous: Option<&SplitReceipt> = None;
+        let mut next_entry = 0usize;
         for (index, receipt) in self.split_receipts.iter().enumerate() {
             let request = &receipt.request;
+            // Journal entries at or before this receipt's lifecycle position
+            // happened first; replay their capacity moves.
+            while let Some(entry) = self.lifecycle_journal.get(next_entry)
+                && entry.sequence <= receipt.lifecycle_sequence
+            {
+                self.replay_capacity_entry(entry, &mut tracked_capacity)?;
+                next_entry = next_entry.saturating_add(1);
+            }
             check(
                 u64::try_from(index).ok().and_then(|i| i.checked_add(1)) == Some(receipt.sequence),
             )?;
@@ -822,15 +831,15 @@ impl World {
             }
         }
 
+        for entry in &self.lifecycle_journal[next_entry.min(self.lifecycle_journal.len())..] {
+            self.replay_capacity_entry(entry, &mut tracked_capacity)?;
+        }
         for (organization, expected) in &tracked_capacity {
             let organization = self
                 .institutions
                 .organizations
                 .get(organization)
                 .ok_or(WorldError::InvalidReference)?;
-            if organization.dissolved {
-                continue;
-            }
             let actual = organization
                 .capacities
                 .iter()
@@ -872,6 +881,49 @@ impl World {
                     check(applied(organization.id, target, tick))?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Replay one merge/dissolve on the tracked operating-capacity chain. The
+    /// source's capacity must equal the recorded move, the dissolved source
+    /// ends at zero and the successor gains exactly the moved amount. A legacy
+    /// entry (nothing moved while the source still holds capacity) leaves the
+    /// source untracked, as dissolved organizations were before L4b-7.
+    fn replay_capacity_entry(
+        &self,
+        entry: &LifecycleJournalEntry,
+        tracked: &mut BTreeMap<OrganizationId, u64>,
+    ) -> Result<(), WorldError> {
+        let moved = entry.moved_capacity;
+        // Legacy: nothing moved and no successor witness was recorded.
+        if moved == 0 && entry.successor_capacity_before.is_none() {
+            tracked.remove(&entry.source);
+            return Ok(());
+        }
+        // A recorded move always carries the successor witness.
+        check(entry.successor_capacity_before.is_some())?;
+        check(
+            tracked
+                .get(&entry.source)
+                .is_none_or(|value| *value == moved),
+        )?;
+        let base = match (
+            tracked.get(&entry.successor).copied(),
+            entry.successor_capacity_before,
+        ) {
+            (Some(known), Some(before)) => {
+                check(known == before)?;
+                Some(known)
+            }
+            (known, before) => known.or(before),
+        };
+        tracked.insert(entry.source, 0);
+        if let Some(base) = base {
+            tracked.insert(
+                entry.successor,
+                base.checked_add(moved).ok_or(WorldError::Overflow)?,
+            );
         }
         Ok(())
     }

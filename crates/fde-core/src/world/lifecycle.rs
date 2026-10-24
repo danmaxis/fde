@@ -125,6 +125,15 @@ pub struct LifecycleJournalEntry {
     #[serde(default)]
     pub transferred_contract_labels: Vec<ContractLabelBinding>,
     pub new_owner: AccountOwner,
+    /// The source's total "operating" capacity immediately before the
+    /// transform; moved to the successor. Legacy entries load as 0 and keep
+    /// the legacy behavior (no capacity moved).
+    #[serde(default)]
+    pub moved_capacity: u64,
+    /// The successor's total "operating" capacity immediately before the
+    /// transform. `None` only for legacy entries (unknown).
+    #[serde(default)]
+    pub successor_capacity_before: Option<u64>,
     pub office_remaps: Vec<(fde_types::OfficeId, fde_types::OfficeId)>,
     /// The exact selected legal scope; never expanded as a competency ×
     /// jurisdiction product beyond these individual pairs.
@@ -599,6 +608,10 @@ impl World {
             }
             let capacity = source.capacities.iter().chain(&successor.capacities).filter(|(key, _)| key == "operating").try_fold(0u64, |sum, (_, value)| sum.checked_add(*value)).ok_or(WorldError::Overflow)?;
             if capacity < w.lifecycle_policy.minimum_operating_capacity { return Err(WorldError::Institution("insufficient configured operating capacity".into())); }
+            let operating_sum = |org: &crate::institutions::Organization| org.capacities.iter().filter(|(key, _)| key == "operating").try_fold(0u64, |sum, (_, value)| sum.checked_add(*value)).ok_or(WorldError::Overflow);
+            let moved_capacity = operating_sum(&source)?;
+            let successor_capacity_before = operating_sum(&successor)?;
+            let successor_capacity_after = successor_capacity_before.checked_add(moved_capacity).ok_or(WorldError::Overflow)?;
             let max_issued_order_id = w.justice.orders.iter().map(|order| order.id).max().unwrap_or(0);
             let case_filing_lengths = w
                 .justice
@@ -633,6 +646,15 @@ impl World {
                 w.institutions.dissolve(request.source, request.successor, &FormationConditions { leader: actor_eligibility.clone(), support: 100, minimum_support: 0, operating_capacity: capacity, minimum_capacity: 1, resource_support: 1, minimum_resource_support: 1 }, w.tick)
             }.map_err(WorldError::Institution)?;
             let office_remaps = result.office_remaps;
+            // Operating capacity follows the transform: the dissolved source
+            // keeps none and the successor receives exactly what it held.
+            w.institutions.organizations.get_mut(&request.source).unwrap().capacities.retain(|(key, _)| key != "operating");
+            if moved_capacity > 0 {
+                let successor_org = w.institutions.organizations.get_mut(&request.successor).unwrap();
+                successor_org.capacities.retain(|(key, _)| key != "operating");
+                successor_org.capacities.push(("operating".into(), successor_capacity_after));
+                successor_org.capacities.sort_by(|a, b| a.0.cmp(&b.0));
+            }
             for scope in &request.authority_successions {
                 if !w.justice.authority_scopes.contains(scope)
                     && !w.justice.authorities.iter().any(|grant| {
@@ -676,7 +698,7 @@ impl World {
             let rules_revision_before = w.rules_revision;
             w.rules_revision = w.rules_revision.checked_add(1).ok_or(WorldError::Overflow)?;
             let seq = u64::try_from(w.lifecycle_journal.len()).map_err(|_| WorldError::Overflow)?.checked_add(1).ok_or(WorldError::Overflow)?;
-            w.lifecycle_journal.push(LifecycleJournalEntry { sequence: seq, operation, source: request.source, successor: request.successor, tick: w.tick, ledger_boundary, old_owners: source_accounts, transferred_asset_ids, transferred_asset_labels, transferred_contract_labels, new_owner: AccountOwner::Organization(request.successor), office_remaps, authority_successions: request.authority_successions, max_issued_order_id, case_filing_lengths, justice_effect_length, existing_order_input_ids, existing_internal_group_ids, existing_legal_bindings, rules_revision_before, rules_revision_after: w.rules_revision, explanation: "Both organizations authorized; canonical resources and capacity checked from World state".into() });
+            w.lifecycle_journal.push(LifecycleJournalEntry { sequence: seq, operation, source: request.source, successor: request.successor, tick: w.tick, ledger_boundary, old_owners: source_accounts, transferred_asset_ids, transferred_asset_labels, transferred_contract_labels, new_owner: AccountOwner::Organization(request.successor), moved_capacity, successor_capacity_before: Some(successor_capacity_before), office_remaps, authority_successions: request.authority_successions, max_issued_order_id, case_filing_lengths, justice_effect_length, existing_order_input_ids, existing_internal_group_ids, existing_legal_bindings, rules_revision_before, rules_revision_after: w.rules_revision, explanation: "Both organizations authorized; canonical resources and capacity checked from World state".into() });
             w.capture_rules_snapshot()?;
             Ok(())
         })
