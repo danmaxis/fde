@@ -301,8 +301,11 @@ impl Organization {
             return Err("invalid organization".into());
         }
         if self.members.windows(2).any(|w| {
-            (w[0].person, w[0].joined, w[0].left.is_none())
-                >= (w[1].person, w[1].joined, w[1].left.is_none())
+            let key = |m: &Membership| (m.person, m.joined, m.left.is_none(), m.left);
+            // Identical zero-length rows (joined and left at the same tick) are
+            // the only permitted repeats: a same-tick leave, rejoin and leave
+            // again are distinct stints that cannot be told apart.
+            key(&w[0]) > key(&w[1]) || (key(&w[0]) == key(&w[1]) && w[0].left != Some(w[0].joined))
         }) || self
             .members
             .iter()
@@ -422,7 +425,7 @@ impl Organization {
             left: None,
         });
         self.members
-            .sort_by_key(|m| (m.person, m.joined, m.left.is_none()));
+            .sort_by_key(|m| (m.person, m.joined, m.left.is_none(), m.left));
         Ok(())
     }
     pub fn leave_member(&mut self, p: PersonId, t: Tick) -> Result<(), String> {
@@ -1742,7 +1745,7 @@ impl Institutions {
             dst.resources.push((*resource, *amount));
         }
         dst.members
-            .sort_by_key(|m| (m.person, m.joined, m.left.is_none()));
+            .sort_by_key(|m| (m.person, m.joined, m.left.is_none(), m.left));
         dst.offices.sort_by_key(|o| o.id);
         dst.assets.sort();
         dst.contracts.sort();
@@ -1944,7 +1947,7 @@ impl Institutions {
         }
         target_org
             .members
-            .sort_by_key(|m| (m.person, m.joined, m.left.is_none()));
+            .sort_by_key(|m| (m.person, m.joined, m.left.is_none(), m.left));
         for (person, weight) in &src.board_weights {
             if !target_org.board_weights.iter().any(|x| x.0 == *person) {
                 target_org.board_weights.push((*person, *weight));
