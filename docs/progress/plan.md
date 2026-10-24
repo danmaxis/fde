@@ -21,7 +21,8 @@ G08-L4 reaccepted after the R1–R8 and formation available-stock correction pac
 (see "Correction packet final verification" below). G08 as a whole is not accepted.
 Verified G08-L4b-11: `6e78d96` (recorded resource/infrastructure split denials).
 Verified G08-O1a: `4ee547f` (operational configuration and read-only assessment).
-Verified G08-O1b: atomic costed operation execution with occupancy (see O1b evidence below).
+Verified G08-O1b: `7892d55` (atomic costed operation execution with occupancy).
+Verified G08-O1c: operation interruption and cross-store occupancy (see O1c evidence below).
 Current World snapshot schema: **3**.
 Publication through `3b06a8b` succeeded after the credential retry. The local
 `origin/master` tracking ref still points to that commit; no new fetch or push
@@ -268,7 +269,8 @@ matches replayed available balances at every ledger boundary. Recorded notes:
 | G08-O1 | In progress — partial | Execute operational actions using actual local accounts and eligible personnel, authority, vehicle/facility/schedule bottlenecks. Assessment must not spend resources; successful execution must pay actual costs. |
 | G08-O1a | Verified slice | Versioned operational configuration (templates, asset roles, schedule slots) and pure `assess_operation` with per-bottleneck limits. Execution not yet implemented. |
 | G08-O1b | Verified slice | `execute_operation` revalidates selection and capacity, pays count × per-operation costs from available stock through ledger-linked WORLD receipts, idempotent input, occupancy of people/assets/slots until `ends_at`. |
-| G08-O1c..d | Planned | c duration/interruption and cross-store busy interactions; d environment capability input. (Re-sliced: bookings were folded into O1b.) |
+| G08-O1c | Verified slice | Death/detention of a participant and merge/dissolve/split touching the operation interrupt it in the same transaction (first cause wins, no refund); `cancel_operation`; occupied people cannot start/resume actions or travel; travelling/pending people are not idle personnel. |
+| G08-O1d | Planned | Environment capability input for operations (Unknown/Unsupported/TemporarilyUnavailable/Stale/Known(0) distinct). |
 | G08-O2 | Pending | Compose strategic conflicts with validated achievable capacity and real resource costs for both parties. Test insufficient-funds rollback, capability limits and duplicate resolution. |
 | G08-A1 | Blocked by remaining G08 items | Independent integrated review, complete acceptance-catalogue audit, and coordinator full verification before accepting G08. |
 
@@ -1574,6 +1576,53 @@ templates asset ownership is tick-only; request accounts without a cost line are
 not ownership-checked; the first-fit account split is not re-derived; personal
 actions, transfers, leaves and dissolution are not yet blocked during an active
 operation (O1c).
+
+### G08-O1c packet and coordinator acceptance evidence
+
+`OperationInterruption {ParticipantDied, ParticipantDetained,
+OrganizationTransformed, Cancelled}` and `OperationInterruptionRecord {at, cause,
+witness}`; `OperationReceipt` gains `interrupted`, `lifecycle_entries_before` and
+`split_receipts_before`; `StatusEvent` gains operation/lifecycle witnesses (all
+serde-default, skipped when absent). Hooks in `apply_status_inner` (changed
+Dead/Detained only), after the lifecycle journal push (operating org is source or
+successor) and after a performed split (org is source/target, or an occupied
+person/asset moves) interrupt active operations in the same transaction; the first
+cause wins and nothing touches the ledger or the original request. Transforms are
+never refused. `World::cancel_operation(sequence, tick)` is a trusted command.
+Effective end `min(ends_at, interrupted.at)` drives occupancy and slots.
+`start_action`, `resume_action` and `start_travel` return `Busy` for a person in an
+active operation; people with a pending action, an active journey or a native
+movement request are not idle personnel. Ingress rebuilds the earliest forcing
+event from status events, journal entries and split receipts with same-tick
+witnesses (fail closed), rejects both unjustified and missing records, and checks
+active participants are idle in every store.
+
+Observed red: compile red (7 diagnostics). Log:
+`/tmp/opencode/fde-o1c-coordinator-red.log`. Coordinator-added regressions:
+travel while occupied and travelling members as personnel (**8 passed, 2 failed**,
+log `/tmp/opencode/fde-o1c-travel-red.log`), fixed by the coordinator in
+`movement.rs`/`operations.rs`; split interruption tests added. Independent review:
+ACCEPT with SHOULD-FIX: a same-tick death event with a forged zero operation
+witness let a missing interruption load. Regression observed **10 passed, 1
+failed** (log `/tmp/opencode/fde-o1c-review-red.log`); fixed: a participant death
+inside the window always forces interruption (participants are alive when
+selected), independent of the witness.
+
+Changed files: `world.rs`, `world/operations.rs`, `world/legal.rs`,
+`world/lifecycle.rs`, `world/split.rs`, `world/actions.rs`, `world/movement.rs`,
+`tests/world_operations_interruption.rs` (11 tests).
+
+Final coordinator verification: `TMPDIR=/tmp/opencode bash scripts/verify.sh` exit
+0, **1034 tests passed, zero failures**. Log:
+`/tmp/opencode/fde-o1c-final-verification.log`.
+
+Known limits: `Cancelled` is a trusted record (a forged cancel can legitimize a
+later overlapping receipt at that tick, and a cancel cannot be ordered against a
+same-tick status event); worlds saved by unpublished `7892d55` code with a
+participant who died or was detained mid-operation, or legacy same-tick status
+events without witnesses next to a participant event, no longer load (no
+migration); ingress checks idleness only for currently active operations, not
+historical windows.
 
 ## Baseline verification (historical)
 
