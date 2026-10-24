@@ -41,20 +41,21 @@ impl World {
             }
         }
 
+        // Splits positioned before the first journal entry.
+        for split in later_splits.drain(..).rev() {
+            unwind_split_owners(&mut historical_economy, split)?;
+        }
         let mut replay = self.asset_bootstrap.clone();
         replay
             .validate(&known, &historical_economy)
             .map_err(|_| WorldError::InvalidBinding)?;
-        for split in later_splits.drain(..).rev() {
-            unwind_split_owners(&mut historical_economy, split)?;
-        }
         let mut replay_economy = historical_economy;
         let mut earlier_splits = self.applied_splits().into_iter().peekable();
         for entry in &self.lifecycle_journal {
             while let Some(split) =
                 earlier_splits.next_if(|split| split.lifecycle_sequence < entry.sequence)
             {
-                apply_split_owners(&mut replay_economy, split)?;
+                apply_split(&mut replay, &mut replay_economy, split, &known)?;
             }
             let ids: Vec<_> = replay
                 .assets()
@@ -108,6 +109,9 @@ impl World {
                     &known,
                 )
                 .map_err(|_| WorldError::InvalidBinding)?;
+        }
+        for split in earlier_splits {
+            apply_split(&mut replay, &mut replay_economy, split, &known)?;
         }
         if replay != self.assets {
             return Err(WorldError::InvalidBinding);
@@ -215,6 +219,36 @@ fn unwind_split_owners(
             return Err(WorldError::InvalidBinding);
         }
         account.owner = *old_owner;
+    }
+    Ok(())
+}
+
+/// Re-apply a split (account owners, then asset and contract-label moves)
+/// while replaying forward, cross-checking the receipt's derived label list.
+fn apply_split(
+    registry: &mut crate::assets::AssetRegistry,
+    economy: &mut crate::economy::Economy,
+    split: &super::SplitReceipt,
+    known: &BTreeSet<fde_types::OrganizationId>,
+) -> Result<(), WorldError> {
+    let before = economy.clone();
+    apply_split_owners(economy, split)?;
+    let labels = registry
+        .split_move(
+            split.request.source,
+            split.request.target,
+            &split.moved_assets,
+            &split.moved_contract_labels,
+            split.request.tick,
+            "world_split",
+            split.ledger_boundary,
+            &before,
+            economy,
+            known,
+        )
+        .map_err(|_| WorldError::InvalidBinding)?;
+    if labels != split.moved_asset_labels {
+        return Err(WorldError::InvalidBinding);
     }
     Ok(())
 }

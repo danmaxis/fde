@@ -3,7 +3,8 @@
 //! accounts (owner change only) and offices move; the source keeps identity,
 //! governance, unselected offices and all legal authority.
 //!
-//! This slice deliberately excludes asset/contract remaps, formation from
+//! Assets and contract labels move only when named in `SplitHoldings`. This
+//! slice deliberately excludes formation from
 //! scratch, native confirmation, receipted group departures, case-linked or
 //! suspended office moves, and accounts that other stores bind.
 
@@ -15,6 +16,7 @@ use fde_types::{OfficeId, OrganizationId, PersonId, Quantity, ResourceId, Tick};
 
 use super::{InternalGroupReceipt, LifecycleJournalEntry, World, WorldError};
 use crate::{
+    assets::AssetId,
     economy::{AccountId, AccountOwner, LedgerMovement, OwnershipRemap},
     institutions::{
         Authorization, AuthorizationRequest, GovernancePolicy, LifecycleMode, Organization,
@@ -98,6 +100,27 @@ pub struct SplitReceipt {
     /// `moved_capacity > 0`; 0 otherwise (legacy semantics).
     #[serde(default)]
     pub source_capacity_before: u64,
+    /// Assets re-owned from the source to the target, ascending; empty when
+    /// denied (legacy receipts load as empty).
+    #[serde(default)]
+    pub moved_assets: Vec<AssetId>,
+    /// Source-namespace asset labels that moved with `moved_assets`, ascending.
+    #[serde(default)]
+    pub moved_asset_labels: Vec<String>,
+    /// Source-namespace contract labels moved to the target, ascending.
+    #[serde(default)]
+    pub moved_contract_labels: Vec<String>,
+}
+
+/// What a split moves besides members, accounts and offices.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SplitHoldings {
+    /// Same meaning as `split_organization_with_capacity`'s moved capacity.
+    pub operating_capacity: u64,
+    /// Strictly ascending; each owned by the source.
+    pub assets: Vec<AssetId>,
+    /// Strictly ascending; labels of the source contract-label namespace.
+    pub contract_labels: Vec<String>,
 }
 
 fn valid_name(name: &str) -> bool {
@@ -179,6 +202,24 @@ impl World {
         request: OrganizationSplitRequest,
         moved_capacity: u64,
     ) -> Result<SplitReceipt, WorldError> {
+        self.split_organization_with_holdings(
+            request,
+            SplitHoldings {
+                operating_capacity: moved_capacity,
+                ..SplitHoldings::default()
+            },
+        )
+    }
+
+    /// Like `split_organization_with_capacity`, additionally moving the named
+    /// assets (with their source labels) and contract labels to the target.
+    /// A denied (InternalOnly) split records no holdings.
+    pub fn split_organization_with_holdings(
+        &mut self,
+        request: OrganizationSplitRequest,
+        holdings: SplitHoldings,
+    ) -> Result<SplitReceipt, WorldError> {
+        let moved_capacity = holdings.operating_capacity;
         self.transaction(|world| {
             if request.tick != world.tick || request.authorization.tick != world.tick {
                 return Err(WorldError::RetrogradeTick);
@@ -304,11 +345,19 @@ impl World {
                 native_projection_pending: true,
                 moved_capacity: 0,
                 source_capacity_before: 0,
+                moved_assets: Vec::new(),
+                moved_asset_labels: Vec::new(),
+                moved_contract_labels: Vec::new(),
             };
             if source.lifecycle_mode == LifecycleMode::InternalOnly {
                 world.split_receipts.push(receipt.clone());
                 return Ok(receipt);
             }
+
+            check(
+                strictly_ascending(&holdings.assets)
+                    && strictly_ascending(&holdings.contract_labels),
+            )?;
 
             // Dynamic source: offices.
             for office_id in &request.offices {
@@ -396,16 +445,30 @@ impl World {
                     new_owner: AccountOwner::Organization(request.target),
                 })
                 .collect();
+            let economy_before = world.economy.clone();
             world
                 .economy
                 .remap_ownership_batch(&remaps, world.tick, SPLIT_CAUSE)
                 .map_err(WorldError::Economy)?;
             // Contract/asset bindings require organization-owned parties; a
-            // binding that depended on a moved account is rejected, not remapped.
-            let known: BTreeSet<_> = world.institutions.organizations.keys().copied().collect();
-            world
+            // binding that depended on a moved account is rejected unless
+            // every such binding moves in this split.
+            let mut known: BTreeSet<_> = world.institutions.organizations.keys().copied().collect();
+            known.insert(request.target);
+            let moved_asset_labels = world
                 .assets
-                .validate(&known, &world.economy)
+                .split_move(
+                    request.source,
+                    request.target,
+                    &holdings.assets,
+                    &holdings.contract_labels,
+                    world.tick,
+                    SPLIT_CAUSE,
+                    ledger_boundary,
+                    &economy_before,
+                    &world.economy,
+                    &known,
+                )
                 .map_err(|_| WorldError::InvalidReference)?;
 
             world
@@ -419,8 +482,8 @@ impl World {
                         target_office_id: request.target_office_id,
                         selection: Selection {
                             people: request.members.clone(),
-                            assets: Vec::new(),
-                            contracts: Vec::new(),
+                            assets: moved_asset_labels.clone(),
+                            contracts: holdings.contract_labels.clone(),
                             offices: request.offices.clone(),
                             resources: moved_resources.clone(),
                         },
@@ -448,6 +511,9 @@ impl World {
                 receipt.moved_capacity = moved_capacity;
                 receipt.source_capacity_before = capacity;
             }
+            receipt.moved_assets = holdings.assets;
+            receipt.moved_asset_labels = moved_asset_labels;
+            receipt.moved_contract_labels = holdings.contract_labels;
             receipt.old_owners = old_owners;
             receipt.moved_resources = moved_resources;
             receipt.moved_board_weights = source
@@ -708,6 +774,9 @@ impl World {
                         source.lifecycle_mode == LifecycleMode::InternalOnly
                             && receipt.moved_capacity == 0
                             && receipt.source_capacity_before == 0
+                            && receipt.moved_assets.is_empty()
+                            && receipt.moved_asset_labels.is_empty()
+                            && receipt.moved_contract_labels.is_empty()
                             && receipt.old_owners.is_empty()
                             && receipt.moved_resources.is_empty()
                             && receipt.moved_board_weights.is_empty(),
@@ -717,6 +786,11 @@ impl World {
                     check(
                         source.lifecycle_mode == LifecycleMode::Dynamic
                             && targets.insert(request.target),
+                    )?;
+                    check(
+                        strictly_ascending(&receipt.moved_assets)
+                            && strictly_ascending(&receipt.moved_asset_labels)
+                            && strictly_ascending(&receipt.moved_contract_labels),
                     )?;
                     if receipt.moved_capacity == 0 {
                         check(receipt.source_capacity_before == 0)?;

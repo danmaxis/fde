@@ -675,6 +675,101 @@ impl AssetRegistry {
         *self = with_no_contract_labels;
         Ok(())
     }
+    /// Move exactly the selected assets (with every source label bound to
+    /// them) and the selected contract labels from `source` to `target`,
+    /// atomically. `before`/`after` are the economies around the account move
+    /// of the same operation. Combined bindings move only when both their
+    /// asset and a selected contract label resolving to their contract move.
+    /// Returns the source asset labels that moved, ascending.
+    #[allow(clippy::too_many_arguments)]
+    pub fn split_move(
+        &mut self,
+        source: OrganizationId,
+        target: OrganizationId,
+        assets: &[AssetId],
+        contract_labels: &[String],
+        tick: Tick,
+        cause: &str,
+        operation_boundary: u64,
+        before: &Economy,
+        after: &Economy,
+        known: &BTreeSet<OrganizationId>,
+    ) -> Result<Vec<String>, AssetError> {
+        if !known.contains(&source) || !known.contains(&target) {
+            return Err(AssetError::UnknownOrganization);
+        }
+        if source == target
+            || assets.windows(2).any(|w| w[0] >= w[1])
+            || contract_labels.windows(2).any(|w| w[0] >= w[1])
+        {
+            return Err(AssetError::InvalidState);
+        }
+        if !valid_token(cause, 256) {
+            return Err(AssetError::Malformed("ownership cause"));
+        }
+        self.validate(known, before)?;
+        for id in assets {
+            let asset = self.assets.get(id).ok_or(AssetError::UnknownAsset)?;
+            if asset.owner != source {
+                return Err(AssetError::InvalidState);
+            }
+        }
+        let mut selected_contracts = BTreeSet::new();
+        for label in contract_labels {
+            let binding = self
+                .contract_labels
+                .iter()
+                .find(|b| b.organization == source && &b.label == label)
+                .ok_or(AssetError::UnknownContract)?;
+            selected_contracts.insert(binding.contract);
+        }
+        // A combined binding is all-or-nothing.
+        for binding in self.bindings.iter().filter(|b| b.organization == source) {
+            if assets.contains(&binding.asset) != selected_contracts.contains(&binding.contract) {
+                return Err(AssetError::InvalidState);
+            }
+        }
+        let moved_asset_labels: Vec<String> = self
+            .asset_labels
+            .iter()
+            .filter(|b| b.organization == source && assets.contains(&b.asset))
+            .map(|b| b.label.clone())
+            .collect();
+
+        let mut next = self.clone();
+        let mut moving = Vec::new();
+        next.contract_labels.retain(|binding| {
+            if binding.organization == source && contract_labels.contains(&binding.label) {
+                let mut moved = binding.clone();
+                moved.organization = target;
+                moving.push(moved);
+                false
+            } else {
+                true
+            }
+        });
+        let changes: Vec<_> = assets
+            .iter()
+            .map(|id| OwnershipChange {
+                asset: id.clone(),
+                expected_owner: source,
+                new_owner: target,
+                tick,
+                cause: cause.to_owned(),
+                operation_boundary,
+            })
+            .collect();
+        let remaining = std::mem::take(&mut next.contract_labels);
+        next.remap_batch(&changes, &[], before, after, known)?;
+        next.contract_labels = remaining;
+        next.contract_labels.extend(moving);
+        next.contract_labels
+            .sort_by(|a, b| (a.organization, &a.label).cmp(&(b.organization, &b.label)));
+        next.validate(known, after)?;
+        *self = next;
+        Ok(moved_asset_labels)
+    }
+
     pub fn from_json_with_context(
         json: &str,
         known: &BTreeSet<OrganizationId>,
