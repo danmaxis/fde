@@ -2,6 +2,77 @@
 
 **Status**: in progress — G08 is not accepted.
 
+## Strategic indicator implementation after `36aa10a`
+
+The user authorized Synthetic GLM 5.3 Flash for construction while Claude's
+session quota was exhausted, and evaluation of Synthetic DeepSeek V4.1 Flash
+1017 as another fallback. Exact available model IDs were resolved before use:
+`synthetic/hf:zai-org/GLM-5.3-Flash` and
+`synthetic/hf:deepseek-ai/DeepSeek-V4.1-Flash-1017`. The requested background
+timer checked Claude after 18:40 São Paulo and confirmed `claude-sonnet-5-5`
+available. Existing worker submissions were retained; Sonnet was assigned final
+source review. Synthetic fallback applies when Claude is quota-blocked.
+
+GLM constructed the regression and correction; the coordinator applied the
+patches and observed **0 passed, 1 failed** at the missing `strategic_cost`
+receipt field before changing implementation. Evidence:
+`/tmp/opencode/fde-indicator-red.log`. An initial coordinator patch placement
+error caused three `E0425` compile errors; it was corrected without changing
+the test. This compile failure is not the regression's red evidence.
+
+`ConflictReceipt` and the independent canonical Justice audit marker now carry
+optional `StrategicCost`. New resolutions retain Justice's calculated indicator;
+old absent fields remain absent on serialization and replay, preserving old
+marker canonical bytes and schema v3. Present values are checked independently
+against Justice's exact checked/truncating arithmetic, and receipt/marker values
+must agree. World currently exposes no legal-profile mutation path; any future
+profile revision feature must introduce historical witnesses before revalidating
+old indicators against a new profile. No economic debit was added.
+
+All **15 focused conflict tests passed** in
+`/tmp/opencode/fde-indicator-expanded-green.log`, including known-zero fractional
+results, malformed/forged values, receipt-stripped marker validation, legacy
+canonical roundtrip/replay and unchanged operation-only charges. The expanded
+coverage and final full verification below supersede this focused run.
+
+Sonnet's independent read-only review found no production blockers. It identified
+coverage gaps for a markerless receipt's independent bound and one-sided removal
+of the indicator; Sonnet constructed three follow-up tests, applied and executed
+by the coordinator. All **18 focused tests passed** in
+`/tmp/opencode/fde-indicator-final-focused.log`. It also flagged the
+pre-existing Justice `/1000` normalization: this continuation preserves its exact
+result and does not reinterpret it as currency. The addendum now documents that
+scale explicitly; changing it would require a separate versioned decision.
+Review: `/tmp/opencode/fde-indicator-sonnet-final-review.json`.
+
+The first full run stopped on Clippy `collapsible_if` in the legacy test. The
+coordinator collapsed the condition without changing assertions or suppressing
+the warning. Failed-run evidence: `/tmp/opencode/fde-indicator-verification.log`.
+An intermediate full/release run failed its final checksum comparison because
+the follow-up tests were added while it ran. That run is not counted as final
+verification. A fresh checksum-bound final run uses frozen source/test files.
+
+Final coordinator verification passed with **560 workspace tests, 530 core-only
+tests and 18 selected release tests**, zero failures; formatting, strict Clippy
+and the transitive core dependency boundary audit also passed. Both source/test
+checksums remained unchanged. Evidence:
+`/tmp/opencode/fde-indicator-final-verified.log`,
+`/tmp/opencode/fde-indicator-final-release.log`, and
+`/tmp/opencode/fde-indicator-final.sha256`.
+
+Implementation and eight new regressions were committed as `fe9c4f6`. Changed
+files: `world/conflicts.rs`, `tests/world_strategic_conflicts.rs`, the financing
+addendum and this tracker. The coordinator reviewed the patch, observed the red
+and executed all verification; Sonnet's read-only review did not run tests.
+The additional DeepSeek review is still pending and is not claimed as evidence.
+
+Known limits: coherently removing the optional indicator from both records can
+still represent trusted legacy; rewriting the profile and both records is not
+snapshot authentication. Future profile changes require historical witnesses.
+The pre-existing normalization is unchanged. Institutional financing, reverse
+legal-personnel occupancy and the other integrated G08-A1 questions remain
+open. This verified slice does not close G08 or unblock G07/G17.
+
 ## Institutional financing and political-regime addendum
 
 At the user's request, a separate Portuguese domain proposal was added:
@@ -27,10 +98,10 @@ from `LegalProfile.conflict_cost_per_power`, but World retains only the outcome.
 The profile supplies no resource/account for an additional payment. The user
 explicitly chose **an auditable informational indicator**, not an additional
 charge. Actual costs remain the operations' real input consumption; do not
-invent a second debit, resource or account policy. Regression construction is
-blocked: Sonnet 5.5 exhausted its session quota before delivering a patch.
-No indicator regression or implementation was applied. Snapshot compatibility
-and independent audit consistency must be preserved. The separate financing
+invent a second debit, resource or account policy. Initial regression construction
+was blocked by Sonnet's session quota; the newer implementation/review section
+above supersedes that hold using the user-authorized Synthetic fallback.
+Snapshot compatibility and independent audit consistency must be preserved. The separate financing
 addendum above does not turn this indicator into an extra charge. G08 remains open.
 
 ## Legal staffing continuation after `5dfe147`

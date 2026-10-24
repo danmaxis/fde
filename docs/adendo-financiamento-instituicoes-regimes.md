@@ -7,8 +7,9 @@ político: são mecanismos configuráveis para sociedades fictícias.
 
 **Decisão já confirmada:** o custo estratégico por poder calculado por Justice
 será um indicador auditável, sem cobrança adicional automática. Sua persistência
-em World ainda não está implementada. Isso não elimina os custos reais da justiça
-ou de outras funções institucionais.
+em World foi implementada e verificada em `fe9c4f6`;
+o [plano](progress/plan.md) registra evidências e limitações. Isso não elimina
+os custos reais da justiça ou de outras funções institucionais.
 
 ## 1. Motivação e fronteiras
 
@@ -135,6 +136,13 @@ adicionais exigem política própria com recurso/serviço, pagador, beneficiári
 sumidouro, valor, momento de incidência e evidência. Não reutilizar o indicador
 como cobrança sem uma nova decisão explícita de contrato.
 
+A implementação do indicador preserva literalmente a normalização já usada
+por Justice: `valor_escalado_por_poder × poder_inteiro / 1000`, com truncamento
+e aritmética verificada. Por exemplo, fator escalado 1000 e poder 2 resultam
+em valor escalado 2. Esse número não deve ser apresentado como pagamento de
+2 créditos nem como custo monetário unitário. Qualquer revisão de escala ou
+unidade exige decisão/versionamento próprios e tratamento do histórico.
+
 ## 7. Regimes políticos: composição, não rótulo mágico
 
 Os exemplos abaixo são **perfis propostos**, não novos enums já implementados.
@@ -229,7 +237,8 @@ um soberano. Mudam a autorização, o financiador e os controles, não a conserv
 
 ## 11. Situação do código e caminho de implementação
 
-No baseline `cc6075c`:
+Retrato histórico do baseline `cc6075c`, anterior à implementação do indicador
+na continuação de `36aa10a` (estado atual no plano):
 
 | Tema | Evidência existente | O que este adendo não presume pronto |
 |---|---|---|
