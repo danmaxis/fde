@@ -2,6 +2,64 @@
 
 **Status**: in progress — G08 is not accepted.
 
+## Current continuation after `1b7f6c8`
+
+The coordinator reconciled Claude Code's newer L4 corrections and O1/O2 work
+instead of reapplying the old correction packet. Delegation now uses
+`claude -p --model sonnet`; the CLI reported `claude-sonnet-5-5`, as requested
+by the user. Sonnet constructs patches; the coordinator applies, reviews and
+executes them. No new push is authorized.
+
+Baseline `scripts/verify.sh`: **547 workspace and 517 core-only tests passed**,
+plus formatting, strict Clippy and dependency audit. Evidence:
+`/tmp/opencode/fde-o2-coordinator-baseline.log`.
+
+Two bounded changes are under final verification:
+
+- **Conflict provenance:** a new regression observed **0 passed, 1 failed**:
+  deleting conflict receipts allowed changing Justice's outcome while retaining
+  the real operation/ledger evidence. World resolutions now record canonical
+  typed audit markers in Justice history; ingress checks outcome, parties, tick,
+  powers and actual operation references independently of the receipt collection.
+  Valid receipt-stripped saves remain loadable. Markerless bootstrap/older saves,
+  or coherent deletion/rewrite of both evidence stores, remain trusted legacy;
+  this is consistency checking, not snapshot authentication. Duplicate/malformed
+  markers reject. Red log: `/tmp/opencode/fde-conflict-erasure-red.log`.
+- **Shared capabilities:** the user explicitly chose concurrent capacity shared
+  per `(organization, capability)`, replacing the prior per-request ceiling.
+  The observed state remains Known(n); assessment subtracts active commitments
+  across templates, and ingress checks aggregate historical overlaps against the
+  observation pinned at each operation's start. Later observations do not
+  retroactively invalidate earlier operations. No rate/day units were invented.
+  The regression observed **0 passed, 1 failed** (remaining capacity 2 instead
+  of 0). The earlier test asserting no concurrent consumption was updated only
+  after the user's explicit contract decision. Red log:
+  `/tmp/opencode/fde-capability-shared-red.log`.
+
+The 19 focused tests passed in `/tmp/opencode/fde-o2-corrections-expanded.log`.
+Independent Sonnet 5.5 source review found no blocker in the constructed fixes:
+`/tmp/opencode/fde-sonnet-o2-final-review.json`. Coordinator inspected the patch
+and executed the regressions; the review itself ran no commands. Existing
+same-tick cancellation ordering remains trusted. Mixed-template, cancellation
+and later-lower-observation pool cases merit additional dedicated tests; they
+are not claimed covered by the two new capability regressions.
+The server interrupted the first full verification with SIGTERM; it is not
+counted as a successful run. The resumed checksum-bound final run passed:
+**551 workspace tests, 521 core-only tests and 19 selected release tests**, zero
+failures. Formatting, strict Clippy and the dependency audit passed; all four
+source/test checksums remained unchanged. Logs:
+`/tmp/opencode/fde-o2-corrections-verified.log`,
+`/tmp/opencode/fde-o2-corrections-release.log`, and
+`/tmp/opencode/fde-o2-corrections.sha256`. No completed reviews or red runs
+were repeated solely because of the restart.
+
+Changed files: `world/conflicts.rs`, `world/operations.rs`,
+`tests/world_strategic_conflicts.rs`, `tests/world_operations_capability.rs`,
+and this tracker. G08-A1 remains open. Other review hypotheses (legal staff
+occupancy, profile conflict-cost semantics, scenario capability naming and
+canonical host commitment authority) are not claimed corrected or reproduced
+by these two fixes. They require integrated acceptance review before G08 closes.
+
 Code baseline: `7489b1b`; repository baseline: `ab7141b` on `master`.
 Verified G08-L1 implementation commit: `462e0fe`.
 Verified G08-L2 commits: `a779ea1` (exact scopes) and `4892231` (World integration).
