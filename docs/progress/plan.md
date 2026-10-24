@@ -10,7 +10,8 @@ Verified G08-L4a implementation: `9d2db62` (governed internal groups).
 Verified G08-L4b-1 implementation: `edeccc2` (World organizational split).
 Verified G08-L4b-2 implementation: `5e8a745` (receipted native confirmation of split targets).
 Verified G08-L4b-3 implementation: `77b27aa` (lifecycle consistency).
-Verified G08-L4b-4 implementation: asset and contract-label moves in splits (see L4b-4 evidence below).
+Verified G08-L4b-4 implementation: `0c0e318` (asset and contract-label moves in splits).
+Verified G08-L4b-5 implementation: suspended and case-linked office moves (see L4b-5 evidence below).
 Current World snapshot schema: **3**.
 Push requested to `origin/master` after L3, but blocked: the configured Forgejo
 token returned HTTP 401 and no matching stored credential was available. The
@@ -67,6 +68,8 @@ The original specification remains under [FDE v0.2](../../FDE_Documentacao_v0.2/
   for split targets, and legal-order/native input-id symmetry.
 - [x] G08-L4b-4: splits move selected canonical assets (with label closure) and
   contract labels; registry replay corroborates every split move at ingress.
+- [x] G08-L4b-5: splits move suspended and case-linked offices with all holders;
+  case-office resolution follows splits, findings apply in the target.
 
 The rules-history and standalone registry items were recovered prerequisites.
 L1–L3 now close case-office, legal-history/authority and canonical asset/contract
@@ -94,7 +97,8 @@ blocked. Requested publication is separately blocked by Forgejo authentication.
 | G08-L4b-2 | Verified slice | Receipted Pending/Rejected/Confirmed native confirmation of split targets; idempotent input identity; biconditional `native_confirmed` ⇔ applied receipt at ingress. |
 | G08-L4b-3 | Verified slice | Same-tick rejoin rows, conserved split-target operating capacity with ingress chain, legal/native input-id symmetry. |
 | G08-L4b-4 | Verified slice | Selected asset/label-closure and contract-label moves in splits; combined bindings atomic; binding-referenced accounts move only with all their bindings; split-aware registry replay. |
-| G08-L4b-5..10 | Planned — L4 completion | 5 suspended/case-linked office moves; 6 receipted group-member departures; 7 capacity return on merge/dissolve + relation ingress; 8 World formation without minting; 9 opt-in Denied/Downgraded outcomes; 10 composed closure and docs. |
+| G08-L4b-5 | Verified slice | Suspended/case-linked office moves; split-aware case-office resolution; every titular/acting/temporary holder must move. |
+| G08-L4b-6..10 | Planned — L4 completion | 6 receipted group-member departures; 7 capacity return on merge/dissolve + relation ingress; 8 World formation without minting; 9 opt-in Denied/Downgraded outcomes; 10 composed closure and docs. |
 | G08-O1 | Pending | Execute operational actions using actual local accounts and eligible personnel, authority, vehicle/facility/schedule bottlenecks. Assessment must not spend resources; successful execution must pay actual costs. |
 | G08-O2 | Pending | Compose strategic conflicts with validated achievable capacity and real resource costs for both parties. Test insufficient-funds rollback, capability limits and duplicate resolution. |
 | G08-A1 | Blocked by remaining G08 items | Independent integrated review, complete acceptance-catalogue audit, and coordinator full verification before accepting G08. |
@@ -1037,6 +1041,40 @@ Known limits: target-namespace collisions are unconstructible through the API an
 enforced by registry validation at ingress; replay's known-organization set
 includes organizations created later (pre-existing pattern, guarded by replay
 equality).
+
+### G08-L4b-5 packet and coordinator acceptance evidence
+
+No new API: the L4b-1 rejections of suspended assignments and case-linked offices
+are replaced by one rule — every active titular (including suspended), acting and
+temporary holder of a selected office must move with it. `resolve_case_office`
+now walks the journal+split timeline (`office_location_after`); case-office key
+identity is never rewritten.
+
+Observed red: the locked tests compiled and failed **0 passed, 8 failed** with
+`InvalidReference` from the split. Log: `/tmp/opencode/fde-l4b5-coordinator-red.log`.
+The production worker stopped rather than relax the pre-existing nonempty-account
+split rule for one test; the coordinator corrected only that fixture (the
+merge-then-split chain now selects the fixture account). No assertion changed.
+
+Changed files: `world/split.rs` (holder rule, removed rejections),
+`world/cases.rs` (split-aware resolver; unused `case_links_reference_office`
+removed), `tests/world_split_offices.rs` (8 tests).
+
+Independent review accepted with no blocker: links created after a split resolve
+in the target without mis-walking; merge-then-split chains resolve; behavior is
+identical without splits; suspended/temporary holders spanning moved and retained
+offices are rejected atomically; forged office locations are rejected.
+
+Final coordinator verification (pending L4b-6/L4b-7 red test files set aside and
+restored with unchanged checksums): `TMPDIR=/tmp/opencode bash scripts/verify.sh`
+exit 0, **798 tests passed, zero failures**. Log:
+`/tmp/opencode/fde-l4b5-final-verification.log`.
+
+Known limits: the resolver walks from the start of the timeline and relies on
+(organization, office) pairs never being reused after leaving an organization
+(guaranteed today by globally unique office ids, merge remaps above the maximum
+and new split targets); the resolver rebuilds the timeline per call (performance
+note, not correctness).
 
 ## Baseline verification (historical)
 
