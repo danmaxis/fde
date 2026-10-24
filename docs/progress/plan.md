@@ -9,7 +9,8 @@ Verified G08-L3 commits: `dafa2e5` (registry) and `b8bf57d` (World integration).
 Verified G08-L4a implementation: `9d2db62` (governed internal groups).
 Verified G08-L4b-1 implementation: `edeccc2` (World organizational split).
 Verified G08-L4b-2 implementation: `5e8a745` (receipted native confirmation of split targets).
-Verified G08-L4b-3 implementation: lifecycle consistency (see L4b-3 evidence below).
+Verified G08-L4b-3 implementation: `77b27aa` (lifecycle consistency).
+Verified G08-L4b-4 implementation: asset and contract-label moves in splits (see L4b-4 evidence below).
 Current World snapshot schema: **3**.
 Push requested to `origin/master` after L3, but blocked: the configured Forgejo
 token returned HTTP 401 and no matching stored credential was available. The
@@ -64,6 +65,8 @@ The original specification remains under [FDE v0.2](../../FDE_Documentacao_v0.2/
   idempotent and the only way a split-created organization becomes native_confirmed.
 - [x] G08-L4b-3: same-tick rejoin through merge, conserved operating capacity
   for split targets, and legal-order/native input-id symmetry.
+- [x] G08-L4b-4: splits move selected canonical assets (with label closure) and
+  contract labels; registry replay corroborates every split move at ingress.
 
 The rules-history and standalone registry items were recovered prerequisites.
 L1–L3 now close case-office, legal-history/authority and canonical asset/contract
@@ -90,7 +93,8 @@ blocked. Requested publication is separately blocked by Forgejo authentication.
 | G08-L4b-1 | Verified slice | Governed Dynamic split of members, owner-only account remaps and offices; InternalOnly denial receipts; historical support/authorizer/ballot ingress checks. Assets/contracts, formation and native confirmation remain open. |
 | G08-L4b-2 | Verified slice | Receipted Pending/Rejected/Confirmed native confirmation of split targets; idempotent input identity; biconditional `native_confirmed` ⇔ applied receipt at ingress. |
 | G08-L4b-3 | Verified slice | Same-tick rejoin rows, conserved split-target operating capacity with ingress chain, legal/native input-id symmetry. |
-| G08-L4b-4..10 | Planned — L4 completion | 4 asset/contract-label moves; 5 suspended/case-linked office moves; 6 receipted group-member departures; 7 capacity return on merge/dissolve + relation ingress; 8 World formation without minting; 9 opt-in Denied/Downgraded outcomes; 10 composed closure and docs. |
+| G08-L4b-4 | Verified slice | Selected asset/label-closure and contract-label moves in splits; combined bindings atomic; binding-referenced accounts move only with all their bindings; split-aware registry replay. |
+| G08-L4b-5..10 | Planned — L4 completion | 5 suspended/case-linked office moves; 6 receipted group-member departures; 7 capacity return on merge/dissolve + relation ingress; 8 World formation without minting; 9 opt-in Denied/Downgraded outcomes; 10 composed closure and docs. |
 | G08-O1 | Pending | Execute operational actions using actual local accounts and eligible personnel, authority, vehicle/facility/schedule bottlenecks. Assessment must not spend resources; successful execution must pay actual costs. |
 | G08-O2 | Pending | Compose strategic conflicts with validated achievable capacity and real resource costs for both parties. Test insufficient-funds rollback, capability limits and duplicate resolution. |
 | G08-A1 | Blocked by remaining G08 items | Independent integrated review, complete acceptance-catalogue audit, and coordinator full verification before accepting G08. |
@@ -998,6 +1002,41 @@ Known limits:
   tracked organizations are not compared; capacity moved to a target remains with
   it after merge-back until L4b-7.
 - L4 remains open; see the L4b-4..10 completion plan above.
+
+### G08-L4b-4 packet and coordinator acceptance evidence
+
+Contract: `SplitHoldings { operating_capacity, assets, contract_labels }`,
+`World::split_organization_with_holdings` (`with_capacity` delegates),
+`AssetRegistry::split_move`, receipt `moved_assets`, `moved_asset_labels`,
+`moved_contract_labels` (always serialized, legacy default). Combined
+asset+contract bindings move only when both their asset and a selected contract
+label for the same contract move.
+
+Observed red: 15 missing-API compiler diagnostics only. Log:
+`/tmp/opencode/fde-l4b4-coordinator-red.log`. Production passed the locked
+13 tests; the coordinator applied one lint-only type alias afterwards.
+
+Changed files: `assets.rs` (`split_move`), `world/assets.rs` (split-aware forward
+replay including trailing splits; pre-first-journal splits are unwound before the
+bootstrap registry is validated against its true historical economy),
+`world/split.rs` (holdings API, receipt fields, ingress), `world.rs` (export),
+`tests/world_split_assets.rs` (13 tests).
+
+Independent review accepted with no blocker: forged bootstrap registries, asset
+history ticks/boundaries/causes/owners, receipt witnesses, mirrors, contract-label
+namespaces and moved bindings are rejected; chained splits and same-tick
+split/merge orders replay exactly; the bootstrap reordering validates the correct
+historical state and is not a relaxation.
+
+Final coordinator verification (pending L4b-5/L4b-6 red test files temporarily
+set aside and restored with unchanged checksums):
+`TMPDIR=/tmp/opencode bash scripts/verify.sh` exit 0, **782 tests passed, zero
+failures**. Log: `/tmp/opencode/fde-l4b4-final-verification.log`.
+
+Known limits: target-namespace collisions are unconstructible through the API and
+enforced by registry validation at ingress; replay's known-organization set
+includes organizations created later (pre-existing pattern, guarded by replay
+equality).
 
 ## Baseline verification (historical)
 
