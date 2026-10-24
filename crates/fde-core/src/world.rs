@@ -43,7 +43,8 @@ pub use movement::{
 };
 pub use native::{NativeConfirmationInput, NativeConfirmationReceipt};
 pub use operations::{
-    AssetRole, Bottleneck, OperationAssessment, OperationAssessmentRequest, OperationInterruption,
+    AssetRole, Bottleneck, CapabilityObservation, CapabilityState, CapabilityStatus,
+    OperationAssessment, OperationAssessmentRequest, OperationInterruption,
     OperationInterruptionRecord, OperationReceipt, OperationRequest, OperationTemplate,
     OperationalConfig,
 };
@@ -122,6 +123,7 @@ pub struct World {
     native_confirmations: Vec<NativeConfirmationReceipt>,
     operations: OperationalConfig,
     operation_receipts: Vec<OperationReceipt>,
+    capability_observations: Vec<CapabilityObservation>,
 }
 
 #[derive(Deserialize)]
@@ -157,6 +159,8 @@ struct WorldWire {
     operations: OperationalConfig,
     #[serde(default)]
     operation_receipts: Vec<OperationReceipt>,
+    #[serde(default)]
+    capability_observations: Vec<CapabilityObservation>,
 }
 
 /// Preserve field presence only at ingress so legacy defaults cannot erase
@@ -289,6 +293,7 @@ impl<'de> Deserialize<'de> for World {
             native_confirmations: wire.native_confirmations,
             operations: wire.operations,
             operation_receipts: wire.operation_receipts,
+            capability_observations: wire.capability_observations,
         };
         if world.schema_version == 1 {
             world
@@ -389,6 +394,7 @@ impl World {
             native_confirmations: Vec::new(),
             operations: OperationalConfig::default(),
             operation_receipts: Vec::new(),
+            capability_observations: Vec::new(),
         };
         world.refresh_resources()?;
         world.initialize_case_authority_history()?;

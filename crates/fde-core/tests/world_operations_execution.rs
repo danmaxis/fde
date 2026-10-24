@@ -296,6 +296,7 @@ fn patrol_template(duration: u32) -> OperationTemplate {
         vehicles: 1,
         facilities: 0,
         duration,
+        required_capabilities: vec![],
     }
 }
 

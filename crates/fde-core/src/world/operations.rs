@@ -34,6 +34,48 @@ pub struct OperationTemplate {
     pub vehicles: u32,
     pub facilities: u32,
     pub duration: u32,
+    /// Environment capabilities the template needs, strictly ascending by
+    /// name, nonempty and trimmed. Empty means no environment is needed.
+    #[serde(default)]
+    pub required_capabilities: Vec<String>,
+}
+
+/// What the environment reports about one capability. Each variant is a
+/// distinct fact: `Known { capacity: 0 }` is a real zero, never "unknown".
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CapabilityStatus {
+    Known { capacity: u32 },
+    Unknown,
+    Unsupported,
+    TemporarilyUnavailable,
+    Stale,
+}
+
+/// Canonical, versioned, `input_id`-idempotent environment input.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CapabilityObservation {
+    pub input_id: String,
+    pub organization: OrganizationId,
+    pub capability: String,
+    pub status: CapabilityStatus,
+    pub schema_version: u32,
+    pub observed_at: Tick,
+    pub expires_at: Tick,
+    pub source: String,
+    pub proof: String,
+}
+
+/// What assessment derived for one required capability.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CapabilityState {
+    Known { capacity: u32 },
+    Missing,
+    Unknown,
+    Unsupported,
+    TemporarilyUnavailable,
+    Stale,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,7 +85,7 @@ pub struct OperationalConfig {
     pub schedule_slots: Vec<(OrganizationId, u32)>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Bottleneck {
     Resource(ResourceId),
@@ -51,6 +93,7 @@ pub enum Bottleneck {
     Vehicles,
     Facilities,
     Schedule,
+    Capability(String),
     Authority,
 }
 
@@ -66,6 +109,9 @@ pub struct OperationAssessment {
     pub potential: u32,
     pub limits: Vec<(Bottleneck, u32)>,
     pub binding: Vec<Bottleneck>,
+    /// Derived state of each required capability, in template order.
+    #[serde(default)]
+    pub capabilities: Vec<(String, CapabilityState)>,
 }
 
 impl OperationalConfig {
@@ -107,6 +153,11 @@ impl OperationalConfig {
                     && template.personnel == 0
                     && template.vehicles == 0
                     && template.facilities == 0)
+                || template
+                    .required_capabilities
+                    .iter()
+                    .any(|name| name.trim() != name || name.is_empty())
+                || !strictly_ascending(&template.required_capabilities)
             {
                 return Err(WorldError::InvalidConfiguration);
             }
@@ -228,6 +279,162 @@ impl World {
         u32::try_from(total).unwrap_or(u32::MAX)
     }
 
+    pub fn capability_observations(&self) -> &[CapabilityObservation] {
+        &self.capability_observations
+    }
+
+    /// Latest applied observation (application order) for the pair.
+    fn effective_capability(
+        &self,
+        organization: OrganizationId,
+        name: &str,
+    ) -> Option<&CapabilityObservation> {
+        self.capability_observations
+            .iter()
+            .rfind(|o| o.organization == organization && o.capability == name)
+    }
+
+    /// Derived state and operation limit. Expiry (tick strictly after
+    /// `expires_at`) makes any status stale; only `Known` carries a limit.
+    fn capability_state(&self, organization: OrganizationId, name: &str) -> (CapabilityState, u32) {
+        let Some(observation) = self.effective_capability(organization, name) else {
+            return (CapabilityState::Missing, 0);
+        };
+        if self.tick > observation.expires_at {
+            return (CapabilityState::Stale, 0);
+        }
+        match observation.status {
+            CapabilityStatus::Known { capacity } => (CapabilityState::Known { capacity }, capacity),
+            CapabilityStatus::Unknown => (CapabilityState::Unknown, 0),
+            CapabilityStatus::Unsupported => (CapabilityState::Unsupported, 0),
+            CapabilityStatus::TemporarilyUnavailable => {
+                (CapabilityState::TemporarilyUnavailable, 0)
+            }
+            CapabilityStatus::Stale => (CapabilityState::Stale, 0),
+        }
+    }
+
+    /// Apply one environment observation. Identical replay returns
+    /// `Ok(false)`; the same id with other content conflicts. Capability data
+    /// never touches stock, personnel or authority.
+    pub fn apply_capability_observation(
+        &mut self,
+        observation: CapabilityObservation,
+    ) -> Result<bool, WorldError> {
+        if let Some(old) = self
+            .capability_observations
+            .iter()
+            .find(|old| old.input_id == observation.input_id)
+        {
+            return if old == &observation {
+                Ok(false)
+            } else {
+                Err(WorldError::ConflictingInput)
+            };
+        }
+        self.transaction(|world| {
+            if !observation_well_formed(&observation) || observation.observed_at != world.tick {
+                return Err(WorldError::InvalidObservation);
+            }
+            if !world
+                .institutions
+                .organizations
+                .contains_key(&observation.organization)
+            {
+                return Err(WorldError::MissingOrganization(observation.organization));
+            }
+            world.capability_observations.push(observation);
+            Ok(true)
+        })
+    }
+
+    pub(super) fn validate_capability_observations(&self) -> Result<(), WorldError> {
+        let mut ids = BTreeSet::new();
+        let mut previous = Tick::ZERO;
+        for observation in &self.capability_observations {
+            if !observation_well_formed(observation)
+                || !ids.insert(observation.input_id.as_str())
+                || observation.observed_at > self.tick
+                || observation.observed_at < previous
+                || !self
+                    .institutions
+                    .organizations
+                    .contains_key(&observation.organization)
+            {
+                return Err(WorldError::InvalidObservation);
+            }
+            previous = observation.observed_at;
+        }
+        Ok(())
+    }
+
+    /// Re-derive the capability evidence of one receipt. `previous` is the
+    /// witness of the preceding receipt.
+    fn validate_capability_inputs(
+        &self,
+        receipt: &OperationReceipt,
+        previous: &mut u64,
+    ) -> Result<(), WorldError> {
+        let request = &receipt.request;
+        let tick = request.tick;
+        let all = &self.capability_observations;
+        let required = &receipt.template.required_capabilities;
+        check(
+            receipt.capability_inputs.len() == required.len()
+                && receipt
+                    .capability_inputs
+                    .iter()
+                    .zip(required)
+                    .all(|((name, _), wanted)| name == wanted),
+        )?;
+        let witness = match receipt.capability_observations_before {
+            Some(w) => {
+                let w = usize::try_from(w).map_err(|_| WorldError::InvalidReceipt)?;
+                check(
+                    w <= all.len()
+                        && u64::try_from(w).is_ok_and(|w| w >= *previous)
+                        && all[..w].iter().all(|o| o.observed_at <= tick)
+                        && all[w..].iter().all(|o| o.observed_at >= tick),
+                )?;
+                *previous = u64::try_from(w).map_err(|_| WorldError::InvalidReceipt)?;
+                Some(w)
+            }
+            None => None,
+        };
+        for (name, input) in &receipt.capability_inputs {
+            let index = all
+                .iter()
+                .position(|o| &o.input_id == input)
+                .ok_or(WorldError::InvalidReceipt)?;
+            let chosen = &all[index];
+            check(
+                chosen.organization == request.organization
+                    && &chosen.capability == name
+                    && chosen.observed_at <= tick
+                    && tick <= chosen.expires_at
+                    && matches!(chosen.status,
+                        CapabilityStatus::Known { capacity } if capacity >= request.count),
+            )?;
+            let limit = match witness {
+                Some(w) => {
+                    check(index < w)?;
+                    w
+                }
+                // No witness: a same-tick choice may have followed the receipt.
+                None => {
+                    check(chosen.observed_at < tick)?;
+                    all.len()
+                }
+            };
+            check(!all[index + 1..limit].iter().any(|o| {
+                o.organization == request.organization
+                    && &o.capability == name
+                    && o.observed_at <= tick
+            }))?;
+        }
+        Ok(())
+    }
+
     /// Pure capacity assessment: every input is derived from World state.
     pub fn assess_operation(
         &self,
@@ -315,6 +522,12 @@ impl World {
                 u32::try_from(free).unwrap_or(u32::MAX),
             ));
         }
+        let mut capabilities = Vec::new();
+        for name in &template.required_capabilities {
+            let (state, limit) = self.capability_state(org.id, name);
+            limits.push((Bottleneck::Capability(name.clone()), limit));
+            capabilities.push((name.clone(), state));
+        }
         if !self.has_current_operational_authority(
             org.id,
             template.competency,
@@ -330,12 +543,13 @@ impl World {
         let binding = limits
             .iter()
             .filter(|(_, limit)| *limit == potential)
-            .map(|(bottleneck, _)| *bottleneck)
+            .map(|(bottleneck, _)| bottleneck.clone())
             .collect();
         Ok(OperationAssessment {
             potential,
             limits,
             binding,
+            capabilities,
         })
     }
 }
@@ -377,6 +591,15 @@ pub struct OperationReceipt {
     pub lifecycle_entries_before: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split_receipts_before: Option<u64>,
+    /// Environment capability observation per required capability, by the
+    /// `input_id` that was the latest applied one when the receipt was made.
+    #[serde(default)]
+    pub capability_inputs: Vec<(String, String)>,
+    /// Number of capability observations applied when this receipt was
+    /// recorded; orders same-tick observations against the receipt. Absent
+    /// in legacy receipts (a same-tick choice then fails closed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capability_observations_before: Option<u64>,
 }
 
 /// Why an active operation ended early.
@@ -437,6 +660,16 @@ fn is_operation_payment(entry: &crate::economy::LedgerEntry) -> bool {
             .cause
             .strip_prefix(CAUSE_PREFIX)
             .is_some_and(|n| n.parse::<u64>().is_ok())
+}
+
+fn observation_well_formed(o: &CapabilityObservation) -> bool {
+    o.schema_version == 1
+        && !o.input_id.trim().is_empty()
+        && !o.capability.is_empty()
+        && o.capability.trim() == o.capability
+        && !o.source.trim().is_empty()
+        && !o.proof.trim().is_empty()
+        && o.expires_at >= o.observed_at
 }
 
 fn check(condition: bool) -> Result<(), WorldError> {
@@ -513,6 +746,19 @@ impl World {
         })?;
         if request.count > assessment.potential {
             return Err(WorldError::InfeasibleAction);
+        }
+        let mut capability_inputs = Vec::new();
+        for name in &template.required_capabilities {
+            let input = self
+                .effective_capability(request.organization, name)
+                .filter(|_| {
+                    matches!(
+                        self.capability_state(request.organization, name).0,
+                        CapabilityState::Known { capacity } if capacity >= request.count
+                    )
+                })
+                .ok_or(WorldError::InfeasibleAction)?;
+            capability_inputs.push((name.clone(), input.input_id.clone()));
         }
 
         let needed = u64::from(request.count)
@@ -652,6 +898,11 @@ impl World {
             split_receipts_before: Some(
                 u64::try_from(self.split_receipts.len()).map_err(|_| WorldError::Overflow)?,
             ),
+            capability_inputs,
+            capability_observations_before: Some(
+                u64::try_from(self.capability_observations.len())
+                    .map_err(|_| WorldError::Overflow)?,
+            ),
         };
         self.operation_receipts.push(receipt.clone());
         Ok(receipt)
@@ -707,6 +958,8 @@ impl World {
     /// receipt. Execution checks both against the then-current state.
     pub(super) fn validate_operation_receipts(&self) -> Result<(), WorldError> {
         self.validate_operation_witnesses()?;
+        self.validate_capability_observations()?;
+        let mut capability_witness = 0u64;
         let mut cancel_witnesses = Vec::new();
         let mut ids = BTreeSet::new();
         let mut used_ledger = BTreeSet::new();
@@ -736,6 +989,7 @@ impl World {
             previous_tick = request.tick;
             previous_revision = receipt.rules_revision;
             self.validate_interruption(index, &mut cancel_witnesses)?;
+            self.validate_capability_inputs(receipt, &mut capability_witness)?;
 
             let snapshot = self
                 .rule_snapshot(receipt.rules_revision)
