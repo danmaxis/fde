@@ -243,6 +243,12 @@ impl World {
             .then(|| self.movement.position(actor))
     }
 
+    /// Whether the person is travelling or awaiting a native movement result.
+    pub(super) fn movement_engages(&self, person: PersonId) -> bool {
+        self.movement.active_journeys.contains_key(&person)
+            || self.movement.native_requests.contains_key(&person)
+    }
+
     pub fn journeys(&self) -> &BTreeMap<u64, TravelJourney> {
         &self.movement.journeys
     }
@@ -524,6 +530,7 @@ impl World {
             || self.pending.contains_key(&actor)
             || self.movement.active_journeys.contains_key(&actor)
             || self.movement.native_requests.contains_key(&actor)
+            || self.is_operating(actor)
         {
             return Err(WorldError::Busy);
         }

@@ -43,8 +43,9 @@ pub use movement::{
 };
 pub use native::{NativeConfirmationInput, NativeConfirmationReceipt};
 pub use operations::{
-    AssetRole, Bottleneck, OperationAssessment, OperationAssessmentRequest, OperationReceipt,
-    OperationRequest, OperationTemplate, OperationalConfig,
+    AssetRole, Bottleneck, OperationAssessment, OperationAssessmentRequest, OperationInterruption,
+    OperationInterruptionRecord, OperationReceipt, OperationRequest, OperationTemplate,
+    OperationalConfig,
 };
 pub use rules::RulesSnapshot;
 pub use split::{

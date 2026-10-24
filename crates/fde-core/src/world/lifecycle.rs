@@ -743,6 +743,7 @@ impl World {
             w.rules_revision = w.rules_revision.checked_add(1).ok_or(WorldError::Overflow)?;
             let seq = u64::try_from(w.lifecycle_journal.len()).map_err(|_| WorldError::Overflow)?.checked_add(1).ok_or(WorldError::Overflow)?;
             w.lifecycle_journal.push(LifecycleJournalEntry { sequence: seq, operation, source: request.source, successor: request.successor, tick: w.tick, ledger_boundary, old_owners: source_accounts, transferred_asset_ids, transferred_asset_labels, transferred_contract_labels, new_owner: AccountOwner::Organization(request.successor), moved_capacity, successor_capacity_before: Some(successor_capacity_before), office_remaps, authority_successions: request.authority_successions, max_issued_order_id, case_filing_lengths, justice_effect_length, existing_order_input_ids, existing_internal_group_ids, existing_legal_bindings, rules_revision_before, rules_revision_after: w.rules_revision, explanation: "Both organizations authorized; canonical resources and capacity checked from World state".into() });
+            w.interrupt_operations_after_transform(request.source, request.successor, seq);
             w.capture_rules_snapshot()?;
             Ok(())
         })

@@ -945,6 +945,7 @@ impl World {
                 .copied()
                 .collect();
             world.split_receipts.push(receipt.clone());
+            world.interrupt_operations_after_split(&receipt);
             Ok(receipt)
         })
     }

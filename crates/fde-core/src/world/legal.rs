@@ -41,6 +41,25 @@ struct StatusEvent {
     /// in legacy snapshots, which predate splits and therefore read as zero.
     #[serde(default)]
     existing_split_receipts: Option<usize>,
+    /// Operation receipts and lifecycle journal entries already recorded
+    /// before this observation. Absent in snapshots that predate operation
+    /// interruption; such events cannot order same-tick operation facts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    existing_operation_receipts: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    existing_lifecycle_entries: Option<usize>,
+}
+
+/// Read-only view of one status event for operation interruption ordering.
+pub(super) struct StatusFact {
+    pub index: usize,
+    pub changed: bool,
+    pub person: PersonId,
+    pub change: LifeChange,
+    pub at: Tick,
+    pub receipts_before: Option<usize>,
+    pub lifecycle_before: Option<usize>,
+    pub splits_before: usize,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -180,6 +199,31 @@ impl World {
             }
         }
         Some((alive, detained))
+    }
+
+    pub(super) fn status_facts(&self) -> Result<Vec<StatusFact>, WorldError> {
+        self.status
+            .events
+            .iter()
+            .enumerate()
+            .map(|(index, event)| {
+                let input = self
+                    .status
+                    .observations
+                    .get(&event.input_id)
+                    .ok_or(WorldError::InvalidObservation)?;
+                Ok(StatusFact {
+                    index,
+                    changed: event.changed,
+                    person: input.subject,
+                    change: input.change,
+                    at: input.observed_at,
+                    receipts_before: event.existing_operation_receipts,
+                    lifecycle_before: event.existing_lifecycle_entries,
+                    splits_before: event.existing_split_receipts.unwrap_or(0),
+                })
+            })
+            .collect()
     }
 
     pub(super) fn status_observation(&self, input_id: &str) -> Option<&StatusObservation> {
@@ -368,10 +412,18 @@ impl World {
             changed,
             existing_internal_group_ids,
             existing_split_receipts: Some(self.split_receipts.len()),
+            existing_operation_receipts: Some(self.operation_receipts.len()),
+            existing_lifecycle_entries: Some(self.lifecycle_journal.len()),
         });
+        let witness =
+            u64::try_from(self.status.events.len() - 1).map_err(|_| WorldError::Overflow)?;
+        let (subject, change) = (observation.subject, observation.change);
         self.status
             .observations
             .insert(observation.input_id.clone(), observation);
+        if changed {
+            self.interrupt_operations_after_status(subject, change, witness);
+        }
         Ok(changed)
     }
 

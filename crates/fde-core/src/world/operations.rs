@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use fde_types::{OrganizationId, PersonId, Quantity, ResourceId, Tick};
 use serde::{Deserialize, Serialize};
 
-use super::{World, WorldError};
+use super::{LifeChange, World, WorldError};
 use crate::{
     assets::AssetId,
     economy::{AccountId, AccountOwner, LedgerId, LedgerMovement},
@@ -165,11 +165,17 @@ impl World {
             && person.suspended_activity.is_none()
     }
 
+    /// No personal engagement in any store: pending actions, travel and native
+    /// movement requests occupy a person as much as an activity does.
+    fn person_is_idle(&self, id: PersonId) -> bool {
+        !self.pending.contains_key(&id) && !self.movement_engages(id)
+    }
+
     /// Receipts whose occupancy interval `[tick, ends_at)` contains now.
     fn active_receipts(&self) -> impl Iterator<Item = &OperationReceipt> {
-        self.operation_receipts
-            .iter()
-            .filter(|receipt| receipt.request.tick <= self.tick && self.tick < receipt.ends_at)
+        self.operation_receipts.iter().filter(|receipt| {
+            receipt.request.tick <= self.tick && self.tick < receipt.effective_end()
+        })
     }
 
     fn occupied_people(&self) -> BTreeSet<PersonId> {
@@ -197,7 +203,7 @@ impl World {
         let occupied = self.occupied_people();
         let count = members
             .iter()
-            .filter(|id| !occupied.contains(id))
+            .filter(|id| !occupied.contains(id) && self.person_is_idle(**id))
             .filter_map(|id| self.people.get(id))
             .filter(|person| Self::person_is_free(person))
             .count();
@@ -359,6 +365,61 @@ pub struct OperationReceipt {
     pub ends_at: Tick,
     pub costs: Vec<(AccountId, ResourceId, Quantity)>,
     pub ledger_ids: Vec<LedgerId>,
+    /// Set once when an event ends the occupancy early. The original request,
+    /// costs and ledger are never touched by an interruption.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interrupted: Option<OperationInterruptionRecord>,
+    /// Lifecycle journal length and split receipt count when this receipt was
+    /// recorded; they order same-tick transforms against the receipt. Absent
+    /// in receipts that predate interruption (same-tick order is then unknown
+    /// and fails closed at ingress).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifecycle_entries_before: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_receipts_before: Option<u64>,
+}
+
+/// Why an active operation ended early.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OperationInterruption {
+    ParticipantDied {
+        person: PersonId,
+    },
+    ParticipantDetained {
+        person: PersonId,
+    },
+    /// Merge, dissolve or split touching the operating organization, or
+    /// moving an occupied person or asset.
+    OrganizationTransformed,
+    /// Explicit trusted command (`World::cancel_operation`).
+    Cancelled,
+}
+
+/// Interruption fact. `at` is the World tick. `witness` orders the fact
+/// against same-tick events:
+/// - participant death/detention: index of the status event;
+/// - lifecycle merge/dissolve: the journal `sequence` (1-based);
+/// - successful split: `SPLIT_WITNESS_TAG | split receipt sequence`;
+/// - cancel: 1 + the number of receipts already interrupted (a monotonic
+///   ordinal, strictly increasing over time among cancels).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperationInterruptionRecord {
+    pub at: Tick,
+    pub cause: OperationInterruption,
+    pub witness: u64,
+}
+
+/// High bit marking a split receipt sequence in `witness`.
+pub const SPLIT_WITNESS_TAG: u64 = 1 << 63;
+
+impl OperationReceipt {
+    /// Last occupied tick bound (exclusive): `min(ends_at, interrupted.at)`.
+    pub fn effective_end(&self) -> Tick {
+        self.interrupted
+            .as_ref()
+            .map_or(self.ends_at, |record| record.at.min(self.ends_at))
+    }
 }
 
 const CAUSE_PREFIX: &str = "operation:";
@@ -474,7 +535,8 @@ impl World {
                         .iter()
                         .any(|member| member.person == *id && member.left.is_none())
                 });
-            let free = self.people.get(id).is_some_and(Self::person_is_free);
+            let free =
+                self.people.get(id).is_some_and(Self::person_is_free) && self.person_is_idle(*id);
             if !member || !free {
                 return Err(WorldError::InvalidReference);
             }
@@ -583,6 +645,13 @@ impl World {
             ends_at,
             costs,
             ledger_ids,
+            interrupted: None,
+            lifecycle_entries_before: Some(
+                u64::try_from(self.lifecycle_journal.len()).map_err(|_| WorldError::Overflow)?,
+            ),
+            split_receipts_before: Some(
+                u64::try_from(self.split_receipts.len()).map_err(|_| WorldError::Overflow)?,
+            ),
         };
         self.operation_receipts.push(receipt.clone());
         Ok(receipt)
@@ -637,6 +706,8 @@ impl World {
     /// and idle, and that the organization held operational authority, at the
     /// receipt. Execution checks both against the then-current state.
     pub(super) fn validate_operation_receipts(&self) -> Result<(), WorldError> {
+        self.validate_operation_witnesses()?;
+        let mut cancel_witnesses = Vec::new();
         let mut ids = BTreeSet::new();
         let mut used_ledger = BTreeSet::new();
         let mut previous_tick = Tick::ZERO;
@@ -664,6 +735,7 @@ impl World {
             )?;
             previous_tick = request.tick;
             previous_revision = receipt.rules_revision;
+            self.validate_interruption(index, &mut cancel_witnesses)?;
 
             let snapshot = self
                 .rule_snapshot(receipt.rules_revision)
@@ -786,7 +858,7 @@ impl World {
             // Occupancy and schedule against earlier receipts.
             let mut concurrent = u64::from(request.count);
             for earlier in &self.operation_receipts[..index] {
-                if earlier.ends_at > request.tick {
+                if self.overlaps_later_receipt(earlier, index)? {
                     check(
                         !earlier
                             .request
@@ -813,6 +885,19 @@ impl World {
                 check(concurrent <= u64::from(*slots))?;
             }
         }
+        self.validate_cancel_witnesses(&cancel_witnesses)?;
+        // A person occupied right now has no personal activity: starts and
+        // resumes are rejected with `Busy`, and execution needs an idle person.
+        for receipt in self.active_receipts() {
+            for person in &receipt.request.personnel {
+                let idle = self
+                    .people
+                    .get(person)
+                    .is_some_and(|p| p.activity.is_none() && p.suspended_activity.is_none())
+                    && self.person_is_idle(*person);
+                check(idle)?;
+            }
+        }
         // Every operation-caused ledger entry belongs to exactly one receipt.
         check(
             self.economy
@@ -822,4 +907,416 @@ impl World {
                 .all(|entry| used_ledger.contains(&entry.id)),
         )
     }
+
+    /// True while a person is held by an active (not interrupted, not ended)
+    /// operation at the current tick.
+    pub(super) fn is_operating(&self, person: PersonId) -> bool {
+        self.active_receipts()
+            .any(|receipt| receipt.request.personnel.contains(&person))
+    }
+
+    /// Trusted explicit command: end the active operation `sequence` at the
+    /// current tick. No refund, no ledger movement; a second cancel, a cancel
+    /// of an interrupted/ended/future operation or a stale tick is an error and
+    /// leaves the World unchanged.
+    pub fn cancel_operation(
+        &mut self,
+        sequence: u64,
+        tick: Tick,
+    ) -> Result<OperationReceipt, WorldError> {
+        self.transaction(|world| {
+            if tick != world.tick {
+                return Err(WorldError::InvalidObservation);
+            }
+            let index = usize::try_from(sequence)
+                .ok()
+                .and_then(|n| n.checked_sub(1))
+                .filter(|index| *index < world.operation_receipts.len())
+                .ok_or(WorldError::InvalidReference)?;
+            let receipt = &world.operation_receipts[index];
+            if receipt.interrupted.is_some()
+                || receipt.request.tick > tick
+                || tick >= receipt.ends_at
+            {
+                return Err(WorldError::InfeasibleAction);
+            }
+            let ordinal = world
+                .operation_receipts
+                .iter()
+                .filter(|receipt| receipt.interrupted.is_some())
+                .count()
+                .checked_add(1)
+                .and_then(|n| u64::try_from(n).ok())
+                .ok_or(WorldError::Overflow)?;
+            let receipt = &mut world.operation_receipts[index];
+            receipt.interrupted = Some(OperationInterruptionRecord {
+                at: tick,
+                cause: OperationInterruption::Cancelled,
+                witness: ordinal,
+            });
+            Ok(receipt.clone())
+        })
+    }
+
+    /// Interrupt every still-active, not yet interrupted receipt for which
+    /// `cause` yields a reason. First cause wins; never refunds.
+    fn interrupt_operations(
+        &mut self,
+        witness: u64,
+        cause: impl Fn(&OperationReceipt) -> Option<OperationInterruption>,
+    ) {
+        let now = self.tick;
+        for receipt in &mut self.operation_receipts {
+            if receipt.interrupted.is_none()
+                && receipt.request.tick <= now
+                && now < receipt.ends_at
+                && let Some(cause) = cause(receipt)
+            {
+                receipt.interrupted = Some(OperationInterruptionRecord {
+                    at: now,
+                    cause,
+                    witness,
+                });
+            }
+        }
+    }
+
+    /// Called after a status event with `changed == true` was recorded.
+    pub(super) fn interrupt_operations_after_status(
+        &mut self,
+        person: PersonId,
+        change: LifeChange,
+        event_index: u64,
+    ) {
+        self.interrupt_operations(event_index, |receipt| {
+            if !receipt.request.personnel.contains(&person) {
+                return None;
+            }
+            match change {
+                LifeChange::Dead => Some(OperationInterruption::ParticipantDied { person }),
+                LifeChange::Detained => Some(OperationInterruption::ParticipantDetained { person }),
+                LifeChange::Released => None,
+            }
+        });
+    }
+
+    /// Called after a merge/dissolve journal entry `sequence` was recorded.
+    pub(super) fn interrupt_operations_after_transform(
+        &mut self,
+        source: OrganizationId,
+        successor: OrganizationId,
+        sequence: u64,
+    ) {
+        self.interrupt_operations(sequence, |receipt| {
+            (receipt.request.organization == source || receipt.request.organization == successor)
+                .then_some(OperationInterruption::OrganizationTransformed)
+        });
+    }
+
+    /// Called after a split receipt was recorded; only a performed split
+    /// moves anything.
+    pub(super) fn interrupt_operations_after_split(&mut self, split: &super::SplitReceipt) {
+        if split.outcome != super::SplitOutcome::Split {
+            return;
+        }
+        self.interrupt_operations(SPLIT_WITNESS_TAG | split.sequence, |receipt| {
+            split_touches(receipt, split).then_some(OperationInterruption::OrganizationTransformed)
+        });
+    }
+
+    /// Chronologically earliest event that must have interrupted receipt
+    /// `index`, rebuilt from stored evidence. Same-tick order uses witnesses
+    /// and fails closed when one is missing.
+    fn first_forcing_event(&self, index: usize) -> Result<Option<Forcing>, WorldError> {
+        let receipt = &self.operation_receipts[index];
+        let request = &receipt.request;
+        let in_window = |at: Tick| request.tick <= at && at < receipt.ends_at;
+        // `after`: the fact came after the receipt was recorded.
+        let after = |at: Tick, witness: Option<bool>| -> Result<bool, WorldError> {
+            if at > request.tick {
+                Ok(true)
+            } else {
+                witness.ok_or(WorldError::InvalidReceipt)
+            }
+        };
+        let mut found: Vec<Forcing> = Vec::new();
+        for fact in self.status_facts()? {
+            if fact.changed
+                && matches!(fact.change, LifeChange::Dead | LifeChange::Detained)
+                && request.personnel.contains(&fact.person)
+                && in_window(fact.at)
+                // Participants are alive when selected, so a death inside the
+                // window always follows the receipt; no witness is trusted.
+                && (fact.change == LifeChange::Dead
+                    || after(fact.at, fact.receipts_before.map(|n| n > index))?)
+            {
+                found.push(Forcing {
+                    at: fact.at,
+                    place: Place::Status(fact.index),
+                    cause: if fact.change == LifeChange::Dead {
+                        OperationInterruption::ParticipantDied {
+                            person: fact.person,
+                        }
+                    } else {
+                        OperationInterruption::ParticipantDetained {
+                            person: fact.person,
+                        }
+                    },
+                    witness: u64::try_from(fact.index).map_err(|_| WorldError::Overflow)?,
+                    lifecycle_before: fact.lifecycle_before,
+                    splits_before: fact.splits_before,
+                });
+            }
+        }
+        for (j, entry) in self.lifecycle_journal.iter().enumerate() {
+            let later = receipt
+                .lifecycle_entries_before
+                .map(|n| u64::try_from(j).is_ok_and(|j| j >= n));
+            if in_window(entry.tick)
+                && (request.organization == entry.source || request.organization == entry.successor)
+                && after(entry.tick, later)?
+            {
+                found.push(Forcing {
+                    at: entry.tick,
+                    place: Place::Life(j),
+                    cause: OperationInterruption::OrganizationTransformed,
+                    witness: entry.sequence,
+                    lifecycle_before: None,
+                    splits_before: 0,
+                });
+            }
+        }
+        for (k, split) in self.split_receipts.iter().enumerate() {
+            let later = receipt
+                .split_receipts_before
+                .map(|n| u64::try_from(k).is_ok_and(|k| k >= n));
+            if split.outcome == super::SplitOutcome::Split
+                && in_window(split.request.tick)
+                && split_touches(receipt, split)
+                && after(split.request.tick, later)?
+            {
+                found.push(Forcing {
+                    at: split.request.tick,
+                    place: Place::Split(k),
+                    cause: OperationInterruption::OrganizationTransformed,
+                    witness: SPLIT_WITNESS_TAG | split.sequence,
+                    lifecycle_before: None,
+                    splits_before: 0,
+                });
+            }
+        }
+        let mut best: Option<Forcing> = None;
+        for candidate in found {
+            best = Some(match best {
+                Some(current) if !self.forcing_before(&candidate, &current)? => current,
+                _ => candidate,
+            });
+        }
+        Ok(best)
+    }
+
+    /// Does `a` strictly precede `b`? Different ticks compare by tick; within
+    /// a tick the witnesses recorded on status events and split receipts
+    /// place them against lifecycle entries and splits.
+    fn forcing_before(&self, a: &Forcing, b: &Forcing) -> Result<bool, WorldError> {
+        if a.at != b.at {
+            return Ok(a.at < b.at);
+        }
+        let life_seq = |j: usize| u64::try_from(j).ok().and_then(|j| j.checked_add(1));
+        let status_before_life = |status: &Forcing, j: usize| -> Result<bool, WorldError> {
+            let before = status.lifecycle_before.ok_or(WorldError::InvalidReceipt)?;
+            Ok(u64::try_from(before).ok() < life_seq(j))
+        };
+        let life_before_split = |j: usize, k: usize| -> Result<bool, WorldError> {
+            let split = self
+                .split_receipts
+                .get(k)
+                .ok_or(WorldError::InvalidReceipt)?;
+            Ok(Some(split.lifecycle_sequence) >= life_seq(j))
+        };
+        Ok(match (a.place, b.place) {
+            (Place::Status(i), Place::Status(j))
+            | (Place::Life(i), Place::Life(j))
+            | (Place::Split(i), Place::Split(j)) => i < j,
+            (Place::Status(_), Place::Life(j)) => status_before_life(a, j)?,
+            (Place::Life(j), Place::Status(_)) => !status_before_life(b, j)?,
+            (Place::Status(_), Place::Split(k)) => a.splits_before <= k,
+            (Place::Split(k), Place::Status(_)) => b.splits_before > k,
+            (Place::Life(j), Place::Split(k)) => life_before_split(j, k)?,
+            (Place::Split(k), Place::Life(j)) => !life_before_split(j, k)?,
+        })
+    }
+
+    /// Witness plausibility against the stored ticks, so a forged same-tick
+    /// order cannot contradict a different-tick fact.
+    fn validate_operation_witnesses(&self) -> Result<(), WorldError> {
+        fn fits(count: u64, ticks: &[Tick], at: Tick) -> bool {
+            usize::try_from(count).is_ok_and(|count| {
+                count <= ticks.len()
+                    && ticks.iter().enumerate().all(|(i, tick)| {
+                        if *tick < at {
+                            i < count
+                        } else if *tick > at {
+                            i >= count
+                        } else {
+                            true
+                        }
+                    })
+            })
+        }
+        let life_ticks: Vec<Tick> = self.lifecycle_journal.iter().map(|e| e.tick).collect();
+        let split_ticks: Vec<Tick> = self.split_receipts.iter().map(|s| s.request.tick).collect();
+        let receipt_ticks: Vec<Tick> = self
+            .operation_receipts
+            .iter()
+            .map(|r| r.request.tick)
+            .collect();
+        let (mut life, mut splits) = (0, 0);
+        for receipt in &self.operation_receipts {
+            let at = receipt.request.tick;
+            if let Some(n) = receipt.lifecycle_entries_before {
+                check(n >= life && fits(n, &life_ticks, at))?;
+                life = n;
+            }
+            if let Some(n) = receipt.split_receipts_before {
+                check(n >= splits && fits(n, &split_ticks, at))?;
+                splits = n;
+            }
+        }
+        let (mut receipts, mut life) = (0, 0);
+        for fact in self.status_facts()? {
+            if let Some(n) = fact.receipts_before {
+                let n = u64::try_from(n).map_err(|_| WorldError::InvalidReceipt)?;
+                check(n >= receipts && fits(n, &receipt_ticks, fact.at))?;
+                receipts = n;
+            }
+            if let Some(n) = fact.lifecycle_before {
+                let n = u64::try_from(n).map_err(|_| WorldError::InvalidReceipt)?;
+                check(n >= life && fits(n, &life_ticks, fact.at))?;
+                life = n;
+            }
+        }
+        Ok(())
+    }
+
+    /// Both directions of the interruption contract for receipt `index`.
+    ///
+    /// Trusted: the `Cancelled` command (only its interval, its monotonic
+    /// ordinal and that no earlier-tick event should have won are checked; its
+    /// order against a same-tick event is not knowable) and that the host's
+    /// status events are authentic. Everything else is rebuilt from stored
+    /// status events, lifecycle entries and split receipts.
+    fn validate_interruption(
+        &self,
+        index: usize,
+        cancels: &mut Vec<(Tick, u64)>,
+    ) -> Result<(), WorldError> {
+        let receipt = &self.operation_receipts[index];
+        let first = self.first_forcing_event(index)?;
+        let Some(record) = &receipt.interrupted else {
+            return check(first.is_none());
+        };
+        check(
+            receipt.request.tick <= record.at
+                && record.at < receipt.ends_at
+                && record.at <= self.tick,
+        )?;
+        if record.cause == OperationInterruption::Cancelled {
+            check(first.is_none_or(|first| first.at >= record.at))?;
+            cancels.push((record.at, record.witness));
+            return Ok(());
+        }
+        let first = first.ok_or(WorldError::InvalidReceipt)?;
+        check(
+            first.at == record.at && first.cause == record.cause && first.witness == record.witness,
+        )
+    }
+
+    fn validate_cancel_witnesses(&self, cancels: &[(Tick, u64)]) -> Result<(), WorldError> {
+        let interrupted = self
+            .operation_receipts
+            .iter()
+            .filter(|receipt| receipt.interrupted.is_some())
+            .count();
+        for (i, (at, witness)) in cancels.iter().enumerate() {
+            check(usize::try_from(*witness).is_ok_and(|w| (1..=interrupted).contains(&w)))?;
+            for (other_at, other) in &cancels[i + 1..] {
+                check(
+                    witness != other && ((at < other_at) == (witness < other) || at == other_at),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Does `earlier` still occupy its resources when receipt `later_index`
+    /// was recorded? An interruption on the same tick counts only when it is
+    /// proven to precede the later receipt (a cancel is trusted).
+    fn overlaps_later_receipt(
+        &self,
+        earlier: &OperationReceipt,
+        later_index: usize,
+    ) -> Result<bool, WorldError> {
+        let later = &self.operation_receipts[later_index];
+        let end = earlier.effective_end();
+        if end != later.request.tick {
+            return Ok(end > later.request.tick);
+        }
+        let Some(record) = earlier.interrupted.as_ref().filter(|r| r.at == end) else {
+            return Ok(false);
+        };
+        let proven = match record.cause {
+            OperationInterruption::Cancelled => true,
+            OperationInterruption::ParticipantDied { .. }
+            | OperationInterruption::ParticipantDetained { .. } => usize::try_from(record.witness)
+                .ok()
+                .and_then(|i| self.status_facts().ok()?.get(i)?.receipts_before)
+                .is_some_and(|n| n <= later_index),
+            OperationInterruption::OrganizationTransformed
+                if record.witness & SPLIT_WITNESS_TAG != 0 =>
+            {
+                let sequence = record.witness & !SPLIT_WITNESS_TAG;
+                later.split_receipts_before.is_some_and(|n| sequence <= n)
+            }
+            OperationInterruption::OrganizationTransformed => later
+                .lifecycle_entries_before
+                .is_some_and(|n| record.witness <= n),
+        };
+        Ok(!proven)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Place {
+    Status(usize),
+    Life(usize),
+    Split(usize),
+}
+
+#[derive(Clone, Debug)]
+struct Forcing {
+    at: Tick,
+    place: Place,
+    cause: OperationInterruption,
+    witness: u64,
+    /// Status events only: lifecycle entries / splits recorded before it.
+    lifecycle_before: Option<usize>,
+    splits_before: usize,
+}
+
+/// A performed split touches a receipt if it splits off the operating
+/// organization, targets it, or moves an occupied person or asset.
+fn split_touches(receipt: &OperationReceipt, split: &super::SplitReceipt) -> bool {
+    let request = &receipt.request;
+    split.request.source == request.organization
+        || split.request.target == request.organization
+        || split
+            .moved_assets
+            .iter()
+            .any(|asset| request.assets.contains(asset))
+        || split
+            .request
+            .members
+            .iter()
+            .any(|person| request.personnel.contains(person))
 }

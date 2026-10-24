@@ -612,6 +612,7 @@ impl World {
         account: AccountId,
     ) -> Result<ActionOutcome, WorldError> {
         if self.pending.contains_key(&actor)
+            || self.is_operating(actor)
             || self.has_native_travel_request(actor)
             || self
                 .receipts
@@ -881,7 +882,7 @@ impl World {
                 .get(&actor)
                 .ok_or(WorldError::MissingPendingAction)?
                 .clone();
-            if !pending.suspended {
+            if !pending.suspended || candidate.is_operating(actor) {
                 return Err(WorldError::Busy);
             }
             let person = candidate
