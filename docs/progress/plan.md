@@ -19,7 +19,8 @@ Verified G08-L4b-9 implementation: `315769a` (explicit Denied/Downgraded split o
 Verified G08-L4b-10 closure: composed L4 lifecycle and same-tick membership rows (see L4b-10 evidence below).
 G08-L4 reaccepted after the R1–R8 and formation available-stock correction packet
 (see "Correction packet final verification" below). G08 as a whole is not accepted.
-Verified G08-L4b-11: recorded resource/infrastructure split denials (see L4b-11 evidence below).
+Verified G08-L4b-11: `6e78d96` (recorded resource/infrastructure split denials).
+Verified G08-O1a: operational configuration and read-only assessment (see O1a evidence below).
 Current World snapshot schema: **3**.
 Publication through `3b06a8b` succeeded after the credential retry. The local
 `origin/master` tracking ref still points to that commit; no new fetch or push
@@ -263,7 +264,9 @@ matches replayed available balances at every ledger boundary. Recorded notes:
 | G08-L4b-9 | Verified slice | Opt-in `attempt_split` with `DowngradeGroup`; recorded denial causes and downgrade to an L4a internal group; existing entry points unchanged. |
 | G08-L4b-11 | Verified slice | `attempt_split` records Denied(InsufficientCapacity / InsufficientResources); `requested_capacity` witness derived for legacy receipts; refusal accounts must have been source-owned. |
 | G08-L4b-10 | Verified slice | Composed I06 closure test in one World with tamper checks; membership row key includes `left`, identical zero-length rows may repeat. |
-| G08-O1 | Pending | Execute operational actions using actual local accounts and eligible personnel, authority, vehicle/facility/schedule bottlenecks. Assessment must not spend resources; successful execution must pay actual costs. |
+| G08-O1 | In progress — partial | Execute operational actions using actual local accounts and eligible personnel, authority, vehicle/facility/schedule bottlenecks. Assessment must not spend resources; successful execution must pay actual costs. |
+| G08-O1a | Verified slice | Versioned operational configuration (templates, asset roles, schedule slots) and pure `assess_operation` with per-bottleneck limits. Execution not yet implemented. |
+| G08-O1b..e | Planned | b asset/schedule bookings; c atomic costed execution with WORLD receipts; d duration/interruption; e environment capability input. |
 | G08-O2 | Pending | Compose strategic conflicts with validated achievable capacity and real resource costs for both parties. Test insufficient-funds rollback, capability limits and duplicate resolution. |
 | G08-A1 | Blocked by remaining G08 items | Independent integrated review, complete acceptance-catalogue audit, and coordinator full verification before accepting G08. |
 
@@ -1482,6 +1485,48 @@ Known limits: `requested_capacity` on Fixed/InternalOnly/Support refusals is not
 verifiable (it cannot change the derived cause); other refusal request fields
 beyond accounts carry the earlier trusted-request limits; formation shortfalls
 still return `Err` (no opt-in formation attempt API).
+
+### G08-O1a packet and coordinator acceptance evidence
+
+FDE-05 §5: `max_operations = min_r floor(q(r)/d(a,r))`, also bounded by workers,
+vehicles, schedule, infrastructure, authority; capacity is not execution. O1 is
+sliced: O1a assessment, O1b bookings, O1c costed execution, O1d duration and
+interruption, O1e environment capability input.
+
+Coordinator defaults (user direction: follow recommendations, keep room for manual
+balance): vehicles/facilities are World assets with a configured role and
+capacity, occupied rather than consumed; inputs such as fuel are consumed Economy
+resources; personnel are current members alive, not detained and not in an
+activity (outsiders and wages are out of O1); authority is the lifecycle- and
+succession-aware `has_current_operational_authority`, and zero capacity never
+revokes jurisdiction; costs come from caller-selected organization-owned accounts
+(location filtering deferred); operational configuration is validated, versioned
+scenario tuning captured in rules snapshots and may change after actions start.
+
+`world/operations.rs`: `AssetRole`, `OperationTemplate`, `OperationalConfig`,
+`Bottleneck`, `OperationAssessmentRequest`, `OperationAssessment`;
+`World::configure_operations` (atomic, new rules revision),
+`World::operational_config`, `World::assess_operation` (`&self`, every input
+derived from World state). `RulesSnapshot.operations` and the World `operations`
+field are serde-default; legacy worlds load with an empty configuration.
+
+Observed red: compile red (33 missing-API diagnostics). Log:
+`/tmp/opencode/fde-o1a-coordinator-red.log`. The coordinator removed one unused
+`mut` in the test file for clippy (no assertion change).
+
+Changed files: `world.rs`, `world/rules.rs`, `world/operations.rs`,
+`tests/world_operations_assessment.rs` (12 tests).
+
+Final coordinator verification: `TMPDIR=/tmp/opencode bash scripts/verify.sh` exit
+0, **992 tests passed, zero failures**. Log:
+`/tmp/opencode/fde-o1a-final-verification.log`.
+
+Independent review: ACCEPT, no SHOULD-FIX; an operations-only revision leaves
+pending and paid action receipts valid. Notes: convicted (not detained) members
+and suspended office holders still count as personnel; potential saturates at
+`u32::MAX` when one tiny cost is the only limit; historical snapshots are checked
+structurally, current configuration against current assets/organizations/resources
+(assets are never deleted, organizations only flagged dissolved).
 
 ## Baseline verification (historical)
 
