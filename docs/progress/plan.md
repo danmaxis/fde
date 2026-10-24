@@ -8,7 +8,8 @@ Verified G08-L2 commits: `a779ea1` (exact scopes) and `4892231` (World integrati
 Verified G08-L3 commits: `dafa2e5` (registry) and `b8bf57d` (World integration).
 Verified G08-L4a implementation: `9d2db62` (governed internal groups).
 Verified G08-L4b-1 implementation: `edeccc2` (World organizational split).
-Verified G08-L4b-2 implementation: receipted native confirmation of split targets (see L4b-2 evidence below).
+Verified G08-L4b-2 implementation: `5e8a745` (receipted native confirmation of split targets).
+Verified G08-L4b-3 implementation: lifecycle consistency (see L4b-3 evidence below).
 Current World snapshot schema: **3**.
 Push requested to `origin/master` after L3, but blocked: the configured Forgejo
 token returned HTTP 401 and no matching stored credential was available. The
@@ -61,6 +62,8 @@ The original specification remains under [FDE v0.2](../../FDE_Documentacao_v0.2/
   InternalOnly records a denial, Fixed rejects; ingress re-derives receipts.
 - [x] G08-L4b-2: host native confirmation of split targets is receipted,
   idempotent and the only way a split-created organization becomes native_confirmed.
+- [x] G08-L4b-3: same-tick rejoin through merge, conserved operating capacity
+  for split targets, and legal-order/native input-id symmetry.
 
 The rules-history and standalone registry items were recovered prerequisites.
 L1–L3 now close case-office, legal-history/authority and canonical asset/contract
@@ -86,7 +89,8 @@ blocked. Requested publication is separately blocked by Forgejo authentication.
 | G08-L4b | In progress — partial | Formation/splits with selected real accounts/assets/contracts/offices, retained legal/rule history and explicit native capability/confirmation. No invented native faction materialization. |
 | G08-L4b-1 | Verified slice | Governed Dynamic split of members, owner-only account remaps and offices; InternalOnly denial receipts; historical support/authorizer/ballot ingress checks. Assets/contracts, formation and native confirmation remain open. |
 | G08-L4b-2 | Verified slice | Receipted Pending/Rejected/Confirmed native confirmation of split targets; idempotent input identity; biconditional `native_confirmed` ⇔ applied receipt at ingress. |
-| G08-L4b-3 | Ready — next | Same-tick merge-back (`Institutions::merge` duplicate membership row), partial asset/contract remaps, World `form_from`, split-target capacities, receipted group-member departures, case-linked/suspended office moves, legal-order/native input-id symmetry. |
+| G08-L4b-3 | Verified slice | Same-tick rejoin rows, conserved split-target operating capacity with ingress chain, legal/native input-id symmetry. |
+| G08-L4b-4..10 | Planned — L4 completion | 4 asset/contract-label moves; 5 suspended/case-linked office moves; 6 receipted group-member departures; 7 capacity return on merge/dissolve + relation ingress; 8 World formation without minting; 9 opt-in Denied/Downgraded outcomes; 10 composed closure and docs. |
 | G08-O1 | Pending | Execute operational actions using actual local accounts and eligible personnel, authority, vehicle/facility/schedule bottlenecks. Assessment must not spend resources; successful execution must pay actual costs. |
 | G08-O2 | Pending | Compose strategic conflicts with validated achievable capacity and real resource costs for both parties. Test insufficient-funds rollback, capability limits and duplicate resolution. |
 | G08-A1 | Blocked by remaining G08 items | Independent integrated review, complete acceptance-catalogue audit, and coordinator full verification before accepting G08. |
@@ -948,6 +952,52 @@ Decisions and known limits:
   through public APIs alone; the chained-split regression sets capacity through
   validated JSON ingress (L4b-3).
 - Full L4/L4b remain open; G08 is not accepted and G07/G17 remain blocked.
+
+### G08-L4b-3 packet and coordinator acceptance evidence
+
+Scope: (h) `execute_legal_order` rejects an input id used by a native
+confirmation; (f) same-tick leave-and-rejoin through merge; (g) conserved
+operating capacity for split targets (`World::split_organization_with_capacity`,
+`Institutions::split_with_capacity`, receipt `moved_capacity` and
+`source_capacity_before` with legacy defaults).
+
+Observed red evidence:
+
+- Compile red: 13 missing-API diagnostics only. Log:
+  `/tmp/opencode/fde-l4b3-coordinator-red.log`.
+- Runtime red with (g) in place and (f)/(h) unfixed: **7 passed, 4 failed**:
+  legal order reusing a native id returned `InvalidReference`; the two-hop
+  same-tick round trip failed with "membership history overlaps or has duplicate
+  join tick"; plus the capacity fixture issue below. One-hop merge-back already
+  worked. Log: `/tmp/opencode/fde-l4b3-runtime-red.log`.
+- The production worker stopped rather than relax pre-existing split shape rules:
+  the locked test's second split moved one member and no account. The coordinator
+  corrected only that fixture (three movers in the first split, two movers plus an
+  account in the second, mirroring the proven chained-split fixture); no assertion
+  changed.
+
+Changed files: `institutions.rs` (membership key `(person, joined, open)`,
+zero-length-then-open rows allowed, `split_with_capacity`), `world/split.rs`
+(capacity API, receipt fields, ingress capacity chain), `world/cases.rs`
+(input-id guard), `tests/world_lifecycle_consistency.rs` (11 tests).
+
+Independent review accepted with no blocker. Forged duplicate zero-length rows,
+reversed rows, two open rows and cross-organization active membership are
+rejected; witness readers use `.any`/open-row lookups and remain correct.
+
+Final coordinator verification: `TMPDIR=/tmp/opencode bash scripts/verify.sh`
+exit 0, **756 tests passed in the log, zero failures**. Log:
+`/tmp/opencode/fde-l4b3-verify-pre-review.log`.
+
+Known limits:
+
+- A third same-tick leave-and-rejoin cycle on one organization fails cleanly
+  (second zero-length row has a duplicate key); byte-equal rollback.
+- Capacity seeds are trusted: the first recorded value of a bootstrap source and
+  capacity of targets split with `moved == 0` have no earlier witness. Dissolved
+  tracked organizations are not compared; capacity moved to a target remains with
+  it after merge-back until L4b-7.
+- L4 remains open; see the L4b-4..10 completion plan above.
 
 ## Baseline verification (historical)
 
