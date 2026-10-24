@@ -138,7 +138,7 @@ struct WorldWire {
     cases: cases::PrivateWorldCaseState,
     movement: MovementStore,
     lifecycle_policy: LifecyclePolicy,
-    lifecycle_journal: Vec<GroupWitnessWire<LifecycleJournalEntry>>,
+    lifecycle_journal: Vec<LifecycleWitnessWire>,
     #[serde(deserialize_with = "rules::deserialize_rules_history")]
     rules_history: Vec<GroupWitnessWire<RulesSnapshot>>,
     #[serde(default)]
@@ -155,6 +155,23 @@ struct GroupWitnessWire<T> {
     existing_internal_group_ids: Option<std::collections::BTreeSet<u64>>,
     #[serde(flatten)]
     state: T,
+}
+
+/// Capacity defaults are legacy only when both fields were absent, never when
+/// an explicit null erased a recorded witness. Keep this typed: decoding an
+/// entire World through `Value` loses numeric map-key handling in other stores.
+#[derive(Deserialize)]
+struct LifecycleWitnessWire {
+    #[serde(default, deserialize_with = "explicit_capacity")]
+    moved_capacity: Option<u64>,
+    #[serde(default, deserialize_with = "explicit_capacity")]
+    successor_capacity_before: Option<u64>,
+    #[serde(flatten)]
+    group: GroupWitnessWire<LifecycleJournalEntry>,
+}
+
+fn explicit_capacity<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
+    u64::deserialize(deserializer).map(Some)
 }
 
 fn explicit_group_ids<'de, D: Deserializer<'de>>(
@@ -185,7 +202,7 @@ impl<'de> Deserialize<'de> for World {
             && (wire
                 .lifecycle_journal
                 .iter()
-                .any(|entry| entry.existing_internal_group_ids.is_none())
+                .any(|entry| entry.group.existing_internal_group_ids.is_none())
                 || wire
                     .rules_history
                     .iter()
@@ -204,12 +221,20 @@ impl<'de> Deserialize<'de> for World {
             .lifecycle_journal
             .into_iter()
             .map(|mut entry| {
-                entry.state.existing_internal_group_ids = entry
+                if entry.moved_capacity.is_some() && entry.successor_capacity_before.is_none() {
+                    return Err(serde::de::Error::custom(
+                        "explicit moved capacity requires a successor capacity witness",
+                    ));
+                }
+                entry.group.state.moved_capacity = entry.moved_capacity.unwrap_or(0);
+                entry.group.state.successor_capacity_before = entry.successor_capacity_before;
+                entry.group.state.existing_internal_group_ids = entry
+                    .group
                     .existing_internal_group_ids
                     .unwrap_or_else(|| bootstrap_groups.clone());
-                entry.state
+                Ok(entry.group.state)
             })
-            .collect();
+            .collect::<Result<Vec<_>, D::Error>>()?;
         let rules_history = wire
             .rules_history
             .into_iter()

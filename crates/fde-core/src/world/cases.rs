@@ -46,9 +46,29 @@ struct CaseAssignmentLink {
     person: PersonId,
     started: Tick,
     associated_at: Tick,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "explicit_association_phase"
+    )]
+    association_phase: Option<CaseAssociationPhase>,
     finding_effect_index: Option<usize>,
     state: AssignmentLinkState,
     restoration: Option<AssignmentRestoration>,
+}
+
+/// An association's position in the existing transformation timeline, not a
+/// new input log. Legacy links without this witness retain tick-bounded checks.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+struct CaseAssociationPhase {
+    lifecycle_sequence: u64,
+    existing_split_receipts: u64,
+}
+
+fn explicit_association_phase<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<CaseAssociationPhase>, D::Error> {
+    CaseAssociationPhase::deserialize(deserializer).map(Some)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -81,6 +101,12 @@ struct CaseOfficeKey {
     person: PersonId,
     started: Tick,
     associated_at: Tick,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "explicit_association_phase"
+    )]
+    association_phase: Option<CaseAssociationPhase>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -250,6 +276,7 @@ fn case_office_key(link: &CaseAssignmentLink) -> CaseOfficeKey {
         person: link.person,
         started: link.started,
         associated_at: link.associated_at,
+        association_phase: link.association_phase,
     }
 }
 
@@ -791,6 +818,105 @@ impl World {
         Ok(self.office_location_after(organization, office, (0, 0)))
     }
 
+    fn current_case_association_phase(&self) -> Result<CaseAssociationPhase, WorldError> {
+        Ok(CaseAssociationPhase {
+            lifecycle_sequence: self.current_authority_sequence(),
+            existing_split_receipts: u64::try_from(self.split_receipts.len())
+                .map_err(|_| WorldError::Overflow)?,
+        })
+    }
+
+    /// Rewind the final office to its association, checking the original pair
+    /// rather than merely finding its current successor. This also detects
+    /// claims to offices (including cloned governing offices) not yet created.
+    fn case_office_existed_at_association(&self, link: &CaseAssignmentLink) -> bool {
+        enum Hop<'a> {
+            Journal(&'a super::LifecycleJournalEntry),
+            Split(&'a super::SplitReceipt),
+        }
+        let mut hops: Vec<_> = self
+            .lifecycle_journal
+            .iter()
+            .map(|entry| ((entry.sequence, 0usize), entry.tick, Hop::Journal(entry)))
+            .collect();
+        hops.extend(
+            self.split_receipts
+                .iter()
+                .enumerate()
+                .filter(|(_, receipt)| receipt.outcome == super::SplitOutcome::Split)
+                .map(|(index, receipt)| {
+                    (
+                        (receipt.lifecycle_sequence, index.saturating_add(1)),
+                        receipt.request.tick,
+                        Hop::Split(receipt),
+                    )
+                }),
+        );
+        hops.sort_by_key(|(key, _, _)| *key);
+        let phase = if let Some(phase) = link.association_phase {
+            let Ok(floor) = usize::try_from(phase.existing_split_receipts) else {
+                return false;
+            };
+            if !self.authority_sequence_matches_tick(phase.lifecycle_sequence, link.associated_at)
+                || floor > self.split_receipts.len()
+                || self.split_receipts[..floor].iter().any(|receipt| {
+                    receipt.request.tick > link.associated_at
+                        || receipt.lifecycle_sequence > phase.lifecycle_sequence
+                })
+                || self.split_receipts[floor..].iter().any(|receipt| {
+                    receipt.request.tick < link.associated_at
+                        || receipt.lifecycle_sequence < phase.lifecycle_sequence
+                })
+            {
+                return false;
+            }
+            Some((phase.lifecycle_sequence, floor))
+        } else {
+            None
+        };
+        let claimed = (link.organization, link.office);
+        let Ok(mut location) = self.resolve_case_office(link.organization, link.office) else {
+            return false;
+        };
+        for (key, tick, hop) in hops.into_iter().rev() {
+            if let Some(phase) = phase {
+                if key <= phase {
+                    continue;
+                }
+            } else {
+                if tick < link.associated_at {
+                    continue;
+                }
+                // Without an old phase witness either side of a same-tick
+                // operation is possible, but never an owner at another tick.
+                if tick == link.associated_at && location == claimed {
+                    return true;
+                }
+            }
+            match hop {
+                Hop::Journal(entry) if location.0 == entry.successor => {
+                    if let Some((old, _)) = entry
+                        .office_remaps
+                        .iter()
+                        .find(|(_, new)| *new == location.1)
+                    {
+                        location = (entry.source, *old);
+                    }
+                }
+                Hop::Split(receipt) if location.0 == receipt.request.target => {
+                    if receipt.request.target_office_id == Some(location.1) {
+                        return false; // the office did not exist before this split
+                    }
+                    if receipt.request.offices.contains(&location.1) {
+                        location.0 = receipt.request.source;
+                    }
+                }
+                _ => {}
+            }
+        }
+        location == claimed
+    }
+
     /// Accounts the legal workflow depends on: bound authority cost accounts
     /// and accounts that already received settled case costs. Read-only helper
     /// for World operations that must not re-own such accounts.
@@ -977,6 +1103,7 @@ impl World {
                     person: case.subject,
                     started: assignment.start,
                     associated_at: candidate.tick,
+                    association_phase: Some(candidate.current_case_association_phase()?),
                     finding_effect_index: None,
                     state: AssignmentLinkState::Suspended,
                     restoration: None,
@@ -1468,6 +1595,7 @@ impl World {
                             person: subject,
                             started: assignment.start,
                             associated_at: self.tick,
+                            association_phase: Some(self.current_case_association_phase()?),
                             finding_effect_index: Some(effect_index),
                             state: AssignmentLinkState::Suspended,
                             restoration: None,
@@ -2542,6 +2670,7 @@ impl World {
             if link.associated_at > self.tick
                 || link.started > link.associated_at
                 || case.opened > link.associated_at
+                || !self.case_office_existed_at_association(link)
             {
                 return Err(WorldError::InvalidCase);
             }

@@ -289,24 +289,12 @@ fn receipt_rules_match(world: &World, receipt: &InternalGroupReceipt) -> bool {
 
 fn receipt_membership_is_valid(world: &World, receipt: &InternalGroupReceipt) -> bool {
     receipt.members.iter().all(|person| {
-        member_at_lifecycle_phase(
-            world,
-            receipt.parent,
-            *person,
-            receipt.created_at,
-            receipt.lifecycle_sequence,
-            usize::try_from(receipt.existing_split_receipts).ok(),
-        ) && world
-            .group_person_availability(*person, receipt.id, receipt.created_at)
-            .is_some_and(|(alive, _)| alive)
-    }) && member_at_lifecycle_phase(
-        world,
-        receipt.parent,
-        receipt.authorization_request.actor,
-        receipt.created_at,
-        receipt.lifecycle_sequence,
-        None,
-    ) && person_available_at_phase(world, receipt, receipt.authorization_request.actor)
+        receipt_person_was_member(world, receipt, *person)
+            && world
+                .group_person_availability(*person, receipt.id, receipt.created_at)
+                .is_some_and(|(alive, _)| alive)
+    }) && receipt_person_was_member(world, receipt, receipt.authorization_request.actor)
+        && person_available_at_phase(world, receipt, receipt.authorization_request.actor)
         && receipt
             .authorization_request
             .votes
@@ -324,55 +312,20 @@ fn person_available_at_phase(
         .is_some_and(|(alive, detained)| alive && !detained)
 }
 
-fn member_at_lifecycle_phase(
+fn receipt_person_was_member(
     world: &World,
-    organization: fde_types::OrganizationId,
-    person: fde_types::PersonId,
-    tick: Tick,
-    sequence: u64,
-    split_floor: Option<usize>,
+    receipt: &InternalGroupReceipt,
+    person: PersonId,
 ) -> bool {
-    let Some(org) = world.institutions.organizations.get(&organization) else {
-        return false;
-    };
-    org.members
-        .iter()
-        .filter(|member| member.person == person)
-        .any(|member| {
-            let joined = if member.joined < tick {
-                true
-            } else if member.joined > tick {
-                false
-            } else {
-                !world.lifecycle_journal.iter().any(|entry| {
-                    entry.successor == organization
-                        && entry.tick == tick
-                        && entry.sequence > sequence
-                })
-            };
-            let not_left = match member.left {
-                None => true,
-                Some(left) if left > tick => true,
-                Some(left) if left < tick => false,
-                Some(_) => {
-                    world.lifecycle_journal.iter().any(|entry| {
-                        entry.source == organization
-                            && entry.tick == tick
-                            && entry.sequence > sequence
-                    }) || split_floor.is_some_and(|floor| {
-                        // Closed by a split positioned after the creation.
-                        world.split_receipts.iter().skip(floor).any(|split| {
-                            split.outcome == SplitOutcome::Split
-                                && split.request.source == organization
-                                && split.request.tick == tick
-                                && split.lifecycle_sequence >= sequence
-                                && split.request.members.contains(&person)
-                        })
-                    })
-                }
-            };
-            joined && not_left
-        })
+    usize::try_from(receipt.existing_split_receipts).is_ok_and(|split_floor| {
+        world.member_at_transformation_phase(
+            receipt.parent,
+            person,
+            receipt.created_at,
+            receipt.lifecycle_sequence,
+            split_floor,
+        )
+    })
 }
 
 fn support_matches_current(world: &World, receipt: &InternalGroupReceipt) -> bool {
@@ -388,14 +341,7 @@ fn authorization_matches_governance(world: &World, receipt: &InternalGroupReceip
         return false;
     };
     let request = &receipt.authorization_request;
-    let actor_is_member = member_at_lifecycle_phase(
-        world,
-        receipt.parent,
-        request.actor,
-        receipt.created_at,
-        receipt.lifecycle_sequence,
-        None,
-    );
+    let actor_is_member = receipt_person_was_member(world, receipt, request.actor);
     let actor_is_available =
         actor_is_member && person_available_at_phase(world, receipt, request.actor);
     let (allowed, reason, yes_weight, total_weight) = match parent.governance {
@@ -489,14 +435,7 @@ fn council_ballots_at_phase(world: &World, receipt: &InternalGroupReceipt) -> (u
     for (person, vote, weight) in &receipt.authorization_request.votes {
         if !voters.insert(*person)
             || *weight != 1
-            || !member_at_lifecycle_phase(
-                world,
-                receipt.parent,
-                *person,
-                receipt.created_at,
-                receipt.lifecycle_sequence,
-                None,
-            )
+            || !receipt_person_was_member(world, receipt, *person)
             || !person_available_at_phase(world, receipt, *person)
         {
             return (yes, total, false);
@@ -524,14 +463,7 @@ fn board_ballots_at_phase(world: &World, receipt: &InternalGroupReceipt) -> (u64
     let mut total = 0u64;
     for (person, vote, weight) in &receipt.authorization_request.votes {
         if !voters.insert(*person)
-            || !member_at_lifecycle_phase(
-                world,
-                receipt.parent,
-                *person,
-                receipt.created_at,
-                receipt.lifecycle_sequence,
-                None,
-            )
+            || !receipt_person_was_member(world, receipt, *person)
             || !person_available_at_phase(world, receipt, *person)
             || parent
                 .board_weights
@@ -558,25 +490,27 @@ fn board_ballots_at_phase(world: &World, receipt: &InternalGroupReceipt) -> (u64
 fn office_holder_at_phase(
     world: &World,
     receipt: &InternalGroupReceipt,
-    mut office: fde_types::OfficeId,
+    office: fde_types::OfficeId,
     actor: PersonId,
 ) -> bool {
-    let mut owner = receipt.parent;
-    for entry in &world.lifecycle_journal {
-        if entry.sequence <= receipt.lifecycle_sequence || entry.source != owner {
-            continue;
-        }
-        if let Some((_, remapped)) = entry.office_remaps.iter().find(|(old, _)| *old == office) {
-            office = *remapped;
-        }
-        owner = entry.successor;
-    }
+    let Ok(split_floor) = usize::try_from(receipt.existing_split_receipts) else {
+        return false;
+    };
+    let (owner, office) = world.office_location_after(
+        receipt.parent,
+        office,
+        (receipt.lifecycle_sequence, split_floor),
+    );
     world
         .institutions
         .organizations
-        .values()
-        .flat_map(|organization| &organization.offices)
-        .find(|candidate| candidate.id == office)
+        .get(&owner)
+        .and_then(|organization| {
+            organization
+                .offices
+                .iter()
+                .find(|candidate| candidate.id == office)
+        })
         .is_some_and(|candidate| {
             candidate
                 .titular

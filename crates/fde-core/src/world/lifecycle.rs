@@ -109,7 +109,7 @@ pub enum LifecycleOperation {
     Dissolve,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
 pub struct LifecycleJournalEntry {
     pub sequence: u64,
     pub operation: LifecycleOperation,
@@ -164,6 +164,50 @@ pub struct LifecycleJournalEntry {
     pub rules_revision_before: u64,
     pub rules_revision_after: u64,
     pub explanation: String,
+}
+
+impl Serialize for LifecycleJournalEntry {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut state = serializer.serialize_map(None)?;
+        macro_rules! fields {
+            ($($field:ident),+ $(,)?) => {$(
+                state.serialize_entry(stringify!($field), &self.$field)?;
+            )+};
+        }
+        fields!(
+            sequence,
+            operation,
+            source,
+            successor,
+            tick,
+            ledger_boundary,
+            old_owners,
+            transferred_asset_ids,
+            transferred_asset_labels,
+            transferred_contract_labels,
+            new_owner,
+        );
+        // A migrated legacy entry must remain absent/absent on the wire. An
+        // explicit 0/null must not become its indistinguishable serialized form.
+        if self.moved_capacity != 0 || self.successor_capacity_before.is_some() {
+            fields!(moved_capacity, successor_capacity_before);
+        }
+        fields!(
+            office_remaps,
+            authority_successions,
+            max_issued_order_id,
+            case_filing_lengths,
+            justice_effect_length,
+            existing_order_input_ids,
+            existing_internal_group_ids,
+            existing_legal_bindings,
+            rules_revision_before,
+            rules_revision_after,
+            explanation,
+        );
+        state.end()
+    }
 }
 
 impl World {
@@ -1021,6 +1065,85 @@ impl World {
                 {
                     return Err(WorldError::InvalidReference);
                 }
+            }
+        }
+        self.validate_retained_capacity_anchors()
+    }
+
+    /// Legacy merges left capacity with their dissolved source. They must not
+    /// erase capacity already established by an earlier split or modern merge.
+    /// Replay only known anchors; genuinely unanchored bootstrap seeds remain
+    /// trusted, as in the original snapshot contract.
+    fn validate_retained_capacity_anchors(&self) -> Result<(), WorldError> {
+        let mut tracked = BTreeMap::<OrganizationId, u64>::new();
+        let mut splits = self.applied_splits().into_iter().peekable();
+        let apply_split = |split: &super::SplitReceipt,
+                           tracked: &mut BTreeMap<OrganizationId, u64>|
+         -> Result<(), WorldError> {
+            if split.moved_capacity == 0 {
+                return Ok(());
+            }
+            if tracked
+                .get(&split.request.source)
+                .is_some_and(|capacity| *capacity != split.source_capacity_before)
+                || tracked.contains_key(&split.request.target)
+            {
+                return Err(WorldError::InvalidReference);
+            }
+            let remainder = split
+                .source_capacity_before
+                .checked_sub(split.moved_capacity)
+                .ok_or(WorldError::InvalidReference)?;
+            tracked.insert(split.request.source, remainder);
+            tracked.insert(split.request.target, split.moved_capacity);
+            Ok(())
+        };
+        for entry in &self.lifecycle_journal {
+            while let Some(split) =
+                splits.next_if(|split| split.lifecycle_sequence < entry.sequence)
+            {
+                apply_split(split, &mut tracked)?;
+            }
+            if entry.moved_capacity == 0 && entry.successor_capacity_before.is_none() {
+                // Nothing moved: retain both pre-existing anchors unchanged.
+                continue;
+            }
+            let before = entry
+                .successor_capacity_before
+                .ok_or(WorldError::InvalidReference)?;
+            if tracked
+                .get(&entry.source)
+                .is_some_and(|capacity| *capacity != entry.moved_capacity)
+                || tracked
+                    .get(&entry.successor)
+                    .is_some_and(|capacity| *capacity != before)
+            {
+                return Err(WorldError::InvalidReference);
+            }
+            tracked.insert(entry.source, 0);
+            tracked.insert(
+                entry.successor,
+                before
+                    .checked_add(entry.moved_capacity)
+                    .ok_or(WorldError::Overflow)?,
+            );
+        }
+        for split in splits {
+            apply_split(split, &mut tracked)?;
+        }
+        for (organization, expected) in tracked {
+            let actual = self
+                .institutions
+                .organizations
+                .get(&organization)
+                .ok_or(WorldError::InvalidReference)?
+                .capacities
+                .iter()
+                .filter(|(kind, _)| kind == "operating")
+                .try_fold(0u64, |sum, (_, amount)| sum.checked_add(*amount))
+                .ok_or(WorldError::Overflow)?;
+            if actual != expected {
+                return Err(WorldError::InvalidReference);
             }
         }
         Ok(())

@@ -761,3 +761,140 @@ fn legacy_split_receipts_without_formation_load() {
     assert_eq!(restored, world);
     assert!(restored.split_receipts()[0].formation.is_none());
 }
+
+#[test]
+fn formation_ingress_cannot_count_reserved_stock_as_available_support() {
+    let mut fx = formation_world_reserved(20);
+    fx.world
+        .configure_lifecycle(required(&[(CREDITS, 10)]))
+        .unwrap();
+    assert_eq!(
+        fx.world.economy().accounts[&fx.a_sel].balances[&CREDITS].available,
+        q(5)
+    );
+    let req = request(&fx);
+    let before = fx.world.clone();
+    assert!(
+        fx.world
+            .form_organization(req.clone(), holdings(2), CHARTER.into())
+            .is_err()
+    );
+    assert_eq!(fx.world, before);
+
+    // Plain splits now enforce the same maintenance requirement. Build a
+    // permitted control without that minimum, then forge the stricter rule
+    // alongside the claimed formation without changing its actual stock.
+    fx.world.configure_lifecycle(policy(2)).unwrap();
+    fx.world
+        .split_organization_with_holdings(req, holdings(2))
+        .unwrap();
+    let original = serde_json::to_value(&fx.world).unwrap();
+    assert_eq!(
+        serde_json::from_value::<World>(original.clone()).unwrap(),
+        fx.world
+    );
+    let mut forged = original;
+    forge_maintenance_policy(&mut forged);
+    let support = forged["split_receipts"][0]["moved_resources"].clone();
+    forged["split_receipts"][0]["formation"] =
+        serde_json::json!({"charter": CHARTER, "resource_support": support});
+    forged["institutions"]["organizations"]["40"]["charter"] = serde_json::json!([CHARTER]);
+    forged["institutions"]["organizations"]["40"]["history"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!("formed_from:10:5"));
+    assert!(
+        serde_json::from_value::<World>(forged).is_err(),
+        "formation ingress must enforce the same AVAILABLE requirement as execution"
+    );
+}
+
+#[test]
+fn formation_ingress_cannot_count_inaccessible_stock_as_available_support() {
+    let mut fx = dynamic_world();
+    let mut economy = fx.world.economy().clone();
+    economy
+        .set_inaccessible(fx.a_sel, CREDITS, q(20), true, t(), "blocked funds")
+        .unwrap();
+    fx.world = World::new(
+        t(),
+        fx.world.people().clone(),
+        economy,
+        fx.world.institutions().clone(),
+        fx.world.justice().clone(),
+        fx.world.action_config().clone(),
+        fx.world.decision_config().clone(),
+    )
+    .unwrap();
+    fx.world
+        .configure_lifecycle(required(&[(CREDITS, 10)]))
+        .unwrap();
+    let req = request(&fx);
+    let before = fx.world.clone();
+    assert!(
+        fx.world
+            .form_organization(req.clone(), holdings(2), CHARTER.into())
+            .is_err()
+    );
+    assert_eq!(fx.world, before);
+    fx.world.configure_lifecycle(policy(2)).unwrap();
+    fx.world
+        .split_organization_with_holdings(req, holdings(2))
+        .unwrap();
+    let original = serde_json::to_value(&fx.world).unwrap();
+    assert_eq!(
+        serde_json::from_value::<World>(original.clone()).unwrap(),
+        fx.world
+    );
+    let mut forged = original;
+    forge_maintenance_policy(&mut forged);
+    let support = forged["split_receipts"][0]["moved_resources"].clone();
+    forged["split_receipts"][0]["formation"] =
+        serde_json::json!({"charter": CHARTER, "resource_support": support});
+    forged["institutions"]["organizations"]["40"]["charter"] = serde_json::json!([CHARTER]);
+    forged["institutions"]["organizations"]["40"]["history"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!("formed_from:10:5"));
+    assert!(serde_json::from_value::<World>(forged).is_err());
+}
+
+fn forge_maintenance_policy(snapshot: &mut serde_json::Value) {
+    let revision = snapshot["split_receipts"][0]["rules_revision"].clone();
+    let rules = snapshot["rules_history"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap();
+    assert_eq!(rules["revision"], revision);
+    let policy = serde_json::to_value(required(&[(CREDITS, 10)])).unwrap();
+    rules["lifecycle_policy"] = policy.clone();
+    snapshot["lifecycle_policy"] = policy;
+}
+
+#[test]
+fn later_same_tick_reservations_do_not_rewrite_formation_viability() {
+    let mut fx = dynamic_world();
+    fx.world
+        .configure_lifecycle(required(&[(CREDITS, 25)]))
+        .unwrap();
+    let req = request(&fx);
+    let receipt = fx
+        .world
+        .form_organization(req, holdings(2), CHARTER.into())
+        .unwrap();
+    let mut economy = fx.world.economy().clone();
+    economy
+        .reserve(fx.a_sel, CREDITS, q(25), "later commitment", t())
+        .unwrap();
+    assert_eq!(
+        economy.accounts[&fx.a_sel].balances[&CREDITS].available,
+        q(0)
+    );
+    assert!(economy.ledger.last().unwrap().id.0 > receipt.ledger_boundary);
+    let mut snapshot = serde_json::to_value(&fx.world).unwrap();
+    snapshot["economy"] = serde_json::to_value(economy).unwrap();
+    let restored: World = serde_json::from_value(snapshot).unwrap();
+    assert_eq!(restored.split_receipts(), fx.world.split_receipts());
+    restored.validate().unwrap();
+}

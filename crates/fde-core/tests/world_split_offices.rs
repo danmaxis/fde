@@ -280,6 +280,51 @@ fn json(world: &World) -> String {
     serde_json::to_string(world).unwrap()
 }
 
+#[test]
+fn original_case_key_cannot_claim_an_existing_but_later_office_owner() {
+    let (mut world, _) = split_detained("original-owner");
+    world.set_tick(t(6)).unwrap();
+    let mut request = LifecycleRequest::merge(TARGET, FOURTH, FOURTH_MEMBER, t(6));
+    request.source_authorization.actor = LEADER;
+    world.merge_organizations(request).unwrap();
+    let current_office = world
+        .lifecycle_journal()
+        .last()
+        .unwrap()
+        .office_remaps
+        .iter()
+        .find(|(old, _)| *old == SEL_OFFICE)
+        .unwrap()
+        .1;
+    let original = serde_json::to_value(&world).unwrap();
+    assert_eq!(
+        serde_json::from_value::<World>(original.clone()).unwrap(),
+        world
+    );
+    let mut forged = original;
+    forged["cases"]["assignments"][0]["organization"] = serde_json::json!(FOURTH.0);
+    forged["cases"]["assignments"][0]["office"] = serde_json::json!(current_office.0);
+    let mut markers = 0;
+    for event in forged["justice"]["history"].as_array_mut().unwrap() {
+        let Some(payload) = event
+            .as_str()
+            .and_then(|text| text.strip_prefix("world_case_office_associated:"))
+        else {
+            continue;
+        };
+        let mut key: serde_json::Value = serde_json::from_str(payload).unwrap();
+        key["organization"] = serde_json::json!(FOURTH.0);
+        key["office"] = serde_json::json!(current_office.0);
+        *event = serde_json::json!(format!("world_case_office_associated:{key}"));
+        markers += 1;
+    }
+    assert_eq!(markers, 1);
+    assert!(
+        serde_json::from_value::<World>(forged).is_err(),
+        "existing organization identity is not proof of office ownership at association"
+    );
+}
+
 /// Detained SEL with a linked hearing-stage case, split at tick 5.
 /// Returns the world after the split plus the temporary appointee.
 fn split_detained(case_id: &str) -> (World, PersonId) {

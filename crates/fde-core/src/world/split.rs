@@ -30,6 +30,156 @@ use crate::{
 const SPLIT_CAUSE: &str = "world_split";
 const GROUP_RECEIPT_PREFIX: &str = "world_internal_group_created:";
 
+#[cfg(test)]
+mod available_history_tests {
+    use super::*;
+    use crate::{
+        economy::{Economy, ProductionPlan, RouteSummary, StockLocation, TariffSettlement},
+        institutions::Institutions,
+        justice::{Justice, LegalProfile},
+        people::{ActionTemplateConfig, DecisionConfig},
+        resources::{Catalogue, ProductionAuthority, ResourceDefinition},
+    };
+
+    #[test]
+    fn available_history_matches_real_balances_at_each_ledger_boundary() {
+        let q = |amount| Quantity::from_scaled(amount).unwrap();
+        let resource = ResourceId(1);
+        let owner = OrganizationId(1);
+        let mut catalogue = Catalogue::new(1);
+        let mut definition = ResourceDefinition::stock(resource, "provisions", "food", "unit");
+        definition.transferable = true;
+        catalogue.insert(definition).unwrap();
+        let mut economy = Economy::new(catalogue);
+        let a = economy
+            .create_account(AccountOwner::Organization(owner), Some(StockLocation(1)))
+            .unwrap();
+        let b = economy
+            .create_account(AccountOwner::Organization(owner), Some(StockLocation(1)))
+            .unwrap();
+        let c = economy
+            .create_account(AccountOwner::Organization(owner), Some(StockLocation(2)))
+            .unwrap();
+        let mut checkpoints = Vec::new();
+        macro_rules! record {
+            ($operation:expr) => {{
+                let result = $operation.unwrap();
+                economy.validate().unwrap();
+                checkpoints.push((
+                    economy.ledger.last().unwrap().id.0,
+                    [a, b, c].map(|account| economy.try_available(account, resource).unwrap()),
+                ));
+                result
+            }};
+        }
+        record!(economy.initialize(a, resource, q(100), "seed"));
+        record!(economy.initialize(b, resource, q(100), "seed"));
+        let held = record!(economy.reserve(a, resource, q(10), "held", Tick::ZERO));
+        record!(economy.settle_reservation(held, Tick::ZERO));
+        let held = record!(economy.reserve(a, resource, q(5), "held", Tick::ZERO));
+        record!(economy.release(held, Tick::ZERO));
+        record!(economy.set_inaccessible(a, resource, q(7), true, Tick::ZERO, "blocked"));
+        record!(economy.set_inaccessible(a, resource, q(7), false, Tick::ZERO, "restored"));
+        record!(economy.consume(a, resource, q(1), Tick::ZERO));
+        record!(economy.transfer(a, b, resource, q(2), Tick::ZERO));
+        record!(economy.import_stock(a, resource, q(2), Tick::ZERO, "import"));
+        let recipe = economy
+            .register_recipe(
+                "source",
+                resource,
+                q(2),
+                q(2),
+                vec![],
+                ProductionAuthority::Fde,
+            )
+            .unwrap();
+        record!(economy.produce(
+            &ProductionPlan {
+                account: a,
+                recipe,
+                quantity: q(2),
+                labor: q(2),
+                access_granted: true,
+                maintenance_current: true
+            },
+            Tick::ZERO
+        ));
+        let offer = record!(economy.make_offer(
+            a,
+            b,
+            resource,
+            q(2),
+            resource,
+            q(3),
+            Tick::new(10),
+            Tick::ZERO
+        ));
+        record!(economy.accept_offer(offer, Tick::ZERO));
+        let route = RouteSummary {
+            locations: vec![StockLocation(1), StockLocation(2)],
+            duration: 1,
+            capacity: q(100),
+            risk: 0,
+            maximum_accepted_risk: 0,
+        };
+        let tariff = TariffSettlement {
+            payer: a,
+            recipient: b,
+            resource,
+            amount: q(0),
+        };
+        let delivered =
+            record!(economy.dispatch(a, c, resource, q(10), route.clone(), tariff, Tick::ZERO));
+        record!(economy.arrive(delivered, Tick::new(1)));
+        let cancelled =
+            record!(economy.dispatch(a, c, resource, q(5), route.clone(), tariff, Tick::new(1)));
+        record!(economy.cancel_shipment(cancelled, Tick::new(1), "cancel"));
+        let lost = record!(economy.dispatch(a, c, resource, q(5), route, tariff, Tick::new(1)));
+        record!(economy.lose_shipment(lost, Tick::new(1), "loss"));
+        let world = World::new(
+            Tick::new(1),
+            BTreeMap::new(),
+            economy,
+            Institutions::new([Organization::new(
+                owner,
+                "Owner",
+                GovernancePolicy::Decentralized { local_limit: 1 },
+            )
+            .unwrap()])
+            .unwrap(),
+            Justice::new(LegalProfile::default()).unwrap(),
+            ActionTemplateConfig {
+                version: 1,
+                templates: vec![],
+            },
+            DecisionConfig::default(),
+        )
+        .unwrap();
+        for (boundary, balances) in checkpoints {
+            for (account, balance) in [a, b, c].into_iter().zip(balances) {
+                let expected = if balance == Quantity::ZERO {
+                    vec![]
+                } else {
+                    vec![(resource, balance)]
+                };
+                assert_eq!(
+                    world.ledger_available_at(&[account], boundary).unwrap(),
+                    expected,
+                    "account {account:?}, boundary {boundary}"
+                );
+            }
+            let expected = balances
+                .into_iter()
+                .try_fold(Quantity::ZERO, Quantity::checked_add)
+                .unwrap();
+            assert_eq!(
+                world.ledger_available_at(&[a, b, c], boundary).unwrap(),
+                vec![(resource, expected)]
+            );
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct OrganizationSplitRequest {
     pub source: OrganizationId,
@@ -574,27 +724,18 @@ impl World {
                 }
             }
 
+            if !world.has_required_available(
+                &request.accounts,
+                ledger_boundary,
+                &world.lifecycle_policy,
+            )? {
+                return Err(WorldError::InvalidConfiguration);
+            }
             if charter.is_some() {
-                // Formation viability on actual state: operating
-                // infrastructure and required AVAILABLE resources of the
-                // moved accounts.
+                // Formation additionally requires operating infrastructure in
+                // the target. Maintenance stock is required for every split.
                 if moved_capacity == 0 || moved_capacity < minimum_capacity {
                     return Err(WorldError::InvalidConfiguration);
-                }
-                for (resource, need) in &world.lifecycle_policy.required_available {
-                    let mut available = Quantity::ZERO;
-                    for account in &request.accounts {
-                        if let Some(balance) =
-                            world.economy.accounts[account].balances.get(resource)
-                        {
-                            available = available
-                                .checked_add(balance.available)
-                                .ok_or(WorldError::Overflow)?;
-                        }
-                    }
-                    if available < *need {
-                        return Err(WorldError::InvalidConfiguration);
-                    }
                 }
             }
 
@@ -769,6 +910,123 @@ impl World {
         );
         hops.sort_by_key(|(key, _)| *key);
         hops
+    }
+
+    /// Membership immediately before an operation: journal entries through
+    /// `lifecycle_sequence` and split receipts before `split_floor` have run.
+    /// Replay each possible bootstrap tenure against the actual membership rows;
+    /// zero-length rows alone cannot tell a split from a same-tick merge-back.
+    pub(super) fn member_at_transformation_phase(
+        &self,
+        organization: OrganizationId,
+        person: PersonId,
+        tick: Tick,
+        lifecycle_sequence: u64,
+        split_floor: usize,
+    ) -> bool {
+        let timeline = self.lifecycle_timeline();
+        let Some((_, first)) = timeline.first() else {
+            return self
+                .institutions
+                .organizations
+                .get(&organization)
+                .is_some_and(|org| {
+                    org.members.iter().any(|row| {
+                        row.person == person
+                            && row.joined <= tick
+                            && row.left.is_none_or(|left| left >= tick)
+                    })
+                });
+        };
+        let first_tick = match first {
+            Hop::Journal(entry) => entry.tick,
+            Hop::Split(receipt) => receipt.request.tick,
+        };
+        let rows: Vec<_> = self
+            .institutions
+            .organizations
+            .iter()
+            .flat_map(|(id, org)| {
+                org.members
+                    .iter()
+                    .filter(move |row| row.person == person)
+                    .map(move |row| (*id, row.joined, row.left))
+            })
+            .collect();
+        let phase = (lifecycle_sequence, split_floor);
+        let mut best: Option<(usize, bool)> = None;
+        for &(initial, joined, left) in &rows {
+            if joined > first_tick || left.is_some_and(|left| left < first_tick) {
+                continue;
+            }
+            let mut remaining = rows.clone();
+            let mut current = initial;
+            let mut start = joined;
+            let mut at_phase = (joined <= tick).then_some(initial);
+            let mut consumed = 0usize;
+            let mut valid = true;
+            for (key, hop) in &timeline {
+                let (source, target, at, selected) = match hop {
+                    Hop::Journal(entry) => (entry.source, entry.successor, entry.tick, false),
+                    Hop::Split(receipt) => (
+                        receipt.request.source,
+                        receipt.request.target,
+                        receipt.request.tick,
+                        receipt.request.members.contains(&person),
+                    ),
+                };
+                if selected && current != source {
+                    valid = false;
+                    break;
+                }
+                if current == source && (selected || matches!(hop, Hop::Journal(_))) {
+                    let Some(index) = remaining
+                        .iter()
+                        .position(|row| *row == (current, start, Some(at)))
+                    else {
+                        valid = false;
+                        break;
+                    };
+                    remaining.remove(index);
+                    consumed += 1;
+                    current = target;
+                    start = at;
+                }
+                if *key <= phase && at <= tick {
+                    at_phase = Some(current);
+                }
+            }
+            if !valid
+                || self
+                    .people
+                    .get(&person)
+                    .and_then(|p| p.relations.membership)
+                    != Some(current)
+            {
+                continue;
+            }
+            let Some(index) = remaining
+                .iter()
+                .position(|row| *row == (current, start, None))
+            else {
+                continue;
+            };
+            remaining.remove(index);
+            consumed += 1;
+            if remaining
+                .iter()
+                .any(|(_, _, left)| left.is_none_or(|left| left > first_tick))
+            {
+                continue;
+            }
+            let matches = at_phase == Some(organization);
+            match &mut best {
+                Some((score, answer)) if *score == consumed => *answer &= matches,
+                Some((score, _)) if *score > consumed => {}
+                _ => best = Some((consumed, matches)),
+            }
+        }
+        best.is_some_and(|(_, matches)| matches)
     }
 
     /// Where an office ends up after the lifecycle position `after`, following
@@ -958,6 +1216,19 @@ impl World {
                 .organizations
                 .get(&request.source)
                 .ok_or(WorldError::InvalidReference)?;
+            check(request.members.iter().all(|person| {
+                self.member_at_transformation_phase(
+                    request.source,
+                    *person,
+                    request.tick,
+                    receipt.lifecycle_sequence,
+                    index,
+                ) && self
+                    .split_person_availability(*person, index, request.tick)
+                    .is_some_and(|(alive, detained)| {
+                        alive && (*person != request.leader || !detained)
+                    })
+            }))?;
             check(self.authorization_is_consistent(index, receipt, source))?;
 
             let refusal_cause = match &receipt.outcome {
@@ -1043,20 +1314,18 @@ impl World {
                         tracked_capacity.insert(request.source, remainder);
                         tracked_capacity.insert(request.target, receipt.moved_capacity);
                     }
+                    let policy = &snapshot.lifecycle_policy;
+                    check(self.has_required_available(
+                        &request.accounts,
+                        receipt.ledger_boundary,
+                        policy,
+                    )?)?;
                     if let Some(formation) = &receipt.formation {
-                        let policy = &snapshot.lifecycle_policy;
                         check(
                             valid_name(&formation.charter)
                                 && formation.resource_support == receipt.moved_resources
                                 && receipt.moved_capacity > 0
                                 && receipt.moved_capacity >= policy.minimum_operating_capacity
-                                && policy.required_available.iter().all(|(resource, need)| {
-                                    receipt
-                                        .moved_resources
-                                        .iter()
-                                        .find(|(held, _)| held == resource)
-                                        .is_some_and(|(_, total)| total >= need)
-                                })
                                 && self
                                     .institutions
                                     .organizations
@@ -1286,6 +1555,11 @@ impl World {
                     && corroborated_events.insert((*account, event.sequence)),
             )?;
         }
+        let weights = self.board_weights_at_transformation_phase(
+            request.source,
+            receipt.lifecycle_sequence,
+            index,
+        )?;
         check(
             strictly_ascending(
                 &receipt
@@ -1293,22 +1567,139 @@ impl World {
                     .iter()
                     .map(|(p, _)| *p)
                     .collect::<Vec<_>>(),
-            ) && receipt.moved_board_weights.iter().all(|(person, weight)| {
-                *weight > 0
-                    && request.members.contains(person)
-                    && !source.board_weights.iter().any(|(kept, _)| kept == person)
-            }) && (target.dissolved
-                || target
-                    .board_weights
-                    .iter()
-                    .filter(|(person, _)| request.members.contains(person))
-                    .copied()
-                    .eq(receipt.moved_board_weights.iter().copied())),
+            ) && weights
+                .into_iter()
+                .filter(|(person, _)| request.members.contains(person))
+                .eq(receipt.moved_board_weights.iter().copied()),
         )?;
         check(
             receipt.moved_resources
                 == self.ledger_totals_at(&request.accounts, receipt.ledger_boundary)?,
         )
+    }
+
+    fn has_required_available(
+        &self,
+        accounts: &[AccountId],
+        boundary: u64,
+        policy: &super::LifecyclePolicy,
+    ) -> Result<bool, WorldError> {
+        if policy.required_available.is_empty() {
+            return Ok(true);
+        }
+        let available = self.ledger_available_at(accounts, boundary)?;
+        Ok(policy.required_available.iter().all(|(resource, need)| {
+            available
+                .iter()
+                .find(|(held, _)| held == resource)
+                .is_some_and(|(_, amount)| amount >= need)
+        }))
+    }
+
+    /// Undo later weight transfers, including the current split when validating
+    /// its pre-operation state. Mergers retain source weights as history but
+    /// copy them to the successor; splits remove them from the source.
+    fn board_weights_at_transformation_phase(
+        &self,
+        organization: OrganizationId,
+        lifecycle_sequence: u64,
+        split_floor: usize,
+    ) -> Result<BTreeMap<PersonId, u64>, WorldError> {
+        let mut weights: BTreeMap<_, BTreeMap<_, _>> = self
+            .institutions
+            .organizations
+            .iter()
+            .map(|(id, org)| (*id, org.board_weights.iter().copied().collect()))
+            .collect();
+        for (key, hop) in self.lifecycle_timeline().into_iter().rev() {
+            if key <= (lifecycle_sequence, split_floor) {
+                break;
+            }
+            match hop {
+                Hop::Journal(entry) => {
+                    let moved = weights
+                        .get(&entry.source)
+                        .ok_or(WorldError::InvalidReference)?
+                        .clone();
+                    let successor = weights
+                        .get_mut(&entry.successor)
+                        .ok_or(WorldError::InvalidReference)?;
+                    for (person, weight) in moved {
+                        check(successor.remove(&person) == Some(weight))?;
+                    }
+                }
+                Hop::Split(receipt) => {
+                    let target = weights
+                        .get_mut(&receipt.request.target)
+                        .ok_or(WorldError::InvalidReference)?;
+                    check(
+                        target
+                            .iter()
+                            .map(|(p, w)| (*p, *w))
+                            .eq(receipt.moved_board_weights.iter().copied()),
+                    )?;
+                    target.clear();
+                    let source = weights
+                        .get_mut(&receipt.request.source)
+                        .ok_or(WorldError::InvalidReference)?;
+                    for (person, weight) in &receipt.moved_board_weights {
+                        check(
+                            *weight > 0
+                                && receipt.request.members.contains(person)
+                                && source.insert(*person, *weight).is_none(),
+                        )?;
+                    }
+                }
+            }
+        }
+        weights
+            .remove(&organization)
+            .ok_or(WorldError::InvalidReference)
+    }
+
+    /// Only spendable stock at the exact operation boundary. Reservation
+    /// settlement and shipment loss do not debit available stock a second time.
+    fn ledger_available_at(
+        &self,
+        accounts: &[AccountId],
+        boundary: u64,
+    ) -> Result<Vec<(ResourceId, Quantity)>, WorldError> {
+        let mut totals = BTreeMap::<ResourceId, i128>::new();
+        for entry in self
+            .economy
+            .ledger
+            .iter()
+            .filter(|entry| entry.id.0 <= boundary)
+        {
+            let (debit, credit) = match entry.operation.as_str() {
+                "initialization" | "production" | "import" | "reserved_transfer" | "arrival" => {
+                    (false, true)
+                }
+                "consume" | "reserve" | "dispatch" | "access_block" => (true, false),
+                "release" | "shipment_cancel" | "access_restore" => (false, true),
+                "transfer" => (true, true),
+                "settlement" | "loss" => (false, false),
+                _ => return Err(WorldError::InvalidReference),
+            };
+            let selected = |account: Option<AccountId>| {
+                account.is_some_and(|account| accounts.binary_search(&account).is_ok())
+            };
+            let sign = i128::from(credit && selected(entry.to))
+                - i128::from(debit && selected(entry.from));
+            let total = totals.entry(entry.resource).or_default();
+            *total = total
+                .checked_add(sign * i128::from(entry.quantity.scaled()))
+                .ok_or(WorldError::Overflow)?;
+        }
+        totals
+            .into_iter()
+            .filter(|(_, amount)| *amount != 0)
+            .map(|(resource, amount)| {
+                let amount = i64::try_from(amount).map_err(|_| WorldError::Overflow)?;
+                let quantity = Quantity::from_scaled(amount).ok_or(WorldError::InvalidReference)?;
+                Ok((resource, quantity))
+            })
+            .collect()
     }
 
     /// Per-resource totals of `accounts` at a ledger watermark, re-derived from
@@ -1382,18 +1773,13 @@ impl World {
         };
         let member_then = |person: PersonId| {
             available_then(person)
-                && source.members.iter().any(|row| {
-                    row.person == person
-                        && row.joined <= tick
-                        && row.left.is_none_or(|left| left >= tick)
-                })
-                // Already moved out by an earlier same-tick split of this source.
-                && !self.split_receipts[..index].iter().any(|earlier| {
-                    earlier.outcome == SplitOutcome::Split
-                        && earlier.request.source == source.id
-                        && earlier.request.tick == tick
-                        && earlier.request.members.contains(&person)
-                })
+                && self.member_at_transformation_phase(
+                    source.id,
+                    person,
+                    tick,
+                    receipt.lifecycle_sequence,
+                    index,
+                )
         };
         let actor_ok = member_then(request.actor);
         let voters: BTreeSet<_> = request.votes.iter().map(|(person, _, _)| *person).collect();
@@ -1418,13 +1804,11 @@ impl World {
                 })
         };
         let unit = |_: PersonId, weight: u64| (weight == 1).then_some(1);
+        let historical_weights = self
+            .board_weights_at_transformation_phase(source.id, receipt.lifecycle_sequence, index)
+            .ok();
         let registered = |person: PersonId, weight: u64| {
-            let expected = source
-                .board_weights
-                .iter()
-                .chain(&receipt.moved_board_weights)
-                .find(|(candidate, _)| *candidate == person)
-                .map(|(_, registered)| *registered)?;
+            let expected = *historical_weights.as_ref()?.get(&person)?;
             (expected > 0 && expected == weight).then_some(weight)
         };
         let (reason, yes, total, allowed) = match source.governance {
