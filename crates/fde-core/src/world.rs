@@ -25,6 +25,7 @@ mod legal;
 mod lifecycle;
 mod movement;
 mod native;
+mod operations;
 mod rules;
 mod split;
 use actions::PendingAction;
@@ -41,6 +42,10 @@ pub use movement::{
     TravelJourney, TravelOutcome, TravelReceipt,
 };
 pub use native::{NativeConfirmationInput, NativeConfirmationReceipt};
+pub use operations::{
+    AssetRole, Bottleneck, OperationAssessment, OperationAssessmentRequest, OperationTemplate,
+    OperationalConfig,
+};
 pub use rules::RulesSnapshot;
 pub use split::{
     DowngradeGroup, FormationEvidence, OrganizationSplitRequest, SplitDenial, SplitHoldings,
@@ -114,6 +119,7 @@ pub struct World {
     rules_history: Vec<RulesSnapshot>,
     split_receipts: Vec<SplitReceipt>,
     native_confirmations: Vec<NativeConfirmationReceipt>,
+    operations: OperationalConfig,
 }
 
 #[derive(Deserialize)]
@@ -145,6 +151,8 @@ struct WorldWire {
     split_receipts: Vec<SplitReceipt>,
     #[serde(default)]
     native_confirmations: Vec<NativeConfirmationReceipt>,
+    #[serde(default)]
+    operations: OperationalConfig,
 }
 
 /// Preserve field presence only at ingress so legacy defaults cannot erase
@@ -275,6 +283,7 @@ impl<'de> Deserialize<'de> for World {
             rules_history,
             split_receipts: wire.split_receipts,
             native_confirmations: wire.native_confirmations,
+            operations: wire.operations,
         };
         if world.schema_version == 1 {
             world
@@ -373,6 +382,7 @@ impl World {
             rules_history: Vec::new(),
             split_receipts: Vec::new(),
             native_confirmations: Vec::new(),
+            operations: OperationalConfig::default(),
         };
         world.refresh_resources()?;
         world.initialize_case_authority_history()?;
@@ -549,6 +559,7 @@ impl World {
         self.validate_splits()?;
         self.validate_native_confirmations()?;
         self.validate_rules_history()?;
+        self.validate_operations()?;
         self.validate_actions()
     }
 

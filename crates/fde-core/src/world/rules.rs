@@ -2,7 +2,7 @@
 //! actions were agreed.
 use serde::{Deserialize, Serialize};
 
-use super::{ActionBinding, ActorBinding, LifecyclePolicy, World, WorldError};
+use super::{ActionBinding, ActorBinding, LifecyclePolicy, OperationalConfig, World, WorldError};
 use crate::{
     economy::AccountOwner,
     people::{ActionTemplateConfig, DecisionConfig},
@@ -22,6 +22,8 @@ pub struct RulesSnapshot {
     /// Group identities already present when this rules revision was captured.
     #[serde(default)]
     pub existing_internal_group_ids: std::collections::BTreeSet<u64>,
+    #[serde(default)]
+    pub operations: OperationalConfig,
 }
 
 // A typed wire preserves JSON's numeric-ID map-key decoding; flattening an
@@ -39,6 +41,8 @@ struct RulesSnapshotWire {
     lifecycle_policy: LifecyclePolicy,
     #[serde(default, deserialize_with = "super::explicit_group_ids")]
     existing_internal_group_ids: Option<std::collections::BTreeSet<u64>>,
+    #[serde(default)]
+    operations: OperationalConfig,
 }
 
 pub(super) fn deserialize_rules_history<'de, D: serde::Deserializer<'de>>(
@@ -60,6 +64,7 @@ pub(super) fn deserialize_rules_history<'de, D: serde::Deserializer<'de>>(
                 bindings: record.bindings,
                 lifecycle_policy: record.lifecycle_policy,
                 existing_internal_group_ids: std::collections::BTreeSet::new(),
+                operations: record.operations,
             },
         })
         .collect())
@@ -91,6 +96,7 @@ impl World {
                 .keys()
                 .copied()
                 .collect(),
+            operations: self.operations.clone(),
         };
         if let Some(last) = self.rules_history.last()
             && snapshot.revision <= last.revision
@@ -151,6 +157,7 @@ impl World {
                     || last.actors != self.actors
                     || last.bindings != self.bindings
                     || last.lifecycle_policy != self.lifecycle_policy
+                    || last.operations != self.operations
             })
         {
             return Err(WorldError::InvalidConfiguration);
@@ -165,6 +172,7 @@ impl World {
                 .validate()
                 .map_err(|_| WorldError::InvalidConfiguration)?;
             snapshot.lifecycle_policy.validate()?;
+            snapshot.operations.validate_structure()?;
             if snapshot.captured_at > self.tick
                 || snapshot
                     .existing_internal_group_ids
