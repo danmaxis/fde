@@ -11,7 +11,8 @@ Verified G08-L4b-1 implementation: `edeccc2` (World organizational split).
 Verified G08-L4b-2 implementation: `5e8a745` (receipted native confirmation of split targets).
 Verified G08-L4b-3 implementation: `77b27aa` (lifecycle consistency).
 Verified G08-L4b-4 implementation: `0c0e318` (asset and contract-label moves in splits).
-Verified G08-L4b-5 implementation: suspended and case-linked office moves (see L4b-5 evidence below).
+Verified G08-L4b-5 implementation: `c254afb` (suspended and case-linked office moves).
+Verified G08-L4b-7 implementation: operating capacity returns on merge/dissolve (see L4b-7 evidence below).
 Current World snapshot schema: **3**.
 Push requested to `origin/master` after L3, but blocked: the configured Forgejo
 token returned HTTP 401 and no matching stored credential was available. The
@@ -70,6 +71,8 @@ The original specification remains under [FDE v0.2](../../FDE_Documentacao_v0.2/
   contract labels; registry replay corroborates every split move at ingress.
 - [x] G08-L4b-5: splits move suspended and case-linked offices with all holders;
   case-office resolution follows splits, findings apply in the target.
+- [x] G08-L4b-7: merge/dissolve move operating capacity to the successor with
+  journal witnesses; capacity is conserved across split and merge-back.
 
 The rules-history and standalone registry items were recovered prerequisites.
 L1–L3 now close case-office, legal-history/authority and canonical asset/contract
@@ -98,7 +101,8 @@ blocked. Requested publication is separately blocked by Forgejo authentication.
 | G08-L4b-3 | Verified slice | Same-tick rejoin rows, conserved split-target operating capacity with ingress chain, legal/native input-id symmetry. |
 | G08-L4b-4 | Verified slice | Selected asset/label-closure and contract-label moves in splits; combined bindings atomic; binding-referenced accounts move only with all their bindings; split-aware registry replay. |
 | G08-L4b-5 | Verified slice | Suspended/case-linked office moves; split-aware case-office resolution; every titular/acting/temporary holder must move. |
-| G08-L4b-6..10 | Planned — L4 completion | 6 receipted group-member departures; 7 capacity return on merge/dissolve + relation ingress; 8 World formation without minting; 9 opt-in Denied/Downgraded outcomes; 10 composed closure and docs. |
+| G08-L4b-7 | Verified slice | Capacity returns on merge/dissolve; `moved_capacity` and `successor_capacity_before` journal witnesses; legacy only when both are absent. Relation ingress is a recorded non-claim. |
+| G08-L4b-6,8..10 | Planned — L4 completion | 6 receipted group-member departures; 8 World formation without minting; 9 opt-in Denied/Downgraded outcomes; 10 composed closure and docs. |
 | G08-O1 | Pending | Execute operational actions using actual local accounts and eligible personnel, authority, vehicle/facility/schedule bottlenecks. Assessment must not spend resources; successful execution must pay actual costs. |
 | G08-O2 | Pending | Compose strategic conflicts with validated achievable capacity and real resource costs for both parties. Test insufficient-funds rollback, capability limits and duplicate resolution. |
 | G08-A1 | Blocked by remaining G08 items | Independent integrated review, complete acceptance-catalogue audit, and coordinator full verification before accepting G08. |
@@ -1075,6 +1079,46 @@ Known limits: the resolver walks from the start of the timeline and relies on
 (guaranteed today by globally unique office ids, merge remaps above the maximum
 and new split targets); the resolver rebuilds the timeline per call (performance
 note, not correctness).
+
+### G08-L4b-7 packet and coordinator acceptance evidence
+
+World merge/dissolve move the source's "operating" capacity to the successor
+(source entry removed; successor before + c; other kinds untouched; checked
+arithmetic). `LifecycleJournalEntry` gains `moved_capacity` and
+`successor_capacity_before` (both `#[serde(default)]`, always serialized). The
+split capacity chain interleaves journal entries by timeline and now compares
+dissolved organizations too.
+
+Observed red: compile red (4 missing-field diagnostics), log
+`/tmp/opencode/fde-l4b7-coordinator-red.log`; earlier probe showed capacity not
+moved and forged values accepted.
+
+Independent review held for one SHOULD-FIX: `successor_capacity_before = null`
+on a new entry, or `moved_capacity = 0` with the before witness kept, loaded as
+"legacy". Regression run observed **8 passed, 1 failed** (three forgeries
+accepted). Log: `/tmp/opencode/fde-l4b7-review-red.log`. Fix: an entry is legacy
+only when both fields are absent; `moved > 0` without a before witness is
+rejected; all other entries are replayed. The coordinator corrected the older
+legacy fixture's legacy-state half to strip both fields (it predated the second
+field and otherwise had exactly the forged shape); the zero-capacity half that
+must load equal was left unchanged. No assertion changed.
+
+Changed files: `world/lifecycle.rs`, `world/split.rs`,
+`tests/world_lifecycle_capacity.rs` (9 tests).
+
+Final coordinator verification (pending L4b-6/8/9 red test files set aside and
+restored with unchanged checksums): `TMPDIR=/tmp/opencode bash scripts/verify.sh`
+exit 0, **816 tests passed, zero failures**. Log:
+`/tmp/opencode/fde-l4b7-final-verification.log`.
+
+Known limits and non-claims:
+
+- A fully self-consistent forgery of an organization never anchored by a prior
+  capacity witness, or a forged entry stripped to the legacy shape when the source
+  had zero capacity, cannot be distinguished without a world-level version marker.
+- Organization relations are bootstrap data copied by core split/merge; World has
+  no relation mutation API and no relation bootstrap witness, so ingress does not
+  authenticate relations (snapshot authentication, not lifecycle behavior).
 
 ## Baseline verification (historical)
 
