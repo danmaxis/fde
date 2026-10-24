@@ -7,7 +7,8 @@ Verified G08-L1 implementation commit: `462e0fe`.
 Verified G08-L2 commits: `a779ea1` (exact scopes) and `4892231` (World integration).
 Verified G08-L3 commits: `dafa2e5` (registry) and `b8bf57d` (World integration).
 Verified G08-L4a implementation: `9d2db62` (governed internal groups).
-Verified G08-L4b-1 implementation: World organizational split (see L4b-1 evidence below).
+Verified G08-L4b-1 implementation: `edeccc2` (World organizational split).
+Verified G08-L4b-2 implementation: receipted native confirmation of split targets (see L4b-2 evidence below).
 Current World snapshot schema: **3**.
 Push requested to `origin/master` after L3, but blocked: the configured Forgejo
 token returned HTTP 401 and no matching stored credential was available. The
@@ -58,6 +59,8 @@ The original specification remains under [FDE v0.2](../../FDE_Documentacao_v0.2/
 - [x] G08-L4b-1: governed Dynamic split moves selected real members, Economy
   accounts (owner history only) and offices into a core-only organization;
   InternalOnly records a denial, Fixed rejects; ingress re-derives receipts.
+- [x] G08-L4b-2: host native confirmation of split targets is receipted,
+  idempotent and the only way a split-created organization becomes native_confirmed.
 
 The rules-history and standalone registry items were recovered prerequisites.
 L1–L3 now close case-office, legal-history/authority and canonical asset/contract
@@ -82,7 +85,8 @@ blocked. Requested publication is separately blocked by Forgejo authentication.
 | G08-L4a | Verified slice | Atomic, governed internal groups with canonical eligibility/support, parent preservation, historical availability and independent status/rules/lifecycle phase witnesses. |
 | G08-L4b | In progress — partial | Formation/splits with selected real accounts/assets/contracts/offices, retained legal/rule history and explicit native capability/confirmation. No invented native faction materialization. |
 | G08-L4b-1 | Verified slice | Governed Dynamic split of members, owner-only account remaps and offices; InternalOnly denial receipts; historical support/authorizer/ballot ingress checks. Assets/contracts, formation and native confirmation remain open. |
-| G08-L4b-2 | Ready — next | Partial asset/contract remaps, formation from scratch (`form_from`), native confirmation/capability receipts, receipted group-member departures, case-linked/suspended office moves and same-tick rejoin via merge. |
+| G08-L4b-2 | Verified slice | Receipted Pending/Rejected/Confirmed native confirmation of split targets; idempotent input identity; biconditional `native_confirmed` ⇔ applied receipt at ingress. |
+| G08-L4b-3 | Ready — next | Same-tick merge-back (`Institutions::merge` duplicate membership row), partial asset/contract remaps, World `form_from`, split-target capacities, receipted group-member departures, case-linked/suspended office moves, legal-order/native input-id symmetry. |
 | G08-O1 | Pending | Execute operational actions using actual local accounts and eligible personnel, authority, vehicle/facility/schedule bottlenecks. Assessment must not spend resources; successful execution must pay actual costs. |
 | G08-O2 | Pending | Compose strategic conflicts with validated achievable capacity and real resource costs for both parties. Test insufficient-funds rollback, capability limits and duplicate resolution. |
 | G08-A1 | Blocked by remaining G08 items | Independent integrated review, complete acceptance-catalogue audit, and coordinator full verification before accepting G08. |
@@ -884,6 +888,66 @@ Decisions and known limits:
   snapshot remains outside internal-consistency checks (G07 input log).
 - Full L4/L4b remain open; G08 is not accepted and G07/G17 remain blocked.
   No push was requested for this slice.
+
+### G08-L4b-2 packet and coordinator acceptance evidence
+
+Recon (Sonnet, read-only) found split targets stayed permanently unconfirmed and
+the only path to `native_confirmed` was the unreceipted
+`Institutions::confirm_native_projection`, so a forged `native_confirmed: true`
+loaded. Coordinator chose native confirmation alone; the riskier same-tick
+merge-back fix was split out to L4b-3. Contract: `NativeConfirmationInput`,
+`NativeConfirmationReceipt`, `World::record_native_confirmation`,
+`World::native_confirmations`. Identical resend is checked first and returns the
+stored receipt; same id with a different payload is `ConflictingInput`.
+
+Observed red: `cargo test -p fde-core --test world_native_confirmation` failed
+with 26 missing-API diagnostics only (E0432/E0599). Log:
+`/tmp/opencode/fde-l4b2-coordinator-red.log`. Production passed the locked
+12 tests without test edits.
+
+Independent review accepted with no blocker. Its scratch experiments confirmed
+rejection of observed_at before the split, rules-revision forgeries, witness
+underflow, receipts claiming to follow a dissolution, and chained-split targets
+flagged without a receipt; no other code path sets `native_confirmed`. Two
+coverage regressions were then ported (passing, behavior already correct).
+
+Changed files:
+
+- `crates/fde-core/src/world/native.rs` (new): input/receipt types, recording,
+  ingress validation (contiguous sequences, unique ids disjoint from legal-order
+  inputs, split/target resolution, tick/rules/lifecycle/split witness windows,
+  no receipt after dissolution, at most one applied receipt, biconditional flag).
+- `crates/fde-core/src/world.rs`: additive module/exports, `native_confirmations`
+  store with `#[serde(default)]` wire and validation hook. Schema remains **3**.
+- `crates/fde-core/tests/world_native_confirmation.rs`: 14 tests.
+
+Final coordinator verification:
+
+```sh
+TMPDIR=/tmp/opencode bash scripts/verify.sh
+git diff --check
+```
+
+Observed exit 0: **734 tests passed in the log (workspace plus core-only), zero
+failures**; formatting, strict Clippy and the dependency audit passed. Log:
+`/tmp/opencode/fde-l4b2-final-verification.log`.
+
+Decisions and known limits:
+
+- Only Confirmed changes state (`native_confirmed`); Pending/Rejected append a
+  receipt only. No relations, hostility, membership, Economy, assets, offices or
+  legal state change. `SplitReceipt.native_projection_pending` stays immutable history.
+- Bootstrap organizations not created by splits are not constrained.
+- `observed_at` can be forged within the open window between the split/preceding
+  events and the actual record tick; a forged applied receipt preceding a
+  same-tick dissolution is indistinguishable from the legitimate ordering.
+  Both need an intra-tick ordered input log (G07).
+- `execute_legal_order` does not check native input ids: a reused id fails closed
+  at validation with full rollback but a misleading error (L4b-3).
+- Split targets receive no operating capacities, so a target cannot split again
+  through public APIs alone; the chained-split regression sets capacity through
+  validated JSON ingress (L4b-3).
+- Full L4/L4b remain open; G08 is not accepted and G07/G17 remain blocked.
 
 ## Baseline verification (historical)
 
