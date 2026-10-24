@@ -14,7 +14,9 @@ use serde::{Deserialize, Serialize};
 
 use fde_types::{OfficeId, OrganizationId, PersonId, Quantity, ResourceId, Tick};
 
-use super::{InternalGroupReceipt, LifecycleJournalEntry, World, WorldError};
+use super::{
+    InternalGroupFormationRequest, InternalGroupReceipt, LifecycleJournalEntry, World, WorldError,
+};
 use crate::{
     assets::AssetId,
     economy::{AccountId, AccountOwner, LedgerMovement, OwnershipRemap},
@@ -55,6 +57,18 @@ pub struct OrganizationSplitRequest {
 #[serde(rename_all = "snake_case")]
 pub enum SplitDenial {
     InternalOnly,
+    /// The source is Fixed (recorded only by `attempt_split`).
+    FixedMode,
+    /// Derived leader support is below the policy minimum (recorded only by
+    /// `attempt_split`).
+    InsufficientSupport,
+}
+
+/// Internal group created in place of a refused InternalOnly split.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct DowngradeGroup {
+    pub id: u64,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -62,6 +76,12 @@ pub enum SplitDenial {
 pub enum SplitOutcome {
     Split,
     Denied(SplitDenial),
+    /// The split was refused for `cause` and an L4a internal group (same id)
+    /// was created instead; nothing else moved.
+    Downgraded {
+        cause: SplitDenial,
+        group_id: u64,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -238,7 +258,22 @@ impl World {
         request: OrganizationSplitRequest,
         holdings: SplitHoldings,
     ) -> Result<SplitReceipt, WorldError> {
-        self.split_or_form(request, holdings, None)
+        self.split_or_form(request, holdings, None, None)
+    }
+
+    /// Opt-in split attempt: Fixed source, InternalOnly source and
+    /// insufficient leader support are recorded as `Denied` (or `Downgraded`
+    /// into `downgrade`'s internal group for an InternalOnly source) instead
+    /// of returning an error. Hard errors remain errors; a refused attempt
+    /// moves nothing. Otherwise identical to
+    /// `split_organization_with_holdings`.
+    pub fn attempt_split(
+        &mut self,
+        request: OrganizationSplitRequest,
+        holdings: SplitHoldings,
+        downgrade: Option<DowngradeGroup>,
+    ) -> Result<SplitReceipt, WorldError> {
+        self.split_or_form(request, holdings, None, Some(downgrade))
     }
 
     /// Governed formation of a new organization from a Dynamic source: the
@@ -254,7 +289,7 @@ impl World {
         if !valid_name(&charter) {
             return Err(WorldError::InvalidReference);
         }
-        self.split_or_form(request, holdings, Some(charter))
+        self.split_or_form(request, holdings, Some(charter), None)
     }
 
     fn split_or_form(
@@ -262,6 +297,7 @@ impl World {
         request: OrganizationSplitRequest,
         holdings: SplitHoldings,
         charter: Option<String>,
+        attempt: Option<Option<DowngradeGroup>>,
     ) -> Result<SplitReceipt, WorldError> {
         let moved_capacity = holdings.operating_capacity;
         self.transaction(|world| {
@@ -280,7 +316,9 @@ impl World {
                 .get(&request.source)
                 .ok_or(WorldError::MissingOrganization(request.source))?
                 .clone();
-            if source.dissolved || source.lifecycle_mode == LifecycleMode::Fixed {
+            if source.dissolved
+                || (attempt.is_none() && source.lifecycle_mode == LifecycleMode::Fixed)
+            {
                 return Err(WorldError::InvalidConfiguration);
             }
             if world
@@ -331,18 +369,21 @@ impl World {
                 return Err(WorldError::InvalidReference);
             }
             let minimum_support = world.lifecycle_policy.minimum_support;
-            if support < minimum_support {
+            if support < minimum_support && attempt.is_none() {
                 return Err(WorldError::InvalidConfiguration);
             }
 
             // The leader, authorizer and voters of a World-authored
             // internal-group receipt of the source cannot depart: the receipt
-            // is re-derived from them. Plain members may.
-            if world
-                .group_receipt_people(request.source)?
-                .iter()
-                .any(|person| request.members.contains(person))
-            {
+            // is re-derived from them. Plain members may. (An attempt checks
+            // this only once it is known to move people.)
+            let pinned_departure = |world: &World| -> Result<bool, WorldError> {
+                Ok(world
+                    .group_receipt_people(request.source)?
+                    .iter()
+                    .any(|person| request.members.contains(person)))
+            };
+            if attempt.is_none() && pinned_departure(world)? {
                 return Err(WorldError::InvalidReference);
             }
 
@@ -396,7 +437,42 @@ impl World {
                 group_departures: Vec::new(),
                 formation: None,
             };
-            if source.lifecycle_mode == LifecycleMode::InternalOnly {
+            if let Some(downgrade) = &attempt {
+                let cause = if source.lifecycle_mode == LifecycleMode::Fixed {
+                    Some(SplitDenial::FixedMode)
+                } else if source.lifecycle_mode == LifecycleMode::InternalOnly {
+                    Some(SplitDenial::InternalOnly)
+                } else if support < minimum_support {
+                    Some(SplitDenial::InsufficientSupport)
+                } else {
+                    None
+                };
+                if let Some(cause) = cause {
+                    receipt.outcome = SplitOutcome::Denied(cause);
+                    if cause == SplitDenial::InternalOnly
+                        && let Some(group) = downgrade
+                    {
+                        world.create_internal_group_in(InternalGroupFormationRequest {
+                            parent: request.source,
+                            id: group.id,
+                            name: group.name.clone(),
+                            leader: request.leader,
+                            members: request.members.clone(),
+                            authorization: request.authorization.clone(),
+                            tick: request.tick,
+                        })?;
+                        receipt.outcome = SplitOutcome::Downgraded {
+                            cause,
+                            group_id: group.id,
+                        };
+                    }
+                    world.split_receipts.push(receipt.clone());
+                    return Ok(receipt);
+                }
+                if pinned_departure(world)? {
+                    return Err(WorldError::InvalidReference);
+                }
+            } else if source.lifecycle_mode == LifecycleMode::InternalOnly {
                 world.split_receipts.push(receipt.clone());
                 return Ok(receipt);
             }
@@ -796,6 +872,7 @@ impl World {
             prior_witness = count;
         }
         let mut targets = BTreeSet::new();
+        let mut downgraded_groups = BTreeSet::new();
         // Operating capacity tracked per organization touched by a receipt
         // that moved capacity.
         let mut tracked_capacity = BTreeMap::<OrganizationId, u64>::new();
@@ -826,7 +903,6 @@ impl World {
                     && self.people.get(&request.leader).and_then(|leader| {
                         u32::try_from((i32::from(leader.reputation(request.source)) + 100) / 2).ok()
                     }) == Some(receipt.support)
-                    && receipt.minimum_support <= receipt.support
                     && receipt.authorization.allowed
                     && request
                         .members
@@ -884,25 +960,63 @@ impl World {
                 .ok_or(WorldError::InvalidReference)?;
             check(self.authorization_is_consistent(index, receipt, source))?;
 
-            match receipt.outcome {
-                SplitOutcome::Denied(SplitDenial::InternalOnly) => {
-                    check(
+            let refusal_cause = match &receipt.outcome {
+                SplitOutcome::Denied(cause) | SplitOutcome::Downgraded { cause, .. } => {
+                    Some(*cause)
+                }
+                SplitOutcome::Split => None,
+            };
+            if let Some(cause) = refusal_cause {
+                // Each cause is re-derived from the source's immutable mode and
+                // the support/minimum recorded under the rules snapshot.
+                check(match cause {
+                    SplitDenial::FixedMode => {
+                        source.lifecycle_mode == LifecycleMode::Fixed
+                            && matches!(receipt.outcome, SplitOutcome::Denied(_))
+                    }
+                    SplitDenial::InternalOnly => {
                         source.lifecycle_mode == LifecycleMode::InternalOnly
-                            && receipt.moved_capacity == 0
-                            && receipt.source_capacity_before == 0
-                            && receipt.moved_assets.is_empty()
-                            && receipt.moved_asset_labels.is_empty()
-                            && receipt.moved_contract_labels.is_empty()
-                            && receipt.old_owners.is_empty()
-                            && receipt.moved_resources.is_empty()
-                            && receipt.moved_board_weights.is_empty()
-                            && receipt.group_departures.is_empty()
-                            && receipt.formation.is_none(),
+                    }
+                    SplitDenial::InsufficientSupport => {
+                        source.lifecycle_mode == LifecycleMode::Dynamic
+                            && matches!(receipt.outcome, SplitOutcome::Denied(_))
+                            && receipt.minimum_support > receipt.support
+                    }
+                })?;
+                if let SplitOutcome::Downgraded { cause, group_id } = &receipt.outcome {
+                    check(
+                        *cause == SplitDenial::InternalOnly
+                            && downgraded_groups.insert(*group_id)
+                            && self.group_creation_receipt(*group_id).is_some_and(|group| {
+                                group.created_at == request.tick
+                                    && group.parent == request.source
+                                    && group.leader == request.leader
+                                    && group.members == request.members
+                                    && group.authorization_request == request.authorization
+                                    && group.authorization == receipt.authorization
+                                    && group.lifecycle_sequence == receipt.lifecycle_sequence
+                                    && group.rules_revision == receipt.rules_revision
+                                    && usize::try_from(group.existing_split_receipts) == Ok(index)
+                            }),
                     )?;
                 }
-                SplitOutcome::Split => {
+                check(
+                    receipt.moved_capacity == 0
+                        && receipt.source_capacity_before == 0
+                        && receipt.moved_assets.is_empty()
+                        && receipt.moved_asset_labels.is_empty()
+                        && receipt.moved_contract_labels.is_empty()
+                        && receipt.old_owners.is_empty()
+                        && receipt.moved_resources.is_empty()
+                        && receipt.moved_board_weights.is_empty()
+                        && receipt.group_departures.is_empty()
+                        && receipt.formation.is_none(),
+                )?;
+            } else {
+                {
                     check(
                         source.lifecycle_mode == LifecycleMode::Dynamic
+                            && receipt.minimum_support <= receipt.support
                             && targets.insert(request.target),
                     )?;
                     check(

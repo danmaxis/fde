@@ -43,8 +43,8 @@ pub use movement::{
 pub use native::{NativeConfirmationInput, NativeConfirmationReceipt};
 pub use rules::RulesSnapshot;
 pub use split::{
-    FormationEvidence, OrganizationSplitRequest, SplitDenial, SplitHoldings, SplitOutcome,
-    SplitReceipt,
+    DowngradeGroup, FormationEvidence, OrganizationSplitRequest, SplitDenial, SplitHoldings,
+    SplitOutcome, SplitReceipt,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]

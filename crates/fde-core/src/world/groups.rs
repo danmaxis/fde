@@ -53,129 +53,145 @@ impl World {
         &mut self,
         request: InternalGroupFormationRequest,
     ) -> Result<InternalGroupReceipt, WorldError> {
-        self.transaction(|world| {
-            if request.tick != world.tick || request.authorization.tick != world.tick {
-                return Err(WorldError::RetrogradeTick);
-            }
-            if !request.authorization.local_scope || request.authorization.amount != 0 {
-                return Err(WorldError::InvalidConfiguration);
-            }
-            if request.name.trim().is_empty()
-                || request.name.trim() != request.name
-                || request.name.chars().any(char::is_control)
-                || request.members.is_empty()
-                || request.members.windows(2).any(|pair| pair[0] >= pair[1])
-                || !request.members.contains(&request.leader)
+        self.transaction(|world| world.create_internal_group_in(request))
+    }
+
+    /// Group creation on an already-open transaction candidate.
+    pub(super) fn create_internal_group_in(
+        &mut self,
+        request: InternalGroupFormationRequest,
+    ) -> Result<InternalGroupReceipt, WorldError> {
+        let world = self;
+        if request.tick != world.tick || request.authorization.tick != world.tick {
+            return Err(WorldError::RetrogradeTick);
+        }
+        if !request.authorization.local_scope || request.authorization.amount != 0 {
+            return Err(WorldError::InvalidConfiguration);
+        }
+        if request.name.trim().is_empty()
+            || request.name.trim() != request.name
+            || request.name.chars().any(char::is_control)
+            || request.members.is_empty()
+            || request.members.windows(2).any(|pair| pair[0] >= pair[1])
+            || !request.members.contains(&request.leader)
+        {
+            return Err(WorldError::InvalidReference);
+        }
+
+        let parent = world
+            .institutions
+            .organizations
+            .get(&request.parent)
+            .ok_or(WorldError::MissingOrganization(request.parent))?;
+        if parent.dissolved || parent.lifecycle_mode == LifecycleMode::Fixed {
+            return Err(WorldError::InvalidConfiguration);
+        }
+        if world.institutions.internal_groups.contains_key(&request.id) {
+            return Err(WorldError::InvalidReference);
+        }
+
+        let eligibility = world.eligibility();
+        let lookup = |id: PersonId| eligibility.iter().find(|candidate| candidate.person == id);
+        let active_parent_member = |id: PersonId| {
+            parent
+                .members
+                .iter()
+                .any(|member| member.person == id && member.left.is_none())
+                && world
+                    .people
+                    .get(&id)
+                    .is_some_and(|person| person.relations.membership == Some(request.parent))
+        };
+
+        for member in &request.members {
+            let person = world
+                .people
+                .get(member)
+                .ok_or(WorldError::MissingPerson(*member))?;
+            let Some(summary) = lookup(*member) else {
+                return Err(WorldError::MissingPerson(*member));
+            };
+            if person.life != LifeState::Alive
+                || !active_parent_member(*member)
+                || !summary.member_of.contains(&request.parent)
             {
                 return Err(WorldError::InvalidReference);
             }
+        }
 
-            let parent = world
-                .institutions
-                .organizations
-                .get(&request.parent)
-                .ok_or(WorldError::MissingOrganization(request.parent))?;
-            if parent.dissolved || parent.lifecycle_mode == LifecycleMode::Fixed {
-                return Err(WorldError::InvalidConfiguration);
-            }
-            if world.institutions.internal_groups.contains_key(&request.id) {
-                return Err(WorldError::InvalidReference);
-            }
+        let leader = lookup(request.leader).ok_or(WorldError::MissingPerson(request.leader))?;
+        if leader.in_custody || !leader.can_hold(request.parent, &[]) {
+            return Err(WorldError::InvalidReference);
+        }
+        let support = u32::try_from(leader.support).map_err(|_| WorldError::InvalidReference)?;
+        if support > 100 {
+            return Err(WorldError::InvalidReference);
+        }
+        let minimum_support = world.lifecycle_policy.minimum_support;
+        if support < minimum_support {
+            return Err(WorldError::InvalidConfiguration);
+        }
 
-            let eligibility = world.eligibility();
-            let lookup = |id: PersonId| eligibility.iter().find(|candidate| candidate.person == id);
-            let active_parent_member = |id: PersonId| {
-                parent
-                    .members
-                    .iter()
-                    .any(|member| member.person == id && member.left.is_none())
-                    && world
-                        .people
-                        .get(&id)
-                        .is_some_and(|person| person.relations.membership == Some(request.parent))
-            };
+        let authorization_request = request.authorization;
+        let authorization = world
+            .institutions
+            .organizations
+            .get_mut(&request.parent)
+            .expect("parent was checked above")
+            .authorize(authorization_request.clone(), &eligibility)
+            .map_err(WorldError::Institution)?;
+        if !authorization.allowed {
+            return Err(WorldError::InvalidConfiguration);
+        }
 
-            for member in &request.members {
-                let person = world
-                    .people
-                    .get(member)
-                    .ok_or(WorldError::MissingPerson(*member))?;
-                let Some(summary) = lookup(*member) else {
-                    return Err(WorldError::MissingPerson(*member));
-                };
-                if person.life != LifeState::Alive
-                    || !active_parent_member(*member)
-                    || !summary.member_of.contains(&request.parent)
-                {
-                    return Err(WorldError::InvalidReference);
-                }
-            }
-
-            let leader = lookup(request.leader).ok_or(WorldError::MissingPerson(request.leader))?;
-            if leader.in_custody || !leader.can_hold(request.parent, &[]) {
-                return Err(WorldError::InvalidReference);
-            }
-            let support =
-                u32::try_from(leader.support).map_err(|_| WorldError::InvalidReference)?;
-            if support > 100 {
-                return Err(WorldError::InvalidReference);
-            }
-            let minimum_support = world.lifecycle_policy.minimum_support;
-            if support < minimum_support {
-                return Err(WorldError::InvalidConfiguration);
-            }
-
-            let authorization_request = request.authorization;
-            let authorization = world
-                .institutions
-                .organizations
-                .get_mut(&request.parent)
-                .expect("parent was checked above")
-                .authorize(authorization_request.clone(), &eligibility)
-                .map_err(WorldError::Institution)?;
-            if !authorization.allowed {
-                return Err(WorldError::InvalidConfiguration);
-            }
-
-            let receipt = InternalGroupReceipt {
-                id: request.id,
+        let receipt = InternalGroupReceipt {
+            id: request.id,
+            parent: request.parent,
+            leader: request.leader,
+            members: request.members.clone(),
+            name: request.name.clone(),
+            created_at: world.tick,
+            support,
+            minimum_support,
+            lifecycle_sequence: world.current_authority_sequence(),
+            rules_revision: world.rules_revision,
+            authorization_request,
+            authorization,
+            existing_split_receipts: u64::try_from(world.split_receipts.len())
+                .map_err(|_| WorldError::Overflow)?,
+        };
+        let marker = receipt_marker(&receipt)?;
+        world
+            .institutions
+            .create_internal_group(InternalGroupRequest {
                 parent: request.parent,
-                leader: request.leader,
-                members: request.members.clone(),
-                name: request.name.clone(),
-                created_at: world.tick,
-                support,
+                id: request.id,
+                name: request.name,
+                members: request.members,
                 minimum_support,
-                lifecycle_sequence: world.current_authority_sequence(),
-                rules_revision: world.rules_revision,
-                authorization_request,
-                authorization,
-                existing_split_receipts: u64::try_from(world.split_receipts.len())
-                    .map_err(|_| WorldError::Overflow)?,
-            };
-            let marker = receipt_marker(&receipt)?;
-            world
-                .institutions
-                .create_internal_group(InternalGroupRequest {
-                    parent: request.parent,
-                    id: request.id,
-                    name: request.name,
-                    members: request.members,
-                    minimum_support,
-                    support,
-                    tick: world.tick,
-                })
-                .map_err(WorldError::Institution)?;
-            world.institutions.history.push(marker.clone());
-            world
-                .institutions
-                .internal_groups
-                .get_mut(&request.id)
-                .expect("group was created above")
-                .history
-                .push(marker);
-            Ok(receipt)
-        })
+                support,
+                tick: world.tick,
+            })
+            .map_err(WorldError::Institution)?;
+        world.institutions.history.push(marker.clone());
+        world
+            .institutions
+            .internal_groups
+            .get_mut(&request.id)
+            .expect("group was created above")
+            .history
+            .push(marker);
+        Ok(receipt)
+    }
+
+    /// The World-authored creation receipt recorded in a group's history.
+    pub(super) fn group_creation_receipt(&self, id: u64) -> Option<InternalGroupReceipt> {
+        let group = self.institutions.internal_groups.get(&id)?;
+        let marker = group
+            .history
+            .iter()
+            .find_map(|entry| entry.strip_prefix(RECEIPT_PREFIX))?;
+        serde_json::from_str(marker).ok()
     }
 
     pub(super) fn validate_internal_groups(&self) -> Result<(), WorldError> {
