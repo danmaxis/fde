@@ -213,6 +213,12 @@ mundo fictício: um governo pode ocultar seu orçamento dos personagens, mas o
 motor precisa conservar os fatos para explicar e reproduzir o estado. O acesso
 dos personagens depende de suas informações e permissões.
 
+Na persistência atual do indicador, a compatibilidade é unidirecional: o leitor
+novo aceita marcadores canônicos antigos, mas leitores anteriores a `fe9c4f6`
+rejeitam os novos campos de auditoria, mesmo sob schema v3. Não há migração de
+retorno a binários antigos. Essa limitação precisa ser tratada no aceite de
+portabilidade do G17; aceitar snapshots antigos não promete downgrade seguro.
+
 O host resolve autoridade externa, precedência e proteção de personagens. O Core
 valida entradas canônicas e invariantes; não consulta jogo, mapa ou filesystem.
 Tributos, confisco, custódia, salários ou fornecimentos nativos exigem confirmação

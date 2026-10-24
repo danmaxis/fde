@@ -64,7 +64,10 @@ Implementation and eight new regressions were committed as `fe9c4f6`. Changed
 files: `world/conflicts.rs`, `tests/world_strategic_conflicts.rs`, the financing
 addendum and this tracker. The coordinator reviewed the patch, observed the red
 and executed all verification; Sonnet's read-only review did not run tests.
-The additional DeepSeek review is still pending and is not claimed as evidence.
+The additional DeepSeek review subsequently completed against committed
+`fe9c4f6`/`927ed89` (session `ses_e902d0ba0ffeghRDOZNKmm15iC`). It found no
+production blocker. It performed source/log inspection, not an independent
+test run; test execution remains coordinator evidence.
 
 Known limits: coherently removing the optional indicator from both records can
 still represent trusted legacy; rewriting the profile and both records is not
@@ -72,6 +75,44 @@ snapshot authentication. Future profile changes require historical witnesses.
 The pre-existing normalization is unchanged. Institutional financing, reverse
 legal-personnel occupancy and the other integrated G08-A1 questions remain
 open. This verified slice does not close G08 or unblock G07/G17.
+
+### DeepSeek review closure
+
+The coordinator accepted the profile-history and downgrade-compatibility caveats.
+Two additional characterization tests derived from the review now pass: a valid
+standalone Justice profile edit is rejected by World when it disagrees with
+already-recorded indicators, and a zero-power conflict retains a present zero
+indicator in both records without payments or replay mutation. The focused
+suite passed **20 tests**, zero failures:
+`/tmp/opencode/fde-indicator-deepseek-focused.log`. These tests passed on arrival;
+they pin existing behavior, not new regression-first production corrections.
+Coordinator full/release verification of the added coverage passed:
+**562 workspace tests, 532 core-only tests and 20 selected release tests**, zero
+failures, plus formatting, strict Clippy and the dependency boundary audit.
+Both source/test checksums remained unchanged. Evidence:
+`/tmp/opencode/fde-indicator-review-closure-verify.log`,
+`/tmp/opencode/fde-indicator-review-closure-release.log`, and
+`/tmp/opencode/fde-indicator-review-closure.sha256`.
+
+Compatibility is one-way: this reader accepts old canonical markers, but a
+pre-`fe9c4f6` reader rejects new marker fields through `deny_unknown_fields`, even
+though World schema remains v3. No downgrade/export migration or friendly
+unsupported-version diagnostic is claimed. G17 must settle that compatibility
+story; do not relax audit validation merely to make older readers accept data.
+
+One proposed DeepSeek overflow recipe was rejected during coordinator evaluation:
+for the fixture's powers 2 and 1, `i64::MAX * power / 1000` still fits in i64.
+Changing that fixture's profile to `i64::MAX` may reject a mismatch, but does not
+exercise arithmetic overflow as the reviewer suggested. No overflow coverage
+claim is based on it. The existing comment already requires historical witnesses
+before legal-profile revisioning; no speculative runtime feature was added.
+
+Model evaluation is task-scoped, not a benchmark: GLM supplied a usable failing
+test and bounded implementation; DeepSeek supplied useful compatibility analysis
+but also the incorrect overflow recipe above; Sonnet found independent coverage
+gaps and constructed the follow-up tests after its quota returned. All proposals
+were coordinator-reviewed and only executed results are treated as verification.
+Synthetic remains the user-authorized fallback while Claude is quota-blocked.
 
 ## Institutional financing and political-regime addendum
 
