@@ -17,11 +17,14 @@ Verified G08-L4b-6 implementation: `5d23827` (receipted internal-group departure
 Verified G08-L4b-8 implementation: `416d8ea` (World formation without minting).
 Verified G08-L4b-9 implementation: `315769a` (explicit Denied/Downgraded split outcomes).
 Verified G08-L4b-10 closure: composed L4 lifecycle and same-tick membership rows (see L4b-10 evidence below).
-G08-L4 is verified as a gate slice (L4a + L4b-1..10); G08 as a whole is not accepted.
+G08-L4 reaccepted after the R1–R8 and formation available-stock correction packet
+(see "Correction packet final verification" below). G08 as a whole is not accepted.
 Current World snapshot schema: **3**.
-Push requested to `origin/master` after L3, but blocked: the configured Forgejo
-token returned HTTP 401 and no matching stored credential was available. The
-remote was not updated; no credential was printed or persisted by this attempt.
+Publication through `3b06a8b` succeeded after the credential retry. The local
+`origin/master` tracking ref still points to that commit; no new fetch or push
+has been performed during the current review. Claude's 20 subsequent commits
+through `4ac3910` are under independent review, not yet reaccepted by this
+coordinator. Earlier blocked-publication notes below are historical.
 This is the current resumable plan. The [implementation ledger](../../IMPLEMENTATION.md)
 preserves earlier decisions and verification history; its last recovery assignments
 predate the completed recovery recorded below and are not active worker assignments.
@@ -97,20 +100,158 @@ and conflict-cost composition (G08-O1/O2) and integrated acceptance remain open.
 
 ## Remaining G08 plan
 
-**G08-L1–L3 and G08-L4a are coordinator-verified; L4 formation/split work is
-next.** All workers have submitted and released their files. Formation/split
-integration remains explicitly open: partial transfers cannot safely reuse
-full-dissolution authority or asset remaps. G08 remains open; G07 and G17 remain
-blocked. Requested publication is separately blocked by Forgejo authentication.
+**Review fixes in progress after Claude's L4b implementation.** The review baseline
+is `4ac3910`; changes since `3b06a8b` cover formation, splits and native/group
+history. Three independent read-only reviews cover split/formation execution,
+assets/offices/lifecycle preservation and native/group provenance. Coordinator
+baseline `TMPDIR=/tmp/opencode bash scripts/verify.sh` passed **455 workspace
+tests and 425 core-only tests**, formatting, strict Clippy and the core dependency
+audit. Log: `/tmp/opencode/fde-claude-review-baseline.log`. Passing the baseline
+does not by itself reaccept L4 closure. Independent review reproduced eight more
+defects in addition to the formation availability gap; L4 reacceptance is held.
+G08 remains open; G07/G17 remain blocked.
+
+### Current continuation — formation availability correction
+
+The coordinator reproduced the acknowledged L4b-8 ingress gap: a World holding
+25 credits with 20 reserved rejects formation requiring 10 available credits,
+but a plain split could be relabeled as a formation in its receipt, charter and
+history and then loaded successfully. No ledger, ownership event, policy or
+reservation was modified. This violates the execution-time available-stock
+precondition, not an authenticity guarantee against a complete state rewrite.
+
+Observed test-first failure:
+
+```sh
+cargo test -p fde-core --test world_formation formation_ingress_cannot_count_reserved_stock_as_available_support
+```
+
+**0 passed, 1 failed** at the snapshot rejection assertion. Log:
+`/tmp/opencode/fde-review-formation-available-red.log`.
+
+`world/split.rs` now reconstructs available stock for selected accounts from
+canonical ledger operations through the receipt's exact ledger boundary, rather
+than comparing `required_available` to totals across all four buckets. Settlement
+and shipment loss do not debit available stock twice. New regressions reject
+reserved/inaccessible-stock forgeries and retain a valid formation after a later
+same-tick reservation consumes its currently available balance. No public API,
+schema, source specifications or root manifests changed.
+
+All 12 formation tests pass; full verification also passed in
+`/tmp/opencode/fde-review-formation-verification.log` (**458 workspace, 428
+core-only**). A subsequent real-Economy unit regression compares historical
+available balances at every recorded boundary across initialization, production,
+imports, reservations/releases/settlement, transfers/trade, accessibility changes
+and shipment dispatch/arrival/cancellation/loss; it passes separately in
+`/tmp/opencode/fde-review-available-ledger.log`. These counts predate the other
+review corrections. Independent review of the
+larger Claude implementation found the correction packet below; these checks are
+not a final L4 acceptance or a claim that G08-O1/O2 are implemented.
+
+### Current independent review correction packet
+
+Read-only reviewers pinned reproductions to exported `4ac3910` trees, excluding
+the coordinator's concurrent formation correction. Their passing suite counts
+are scoped evidence, not whole-gate acceptance:
+
+| Finding | Reproduction / required correction |
+| --- | --- |
+| R1 — historical board weights | A weighted member cannot merge back, and a retained split voter cannot later leave: old receipts compare weights to current ownership. Reconstruct operation-time weights. |
+| R2 — split leader availability | A valid bootstrap-dead leader or a detention explicitly ordered before the split is accepted on ingress. Validate historical leader/member availability, not only authorizer/voters. |
+| R3 — rejoined authorizer | Split, same-tick merge-back, then another split authorized by a returned member fails. Membership must follow the combined transformation timeline. |
+| R4 — split maintenance stock | An ordinary split succeeds with all selected maintenance resources reserved despite `required_available`; formation rejects the same holdings. Enforce real spendable-resource preconditions for applied splits too. |
+| R5 — group and unrelated incoming merge | A group created in a split target prevents an unrelated same-tick incoming merger. A later incoming membership event must not erase earlier actual membership. |
+| R6 — historical group governing office | Group approval cannot resolve its original office through merge, office split and merge-back. Resolve the combined office timeline, retaining original audit keys. |
+| R7 — explicit zero/null capacity downgrade | Explicit `0`/`null` witnesses are treated as absent legacy fields, discarding capacity provenance and allowing changed capacities. Preserve absence information and anchored conservation. |
+| R8 — impossible original case key | A case associated at tick 5 can claim the split target created at tick 6 as its original office owner when its mirrored audit key is also changed. Validate association-time organization/office provenance. |
+
+External baseline evidence:
+
+- `/tmp/opencode/fde-split-independent-review/`: **25 passed, 6 failed** in
+  the reproduction harness (23 original split tests plus controls/regressions).
+  Original formation/capacity/outcome suites also passed separately.
+- `/tmp/opencode/fde-review-native-groups/`: **4 passed, 2 failed** in the
+  external harness; 62 unchanged focused repository tests passed separately.
+- `/tmp/opencode/fde-l4-independent-review/`: **12 passed, 3 failed** in the
+  capacity/legal harness; 143 scoped repository tests passed separately.
+
+The coordinator reran all three pinned-baseline reproduction harnesses and
+observed those failures directly. Logs:
+`/tmp/opencode/fde-review-split-coordinator-red.log`,
+`/tmp/opencode/fde-review-groups-coordinator-red.log` and
+`/tmp/opencode/fde-review-provenance-coordinator-red.log`.
+
+Exclusive correction ownership (maximum three workers):
+
+- Split worker: `world/split.rs` and new `tests/world_split_review.rs`, retaining
+  the coordinator's available-stock fix and its real-ledger replay unit test.
+- Group worker: `world/groups.rs` and new `tests/world_group_lifecycle_review.rs`.
+- Provenance worker: `world.rs`, `world/lifecycle.rs`, `world/cases.rs` and new
+  `tests/world_lifecycle_provenance_review.rs`.
+- Coordinator: existing `tests/world_formation.rs`, tracker, cross-worker contract
+  decisions and independent final verification. No concurrent shared-file edits.
+
+Native confirmation scoping/replay checks passed without a concrete new defect,
+but a capability-name string does not prove negotiated Unknown/Unsupported
+semantics. H02/H06 and G07/G17 are not accepted by this review. G08-O1/O2 remain
+pending while these corrections are made.
+
+R5/R6 correction submitted and coordinator-inspected: group membership uses the
+shared combined transformation-phase resolver for members, authorizers and voters;
+governing offices use the existing combined office-location timeline. The new
+`tests/world_group_lifecycle_review.rs` observed **3 passed, 4 failed** before
+implementation and now passes **8 tests**, including typed, canonical receipt
+forgeries that substitute later-arriving people. Coordinator reran the new suite,
+old group-ingress and internal-group suites: **31 passed, zero failures**. Log:
+`/tmp/opencode/fde-review-groups-coordinator-green.log`. These two files are frozen;
+the shared resolver and the other correction packets still require final review.
+
+### Correction packet final verification
+
+Continuation after the coordinator session stopped (last edit 11:53, idle since).
+The working tree held all packets: split (R1–R4, `world/split.rs`,
+`tests/world_split_review.rs`, 12), groups (R5/R6, `world/groups.rs`,
+`tests/world_group_lifecycle_review.rs`, 8), provenance (R7/R8, `world.rs`,
+`world/lifecycle.rs`, `world/cases.rs`, `tests/world_lifecycle_provenance_review.rs`,
+10) and the formation available-stock replay (`tests/world_formation.rs`, 12;
+`tests/world_split_offices.rs`, 9). Red evidence for each finding is in the
+coordinator logs listed above and `/tmp/opencode/fde-lifecycle-provenance-review-red.log`.
+
+The first full verify failed only on rustfmt for `tests/world_formation.rs`
+(formatting only). After formatting: `TMPDIR=/tmp/opencode bash scripts/verify.sh`
+exit 0, **950 tests passed, zero failures**, strict Clippy and the core dependency
+audit. Log: `/tmp/opencode/fde-review-packet-claude-verify.log`.
+
+Two independent read-only reviews (split/formation availability; provenance and
+groups) both ACCEPT with no BLOCKER or SHOULD-FIX. The real-Economy unit regression
+matches replayed available balances at every ledger boundary. Recorded notes:
+
+- R4 measures `required_available` on the moved accounts only (as formation does),
+  while merge measures source plus successor; a plain split moving a thin account
+  is rejected even from a rich source.
+- `attempt_split` with insufficient available maintenance stock returns
+  `Err(InvalidConfiguration)` rather than recording a denial; spec 04 asks for a
+  recorded `TransformationDenied` with cause. Open follow-up, not claimed by L4b-9.
+- Snapshots saved by the unpublished `4ac3910` code are not all loadable: legacy
+  merge entries re-serialized with explicit `0`/`null` capacity witnesses, and
+  applied plain splits of reserved-only maintenance stock, are now rejected. No
+  migration is provided; those commits were never published.
+- A modern merge entry with both capacity fields deleted and capacities restored
+  by hand passes as legacy when no earlier anchor exists (trusted legacy path;
+  needs a schema-version gate to close). Legacy status witnesses without
+  `existing_split_receipts` read as before same-tick splits.
+- `member_at_transformation_phase` is polynomial (timeline rebuilt per call);
+  30 same-tick split/merge cycles round-trip in 62 ms (debug). Available-stock
+  replay scans the ledger per receipt when `required_available` is non-empty.
 
 | ID | Status | Work and required proof |
 | --- | --- | --- |
 | G08-L1 | Verified slice | Original case-office keys retained through merge/dissolution chains; suspended, guilty-ended and restored history, post-transfer guilt/innocence/appeal, scoped restoration, rollback and JSON ingress covered. See evidence below. |
 | G08-L2 | Verified slice | Paid history survives novation; exact explicit successor scope, same-tick phase witnesses, rollback, ingress and bounded v1 migration verified. See final evidence below. |
 | G08-L3 | Verified slice | World canonical references, independent label namespaces, complete Economy preservation, same-tick chained transfers, collisions, validated ingress and bounded schema-v3 migration verified. See final evidence below. |
-| G08-L4 | Verified slice | Formation/split/group composition and capability policies: L4a plus L4b-1..10, with the recorded non-claims below. G08 itself is not accepted. |
+| G08-L4 | Verified slice | L4a + L4b-1..10 with correction packet R1–R8 and formation available-stock replay, regression-first and independently reviewed. G08 itself is not accepted. |
 | G08-L4a | Verified slice | Atomic, governed internal groups with canonical eligibility/support, parent preservation, historical availability and independent status/rules/lifecycle phase witnesses. |
-| G08-L4b | Verified slice | Formation/splits with selected real accounts/assets/contracts/offices, retained legal/rule history and explicit native capability/confirmation. No invented native faction materialization. |
+| G08-L4b | Verified slice | Correction packet R1–R8 applied and verified. No invented native faction materialization; full G08 remains open. |
 | G08-L4b-1 | Verified slice | Governed Dynamic split of members, owner-only account remaps and offices; InternalOnly denial receipts; historical support/authorizer/ballot ingress checks. Assets/contracts, formation and native confirmation remain open. |
 | G08-L4b-2 | Verified slice | Receipted Pending/Rejected/Confirmed native confirmation of split targets; idempotent input identity; biconditional `native_confirmed` ⇔ applied receipt at ingress. |
 | G08-L4b-3 | Verified slice | Same-tick rejoin rows, conserved split-target operating capacity with ingress chain, legal/native input-id symmetry. |
@@ -1289,9 +1430,12 @@ reproduced through the APIs and load. Note: the tamper cases all surface the sam
 
 ### G08-L4 closure summary (non-claims)
 
-L4 is verified as a gate slice, not as G08 acceptance. Recorded non-claims and
+The prior implementation session marked L4 verified as a gate slice, not as G08
+acceptance. The current R1–R8 review hold above supersedes that acceptance until
+the correction packet is independently verified. Recorded non-claims and
 limits: formation from scratch is not exposed in World; formation viability at
-ingress is necessary-only for the available bucket; organization relations are
+ingress was necessary-only for the available bucket (now being corrected above);
+organization relations are
 not authenticated at ingress; capacity seeds and coherent rewrites of unanchored
 organizations are trusted; group leaders/authorizers/voters cannot depart through
 a split; bootstrap groups are shape-checked only; the `observed_at` window and
