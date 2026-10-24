@@ -37,6 +37,10 @@ struct StatusEvent {
     changed: bool,
     #[serde(default, deserialize_with = "super::explicit_group_ids")]
     existing_internal_group_ids: Option<BTreeSet<u64>>,
+    /// World split receipts already recorded before this observation. Absent
+    /// in legacy snapshots, which predate splits and therefore read as zero.
+    #[serde(default)]
+    existing_split_receipts: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -111,6 +115,63 @@ impl World {
             let before_creation = input.observed_at < created_at
                 || (input.observed_at == created_at && !groups.contains(&group));
             if input.subject == person && before_creation {
+                match input.change {
+                    LifeChange::Dead => alive = false,
+                    LifeChange::Detained => detained = true,
+                    LifeChange::Released => detained = false,
+                }
+            }
+        }
+        Some((alive, detained))
+    }
+
+    /// Observation ticks with their split-receipt witnesses, in event order.
+    pub(super) fn status_split_witnesses(&self) -> Vec<(Tick, Option<usize>)> {
+        self.status
+            .events
+            .iter()
+            .filter_map(|event| {
+                let input = self.status.observations.get(&event.input_id)?;
+                Some((input.observed_at, event.existing_split_receipts))
+            })
+            .collect()
+    }
+
+    /// Life/custody of `person` just before split receipt `index` (at `tick`),
+    /// rebuilt from status history like `group_person_availability`. An
+    /// observation at the split tick precedes the split iff the receipt did
+    /// not yet exist when it was recorded.
+    pub(super) fn split_person_availability(
+        &self,
+        person: PersonId,
+        index: usize,
+        tick: Tick,
+    ) -> Option<(bool, bool)> {
+        let current = self.people.get(&person)?;
+        let mut alive = current.life == LifeState::Alive;
+        let mut detained = matches!(current.legal_status, LegalStatus::Detained { .. });
+        for event in self
+            .status
+            .events
+            .iter()
+            .rev()
+            .filter(|event| event.changed)
+        {
+            let input = self.status.observations.get(&event.input_id)?;
+            if input.subject == person {
+                match input.change {
+                    LifeChange::Dead => alive = true,
+                    LifeChange::Detained => detained = false,
+                    LifeChange::Released => detained = true,
+                }
+            }
+        }
+        for event in self.status.events.iter().filter(|event| event.changed) {
+            let input = self.status.observations.get(&event.input_id)?;
+            let before_split = input.observed_at < tick
+                || (input.observed_at == tick
+                    && index >= event.existing_split_receipts.unwrap_or(0));
+            if input.subject == person && before_split {
                 match input.change {
                     LifeChange::Dead => alive = false,
                     LifeChange::Detained => detained = true,
@@ -306,6 +367,7 @@ impl World {
             input_id: observation.input_id.clone(),
             changed,
             existing_internal_group_ids,
+            existing_split_receipts: Some(self.split_receipts.len()),
         });
         self.status
             .observations

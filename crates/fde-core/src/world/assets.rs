@@ -18,7 +18,17 @@ impl World {
         }
 
         let mut historical_economy = self.economy.clone();
+        let mut later_splits = self.applied_splits();
         for entry in self.lifecycle_journal.iter().rev() {
+            // Splits that followed this entry re-owned accounts without a
+            // journal row; undo them before undoing the entry itself.
+            while let Some(split) = later_splits
+                .last()
+                .filter(|split| split.lifecycle_sequence >= entry.sequence)
+            {
+                unwind_split_owners(&mut historical_economy, split)?;
+                later_splits.pop();
+            }
             for (account_id, old_owner) in &entry.old_owners {
                 let account = historical_economy
                     .accounts
@@ -35,8 +45,17 @@ impl World {
         replay
             .validate(&known, &historical_economy)
             .map_err(|_| WorldError::InvalidBinding)?;
+        for split in later_splits.drain(..).rev() {
+            unwind_split_owners(&mut historical_economy, split)?;
+        }
         let mut replay_economy = historical_economy;
+        let mut earlier_splits = self.applied_splits().into_iter().peekable();
         for entry in &self.lifecycle_journal {
+            while let Some(split) =
+                earlier_splits.next_if(|split| split.lifecycle_sequence < entry.sequence)
+            {
+                apply_split_owners(&mut replay_economy, split)?;
+            }
             let ids: Vec<_> = replay
                 .assets()
                 .values()
@@ -180,4 +199,40 @@ impl World {
                 .collect(),
         )
     }
+}
+
+/// Restore the owners a split replaced (the split's target owned them after it).
+fn unwind_split_owners(
+    economy: &mut crate::economy::Economy,
+    split: &super::SplitReceipt,
+) -> Result<(), WorldError> {
+    for (account_id, old_owner) in &split.old_owners {
+        let account = economy
+            .accounts
+            .get_mut(account_id)
+            .ok_or(WorldError::InvalidBinding)?;
+        if account.owner != crate::economy::AccountOwner::Organization(split.request.target) {
+            return Err(WorldError::InvalidBinding);
+        }
+        account.owner = *old_owner;
+    }
+    Ok(())
+}
+
+/// Re-apply a split's owner change while replaying forward.
+fn apply_split_owners(
+    economy: &mut crate::economy::Economy,
+    split: &super::SplitReceipt,
+) -> Result<(), WorldError> {
+    for (account_id, old_owner) in &split.old_owners {
+        let account = economy
+            .accounts
+            .get_mut(account_id)
+            .ok_or(WorldError::InvalidBinding)?;
+        if account.owner != *old_owner {
+            return Err(WorldError::InvalidBinding);
+        }
+        account.owner = crate::economy::AccountOwner::Organization(split.request.target);
+    }
+    Ok(())
 }

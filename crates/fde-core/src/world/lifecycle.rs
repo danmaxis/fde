@@ -788,7 +788,11 @@ impl World {
                 )
             })
             .collect();
+        let mut later_splits = self.applied_splits();
         for entry in self.lifecycle_journal.iter().rev() {
+            // Splits only move offices between organizations; undo those that
+            // happened after this entry so the replay sees the state it saw.
+            self.unwind_splits_after(&mut office_ids, &mut later_splits, entry.sequence)?;
             let source_ids = office_ids
                 .get(&entry.source)
                 .ok_or(WorldError::InvalidReference)?;
@@ -894,23 +898,9 @@ impl World {
                 || remap_sources.windows(2).any(|pair| pair[0] == pair[1])
                 || remap_targets.windows(2).any(|pair| pair[0] == pair[1])
                 || entry.office_remaps.iter().any(|(old, new)| {
-                    let mut final_org = entry.successor;
-                    let mut final_office = *new;
-                    for later in self
-                        .lifecycle_journal
-                        .iter()
-                        .filter(|later| later.sequence > entry.sequence)
-                    {
-                        if later.source == final_org
-                            && let Some((_, mapped)) = later
-                                .office_remaps
-                                .iter()
-                                .find(|(from, _)| *from == final_office)
-                        {
-                            final_org = later.successor;
-                            final_office = *mapped;
-                        }
-                    }
+                    // Later merges remap the office; later splits move it unchanged.
+                    let (final_org, final_office) =
+                        self.office_location_after(entry.successor, *new, (entry.sequence, 0));
                     old == new
                         || !self.institutions.organizations.get(&final_org).is_some_and(
                             |organization| {

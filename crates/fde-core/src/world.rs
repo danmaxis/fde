@@ -25,6 +25,7 @@ mod legal;
 mod lifecycle;
 mod movement;
 mod rules;
+mod split;
 use actions::PendingAction;
 pub use actions::{ActionBinding, ActionOutcome, ActorBinding, Provision, SettlementReceipt};
 pub use cases::{CaseCostReceipt, OrderExecutionInput, WorldConfirmation};
@@ -39,6 +40,7 @@ pub use movement::{
     TravelJourney, TravelOutcome, TravelReceipt,
 };
 pub use rules::RulesSnapshot;
+pub use split::{OrganizationSplitRequest, SplitDenial, SplitOutcome, SplitReceipt};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum WorldError {
@@ -105,6 +107,7 @@ pub struct World {
     lifecycle_policy: LifecyclePolicy,
     lifecycle_journal: Vec<LifecycleJournalEntry>,
     rules_history: Vec<RulesSnapshot>,
+    split_receipts: Vec<SplitReceipt>,
 }
 
 #[derive(Deserialize)]
@@ -132,6 +135,8 @@ struct WorldWire {
     lifecycle_journal: Vec<GroupWitnessWire<LifecycleJournalEntry>>,
     #[serde(deserialize_with = "rules::deserialize_rules_history")]
     rules_history: Vec<GroupWitnessWire<RulesSnapshot>>,
+    #[serde(default)]
+    split_receipts: Vec<SplitReceipt>,
 }
 
 /// Preserve field presence only at ingress so legacy defaults cannot erase
@@ -231,6 +236,7 @@ impl<'de> Deserialize<'de> for World {
             lifecycle_policy: wire.lifecycle_policy,
             lifecycle_journal,
             rules_history,
+            split_receipts: wire.split_receipts,
         };
         if world.schema_version == 1 {
             world
@@ -327,6 +333,7 @@ impl World {
             lifecycle_policy: LifecyclePolicy::default(),
             lifecycle_journal: Vec::new(),
             rules_history: Vec::new(),
+            split_receipts: Vec::new(),
         };
         world.refresh_resources()?;
         world.initialize_case_authority_history()?;
@@ -500,6 +507,7 @@ impl World {
         self.validate_movement()?;
         self.validate_lifecycle()?;
         self.validate_internal_groups()?;
+        self.validate_splits()?;
         self.validate_rules_history()?;
         self.validate_actions()
     }

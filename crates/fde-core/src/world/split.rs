@@ -1,0 +1,1076 @@
+//! World-composed organizational split: a negotiated, core-only subdivision of
+//! a Dynamic source into a NEW organization. Selected real members, Economy
+//! accounts (owner change only) and offices move; the source keeps identity,
+//! governance, unselected offices and all legal authority.
+//!
+//! This slice deliberately excludes asset/contract remaps, formation from
+//! scratch, native confirmation, receipted group departures, case-linked or
+//! suspended office moves, and accounts that other stores bind.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+
+use fde_types::{OfficeId, OrganizationId, PersonId, Quantity, ResourceId, Tick};
+
+use super::{InternalGroupReceipt, LifecycleJournalEntry, World, WorldError};
+use crate::{
+    economy::{AccountId, AccountOwner, LedgerMovement, OwnershipRemap},
+    institutions::{
+        Authorization, AuthorizationRequest, GovernancePolicy, LifecycleMode, Organization,
+        Selection, SplitRequest,
+    },
+    people::LifeState,
+};
+
+const SPLIT_CAUSE: &str = "world_split";
+const GROUP_RECEIPT_PREFIX: &str = "world_internal_group_created:";
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct OrganizationSplitRequest {
+    pub source: OrganizationId,
+    /// New, globally unused organization id.
+    pub target: OrganizationId,
+    pub name: String,
+    pub target_governance: GovernancePolicy,
+    /// Some iff `target_governance` is Hierarchical (core split rule).
+    pub target_office_id: Option<OfficeId>,
+    /// Must be contained in `members`.
+    pub leader: PersonId,
+    /// Strictly ascending, at least two; the source keeps at least one.
+    pub members: Vec<PersonId>,
+    /// Strictly ascending, nonempty, all owned by the source organization.
+    pub accounts: Vec<AccountId>,
+    /// Strictly ascending; may be empty.
+    pub offices: Vec<OfficeId>,
+    /// Source governance approval, exactly as for L4a groups.
+    pub authorization: AuthorizationRequest,
+    /// Must equal the World tick (and `authorization.tick`).
+    pub tick: Tick,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SplitDenial {
+    InternalOnly,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SplitOutcome {
+    Split,
+    Denied(SplitDenial),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SplitReceipt {
+    /// 1-based and contiguous in `World::split_receipts()`.
+    pub sequence: u64,
+    pub outcome: SplitOutcome,
+    pub request: OrganizationSplitRequest,
+    /// Actual result of the source's governance.
+    pub authorization: Authorization,
+    /// Derived from the canonical leader (neutral reputation yields 50).
+    pub support: u32,
+    /// `lifecycle_policy.minimum_support` at the time.
+    pub minimum_support: u32,
+    /// Economy ledger watermark at the operation.
+    pub ledger_boundary: u64,
+    /// Lifecycle journal length at the operation. Splits do not write the
+    /// journal, so this places the split among merges/dissolutions.
+    pub lifecycle_sequence: u64,
+    /// Empty when denied.
+    pub old_owners: Vec<(AccountId, AccountOwner)>,
+    /// Totals of the moved accounts across all four buckets; empty when denied.
+    pub moved_resources: Vec<(ResourceId, Quantity)>,
+    /// Source board weights of the moved members (removed from the source by
+    /// the split), so board ballots remain verifiable; empty when denied.
+    pub moved_board_weights: Vec<(PersonId, u64)>,
+    /// Rules revision in force; splitting does not bump it.
+    pub rules_revision: u64,
+    /// Always true: no native confirmation API exists in this slice.
+    pub native_projection_pending: bool,
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.trim().is_empty() && name.trim() == name && !name.chars().any(char::is_control)
+}
+
+fn strictly_ascending<T: Ord>(items: &[T]) -> bool {
+    items.windows(2).all(|pair| pair[0] < pair[1])
+}
+
+fn request_shape_is_valid(request: &OrganizationSplitRequest) -> bool {
+    valid_name(&request.name)
+        && request.target != request.source
+        && request.members.len() >= 2
+        && strictly_ascending(&request.members)
+        && request.members.contains(&request.leader)
+        && !request.accounts.is_empty()
+        && strictly_ascending(&request.accounts)
+        && strictly_ascending(&request.offices)
+}
+
+fn check(condition: bool) -> Result<(), WorldError> {
+    if condition {
+        Ok(())
+    } else {
+        Err(WorldError::InvalidReference)
+    }
+}
+
+/// Sum all four buckets per resource with checked arithmetic. Zero totals are
+/// omitted, matching the organization resource summary.
+fn bucket_totals<'a>(
+    balances: impl Iterator<Item = (&'a ResourceId, &'a crate::economy::Balance)>,
+) -> Result<Vec<(ResourceId, Quantity)>, WorldError> {
+    let mut totals = BTreeMap::<ResourceId, Quantity>::new();
+    for (resource, balance) in balances {
+        for amount in [
+            balance.available,
+            balance.reserved,
+            balance.in_transit,
+            balance.inaccessible,
+        ] {
+            let total = totals.entry(*resource).or_insert(Quantity::ZERO);
+            *total = total.checked_add(amount).ok_or(WorldError::Overflow)?;
+        }
+    }
+    Ok(totals
+        .into_iter()
+        .filter(|(_, amount)| *amount != Quantity::ZERO)
+        .collect())
+}
+
+enum Hop<'a> {
+    Journal(&'a LifecycleJournalEntry),
+    Split(&'a SplitReceipt),
+}
+
+impl World {
+    pub fn split_receipts(&self) -> &[SplitReceipt] {
+        &self.split_receipts
+    }
+
+    /// Negotiated split of a Dynamic organization into a new one. Atomic:
+    /// any error leaves the World unchanged. An InternalOnly source records a
+    /// denied receipt (after World-level prechecks) and changes nothing else.
+    pub fn split_organization(
+        &mut self,
+        request: OrganizationSplitRequest,
+    ) -> Result<SplitReceipt, WorldError> {
+        self.transaction(|world| {
+            if request.tick != world.tick || request.authorization.tick != world.tick {
+                return Err(WorldError::RetrogradeTick);
+            }
+            if !request.authorization.local_scope || request.authorization.amount != 0 {
+                return Err(WorldError::InvalidConfiguration);
+            }
+            if !request_shape_is_valid(&request) {
+                return Err(WorldError::InvalidReference);
+            }
+            let source = world
+                .institutions
+                .organizations
+                .get(&request.source)
+                .ok_or(WorldError::MissingOrganization(request.source))?
+                .clone();
+            if source.dissolved || source.lifecycle_mode == LifecycleMode::Fixed {
+                return Err(WorldError::InvalidConfiguration);
+            }
+            if world
+                .institutions
+                .organizations
+                .contains_key(&request.target)
+            {
+                return Err(WorldError::InvalidReference);
+            }
+
+            let eligibility = world.eligibility();
+            let lookup = |id: PersonId| eligibility.iter().find(|candidate| candidate.person == id);
+            let active_members = source
+                .members
+                .iter()
+                .filter(|member| member.left.is_none())
+                .count();
+            for member in &request.members {
+                let person = world
+                    .people
+                    .get(member)
+                    .ok_or(WorldError::MissingPerson(*member))?;
+                let summary = lookup(*member).ok_or(WorldError::MissingPerson(*member))?;
+                if person.life != LifeState::Alive
+                    || !source
+                        .members
+                        .iter()
+                        .any(|row| row.person == *member && row.left.is_none())
+                    || person.relations.membership != Some(request.source)
+                    || !summary.member_of.contains(&request.source)
+                {
+                    return Err(WorldError::InvalidReference);
+                }
+            }
+            // The source must keep at least one active member.
+            if request.members.len() >= active_members {
+                return Err(WorldError::InvalidReference);
+            }
+            let leader = lookup(request.leader)
+                .ok_or(WorldError::MissingPerson(request.leader))?
+                .clone();
+            if !leader.can_hold(request.source, &[]) {
+                return Err(WorldError::InvalidReference);
+            }
+            let support =
+                u32::try_from(leader.support).map_err(|_| WorldError::InvalidReference)?;
+            if support > 100 {
+                return Err(WorldError::InvalidReference);
+            }
+            let minimum_support = world.lifecycle_policy.minimum_support;
+            if support < minimum_support {
+                return Err(WorldError::InvalidConfiguration);
+            }
+
+            // Members of a World-authored internal-group receipt of the
+            // source cannot depart: the receipt pins its member list.
+            if world
+                .group_receipt_people(request.source)?
+                .iter()
+                .any(|person| request.members.contains(person))
+            {
+                return Err(WorldError::InvalidReference);
+            }
+
+            for account in &request.accounts {
+                let owned = world
+                    .economy
+                    .accounts
+                    .get(account)
+                    .is_some_and(|candidate| {
+                        candidate.owner == AccountOwner::Organization(request.source)
+                    });
+                if !owned {
+                    return Err(WorldError::InvalidReference);
+                }
+            }
+
+            let authorization = source
+                .clone()
+                .authorize(request.authorization.clone(), &eligibility)
+                .map_err(WorldError::Institution)?;
+            if !authorization.allowed {
+                return Err(WorldError::Institution(
+                    "split not authorized by source governance".into(),
+                ));
+            }
+
+            let ledger_boundary = world.economy.ledger.last().map_or(0, |entry| entry.id.0);
+            let sequence = u64::try_from(world.split_receipts.len())
+                .map_err(|_| WorldError::Overflow)?
+                .checked_add(1)
+                .ok_or(WorldError::Overflow)?;
+            let mut receipt = SplitReceipt {
+                sequence,
+                outcome: SplitOutcome::Denied(SplitDenial::InternalOnly),
+                request: request.clone(),
+                authorization,
+                support,
+                minimum_support,
+                ledger_boundary,
+                lifecycle_sequence: world.current_authority_sequence(),
+                old_owners: Vec::new(),
+                moved_resources: Vec::new(),
+                moved_board_weights: Vec::new(),
+                rules_revision: world.rules_revision,
+                native_projection_pending: true,
+            };
+            if source.lifecycle_mode == LifecycleMode::InternalOnly {
+                world.split_receipts.push(receipt.clone());
+                return Ok(receipt);
+            }
+
+            // Dynamic source: offices.
+            for office_id in &request.offices {
+                let office = source
+                    .offices
+                    .iter()
+                    .find(|office| office.id == *office_id)
+                    .ok_or(WorldError::InvalidReference)?;
+                let held = office.titular.iter().chain(&office.acting);
+                if held
+                    .clone()
+                    .any(|assignment| assignment.end.is_none() && assignment.suspended)
+                    || office.acting.iter().any(|assignment| {
+                        assignment.end.is_none() && !request.members.contains(&assignment.person)
+                    })
+                    || world.case_links_reference_office(request.source, *office_id)
+                {
+                    return Err(WorldError::InvalidReference);
+                }
+            }
+
+            // Accounts bound by other stores cannot change owner here.
+            let mut referenced = world.legal_account_references();
+            for snapshot in &world.rules_history {
+                for binding in &snapshot.bindings {
+                    referenced.extend(binding.payout_accounts.iter().copied());
+                    referenced.extend(binding.cost_destinations.iter().flatten().copied());
+                    referenced.extend(binding.provisions.iter().map(|provision| provision.from));
+                }
+            }
+            referenced.extend(world.actors.values().map(|actor| actor.account));
+            if request
+                .accounts
+                .iter()
+                .any(|account| referenced.contains(account))
+            {
+                return Err(WorldError::InvalidReference);
+            }
+
+            let mut moved_resources = Vec::new();
+            {
+                let mut totals = BTreeMap::<ResourceId, Quantity>::new();
+                for account in &request.accounts {
+                    let account = &world.economy.accounts[account];
+                    for (resource, amount) in bucket_totals(account.balances.iter())? {
+                        let total = totals.entry(resource).or_insert(Quantity::ZERO);
+                        *total = total.checked_add(amount).ok_or(WorldError::Overflow)?;
+                    }
+                }
+                moved_resources.extend(totals);
+            }
+            if moved_resources.is_empty() {
+                return Err(WorldError::InvalidReference);
+            }
+
+            let capacity = source
+                .capacities
+                .iter()
+                .filter(|(key, _)| key == "operating")
+                .try_fold(0u64, |sum, (_, value)| sum.checked_add(*value))
+                .ok_or(WorldError::Overflow)?;
+            let minimum_capacity = world.lifecycle_policy.minimum_operating_capacity;
+            if capacity < minimum_capacity {
+                return Err(WorldError::InvalidConfiguration);
+            }
+
+            let old_owners: Vec<_> = request
+                .accounts
+                .iter()
+                .map(|account| (*account, AccountOwner::Organization(request.source)))
+                .collect();
+            let remaps: Vec<_> = old_owners
+                .iter()
+                .map(|(account, owner)| OwnershipRemap {
+                    account: *account,
+                    expected_owner: *owner,
+                    new_owner: AccountOwner::Organization(request.target),
+                })
+                .collect();
+            world
+                .economy
+                .remap_ownership_batch(&remaps, world.tick, SPLIT_CAUSE)
+                .map_err(WorldError::Economy)?;
+            // Contract/asset bindings require organization-owned parties; a
+            // binding that depended on a moved account is rejected, not remapped.
+            let known: BTreeSet<_> = world.institutions.organizations.keys().copied().collect();
+            world
+                .assets
+                .validate(&known, &world.economy)
+                .map_err(|_| WorldError::InvalidReference)?;
+
+            world
+                .institutions
+                .split(SplitRequest {
+                    source: request.source,
+                    target: request.target,
+                    name: request.name.clone(),
+                    target_governance: request.target_governance.clone(),
+                    target_office_id: request.target_office_id,
+                    selection: Selection {
+                        people: request.members.clone(),
+                        assets: Vec::new(),
+                        contracts: Vec::new(),
+                        offices: request.offices.clone(),
+                        resources: moved_resources.clone(),
+                    },
+                    leader,
+                    support,
+                    minimum_support,
+                    capacity,
+                    minimum_capacity,
+                    tick: world.tick,
+                })
+                .map_err(WorldError::Institution)?;
+            for member in &request.members {
+                world
+                    .people
+                    .get_mut(member)
+                    .ok_or(WorldError::MissingPerson(*member))?
+                    .relations
+                    .membership = Some(request.target);
+            }
+
+            receipt.outcome = SplitOutcome::Split;
+            receipt.old_owners = old_owners;
+            receipt.moved_resources = moved_resources;
+            receipt.moved_board_weights = source
+                .board_weights
+                .iter()
+                .filter(|(person, _)| request.members.contains(person))
+                .copied()
+                .collect();
+            world.split_receipts.push(receipt.clone());
+            Ok(receipt)
+        })
+    }
+
+    /// People named by World-authored internal-group receipts whose parent is
+    /// (or currently resolves to) `organization`: members, leader, authorizer
+    /// and voters.
+    fn group_receipt_people(
+        &self,
+        organization: OrganizationId,
+    ) -> Result<BTreeSet<PersonId>, WorldError> {
+        let mut people = BTreeSet::new();
+        for marker in self
+            .institutions
+            .history
+            .iter()
+            .filter_map(|entry| entry.strip_prefix(GROUP_RECEIPT_PREFIX))
+        {
+            let receipt: InternalGroupReceipt =
+                serde_json::from_str(marker).map_err(|_| WorldError::InvalidReference)?;
+            let current_parent = self
+                .institutions
+                .internal_groups
+                .get(&receipt.id)
+                .map(|group| group.parent);
+            if receipt.parent == organization || current_parent == Some(organization) {
+                people.extend(receipt.members.iter().copied());
+                people.insert(receipt.leader);
+                people.insert(receipt.authorization_request.actor);
+                people.extend(
+                    receipt
+                        .authorization_request
+                        .votes
+                        .iter()
+                        .map(|(person, _, _)| *person),
+                );
+            }
+        }
+        Ok(people)
+    }
+
+    /// Ordered journal entries and applied splits. A split with journal
+    /// length `k` sits after entry `k` and before entry `k + 1`.
+    fn lifecycle_timeline(&self) -> Vec<((u64, usize), Hop<'_>)> {
+        let mut hops: Vec<_> = self
+            .lifecycle_journal
+            .iter()
+            .map(|entry| ((entry.sequence, 0), Hop::Journal(entry)))
+            .collect();
+        hops.extend(
+            self.split_receipts
+                .iter()
+                .enumerate()
+                .filter(|(_, receipt)| receipt.outcome == SplitOutcome::Split)
+                .map(|(index, receipt)| {
+                    (
+                        (receipt.lifecycle_sequence, index.saturating_add(1)),
+                        Hop::Split(receipt),
+                    )
+                }),
+        );
+        hops.sort_by_key(|(key, _)| *key);
+        hops
+    }
+
+    /// Where an office ends up after the lifecycle position `after`, following
+    /// merge/dissolution remaps and split moves in order. `after` is
+    /// `(journal sequence, 0)` for a journal entry.
+    pub(super) fn office_location_after(
+        &self,
+        mut organization: OrganizationId,
+        mut office: OfficeId,
+        after: (u64, usize),
+    ) -> (OrganizationId, OfficeId) {
+        for (key, hop) in self.lifecycle_timeline() {
+            if key <= after {
+                continue;
+            }
+            match hop {
+                Hop::Journal(entry) if entry.source == organization => {
+                    if let Some((_, mapped)) =
+                        entry.office_remaps.iter().find(|(old, _)| *old == office)
+                    {
+                        organization = entry.successor;
+                        office = *mapped;
+                    }
+                }
+                Hop::Split(receipt)
+                    if receipt.request.source == organization
+                        && receipt.request.offices.contains(&office) =>
+                {
+                    organization = receipt.request.target;
+                }
+                _ => {}
+            }
+        }
+        (organization, office)
+    }
+
+    /// Undo, on an office-id map, every applied split positioned after the
+    /// journal entry `sequence` that has not yet been undone. Used while
+    /// replaying the journal backward.
+    pub(super) fn unwind_splits_after(
+        &self,
+        offices: &mut BTreeMap<OrganizationId, BTreeSet<OfficeId>>,
+        remaining: &mut Vec<&SplitReceipt>,
+        sequence: u64,
+    ) -> Result<(), WorldError> {
+        while remaining
+            .last()
+            .is_some_and(|receipt| receipt.lifecycle_sequence >= sequence)
+        {
+            let receipt = remaining.pop().expect("checked above");
+            let request = &receipt.request;
+            let target = offices
+                .get_mut(&request.target)
+                .ok_or(WorldError::InvalidReference)?;
+            if let Some(clone) = request.target_office_id
+                && !target.remove(&clone)
+            {
+                return Err(WorldError::InvalidReference);
+            }
+            for office in &request.offices {
+                if !target.remove(office) {
+                    return Err(WorldError::InvalidReference);
+                }
+            }
+            offices
+                .get_mut(&request.source)
+                .ok_or(WorldError::InvalidReference)?
+                .extend(request.offices.iter().copied());
+        }
+        Ok(())
+    }
+
+    /// Applied splits, newest last.
+    pub(super) fn applied_splits(&self) -> Vec<&SplitReceipt> {
+        self.split_receipts
+            .iter()
+            .filter(|receipt| receipt.outcome == SplitOutcome::Split)
+            .collect()
+    }
+
+    /// Cross-check every receipt against the actual state it claims to have
+    /// produced, and every split artifact against a receipt.
+    pub(super) fn validate_splits(&self) -> Result<(), WorldError> {
+        let last_ledger = self.economy.ledger.last().map_or(0, |entry| entry.id.0);
+        // Status observations record how many splits preceded them; the
+        // witness must agree with the receipts' ticks and never decrease.
+        let mut prior_witness = 0usize;
+        for (observed_at, witness) in self.status_split_witnesses() {
+            let count = witness.unwrap_or(0);
+            check(
+                count >= prior_witness
+                    && count <= self.split_receipts.len()
+                    && count
+                        .checked_sub(1)
+                        .is_none_or(|last| self.split_receipts[last].request.tick <= observed_at)
+                    && self
+                        .split_receipts
+                        .get(count)
+                        .is_none_or(|next| next.request.tick >= observed_at),
+            )?;
+            prior_witness = count;
+        }
+        let mut targets = BTreeSet::new();
+        let mut corroborated_events = BTreeSet::<(AccountId, u64)>::new();
+        let mut previous: Option<&SplitReceipt> = None;
+        for (index, receipt) in self.split_receipts.iter().enumerate() {
+            let request = &receipt.request;
+            check(
+                u64::try_from(index).ok().and_then(|i| i.checked_add(1)) == Some(receipt.sequence),
+            )?;
+            check(
+                request_shape_is_valid(request)
+                    && request.tick <= self.tick
+                    && request.authorization.tick == request.tick
+                    && request.authorization.local_scope
+                    && request.authorization.amount == 0
+                    && receipt.native_projection_pending
+                    && receipt.support <= 100
+                    && self.people.get(&request.leader).and_then(|leader| {
+                        u32::try_from((i32::from(leader.reputation(request.source)) + 100) / 2).ok()
+                    }) == Some(receipt.support)
+                    && receipt.minimum_support <= receipt.support
+                    && receipt.authorization.allowed
+                    && request
+                        .members
+                        .iter()
+                        .all(|person| self.people.contains_key(person))
+                    && self.people.contains_key(&request.authorization.actor),
+            )?;
+            if let Some(prior) = previous {
+                check(
+                    prior.request.tick <= request.tick
+                        && prior.ledger_boundary <= receipt.ledger_boundary
+                        && prior.lifecycle_sequence <= receipt.lifecycle_sequence
+                        && prior.rules_revision <= receipt.rules_revision,
+                )?;
+            }
+            previous = Some(receipt);
+
+            // Rules, ledger and lifecycle position in force at the time.
+            let snapshot = self
+                .rule_snapshot(receipt.rules_revision)
+                .map_err(|_| WorldError::InvalidReference)?;
+            let next_snapshot = receipt.rules_revision.checked_add(1).and_then(|revision| {
+                self.rules_history
+                    .iter()
+                    .find(|candidate| candidate.revision == revision)
+            });
+            check(
+                snapshot.captured_at <= request.tick
+                    && next_snapshot.is_none_or(|next| request.tick <= next.captured_at)
+                    && snapshot.lifecycle_policy.minimum_support == receipt.minimum_support
+                    && receipt.ledger_boundary >= snapshot.ledger_boundary
+                    && receipt.ledger_boundary
+                        <= next_snapshot.map_or(last_ledger, |next| next.ledger_boundary)
+                    && (receipt.ledger_boundary == 0
+                        || self
+                            .economy
+                            .ledger
+                            .iter()
+                            .any(|entry| entry.id.0 == receipt.ledger_boundary))
+                    && self
+                        .authority_sequence_matches_tick(receipt.lifecycle_sequence, request.tick)
+                    && self.lifecycle_journal.iter().all(|entry| {
+                        if entry.sequence <= receipt.lifecycle_sequence {
+                            entry.rules_revision_after <= receipt.rules_revision
+                        } else {
+                            entry.rules_revision_before >= receipt.rules_revision
+                        }
+                    }),
+            )?;
+
+            let source = self
+                .institutions
+                .organizations
+                .get(&request.source)
+                .ok_or(WorldError::InvalidReference)?;
+            check(self.authorization_is_consistent(index, receipt, source))?;
+
+            match receipt.outcome {
+                SplitOutcome::Denied(SplitDenial::InternalOnly) => {
+                    check(
+                        source.lifecycle_mode == LifecycleMode::InternalOnly
+                            && receipt.old_owners.is_empty()
+                            && receipt.moved_resources.is_empty()
+                            && receipt.moved_board_weights.is_empty(),
+                    )?;
+                }
+                SplitOutcome::Split => {
+                    check(
+                        source.lifecycle_mode == LifecycleMode::Dynamic
+                            && targets.insert(request.target),
+                    )?;
+                    self.validate_applied_split(
+                        index,
+                        receipt,
+                        source,
+                        snapshot.ownership_sequence,
+                        next_snapshot.map(|next| next.ownership_sequence),
+                        &mut corroborated_events,
+                    )?;
+                }
+            }
+        }
+
+        // No split artifact may exist without its receipt.
+        for (account, events) in &self.economy.ownership_history {
+            for event in events.iter().filter(|event| event.cause == SPLIT_CAUSE) {
+                check(corroborated_events.contains(&(*account, event.sequence)))?;
+            }
+        }
+        for organization in self.institutions.organizations.values() {
+            for entry in &organization.history {
+                let marker = |prefix: &str| -> Option<(OrganizationId, Tick)> {
+                    let (other, tick) = entry.strip_prefix(prefix)?.split_once(':')?;
+                    Some((
+                        OrganizationId(other.parse().ok()?),
+                        Tick::new(tick.parse().ok()?),
+                    ))
+                };
+                let applied = |source: OrganizationId, target: OrganizationId, tick: Tick| {
+                    self.split_receipts.iter().any(|receipt| {
+                        receipt.outcome == SplitOutcome::Split
+                            && receipt.request.source == source
+                            && receipt.request.target == target
+                            && receipt.request.tick == tick
+                    })
+                };
+                if entry.starts_with("split_from:") {
+                    let (source, tick) =
+                        marker("split_from:").ok_or(WorldError::InvalidReference)?;
+                    check(applied(source, organization.id, tick))?;
+                } else if entry.starts_with("split_to:") {
+                    let (target, tick) = marker("split_to:").ok_or(WorldError::InvalidReference)?;
+                    check(applied(organization.id, target, tick))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_applied_split(
+        &self,
+        index: usize,
+        receipt: &SplitReceipt,
+        source: &Organization,
+        snapshot_sequence: u64,
+        next_sequence: Option<u64>,
+        corroborated_events: &mut BTreeSet<(AccountId, u64)>,
+    ) -> Result<(), WorldError> {
+        let request = &receipt.request;
+        let tick = request.tick;
+        let target = self
+            .institutions
+            .organizations
+            .get(&request.target)
+            .ok_or(WorldError::InvalidReference)?;
+        let count = |organization: &Organization, marker: String| {
+            organization
+                .history
+                .iter()
+                .filter(|entry| **entry == marker)
+                .count()
+        };
+        check(
+            target.name == request.name
+                && target.governance == request.target_governance
+                && target.lifecycle_mode == LifecycleMode::Dynamic
+                && count(
+                    target,
+                    format!("split_from:{}:{}", request.source.0, tick.get()),
+                ) == 1
+                && count(
+                    source,
+                    format!("split_to:{}:{}", request.target.0, tick.get()),
+                ) == 1,
+        )?;
+        // Membership rows: left the source, joined the target, at the tick.
+        for person in &request.members {
+            check(
+                source.members.iter().any(|row| {
+                    row.person == *person && row.joined <= tick && row.left == Some(tick)
+                }) && target
+                    .members
+                    .iter()
+                    .any(|row| row.person == *person && row.joined == tick),
+            )?;
+        }
+        // Offices keep their ids and are still reachable from the target.
+        for office in &request.offices {
+            check(
+                !source
+                    .offices
+                    .iter()
+                    .any(|candidate| candidate.id == *office),
+            )?;
+            let (organization, resolved) = self.office_location_after(
+                request.target,
+                *office,
+                (receipt.lifecycle_sequence, index.saturating_add(1)),
+            );
+            check(
+                self.institutions
+                    .organizations
+                    .get(&organization)
+                    .is_some_and(|holder| {
+                        holder
+                            .offices
+                            .iter()
+                            .any(|candidate| candidate.id == resolved)
+                    }),
+            )?;
+        }
+        // Exactly one ownership event per moved account, in the right window.
+        let expected_owners: Vec<_> = request
+            .accounts
+            .iter()
+            .map(|account| (*account, AccountOwner::Organization(request.source)))
+            .collect();
+        check(receipt.old_owners == expected_owners)?;
+        for account in &request.accounts {
+            let history = self
+                .economy
+                .ownership_history(*account)
+                .map_err(WorldError::Economy)?;
+            let mut matching = history.iter().filter(|event| {
+                event.cause == SPLIT_CAUSE
+                    && event.tick == tick
+                    && event.ledger_boundary.0 == receipt.ledger_boundary
+                    && event.previous_owner == Some(AccountOwner::Organization(request.source))
+                    && event.new_owner == AccountOwner::Organization(request.target)
+            });
+            let event = matching.next().ok_or(WorldError::InvalidReference)?;
+            check(
+                matching.next().is_none()
+                    && event.sequence > snapshot_sequence
+                    && next_sequence.is_none_or(|next| event.sequence <= next)
+                    && corroborated_events.insert((*account, event.sequence)),
+            )?;
+        }
+        check(
+            strictly_ascending(
+                &receipt
+                    .moved_board_weights
+                    .iter()
+                    .map(|(p, _)| *p)
+                    .collect::<Vec<_>>(),
+            ) && receipt.moved_board_weights.iter().all(|(person, weight)| {
+                *weight > 0
+                    && request.members.contains(person)
+                    && !source.board_weights.iter().any(|(kept, _)| kept == person)
+            }) && (target.dissolved
+                || target
+                    .board_weights
+                    .iter()
+                    .filter(|(person, _)| request.members.contains(person))
+                    .copied()
+                    .eq(receipt.moved_board_weights.iter().copied())),
+        )?;
+        check(
+            receipt.moved_resources
+                == self.ledger_totals_at(&request.accounts, receipt.ledger_boundary)?,
+        )
+    }
+
+    /// Per-resource totals of `accounts` at a ledger watermark, re-derived from
+    /// the canonical ledger rather than from current balances.
+    fn ledger_totals_at(
+        &self,
+        accounts: &[AccountId],
+        boundary: u64,
+    ) -> Result<Vec<(ResourceId, Quantity)>, WorldError> {
+        let mut totals = BTreeMap::<ResourceId, i128>::new();
+        let mut apply = |resource: ResourceId, quantity: Quantity, sign: i128| {
+            let total = totals.entry(resource).or_insert(0);
+            *total = total
+                .checked_add(sign * i128::from(quantity.scaled()))
+                .ok_or(WorldError::Overflow)?;
+            Ok::<(), WorldError>(())
+        };
+        for entry in self
+            .economy
+            .ledger
+            .iter()
+            .filter(|entry| entry.id.0 <= boundary)
+        {
+            let tracked =
+                |account: Option<AccountId>| account.is_some_and(|id| accounts.contains(&id));
+            match entry.movement {
+                LedgerMovement::Source if tracked(entry.to) => {
+                    apply(entry.resource, entry.quantity, 1)?
+                }
+                LedgerMovement::Sink if tracked(entry.from) => {
+                    apply(entry.resource, entry.quantity, -1)?
+                }
+                LedgerMovement::Transfer => {
+                    if tracked(entry.to) {
+                        apply(entry.resource, entry.quantity, 1)?;
+                    }
+                    if tracked(entry.from) {
+                        apply(entry.resource, entry.quantity, -1)?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        totals
+            .into_iter()
+            .filter(|(_, total)| *total != 0)
+            .map(|(resource, total)| {
+                let scaled = i64::try_from(total).map_err(|_| WorldError::Overflow)?;
+                Ok((
+                    resource,
+                    Quantity::from_scaled(scaled).ok_or(WorldError::Overflow)?,
+                ))
+            })
+            .collect()
+    }
+
+    /// Re-derive the governance verdict at the split phase: membership rows,
+    /// historical availability from status witnesses, governing-office
+    /// tenure, ballot eligibility and registered board weights.
+    fn authorization_is_consistent(
+        &self,
+        index: usize,
+        receipt: &SplitReceipt,
+        source: &Organization,
+    ) -> bool {
+        let request = &receipt.request.authorization;
+        let tick = receipt.request.tick;
+        let available_then = |person: PersonId| {
+            self.split_person_availability(person, index, tick)
+                .is_some_and(|(alive, detained)| alive && !detained)
+        };
+        let member_then = |person: PersonId| {
+            available_then(person)
+                && source.members.iter().any(|row| {
+                    row.person == person
+                        && row.joined <= tick
+                        && row.left.is_none_or(|left| left >= tick)
+                })
+                // Already moved out by an earlier same-tick split of this source.
+                && !self.split_receipts[..index].iter().any(|earlier| {
+                    earlier.outcome == SplitOutcome::Split
+                        && earlier.request.source == source.id
+                        && earlier.request.tick == tick
+                        && earlier.request.members.contains(&person)
+                })
+        };
+        let actor_ok = member_then(request.actor);
+        let voters: BTreeSet<_> = request.votes.iter().map(|(person, _, _)| *person).collect();
+        if voters.len() != request.votes.len()
+            || !request
+                .votes
+                .iter()
+                .all(|(person, _, _)| member_then(*person))
+        {
+            return false;
+        }
+        let tally = |weight_of: &dyn Fn(PersonId, u64) -> Option<u64>| {
+            request
+                .votes
+                .iter()
+                .try_fold((0u64, 0u64), |(yes, total), (person, vote, weight)| {
+                    let weight = weight_of(*person, *weight)?;
+                    Some((
+                        if *vote { yes.checked_add(weight)? } else { yes },
+                        total.checked_add(weight)?,
+                    ))
+                })
+        };
+        let unit = |_: PersonId, weight: u64| (weight == 1).then_some(1);
+        let registered = |person: PersonId, weight: u64| {
+            let expected = source
+                .board_weights
+                .iter()
+                .chain(&receipt.moved_board_weights)
+                .find(|(candidate, _)| *candidate == person)
+                .map(|(_, registered)| *registered)?;
+            (expected > 0 && expected == weight).then_some(weight)
+        };
+        let (reason, yes, total, allowed) = match source.governance {
+            GovernancePolicy::Hierarchical { office } => {
+                let (holder, office) = self.office_location_after(
+                    source.id,
+                    office,
+                    (receipt.lifecycle_sequence, index.saturating_add(1)),
+                );
+                let holds = self
+                    .institutions
+                    .organizations
+                    .get(&holder)
+                    .and_then(|organization| {
+                        organization
+                            .offices
+                            .iter()
+                            .find(|candidate| candidate.id == office)
+                    })
+                    .is_some_and(|office| {
+                        office
+                            .titular
+                            .iter()
+                            .chain(&office.acting)
+                            .any(|assignment| {
+                                assignment.person == request.actor
+                                    && assignment.start <= tick
+                                    && assignment.end.is_none_or(|end| end >= tick)
+                            })
+                    });
+                ("hierarchical authority", 1, 1, actor_ok && holds)
+            }
+            GovernancePolicy::Council { quorum, majority } => {
+                let Some((yes, total)) = tally(&unit) else {
+                    return false;
+                };
+                (
+                    "quorum/majority",
+                    yes,
+                    total,
+                    actor_ok
+                        && total >= u64::from(quorum)
+                        && yes >= u64::from(majority)
+                        && yes > total - yes,
+                )
+            }
+            GovernancePolicy::Democracy {
+                quorum,
+                majority,
+                period,
+            } => {
+                let Some((yes, total)) = tally(&unit) else {
+                    return false;
+                };
+                (
+                    "quorum/majority",
+                    yes,
+                    total,
+                    actor_ok
+                        && tick.get().is_multiple_of(period)
+                        && total >= u64::from(quorum)
+                        && yes >= u64::from(majority)
+                        && yes > total - yes,
+                )
+            }
+            GovernancePolicy::Board {
+                quorum_weight,
+                majority_weight,
+            } => {
+                let Some((yes, total)) = tally(&registered) else {
+                    return false;
+                };
+                (
+                    "weighted board vote",
+                    yes,
+                    total,
+                    actor_ok
+                        && total >= quorum_weight
+                        && yes >= majority_weight
+                        && yes > total - yes,
+                )
+            }
+            GovernancePolicy::Charismatic {
+                leader,
+                minimum_support,
+            } => (
+                "eligible charismatic leader",
+                1,
+                1,
+                actor_ok
+                    && request.actor == leader
+                    && self.people.get(&leader).is_some_and(|person| {
+                        (i32::from(person.reputation(source.id)) + 100) / 2 >= minimum_support
+                    }),
+            ),
+            GovernancePolicy::Decentralized { local_limit } => (
+                "bounded local authorization",
+                1,
+                1,
+                actor_ok && request.local_scope && request.amount <= local_limit,
+            ),
+        };
+        allowed
+            && receipt.authorization
+                == (Authorization {
+                    allowed,
+                    reason: reason.into(),
+                    yes_weight: yes,
+                    total_weight: total,
+                })
+    }
+}

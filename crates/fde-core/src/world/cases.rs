@@ -805,6 +805,36 @@ impl World {
         Ok((current_org, current_office))
     }
 
+    /// Accounts the legal workflow depends on: bound authority cost accounts
+    /// and accounts that already received settled case costs. Read-only helper
+    /// for World operations that must not re-own such accounts.
+    pub(super) fn legal_account_references(&self) -> BTreeSet<AccountId> {
+        self.cases
+            .authority_accounts
+            .iter()
+            .map(|binding| binding.account)
+            .chain(
+                self.cases
+                    .cost_receipts
+                    .iter()
+                    .map(|receipt| receipt.account),
+            )
+            .collect()
+    }
+
+    /// Whether any case-office link resolves, through the lifecycle journal,
+    /// to the given current office. Read-only helper for office-moving operations.
+    pub(super) fn case_links_reference_office(
+        &self,
+        organization: OrganizationId,
+        office: fde_types::OfficeId,
+    ) -> bool {
+        self.cases.assignments.iter().any(|link| {
+            self.resolve_case_office(link.organization, link.office)
+                .is_ok_and(|resolved| resolved == (organization, office))
+        })
+    }
+
     pub fn case_cost_receipts(&self) -> &[CaseCostReceipt] {
         &self.cases.cost_receipts
     }
