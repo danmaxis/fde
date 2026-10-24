@@ -1417,6 +1417,7 @@ impl World {
             .filter(|member| {
                 member.left.is_none()
                     && member.joined <= self.tick
+                    && !self.is_operating(member.person)
                     && self.people.get(&member.person).is_some_and(|person| {
                         person.life == LifeState::Alive
                             && !matches!(person.legal_status, LegalStatus::Detained { .. })

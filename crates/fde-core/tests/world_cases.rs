@@ -2475,3 +2475,91 @@ fn lifecycle_boundary_rejects_coordinated_same_tick_execution_reattribution() {
     );
     assert!(serde_json::from_value::<World>(snapshot).is_err());
 }
+#[test]
+fn legal_case_advancement_rejects_staff_occupied_by_an_active_operation() {
+    use fde_core::world::{
+        Bottleneck, OperationAssessmentRequest, OperationRequest, OperationTemplate,
+        OperationalConfig,
+    };
+
+    let (mut world, _) = fixture(LegalProfile::default(), 1, 0);
+    world
+        .configure_operations(OperationalConfig {
+            templates: vec![OperationTemplate {
+                id: 1,
+                name: "Court escort".into(),
+                competency: Competency::ExecuteOrder,
+                jurisdiction: "district".into(),
+                per_operation: vec![],
+                personnel: 2,
+                vehicles: 0,
+                facilities: 0,
+                duration: 3,
+                required_capabilities: vec![],
+            }],
+            asset_roles: vec![],
+            schedule_slots: vec![],
+        })
+        .unwrap();
+    world.enqueue_case(case("busy-staff")).unwrap();
+    world
+        .transition_case("busy-staff", CaseStage::Reported, COURT)
+        .unwrap();
+    let personnel_limit = |world: &World| {
+        world
+            .assess_operation(&OperationAssessmentRequest {
+                template: 1,
+                organization: COURT,
+                accounts: vec![],
+            })
+            .unwrap()
+            .limits
+            .iter()
+            .find(|(bottleneck, _)| *bottleneck == Bottleneck::Personnel)
+            .map(|(_, limit)| *limit)
+    };
+    assert_eq!(personnel_limit(&world), Some(1), "both members start idle");
+    let mut idle_control = world.clone();
+    idle_control
+        .transition_case("busy-staff", CaseStage::Investigating, COURT)
+        .expect("idle staff may advance the case");
+    world
+        .execute_operation(OperationRequest {
+            input_id: 1,
+            template: 1,
+            organization: COURT,
+            count: 1,
+            accounts: vec![],
+            personnel: vec![PersonId(1), PersonId(2)],
+            assets: vec![],
+            tick: Tick::ZERO,
+        })
+        .unwrap();
+    assert_eq!(world.operation_receipts()[0].ends_at, Tick::new(3));
+    assert_eq!(
+        personnel_limit(&world),
+        Some(0),
+        "every court member is occupied"
+    );
+    let before = world.clone();
+    assert!(
+        world
+            .transition_case("busy-staff", CaseStage::Investigating, COURT)
+            .is_err(),
+        "legal staff executing an operation must not count as free"
+    );
+    assert_eq!(world, before, "rejection must be atomic");
+    assert_eq!(
+        world.justice().cases["busy-staff"].stage,
+        CaseStage::Reported
+    );
+    world.set_tick(Tick::new(3)).unwrap();
+    world
+        .transition_case("busy-staff", CaseStage::Investigating, COURT)
+        .expect("staff is free again once the operation ends");
+    assert_eq!(
+        world.justice().cases["busy-staff"].stage,
+        CaseStage::Investigating
+    );
+    world.validate().unwrap();
+}
