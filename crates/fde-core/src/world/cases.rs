@@ -782,27 +782,13 @@ impl World {
     }
 
     /// Resolve an immutable historical case-office key through the ordered
-    /// lifecycle journal. The link/audit identity itself is never rewritten.
+    /// lifecycle journal and applied splits. The link/audit identity itself is never rewritten.
     fn resolve_case_office(
         &self,
         organization: OrganizationId,
         office: fde_types::OfficeId,
     ) -> Result<(OrganizationId, fde_types::OfficeId), WorldError> {
-        let (mut current_org, mut current_office) = (organization, office);
-        for entry in &self.lifecycle_journal {
-            if entry.source != current_org {
-                continue;
-            }
-            if let Some((_, mapped)) = entry
-                .office_remaps
-                .iter()
-                .find(|(old, _)| *old == current_office)
-            {
-                current_org = entry.successor;
-                current_office = *mapped;
-            }
-        }
-        Ok((current_org, current_office))
+        Ok(self.office_location_after(organization, office, (0, 0)))
     }
 
     /// Accounts the legal workflow depends on: bound authority cost accounts
@@ -820,19 +806,6 @@ impl World {
                     .map(|receipt| receipt.account),
             )
             .collect()
-    }
-
-    /// Whether any case-office link resolves, through the lifecycle journal,
-    /// to the given current office. Read-only helper for office-moving operations.
-    pub(super) fn case_links_reference_office(
-        &self,
-        organization: OrganizationId,
-        office: fde_types::OfficeId,
-    ) -> bool {
-        self.cases.assignments.iter().any(|link| {
-            self.resolve_case_office(link.organization, link.office)
-                .is_ok_and(|resolved| resolved == (organization, office))
-        })
     }
 
     pub fn case_cost_receipts(&self) -> &[CaseCostReceipt] {

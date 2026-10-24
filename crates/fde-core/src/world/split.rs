@@ -366,14 +366,13 @@ impl World {
                     .iter()
                     .find(|office| office.id == *office_id)
                     .ok_or(WorldError::InvalidReference)?;
-                let held = office.titular.iter().chain(&office.acting);
-                if held
-                    .clone()
-                    .any(|assignment| assignment.end.is_none() && assignment.suspended)
-                    || office.acting.iter().any(|assignment| {
+                if office
+                    .titular
+                    .iter()
+                    .chain(&office.acting)
+                    .any(|assignment| {
                         assignment.end.is_none() && !request.members.contains(&assignment.person)
                     })
-                    || world.case_links_reference_office(request.source, *office_id)
                 {
                     return Err(WorldError::InvalidReference);
                 }
