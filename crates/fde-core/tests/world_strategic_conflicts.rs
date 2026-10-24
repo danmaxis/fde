@@ -1499,3 +1499,54 @@ fn marker_indicator_suffix_removed_with_receipt_present_fails_closed() {
         "canonical legacy-shaped marker must not match a receipt that has an indicator"
     );
 }
+#[test]
+fn changed_profile_cannot_reinterpret_existing_strategic_indicators() {
+    let original = resolved_indicator_snapshot();
+    assert!(serde_json::from_value::<World>(original.clone()).is_ok());
+    let mut changed = original.clone();
+    changed["justice"]["profile"]["conflict_cost_per_power"] = serde_json::json!(5_000);
+    assert!(serde_json::from_value::<Justice>(changed["justice"].clone()).is_ok());
+    assert_eq!(changed[CONFLICT_RECEIPTS], original[CONFLICT_RECEIPTS]);
+    assert_eq!(
+        changed["justice"]["history"],
+        original["justice"]["history"]
+    );
+    assert!(
+        serde_json::from_value::<World>(changed).is_err(),
+        "profile edits require historical witnesses before they may reinterpret existing indicators"
+    );
+}
+
+#[test]
+fn zero_power_conflict_retains_a_present_zero_indicator_without_payments() {
+    let mut fx = opened(ConflictType::Legal);
+    let ledger_before = fx.world.economy().ledger.len();
+    let request = resolve_request(nothing(), nothing());
+    let receipt = fx
+        .world
+        .resolve_strategic_conflict(request.clone())
+        .unwrap();
+    let expected = serde_json::json!({ "first": 0, "second": 0 });
+    let value = serde_json::to_value(&receipt).unwrap();
+    assert_eq!(value.get("strategic_cost"), Some(&expected));
+    let payload = fx
+        .world
+        .justice()
+        .history
+        .iter()
+        .find_map(|event| event.strip_prefix(MARKER_PREFIX))
+        .unwrap();
+    let audit: serde_json::Value = serde_json::from_str(payload).unwrap();
+    assert_eq!(audit.get("strategic_cost"), Some(&expected));
+    assert_eq!(fx.world.economy().ledger.len(), ledger_before);
+    assert!(fx.world.operation_receipts().is_empty());
+    assert_eq!(available(&fx.world, fx.g), q(20));
+    assert_eq!(available(&fx.world, fx.o), q(20));
+    let before = json(&fx.world);
+    assert_eq!(
+        fx.world.resolve_strategic_conflict(request).unwrap(),
+        receipt
+    );
+    assert_eq!(json(&fx.world), before);
+    assert_eq!(serde_json::from_str::<World>(&before).unwrap(), fx.world);
+}
