@@ -14,7 +14,8 @@ Verified G08-L4b-4 implementation: `0c0e318` (asset and contract-label moves in 
 Verified G08-L4b-5 implementation: `c254afb` (suspended and case-linked office moves).
 Verified G08-L4b-7 implementation: `a4823bd` (operating capacity returns on merge/dissolve).
 Verified G08-L4b-6 implementation: `5d23827` (receipted internal-group departures).
-Verified G08-L4b-8 implementation: World formation without minting (see L4b-8 evidence below).
+Verified G08-L4b-8 implementation: `416d8ea` (World formation without minting).
+Verified G08-L4b-9 implementation: explicit Denied/Downgraded split outcomes (see L4b-9 evidence below).
 Current World snapshot schema: **3**.
 Push requested to `origin/master` after L3, but blocked: the configured Forgejo
 token returned HTTP 401 and no matching stored credential was available. The
@@ -79,6 +80,8 @@ The original specification remains under [FDE v0.2](../../FDE_Documentacao_v0.2/
   receipted departures; original group receipts are never rewritten.
 - [x] G08-L4b-8: `World::form_organization` founds a Dynamic organization from a
   source split plus a charter; viability checked; nothing minted.
+- [x] G08-L4b-9: opt-in `World::attempt_split` records Denied(FixedMode /
+  InternalOnly / InsufficientSupport) or Downgraded(group) with cause.
 
 The rules-history and standalone registry items were recovered prerequisites.
 L1–L3 now close case-office, legal-history/authority and canonical asset/contract
@@ -110,7 +113,8 @@ blocked. Requested publication is separately blocked by Forgejo authentication.
 | G08-L4b-7 | Verified slice | Capacity returns on merge/dissolve; `moved_capacity` and `successor_capacity_before` journal witnesses; legacy only when both are absent. Relation ingress is a recorded non-claim. |
 | G08-L4b-6 | Verified slice | Receipted plain-member group departures; group leader/authorizer/voters still block; groups cannot be emptied; legacy witnesses derived. |
 | G08-L4b-8 | Verified slice | Formation from an existing organization; `FormationEvidence`; `formed_from` marker; capacity and required-available viability. Formation from scratch is a recorded non-claim. |
-| G08-L4b-9..10 | Planned — L4 completion | 8 World formation without minting; 9 opt-in Denied/Downgraded outcomes; 10 composed closure and docs. |
+| G08-L4b-9 | Verified slice | Opt-in `attempt_split` with `DowngradeGroup`; recorded denial causes and downgrade to an L4a internal group; existing entry points unchanged. |
+| G08-L4b-10 | Planned — L4 completion | 8 World formation without minting; 9 opt-in Denied/Downgraded outcomes; 10 composed closure and docs. |
 | G08-O1 | Pending | Execute operational actions using actual local accounts and eligible personnel, authority, vehicle/facility/schedule bottlenecks. Assessment must not spend resources; successful execution must pay actual costs. |
 | G08-O2 | Pending | Compose strategic conflicts with validated achievable capacity and real resource costs for both parties. Test insufficient-funds rollback, capability limits and duplicate resolution. |
 | G08-A1 | Blocked by remaining G08 items | Independent integrated review, complete acceptance-catalogue audit, and coordinator full verification before accepting G08. |
@@ -1198,6 +1202,48 @@ Independent review: ACCEPT. Known limits and non-claims:
   Exact replay of bucket movements up to `ledger_boundary` is deferred; no holding
   can be minted this way.
 - Formation from scratch (`Institutions::form`, no source) is not exposed in World.
+
+### G08-L4b-9 packet and coordinator acceptance evidence
+
+`SplitDenial` gains `FixedMode` and `InsufficientSupport`; `SplitOutcome` gains
+`Downgraded { cause, group_id }`; `World::attempt_split(request, holdings,
+Option<DowngradeGroup>)` runs the hard prechecks, then records Fixed ->
+Denied(FixedMode), InternalOnly -> Downgraded (new L4a group from the request,
+same transaction) or Denied(InternalOnly), Dynamic with support below the minimum
+-> Denied(InsufficientSupport); otherwise it splits exactly as
+`split_organization_with_holdings`. Refused receipts move nothing. Legacy entry
+points keep their order and errors (attempt-only changes gated). Ingress
+re-derives each cause from the source mode and the rules snapshot, and binds a
+Downgraded receipt to a unique group whose creation receipt equals the request
+(tick, parent, leader, members, authorization, lifecycle sequence, rules revision,
+`existing_split_receipts == index`).
+
+Observed red: compile red (29 missing-API diagnostics). Log:
+`/tmp/opencode/fde-l4b9-coordinator-red.log`. The production worker stopped on a
+fixture defect (source capacity 1 moving 1, blocked by the pre-existing
+minimum-remainder rule); the coordinator set source capacity to 2. No assertion
+changed.
+
+Coordinator-accepted change: ingress no longer requires
+`minimum_support <= support` on Denied(InternalOnly) receipts, because
+`attempt_split` legitimately records that denial with low support (InternalOnly
+precedes support in the contract order). Denied receipts move nothing and are
+excluded from applied-split sequences, timelines and group replay, so the check
+protected no state. Split receipts keep it.
+
+Changed files: `world.rs`, `world/groups.rs`, `world/split.rs`,
+`tests/world_split_outcomes.rs` (10 tests).
+
+Final coordinator verification (no pending files): `TMPDIR=/tmp/opencode bash
+scripts/verify.sh` exit 0, **874 tests passed, zero failures**. Log:
+`/tmp/opencode/fde-l4b9-final-verification.log`.
+
+Independent review: ACCEPT, no SHOULD-FIX. Notes: InternalOnly with a downgrade
+group and support below the L4a threshold returns `Err` (atomic) per the contract,
+while the no-downgrade case records Denied(InternalOnly); a group created through
+`create_internal_group` with an identical request at the same position can be
+wrapped by a forged Downgraded receipt, which claims an equivalent state and moves
+nothing.
 
 ## Baseline verification (historical)
 
