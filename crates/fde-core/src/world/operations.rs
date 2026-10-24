@@ -524,7 +524,19 @@ impl World {
         }
         let mut capabilities = Vec::new();
         for name in &template.required_capabilities {
-            let (state, limit) = self.capability_state(org.id, name);
+            let (state, capacity) = self.capability_state(org.id, name);
+            let in_use = self
+                .active_receipts()
+                .filter(|receipt| {
+                    receipt.request.organization == org.id
+                        && receipt.template.required_capabilities.contains(name)
+                })
+                .try_fold(0u64, |total, receipt| {
+                    total.checked_add(u64::from(receipt.request.count))
+                })
+                .ok_or(WorldError::Overflow)?;
+            let limit = u32::try_from(u64::from(capacity).saturating_sub(in_use))
+                .map_err(|_| WorldError::Overflow)?;
             limits.push((Bottleneck::Capability(name.clone()), limit));
             capabilities.push((name.clone(), state));
         }
@@ -1111,6 +1123,11 @@ impl World {
 
             // Occupancy and schedule against earlier receipts.
             let mut concurrent = u64::from(request.count);
+            let mut pooled: BTreeMap<&str, u64> = template
+                .required_capabilities
+                .iter()
+                .map(|name| (name.as_str(), u64::from(request.count)))
+                .collect();
             for earlier in &self.operation_receipts[..index] {
                 if self.overlaps_later_receipt(earlier, index)? {
                     check(
@@ -1127,6 +1144,13 @@ impl World {
                     )?;
                     if earlier.request.organization == request.organization {
                         concurrent = concurrent.saturating_add(u64::from(earlier.request.count));
+                        for name in &earlier.template.required_capabilities {
+                            if let Some(total) = pooled.get_mut(name.as_str()) {
+                                *total = total
+                                    .checked_add(u64::from(earlier.request.count))
+                                    .ok_or(WorldError::InvalidReceipt)?;
+                            }
+                        }
                     }
                 }
             }
@@ -1137,6 +1161,20 @@ impl World {
                 .find(|(id, _)| *id == request.organization)
             {
                 check(concurrent <= u64::from(*slots))?;
+            }
+            for (name, input) in &receipt.capability_inputs {
+                let chosen = self
+                    .capability_observations
+                    .iter()
+                    .find(|observation| &observation.input_id == input)
+                    .ok_or(WorldError::InvalidReceipt)?;
+                let used = pooled
+                    .get(name.as_str())
+                    .copied()
+                    .ok_or(WorldError::InvalidReceipt)?;
+                check(
+                    matches!(chosen.status, CapabilityStatus::Known { capacity } if used <= u64::from(capacity)),
+                )?;
             }
         }
         self.validate_cancel_witnesses(&cancel_witnesses)?;

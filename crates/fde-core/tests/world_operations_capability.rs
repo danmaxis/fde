@@ -747,8 +747,12 @@ fn execution_requires_known_capacity() {
     );
     fx.world.validate().unwrap();
 
-    // Capability is not consumed by execution: stock-independent limit stays.
-    assert_eq!(radio_limit(&fx.world, &a), Some(1));
+    // The user-selected contract shares capacity across concurrent operations.
+    assert_eq!(
+        radio_state(&fx.world, &a),
+        CapabilityState::Known { capacity: 1 }
+    );
+    assert_eq!(radio_limit(&fx.world, &a), Some(0));
 
     for (i, status) in [
         CapabilityStatus::Unsupported,
@@ -1002,4 +1006,64 @@ fn ingress() {
     assert!(loaded.capability_observations().is_empty());
     assert!(loaded.operation_receipts()[0].capability_inputs.is_empty());
     assert_eq!(loaded, fx.world);
+}
+#[test]
+fn shared_capability_capacity_bounds_concurrent_operations() {
+    let mut fx = configured(&[RADIO]);
+    fx.world
+        .apply_capability_observation(radio(
+            "shared",
+            CapabilityStatus::Known { capacity: 2 },
+            0,
+            10,
+        ))
+        .unwrap();
+    let accounts = [fx.acct];
+    assert_eq!(assess(&fx.world, &accounts).potential, 2);
+    fx.world
+        .execute_operation(req(1, 2, &accounts, &[1, 3], &["veh-1"], 0))
+        .unwrap();
+    assert_eq!(
+        radio_state(&fx.world, &accounts),
+        CapabilityState::Known { capacity: 2 }
+    );
+    assert_eq!(
+        radio_limit(&fx.world, &accounts),
+        Some(0),
+        "shared capacity must subtract active operations"
+    );
+    assert_rejected(
+        &fx.world,
+        req(2, 1, &accounts, &[4], &["veh-2"], 0),
+        "capability exhausted despite disjoint personnel and assets",
+    );
+    fx.world.set_tick(Tick::new(3)).unwrap();
+    assert_eq!(radio_limit(&fx.world, &accounts), Some(2));
+    fx.world
+        .execute_operation(req(2, 2, &accounts, &[1, 3], &["veh-1"], 3))
+        .unwrap();
+    fx.world.validate().unwrap();
+}
+#[test]
+fn shared_capacity_ingress_rejects_historical_overlapping_use() {
+    let world = ingress_world();
+    let original = serde_json::to_value(&world).unwrap();
+    assert_eq!(
+        serde_json::from_value::<World>(original.clone()).unwrap(),
+        world
+    );
+    let mut forged = original.clone();
+    set_json(
+        &mut forged,
+        &[OBSERVATIONS, "1", "status"],
+        serde_json::json!({"known": {"capacity": 1}}),
+    );
+    assert!(serde_json::from_value::<World>(forged).is_err());
+    let mut exact = original;
+    set_json(
+        &mut exact,
+        &[OBSERVATIONS, "1", "status"],
+        serde_json::json!({"known": {"capacity": 2}}),
+    );
+    assert!(serde_json::from_value::<World>(exact).is_ok());
 }
