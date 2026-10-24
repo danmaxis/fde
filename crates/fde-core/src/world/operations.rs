@@ -717,7 +717,7 @@ impl World {
         self.transaction(|world| world.apply_operation(request))
     }
 
-    fn apply_operation(
+    pub(super) fn apply_operation(
         &mut self,
         request: OperationRequest,
     ) -> Result<OperationReceipt, WorldError> {

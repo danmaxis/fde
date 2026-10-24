@@ -20,6 +20,7 @@ use crate::{
 mod actions;
 mod assets;
 mod cases;
+mod conflicts;
 mod groups;
 mod legal;
 mod lifecycle;
@@ -31,6 +32,7 @@ mod split;
 use actions::PendingAction;
 pub use actions::{ActionBinding, ActionOutcome, ActorBinding, Provision, SettlementReceipt};
 pub use cases::{CaseCostReceipt, OrderExecutionInput, WorldConfirmation};
+pub use conflicts::{ConflictCommitment, ConflictReceipt, ResolveStrategicConflict};
 pub use groups::{InternalGroupFormationRequest, InternalGroupReceipt};
 use legal::StatusStore;
 pub use legal::{LifeChange, StatusObservation};
@@ -124,6 +126,7 @@ pub struct World {
     operations: OperationalConfig,
     operation_receipts: Vec<OperationReceipt>,
     capability_observations: Vec<CapabilityObservation>,
+    conflict_receipts: Vec<ConflictReceipt>,
 }
 
 #[derive(Deserialize)]
@@ -161,6 +164,8 @@ struct WorldWire {
     operation_receipts: Vec<OperationReceipt>,
     #[serde(default)]
     capability_observations: Vec<CapabilityObservation>,
+    #[serde(default)]
+    conflict_receipts: Vec<ConflictReceipt>,
 }
 
 /// Preserve field presence only at ingress so legacy defaults cannot erase
@@ -294,6 +299,7 @@ impl<'de> Deserialize<'de> for World {
             operations: wire.operations,
             operation_receipts: wire.operation_receipts,
             capability_observations: wire.capability_observations,
+            conflict_receipts: wire.conflict_receipts,
         };
         if world.schema_version == 1 {
             world
@@ -395,6 +401,7 @@ impl World {
             operations: OperationalConfig::default(),
             operation_receipts: Vec::new(),
             capability_observations: Vec::new(),
+            conflict_receipts: Vec::new(),
         };
         world.refresh_resources()?;
         world.initialize_case_authority_history()?;
@@ -573,6 +580,7 @@ impl World {
         self.validate_rules_history()?;
         self.validate_operations()?;
         self.validate_operation_receipts()?;
+        self.validate_conflict_receipts()?;
         self.validate_actions()
     }
 
