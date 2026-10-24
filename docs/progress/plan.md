@@ -24,7 +24,9 @@ Verified G08-O1a: `4ee547f` (operational configuration and read-only assessment)
 Verified G08-O1b: `7892d55` (atomic costed operation execution with occupancy).
 Verified G08-O1c: `240c086` (operation interruption and cross-store occupancy).
 Verified G08-O1d: environment capability input for operations (see O1d evidence below).
-G08-O1 is verified as a gate slice (O1a–O1d); G08-O2 and integrated acceptance remain open.
+Verified G08-O1d: `544afdd`.
+G08-O1 is verified as a gate slice (O1a–O1d).
+Verified G08-O2: strategic conflicts composed from real operations (see O2 evidence below). Integrated G08 acceptance remains open.
 Current World snapshot schema: **3**.
 Publication through `3b06a8b` succeeded after the credential retry. The local
 `origin/master` tracking ref still points to that commit; no new fetch or push
@@ -273,7 +275,7 @@ matches replayed available balances at every ledger boundary. Recorded notes:
 | G08-O1b | Verified slice | `execute_operation` revalidates selection and capacity, pays count × per-operation costs from available stock through ledger-linked WORLD receipts, idempotent input, occupancy of people/assets/slots until `ends_at`. |
 | G08-O1c | Verified slice | Death/detention of a participant and merge/dissolve/split touching the operation interrupt it in the same transaction (first cause wins, no refund); `cancel_operation`; occupied people cannot start/resume actions or travel; travelling/pending people are not idle personnel. |
 | G08-O1d | Verified slice | `CapabilityObservation` host inputs (idempotent, versioned, expiring); templates may require capabilities; Missing/Unknown/Unsupported/TemporarilyUnavailable/Stale/Known(0) stay distinct; receipts pin the observation used. |
-| G08-O2 | Pending | Compose strategic conflicts with validated achievable capacity and real resource costs for both parties. Test insufficient-funds rollback, capability limits and duplicate resolution. |
+| G08-O2 | Verified slice | World opens/resolves strategic conflicts; each party's power is the count of an operation it really executes through the O1b path (costs from its own accounts, occupancy, authority, capabilities); armed conflicts need required capabilities; atomic rollback; idempotent replay. |
 | G08-A1 | Blocked by remaining G08 items | Independent integrated review, complete acceptance-catalogue audit, and coordinator full verification before accepting G08. |
 
 ### G08-L1 regression history (resolved)
@@ -1662,6 +1664,41 @@ Final coordinator verification: `TMPDIR=/tmp/opencode bash scripts/verify.sh` ex
 Independent review: ACCEPT, no SHOULD-FIX. Notes: a same-tick observation of the
 receipt's own pair cannot be ordered against the receipt beyond the stored witness
 (inherent); observations for merged/dissolved organizations are accepted but inert.
+
+### G08-O2 packet and coordinator acceptance evidence
+
+New `world/conflicts.rs`: `ConflictCommitment {operation: Option<OperationRequest>}`,
+`ResolveStrategicConflict`, `ConflictReceipt` (sequence, request, kind, powers,
+operation sequences, outcome); `World::open_strategic_conflict`,
+`resolve_strategic_conflict`, `conflict_receipts` (serde default). Open/resolve
+require tick == World tick, live parties and an actor party with lifecycle-aware
+current `ResolveConflict` authority, then delegate to Justice. Resolution runs
+both commitments through `apply_operation` (made `pub(super)`) in one
+transaction: fresh input ids, own organization, conflict jurisdiction, count >= 1,
+armed -> template requires capabilities; power = count (0 for none); the Justice
+outcome is stored. Identical replay returns the stored receipt; a different
+request is `ConflictingInput`. Ingress cross-checks receipts against operation
+receipts (request, party, tick, count, jurisdiction, armed capability, unshared)
+and the Justice conflict (resolved at the tick, outcome, opened before).
+
+Observed red: compile red (34 diagnostics, missing API). Log:
+`/tmp/opencode/fde-o2-coordinator-red.log`. Independent review: ACCEPT;
+SHOULD-FIX was an untested orphan case. The coordinator added a
+characterization test `dissolved_party_leaves_conflict_unresolvable` (passes on
+arrival; it pins fail-closed behavior, not a fix).
+
+Changed files: `world.rs`, `world/conflicts.rs`, `world/operations.rs`
+(visibility only), `tests/world_strategic_conflicts.rs` (8 tests).
+
+Final coordinator verification: `TMPDIR=/tmp/opencode bash scripts/verify.sh` exit
+0, **1064 tests passed, zero failures**. Log:
+`/tmp/opencode/fde-o2-final-verification.log`.
+
+Known limits: a conflict whose party is dissolved or merged while open cannot be
+resolved (no successor re-parenting); a hand-edited conflict receipt can cite any
+real same-tick operation of the party; conflict receipts stripped from a save load
+as legacy Justice resolutions; actor authority at resolution is not re-derived at
+ingress; power is the committed count only.
 
 ## Baseline verification (historical)
 
