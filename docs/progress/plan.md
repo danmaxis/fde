@@ -22,7 +22,9 @@ G08-L4 reaccepted after the R1–R8 and formation available-stock correction pac
 Verified G08-L4b-11: `6e78d96` (recorded resource/infrastructure split denials).
 Verified G08-O1a: `4ee547f` (operational configuration and read-only assessment).
 Verified G08-O1b: `7892d55` (atomic costed operation execution with occupancy).
-Verified G08-O1c: operation interruption and cross-store occupancy (see O1c evidence below).
+Verified G08-O1c: `240c086` (operation interruption and cross-store occupancy).
+Verified G08-O1d: environment capability input for operations (see O1d evidence below).
+G08-O1 is verified as a gate slice (O1a–O1d); G08-O2 and integrated acceptance remain open.
 Current World snapshot schema: **3**.
 Publication through `3b06a8b` succeeded after the credential retry. The local
 `origin/master` tracking ref still points to that commit; no new fetch or push
@@ -266,11 +268,11 @@ matches replayed available balances at every ledger boundary. Recorded notes:
 | G08-L4b-9 | Verified slice | Opt-in `attempt_split` with `DowngradeGroup`; recorded denial causes and downgrade to an L4a internal group; existing entry points unchanged. |
 | G08-L4b-11 | Verified slice | `attempt_split` records Denied(InsufficientCapacity / InsufficientResources); `requested_capacity` witness derived for legacy receipts; refusal accounts must have been source-owned. |
 | G08-L4b-10 | Verified slice | Composed I06 closure test in one World with tamper checks; membership row key includes `left`, identical zero-length rows may repeat. |
-| G08-O1 | In progress — partial | Execute operational actions using actual local accounts and eligible personnel, authority, vehicle/facility/schedule bottlenecks. Assessment must not spend resources; successful execution must pay actual costs. |
+| G08-O1 | Verified slice | Execute operational actions using actual local accounts and eligible personnel, authority, vehicle/facility/schedule bottlenecks. Assessment must not spend resources; successful execution must pay actual costs. |
 | G08-O1a | Verified slice | Versioned operational configuration (templates, asset roles, schedule slots) and pure `assess_operation` with per-bottleneck limits. Execution not yet implemented. |
 | G08-O1b | Verified slice | `execute_operation` revalidates selection and capacity, pays count × per-operation costs from available stock through ledger-linked WORLD receipts, idempotent input, occupancy of people/assets/slots until `ends_at`. |
 | G08-O1c | Verified slice | Death/detention of a participant and merge/dissolve/split touching the operation interrupt it in the same transaction (first cause wins, no refund); `cancel_operation`; occupied people cannot start/resume actions or travel; travelling/pending people are not idle personnel. |
-| G08-O1d | Planned | Environment capability input for operations (Unknown/Unsupported/TemporarilyUnavailable/Stale/Known(0) distinct). |
+| G08-O1d | Verified slice | `CapabilityObservation` host inputs (idempotent, versioned, expiring); templates may require capabilities; Missing/Unknown/Unsupported/TemporarilyUnavailable/Stale/Known(0) stay distinct; receipts pin the observation used. |
 | G08-O2 | Pending | Compose strategic conflicts with validated achievable capacity and real resource costs for both parties. Test insufficient-funds rollback, capability limits and duplicate resolution. |
 | G08-A1 | Blocked by remaining G08 items | Independent integrated review, complete acceptance-catalogue audit, and coordinator full verification before accepting G08. |
 
@@ -1623,6 +1625,43 @@ participant who died or was detained mid-operation, or legacy same-tick status
 events without witnesses next to a participant event, no longer load (no
 migration); ingress checks idleness only for currently active operations, not
 historical windows.
+
+### G08-O1d packet and coordinator acceptance evidence
+
+`CapabilityStatus {Known{capacity}, Unknown, Unsupported, TemporarilyUnavailable,
+Stale}`, `CapabilityObservation` (input id, organization, capability, status,
+schema 1, observed/expiry ticks, source, proof) and `CapabilityState` (adds
+`Missing`). `World::apply_capability_observation` follows the route-observation
+idiom (identical replay `Ok(false)`, conflict `ConflictingInput`, strict
+validation, `observed_at == tick`). `OperationTemplate.required_capabilities`
+(serde default, strictly ascending names); `Bottleneck::Capability(name)`
+(after Schedule, before Authority; `Bottleneck` is no longer `Copy`);
+`OperationAssessment.capabilities` in template order. The latest applied
+observation per organization and capability is effective; expiry yields Stale;
+Known(n) limits to n (0 is a real zero); all other states limit to 0 with a
+distinct reason; templates without requirements need no environment. Execution
+records `capability_inputs` and the same-tick witness
+`capability_observations_before`; ingress re-derives that each input was the
+latest Known, unexpired observation with sufficient capacity before the receipt
+(fail closed without a witness).
+
+Observed red: compile red (42 diagnostics). Log:
+`/tmp/opencode/fde-o1d-coordinator-red.log`. The production worker added
+`required_capabilities: vec![]` to template literals in the three earlier operation
+test files (mechanical, no assertion change); the coordinator removed an unused
+type alias in the new test file for clippy.
+
+Changed files: `world.rs`, `world/operations.rs`,
+`tests/world_operations_capability.rs` (7 tests), one-line literal updates in
+`tests/world_operations_{assessment,execution,interruption}.rs`.
+
+Final coordinator verification: `TMPDIR=/tmp/opencode bash scripts/verify.sh` exit
+0, **1048 tests passed, zero failures**. Log:
+`/tmp/opencode/fde-o1d-final-verification.log`.
+
+Independent review: ACCEPT, no SHOULD-FIX. Notes: a same-tick observation of the
+receipt's own pair cannot be ordered against the receipt beyond the stored witness
+(inherent); observations for merged/dissolved organizations are accepted but inert.
 
 ## Baseline verification (historical)
 
