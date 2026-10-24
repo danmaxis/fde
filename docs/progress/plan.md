@@ -15,7 +15,9 @@ Verified G08-L4b-5 implementation: `c254afb` (suspended and case-linked office m
 Verified G08-L4b-7 implementation: `a4823bd` (operating capacity returns on merge/dissolve).
 Verified G08-L4b-6 implementation: `5d23827` (receipted internal-group departures).
 Verified G08-L4b-8 implementation: `416d8ea` (World formation without minting).
-Verified G08-L4b-9 implementation: explicit Denied/Downgraded split outcomes (see L4b-9 evidence below).
+Verified G08-L4b-9 implementation: `315769a` (explicit Denied/Downgraded split outcomes).
+Verified G08-L4b-10 closure: composed L4 lifecycle and same-tick membership rows (see L4b-10 evidence below).
+G08-L4 is verified as a gate slice (L4a + L4b-1..10); G08 as a whole is not accepted.
 Current World snapshot schema: **3**.
 Push requested to `origin/master` after L3, but blocked: the configured Forgejo
 token returned HTTP 401 and no matching stored credential was available. The
@@ -82,12 +84,16 @@ The original specification remains under [FDE v0.2](../../FDE_Documentacao_v0.2/
   source split plus a charter; viability checked; nothing minted.
 - [x] G08-L4b-9: opt-in `World::attempt_split` records Denied(FixedMode /
   InternalOnly / InsufficientSupport) or Downgraded(group) with cause.
+- [x] G08-L4b-10: composed formation/confirmation/split/denial/merge/dissolve
+  closure; repeated same-tick zero-length membership rows representable.
 
 The rules-history and standalone registry items were recovered prerequisites.
 L1–L3 now close case-office, legal-history/authority and canonical asset/contract
 reference integration for merger and dissolution. This is **not full lifecycle
 acceptance**: formation, splits/internal groups and operational/conflict-cost
 composition remain open.
+L4 (L4a + L4b-1..10) now closes formation, splits and internal groups; operational
+and conflict-cost composition (G08-O1/O2) and integrated acceptance remain open.
 
 ## Remaining G08 plan
 
@@ -102,9 +108,9 @@ blocked. Requested publication is separately blocked by Forgejo authentication.
 | G08-L1 | Verified slice | Original case-office keys retained through merge/dissolution chains; suspended, guilty-ended and restored history, post-transfer guilt/innocence/appeal, scoped restoration, rollback and JSON ingress covered. See evidence below. |
 | G08-L2 | Verified slice | Paid history survives novation; exact explicit successor scope, same-tick phase witnesses, rollback, ingress and bounded v1 migration verified. See final evidence below. |
 | G08-L3 | Verified slice | World canonical references, independent label namespaces, complete Economy preservation, same-tick chained transfers, collisions, validated ingress and bounded schema-v3 migration verified. See final evidence below. |
-| G08-L4 | In progress — partial | Full formation/split/group composition and capability policies. L4a closes internal groups only; full L4 is not accepted. |
+| G08-L4 | Verified slice | Formation/split/group composition and capability policies: L4a plus L4b-1..10, with the recorded non-claims below. G08 itself is not accepted. |
 | G08-L4a | Verified slice | Atomic, governed internal groups with canonical eligibility/support, parent preservation, historical availability and independent status/rules/lifecycle phase witnesses. |
-| G08-L4b | In progress — partial | Formation/splits with selected real accounts/assets/contracts/offices, retained legal/rule history and explicit native capability/confirmation. No invented native faction materialization. |
+| G08-L4b | Verified slice | Formation/splits with selected real accounts/assets/contracts/offices, retained legal/rule history and explicit native capability/confirmation. No invented native faction materialization. |
 | G08-L4b-1 | Verified slice | Governed Dynamic split of members, owner-only account remaps and offices; InternalOnly denial receipts; historical support/authorizer/ballot ingress checks. Assets/contracts, formation and native confirmation remain open. |
 | G08-L4b-2 | Verified slice | Receipted Pending/Rejected/Confirmed native confirmation of split targets; idempotent input identity; biconditional `native_confirmed` ⇔ applied receipt at ingress. |
 | G08-L4b-3 | Verified slice | Same-tick rejoin rows, conserved split-target operating capacity with ingress chain, legal/native input-id symmetry. |
@@ -114,7 +120,7 @@ blocked. Requested publication is separately blocked by Forgejo authentication.
 | G08-L4b-6 | Verified slice | Receipted plain-member group departures; group leader/authorizer/voters still block; groups cannot be emptied; legacy witnesses derived. |
 | G08-L4b-8 | Verified slice | Formation from an existing organization; `FormationEvidence`; `formed_from` marker; capacity and required-available viability. Formation from scratch is a recorded non-claim. |
 | G08-L4b-9 | Verified slice | Opt-in `attempt_split` with `DowngradeGroup`; recorded denial causes and downgrade to an L4a internal group; existing entry points unchanged. |
-| G08-L4b-10 | Planned — L4 completion | 8 World formation without minting; 9 opt-in Denied/Downgraded outcomes; 10 composed closure and docs. |
+| G08-L4b-10 | Verified slice | Composed I06 closure test in one World with tamper checks; membership row key includes `left`, identical zero-length rows may repeat. |
 | G08-O1 | Pending | Execute operational actions using actual local accounts and eligible personnel, authority, vehicle/facility/schedule bottlenecks. Assessment must not spend resources; successful execution must pay actual costs. |
 | G08-O2 | Pending | Compose strategic conflicts with validated achievable capacity and real resource costs for both parties. Test insufficient-funds rollback, capability limits and duplicate resolution. |
 | G08-A1 | Blocked by remaining G08 items | Independent integrated review, complete acceptance-catalogue audit, and coordinator full verification before accepting G08. |
@@ -1015,8 +1021,8 @@ exit 0, **756 tests passed in the log, zero failures**. Log:
 
 Known limits:
 
-- A third same-tick leave-and-rejoin cycle on one organization fails cleanly
-  (second zero-length row has a duplicate key); byte-equal rollback.
+- Superseded by L4b-10: repeated same-tick leave-and-rejoin cycles, and closing a
+  same-tick rejoin row, are now representable.
 - Capacity seeds are trusted: the first recorded value of a bootstrap source and
   capacity of targets split with `moved == 0` have no earlier witness. Dissolved
   tracked organizations are not compared; capacity moved to a target remains with
@@ -1244,6 +1250,53 @@ while the no-downgrade case records Denied(InternalOnly); a group created throug
 `create_internal_group` with an identical request at the same position can be
 wrapped by a forged Downgraded receipt, which claims an equivalent state and moves
 nothing.
+
+### G08-L4b-10 packet and coordinator acceptance evidence
+
+`tests/world_l4_closure.rs` (3 tests) composes I06 in one World: formation with a
+charter, assets, contract label, office, capacity and a plain group-member
+departure; native confirmation; re-split; a recorded Denied(FixedMode) attempt;
+merge-back; dissolution into the original source. After every step the World
+validates and round-trips byte-stably; at the end resource totals, operating
+capacity, asset/contract/office ownership, memberships, history markers, receipts
+and journal capacity witnesses are asserted. Seven tampered snapshots of the final
+world are rejected and an unmodified control loads.
+
+Production defect found by the closure test: a member who leaves in a same-tick
+re-split and rejoins through a same-tick merge-back got rows with equal sort keys
+once the rejoin row closed, so the organization could never be dissolved or
+merged away ("collections must be uniquely sorted", atomic). Observed red **2
+passed, 1 failed**. Log: `/tmp/opencode/fde-l4b10-coordinator-red.log`. Fix in
+`institutions.rs`: member row key `(person, joined, left.is_none(), left)` at all
+sort sites and in validation; equal keys are accepted only for identical
+zero-length closed rows. The key refines the old key, so previously valid
+serialized orders stay canonical. The coordinator corrected the reproduction test,
+which asserted byte-equality before unwrapping (valid only for failure): equality
+is asserted on `Err`, success is followed by validation, round-trip and membership
+checks. No other assertion changed.
+
+Changed files: `institutions.rs`, `tests/world_l4_closure.rs`.
+
+Final coordinator verification: `TMPDIR=/tmp/opencode bash scripts/verify.sh` exit
+0, **880 tests passed, zero failures**. Log:
+`/tmp/opencode/fde-l4b10-final-verification.log`.
+
+Independent review: ACCEPT, no SHOULD-FIX. Every membership-row consumer tests
+existence or openness, never counts rows, so a forged duplicate zero-length row
+changes no derived outcome; dissolve at T+1 and a second same-tick cycle were
+reproduced through the APIs and load. Note: the tamper cases all surface the same
+`InvalidReference`, so the test proves rejection, not which check rejects.
+
+### G08-L4 closure summary (non-claims)
+
+L4 is verified as a gate slice, not as G08 acceptance. Recorded non-claims and
+limits: formation from scratch is not exposed in World; formation viability at
+ingress is necessary-only for the available bucket; organization relations are
+not authenticated at ingress; capacity seeds and coherent rewrites of unanchored
+organizations are trusted; group leaders/authorizers/voters cannot depart through
+a split; bootstrap groups are shape-checked only; the `observed_at` window and
+intra-tick input log are deferred to G07. `docs/domain-acceptance.md` remains the
+unchanged requirements catalogue (I06).
 
 ## Baseline verification (historical)
 
