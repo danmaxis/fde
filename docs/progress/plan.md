@@ -13,7 +13,8 @@ Verified G08-L4b-3 implementation: `77b27aa` (lifecycle consistency).
 Verified G08-L4b-4 implementation: `0c0e318` (asset and contract-label moves in splits).
 Verified G08-L4b-5 implementation: `c254afb` (suspended and case-linked office moves).
 Verified G08-L4b-7 implementation: `a4823bd` (operating capacity returns on merge/dissolve).
-Verified G08-L4b-6 implementation: receipted internal-group departures (see L4b-6 evidence below).
+Verified G08-L4b-6 implementation: `5d23827` (receipted internal-group departures).
+Verified G08-L4b-8 implementation: World formation without minting (see L4b-8 evidence below).
 Current World snapshot schema: **3**.
 Push requested to `origin/master` after L3, but blocked: the configured Forgejo
 token returned HTTP 401 and no matching stored credential was available. The
@@ -76,6 +77,8 @@ The original specification remains under [FDE v0.2](../../FDE_Documentacao_v0.2/
   journal witnesses; capacity is conserved across split and merge-back.
 - [x] G08-L4b-6: plain internal-group members depart through splits with
   receipted departures; original group receipts are never rewritten.
+- [x] G08-L4b-8: `World::form_organization` founds a Dynamic organization from a
+  source split plus a charter; viability checked; nothing minted.
 
 The rules-history and standalone registry items were recovered prerequisites.
 L1–L3 now close case-office, legal-history/authority and canonical asset/contract
@@ -106,7 +109,8 @@ blocked. Requested publication is separately blocked by Forgejo authentication.
 | G08-L4b-5 | Verified slice | Suspended/case-linked office moves; split-aware case-office resolution; every titular/acting/temporary holder must move. |
 | G08-L4b-7 | Verified slice | Capacity returns on merge/dissolve; `moved_capacity` and `successor_capacity_before` journal witnesses; legacy only when both are absent. Relation ingress is a recorded non-claim. |
 | G08-L4b-6 | Verified slice | Receipted plain-member group departures; group leader/authorizer/voters still block; groups cannot be emptied; legacy witnesses derived. |
-| G08-L4b-8..10 | Planned — L4 completion | 8 World formation without minting; 9 opt-in Denied/Downgraded outcomes; 10 composed closure and docs. |
+| G08-L4b-8 | Verified slice | Formation from an existing organization; `FormationEvidence`; `formed_from` marker; capacity and required-available viability. Formation from scratch is a recorded non-claim. |
+| G08-L4b-9..10 | Planned — L4 completion | 8 World formation without minting; 9 opt-in Denied/Downgraded outcomes; 10 composed closure and docs. |
 | G08-O1 | Pending | Execute operational actions using actual local accounts and eligible personnel, authority, vehicle/facility/schedule bottlenecks. Assessment must not spend resources; successful execution must pay actual costs. |
 | G08-O2 | Pending | Compose strategic conflicts with validated achievable capacity and real resource costs for both parties. Test insufficient-funds rollback, capability limits and duplicate resolution. |
 | G08-A1 | Blocked by remaining G08 items | Independent integrated review, complete acceptance-catalogue audit, and coordinator full verification before accepting G08. |
@@ -1158,6 +1162,42 @@ exit 0, **836 tests passed, zero failures**. Log:
 Known limits: group leaders, authorizers and voters cannot leave through a split;
 bootstrap groups without World receipts are only shape-checked (pre-existing);
 status split witnesses are not cross-checked against group witnesses.
+
+### G08-L4b-8 packet and coordinator acceptance evidence
+
+`World::form_organization(request, holdings, charter)` composes the split path
+(`split_or_form`); the caller supplies only validated charter text. The formed
+organization's charter is `vec![charter]`, its history gets
+`formed_from:{source}:{tick}`, and the receipt carries
+`formation: Some(FormationEvidence { charter, resource_support })` with
+`resource_support == moved_resources`. Viability: moved operating capacity > 0
+and >= policy minimum; AVAILABLE balances of moved accounts meet every
+`required_available` entry. Fixed/dissolved sources error; InternalOnly records a
+Denied receipt without formation. Ingress re-checks charter, marker iff formation,
+resource support, and capacity/required viability against the rules snapshot at
+the receipt.
+
+Observed red: compile red (20 missing-API diagnostics). The production worker
+stopped on a fixture defect (a reservation at tick 5 before `World::new` at tick 0,
+rejected by the pre-existing ledger-tick rule); the coordinator moved the
+reservation to `Tick::ZERO`. No assertion changed.
+
+Changed files: `world.rs`, `world/split.rs`, `tests/world_formation.rs` (9 tests).
+
+Final coordinator verification (pending L4b-9 red test file set aside and restored
+with an unchanged checksum): `TMPDIR=/tmp/opencode bash scripts/verify.sh` exit 0,
+**854 tests passed, zero failures**. Log:
+`/tmp/opencode/fde-l4b8-final-verification.log`.
+
+Independent review: ACCEPT. Known limits and non-claims:
+
+- Ingress viability is necessary-only for the available bucket: it checks moved
+  totals (verified against the ledger) against `required_available`, so a
+  hand-edited snapshot can mark a plain split as a formation whose available funds
+  were short while reserved/in-transit/inaccessible funds covered the totals.
+  Exact replay of bucket movements up to `ledger_boundary` is deferred; no holding
+  can be minted this way.
+- Formation from scratch (`Institutions::form`, no source) is not exposed in World.
 
 ## Baseline verification (historical)
 
