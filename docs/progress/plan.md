@@ -48,8 +48,35 @@ operations and G08 acceptance remain open.
 
 World continues to reject contract diversion and other contract cargo commands
 until escrow/contract effects are explicitly receipted. The proposed Economy
-diversion guard and validation strengthening are not accepted fixes without
-independent regressions. Local offers/contract settlement and affected-party
+diversion guard and validation strengthening now have independent regressions:
+coordinator observed **0 passed, 2 failed** for diversion to a third party and
+an altered destination on JSON ingress, followed by **0 passed, 1 failed** for
+a delivered shipment whose provider, customer, resource and amount could each
+be rewritten without rejection. Evidence:
+`/tmp/opencode/fde-remote-endpoint-red.log`,
+`/tmp/opencode/fde-remote-cargo-binding-red.log`.
+Coordinator applied Sonnet's bounded correction: `divert_shipment_with_claims`
+rejects contract cargo before any mutation, and every contract shipment status
+validates provider/customer account IDs, resource and exact per-period quantity
+times the shipment's period count. These references do not bind current account
+ownership, so organizational remaps remain compatible. No contract-amendment
+API, wire field, schema change or host authority policy was introduced.
+
+The focused Economy/logistics/lifecycle run passed **79 tests**, including the
+three runtime-red regressions and unchanged ordinary-diversion controls:
+`/tmp/opencode/fde-remote-endpoint-green.log`. Final coordinator verification
+passed **609 workspace tests, 579 core-only tests and 79 selected release
+tests**, plus formatting, strict Clippy and the dependency-boundary audit.
+Both frozen source/test checksums matched:
+`/tmp/opencode/fde-remote-endpoint-final-verify.log`,
+`/tmp/opencode/fde-remote-endpoint-final-release.log`,
+`/tmp/opencode/fde-remote-endpoint-final.sha256`.
+This prerequisite is coordinator-accepted, not composed-contract or G08 acceptance.
+Previously persisted invalid contract diversions/cargo bindings now reject
+instead of silently redirecting or rewriting history; an explicit recovery
+migration for such invalid state is outside this correction. Valid historical
+contract shipments and ownership remaps remain covered by the passing suite.
+Local offers/contract settlement and affected-party
 integration remain visible acceptance work; no narrowed E07 claim is made.
 
 ## Remaining non-contract shipment lifecycle after `b46cb4d`
