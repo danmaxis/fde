@@ -2,6 +2,160 @@
 
 **Status**: in progress — G08 is not accepted.
 
+## Scope clarification: institutional financing before demonstration
+
+The user confirmed that the previously deferred extension was institutional
+financing and requested its implementation before the simulation demonstration.
+Finish the current contract/escrow composition prerequisite, then implement and
+verify the financing domain described in the separate addendum before the
+demonstration. Preserve original specifications and distinguish this additional
+acceptance work from the original G08 requirements. This authorization does not
+automatically approve every political-regime proposal in the addendum.
+
+Financial credit, banks, interest, inflation and multiple currencies remain
+possible later extensions, not guaranteed deliveries in the current roadmap.
+No implementation or acceptance of institutional financing is claimed here.
+
+Parallel read-only financing and E08/I07 audits were received and returned for
+semantic refinement, not accepted as implementation contracts. Financing must
+retain multiple accounts per owner, require valid source control for voluntary
+transfers, avoid blanket detention payment freezes, permit virtual in-kind
+contributions, and version persistence explicitly. Reserved settlement must not
+use a consumption sink as a substitute for payment to a real counterparty.
+For affected-party views, contract counts are not alternative-supplier counts,
+stock is not automatically a period supply rate, and audit facts are not NPC
+knowledge. Historical account attribution and potential versus realized impacts
+must remain explicit. These are review findings; no new behavior was verified.
+
+The refined E08/I07 audit is accepted as planning input only: expose recorded
+contract terms, exact delivery-trust records, exposure account IDs and each
+person's own belief provenance without synthesizing dependence scores. Existing
+account-owner lookup needs no duplicate wrapper. Historical owners require an
+exact ledger/phase witness; same-tick approximation is not acceptable, and
+missing evidence must remain unknown. Current-owner views must be labelled as
+current. Proposed read-only views alone do not satisfy behavioral integration
+or close E08/I07. Source-only claims about missing behavior still require
+coordinator verification before changes. No view API or implementation is
+accepted by this research review.
+
+The refined financing report is accepted as planning input, not an API contract.
+Its first candidate slice is voluntary institutional grants: explicit source
+control and beneficiary conditions, no balance effect at registration, real
+conserved transfer on settlement, and an accepted audited deferral distinct
+from invalid-input rejection. Period/catch-up arithmetic must be tested without
+double-counting arrears. Tax, fines, earmarks, services and remap/replay coverage
+remain visible follow-ups; the small slice alone cannot fulfill the addendum.
+Source and beneficiary authorization semantics still need coordinator checks
+against the actual governance APIs before test/API approval.
+
+Two report assumptions are not adopted: finance cannot independently claim
+schema 5, which is proposed for the in-flight contract integration; it must use
+the next coordinated version and preserve all earlier presence requirements.
+Also, release followed by transfer inside one staged atomic World transaction
+has no external interleaving window. Whether that path or a reserved-transfer
+API safely preserves earmarks is a later tested contract decision, not settled
+by the report. No new public Economy API is authorized by this research alone.
+
+## Composed remote-contract test packet after `5bc10ef`
+
+### Coordinator verification: first composed contract vertical
+
+Coordinator applied the complete live-command construction and completed the
+shared replay, isolating contract replay in
+`world/logistics/contract_replay.rs`. The implemented commands are only
+CreateRemote, DispatchPeriod and Arrive, all real Economy operations inside the
+World transaction. Contract receipts retain exact ledger/shipment-event IDs,
+contract-event start/count, reservation identities, historical parties and an
+independent institutional phase witness. Both journals retain local input IDs;
+their replay is merged by phase order without sorting away stored journal order.
+
+World schema is now 5. Current snapshots require a non-null contract journal;
+schema 4 still requires logistics and asset witnesses. Genuine legacy absence
+creates a trusted contract bootstrap, not an authenticated past. The existing
+schema-4 logistics regression still uses an explicitly version-4 snapshot,
+rather than merely changing its asserted version. Ordinary shipment validation
+remains active; historical shipping effects are not pre-claimed on migration.
+
+Initial observed failure: **14 E0432/E0599 compiler errors** for the absent API,
+`/tmp/opencode/fde-world-contracts-red.log`. The first integrated run passed
+**4 contract tests**, `/tmp/opencode/fde-world-contracts-first-run.log`.
+Compatibility initially failed the old literal current-version assertion
+(5 versus 4); the regression was retained as an explicit schema-4 fixture and
+rerun, not removed. Expanded coverage passed **11 contract tests**, including:
+two paid recurring periods, exact dispatch/arrival ledger counts, insufficient
+resources/invalid-authority rollback, early/no-op rejection, late exact retries,
+mixed-journal IDs and shared pools, terminal escrow-ID forgery, journal mutation
+and reorder rejection, imported pending-contract settlement, honest schema-4
+migration retaining ordinary receipts, same-tick merger followed by settlement,
+and sorted read-only due queries.
+Evidence: `/tmp/opencode/fde-world-contracts-expanded-review.log`.
+
+Independent source-only review `ses_e8e04ca82ffebXqt4kGMfT9alE` found no concrete
+blockers and requested additional coverage; coordinator added the migration,
+merger and read-only controls. That report is not executable verification and
+does not prove historical liveness. The final coordinator run passed **620
+workspace tests, 590 core-only tests and 79 selected release tests**, plus
+formatting, strict Clippy and the transitive dependency-boundary audit. All six
+frozen source/test checksums matched:
+`/tmp/opencode/fde-world-contracts-final-verify.log`,
+`/tmp/opencode/fde-world-contracts-final-release.log`,
+`/tmp/opencode/fde-world-contracts-final.sha256`.
+Earlier default-parallel verification attempts timed out after 300 and 600
+seconds during compilation; the machine showed saturated swap. The successful
+verification used `CARGO_BUILD_JOBS=1`, without changing repository build config.
+
+Coordinator accepts this bounded vertical only. Remaining contract commands
+(including suspension, failure, deferral and shipment interruption), runtime
+capacity registration/amendment, local offers/settlement, E08/I07 behavior and
+the integrated scenario remain open. Standing holds are not recreated on
+arrival; later dispatch revalidates funds/goods. Catch-up can exceed fixed route
+or pool capacity and must reject; no amendment path exists yet. New reservation
+IDs are witnessed and checked monotonically with gaps allowed, not proven from
+private Economy allocation counters. Historical controller liveness remains
+apply-time-only. Institutional financing is authorized before demonstration,
+but none of its new funding domain is implemented by this contract packet.
+G08 remains unaccepted; G07/frontend remain blocked.
+
+Coordinator received the Sonnet test construction and applied a smaller,
+normally formatted initial packet in `tests/world_contracts.rs`, rather than
+the draft's formatting-suppressed fixture module. The tests require two real
+recurring periods, standing goods/escrow reservations, exact ledger counts,
+early-arrival and pending-dispatch rollback, late retry idempotence, JSON
+round-trip, and schema-5 ingress preserving schema-4 witness requirements.
+
+Observed compiler RED: **14 E0432/E0599 errors** for the missing contract types
+and World methods, `/tmp/opencode/fde-world-contracts-red.log`. Sonnet is now
+constructing the separate contract store and shared shipping replay. A second
+read-only construction covers mixed logistics capacity and journal forgeries.
+No contract implementation or green result is claimed yet. Remaining contract
+commands, local settlement, E08/I07 and the integrated G08 scenario stay open.
+
+The first implementation construction was received but not applied. Coordinator
+review found an unrequested cross-journal input-ID restriction in both the live
+path and shared replay, contrary to the approved journal-local identity scope.
+It also derived a terminal shipment's escrow reservation identity from the
+final record instead of an independent receipt witness. A revised construction
+is pending; tests now explicitly pin local IDs and terminal escrow identity.
+The pending artifact is
+`/tmp/opencode/fde-world-contracts-implementation-revised.json`.
+That revision attempt exited with status 1 and returned `is_error: true`:
+`You've hit your session limit · resets 4:40am (America/Sao_Paulo)`.
+It contains no corrected implementation. The previously authorized Synthetic
+fallback `synthetic/hf:zai-org/GLM-5.3-Flash` is constructing the revision in
+read-only session `ses_e8e311189ffeMXBkziJaM2z9dy`. Coordinator application,
+independent review and observed verification remain required. No production
+contract patch has been applied or accepted.
+
+The Synthetic construction was received and returned for bounded corrections,
+not applied. It fixed local input namespaces and proposed exact escrow IDs,
+but coordinator review found missing dispatch claims/liveness checks, sibling
+module visibility errors, an omitted approved contract-event start witness,
+and duplicate bootstrap risk storage that would reject mixed ordinary cargo.
+Migration pre-claiming of arbitrary old shipping effects and reordering stored
+journals before sequence validation also need correction rather than weakened
+tests. The same read-only worker is revising those concrete issues. Existing
+compiler RED remains the only observed contract-packet test result.
+
 ## Recurring-contract preparation after `bfdfadf`
 
 The read-only plan at `/tmp/opencode/fde-world-contracts-plan.json` recommends a
