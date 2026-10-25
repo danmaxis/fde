@@ -2,6 +2,135 @@
 
 **Status**: in progress — G08 is not accepted.
 
+## World logistics construction after `adbfcca`
+
+The next bounded vertical is real dispatch, delay and explicit arrival through
+transactional World commands using the existing Economy implementation. Sonnet
+is constructing regression-first integration tests; the coordinator will apply
+and run them before production changes. A separate read-only review is checking
+receipt/event/ledger validation and bootstrap/migration boundaries.
+
+The intended receipt preserves the canonical input, exact shipping events and
+ledger IDs, plus historical account owners. Identical retries must not repeat
+effects, including after the World tick advances. Shipment progress is explicit,
+not an implicit scheduler or a simulated personal delivery action. Historical
+ownership must remain valid after lifecycle remaps. New logistics persistence
+must preserve the schema-3 requirement for asset witnesses when migrating.
+
+This first vertical does not close E07: block/divert/resume/cancel/loss, recurring
+remote contracts/escrow and capacity registration remain required follow-ups.
+E08/I07 affected-party views and the integrated scenario remain pending too.
+Coordinator applied the Sonnet-constructed first integration tests and observed
+compiler RED: **29 E0432/E0599 errors** for the absent logistics types and World
+methods. Evidence: `/tmp/opencode/fde-logistics-red.log`. This is a new-feature
+API failure, not a runtime conservation regression. Implementation construction
+is now authorized; coordinator-owned World wiring/migration is in progress.
+No green logistics run or completed production implementation is claimed yet.
+
+Coordinator applied and adapted the Sonnet construction in `world/logistics.rs`
+and wired it into `world.rs`. The public surface has only implemented commands:
+Dispatch, Delay and Arrive, with explicit due queries, a logistics-local receipt
+sequence, historical owner/ledger witnesses and exact event/ledger linkage.
+Coordinator adaptations sort parties by account ID and reject zero-quantity
+dispatches. The new schema is 4: current snapshots require an explicit non-null
+logistics store; schemas 1/2 retain their existing legal/asset migration, while
+schema 3 still requires both asset fields before upgrading. The existing
+schema-3 regression remains explicitly schema 3, rather than being silently
+retargeted to the new version.
+
+The first focused run passed **13 logistics, 5 asset-migration and 12 lifecycle
+asset tests**, including mid-flight same-tick merger, identical live/restored
+arrival, delayed arrival, actual tariffs, conservation, replay and forged trust.
+Evidence: `/tmp/opencode/fde-logistics-first-run.log`. The coherent trust
+forgeries are accepted by standalone Economy validation but rejected by World.
+An initial strict Clippy run found two unnecessary test clones; those were
+replaced with borrowed singleton slices without changing assertions.
+
+Full coordinator verification then passed **582 workspace tests, 552 core-only
+tests and 30 selected release tests**, plus formatting, strict Clippy and the
+dependency-boundary audit. Four source/test checksums stayed unchanged:
+`/tmp/opencode/fde-logistics-final-verify.log`,
+`/tmp/opencode/fde-logistics-final-release.log`,
+`/tmp/opencode/fde-logistics-final.sha256`.
+Independent source review and additional shared-pool/contract-bound-cargo
+coverage are pending before first-vertical packet acceptance. These results
+do not close E07 or accept G08.
+
+Independent source review arrived at
+`/tmp/opencode/fde-logistics-source-review.json` and found a concrete ordering
+gap for ledger-free delays around same-tick ownership remaps. Coordinator
+reproduced it at runtime: **0 passed, 1 failed**, because changing the delay's
+owner witness to its pre-merger phase was accepted. Evidence:
+`/tmp/opencode/fde-logistics-delay-phase-red.log`. A separate first-receipt
+rules-revision rewrite after legacy import was also reproduced: **0 passed,
+1 failed**, `/tmp/opencode/fde-logistics-rules-phase-red.log`.
+The earlier full green run does not close these newly demonstrated gaps.
+Coordinator applied the Sonnet-constructed correction: each receipt now points
+to an independent append-only institutional phase marker, retaining its tick,
+ownership sequence, pre-command ledger tail and rules revision. Marker indices
+are ordered and validated against the receipt, while the bootstrap retains the
+rules revision in force at import. Both runtime regressions now pass, with an
+additional inverse-order delay/merge regression and honest round-trip controls.
+Schema-1/2 tests without the logistics field also pass, exercising actual
+migration rather than just legacy version labels on current-shaped state.
+
+Expanded coverage passed **21 logistics tests**, including shared pool capacity
+held across dispatches and released on arrival, claim input/state forgery,
+insufficient stock, excessive risk and checked tick overflow. Imported contract
+cargo is preserved, but a World arrival through this bounded API rejects
+atomically without spending escrow. The combined logistics/asset migration/
+lifecycle/legal-history run passed **55 tests**. Evidence:
+`/tmp/opencode/fde-logistics-capacity-green.log`,
+`/tmp/opencode/fde-logistics-phase-green.log`.
+
+Renewed verification passed **590 workspace tests, 560 core-only tests and 55
+selected release tests**, plus formatting, strict Clippy and the dependency
+audit. The combined command hit its 120-second limit during release compilation
+after `verify.sh` completed; the release suite was rerun separately with a
+longer timeout and passed. All four frozen source/test checksums matched:
+`/tmp/opencode/fde-logistics-phase-final-verify.log`,
+`/tmp/opencode/fde-logistics-phase-final-release.log`, and
+`/tmp/opencode/fde-logistics-phase-final.sha256`.
+Coordinator accepts this bounded Dispatch/Delay/Arrive vertical, not G08.
+
+Remaining limits/decisions: old version labels carrying an explicit logistics
+store retain and validate that store instead of discarding it; genuine legacy
+absence creates the trusted bootstrap, and explicit null always rejects.
+Phase markers and receipts can be coherently rewritten together: consistency
+is not authentication. Controller liveness is checked for new dispatches but
+not reconstructed historically; delay/arrival rely on already canonical host
+authority. Delay may extend arrival to any checked integer tick; there is no
+implicit timeout or scheduler. Account locations and registered pools are not
+editable through World in this vertical. Validation replays retained receipts,
+not an optimized streaming index. Recurring contract/escrow commands, remaining
+shipment events, E08/I07 views and the integrated acceptance scenario remain
+required before G08 acceptance and G07.
+
+Coordinator source review corrected a fixture error before implementation:
+Economy tariff transfers require payer and recipient at the same location.
+The fixture now has a separate tariff recipient at origin while cargo travels
+to the destination account. It still asserts the real tariff debit/credit,
+all-bucket conservation and organization summaries, without weakening the
+location invariant or making currency teleport between physical accounts.
+
+Read-only validator review received:
+`/tmp/opencode/fde-logistics-validator-review.json`. It confirms that Delay has
+an event but no ledger entry, and that Economy's repeated Arrive is a no-op.
+World must not issue a fresh receipt for that no-op. The selected validation
+direction is replay over bootstrap shipment state plus reverse event/ledger
+coverage, rather than copies of the whole Economy per receipt. Arrival changes
+delivery trust too; its baseline and increments must be validated, not silently
+left outside the receipt boundary. Commands on contract-bound shipments remain
+unsupported until contract-event/escrow bookkeeping is implemented.
+
+Bootstrap is trusted imported state, not authenticated history. In particular,
+a migrated schema-3 World can already have ledger entries after the first rules
+snapshot, so its logistics boundary cannot be forced equal to that snapshot's
+boundary. Historical owners need ownership-sequence and ledger-order witnesses;
+comparing a receipt against today's account owner would break lifecycle remaps.
+Input identities remain scoped to logistics; no unverified global namespace
+restriction or shared transaction counter is introduced by this design.
+
 ## Demonstrable scenario preparation after `7480f27`
 
 The user authorized the following direction: close the remaining G08 composition
