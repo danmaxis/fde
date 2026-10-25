@@ -3,15 +3,16 @@ use std::collections::BTreeMap;
 use fde_core::{
     assets::{AssetDescription, AssetId, AssetRegistry},
     economy::{
-        AccountId, AccountOwner, Economy, LedgerId, RouteSummary, ShipmentStatus, StockLocation,
-        TariffSettlement,
+        AccountId, AccountOwner, CapacityClaim, Economy, LedgerId, LedgerMovement, RouteSummary,
+        ShipmentId, ShipmentStatus, StockLocation, TariffSettlement,
     },
     institutions::{GovernancePolicy, Institutions, Organization},
     justice::{Justice, LegalProfile},
     people::{ActionTemplateConfig, DecisionConfig},
     resources::{Catalogue, ResourceDefinition},
     world::{
-        LogisticsCommand, LogisticsInput, RouteAvailability, RouteEvidence, World, WorldError,
+        LogisticsCommand, LogisticsInput, LogisticsReceipt, RouteAvailability, RouteEvidence,
+        World, WorldError,
     },
 };
 use fde_types::{LocationId, OrganizationId, Quantity, ResourceId, Tick};
@@ -1115,4 +1116,567 @@ fn ledger_free_delay_phase_is_pinned_in_both_merge_orders() {
         serde_json::from_value::<World>(forged).is_err(),
         "a delay before the merge must not be rewritten to after it"
     );
+}
+
+fn tripod() -> (World, AccountId, AccountId, AccountId) {
+    let (base, a, b) = build(false);
+    let mut economy = base.economy().clone();
+    let c = economy
+        .create_account(owner(A), Some(StockLocation(3)))
+        .unwrap();
+    (world_from(economy, Tick::ZERO, &base), a, b, c)
+}
+
+fn step(w: &mut World, id: &str, tick: u64, command: LogisticsCommand) -> LogisticsReceipt {
+    w.set_tick(Tick::new(tick)).unwrap();
+    w.apply_logistics(input(id, tick, command)).unwrap()
+}
+
+fn shipment_command(kind: &str, shipment: ShipmentId, cause: &str) -> LogisticsCommand {
+    let cause = cause.to_string();
+    match kind {
+        "block" => LogisticsCommand::Block { shipment, cause },
+        "resume" => LogisticsCommand::ResumeDiverted { shipment, cause },
+        "cancel" => LogisticsCommand::Cancel {
+            by: owner(A),
+            shipment,
+            cause,
+        },
+        "lose" => LogisticsCommand::Lose { shipment, cause },
+        "delay" => LogisticsCommand::Delay {
+            shipment,
+            new_arrival: Tick::new(6),
+            cause,
+        },
+        _ => panic!("unknown test command"),
+    }
+}
+
+fn divert(shipment: ShipmentId, to: AccountId, payer: AccountId) -> LogisticsCommand {
+    let mut open = evidence(RouteAvailability::Open, 100);
+    open.route.locations = vec![StockLocation(2), StockLocation(3)];
+    (open.route.duration, open.route.risk) = (4, 5);
+    LogisticsCommand::Divert {
+        by: owner(A),
+        shipment,
+        to,
+        evidence: open,
+        tariff: toll(payer, TOLL_ACCOUNT),
+    }
+}
+
+#[test]
+fn blocked_shipment_rejects_arrival_until_a_delay_reopens_it() {
+    let (mut w, a, b) = build(false);
+    let ship = w.apply_logistics(good(a, b)).unwrap().shipment;
+    let r = step(&mut w, "b1", 1, shipment_command("block", ship, "washout"));
+    assert_eq!((r.sequence, r.ledger_ids.len()), (2, 0));
+    assert_eq!(r.parties, vec![(a, owner(A)), (b, owner(B))]);
+    assert_eq!(w.economy().shipments[&ship].status, ShipmentStatus::Blocked);
+    w.set_tick(Tick::new(3)).unwrap();
+    assert!(w.due_shipments().is_empty(), "blocked cargo is not due");
+    let before = w.clone();
+    assert!(
+        w.apply_logistics(input("a1", 3, LogisticsCommand::Arrive { shipment: ship }))
+            .is_err()
+    );
+    assert_eq!(w, before, "a rejected arrival leaves no receipt");
+    step(&mut w, "x1", 3, shipment_command("delay", ship, "reopened"));
+    step(&mut w, "a2", 6, LogisticsCommand::Arrive { shipment: ship });
+    assert_eq!(balance(&w, b, FOOD).available, q(3));
+}
+
+#[test]
+fn divert_resume_delay_reaches_the_new_account_without_instant_goods() {
+    let (mut w, a, b, c) = tripod();
+    let ship = w.apply_logistics(good(a, b)).unwrap().shipment;
+    w.set_tick(Tick::new(1)).unwrap();
+    let d = w
+        .apply_logistics(input("dv", 1, divert(ship, c, a)))
+        .unwrap();
+    assert_eq!(
+        d.parties,
+        vec![(a, owner(A)), (TOLL_ACCOUNT, owner(B)), (c, owner(A))]
+    );
+    let tariff = w.economy().ledger.last().unwrap();
+    assert_eq!(d.ledger_ids, vec![tariff.id]);
+    assert_eq!(tariff.cause, format!("shipment_tariff:{}:1", ship.0));
+    let s = &w.economy().shipments[&ship];
+    assert_eq!(
+        (s.status, s.to, s.arrival_at),
+        (ShipmentStatus::Diverted, c, Tick::new(5))
+    );
+    assert_eq!(balance(&w, a, FOOD).in_transit, q(3));
+    assert_eq!(
+        balance(&w, c, FOOD).available,
+        Quantity::ZERO,
+        "no instant goods"
+    );
+    let risks = &w.economy().risk_exposures;
+    assert_eq!(
+        (risks.len(), risks[1].risk, risks[1].realized_loss),
+        (2, 5, false)
+    );
+    assert_eq!(risks[1].affected_accounts, vec![b, c]);
+    w.set_tick(Tick::new(2)).unwrap();
+    assert!(
+        w.due_shipments().is_empty(),
+        "diverted cargo is not commandable"
+    );
+    step(&mut w, "r1", 2, shipment_command("resume", ship, "cleared"));
+    step(&mut w, "x1", 3, shipment_command("delay", ship, "storm"));
+    step(&mut w, "a1", 6, LogisticsCommand::Arrive { shipment: ship });
+    assert_eq!(balance(&w, c, FOOD).available, q(3));
+    assert_eq!((total(&w, FOOD), total(&w, CREDITS)), (4, 25));
+}
+
+#[test]
+fn cancel_returns_cargo_and_loss_sinks_it_while_both_release_pool_claims() {
+    let (mut w, a, b) = pooled();
+    let ship = w
+        .apply_logistics(claimed("c1", 0, (a, b), 1, pool_claims(2)))
+        .unwrap()
+        .shipment;
+    let mut foreign = shipment_command("cancel", ship, "mine");
+    if let LogisticsCommand::Cancel { by, .. } = &mut foreign {
+        *by = owner(B);
+    }
+    let before = w.clone();
+    assert!(w.apply_logistics(input("k0", 0, foreign)).is_err());
+    assert_eq!(w, before, "only the source owner may cancel");
+    let r = step(
+        &mut w,
+        "k1",
+        1,
+        shipment_command("cancel", ship, "operator_cancel"),
+    );
+    let e = w.economy().ledger.last().unwrap();
+    assert_eq!(r.ledger_ids, vec![e.id]);
+    assert_eq!(e.movement, LedgerMovement::BucketMovement);
+    assert_eq!(
+        (e.from, e.to, e.cause.as_str()),
+        (Some(a), Some(a), "operator_cancel")
+    );
+    assert_eq!(balance(&w, a, FOOD).available, q(4));
+    assert_eq!(
+        balance(&w, a, CREDITS).available,
+        q(18),
+        "tariff is not refunded"
+    );
+    assert_eq!(w.economy().delivery_trust(a, b), None);
+    let second = w
+        .apply_logistics(claimed("c2", 1, (a, b), 1, pool_claims(2)))
+        .unwrap()
+        .shipment;
+    let r = step(&mut w, "l1", 2, shipment_command("lose", second, "bandits"));
+    let e = w.economy().ledger.last().unwrap();
+    assert_eq!(r.ledger_ids, vec![e.id]);
+    assert_eq!(
+        (e.movement, e.from, e.to),
+        (LedgerMovement::Sink, Some(a), None)
+    );
+    assert_eq!(e.cause, "bandits");
+    assert_eq!(w.economy().shipments[&second].status, ShipmentStatus::Lost);
+    assert_eq!((total(&w, FOOD), total(&w, CREDITS)), (3, 25));
+    assert_eq!(w.economy().delivery_trust(a, b), Some(0));
+    let risks = &w.economy().risk_exposures;
+    assert_eq!(
+        (risks[0].realized_loss, risks[1].realized_loss),
+        (false, true)
+    );
+    w.apply_logistics(claimed("c3", 2, (a, b), 1, pool_claims(3)))
+        .expect("cancel and loss released every claim");
+}
+
+#[test]
+fn new_commands_reject_contract_targets_before_any_authority_check() {
+    let (mut w, ship) = contract_world();
+    let before = w.clone();
+    let mut all = ["block", "resume", "cancel", "lose"]
+        .map(|k| shipment_command(k, ship, "c"))
+        .to_vec();
+    all.push(divert(ship, AccountId(2), AccountId(1)));
+    for (n, command) in all.into_iter().enumerate() {
+        assert_eq!(
+            w.apply_logistics(input(&format!("k{n}"), 1, command)),
+            Err(WorldError::InvalidReference)
+        );
+        assert_eq!(w, before, "contract bookkeeping owns contract shipments");
+    }
+}
+
+fn variants() -> World {
+    let (mut w, a, b, c) = tripod();
+    let ids: Vec<_> = (1..=4)
+        .map(|n| claimed(&format!("d{n}"), 0, (a, b), 1, vec![]))
+        .map(|i| w.apply_logistics(i).unwrap().shipment)
+        .collect();
+    for (tick, id, command) in [
+        (1, "b", shipment_command("block", ids[0], "washout")),
+        (1, "v", divert(ids[1], c, a)),
+        (2, "r", shipment_command("resume", ids[1], "cleared")),
+        (2, "x", shipment_command("delay", ids[0], "reopened")),
+        (
+            2,
+            "k",
+            shipment_command("cancel", ids[2], "operator_cancel"),
+        ),
+        (2, "l", shipment_command("lose", ids[3], "bandits")),
+    ] {
+        step(&mut w, id, tick, command);
+    }
+    w
+}
+
+#[test]
+fn variant_receipts_link_ledger_and_events_replay_exactly_and_reject_forgeries() {
+    let w = variants();
+    let rs = w.logistics_receipts();
+    let ledger = &w.economy().ledger;
+    let ids: Vec<_> = rs.iter().flat_map(|r| r.ledger_ids.clone()).collect();
+    let tail: Vec<_> = ledger[ledger.len() - ids.len()..]
+        .iter()
+        .map(|e| e.id)
+        .collect();
+    assert_eq!((rs.len(), ids), (10, tail));
+    let ids: Vec<_> = rs.iter().flat_map(|r| r.shipment_events.clone()).collect();
+    let events: Vec<_> = w.economy().shipment_events.iter().map(|e| e.id).collect();
+    assert_eq!(ids, events, "every event has exactly one receipt");
+    let snapshot = serde_json::to_value(&w).unwrap();
+    assert_eq!(
+        serde_json::from_value::<World>(snapshot.clone()).unwrap(),
+        w
+    );
+    let mut live = w.clone();
+    for r in rs {
+        assert_eq!(live.apply_logistics(r.input.clone()), Ok(r.clone()));
+    }
+    assert_eq!(live, w, "exact replays are no-ops");
+    let mut changed = rs[8].input.clone();
+    if let LogisticsCommand::Cancel { cause, .. } = &mut changed.command {
+        *cause = "other".into();
+    }
+    assert_eq!(
+        live.apply_logistics(changed),
+        Err(WorldError::ConflictingInput)
+    );
+    type Tamper = fn(&mut Value);
+    let forgeries: [(&str, Tamper); 5] = [
+        ("lose cause", |s| {
+            receipts(s)[9]["input"]["command"]["cause"] = json!("x")
+        }),
+        ("cancel ledger dropped", |s| {
+            receipts(s)[8]["ledger_ids"] = json!([])
+        }),
+        ("divert tariff", |s| {
+            receipts(s)[5]["input"]["command"]["tariff"]["amount"] = json!(q(1));
+        }),
+        ("realized loss", |s| {
+            s["economy"]["risk_exposures"][3]["realized_loss"] = json!(false)
+        }),
+        ("divert exposure", |s| {
+            s["economy"]["risk_exposures"][4]["risk"] = json!(0)
+        }),
+    ];
+    for (name, tamper) in forgeries {
+        let mut forged = snapshot.clone();
+        tamper(&mut forged);
+        assert_ne!(forged, snapshot, "{name} did not alter the snapshot");
+        assert!(
+            serde_json::from_value::<World>(forged).is_err(),
+            "{name} was accepted"
+        );
+    }
+}
+
+fn claim_of(pool: u64, n: i64, profile: &str) -> CapacityClaim {
+    CapacityClaim {
+        pool: fde_core::economy::CapacityPoolId(pool),
+        normalized_quantity: q(n),
+        unit_profile: profile.into(),
+    }
+}
+
+fn divert_on(shipment: ShipmentId, to: AccountId, claims: Vec<CapacityClaim>) -> LogisticsCommand {
+    let mut open = evidence(RouteAvailability::Open, 100);
+    open.claims = claims;
+    LogisticsCommand::Divert {
+        by: owner(A),
+        shipment,
+        to,
+        evidence: open,
+        tariff: toll(AccountId(1), TOLL_ACCOUNT),
+    }
+}
+
+fn two_claimed(sizes: (i64, i64)) -> (World, AccountId, AccountId, ShipmentId, ShipmentId) {
+    let (mut w, a, b) = pooled();
+    let s1 = w
+        .apply_logistics(claimed("c1", 0, (a, b), 1, pool_claims(sizes.0)))
+        .unwrap()
+        .shipment;
+    let s2 = w
+        .apply_logistics(claimed("c2", 0, (a, b), 1, pool_claims(sizes.1)))
+        .unwrap()
+        .shipment;
+    (w, a, b, s1, s2)
+}
+
+#[test]
+fn divert_same_route_and_destination_does_not_double_count_its_own_claim() {
+    let (mut w, a, b) = pooled();
+    let ship = w
+        .apply_logistics(claimed("c1", 0, (a, b), 1, pool_claims(3)))
+        .unwrap()
+        .shipment;
+    w.set_tick(Tick::new(1)).unwrap();
+    let d = w
+        .apply_logistics(input("dv", 1, divert_on(ship, b, pool_claims(3))))
+        .unwrap();
+    let s = &w.economy().shipments[&ship];
+    assert_eq!(
+        (s.status, s.to, s.arrival_at),
+        (ShipmentStatus::Diverted, b, Tick::new(4))
+    );
+    assert_eq!(s.capacity_claims, pool_claims(3), "exact pool binding");
+    let tariff = w.economy().ledger.last().unwrap();
+    assert_eq!(d.ledger_ids, vec![tariff.id]);
+    assert_eq!(tariff.cause, format!("shipment_tariff:{}:1", ship.0));
+    assert_eq!(balance(&w, a, CREDITS).available, q(16));
+    assert_eq!(balance(&w, TOLL_ACCOUNT, CREDITS).available, q(4));
+    w.validate().unwrap();
+    let again: World = serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap();
+    assert_eq!(again, w);
+    assert_eq!(again.logistics_receipts()[1], d);
+    let before = w.clone();
+    assert!(
+        w.apply_logistics(claimed("c2", 1, (a, b), 1, pool_claims(1)))
+            .is_err()
+    );
+    assert_eq!(w, before, "the diverted shipment still holds the full pool");
+    step(&mut w, "r1", 2, shipment_command("resume", ship, "cleared"));
+    step(&mut w, "a1", 4, LogisticsCommand::Arrive { shipment: ship });
+    assert_eq!(balance(&w, b, FOOD).available, q(1));
+    assert_eq!((total(&w, FOOD), total(&w, CREDITS)), (4, 25));
+    w.apply_logistics(claimed("c3", 4, (a, b), 1, pool_claims(3)))
+        .expect("claims released");
+}
+
+#[test]
+fn divert_over_sibling_claims_foreign_actor_or_bad_route_rejects_atomically() {
+    let (mut w, _a, b, s1, _s2) = two_claimed((1, 2));
+    w.set_tick(Tick::new(1)).unwrap();
+    let mut foreign = divert_on(s1, b, pool_claims(1));
+    let mut expired = divert_on(s1, b, pool_claims(1));
+    let mut unknown = divert_on(s1, b, pool_claims(1));
+    match (&mut foreign, &mut expired, &mut unknown) {
+        (
+            LogisticsCommand::Divert { by, .. },
+            LogisticsCommand::Divert { evidence: e, .. },
+            LogisticsCommand::Divert { evidence: u, .. },
+        ) => {
+            *by = owner(B);
+            e.expires_at = Tick::ZERO;
+            u.availability = RouteAvailability::Unknown;
+        }
+        _ => unreachable!(),
+    }
+    let cases = [
+        ("sibling holds 2, claim 2", divert_on(s1, b, pool_claims(2))),
+        (
+            "sibling holds 2, claims 1+1",
+            divert_on(s1, b, vec![claim_of(7, 1, "std_load"); 2]),
+        ),
+        ("foreign actor", foreign),
+        ("expired route", expired),
+        ("unknown route", unknown),
+    ];
+    let before = w.clone();
+    for (n, (name, command)) in cases.into_iter().enumerate() {
+        assert!(
+            w.apply_logistics(input(&format!("v{n}"), 1, command))
+                .is_err(),
+            "{name}"
+        );
+        assert_eq!(w, before, "{name} changed claims, fees, events or receipts");
+        assert_eq!(w.economy().shipments[&s1].status, ShipmentStatus::InTransit);
+    }
+    let (mut solo, _, b2, only, _) = two_claimed((1, 1));
+    solo.set_tick(Tick::new(1)).unwrap();
+    let before = solo.clone();
+    let both = vec![claim_of(7, 2, "std_load"); 2];
+    assert!(
+        solo.apply_logistics(input("v", 1, divert_on(only, b2, both)))
+            .is_err()
+    );
+    assert_eq!(solo, before, "2+2 on a pool of 3 is rejected as a sum");
+}
+
+#[test]
+fn second_divert_with_unknown_pool_profile_or_excess_rejects_but_remaining_capacity_works() {
+    let (mut w, a, b, s1, _s2) = two_claimed((1, 1));
+    step(&mut w, "v1", 1, divert_on(s1, b, pool_claims(2)));
+    step(&mut w, "r1", 2, shipment_command("resume", s1, "cleared"));
+    let before = w.clone();
+    let cases = [
+        ("unknown pool", vec![claim_of(9, 1, "std_load")]),
+        ("wrong profile", vec![claim_of(7, 1, "other_load")]),
+        ("1 held by sibling + 3 > 3", pool_claims(3)),
+    ];
+    for (n, (name, claims)) in cases.into_iter().enumerate() {
+        assert!(
+            w.apply_logistics(input(&format!("v{n}x"), 2, divert_on(s1, b, claims)))
+                .is_err(),
+            "{name}"
+        );
+        assert_eq!(w, before, "{name} changed the world");
+    }
+    step(&mut w, "v2", 2, divert_on(s1, b, pool_claims(2)));
+    assert_eq!(w.economy().shipments[&s1].capacity_claims, pool_claims(2));
+    assert_eq!(
+        w.economy().ledger.last().unwrap().cause,
+        format!("shipment_tariff:{}:2", s1.0)
+    );
+    assert_eq!(balance(&w, a, CREDITS).available, q(12));
+    w.validate().unwrap();
+}
+
+#[test]
+fn losing_diverted_cargo_before_resume_hits_the_new_destination_and_every_exposure() {
+    let (mut w, a, b, c) = tripod();
+    let ship = w.apply_logistics(good(a, b)).unwrap().shipment;
+    step(&mut w, "dv", 1, divert(ship, c, a));
+    let r = step(&mut w, "l1", 2, shipment_command("lose", ship, "bandits"));
+    let e = w.economy().ledger.last().unwrap();
+    assert_eq!(r.ledger_ids, vec![e.id]);
+    assert_eq!(
+        (e.movement, e.from, e.to),
+        (LedgerMovement::Sink, Some(a), None)
+    );
+    assert_eq!(w.economy().shipments[&ship].status, ShipmentStatus::Lost);
+    assert_eq!(w.economy().delivery_trust(a, c), Some(0));
+    assert_eq!(w.economy().delivery_trust(a, b), None);
+    let risks = &w.economy().risk_exposures;
+    assert_eq!(
+        (risks.len(), risks[0].realized_loss, risks[1].realized_loss),
+        (2, true, true)
+    );
+    assert_eq!(balance(&w, a, FOOD).in_transit, Quantity::ZERO);
+    assert_eq!((total(&w, FOOD), total(&w, CREDITS)), (1, 25));
+    w.validate().unwrap();
+    let again: World = serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap();
+    assert_eq!(again, w);
+}
+
+#[test]
+fn terminal_shipments_reject_every_new_command_with_a_fresh_id_atomically() {
+    let (mut w, a, b, c) = tripod();
+    let ids: Vec<_> = (1..=3)
+        .map(|n| {
+            w.apply_logistics(claimed(&format!("d{n}"), 0, (a, b), 1, vec![]))
+                .unwrap()
+                .shipment
+        })
+        .collect();
+    step(
+        &mut w,
+        "k",
+        1,
+        shipment_command("cancel", ids[1], "operator_cancel"),
+    );
+    step(&mut w, "l", 1, shipment_command("lose", ids[2], "bandits"));
+    step(
+        &mut w,
+        "a",
+        3,
+        LogisticsCommand::Arrive { shipment: ids[0] },
+    );
+    let statuses = [
+        ShipmentStatus::Delivered,
+        ShipmentStatus::Cancelled,
+        ShipmentStatus::Lost,
+    ];
+    let before = w.clone();
+    for (ship, status) in ids.into_iter().zip(statuses) {
+        assert_eq!(w.economy().shipments[&ship].status, status);
+        let mut all = ["block", "resume", "cancel", "lose"]
+            .map(|k| shipment_command(k, ship, "again"))
+            .to_vec();
+        all.push(divert(ship, c, a));
+        for (n, command) in all.into_iter().enumerate() {
+            let id = format!("t{}-{n}", ship.0);
+            assert!(
+                w.apply_logistics(input(&id, 3, command)).is_err(),
+                "{status:?} {id}"
+            );
+            assert_eq!(w, before, "{status:?} {id} changed the world");
+        }
+    }
+}
+
+#[test]
+fn terminal_shipment_cannot_hide_a_historical_duplicate_pool_overclaim() {
+    let (mut world, a, b) = pooled();
+    let ship = world
+        .apply_logistics(claimed("c1", 0, (a, b), 1, pool_claims(2)))
+        .unwrap()
+        .shipment;
+    step(
+        &mut world,
+        "cancel",
+        1,
+        shipment_command("cancel", ship, "recalled"),
+    );
+    let mut forged = serde_json::to_value(&world).unwrap();
+    let excessive = serde_json::to_value(vec![claim_of(7, 2, "std_load"); 2]).unwrap();
+    receipts(&mut forged)[0]["input"]["command"]["evidence"]["claims"] = excessive.clone();
+    forged["economy"]["shipments"][ship.0.to_string()]["capacity_claims"] = excessive;
+    serde_json::from_value::<Economy>(forged["economy"].clone()).unwrap();
+    assert!(
+        serde_json::from_value::<World>(forged).is_err(),
+        "terminal cargo must not conceal 2+2 claimed against historical capacity 3"
+    );
+}
+
+#[test]
+fn terminal_shipments_cannot_hide_inconsistent_historical_route_capacity() {
+    let (mut world, a, b) = build(false);
+    let first = world
+        .apply_logistics(claimed("first", 0, (a, b), 1, vec![]))
+        .unwrap()
+        .shipment;
+    let second = world
+        .apply_logistics(claimed("second", 0, (a, b), 1, vec![]))
+        .unwrap()
+        .shipment;
+    for (id, ship) in [("cancel-first", first), ("cancel-second", second)] {
+        step(
+            &mut world,
+            id,
+            1,
+            shipment_command("cancel", ship, "recalled"),
+        );
+    }
+    let mut forged = serde_json::to_value(&world).unwrap();
+    receipts(&mut forged)[1]["input"]["command"]["evidence"]["route"]["capacity"] = json!(9);
+    forged["economy"]["shipments"][second.0.to_string()]["route_capacity"] = json!(9);
+    serde_json::from_value::<Economy>(forged["economy"].clone()).unwrap();
+    assert!(
+        serde_json::from_value::<World>(forged).is_err(),
+        "concurrent cargo shared one route and must have agreed on its capacity"
+    );
+}
+
+#[test]
+fn duplicate_claims_are_valid_when_their_combined_load_fits() {
+    let (mut world, a, b) = pooled();
+    let claims = vec![claim_of(7, 1, "std_load"); 2];
+    let ship = world
+        .apply_logistics(claimed("dispatch", 0, (a, b), 1, claims.clone()))
+        .unwrap()
+        .shipment;
+    step(&mut world, "divert", 1, divert_on(ship, b, claims));
+    world.validate().unwrap();
+    let restored: World = serde_json::from_value(serde_json::to_value(&world).unwrap()).unwrap();
+    assert_eq!(restored, world);
 }

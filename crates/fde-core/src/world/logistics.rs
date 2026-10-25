@@ -61,6 +61,30 @@ pub enum LogisticsCommand {
         new_arrival: Tick,
         cause: String,
     },
+    Block {
+        shipment: ShipmentId,
+        cause: String,
+    },
+    Divert {
+        by: AccountOwner,
+        shipment: ShipmentId,
+        to: AccountId,
+        evidence: RouteEvidence,
+        tariff: TariffSettlement,
+    },
+    ResumeDiverted {
+        shipment: ShipmentId,
+        cause: String,
+    },
+    Cancel {
+        by: AccountOwner,
+        shipment: ShipmentId,
+        cause: String,
+    },
+    Lose {
+        shipment: ShipmentId,
+        cause: String,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -155,9 +179,13 @@ fn input_shape_ok(input: &LogisticsInput) -> bool {
         .into_iter()
         .all(|t| well_formed(t))
         && match &input.command {
-            LogisticsCommand::Delay { cause, .. } => well_formed(cause),
+            LogisticsCommand::Delay { cause, .. }
+            | LogisticsCommand::Block { cause, .. }
+            | LogisticsCommand::ResumeDiverted { cause, .. }
+            | LogisticsCommand::Cancel { cause, .. }
+            | LogisticsCommand::Lose { cause, .. } => well_formed(cause),
             LogisticsCommand::Dispatch { quantity, .. } => *quantity > Quantity::ZERO,
-            LogisticsCommand::Arrive { .. } => true,
+            LogisticsCommand::Arrive { .. } | LogisticsCommand::Divert { .. } => true,
         }
 }
 
@@ -195,10 +223,11 @@ fn status_matches(status: ShipmentStatus, last: ShipmentEventKind) -> bool {
 }
 
 /// Mirrors Economy's delivery score without floating point.
-fn record_success(
+fn record_delivery(
     trust: &mut Vec<DeliveryTrust>,
     provider: AccountId,
     customer: AccountId,
+    success: bool,
 ) -> Option<()> {
     let index = trust
         .iter()
@@ -214,7 +243,12 @@ fn record_success(
         });
     }
     let entry = trust.get_mut(index)?;
-    entry.successful = entry.successful.checked_add(1)?;
+    let count = if success {
+        &mut entry.successful
+    } else {
+        &mut entry.failed
+    };
+    *count = count.checked_add(1)?;
     let total = entry.successful.checked_add(entry.failed)?;
     entry.score = u16::try_from(u128::from(entry.successful) * 1000 / u128::from(total)).ok()?;
     Some(())
@@ -227,6 +261,35 @@ fn created_by(world: &World, account: AccountId, sequence: u64) -> bool {
         .get(&account)
         .and_then(|h| h.first())
         .is_some_and(|event| event.sequence <= sequence)
+}
+
+const ACTIVE: [ShipmentStatus; 3] = [
+    ShipmentStatus::InTransit,
+    ShipmentStatus::Blocked,
+    ShipmentStatus::Diverted,
+];
+
+fn exposure(
+    world: &World,
+    shipment: ShipmentId,
+    route: &RouteSummary,
+    sequence: u64,
+) -> RiskExposure {
+    RiskExposure {
+        shipment,
+        affected_accounts: world
+            .economy
+            .accounts
+            .values()
+            .filter(|a| {
+                a.location.is_some_and(|l| route.locations.contains(&l))
+                    && created_by(world, a.id, sequence)
+            })
+            .map(|a| a.id)
+            .collect(),
+        risk: route.risk,
+        realized_loss: false,
+    }
 }
 
 impl World {
@@ -302,17 +365,7 @@ impl World {
                 tariff,
             } => {
                 ensure(evidence_usable(&evidence, tick), WorldError::InvalidRoute)?;
-                for account in [from, tariff.payer] {
-                    let owner = self
-                        .economy
-                        .account(account)
-                        .map_err(WorldError::Economy)?
-                        .owner;
-                    ensure(
-                        owner == by && self.logistics_owner_is_active(owner),
-                        WorldError::InvalidReference,
-                    )?;
-                }
+                self.ensure_controls(by, &[from, tariff.payer])?;
                 let id = self
                     .economy
                     .dispatch_with_claims(
@@ -349,6 +402,66 @@ impl World {
                 let accounts = vec![target.from, target.to];
                 self.economy
                     .delay_shipment(shipment, new_arrival, tick, &cause)
+                    .map_err(WorldError::Economy)?;
+                (shipment, accounts)
+            }
+            LogisticsCommand::Block { shipment, cause } => {
+                let target = self.logistics_target(shipment)?;
+                let accounts = vec![target.from, target.to];
+                self.economy
+                    .block_shipment(shipment, tick, &cause)
+                    .map_err(WorldError::Economy)?;
+                (shipment, accounts)
+            }
+            LogisticsCommand::Divert {
+                by,
+                shipment,
+                to,
+                evidence,
+                tariff,
+            } => {
+                let from = self.logistics_target(shipment)?.from;
+                ensure(evidence_usable(&evidence, tick), WorldError::InvalidRoute)?;
+                ensure(to != from, WorldError::Economy(EconomyError::SameAccount))?;
+                self.ensure_controls(by, &[from, tariff.payer])?;
+                self.economy
+                    .divert_shipment_with_claims(
+                        shipment,
+                        to,
+                        evidence.route,
+                        tariff,
+                        evidence.claims,
+                        tick,
+                    )
+                    .map_err(WorldError::Economy)?;
+                (shipment, vec![from, to, tariff.payer, tariff.recipient])
+            }
+            LogisticsCommand::ResumeDiverted { shipment, cause } => {
+                let target = self.logistics_target(shipment)?;
+                let accounts = vec![target.from, target.to];
+                self.economy
+                    .resume_diverted(shipment, tick, &cause)
+                    .map_err(WorldError::Economy)?;
+                (shipment, accounts)
+            }
+            LogisticsCommand::Cancel {
+                by,
+                shipment,
+                cause,
+            } => {
+                let target = self.logistics_target(shipment)?;
+                let accounts = vec![target.from, target.to];
+                self.ensure_controls(by, &accounts[..1])?;
+                self.economy
+                    .cancel_shipment(shipment, tick, &cause)
+                    .map_err(WorldError::Economy)?;
+                (shipment, accounts)
+            }
+            LogisticsCommand::Lose { shipment, cause } => {
+                let target = self.logistics_target(shipment)?;
+                let accounts = vec![target.from, target.to];
+                self.economy
+                    .lose_shipment(shipment, tick, &cause)
                     .map_err(WorldError::Economy)?;
                 (shipment, accounts)
             }
@@ -395,6 +508,21 @@ impl World {
             .ok_or(WorldError::Economy(EconomyError::UnknownShipment))?;
         ensure(shipment.contract.is_none(), WorldError::InvalidReference)?;
         Ok(shipment)
+    }
+
+    fn ensure_controls(&self, by: AccountOwner, accounts: &[AccountId]) -> Result<(), WorldError> {
+        for account in accounts {
+            let owner = self
+                .economy
+                .account(*account)
+                .map_err(WorldError::Economy)?
+                .owner;
+            ensure(
+                owner == by && self.logistics_owner_is_active(owner),
+                WorldError::InvalidReference,
+            )?;
+        }
+        Ok(())
     }
 
     // Liveness gates new orders, not the arrival of goods already in transit.
@@ -513,7 +641,7 @@ struct Spec {
     resource: ResourceId,
     quantity: Quantity,
     from: AccountId,
-    to: AccountId,
+    to: Option<AccountId>,
     cause: String,
     operation: &'static str,
     movement: LedgerMovement,
@@ -525,7 +653,7 @@ impl Spec {
             && entry.resource == self.resource
             && entry.quantity == self.quantity
             && entry.from == Some(self.from)
-            && entry.to == Some(self.to)
+            && entry.to == self.to
             && entry.cause == self.cause
             && entry.operation == self.operation
             && entry.movement == self.movement
@@ -628,36 +756,61 @@ impl<'a> Replay<'a> {
                 .is_none_or(|e| e.1 >= tick && e.2 >= after)
     }
 
-    fn route_fits(&self, route: &RouteSummary, resource: ResourceId, quantity: Quantity) -> bool {
+    fn route_fits(
+        &self,
+        route: &RouteSummary,
+        resource: ResourceId,
+        quantity: Quantity,
+        except: Option<ShipmentId>,
+    ) -> bool {
         self.shipments
             .values()
-            .filter(|s| is_active(s.status) && s.route == route.locations && s.resource == resource)
+            .filter(|s| {
+                Some(s.id) != except
+                    && is_active(s.status)
+                    && s.route == route.locations
+                    && s.resource == resource
+            })
             .try_fold(quantity.scaled(), |sum, s| {
-                sum.checked_add(s.quantity.scaled())
+                (s.route_capacity == route.capacity)
+                    .then(|| sum.checked_add(s.quantity.scaled()))
+                    .flatten()
             })
             .is_some_and(|load| load <= route.capacity.scaled())
     }
 
-    fn claims_fit(&self, claims: &[CapacityClaim]) -> bool {
-        claims.iter().all(|claim| {
-            self.world
-                .economy
-                .capacity_pools
-                .get(&claim.pool)
-                .is_some_and(|pool| {
-                    claim.unit_profile == pool.unit_profile
-                        && claim.normalized_quantity > Quantity::ZERO
-                        && self
-                            .shipments
-                            .values()
-                            .filter(|s| is_active(s.status))
-                            .flat_map(|s| &s.capacity_claims)
-                            .filter(|c| c.pool == claim.pool)
-                            .try_fold(claim.normalized_quantity.scaled(), |sum, c| {
-                                sum.checked_add(c.normalized_quantity.scaled())
-                            })
-                            .is_some_and(|total| total <= pool.capacity.scaled())
-                })
+    fn claims_fit(&self, claims: &[CapacityClaim], except: Option<ShipmentId>) -> bool {
+        let pools = &self.world.economy.capacity_pools;
+        // Duplicate claims are allowed when their combined load fits.
+        let mut load = BTreeMap::new();
+        for claim in claims {
+            let valid = claim.normalized_quantity > Quantity::ZERO
+                && pools
+                    .get(&claim.pool)
+                    .is_some_and(|pool| claim.unit_profile == pool.unit_profile);
+            let slot = load.entry(claim.pool).or_insert(0_i64);
+            match slot.checked_add(claim.normalized_quantity.scaled()) {
+                Some(sum) if valid => *slot = sum,
+                _ => return false,
+            }
+        }
+        for held in self
+            .shipments
+            .values()
+            .filter(|s| Some(s.id) != except && is_active(s.status))
+            .flat_map(|s| &s.capacity_claims)
+        {
+            if let Some(slot) = load.get_mut(&held.pool) {
+                match slot.checked_add(held.normalized_quantity.scaled()) {
+                    Some(sum) => *slot = sum,
+                    None => return false,
+                }
+            }
+        }
+        load.iter().all(|(id, sum)| {
+            pools
+                .get(id)
+                .is_some_and(|pool| *sum <= pool.capacity.scaled())
         })
     }
 
@@ -775,19 +928,11 @@ impl<'a> Replay<'a> {
                         && accounts
                             .get(to)
                             .is_some_and(|a| a.location == route.locations.last().copied())
-                        && self.route_fits(route, *resource, *quantity)
-                        && self.claims_fit(&evidence.claims)
+                        && self.route_fits(route, *resource, *quantity, None)
+                        && self.claims_fit(&evidence.claims, None)
                         && self.owner(*from, seq)? == *by
                         && self.owner(tariff.payer, seq)? == *by,
                 )?;
-                let affected_accounts = accounts
-                    .values()
-                    .filter(|a| {
-                        a.location.is_some_and(|l| route.locations.contains(&l))
-                            && created_by(world, a.id, seq)
-                    })
-                    .map(|a| a.id)
-                    .collect();
                 self.shipments.insert(
                     r.shipment,
                     Shipment {
@@ -811,12 +956,7 @@ impl<'a> Replay<'a> {
                         status: ShipmentStatus::InTransit,
                     },
                 );
-                self.exposures.push(RiskExposure {
-                    shipment: r.shipment,
-                    affected_accounts,
-                    risk: route.risk,
-                    realized_loss: false,
-                });
+                self.exposures.push(exposure(world, r.shipment, route, seq));
                 self.last_event.insert(r.shipment, tick);
                 let mut ledger = Vec::new();
                 if tariff.amount != Quantity::ZERO {
@@ -824,7 +964,7 @@ impl<'a> Replay<'a> {
                         resource: tariff.resource,
                         quantity: tariff.amount,
                         from: tariff.payer,
-                        to: tariff.recipient,
+                        to: Some(tariff.recipient),
                         cause: format!("shipment_tariff:{}:0", r.shipment.0),
                         operation: "transfer",
                         movement: LedgerMovement::Transfer,
@@ -834,7 +974,7 @@ impl<'a> Replay<'a> {
                     resource: *resource,
                     quantity: *quantity,
                     from: *from,
-                    to: *from,
+                    to: Some(*from),
                     cause: "shipment_dispatch".into(),
                     operation: "dispatch",
                     movement: LedgerMovement::BucketMovement,
@@ -895,7 +1035,8 @@ impl<'a> Replay<'a> {
                 ship.status = ShipmentStatus::Delivered;
                 let (from, to, resource, quantity) =
                     (ship.from, ship.to, ship.resource, ship.quantity);
-                record_success(&mut self.trust, from, to).ok_or(WorldError::InvalidReceipt)?;
+                record_delivery(&mut self.trust, from, to, true)
+                    .ok_or(WorldError::InvalidReceipt)?;
                 self.last_event.insert(*shipment, tick);
                 Ok(Outcome {
                     accounts: vec![from, to],
@@ -903,7 +1044,7 @@ impl<'a> Replay<'a> {
                         resource,
                         quantity,
                         from,
-                        to,
+                        to: Some(to),
                         cause: "shipment_arrival".into(),
                         operation: "arrival",
                         movement: LedgerMovement::Transfer,
@@ -912,7 +1053,185 @@ impl<'a> Replay<'a> {
                     cause: "shipment_arrived".into(),
                 })
             }
+            LogisticsCommand::Block { shipment, cause } => {
+                let s = self.advance(
+                    r,
+                    *shipment,
+                    &[ShipmentStatus::InTransit],
+                    ShipmentStatus::Blocked,
+                )?;
+                Ok(Outcome {
+                    accounts: vec![s.from, s.to],
+                    ledger: Vec::new(),
+                    kind: ShipmentEventKind::Blocked,
+                    cause: cause.clone(),
+                })
+            }
+            LogisticsCommand::ResumeDiverted { shipment, cause } => {
+                let s = self.advance(
+                    r,
+                    *shipment,
+                    &[ShipmentStatus::Diverted],
+                    ShipmentStatus::InTransit,
+                )?;
+                Ok(Outcome {
+                    accounts: vec![s.from, s.to],
+                    ledger: Vec::new(),
+                    kind: ShipmentEventKind::Resumed,
+                    cause: cause.clone(),
+                })
+            }
+            LogisticsCommand::Cancel {
+                by,
+                shipment,
+                cause,
+            } => {
+                let s = self.advance(r, *shipment, &ACTIVE, ShipmentStatus::Cancelled)?;
+                require(self.owner(s.from, seq)? == *by)?;
+                Ok(Outcome {
+                    accounts: vec![s.from, s.to],
+                    ledger: vec![Spec {
+                        resource: s.resource,
+                        quantity: s.quantity,
+                        from: s.from,
+                        to: Some(s.from),
+                        cause: cause.clone(),
+                        operation: "shipment_cancel",
+                        movement: LedgerMovement::BucketMovement,
+                    }],
+                    kind: ShipmentEventKind::Cancelled,
+                    cause: cause.clone(),
+                })
+            }
+            LogisticsCommand::Lose { shipment, cause } => {
+                let s = self.advance(r, *shipment, &ACTIVE, ShipmentStatus::Lost)?;
+                record_delivery(&mut self.trust, s.from, s.to, false)
+                    .ok_or(WorldError::InvalidReceipt)?;
+                for x in self.exposures.iter_mut().filter(|x| x.shipment == s.id) {
+                    x.realized_loss = true;
+                }
+                Ok(Outcome {
+                    accounts: vec![s.from, s.to],
+                    ledger: vec![Spec {
+                        resource: s.resource,
+                        quantity: s.quantity,
+                        from: s.from,
+                        to: None,
+                        cause: cause.clone(),
+                        operation: "loss",
+                        movement: LedgerMovement::Sink,
+                    }],
+                    kind: ShipmentEventKind::Lost,
+                    cause: cause.clone(),
+                })
+            }
+            LogisticsCommand::Divert {
+                by,
+                shipment,
+                to,
+                evidence,
+                tariff,
+            } => {
+                let route = &evidence.route;
+                let arrival_at = tick
+                    .checked_add(route.duration)
+                    .ok_or(WorldError::InvalidReceipt)?;
+                let last = self.last_event.get(shipment).copied();
+                let old = self
+                    .shipments
+                    .get(shipment)
+                    .ok_or(WorldError::InvalidReceipt)?;
+                require(
+                    r.shipment == *shipment
+                        && old.contract.is_none()
+                        && matches!(
+                            old.status,
+                            ShipmentStatus::InTransit | ShipmentStatus::Blocked
+                        )
+                        && evidence_usable(evidence, tick)
+                        && *to != old.from
+                        && tick >= old.dispatched_at
+                        && last.is_none_or(|at| tick >= at)
+                        && route.locations.len() >= 2
+                        && route.duration > 0
+                        && route.capacity >= old.quantity
+                        && route.risk <= route.maximum_accepted_risk
+                        && route.maximum_accepted_risk <= 1000
+                        && route
+                            .locations
+                            .first()
+                            .is_some_and(|l| old.route.contains(l))
+                        && world
+                            .economy
+                            .accounts
+                            .get(to)
+                            .is_some_and(|a| a.location == route.locations.last().copied())
+                        && self.route_fits(route, old.resource, old.quantity, Some(*shipment))
+                        && self.claims_fit(&evidence.claims, Some(*shipment))
+                        && self.owner(old.from, seq)? == *by
+                        && self.owner(tariff.payer, seq)? == *by,
+                )?;
+                let (from, index) = (old.from, old.tariffs.len());
+                let ship = self
+                    .shipments
+                    .get_mut(shipment)
+                    .ok_or(WorldError::InvalidReceipt)?;
+                ship.to = *to;
+                ship.route = route.locations.clone();
+                ship.arrival_at = arrival_at;
+                ship.route_risk = route.risk;
+                ship.maximum_accepted_risk = route.maximum_accepted_risk;
+                ship.route_capacity = route.capacity;
+                ship.capacity_claims = evidence.claims.clone();
+                ship.tariffs.push(*tariff);
+                ship.status = ShipmentStatus::Diverted;
+                self.exposures.push(exposure(world, *shipment, route, seq));
+                self.last_event.insert(*shipment, tick);
+                let mut ledger = Vec::new();
+                if tariff.amount != Quantity::ZERO {
+                    ledger.push(Spec {
+                        resource: tariff.resource,
+                        quantity: tariff.amount,
+                        from: tariff.payer,
+                        to: Some(tariff.recipient),
+                        cause: format!("shipment_tariff:{}:{index}", shipment.0),
+                        operation: "transfer",
+                        movement: LedgerMovement::Transfer,
+                    });
+                }
+                Ok(Outcome {
+                    accounts: vec![from, *to, tariff.payer, tariff.recipient],
+                    ledger,
+                    kind: ShipmentEventKind::Diverted,
+                    cause: "shipment_diverted".into(),
+                })
+            }
         }
+    }
+
+    fn advance(
+        &mut self,
+        r: &LogisticsReceipt,
+        id: ShipmentId,
+        allowed: &[ShipmentStatus],
+        next: ShipmentStatus,
+    ) -> Result<Shipment, WorldError> {
+        let last = self.last_event.get(&id).copied();
+        let ship = self
+            .shipments
+            .get_mut(&id)
+            .ok_or(WorldError::InvalidReceipt)?;
+        require(
+            r.shipment == id
+                && ship.contract.is_none()
+                && allowed.contains(&ship.status)
+                && r.tick >= ship.dispatched_at
+                && last.is_none_or(|at| r.tick >= at),
+        )?;
+        ship.status = next;
+        let ship = ship.clone();
+        self.last_event.insert(id, r.tick);
+        Ok(ship)
     }
 
     fn finish(self) -> Result<(), WorldError> {
@@ -940,6 +1259,8 @@ impl<'a> Replay<'a> {
                     self.claimed_ledger.contains(id)
                         || !(e.operation == "dispatch"
                             || e.operation == "arrival"
+                            || e.operation == "shipment_cancel"
+                            || e.operation == "loss"
                             || e.cause.starts_with("shipment_"))
                 }),
         )
