@@ -91,6 +91,89 @@ implementation with frozen evidence and retain exact independent phase links.
 No funding production code is applied; the 17-error API RED remains the only
 observed financing test result.
 
+### Voluntary institutional grants: coordinator implementation and review
+
+Coordinator applied and adapted the complete DeepSeek construction in
+`world/finance.rs`, with schema-6 wiring in `world.rs`. Only voluntary Dotation
+is exposed: no unimplemented funding kinds, taxes, budgets or fines are named
+as operational variants. Both organizations authorize their own side using
+canonical World-derived eligibility and the existing `Organization::authorize`
+implementation on frozen organization copies. Registration does not mutate
+Economy or create a spendable budget. Original registration results are retained
+for late exact retries; the current unpaid-period view is derived with checked
+arithmetic and returns `Result<Vec<FundingObligation>, WorldError>`.
+
+Each successful payment transfers one real period from the registered account
+to the institution, never to its judge implicitly. Insufficiency records an
+accepted Deferred attempt with no financial effect and no attempt-counted debt.
+Current owner drift blocks new payment pending explicit reauthorization, but
+does not erase or invalidate the old grant. Original authorizer detention/death
+does not automatically freeze an already authorized standing grant. Governance
+history and payment evidence are bound to independent full-record finance phase
+markers. Consistency is not authentication.
+
+The first actual financing run passed **5 tests**:
+`/tmp/opencode/fde-world-finance-first-run.log`. Coordinator then reproduced a
+historical-owner defect (**0 passed, 1 failed**) where a grant blocked a later
+legitimate merger, and corrected historical validation to use the recorded
+owners rather than requiring today's owners still be distinct:
+`/tmp/opencode/fde-world-finance-owner-drift-red.log`.
+The schema-5 contract presence regression initially failed its old literal
+current-version assertion (6 versus 5); it now explicitly loads a version-5
+snapshot and retains all its presence checks.
+
+Independent read-only review identified the imported-ledger-gap defect.
+Coordinator reproduced it (**0 passed, 1 failed**) and removed the unjustified
+`boundary + 1` ID-density requirement. Live payment still appends exactly one
+entry; ingress requires the claimed entry to be the sole actual ledger row
+between the recorded boundary and claim, allowing unused ID gaps without
+allowing intervening unrelated entries:
+`/tmp/opencode/fde-world-finance-ledger-gap-red.log`.
+
+Two further cross-reference regressions each failed **0 passed, 1 failed**:
+unknown people in frozen eligibility and in ignored authorization ballots.
+Historical consent/request references are now checked without substituting
+today's life/custody status for the preserved authorization evidence:
+`/tmp/opencode/fde-world-finance-consent-reference-red.log`,
+`/tmp/opencode/fde-world-finance-ballot-reference-red.log`.
+The expanded run before the final ballot guard passed **12 financing tests**,
+including actual refund-then-settle, preserved merger history, authorizer
+unavailability, ingress forgeries with matching phase copies, and ledger gaps:
+`/tmp/opencode/fde-world-finance-regressions-green.log`.
+
+Complete verification (including the final thirteenth financing test) is running
+with one build job in background command `sh_17299d2b4001zIwVFk0KowK4Eo`.
+Evidence destinations:
+`/tmp/opencode/fde-world-finance-final-verify.log`,
+`/tmp/opencode/fde-world-finance-final-release.log`,
+`/tmp/opencode/fde-world-finance-final.sha256`.
+No final green count, commit or financing acceptance is claimed yet.
+
+The complete coordinator verification has now finished: **638 workspace tests,
+608 core-only tests and 97 selected release tests passed**, including **13
+financing tests** and all prior composed-contract/logistics compatibility
+targets. Formatting, strict all-target Clippy and the transitive dependency
+boundary audit also passed. All four frozen source/test checksums matched the
+evidence destinations above. No completed verification was rerun to replace
+missing evidence; the background command returned its observed results.
+
+Coordinator accepts the bounded voluntary Dotation slice, not the full financing
+addendum or G08. It introduces no second wallet, grants no legal competence and
+does not implement bank credit, inflation, mandatory tax, fines or budget
+earmarks. The original specification and manifests remain unchanged. The next
+financing work is explicit budget authorization and reservation-backed spending,
+with remaining FIN/INT obligations visible below. Publication is not authorized
+by this packet; commits remain local.
+
+P1 limits remain explicit: deferred historical availability is a preserved
+phase-bound witness, not a full independent replay of every historical balance;
+owner-change reauthorization and automatic cancellation are not implemented;
+frozen consent snapshots have storage cost. Mandatory funding, budget/earmark
+execution, service remuneration, fine distribution, complete FIN/INT acceptance,
+remaining contract commands, E08/I07 behavior and the integrated scenario remain
+open before demonstration. No original specification, manifest or invariant was
+changed by the grant slice. G08/G07 acceptance remains unchanged.
+
 ## Composed remote-contract test packet after `5bc10ef`
 
 ### Coordinator verification: first composed contract vertical
