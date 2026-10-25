@@ -24,6 +24,7 @@ mod conflicts;
 mod groups;
 mod legal;
 mod lifecycle;
+mod logistics;
 mod movement;
 mod native;
 mod operations;
@@ -37,6 +38,8 @@ pub use groups::{InternalGroupFormationRequest, InternalGroupReceipt};
 use legal::StatusStore;
 pub use legal::{LifeChange, StatusObservation};
 pub use lifecycle::{LifecycleJournalEntry, LifecycleOperation, LifecyclePolicy, LifecycleRequest};
+use logistics::LogisticsStore;
+pub use logistics::{LogisticsCommand, LogisticsInput, LogisticsReceipt, RouteEvidence};
 use movement::MovementStore;
 pub use movement::{
     CurrentPosition, JourneyStatus, MovementAuthority, PositionEvent, PositionEventKind,
@@ -127,6 +130,7 @@ pub struct World {
     operation_receipts: Vec<OperationReceipt>,
     capability_observations: Vec<CapabilityObservation>,
     conflict_receipts: Vec<ConflictReceipt>,
+    logistics: LogisticsStore,
 }
 
 #[derive(Deserialize)]
@@ -166,6 +170,14 @@ struct WorldWire {
     capability_observations: Vec<CapabilityObservation>,
     #[serde(default)]
     conflict_receipts: Vec<ConflictReceipt>,
+    #[serde(default, deserialize_with = "explicit_logistics")]
+    logistics: Option<LogisticsStore>,
+}
+
+fn explicit_logistics<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<LogisticsStore>, D::Error> {
+    LogisticsStore::deserialize(deserializer).map(Some)
 }
 
 /// Preserve field presence only at ingress so legacy defaults cannot erase
@@ -271,6 +283,14 @@ impl<'de> Deserialize<'de> for World {
         let has_asset_bootstrap = wire.asset_bootstrap.is_some();
         let assets = wire.assets.unwrap_or_default();
         let asset_bootstrap = wire.asset_bootstrap.unwrap_or_default();
+        if schema_version == Self::SCHEMA_VERSION && wire.logistics.is_none() {
+            return Err(serde::de::Error::custom(
+                "schema 4 requires logistics bootstrap and receipts",
+            ));
+        }
+        let logistics = wire.logistics.unwrap_or_else(|| {
+            LogisticsStore::bootstrap(&wire.economy, wire.tick, wire.rules_revision)
+        });
         let mut world = Self {
             schema_version,
             tick: wire.tick,
@@ -300,6 +320,7 @@ impl<'de> Deserialize<'de> for World {
             operation_receipts: wire.operation_receipts,
             capability_observations: wire.capability_observations,
             conflict_receipts: wire.conflict_receipts,
+            logistics,
         };
         if world.schema_version == 1 {
             world
@@ -324,13 +345,15 @@ impl<'de> Deserialize<'de> for World {
             }
             world.assets = AssetRegistry::new();
             world.asset_bootstrap = AssetRegistry::new();
-            world.schema_version = Self::SCHEMA_VERSION;
-        } else if world.schema_version == Self::SCHEMA_VERSION
+        } else if matches!(schema_version, 3 | Self::SCHEMA_VERSION)
             && (!has_assets || !has_asset_bootstrap)
         {
             return Err(serde::de::Error::custom(
-                "schema 3 requires asset registry and bootstrap witness",
+                "schema 3 and later require asset registry and bootstrap witness",
             ));
+        }
+        if matches!(schema_version, 1..=3) {
+            world.schema_version = Self::SCHEMA_VERSION;
         }
         world.validate().map_err(serde::de::Error::custom)?;
         Ok(world)
@@ -338,7 +361,7 @@ impl<'de> Deserialize<'de> for World {
 }
 
 impl World {
-    pub const SCHEMA_VERSION: u32 = 3;
+    pub const SCHEMA_VERSION: u32 = 4;
 
     pub fn new(
         tick: Tick,
@@ -373,6 +396,7 @@ impl World {
         assets: AssetRegistry,
     ) -> Result<Self, WorldError> {
         let asset_bootstrap = assets.clone();
+        let logistics = LogisticsStore::bootstrap(&economy, tick, 1);
         let mut world = Self {
             schema_version: Self::SCHEMA_VERSION,
             tick,
@@ -402,6 +426,7 @@ impl World {
             operation_receipts: Vec::new(),
             capability_observations: Vec::new(),
             conflict_receipts: Vec::new(),
+            logistics,
         };
         world.refresh_resources()?;
         world.initialize_case_authority_history()?;
@@ -581,6 +606,7 @@ impl World {
         self.validate_operations()?;
         self.validate_operation_receipts()?;
         self.validate_conflict_receipts()?;
+        self.validate_logistics()?;
         self.validate_actions()
     }
 

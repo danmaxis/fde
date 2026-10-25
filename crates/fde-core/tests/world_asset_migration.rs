@@ -82,7 +82,7 @@ fn schema_two_legal_history_migrates_without_rewriting_legal_evidence() {
     assert_eq!(upgraded.economy(), original.economy());
     assert_eq!(
         serde_json::to_value(&upgraded).unwrap()["schema_version"],
-        3
+        World::SCHEMA_VERSION
     );
     upgraded.validate().unwrap();
 }
@@ -101,8 +101,12 @@ fn legacy_unmapped_labels_are_rejected_instead_of_dropped_or_parsed() {
 
 #[test]
 fn schema_three_requires_registry_and_bootstrap_fields_even_when_empty() {
-    let original = serde_json::to_value(legal_world()).unwrap();
+    // Keep this a schema-3 regression after later schema upgrades.
+    let mut original = serde_json::to_value(legal_world()).unwrap();
+    original["schema_version"] = serde_json::json!(3);
+    original.as_object_mut().unwrap().remove("logistics");
     assert_eq!(original["schema_version"], 3);
+    serde_json::from_value::<World>(original.clone()).unwrap();
     for removed in [
         vec!["assets"],
         vec!["asset_bootstrap"],
