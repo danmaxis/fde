@@ -55,7 +55,7 @@ impl ContractReplayState {
 struct ContractOutcome {
     accounts: Vec<AccountId>,
     ledger: Vec<Spec>,
-    event: Option<(ShipmentId, ShipmentEventKind, &'static str)>,
+    event: Option<(ShipmentId, ShipmentEventKind, String)>,
     events: Vec<ContractEvent>,
 }
 
@@ -442,7 +442,7 @@ impl<'a> Replay<'a> {
                     event: Some((
                         shipment,
                         ShipmentEventKind::Dispatched,
-                        "shipment_dispatched",
+                        "shipment_dispatched".to_owned(),
                     )),
                     events: vec![],
                 })
@@ -530,7 +530,11 @@ impl<'a> Replay<'a> {
                             movement: LedgerMovement::Transfer,
                         },
                     ],
-                    event: Some((*shipment, ShipmentEventKind::Arrived, "shipment_arrived")),
+                    event: Some((
+                        *shipment,
+                        ShipmentEventKind::Arrived,
+                        "shipment_arrived".to_owned(),
+                    )),
                     events: vec![ContractEvent {
                         contract: id,
                         tick,
@@ -540,7 +544,196 @@ impl<'a> Replay<'a> {
                     }],
                 })
             }
+            ContractCommand::Block { shipment, cause } => {
+                let t = self.interrupted(r, *shipment, &[ShipmentStatus::InTransit])?;
+                self.set_status(t.ship.id, ShipmentStatus::Blocked, tick)?;
+                Ok(self.stopped(&t, ShipmentEventKind::Blocked, cause.clone()))
+            }
+            ContractCommand::Delay {
+                shipment,
+                new_arrival,
+                cause,
+            } => {
+                let t = self.interrupted(
+                    r,
+                    *shipment,
+                    &[ShipmentStatus::InTransit, ShipmentStatus::Blocked],
+                )?;
+                require(*new_arrival > t.ship.arrival_at && *new_arrival > tick)?;
+                self.shipments
+                    .get_mut(shipment)
+                    .ok_or(WorldError::InvalidReceipt)?
+                    .arrival_at = *new_arrival;
+                self.set_status(t.ship.id, ShipmentStatus::InTransit, tick)?;
+                Ok(self.stopped(&t, ShipmentEventKind::Delayed, cause.clone()))
+            }
+            ContractCommand::CancelShipment {
+                by,
+                shipment,
+                cause,
+            } => {
+                let t = self.interrupted(r, *shipment, &ACTIVE)?;
+                require(self.owner(t.ship.from, seq)? == *by)?;
+                self.failed(&t, ShipmentStatus::Cancelled, cause.clone(), tick, true)
+            }
+            ContractCommand::Lose { shipment, cause } => {
+                let t = self.interrupted(r, *shipment, &ACTIVE)?;
+                self.failed(&t, ShipmentStatus::Lost, cause.clone(), tick, false)
+            }
         }
+    }
+
+    /// Capture the exact escrow before replay consumes it.
+    fn interrupted(
+        &self,
+        r: &ContractReceipt,
+        shipment: ShipmentId,
+        allowed: &[ShipmentStatus],
+    ) -> Result<Interruption, WorldError> {
+        let ship = self
+            .shipments
+            .get(&shipment)
+            .cloned()
+            .ok_or(WorldError::InvalidReceipt)?;
+        let contract = ship.contract.ok_or(WorldError::InvalidReceipt)?;
+        let escrow_id = ship.escrow_reservation.ok_or(WorldError::InvalidReceipt)?;
+        let count = ship
+            .contract_period_count
+            .ok_or(WorldError::InvalidReceipt)?;
+        let period = ship.contract_period.ok_or(WorldError::InvalidReceipt)?;
+        let consumes = matches!(
+            r.input.command,
+            ContractCommand::CancelShipment { .. } | ContractCommand::Lose { .. }
+        );
+        require(if consumes {
+            r.reservation_ids == [escrow_id]
+        } else {
+            r.reservation_ids.is_empty()
+        })?;
+        let state = self.contract_state.contracts.get(&contract);
+        require(
+            r.contract == Some(contract)
+                && r.shipment == Some(shipment)
+                && allowed.contains(&ship.status)
+                && state.is_some_and(|s| {
+                    s.pending_shipment == Some(shipment)
+                        && s.payment_reservation == Some(escrow_id)
+                        && s.active
+                })
+                && r.tick >= ship.dispatched_at
+                && self
+                    .last_event
+                    .get(&shipment)
+                    .is_none_or(|at| r.tick >= *at),
+        )?;
+        let escrow = self
+            .contract_state
+            .reservations
+            .get(&escrow_id)
+            .cloned()
+            .ok_or(WorldError::InvalidReceipt)?;
+        Ok(Interruption {
+            ship,
+            escrow,
+            period,
+            count,
+        })
+    }
+
+    fn stopped(&self, t: &Interruption, kind: ShipmentEventKind, cause: String) -> ContractOutcome {
+        ContractOutcome {
+            accounts: vec![t.ship.from, t.ship.to, t.escrow.account],
+            ledger: vec![],
+            event: Some((t.ship.id, kind, cause)),
+            events: vec![],
+        }
+    }
+
+    fn failed(
+        &mut self,
+        t: &Interruption,
+        status: ShipmentStatus,
+        cause: String,
+        tick: Tick,
+        returned: bool,
+    ) -> Result<ContractOutcome, WorldError> {
+        let contract = t.ship.contract.ok_or(WorldError::InvalidReceipt)?;
+        self.set_status(t.ship.id, status, tick)?;
+        let (kind, to, operation) = if returned {
+            (
+                ShipmentEventKind::Cancelled,
+                Some(t.ship.from),
+                "shipment_cancel",
+            )
+        } else {
+            record_delivery(&mut self.trust, t.ship.from, t.ship.to, false)
+                .ok_or(WorldError::InvalidReceipt)?;
+            for x in self
+                .exposures
+                .iter_mut()
+                .filter(|x| x.shipment == t.ship.id)
+            {
+                x.realized_loss = true;
+            }
+            (ShipmentEventKind::Lost, None, "loss")
+        };
+        let entry = Spec {
+            resource: t.ship.resource,
+            quantity: t.ship.quantity,
+            from: t.ship.from,
+            to,
+            cause: cause.clone(),
+            operation,
+            movement: if returned {
+                LedgerMovement::BucketMovement
+            } else {
+                LedgerMovement::Sink
+            },
+        };
+        let hold = self.contract_state.remove(t.escrow.id)?;
+        require(hold == t.escrow && t.ship.escrow_reservation == Some(hold.id))?;
+        let state = self
+            .contract_state
+            .contracts
+            .get_mut(&contract)
+            .ok_or(WorldError::InvalidReceipt)?;
+        let next = t
+            .ship
+            .dispatched_at
+            .get()
+            .checked_div(state.period_ticks)
+            .and_then(|period| period.checked_add(1))
+            .ok_or(WorldError::Overflow)?;
+        state.pending_shipment = None;
+        state.payment_reservation = None;
+        state.next_period = next;
+        state.arrears = t.count;
+        Ok(ContractOutcome {
+            accounts: vec![t.ship.from, t.ship.to, t.escrow.account],
+            ledger: vec![entry, hold_spec(&hold, "release")],
+            event: Some((t.ship.id, kind, cause.clone())),
+            events: vec![ContractEvent {
+                contract,
+                tick,
+                period: t.period,
+                kind: ContractEventKind::Arrears,
+                cause,
+            }],
+        })
+    }
+
+    fn set_status(
+        &mut self,
+        shipment: ShipmentId,
+        status: ShipmentStatus,
+        tick: Tick,
+    ) -> Result<(), WorldError> {
+        self.shipments
+            .get_mut(&shipment)
+            .ok_or(WorldError::InvalidReceipt)?
+            .status = status;
+        self.last_event.insert(shipment, tick);
+        Ok(())
     }
 
     pub(super) fn finish_contracts(&self) -> Result<(), WorldError> {
@@ -564,4 +757,11 @@ impl<'a> Replay<'a> {
                 }),
         )
     }
+}
+
+struct Interruption {
+    ship: Shipment,
+    escrow: Reservation,
+    period: u64,
+    count: u64,
 }

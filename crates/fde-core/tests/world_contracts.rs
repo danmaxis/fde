@@ -658,3 +658,323 @@ fn same_tick_merge_preserves_contract_receipts_and_later_settlement() {
         w
     );
 }
+
+#[test]
+fn contract_block_and_delay_preserve_escrow_until_the_actual_arrival() {
+    let mut w = world();
+    let contract = w.apply_contract(create()).unwrap().contract.unwrap();
+    w.set_tick(Tick::new(10)).unwrap();
+    let shipment = w
+        .apply_contract(dispatch(10, contract, evidence()))
+        .unwrap()
+        .shipment
+        .unwrap();
+    w.set_tick(Tick::new(11)).unwrap();
+    let blocked = w
+        .apply_contract(input(
+            "block",
+            11,
+            ContractCommand::Block {
+                shipment,
+                cause: "landslide".into(),
+            },
+        ))
+        .unwrap();
+    assert!(blocked.ledger_ids.is_empty() && blocked.reservation_ids.is_empty());
+    assert_eq!(blocked.shipment_events.len(), 1);
+    assert_eq!(blocked.contract_event_count, 0);
+    assert_eq!(balance(&w, ESCROW, MONEY), (1, 1, 0));
+    w.set_tick(Tick::new(14)).unwrap();
+    let before = w.clone();
+    assert!(
+        w.apply_contract(input(
+            "blocked-arrival",
+            14,
+            ContractCommand::Arrive { shipment }
+        ))
+        .is_err()
+    );
+    assert_eq!(w, before);
+    let delayed = w
+        .apply_contract(input(
+            "delay",
+            14,
+            ContractCommand::Delay {
+                shipment,
+                new_arrival: Tick::new(18),
+                cause: "reopened".into(),
+            },
+        ))
+        .unwrap();
+    assert!(delayed.ledger_ids.is_empty());
+    w.set_tick(Tick::new(17)).unwrap();
+    let before = w.clone();
+    assert!(
+        w.apply_contract(input(
+            "early-arrival",
+            17,
+            ContractCommand::Arrive { shipment }
+        ))
+        .is_err()
+    );
+    assert_eq!(w, before);
+    w.set_tick(Tick::new(18)).unwrap();
+    assert_eq!(w.due_contract_arrivals(), vec![shipment]);
+    let arrival = w
+        .apply_contract(input("arrive", 18, ContractCommand::Arrive { shipment }))
+        .unwrap();
+    assert_eq!(arrival.ledger_ids.len(), 2);
+    assert_eq!(balance(&w, CUSTOMER, FOOD), (1, 0, 0));
+    assert_eq!(
+        serde_json::from_value::<World>(serde_json::to_value(&w).unwrap()).unwrap(),
+        w
+    );
+}
+
+#[test]
+fn contract_cancellation_returns_cargo_and_escrow_then_pays_catchup_once() {
+    use fde_core::economy::ContractEventKind;
+    let mut w = world();
+    let contract = w.apply_contract(create()).unwrap().contract.unwrap();
+    w.set_tick(Tick::new(10)).unwrap();
+    let dispatched = w
+        .apply_contract(dispatch(10, contract, evidence()))
+        .unwrap();
+    let shipment = dispatched.shipment.unwrap();
+    w.set_tick(Tick::new(11)).unwrap();
+    let cancel = input(
+        "cancel",
+        11,
+        ContractCommand::CancelShipment {
+            by: AccountOwner::Organization(OrganizationId(1)),
+            shipment,
+            cause: "recalled".into(),
+        },
+    );
+    let ledger_start = w.economy().ledger.len();
+    let receipt = w.apply_contract(cancel.clone()).unwrap();
+    let tail = &w.economy().ledger[ledger_start..];
+    assert_eq!(
+        receipt.ledger_ids,
+        tail.iter().map(|entry| entry.id).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        tail.iter()
+            .map(|entry| entry.operation.as_str())
+            .collect::<Vec<_>>(),
+        ["shipment_cancel", "release"]
+    );
+    assert_eq!(receipt.reservation_ids, dispatched.reservation_ids);
+    assert_eq!(receipt.contract_event_count, 1);
+    assert_eq!(balance(&w, PROVIDER, FOOD), (4, 0, 0));
+    assert_eq!(balance(&w, ESCROW, MONEY), (2, 0, 0));
+    assert_eq!(balance(&w, PROVIDER, MONEY), (0, 0, 0));
+    let state = &w.economy().contracts[&contract];
+    assert_eq!((state.arrears, state.next_period), (1, 2));
+    assert!(state.active && state.pending_shipment.is_none());
+    assert_eq!(
+        w.economy().contract_events.last().unwrap().kind,
+        ContractEventKind::Arrears
+    );
+    w.set_tick(Tick::new(12)).unwrap();
+    let before = w.clone();
+    assert_eq!(w.apply_contract(cancel), Ok(receipt));
+    assert_eq!(w, before);
+    assert!(
+        w.apply_contract(input(
+            "terminal-block",
+            12,
+            ContractCommand::Block {
+                shipment,
+                cause: "again".into(),
+            }
+        ))
+        .is_err()
+    );
+    assert_eq!(w, before);
+    w.set_tick(Tick::new(20)).unwrap();
+    let mut catchup = dispatch(20, contract, evidence());
+    catchup.input_id = "catchup".into();
+    let second = w.apply_contract(catchup).unwrap().shipment.unwrap();
+    assert_eq!(w.economy().shipments[&second].quantity, q(2));
+    assert_eq!(balance(&w, ESCROW, MONEY), (0, 2, 0));
+    w.set_tick(Tick::new(24)).unwrap();
+    w.apply_contract(input(
+        "arrive",
+        24,
+        ContractCommand::Arrive { shipment: second },
+    ))
+    .unwrap();
+    assert_eq!(balance(&w, CUSTOMER, FOOD), (2, 0, 0));
+    assert_eq!(balance(&w, PROVIDER, MONEY), (2, 0, 0));
+    assert_eq!(balance(&w, ESCROW, MONEY), (0, 0, 0));
+    let state = &w.economy().contracts[&contract];
+    assert_eq!((state.arrears, state.next_period), (0, 3));
+    assert_eq!(
+        serde_json::from_value::<World>(serde_json::to_value(&w).unwrap()).unwrap(),
+        w
+    );
+}
+
+#[test]
+fn contract_loss_sinks_goods_releases_escrow_and_checks_source_control_for_cancellation() {
+    use fde_core::economy::{ContractEventKind, LedgerMovement};
+    let mut w = world();
+    let contract = w.apply_contract(create()).unwrap().contract.unwrap();
+    w.set_tick(Tick::new(10)).unwrap();
+    let dispatched = w
+        .apply_contract(dispatch(10, contract, evidence()))
+        .unwrap();
+    let shipment = dispatched.shipment.unwrap();
+    let before = w.clone();
+    assert!(
+        w.apply_contract(input(
+            "wrong-owner",
+            10,
+            ContractCommand::CancelShipment {
+                by: AccountOwner::Organization(OrganizationId(2)),
+                shipment,
+                cause: "mine".into(),
+            }
+        ))
+        .is_err()
+    );
+    assert_eq!(w, before);
+    let start = w.economy().ledger.len();
+    let receipt = w
+        .apply_contract(input(
+            "loss",
+            10,
+            ContractCommand::Lose {
+                shipment,
+                cause: "bandits".into(),
+            },
+        ))
+        .unwrap();
+    let entries = &w.economy().ledger[start..];
+    assert_eq!(
+        receipt.ledger_ids,
+        entries.iter().map(|entry| entry.id).collect::<Vec<_>>()
+    );
+    assert_eq!(receipt.reservation_ids, dispatched.reservation_ids);
+    assert_eq!(entries.len(), 2);
+    assert_eq!(
+        (
+            entries[0].operation.as_str(),
+            entries[0].movement,
+            entries[0].to
+        ),
+        ("loss", LedgerMovement::Sink, None)
+    );
+    assert_eq!(entries[1].operation, "release");
+    assert_eq!(balance(&w, PROVIDER, FOOD), (3, 0, 0));
+    assert_eq!(balance(&w, ESCROW, MONEY), (2, 0, 0));
+    assert_eq!(w.economy().delivery_trust(PROVIDER, CUSTOMER), Some(0));
+    assert!(w.economy().risk_exposures[0].realized_loss);
+    assert_eq!(
+        w.economy().contract_events.last().unwrap().kind,
+        ContractEventKind::Arrears
+    );
+    assert_eq!(
+        serde_json::from_value::<World>(serde_json::to_value(&w).unwrap()).unwrap(),
+        w
+    );
+}
+
+#[test]
+fn interruption_receipt_must_witness_exactly_the_reservations_it_consumes() {
+    let mut w = world();
+    let contract = w.apply_contract(create()).unwrap().contract.unwrap();
+    w.set_tick(Tick::new(10)).unwrap();
+    let shipment = w
+        .apply_contract(dispatch(10, contract, evidence()))
+        .unwrap()
+        .shipment
+        .unwrap();
+    let receipt = w
+        .apply_contract(input(
+            "cancel",
+            10,
+            ContractCommand::CancelShipment {
+                by: AccountOwner::Organization(OrganizationId(1)),
+                shipment,
+                cause: "recalled".into(),
+            },
+        ))
+        .unwrap();
+    assert_eq!(receipt.reservation_ids.len(), 1);
+    let mut forged = serde_json::to_value(&w).unwrap();
+    forged["contract_journal"]["receipts"][2]["reservation_ids"] = serde_json::json!([]);
+    // Even a matching copied phase cannot excuse a semantically false witness.
+    let marker = &mut forged["institutions"]["history"][receipt.phase_history_index];
+    // Preserve the typed marker's field order when changing the copied witness.
+    let honest_marker = w.institutions().history[receipt.phase_history_index].as_str();
+    let original_ids = serde_json::to_string(&receipt.reservation_ids).unwrap();
+    *marker = serde_json::json!(honest_marker.replace(
+        &format!("\"reservation_ids\":{original_ids}"),
+        "\"reservation_ids\":[]",
+    ));
+    assert!(serde_json::from_value::<World>(forged).is_err());
+}
+
+#[test]
+fn every_contract_interruption_rejects_ordinary_cargo_atomically() {
+    use fde_core::{
+        economy::TariffSettlement,
+        world::{LogisticsCommand, LogisticsInput},
+    };
+    let mut w = world();
+    let shipment = w
+        .apply_logistics(LogisticsInput {
+            input_id: "ordinary".into(),
+            observed_at: Tick::ZERO,
+            source: "host".into(),
+            proof: "plain".into(),
+            command: LogisticsCommand::Dispatch {
+                by: AccountOwner::Organization(OrganizationId(1)),
+                from: PROVIDER,
+                to: CUSTOMER,
+                resource: FOOD,
+                quantity: q(1),
+                evidence: evidence(),
+                tariff: TariffSettlement {
+                    payer: PROVIDER,
+                    recipient: ESCROW,
+                    resource: MONEY,
+                    amount: Quantity::ZERO,
+                },
+            },
+        })
+        .unwrap()
+        .shipment;
+    let before = w.clone();
+    for (i, command) in [
+        ContractCommand::Block {
+            shipment,
+            cause: "blocked".into(),
+        },
+        ContractCommand::Delay {
+            shipment,
+            new_arrival: Tick::new(8),
+            cause: "late".into(),
+        },
+        ContractCommand::Lose {
+            shipment,
+            cause: "lost".into(),
+        },
+        ContractCommand::CancelShipment {
+            by: AccountOwner::Organization(OrganizationId(1)),
+            shipment,
+            cause: "recalled".into(),
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(
+            w.apply_contract(input(&format!("reject-{i}"), 0, command))
+                .is_err()
+        );
+        assert_eq!(w, before);
+    }
+}

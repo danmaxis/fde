@@ -50,10 +50,37 @@ pub(super) fn contract_phase_marker(r: &ContractReceipt) -> Result<String, World
         .map_err(|_| WorldError::InvalidReceipt)
 }
 
+type ContractTail = (
+    Option<ContractId>,
+    Option<ShipmentId>,
+    Vec<AccountId>,
+    Vec<ReservationId>,
+);
+
+struct ContractTarget {
+    contract: ContractId,
+    from: AccountId,
+    accounts: Vec<AccountId>,
+    escrow: ReservationId,
+}
+
+impl ContractTarget {
+    fn tail(self, shipment: ShipmentId, holds: Vec<ReservationId>) -> ContractTail {
+        (Some(self.contract), Some(shipment), self.accounts, holds)
+    }
+}
+
 pub(super) fn contract_input_shape_ok(input: &ContractInput) -> bool {
     [&input.input_id, &input.source, &input.proof]
         .into_iter()
         .all(|text| well_formed(text))
+        && match &input.command {
+            ContractCommand::Block { cause, .. }
+            | ContractCommand::Delay { cause, .. }
+            | ContractCommand::CancelShipment { cause, .. }
+            | ContractCommand::Lose { cause, .. } => well_formed(cause),
+            _ => true,
+        }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -78,6 +105,24 @@ pub enum ContractCommand {
     },
     Arrive {
         shipment: ShipmentId,
+    },
+    Block {
+        shipment: ShipmentId,
+        cause: String,
+    },
+    Delay {
+        shipment: ShipmentId,
+        new_arrival: Tick,
+        cause: String,
+    },
+    CancelShipment {
+        by: AccountOwner,
+        shipment: ShipmentId,
+        cause: String,
+    },
+    Lose {
+        shipment: ShipmentId,
+        cause: String,
     },
 }
 
@@ -161,6 +206,31 @@ impl ContractStore {
 impl World {
     pub fn contract_receipts(&self) -> &[ContractReceipt] {
         &self.contract_journal.receipts
+    }
+
+    fn contract_target(&self, shipment: ShipmentId) -> Result<ContractTarget, WorldError> {
+        const MISSING: WorldError = WorldError::InvalidReference;
+        let economy = &self.economy;
+        let ship = economy
+            .shipments
+            .get(&shipment)
+            .ok_or(WorldError::Economy(EconomyError::UnknownShipment))?;
+        let escrow = ship.escrow_reservation.ok_or(MISSING)?;
+        let bound = economy
+            .contracts
+            .get(&ship.contract.ok_or(MISSING)?)
+            .ok_or(MISSING)?;
+        ensure(
+            bound.pending_shipment == Some(shipment) && bound.payment_reservation == Some(escrow),
+            WorldError::Economy(EconomyError::InvalidState),
+        )?;
+        let payer = economy.reservations.get(&escrow).ok_or(MISSING)?.account;
+        Ok(ContractTarget {
+            contract: bound.id,
+            from: ship.from,
+            accounts: vec![ship.from, ship.to, payer],
+            escrow,
+        })
     }
 
     /// Remote contracts due for dispatch. This query does not reserve capacity.
@@ -352,6 +422,45 @@ impl World {
                     .arrive(shipment, tick)
                     .map_err(WorldError::Economy)?;
                 (contract, Some(shipment), accounts, vec![escrow])
+            }
+            ContractCommand::Block { shipment, cause } => {
+                let target = self.contract_target(shipment)?;
+                self.economy
+                    .block_shipment(shipment, tick, &cause)
+                    .map_err(WorldError::Economy)?;
+                target.tail(shipment, vec![])
+            }
+            ContractCommand::Delay {
+                shipment,
+                new_arrival,
+                cause,
+            } => {
+                let target = self.contract_target(shipment)?;
+                self.economy
+                    .delay_shipment(shipment, new_arrival, tick, &cause)
+                    .map_err(WorldError::Economy)?;
+                target.tail(shipment, vec![])
+            }
+            ContractCommand::CancelShipment {
+                by,
+                shipment,
+                cause,
+            } => {
+                let target = self.contract_target(shipment)?;
+                self.ensure_controls(by, &[target.from])?;
+                let escrow = vec![target.escrow];
+                self.economy
+                    .cancel_shipment(shipment, tick, &cause)
+                    .map_err(WorldError::Economy)?;
+                target.tail(shipment, escrow)
+            }
+            ContractCommand::Lose { shipment, cause } => {
+                let target = self.contract_target(shipment)?;
+                let escrow = vec![target.escrow];
+                self.economy
+                    .lose_shipment(shipment, tick, &cause)
+                    .map_err(WorldError::Economy)?;
+                target.tail(shipment, escrow)
             }
         };
         let mut parties = BTreeMap::new();
