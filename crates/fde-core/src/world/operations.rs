@@ -241,24 +241,31 @@ impl World {
             .collect()
     }
 
-    fn eligible_personnel(&self, organization: OrganizationId) -> u32 {
+    /// Live, idle members before anonymous legal-case reservations.
+    pub(super) fn idle_personnel(&self, organization: OrganizationId) -> u64 {
         let Some(org) = self.institutions.organizations.get(&organization) else {
             return 0;
         };
         let members: BTreeSet<PersonId> = org
             .members
             .iter()
-            .filter(|member| member.left.is_none())
+            .filter(|member| member.left.is_none() && member.joined <= self.tick)
             .map(|member| member.person)
             .collect();
         let occupied = self.occupied_people();
-        let count = members
+        members
             .iter()
             .filter(|id| !occupied.contains(id) && self.person_is_idle(**id))
             .filter_map(|id| self.people.get(id))
             .filter(|person| Self::person_is_free(person))
-            .count();
-        u32::try_from(count).unwrap_or(u32::MAX)
+            .count() as u64
+    }
+
+    fn eligible_personnel(&self, organization: OrganizationId) -> u32 {
+        let free = self
+            .idle_personnel(organization)
+            .saturating_sub(self.legal_slots(organization, None, None));
+        u32::try_from(free).unwrap_or(u32::MAX)
     }
 
     fn role_capacity(&self, organization: OrganizationId, wanted: AssetRole) -> u32 {

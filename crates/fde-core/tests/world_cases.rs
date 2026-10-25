@@ -2563,3 +2563,374 @@ fn legal_case_advancement_rejects_staff_occupied_by_an_active_operation() {
     );
     world.validate().unwrap();
 }
+#[test]
+fn operation_admission_rejects_court_members_held_by_an_investigating_case() {
+    use fde_core::world::{
+        Bottleneck, OperationAssessmentRequest, OperationRequest, OperationTemplate,
+        OperationalConfig,
+    };
+
+    let (mut world, _) = fixture(LegalProfile::default(), 1, 0);
+    world
+        .configure_operations(OperationalConfig {
+            templates: vec![OperationTemplate {
+                id: 1,
+                name: "Court escort".into(),
+                competency: Competency::ExecuteOrder,
+                jurisdiction: "district".into(),
+                per_operation: vec![],
+                personnel: 2,
+                vehicles: 0,
+                facilities: 0,
+                duration: 3,
+                required_capabilities: vec![],
+            }],
+            asset_roles: vec![],
+            schedule_slots: vec![],
+        })
+        .unwrap();
+    let personnel_limit = |world: &World| {
+        world
+            .assess_operation(&OperationAssessmentRequest {
+                template: 1,
+                organization: COURT,
+                accounts: vec![],
+            })
+            .unwrap()
+            .limits
+            .iter()
+            .find(|(bottleneck, _)| *bottleneck == Bottleneck::Personnel)
+            .map(|(_, limit)| *limit)
+    };
+    let escort_all = || OperationRequest {
+        input_id: 1,
+        template: 1,
+        organization: COURT,
+        count: 1,
+        accounts: vec![],
+        personnel: vec![PersonId(1), PersonId(2)],
+        assets: vec![],
+        tick: Tick::ZERO,
+    };
+
+    world.enqueue_case(case("held-staff")).unwrap();
+    world
+        .transition_case("held-staff", CaseStage::Reported, COURT)
+        .unwrap();
+    assert_eq!(personnel_limit(&world), Some(1), "no case holds staff yet");
+    world
+        .transition_case("held-staff", CaseStage::Investigating, COURT)
+        .unwrap();
+    assert_eq!(
+        personnel_limit(&world),
+        Some(0),
+        "assessment must subtract the occupied legal slot"
+    );
+    let before = world.clone();
+    assert!(
+        world.execute_operation(escort_all()).is_err(),
+        "an operation must not take every member while a case holds a legal slot"
+    );
+    assert_eq!(world, before, "rejection must be atomic");
+    assert!(world.operation_receipts().is_empty());
+
+    world
+        .transition_case("held-staff", CaseStage::Archived, COURT)
+        .unwrap();
+    assert_eq!(
+        personnel_limit(&world),
+        Some(1),
+        "archived case frees the slot"
+    );
+    world.execute_operation(escort_all()).unwrap();
+    assert_eq!(world.operation_receipts()[0].ends_at, Tick::new(3));
+    world.validate().unwrap();
+}
+fn legal_escort_config(personnel: u32) -> fde_core::world::OperationalConfig {
+    fde_core::world::OperationalConfig {
+        templates: vec![fde_core::world::OperationTemplate {
+            id: 1,
+            name: "Court escort".into(),
+            competency: Competency::ExecuteOrder,
+            jurisdiction: "district".into(),
+            per_operation: vec![],
+            personnel,
+            vehicles: 0,
+            facilities: 0,
+            duration: 3,
+            required_capabilities: vec![],
+        }],
+        asset_roles: vec![],
+        schedule_slots: vec![],
+    }
+}
+
+fn legal_personnel_limit(world: &World) -> Option<u32> {
+    world
+        .assess_operation(&fde_core::world::OperationAssessmentRequest {
+            template: 1,
+            organization: COURT,
+            accounts: vec![],
+        })
+        .unwrap()
+        .limits
+        .iter()
+        .find(|(bottleneck, _)| *bottleneck == fde_core::world::Bottleneck::Personnel)
+        .map(|(_, limit)| *limit)
+}
+
+fn legal_escort(input_id: u64, personnel: Vec<PersonId>) -> fde_core::world::OperationRequest {
+    fde_core::world::OperationRequest {
+        input_id,
+        template: 1,
+        organization: COURT,
+        count: 1,
+        accounts: vec![],
+        personnel,
+        assets: vec![],
+        tick: Tick::ZERO,
+    }
+}
+
+fn open_legal_case(world: &mut World, id: &str, stage: CaseStage) {
+    world.enqueue_case(case(id)).unwrap();
+    world
+        .transition_case(id, CaseStage::Reported, COURT)
+        .unwrap();
+    world
+        .transition_case(id, CaseStage::Investigating, COURT)
+        .unwrap();
+    if stage == CaseStage::Hearing {
+        world
+            .add_case_evidence(id, incriminating(&format!("proof-{id}"), id))
+            .unwrap();
+        world
+            .transition_case(id, CaseStage::Accused, COURT)
+            .unwrap();
+        world
+            .transition_case(id, CaseStage::Hearing, COURT)
+            .unwrap();
+    }
+}
+
+#[test]
+fn spare_court_member_can_operate_while_a_case_holds_one_anonymous_slot() {
+    let (mut world, _) = fixture(profile(LegalCost::default()), 1, 0);
+    world.configure_operations(legal_escort_config(1)).unwrap();
+    assert_eq!(legal_personnel_limit(&world), Some(2));
+    open_legal_case(&mut world, "held", CaseStage::Investigating);
+    assert_eq!(legal_personnel_limit(&world), Some(1));
+    world
+        .execute_operation(legal_escort(1, vec![PersonId(2)]))
+        .expect("the spare member may operate");
+    assert_eq!(legal_personnel_limit(&world), Some(0));
+    assert_eq!(
+        world.justice().cases["held"].stage,
+        CaseStage::Investigating
+    );
+    world.validate().unwrap();
+}
+
+#[test]
+fn cases_in_two_stages_consume_both_members_though_each_stage_cap_is_one() {
+    let (mut world, _) = fixture(profile(LegalCost::default()), 1, 0);
+    world.configure_operations(legal_escort_config(1)).unwrap();
+    open_legal_case(&mut world, "hearing-case", CaseStage::Hearing);
+    open_legal_case(&mut world, "investigating-case", CaseStage::Investigating);
+    assert_eq!(
+        world.justice().cases["hearing-case"].stage,
+        CaseStage::Hearing
+    );
+    assert_eq!(
+        world.justice().cases["investigating-case"].stage,
+        CaseStage::Investigating
+    );
+    assert_eq!(
+        legal_personnel_limit(&world),
+        Some(0),
+        "two stages hold two people despite a per-stage cap of one"
+    );
+    let before = world.clone();
+    assert!(
+        world
+            .execute_operation(legal_escort(1, vec![PersonId(1)]))
+            .is_err()
+    );
+    assert_eq!(world, before, "rejection must be atomic");
+    world
+        .transition_case("investigating-case", CaseStage::Archived, COURT)
+        .unwrap();
+    assert_eq!(legal_personnel_limit(&world), Some(1));
+    world
+        .execute_operation(legal_escort(1, vec![PersonId(2)]))
+        .unwrap();
+    world.validate().unwrap();
+}
+
+#[test]
+fn staff_shortage_after_detention_keeps_cases_valid_and_blocks_only_new_operations() {
+    let (mut world, _) = fixture(profile(LegalCost::default()), 1, 0);
+    world.configure_operations(legal_escort_config(1)).unwrap();
+    open_legal_case(&mut world, "hearing-case", CaseStage::Hearing);
+    open_legal_case(&mut world, "investigating-case", CaseStage::Investigating);
+    world
+        .apply_status(fde_core::world::StatusObservation {
+            input_id: "detain-court-member".into(),
+            subject: PersonId(2),
+            observed_at: Tick::ZERO,
+            change: LifeChange::Detained,
+            source: "host".into(),
+            proof: "detain-court-member-proof".into(),
+        })
+        .unwrap();
+    world
+        .validate()
+        .expect("a shortage must not invalidate state");
+    assert_eq!(
+        world.justice().cases["hearing-case"].stage,
+        CaseStage::Hearing
+    );
+    assert_eq!(
+        world.justice().cases["investigating-case"].stage,
+        CaseStage::Investigating
+    );
+    assert_eq!(legal_personnel_limit(&world), Some(0));
+    let before = world.clone();
+    assert!(
+        world
+            .execute_operation(legal_escort(1, vec![PersonId(1)]))
+            .is_err()
+    );
+    assert_eq!(world, before, "rejection must be atomic");
+    world
+        .transition_case("investigating-case", CaseStage::Archived, COURT)
+        .expect("ending a case needs no staff");
+    assert_eq!(legal_personnel_limit(&world), Some(0));
+    world.validate().unwrap();
+}
+
+fn court_member_status(
+    world: &mut World,
+    id: &str,
+    person: PersonId,
+    change: LifeChange,
+    at: Tick,
+) {
+    world
+        .apply_status(fde_core::world::StatusObservation {
+            input_id: id.into(),
+            subject: person,
+            observed_at: at,
+            change,
+            source: "host".into(),
+            proof: format!("proof:{id}"),
+        })
+        .unwrap();
+}
+
+#[test]
+fn detained_member_makes_other_held_cases_block_a_new_stage_until_released() {
+    let (mut world, _) = fixture(profile(LegalCost::default()), 1, 0);
+    open_legal_case(&mut world, "held", CaseStage::Hearing);
+    world.enqueue_case(case("next")).unwrap();
+    world
+        .transition_case("next", CaseStage::Reported, COURT)
+        .unwrap();
+    court_member_status(
+        &mut world,
+        "detain-p2",
+        PersonId(2),
+        LifeChange::Detained,
+        Tick::ZERO,
+    );
+    let before = world.clone();
+    assert!(
+        world
+            .transition_case("next", CaseStage::Investigating, COURT)
+            .is_err(),
+        "the one raw idle member is shared with the held hearing case"
+    );
+    assert_eq!(world, before, "rejection must be atomic");
+    world.set_tick(Tick::new(1)).unwrap();
+    court_member_status(
+        &mut world,
+        "release-p2",
+        PersonId(2),
+        LifeChange::Released,
+        Tick::new(1),
+    );
+    world
+        .transition_case("next", CaseStage::Investigating, COURT)
+        .expect("releasing the member restores the second idle slot");
+    assert_eq!(world.justice().cases["held"].stage, CaseStage::Hearing);
+    world.validate().unwrap();
+}
+
+#[test]
+fn hearing_finding_excludes_its_own_case_when_one_member_is_detained() {
+    let mut legal = profile(LegalCost::default());
+    legal.hearing_duration = 2;
+    let (mut world, _) = fixture(legal, 1, 0);
+    world.configure_operations(legal_escort_config(1)).unwrap();
+    open_legal_case(&mut world, "solo", CaseStage::Hearing);
+    court_member_status(
+        &mut world,
+        "detain-p2",
+        PersonId(2),
+        LifeChange::Detained,
+        Tick::ZERO,
+    );
+    assert_eq!(
+        legal_personnel_limit(&world),
+        Some(0),
+        "hearing reserves the only idle member"
+    );
+    world.set_tick(Tick::new(1)).unwrap();
+    let early = world.clone();
+    assert!(
+        world
+            .record_case_finding("solo", COURT, Finding::Innocent)
+            .is_err()
+    );
+    assert_eq!(world, early, "an early finding is rejected atomically");
+    world.set_tick(Tick::new(2)).unwrap();
+    let history = world.justice().history.clone();
+    world
+        .record_case_finding("solo", COURT, Finding::Innocent)
+        .expect("the finding's own reservation is not counted against it");
+    assert_eq!(world.justice().cases["solo"].stage, CaseStage::Acquitted);
+    assert_eq!(
+        legal_personnel_limit(&world),
+        Some(1),
+        "staffing is released"
+    );
+    assert!(world.justice().history.starts_with(&history));
+    assert!(world.justice().history.len() > history.len());
+    world.validate().unwrap();
+}
+
+#[test]
+fn another_courts_case_does_not_reduce_this_courts_operations() {
+    let second = OrganizationId(8);
+    let (world, _) = fixture(profile(LegalCost::default()), 1, 0);
+    let mut world = add_second_court(world);
+    world.configure_operations(legal_escort_config(2)).unwrap();
+    // Two members support one two-person operation, not two operations.
+    assert_eq!(legal_personnel_limit(&world), Some(1));
+    world.enqueue_case(case("other-court")).unwrap();
+    world
+        .transition_case("other-court", CaseStage::Reported, second)
+        .unwrap();
+    world
+        .transition_case("other-court", CaseStage::Investigating, second)
+        .unwrap();
+    assert_eq!(
+        world.justice().cases["other-court"].stage,
+        CaseStage::Investigating
+    );
+    assert_eq!(legal_personnel_limit(&world), Some(1));
+    world
+        .execute_operation(legal_escort(1, vec![PersonId(1), PersonId(2)]))
+        .unwrap();
+    world.validate().unwrap();
+}

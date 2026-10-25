@@ -1411,38 +1411,38 @@ impl World {
             .iter()
             .find(|(name, _)| name == "legal_staff")
             .map_or(0, |(_, capacity)| *capacity);
-        let available = organization
-            .members
-            .iter()
-            .filter(|member| {
-                member.left.is_none()
-                    && member.joined <= self.tick
-                    && !self.is_operating(member.person)
-                    && self.people.get(&member.person).is_some_and(|person| {
-                        person.life == LifeState::Alive
-                            && !matches!(person.legal_status, LegalStatus::Detained { .. })
-                            && !matches!(
-                                self.current_position(member.person),
-                                Some(super::CurrentPosition::InTransit { .. })
-                            )
-                    })
-            })
-            .count() as u64;
-        let occupied = self
-            .justice
-            .cases
-            .values()
-            .filter(|case| case.id != case_id && case.stage == stage)
-            .filter(|case| {
-                case.filings
-                    .last()
-                    .is_some_and(|filing| filing.stage == stage && filing.authority == authority)
-            })
-            .count() as u64;
-        if declared == 0 || available == 0 || occupied >= declared.min(available) {
+        // Stage caps remain separate; all stages draw on the same people.
+        let raw_idle = self.idle_personnel(authority);
+        let same_stage = self.legal_slots(authority, Some(stage), Some(case_id));
+        let other_held = self.legal_slots(authority, None, Some(case_id));
+        if declared == 0 || same_stage >= declared || other_held >= raw_idle {
             return Err(WorldError::InvalidCase);
         }
         Ok(())
+    }
+
+    /// One anonymous slot per ongoing Investigating/Hearing case. Other stages
+    /// reserve nothing; excluding the advancing case prevents double counting.
+    pub(super) fn legal_slots(
+        &self,
+        authority: OrganizationId,
+        stage: Option<CaseStage>,
+        except: Option<&str>,
+    ) -> u64 {
+        self.justice
+            .cases
+            .values()
+            .filter(|case| except.is_none_or(|id| case.id != id))
+            .filter(|case| {
+                matches!(case.stage, CaseStage::Investigating | CaseStage::Hearing)
+                    && stage.is_none_or(|wanted| case.stage == wanted)
+            })
+            .filter(|case| {
+                case.filings.last().is_some_and(|filing| {
+                    filing.stage == case.stage && filing.authority == authority
+                })
+            })
+            .count() as u64
     }
 
     fn apply_case_effects(&mut self) -> Result<(), WorldError> {
