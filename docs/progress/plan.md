@@ -2,6 +2,461 @@
 
 **Status**: in progress — G08 is not accepted.
 
+## Publication requested; plan continues
+
+The user explicitly authorized committing the verified work and confirmed
+`origin/master` as the push destination, then requested continued implementation.
+Focused code commits are:
+
+- `b83092e` — validate World belief and audience references.
+- `3291d02` — compose remote contract lifecycle controls and retained arrears.
+- `fa7b759` — governed budget earmarks, real payments and flexible cancellation.
+
+These commits preserve the exact source/test checksums from the completed
+**697 workspace / 667 core-only / 122 release** verification and independent
+reviews. This progress commit records the test-first evidence below. Publication
+must inspect fetched remote history and use a normal push to the confirmed
+branch; no merge, history rewrite or force-push is authorized. Earlier "no
+commit/push" statements below describe their historical checkpoints, not this
+new authorization. After publication, continue the open G08 work using Claude
+Code Sonnet through `claude -p`; G07/G17 remain gated.
+
+## Continuation — Claude Code Sonnet workers
+
+The user requested Claude Sonnet for this round and clarified the route is
+`claude -p`, not OpenCode's connected model catalog. Local Claude Code 2.1.310
+successfully answered a no-tools probe with `--model sonnet`; its JSON usage
+identified **claude-sonnet-5-5**. Evidence:
+`/tmp/opencode/fde-sonnet-cli-check.json`. No provider/configuration or credentials
+were modified, and no model substitution was made.
+
+All nine prior final source/test checksums still match; `git diff --check` passes.
+The previous reviewed baseline remains **674 workspace, 644 core-only and 99
+selected release tests**, not a claim about future edits. Prior work remains
+uncommitted, with no unrelated changes identified.
+
+Two parallel Sonnet test-construction workers are running through the CLI:
+explicit `DeferPeriod` contract commands and World social/reputation audience
+references. They have only read tools and return scoped patch text; the
+coordinator applies repository edits using the patch tool, observes actual RED,
+and owns subsequent integration/verification. Exclusive proposed test paths are
+`tests/world_contract_deferral.rs` and `tests/world_social_references.rs` under
+`crates/fde-core/`. Production targets are disjoint: contract command/shared replay
+versus the World person-reference validation loop. No new production, failing
+test result, schema increment or gate acceptance is claimed by this dispatch.
+
+Coordinator applied the two Sonnet test packets. Actual contract-deferral RED:
+**3 E0599 compiler errors** for missing `DeferPeriod`,
+`/tmp/opencode/fde-sonnet-deferral-red.log`. Actual social RED initially
+**3 passed, 3 failed**; an additional coordinator history-only regression made
+it **3 passed, 4 failed**, `/tmp/opencode/fde-sonnet-social-red.log` and
+`/tmp/opencode/fde-sonnet-social-history-red.log`.
+
+Sonnet then constructed disjoint production patches, applied and inspected by
+the coordinator. `DeferPeriod {by, contract, cause}` keeps an idle remote contract
+active, releases standing holds once and carries all elapsed unpaid periods as
+arrears through the existing checked Economy deferral operation. Shared replay
+validates exact reservation/ledger/event identities, owner, cursor and accrued
+quantity. It rejects early/repeated-period/pending-cargo/local/unauthorized
+deferral atomically, preserves immutable retries and rejects cursor overflow.
+Later real shipment/payment settles catch-up once; no payment or goods are
+created by deferral.
+
+World social audience validation now requires organization identity to exist
+for reputation, social-standing and reputation-history audiences. It does not
+require liveness, membership or present competence; dissolved audiences and dead
+holders remain valid historical references. Standalone Individual validation is
+unchanged. No social scoring, source-person validation, belief propagation or
+automatic fact-to-knowledge bridge is claimed by this bounded check.
+
+Coordinator focused GREEN: **7 deferral tests and 7 social-reference tests**,
+`/tmp/opencode/fde-sonnet-first-green.log`. No existing test assertions were
+removed or weakened. Incremental changed paths this round are
+`crates/fde-core/src/world.rs`, `src/world/contracts.rs`,
+`src/world/logistics/contract_replay.rs` (latter two also under that crate), new
+`tests/world_contract_deferral.rs` and `tests/world_social_references.rs`, plus
+this progress file. Root manifests, original documentation and schema 7 remain
+unchanged; all previous uncommitted work is retained.
+
+Fresh independent Sonnet CLI source reviews both returned **ACCEPT**, no blockers:
+`/tmp/opencode/fde-sonnet-contract-review.json` and
+`/tmp/opencode/fde-sonnet-social-review.json`. These reviewers had only read tools
+and make no executable-test claims. Coordinator full workspace/core-only/release
+verification is running, with destinations
+`/tmp/opencode/fde-sonnet-final-{verify,release}.log` and
+`/tmp/opencode/fde-sonnet-final.sha256`. No final GREEN count, commit or G08
+acceptance is claimed yet.
+
+Intentional compatibility tightening: historical snapshots containing dangling
+typed audience OrganizationIds now fail World ingress rather than silently
+retaining invalid references. This does not reject actual dissolved organizations
+or make invariants configurable. Source-person references on social/reputation
+records remain a separate open check, not covered by this audience-only slice.
+Contract whole-cancellation/failure, amendments/capacity registration, remaining
+financing and E08/I07 behavioral integration still remain open before the
+integrated demonstration. G08 is not accepted; G07/G17 remain blocked.
+
+The user requested continued work while verification runs. A further Sonnet CLI
+worker returned a nine-test proposal for whole-contract `Cancel`/`Fail`, saved
+only outside the repository at `/tmp/opencode/fde-sonnet-terminal-tests.patch`.
+It is not yet applied or behavior-tested. The prior full verification log has
+reached the successful dependency-boundary audit; the separate release build is
+still compiling, so repository production/test inputs remain frozen until that
+command reports completion. No polling loop or model fallback is used.
+
+Proposed terminal semantics reuse provider control and existing Economy terminal
+operations: cancel pending cargo, capture only uncovered active due periods as
+arrears, release holds once, then stop future activity without deleting historical
+payments or accrued obligations. Suspended intervals must not accrue new debt.
+Collection/forgiveness of retained terminal debt is not implemented by this
+proposal. Actual API RED and implementation authorization follow only after
+coordinator applies/reviews the test packet; no terminal GREEN is claimed.
+
+The deferral/social verification has now completed successfully: **688 workspace
+tests, 658 core-only tests and 113 selected release tests passed**, zero failures;
+formatting, strict all-target Clippy and dependency-boundary checks passed.
+All eleven source/test checksums matched; `git diff --check` passed. Evidence:
+`/tmp/opencode/fde-sonnet-final-verify.log`,
+`/tmp/opencode/fde-sonnet-final-release.log`,
+`/tmp/opencode/fde-sonnet-final.sha256`. Both source-only independent reviews
+returned ACCEPT and coordinator acceptance is limited to these bounded slices.
+No commit or publication was performed. The terminal test packet can now be
+applied without invalidating that frozen completed evidence.
+
+Coordinator applied the Sonnet terminal packet in new
+`crates/fde-core/tests/world_contract_terminal.rs`: nine tests, each exercising
+both cancellation and failure, with shared fixtures. Assertions were retained;
+comments/formatting were adapted and only that new file was formatted. Actual
+API RED: **6 E0599 errors** for absent `Cancel`/`Fail` variants,
+`/tmp/opencode/fde-sonnet-terminal-red.log`. Sonnet production construction is
+now authorized exclusively for `world/contracts.rs` and
+`world/logistics/contract_replay.rs`, with no shared Economy/schema/root changes.
+Provider control, retained accrued debt, suspended-period non-accrual, pending
+cargo rollback and exact receipt replay are mandatory; no terminal GREEN or
+acceptance is claimed while construction runs.
+
+Sonnet terminal production was received, inspected and applied to the two owned
+contract files. Live commands share a private terminal helper; shared replay
+reconstructs the same pending-cargo cancellation, uncovered active-period
+deferral, exact releases and final Cancelled/Failed event. Suspended periods do
+not accrue, known arrears and paid history remain, and fresh terminal no-ops
+reject. No shared Economy/schema or public persistence fields were changed.
+
+Coordinator first focused run passed **9 terminal, 11 suspension/control, 7
+deferral, 16 contract and 34 logistics tests**, zero failures:
+`/tmp/opencode/fde-sonnet-terminal-first-run.log`. Formatting and
+`git diff --check` passed. Fresh Sonnet independent source review and coordinator
+full/core-only/release verification are running, with result destinations
+`/tmp/opencode/fde-sonnet-terminal-review.json`,
+`/tmp/opencode/fde-sonnet-terminal-final-{verify,release}.log` and
+`/tmp/opencode/fde-sonnet-terminal-final.sha256`. No final terminal acceptance or
+completed-run count is claimed yet. Retained terminal arrears are history and an
+obligation, not a new spendable balance or an implemented collection mechanism.
+
+Independent terminal source review returned **ACCEPT**, no concrete blockers,
+after reading all nine test bodies. It confirmed provider authority before
+effects, matching cancel/defer/terminal ordering, exact reservation-list closure,
+unchanged single-escrow requirements for CancelShipment/Lose, event/ledger/state
+replay and overflow rollback. It did not execute tests. Owner-drift-specific and
+prior-deferral terminal scenarios remain optional coverage gaps rather than
+verified new defects. Coordinator full/release verification still determines
+executable acceptance; no final terminal count or commit is claimed yet.
+
+Final terminal coordinator verification completed: **697 workspace tests, 667
+core-only tests and 122 selected release tests passed**, zero failures.
+Formatting, strict all-target Clippy and the transitive dependency-boundary audit
+passed. All twelve source/test checksums matched and `git diff --check` passed.
+Evidence: `/tmp/opencode/fde-sonnet-terminal-final-verify.log`,
+`/tmp/opencode/fde-sonnet-terminal-final-release.log`,
+`/tmp/opencode/fde-sonnet-terminal-final.sha256`.
+
+Coordinator accepts the bounded whole-contract cancellation/failure slice,
+following the accepted deferral and audience-reference slices. This completes
+the Claude Code Sonnet round; all coding/review CLI runs identified
+`claude-sonnet-5-5`, with coordinator-applied patches and actual test-first
+execution. Incremental files for the terminal follow-up are
+`crates/fde-core/src/world/contracts.rs`,
+`crates/fde-core/src/world/logistics/contract_replay.rs`, new
+`crates/fde-core/tests/world_contract_terminal.rs`, and this progress file.
+All previous uncommitted work is preserved; no commit or push was performed.
+
+Remaining G08 work includes amendments/runtime capacity registration, local
+offer/contract composition, terminal-debt collection/forgiveness, remaining
+institutional financing, E08/I07 behavioral integration and the integrated
+demonstration. Social source-person references remain outside the audience-only
+guard; generic imported holds and historical consent retain their documented
+consistency-not-authentication limits. No workers remain active, no full G08
+acceptance is claimed, and G07/G17 remain blocked.
+
+## Recovery — 2026-10-25, Synthetic parallel workers
+
+Resumed from clean HEAD `51e4e73`. At the user's request, parallel work uses
+`synthetic/hf:deepseek-ai/DeepSeek-V4.1-Flash-1017`; the coordinator remains
+responsible for integration and observed verification. The previous voluntary
+Dotation acceptance remains bounded; G08 is open and G07/G17 remain blocked.
+
+Current-tree baseline command:
+`CARGO_BUILD_JOBS=1 TMPDIR=/tmp/opencode bash scripts/verify.sh`.
+Observed success: **638 workspace tests and 608 core-only tests**, zero failures,
+formatting, strict all-target Clippy and dependency-boundary audit passed.
+Evidence: `/tmp/opencode/fde-resume-baseline.log`.
+The recovered financing suite also passed independently in release mode:
+`CARGO_BUILD_JOBS=1 TMPDIR=/tmp/opencode cargo test -p fde-core --release --test world_finance`
+(**13 passed, zero failures**), `/tmp/opencode/fde-resume-finance-release.log`.
+
+Parallel assignments: read-only next-budget/spending packet; read-only E08/I07
+behavioral-gap audit; test-first composed contract suspension/resumption.
+The coding worker exclusively owns `world/contracts.rs`,
+`world/logistics/contract_replay.rs` and new `tests/world_contract_controls.rs`.
+Coordinator owns shared integration and this tracker. No new implementation or
+gate acceptance is claimed by these assignments.
+
+The next-financing worker returned a read-only budget/earmark packet. It is
+planning input, not an implemented or accepted contract. The proposal correctly
+separates authorization ceilings from real account balances, reserves actual
+stock for an explicit payee, and uses atomic release-plus-transfer rather than a
+consumption sink. Reservation purposes must avoid `world:`, which belongs to
+pending personal actions. Before implementation, settle cancellation/release
+authority and owner-drift handling: an abandoned or remapped commitment must not
+silently become an unreleaseable balance. Any schema increment must retain the
+schema-6 finance presence requirement (not just equality with the latest version),
+along with older contract/logistics presence checks. No budget production code or
+new failing budget test is claimed.
+
+The user subsequently chose flexible cancellation policy: restoring headroom,
+requiring fresh authorization, or allowing the competent decision-maker to choose
+per cancellation. Authority follows the organization's existing governance;
+historical ownership does not authorize control of a successor's account.
+Actual funds are always released by cancellation, never destroyed or counted
+twice. Policy selection and authorized decisions must be immutable versioned
+inputs with historical consent and phase linkage. This authorizes construction
+of the bounded budget/earmark test packet, not a gate-acceptance claim. The next
+coordinated schema would be 7; the read-only report's proposed jump to 8 is not
+adopted.
+
+The flexible-budget worker supplied 15 new tests in `tests/world_budget.rs`.
+Coordinator reviewed construction before production: fixed three accesses to
+use the specified commitment's immutable `input` fields, and corrected one
+impossible fixture expectation (with a second 30-unit reservation still active,
+available stock is 70, not 100; now assert both available 70 and reserved 30).
+No assertion was removed. Actual coordinator API RED: **91 E0432/E0599 errors**,
+`/tmp/opencode/fde-world-budget-coordinator-red.log`.
+
+Budget production is assigned exclusively to `world/finance.rs` and new helper
+files under `world/finance/`. Coordinator owns World exports/schema-7 migration,
+all tests and this tracker. Schema-6 finance regression now explicitly loads a
+version-6 snapshot rather than asserting that the latest version remains 6;
+all its finance and earlier contract-presence rejection checks are retained.
+No budget GREEN or acceptance is claimed while this implementation is running.
+
+The worker subsequently submitted the budget implementation in `finance.rs` and
+new `finance/budgets.rs`. Coordinator added three more regressions and observed
+**17 passed, 2 failed**: the old grant-settlement entrypoint returned
+`InvalidReceipt` rather than `ConflictingInput` for budget input-ID collisions;
+two terminal commitments could reuse one historical reservation ID when their
+matching phase copies were rewritten. Fixed the shared namespace guard and made
+reservation-ID insertion reject lifetime reuse. The focused rerun passed **19
+budget tests and 13 grant tests**, `/tmp/opencode/fde-world-budget-coordinator-review-green.log`.
+The preceding failure evidence is
+`/tmp/opencode/fde-world-budget-coordinator-review-red.log`.
+
+The third regression initially characterized rejection through an unrelated
+obsolete-rules witness. Coordinator corrected its fixture to use the actual
+post-merger rules revision, then observed **0 passed, 1 failed**: ingress could
+authorize a successor commitment against the former owner's budget even though
+the live command rejects that inheritance. Added the missing historical line-owner
+match to commitment replay. RED:
+`/tmp/opencode/fde-world-budget-successor-red.log`. No test assertion was weakened.
+Independent reviews of budget and contract controls are pending. Complete
+coordinator verification and selected release runs are now running, with evidence
+destinations `/tmp/opencode/fde-flexible-budget-final-{verify,release}.log` and
+`/tmp/opencode/fde-flexible-budget-final.sha256`; no result is claimed yet.
+
+That complete coordinator run finished successfully: **668 workspace tests,
+638 core-only tests and 93 selected release tests passed**, zero failures.
+Formatting, strict workspace/all-target Clippy and the transitive core dependency
+audit passed. All nine frozen source/test checksums matched. Evidence is in the
+three destinations above. Independent budget and contract-control reviews are
+still pending; this executable result alone does not accept the whole financing
+addendum or G08. No commits or publication were performed in this recovery.
+
+Independent budget review held acceptance for a real split-ownership liveness
+gap: the account moved legally, but neither owner could release its earmark.
+Coordinator reproduced **0 passed, 1 failed** (`InvalidBinding` on successor
+cancellation), `/tmp/opencode/fde-world-budget-split-red.log`. Added finance-only
+novation validation over the exact account ownership-event sequence, anchoring
+each move to an existing split receipt or lifecycle journal entry. Successors
+may release inherited reservations using their current governance, not inherit
+the old spending authorization. No shared split/lifecycle contract was changed.
+Regression covers split-only and split-then-merge, old-owner denial, unchanged
+funds and JSON restoration; **20 budget tests passed** after correction.
+
+Coordinator also reproduced the review's live/ingress locality discrepancy and
+an unchecked commitment input ID: rewritten phase copies with a remote payee or
+empty input ID both loaded (**0 passed, 1 failed**, observed rejection vector
+`[false, false]`), `/tmp/opencode/fde-world-budget-ingress-shape-red.log`.
+Commitment replay now applies the same location and input-shape checks as live
+commands; all **21 budget tests passed**,
+`/tmp/opencode/fde-world-budget-review-corrections-green.log`.
+
+The reviewer withdrew the purported consent-binding blocker after checking the
+trust boundary: per-case choice is recorded in the canonical cancellation input
+and its phase marker, while governance establishes who may decide. Coherently
+replacing all canonical inputs and witnesses is outside consistency validation;
+duplicating the choice into another untrusted struct would not authenticate it.
+Unrestricted budget lines are approved spending envelopes consumed by trusted
+host commands, not an authentication API. Successor spending reauthorization
+remains unimplemented (release plus new approval is available). Relabelled older
+schema documents with still-present valid budget fields are not authenticated as
+historical saves. These limitations do not make conservation configurable.
+
+The corrected implementation is undergoing full coordinator verification and
+selected release tests again; destinations:
+`/tmp/opencode/fde-flexible-budget-reviewed-{verify,release}.log` and
+`/tmp/opencode/fde-flexible-budget-reviewed.sha256`. Delta budget review and
+independent contract-control review remain pending. No final corrected-run
+result or full-domain gate acceptance is claimed yet.
+
+Independent delta budget review returned **ACCEPT for the bounded slice**, with
+all 21 focused budget tests rerun successfully. It confirmed the exact
+ownership-sequence/receipt anchors, mixed split/merge release path, unchanged
+spending-owner binding, current-governance authority, transaction rollback and
+live/ingress locality symmetry. No introduced blocker was found. Existing-line
+reauthorization remains absent; a successor can release the reservation and
+authorize a new budget line, not silently amend the predecessor's approval.
+Full financing and G08 remain open; coordinator corrected-run verification and
+the independent contract-control review still determine their own outcomes.
+
+Corrected-run coordinator verification finished: **670 workspace tests, 640
+core-only tests and 95 selected release tests passed**, zero failures; formatting,
+strict all-target Clippy and the transitive dependency-boundary audit passed.
+All nine source/test checksums matched and `git diff --check` passed. Evidence:
+`/tmp/opencode/fde-flexible-budget-reviewed-verify.log`,
+`/tmp/opencode/fde-flexible-budget-reviewed-release.log`,
+`/tmp/opencode/fde-flexible-budget-reviewed.sha256`.
+
+Coordinator accepts the bounded flexible-budget slice with the recorded trust
+boundary and remaining limitations. Implemented policies are RestoreHeadroom,
+RequireReauthorization and AuthorizedDecision; the line's immutable versioned
+approval selects the policy, and current faction governance authorizes
+cancellation. Cancellation always releases real stock; approval headroom is
+separate. Budget planning never creates a wallet, payments reach the explicit
+payee, and only actual reservations block other spending. World-belief clock/
+provenance corrections are also coordinator-verified. Contract-control tests
+pass, but their independent review remains pending and is not replaced by the
+budget review. Full financing, remaining G08 integration and the demonstration
+remain open; G07/G17 remain blocked. No commit or push was made.
+
+Independent contract-control review returned a blocker (despite its contradictory
+"ACCEPT with one blocker" label): suspension/resumption at an already-due period
+could advance the cursor without retaining the owed supply/payment. Coordinator
+held acceptance and reproduced **7 passed, 3 failed** with new regressions for an
+instant due-boundary suspension before/after payment, repeated boundary pauses,
+and pending cargo suspended several periods late. Evidence:
+`/tmp/opencode/fde-contract-controls-due-red.log`.
+
+Correction is assigned only to `world/contracts.rs` and shared
+`world/logistics/contract_replay.rs`: cancel pending cargo first, defer only the
+still-uncovered active due periods through existing Economy semantics, then
+suspend. This must preserve existing arrears exactly once, keep pre-due pauses
+unchanged, and replay exact release/event order. No Economy/shared schema change
+is authorized. Full test counts above remain historical to that prior tree, not
+evidence for this pending correction.
+
+The review also noted generic imported Economy reservations outside the remote
+prefix. Each real contract-bound hold is already checked against replay regardless
+of its purpose, while arbitrary generic reservations are not globally attested.
+Changing Economy's existing resume-purpose convention or claiming every generic
+hold belongs to a remote contract is outside this correction. Imported zero-
+quantity/unusual mixed-hold contracts can fail closed on control commands; no
+complete support for such imported states is claimed.
+
+After the user requested continuation, coordinator added an overflow-atomicity
+regression: suspending a period-one contract at `u64::MAX` must reject the
+unrepresentable next-period cursor without releasing either hold. Actual RED:
+**0 passed, 1 failed** (the old command instead returned a successful suspension),
+`/tmp/opencode/fde-contract-controls-overflow-red.log`. The existing checked
+Economy deferral operation is expected to supply the required rollback; no
+separate unchecked counter or overflow fallback is permitted.
+
+Contract correction submitted and coordinator-rerun focused tests passed:
+**11 controls, 16 contracts, 34 logistics, 21 budgets, 13 grants and 4 belief
+tests**, zero failures (`/tmp/opencode/fde-recovery-corrected-focused.log`).
+Live suspension now explicitly cancels pending cargo, defers only uncovered
+active due periods, and suspends; shared replay matches the exact disjoint
+arrears and reservation-release order. Pre-due behavior is unchanged. Overflow
+rejects without releasing either hold. No original assertion was weakened; the
+worker's broad formatter also reformatted the coordinator-owned new tests and
+this was inspected as formatting-only, not accepted as file-ownership precedent.
+Independent correction review and final full/release verification are running;
+evidence destinations `/tmp/opencode/fde-recovery-final-{verify,release}.log`
+and `/tmp/opencode/fde-recovery-final.sha256`.
+
+Final corrected-tree coordinator run completed successfully: **674 workspace
+tests, 644 core-only tests and 99 selected release tests passed**, zero failures;
+formatting, strict all-target Clippy and the transitive dependency-boundary audit
+passed. All nine source/test checksums matched and `git diff --check` passed.
+Evidence is in the final destinations above. Independent contract-correction
+review remains pending; no reviewed-contract acceptance or full G08 completion
+is inferred from these executable results alone.
+
+Independent contract-correction review has now returned **ACCEPT**. It reran
+all 11 control tests and targeted compatibility suites, checked the review's
+original evasion scenarios, disjoint pending/deferred arrears, exact reservation
+ordering and forged-ID rejection, current-owner authority and overflow rollback.
+Its additional matrix/fuzz results are reviewer evidence, not included in the
+coordinator's repository test counts. Coordinator rechecked all nine final
+source/test checksums after review: unchanged, all matched; `git diff --check`
+passed. The completed full/release verification therefore applies to the reviewed
+source without another redundant run.
+
+Coordinator accepts the bounded contract suspension/resumption slice and its
+arrears correction, alongside the flexible-budget slice and World-belief ingress
+fix. No workers remain active. The recovery is complete at this bounded scope,
+not at full G08: mandatory funding, service remuneration/fines/in-kind work,
+existing-line reauthorization, remaining contract controls/amendment/capacity
+registration, E08/I07 behavioral integration and the integrated demonstration
+remain open. G07/G17 remain blocked. Generic imported holds are not globally
+authenticated; zero-quantity imported remote contracts can fail closed. No
+commit or push was performed.
+
+Recovery changed-file manifest (all core paths below are under `crates/fde-core/`):
+
+- `src/world.rs`: belief clock/provenance, budget exports and schema-7 migration.
+- `src/world/contracts.rs`: composed suspension/resumption and due-period capture.
+- `src/world/logistics/contract_replay.rs`: exact contract-control replay.
+- `src/world/finance.rs`: merged grant/budget persistence and validation.
+- New `src/world/finance/budgets.rs`: governed budget/earmark/payment/cancellation.
+- New `tests/world_belief_integration.rs`, `tests/world_budget.rs` and
+  `tests/world_contract_controls.rs`: additive behavioral/ingress regressions.
+- `tests/world_finance.rs`: explicit schema-6 compatibility fixture.
+- `docs/progress/plan.md`: recovery decisions, evidence and remaining gaps.
+
+Root manifests/lock, AGENTS.md, IMPLEMENTATION.md and original specifications
+remain unchanged. No commit, push, UI, scheduler or full-domain acceptance is
+claimed by this submission.
+
+Coordinator applied four adapted World-belief regressions from the independent
+E08/I07 audit. Actual current-tree RED: **1 passed, 3 failed**, rejecting neither
+future-dated beliefs nor nonexistent source people at construction/JSON ingress
+(`/tmp/opencode/fde-world-beliefs-red.log`). Added World-level clock and person
+reference checks in `world.rs::validate`; rerun **4 passed**. Current beliefs
+with absent or existing-person provenance still permit the real purchase while
+missing knowledge rejects it. This does not invent an automatic delivery-to-NPC
+knowledge bridge or validate locations against a nonexistent location registry.
+Coordinator focused run also passed **7 contract-control, 16 contract and 34
+logistics tests** (`/tmp/opencode/fde-resume-focused-green.log`). Independent
+contract-control review and final full-workspace verification remain pending.
+
+Coordinator then ran
+`CARGO_BUILD_JOBS=1 TMPDIR=/tmp/opencode bash scripts/verify.sh` successfully:
+**649 workspace tests and 619 core-only tests**, zero failures, formatting,
+strict all-target Clippy and dependency-boundary audit passed. Evidence:
+`/tmp/opencode/fde-resume-controls-beliefs-verify.log`. This verifies the current
+belief fix and contract-control implementation before any budget test or code is
+applied; independent contract-control review is still pending. No budget or full
+G08 acceptance follows from this run.
+
 ## Scope clarification: institutional financing before demonstration
 
 The user confirmed that the previously deferred extension was institutional
