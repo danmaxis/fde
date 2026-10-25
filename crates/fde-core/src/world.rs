@@ -508,6 +508,16 @@ impl World {
             if person.last_event_tick.is_some_and(|at| at > self.tick) {
                 return Err(WorldError::InvalidPeople);
             }
+            for belief in person.beliefs.values() {
+                if belief.observed_at > self.tick {
+                    return Err(WorldError::InvalidPeople);
+                }
+                if let Some(source) = belief.source
+                    && !self.people.contains_key(&source)
+                {
+                    return Err(WorldError::MissingPerson(source));
+                }
+            }
             if (person.activity.is_some() || person.suspended_activity.is_some())
                 && !self.pending.contains_key(id)
             {
@@ -524,6 +534,21 @@ impl World {
             {
                 if !self.institutions.organizations.contains_key(&organization) {
                     return Err(WorldError::MissingOrganization(organization));
+                }
+            }
+            for audience in person
+                .reputation_by_audience
+                .keys()
+                .chain(person.social_by_audience.keys())
+                .chain(
+                    person
+                        .reputation_history
+                        .iter()
+                        .map(|event| &event.audience),
+                )
+            {
+                if !self.institutions.organizations.contains_key(audience) {
+                    return Err(WorldError::MissingOrganization(*audience));
                 }
             }
             let memberships: Vec<_> = self
