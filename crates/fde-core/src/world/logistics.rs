@@ -8,6 +8,8 @@ use std::ops::Bound;
 use fde_types::{Quantity, ResourceId, Tick};
 use serde::{Deserialize, Serialize};
 
+mod contract_replay;
+use super::contracts::{CONTRACT_PHASE_PREFIX, ContractReceipt};
 use super::{RouteAvailability, World, WorldError};
 use crate::economy::{
     AccountId, AccountOwner, CapacityClaim, DeliveryTrust, Economy, EconomyError, LedgerEntry,
@@ -15,6 +17,7 @@ use crate::economy::{
     ShipmentEventKind, ShipmentId, ShipmentStatus, TariffSettlement,
 };
 use crate::people::LifeState;
+use contract_replay::ContractReplayState;
 
 const PHASE_PREFIX: &str = "world_logistics_phase:";
 
@@ -157,7 +160,7 @@ impl LogisticsStore {
     }
 }
 
-fn max_ownership_sequence(economy: &Economy) -> u64 {
+pub(super) fn max_ownership_sequence(economy: &Economy) -> u64 {
     economy
         .ownership_history
         .values()
@@ -167,7 +170,7 @@ fn max_ownership_sequence(economy: &Economy) -> u64 {
         .unwrap_or(0)
 }
 
-fn well_formed(text: &str) -> bool {
+pub(super) fn well_formed(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= 256
         && text.trim() == text
@@ -189,7 +192,7 @@ fn input_shape_ok(input: &LogisticsInput) -> bool {
         }
 }
 
-fn ensure(ok: bool, error: WorldError) -> Result<(), WorldError> {
+pub(super) fn ensure(ok: bool, error: WorldError) -> Result<(), WorldError> {
     if ok { Ok(()) } else { Err(error) }
 }
 
@@ -197,7 +200,7 @@ fn require(ok: bool) -> Result<(), WorldError> {
     ensure(ok, WorldError::InvalidReceipt)
 }
 
-fn evidence_usable(evidence: &RouteEvidence, tick: Tick) -> bool {
+pub(super) fn evidence_usable(evidence: &RouteEvidence, tick: Tick) -> bool {
     evidence.availability == RouteAvailability::Open && evidence.expires_at >= tick
 }
 
@@ -510,7 +513,11 @@ impl World {
         Ok(shipment)
     }
 
-    fn ensure_controls(&self, by: AccountOwner, accounts: &[AccountId]) -> Result<(), WorldError> {
+    pub(super) fn ensure_controls(
+        &self,
+        by: AccountOwner,
+        accounts: &[AccountId],
+    ) -> Result<(), WorldError> {
         for account in accounts {
             let owner = self
                 .economy
@@ -543,8 +550,22 @@ impl World {
     pub(super) fn validate_logistics(&self) -> Result<(), WorldError> {
         self.validate_logistics_bootstrap()?;
         let mut replay = Replay::new(self);
-        for (index, receipt) in self.logistics.receipts.iter().enumerate() {
-            replay.receipt(index, receipt)?;
+        let mut plain = self.logistics.receipts.iter().enumerate().peekable();
+        let mut contracts = self.contract_receipts().iter().enumerate().peekable();
+        loop {
+            let take_contract = match (plain.peek(), contracts.peek()) {
+                (None, None) => break,
+                (None, Some(_)) => true,
+                (Some(_), None) => false,
+                (Some((_, p)), Some((_, c))) => c.phase_history_index < p.phase_history_index,
+            };
+            if take_contract {
+                let (index, receipt) = contracts.next().ok_or(WorldError::InvalidReceipt)?;
+                replay.contract_receipt(index, receipt)?;
+            } else {
+                let (index, receipt) = plain.next().ok_or(WorldError::InvalidReceipt)?;
+                replay.receipt(index, receipt)?;
+            }
         }
         replay.finish()
     }
@@ -679,7 +700,8 @@ struct Replay<'a> {
     exposures: Vec<RiskExposure>,
     claimed_ledger: BTreeSet<u64>,
     claimed_events: BTreeSet<u64>,
-    input_ids: BTreeSet<&'a str>,
+    input_ids: BTreeSet<(bool, &'a str)>,
+    contract_state: ContractReplayState,
     phase_last: Option<usize>,
     phases: BTreeSet<usize>,
     floor: Floor,
@@ -728,6 +750,7 @@ impl<'a> Replay<'a> {
             claimed_ledger: BTreeSet::new(),
             claimed_events: BTreeSet::new(),
             input_ids: BTreeSet::new(),
+            contract_state: ContractReplayState::new(world),
             phase_last: None,
             phases: BTreeSet::new(),
             floor: Floor {
@@ -829,7 +852,7 @@ impl<'a> Replay<'a> {
         require(
             sequence == Some(r.sequence)
                 && input_shape_ok(&r.input)
-                && self.input_ids.insert(r.input.input_id.as_str())
+                && self.input_ids.insert((false, r.input.input_id.as_str()))
                 && r.input.observed_at == r.tick
                 && (floor.tick..=world.tick).contains(&r.tick)
                 && (floor.revision..=world.rules_revision).contains(&r.rules_revision)
@@ -1235,6 +1258,7 @@ impl<'a> Replay<'a> {
     }
 
     fn finish(self) -> Result<(), WorldError> {
+        self.finish_contracts()?;
         let economy = &self.world.economy;
         require(
             economy.shipments == self.shipments
@@ -1245,7 +1269,7 @@ impl<'a> Replay<'a> {
                     .iter()
                     .enumerate()
                     .all(|(i, h)| {
-                        !h.starts_with(PHASE_PREFIX)
+                        !(h.starts_with(PHASE_PREFIX) || h.starts_with(CONTRACT_PHASE_PREFIX))
                             || self.phases.first().is_none_or(|first| i < *first)
                             || self.phases.contains(&i)
                     })
@@ -1261,7 +1285,9 @@ impl<'a> Replay<'a> {
                             || e.operation == "arrival"
                             || e.operation == "shipment_cancel"
                             || e.operation == "loss"
-                            || e.cause.starts_with("shipment_"))
+                            || e.cause.starts_with("shipment_")
+                            || (e.id.0 > self.world.contract_journal.bootstrap.ledger_boundary
+                                && e.cause.starts_with("remote_contract_")))
                 }),
         )
     }

@@ -21,6 +21,7 @@ mod actions;
 mod assets;
 mod cases;
 mod conflicts;
+mod contracts;
 mod groups;
 mod legal;
 mod lifecycle;
@@ -34,6 +35,8 @@ use actions::PendingAction;
 pub use actions::{ActionBinding, ActionOutcome, ActorBinding, Provision, SettlementReceipt};
 pub use cases::{CaseCostReceipt, OrderExecutionInput, WorldConfirmation};
 pub use conflicts::{ConflictCommitment, ConflictReceipt, ResolveStrategicConflict};
+use contracts::ContractStore;
+pub use contracts::{ContractCommand, ContractInput, ContractReceipt};
 pub use groups::{InternalGroupFormationRequest, InternalGroupReceipt};
 use legal::StatusStore;
 pub use legal::{LifeChange, StatusObservation};
@@ -131,6 +134,7 @@ pub struct World {
     capability_observations: Vec<CapabilityObservation>,
     conflict_receipts: Vec<ConflictReceipt>,
     logistics: LogisticsStore,
+    contract_journal: ContractStore,
 }
 
 #[derive(Deserialize)]
@@ -172,6 +176,14 @@ struct WorldWire {
     conflict_receipts: Vec<ConflictReceipt>,
     #[serde(default, deserialize_with = "explicit_logistics")]
     logistics: Option<LogisticsStore>,
+    #[serde(default, deserialize_with = "explicit_contract_journal")]
+    contract_journal: Option<ContractStore>,
+}
+
+fn explicit_contract_journal<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ContractStore>, D::Error> {
+    ContractStore::deserialize(deserializer).map(Some)
 }
 
 fn explicit_logistics<'de, D: Deserializer<'de>>(
@@ -283,13 +295,21 @@ impl<'de> Deserialize<'de> for World {
         let has_asset_bootstrap = wire.asset_bootstrap.is_some();
         let assets = wire.assets.unwrap_or_default();
         let asset_bootstrap = wire.asset_bootstrap.unwrap_or_default();
-        if schema_version == Self::SCHEMA_VERSION && wire.logistics.is_none() {
+        if schema_version >= 4 && wire.logistics.is_none() {
             return Err(serde::de::Error::custom(
                 "schema 4 requires logistics bootstrap and receipts",
             ));
         }
         let logistics = wire.logistics.unwrap_or_else(|| {
             LogisticsStore::bootstrap(&wire.economy, wire.tick, wire.rules_revision)
+        });
+        if schema_version == Self::SCHEMA_VERSION && wire.contract_journal.is_none() {
+            return Err(serde::de::Error::custom(
+                "schema 5 requires the contract journal",
+            ));
+        }
+        let contract_journal = wire.contract_journal.unwrap_or_else(|| {
+            ContractStore::bootstrap(&wire.economy, wire.tick, wire.rules_revision)
         });
         let mut world = Self {
             schema_version,
@@ -321,6 +341,7 @@ impl<'de> Deserialize<'de> for World {
             capability_observations: wire.capability_observations,
             conflict_receipts: wire.conflict_receipts,
             logistics,
+            contract_journal,
         };
         if world.schema_version == 1 {
             world
@@ -345,14 +366,12 @@ impl<'de> Deserialize<'de> for World {
             }
             world.assets = AssetRegistry::new();
             world.asset_bootstrap = AssetRegistry::new();
-        } else if matches!(schema_version, 3 | Self::SCHEMA_VERSION)
-            && (!has_assets || !has_asset_bootstrap)
-        {
+        } else if schema_version >= 3 && (!has_assets || !has_asset_bootstrap) {
             return Err(serde::de::Error::custom(
                 "schema 3 and later require asset registry and bootstrap witness",
             ));
         }
-        if matches!(schema_version, 1..=3) {
+        if matches!(schema_version, 1..=4) {
             world.schema_version = Self::SCHEMA_VERSION;
         }
         world.validate().map_err(serde::de::Error::custom)?;
@@ -361,7 +380,7 @@ impl<'de> Deserialize<'de> for World {
 }
 
 impl World {
-    pub const SCHEMA_VERSION: u32 = 4;
+    pub const SCHEMA_VERSION: u32 = 5;
 
     pub fn new(
         tick: Tick,
@@ -397,6 +416,7 @@ impl World {
     ) -> Result<Self, WorldError> {
         let asset_bootstrap = assets.clone();
         let logistics = LogisticsStore::bootstrap(&economy, tick, 1);
+        let contract_journal = ContractStore::bootstrap(&economy, tick, 1);
         let mut world = Self {
             schema_version: Self::SCHEMA_VERSION,
             tick,
@@ -427,6 +447,7 @@ impl World {
             capability_observations: Vec::new(),
             conflict_receipts: Vec::new(),
             logistics,
+            contract_journal,
         };
         world.refresh_resources()?;
         world.initialize_case_authority_history()?;
@@ -606,6 +627,7 @@ impl World {
         self.validate_operations()?;
         self.validate_operation_receipts()?;
         self.validate_conflict_receipts()?;
+        self.validate_contracts()?;
         self.validate_logistics()?;
         self.validate_actions()
     }

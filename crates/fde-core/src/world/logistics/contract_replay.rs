@@ -1,0 +1,567 @@
+//! Contract effects in the same ordered replay that validates ordinary cargo.
+
+use super::*;
+use crate::economy::{
+    ContractEvent, ContractEventKind, ContractId, Reservation, ReservationId, SupplyContract,
+};
+use crate::world::contracts::{ContractCommand, contract_input_shape_ok, contract_phase_marker};
+
+pub(super) struct ContractReplayState {
+    contracts: BTreeMap<ContractId, SupplyContract>,
+    reservations: BTreeMap<ReservationId, Reservation>,
+    consumed: BTreeSet<ReservationId>,
+    high: u64,
+    cursor: usize,
+}
+
+impl ContractReplayState {
+    pub(super) fn new(world: &World) -> Self {
+        let boot = &world.contract_journal.bootstrap;
+        let mut consumed = BTreeSet::new();
+        let mut high = boot.reservations.keys().map(|id| id.0).max().unwrap_or(0);
+        for ship in world.logistics.bootstrap.shipments.values() {
+            if let Some(id) = ship.escrow_reservation {
+                high = high.max(id.0);
+                if !is_active(ship.status) {
+                    consumed.insert(id);
+                }
+            }
+        }
+        Self {
+            contracts: boot.contracts.clone(),
+            reservations: boot.reservations.clone(),
+            consumed,
+            high,
+            cursor: boot.contract_event_boundary,
+        }
+    }
+
+    fn insert(&mut self, hold: Reservation) -> Result<(), WorldError> {
+        require(hold.id.0 > self.high)?;
+        self.high = hold.id.0;
+        require(self.reservations.insert(hold.id, hold).is_none())
+    }
+
+    fn remove(&mut self, id: ReservationId) -> Result<Reservation, WorldError> {
+        let hold = self
+            .reservations
+            .remove(&id)
+            .ok_or(WorldError::InvalidReceipt)?;
+        require(self.consumed.insert(id))?;
+        Ok(hold)
+    }
+}
+
+struct ContractOutcome {
+    accounts: Vec<AccountId>,
+    ledger: Vec<Spec>,
+    event: Option<(ShipmentId, ShipmentEventKind, &'static str)>,
+    events: Vec<ContractEvent>,
+}
+
+fn times(quantity: Quantity, count: u64) -> Result<Quantity, WorldError> {
+    i128::from(quantity.scaled())
+        .checked_mul(i128::from(count))
+        .and_then(|value| i64::try_from(value).ok())
+        .and_then(Quantity::from_scaled)
+        .ok_or(WorldError::Overflow)
+}
+
+fn hold_spec(hold: &Reservation, operation: &'static str) -> Spec {
+    Spec {
+        resource: hold.resource,
+        quantity: hold.quantity,
+        from: hold.account,
+        to: Some(hold.account),
+        cause: hold.purpose.clone(),
+        operation,
+        movement: LedgerMovement::BucketMovement,
+    }
+}
+
+impl<'a> Replay<'a> {
+    pub(super) fn contract_receipt(
+        &mut self,
+        index: usize,
+        r: &'a ContractReceipt,
+    ) -> Result<(), WorldError> {
+        let world = self.world;
+        let boot = &world.contract_journal.bootstrap;
+        let floor = self.floor;
+        let snapshot = world
+            .rule_snapshot(r.rules_revision)
+            .map_err(|_| WorldError::InvalidReceipt)?;
+        let next_capture = r
+            .rules_revision
+            .checked_add(1)
+            .and_then(|next| world.rule_snapshot(next).ok())
+            .map(|next| next.captured_at);
+        let sequence = u64::try_from(index).ok().and_then(|n| n.checked_add(1));
+        require(
+            sequence == Some(r.sequence)
+                && contract_input_shape_ok(&r.input)
+                && self.input_ids.insert((true, r.input.input_id.as_str()))
+                && r.input.observed_at == r.tick
+                && (floor.tick.max(boot.tick)..=world.tick).contains(&r.tick)
+                && (floor.revision.max(boot.rules_revision)..=world.rules_revision)
+                    .contains(&r.rules_revision)
+                && snapshot.captured_at <= r.tick
+                && next_capture.is_none_or(|at| r.tick <= at)
+                && (floor.ownership.max(boot.ownership_sequence)
+                    ..=max_ownership_sequence(&world.economy))
+                    .contains(&r.ownership_sequence)
+                && (floor.ledger.max(boot.ledger_boundary)..=self.ledger_tail)
+                    .contains(&r.ledger_before)
+                && self.phase_last.is_none_or(|at| r.phase_history_index > at)
+                && world.institutions.history.get(r.phase_history_index)
+                    == Some(&contract_phase_marker(r)?),
+        )?;
+        let out = self.contract_command(r)?;
+        let ids: Vec<_> = r.ledger_ids.iter().map(|id| id.0).collect();
+        let after = ids.last().copied().unwrap_or(r.ledger_before);
+        require(
+            ids.len() == out.ledger.len()
+                && ids.first().is_none_or(|id| *id > r.ledger_before)
+                && ids.windows(2).all(|p| p[0] < p[1])
+                && ids.iter().zip(&out.ledger).all(|(id, spec)| {
+                    self.ledger
+                        .get(id)
+                        .is_some_and(|entry| spec.matches(entry, r.tick))
+                })
+                && (ids.is_empty()
+                    || self
+                        .ledger
+                        .range((Bound::Excluded(r.ledger_before), Bound::Included(after)))
+                        .map(|(id, _)| *id)
+                        .eq(ids.iter().copied()))
+                && ids.iter().all(|id| !self.claimed_ledger.contains(id)),
+        )?;
+        let event_id = match (out.event, r.shipment_events.as_slice()) {
+            (None, []) => None,
+            (Some((shipment, kind, cause)), [id]) if id.0 > floor.event => {
+                require(self.events.get(&id.0).is_some_and(|event| {
+                    event.shipment == shipment
+                        && event.tick == r.tick
+                        && event.kind == kind
+                        && event.cause == cause
+                }))?;
+                Some(id.0)
+            }
+            _ => return Err(WorldError::InvalidReceipt),
+        };
+        let parties = out
+            .accounts
+            .into_iter()
+            .map(|account| Ok((account, self.owner(account, r.ownership_sequence)?)))
+            .collect::<Result<BTreeMap<_, _>, WorldError>>()?;
+        let end = self
+            .contract_state
+            .cursor
+            .checked_add(out.events.len())
+            .ok_or(WorldError::Overflow)?;
+        require(
+            parties.into_iter().collect::<Vec<_>>() == r.parties
+                && r.contract_event_start == self.contract_state.cursor
+                && r.contract_event_count == out.events.len()
+                && world
+                    .economy
+                    .contract_events
+                    .get(self.contract_state.cursor..end)
+                    == Some(out.events.as_slice())
+                && self.ownership_fits(r.ownership_sequence, r.tick, r.ledger_before, after),
+        )?;
+        self.contract_state.cursor = end;
+        self.claimed_ledger.extend(ids);
+        if let Some(id) = event_id {
+            self.claimed_events.insert(id);
+        }
+        self.floor = Floor {
+            tick: r.tick,
+            ownership: r.ownership_sequence,
+            ledger: after,
+            event: event_id.unwrap_or(floor.event),
+            revision: r.rules_revision,
+        };
+        self.phase_last = Some(r.phase_history_index);
+        self.phases.insert(r.phase_history_index);
+        Ok(())
+    }
+
+    fn contract_command(&mut self, r: &ContractReceipt) -> Result<ContractOutcome, WorldError> {
+        let world = self.world;
+        let (tick, seq) = (r.tick, r.ownership_sequence);
+        match &r.input.command {
+            ContractCommand::CreateRemote {
+                customer_by,
+                provider_by,
+                customer,
+                provider,
+                escrow,
+                resource,
+                payment_resource,
+                quantity_per_period,
+                wage_per_period,
+                period_ticks,
+                evidence,
+            } => {
+                let route = &evidence.route;
+                let id = r.contract.ok_or(WorldError::InvalidReceipt)?;
+                let located = |account: &AccountId, at: Option<&crate::economy::StockLocation>| {
+                    world
+                        .economy
+                        .accounts
+                        .get(account)
+                        .is_some_and(|a| a.location == at.copied())
+                };
+                require(
+                    r.shipment.is_none()
+                        && evidence_usable(evidence, tick)
+                        && customer != provider
+                        && *period_ticks > 0
+                        && *quantity_per_period > Quantity::ZERO
+                        && *wage_per_period > Quantity::ZERO
+                        && route.locations.len() >= 2
+                        && route.duration > 0
+                        && route.capacity >= *quantity_per_period
+                        && route.risk <= route.maximum_accepted_risk
+                        && route.maximum_accepted_risk <= 1000
+                        && located(provider, route.locations.first())
+                        && located(customer, route.locations.last())
+                        && located(escrow, route.locations.first())
+                        && self.owner(*provider, seq)? == *provider_by
+                        && self.owner(*customer, seq)? == *customer_by
+                        && self.owner(*escrow, seq)? == *customer_by
+                        && id.0
+                            > self
+                                .contract_state
+                                .contracts
+                                .keys()
+                                .next_back()
+                                .map_or(0, |id| id.0)
+                        && evidence.claims.iter().all(|claim| {
+                            claim.normalized_quantity > Quantity::ZERO
+                                && world
+                                    .economy
+                                    .capacity_pools
+                                    .get(&claim.pool)
+                                    .is_some_and(|pool| pool.unit_profile == claim.unit_profile)
+                        }),
+                )?;
+                let [goods_id, payment_id] = r.reservation_ids.as_slice() else {
+                    return Err(WorldError::InvalidReceipt);
+                };
+                let goods = Reservation {
+                    id: *goods_id,
+                    account: *provider,
+                    resource: *resource,
+                    quantity: *quantity_per_period,
+                    purpose: "remote_contract_goods".into(),
+                };
+                let payment = Reservation {
+                    id: *payment_id,
+                    account: *escrow,
+                    resource: *payment_resource,
+                    quantity: *wage_per_period,
+                    purpose: "remote_contract_escrow".into(),
+                };
+                let ledger = vec![hold_spec(&goods, "reserve"), hold_spec(&payment, "reserve")];
+                self.contract_state.insert(goods)?;
+                self.contract_state.insert(payment)?;
+                let next_period = tick
+                    .get()
+                    .checked_div(*period_ticks)
+                    .and_then(|period| period.checked_add(1))
+                    .ok_or(WorldError::Overflow)?;
+                self.contract_state.contracts.insert(
+                    id,
+                    SupplyContract {
+                        id,
+                        customer: *customer,
+                        provider: *provider,
+                        resource: *resource,
+                        payment_resource: *payment_resource,
+                        quantity_per_period: *quantity_per_period,
+                        wage_per_period: *wage_per_period,
+                        period_ticks: *period_ticks,
+                        last_paid_period: None,
+                        arrears: 0,
+                        goods_reservation: Some(*goods_id),
+                        payment_reservation: Some(*payment_id),
+                        next_period,
+                        active: true,
+                        suspended: false,
+                        failed: false,
+                        failure_cause: None,
+                        route: Some(route.clone()),
+                        payment_account: Some(*escrow),
+                        pending_shipment: None,
+                        capacity_claims: evidence.claims.clone(),
+                    },
+                );
+                Ok(ContractOutcome {
+                    accounts: vec![*customer, *provider, *escrow],
+                    ledger,
+                    event: None,
+                    events: vec![ContractEvent {
+                        contract: id,
+                        tick,
+                        period: next_period,
+                        kind: ContractEventKind::Created,
+                        cause: "remote_contract_created".into(),
+                    }],
+                })
+            }
+            ContractCommand::DispatchPeriod { contract, evidence } => {
+                let state = self
+                    .contract_state
+                    .contracts
+                    .get(contract)
+                    .cloned()
+                    .ok_or(WorldError::InvalidReceipt)?;
+                let route = state.route.clone().ok_or(WorldError::InvalidReceipt)?;
+                let shipment = r.shipment.ok_or(WorldError::InvalidReceipt)?;
+                require(
+                    r.contract == Some(*contract)
+                        && state.active
+                        && !state.suspended
+                        && state.pending_shipment.is_none()
+                        && evidence_usable(evidence, tick)
+                        && route == evidence.route
+                        && evidence.claims == state.capacity_claims
+                        && shipment.0 > self.shipments.keys().next_back().map_or(0, |id| id.0),
+                )?;
+                let period = tick
+                    .get()
+                    .checked_div(state.period_ticks)
+                    .ok_or(WorldError::InvalidReceipt)?;
+                let count = period
+                    .checked_sub(state.next_period)
+                    .and_then(|n| n.checked_add(1))
+                    .and_then(|n| n.checked_add(state.arrears))
+                    .ok_or(WorldError::InvalidReceipt)?;
+                let goods = times(state.quantity_per_period, count)?;
+                let pay = times(state.wage_per_period, count)?;
+                let claims = state
+                    .capacity_claims
+                    .iter()
+                    .map(|claim| {
+                        Ok(CapacityClaim {
+                            pool: claim.pool,
+                            unit_profile: claim.unit_profile.clone(),
+                            normalized_quantity: times(claim.normalized_quantity, count)?,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, WorldError>>()?;
+                require(
+                    route.capacity >= goods
+                        && self.route_fits(&route, state.resource, goods, None)
+                        && self.claims_fit(&claims, None),
+                )?;
+                let [escrow_id] = r.reservation_ids.as_slice() else {
+                    return Err(WorldError::InvalidReceipt);
+                };
+                let escrow = state.payment_account.ok_or(WorldError::InvalidReceipt)?;
+                let mut ledger = Vec::new();
+                for id in [state.goods_reservation, state.payment_reservation]
+                    .into_iter()
+                    .flatten()
+                {
+                    let hold = self.contract_state.remove(id)?;
+                    ledger.push(hold_spec(&hold, "release"));
+                }
+                let probe = Reservation {
+                    id: ReservationId(0),
+                    account: state.provider,
+                    resource: state.resource,
+                    quantity: goods,
+                    purpose: "remote_contract_goods".into(),
+                };
+                ledger.push(hold_spec(&probe, "reserve"));
+                ledger.push(hold_spec(&probe, "release"));
+                let hold = Reservation {
+                    id: *escrow_id,
+                    account: escrow,
+                    resource: state.payment_resource,
+                    quantity: pay,
+                    purpose: "remote_contract_escrow".into(),
+                };
+                ledger.push(hold_spec(&hold, "reserve"));
+                self.contract_state.insert(hold)?;
+                ledger.push(Spec {
+                    resource: state.resource,
+                    quantity: goods,
+                    from: state.provider,
+                    to: Some(state.provider),
+                    cause: "shipment_dispatch".into(),
+                    operation: "dispatch",
+                    movement: LedgerMovement::BucketMovement,
+                });
+                self.shipments.insert(
+                    shipment,
+                    Shipment {
+                        id: shipment,
+                        from: state.provider,
+                        to: state.customer,
+                        resource: state.resource,
+                        quantity: goods,
+                        tariffs: vec![TariffSettlement {
+                            payer: escrow,
+                            recipient: escrow,
+                            resource: state.payment_resource,
+                            amount: Quantity::ZERO,
+                        }],
+                        dispatched_at: tick,
+                        arrival_at: tick
+                            .checked_add(route.duration)
+                            .ok_or(WorldError::Overflow)?,
+                        route: route.locations.clone(),
+                        route_risk: route.risk,
+                        maximum_accepted_risk: route.maximum_accepted_risk,
+                        route_capacity: route.capacity,
+                        capacity_claims: claims,
+                        contract: Some(*contract),
+                        contract_period: Some(state.next_period),
+                        contract_period_count: Some(count),
+                        escrow_reservation: Some(*escrow_id),
+                        status: ShipmentStatus::InTransit,
+                    },
+                );
+                self.exposures.push(exposure(world, shipment, &route, seq));
+                self.last_event.insert(shipment, tick);
+                let pending = self
+                    .contract_state
+                    .contracts
+                    .get_mut(contract)
+                    .ok_or(WorldError::InvalidReceipt)?;
+                pending.goods_reservation = None;
+                pending.payment_reservation = Some(*escrow_id);
+                pending.pending_shipment = Some(shipment);
+                Ok(ContractOutcome {
+                    accounts: vec![state.provider, state.customer, escrow],
+                    ledger,
+                    event: Some((
+                        shipment,
+                        ShipmentEventKind::Dispatched,
+                        "shipment_dispatched",
+                    )),
+                    events: vec![],
+                })
+            }
+            ContractCommand::Arrive { shipment } => {
+                let ship = self
+                    .shipments
+                    .get(shipment)
+                    .cloned()
+                    .ok_or(WorldError::InvalidReceipt)?;
+                let id = ship.contract.ok_or(WorldError::InvalidReceipt)?;
+                let state = self
+                    .contract_state
+                    .contracts
+                    .get(&id)
+                    .cloned()
+                    .ok_or(WorldError::InvalidReceipt)?;
+                let escrow_id = ship.escrow_reservation.ok_or(WorldError::InvalidReceipt)?;
+                let count = ship
+                    .contract_period_count
+                    .ok_or(WorldError::InvalidReceipt)?;
+                require(
+                    r.contract == Some(id)
+                        && r.shipment == Some(*shipment)
+                        && ship.status == ShipmentStatus::InTransit
+                        && tick >= ship.arrival_at
+                        && state.pending_shipment == Some(*shipment)
+                        && state.payment_reservation == Some(escrow_id)
+                        && r.reservation_ids == [escrow_id]
+                        && ship.from == state.provider
+                        && ship.to == state.customer
+                        && ship.resource == state.resource
+                        && ship.quantity == times(state.quantity_per_period, count)?
+                        && self.last_event.get(shipment).is_none_or(|at| tick >= *at),
+                )?;
+                let hold = self.contract_state.remove(escrow_id)?;
+                require(
+                    Some(hold.account) == state.payment_account
+                        && hold.resource == state.payment_resource
+                        && hold.quantity == times(state.wage_per_period, count)?,
+                )?;
+                self.shipments
+                    .get_mut(shipment)
+                    .ok_or(WorldError::InvalidReceipt)?
+                    .status = ShipmentStatus::Delivered;
+                record_delivery(&mut self.trust, ship.from, ship.to, true)
+                    .ok_or(WorldError::InvalidReceipt)?;
+                self.last_event.insert(*shipment, tick);
+                let next = ship
+                    .dispatched_at
+                    .get()
+                    .checked_div(state.period_ticks)
+                    .and_then(|period| period.checked_add(1))
+                    .ok_or(WorldError::Overflow)?;
+                let period = next.checked_sub(1).ok_or(WorldError::Overflow)?;
+                let settled = self
+                    .contract_state
+                    .contracts
+                    .get_mut(&id)
+                    .ok_or(WorldError::InvalidReceipt)?;
+                settled.pending_shipment = None;
+                settled.payment_reservation = None;
+                settled.next_period = next;
+                settled.arrears = 0;
+                settled.last_paid_period = Some(period);
+                Ok(ContractOutcome {
+                    accounts: vec![ship.from, ship.to, hold.account],
+                    ledger: vec![
+                        Spec {
+                            resource: ship.resource,
+                            quantity: ship.quantity,
+                            from: ship.from,
+                            to: Some(ship.to),
+                            cause: "shipment_arrival".into(),
+                            operation: "arrival",
+                            movement: LedgerMovement::Transfer,
+                        },
+                        Spec {
+                            resource: hold.resource,
+                            quantity: hold.quantity,
+                            from: hold.account,
+                            to: Some(ship.from),
+                            cause: "remote_contract_payment".into(),
+                            operation: "reserved_transfer",
+                            movement: LedgerMovement::Transfer,
+                        },
+                    ],
+                    event: Some((*shipment, ShipmentEventKind::Arrived, "shipment_arrived")),
+                    events: vec![ContractEvent {
+                        contract: id,
+                        tick,
+                        period,
+                        kind: ContractEventKind::Settled,
+                        cause: "remote_delivery_settled".into(),
+                    }],
+                })
+            }
+        }
+    }
+
+    pub(super) fn finish_contracts(&self) -> Result<(), WorldError> {
+        let economy = &self.world.economy;
+        require(
+            economy.contracts == self.contract_state.contracts
+                && economy.contract_events.len() == self.contract_state.cursor
+                && self
+                    .contract_state
+                    .reservations
+                    .iter()
+                    .all(|(id, hold)| economy.reservations.get(id) == Some(hold))
+                && self
+                    .contract_state
+                    .consumed
+                    .iter()
+                    .all(|id| !economy.reservations.contains_key(id))
+                && economy.reservations.iter().all(|(id, hold)| {
+                    !hold.purpose.starts_with("remote_contract_")
+                        || self.contract_state.reservations.get(id) == Some(hold)
+                }),
+        )
+    }
+}

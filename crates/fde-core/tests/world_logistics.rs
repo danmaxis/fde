@@ -451,10 +451,13 @@ fn bootstrap_shipment_without_dispatch_receipt_can_arrive() {
 
 #[test]
 fn schema_four_requires_logistics_and_schema_three_migrates_with_assets_intact() {
-    assert_eq!(World::SCHEMA_VERSION, 4);
     let (world, _, _) = build(true);
-    let snapshot = serde_json::to_value(&world).unwrap();
+    // Keep the historical schema-4 presence requirement explicit after upgrades.
+    let mut snapshot = serde_json::to_value(&world).unwrap();
+    snapshot["schema_version"] = json!(4);
+    snapshot.as_object_mut().unwrap().remove("contract_journal");
     assert_eq!(snapshot["schema_version"], 4);
+    serde_json::from_value::<World>(snapshot.clone()).unwrap();
     assert!(!world.assets().assets().is_empty());
     let mut missing = snapshot.clone();
     missing.as_object_mut().unwrap().remove("logistics");
@@ -469,7 +472,7 @@ fn schema_four_requires_logistics_and_schema_three_migrates_with_assets_intact()
     assert!(upgraded.logistics_receipts().is_empty());
     assert_eq!(
         serde_json::to_value(&upgraded).unwrap()["schema_version"],
-        4
+        World::SCHEMA_VERSION
     );
     let mut erased = legacy;
     erased["assets"] = serde_json::to_value(AssetRegistry::new()).unwrap();
