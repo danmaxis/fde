@@ -1,6 +1,6 @@
 use fde_core::economy::{
-    AccountOwner, CapacityClaim, CapacityPoolId, Economy, EconomyError, ProductionPlan,
-    RouteSummary, ShipmentStatus, StockLocation, TariffSettlement,
+    AccountId, AccountOwner, CapacityClaim, CapacityPoolId, ContractEventKind, ContractId, Economy,
+    EconomyError, ProductionPlan, RouteSummary, ShipmentStatus, StockLocation, TariffSettlement,
 };
 use fde_core::resources::{Catalogue, ProductionAuthority, ResourceDefinition};
 use fde_types::{OrganizationId, Quantity, ResourceId};
@@ -1537,9 +1537,170 @@ fn remote_contract_block_cancel_and_catchup_preserve_arrears_and_escrow() {
     assert_eq!(e.try_available(customer, ResourceId(2)).unwrap(), q(1_500));
     assert_eq!(e.try_available(provider, ResourceId(1)).unwrap(), q(1_500));
     assert_eq!(e.contracts[&id].arrears, 0);
+    assert_eq!(e.contracts[&id].next_period, 4);
+    assert_eq!(e.contracts[&id].last_paid_period, Some(3));
+    let settled = e.contract_events.last().unwrap();
+    assert_eq!(settled.kind, ContractEventKind::Settled);
+    assert_eq!(settled.period, 3);
+    let next = e
+        .dispatch_remote_contract_period(id, fde_types::Tick::new(40))
+        .unwrap();
+    assert_eq!(e.shipments[&next].quantity, q(500));
+    assert_eq!(e.shipments[&next].contract_period, Some(4));
+    assert_eq!(e.shipments[&next].contract_period_count, Some(1));
     e.validate().unwrap();
     assert_eq!(
         serde_json::from_str::<Economy>(&serde_json::to_string(&e).unwrap()).unwrap(),
         e
     );
+}
+
+type RemoteFixture = (Economy, AccountId, AccountId, AccountId, ContractId);
+
+fn remote_fixture(funds: i64, stock: i64) -> RemoteFixture {
+    let mut e = setup();
+    let owner = AccountOwner::Person(fde_types::PersonId(101));
+    let customer = e.create_account(owner, Some(StockLocation(2))).unwrap();
+    let escrow = e.create_account(owner, Some(StockLocation(1))).unwrap();
+    let provider = e
+        .create_account(
+            AccountOwner::Organization(OrganizationId(102)),
+            Some(StockLocation(1)),
+        )
+        .unwrap();
+    e.initialize(escrow, ResourceId(1), q(funds), "funds")
+        .unwrap();
+    e.initialize(provider, ResourceId(2), q(stock), "inventory")
+        .unwrap();
+    let route = RouteSummary {
+        locations: vec![StockLocation(1), StockLocation(2)],
+        duration: 4,
+        capacity: q(5_000),
+        risk: 0,
+        maximum_accepted_risk: 20,
+    };
+    let id = e
+        .create_remote_contract(
+            customer,
+            provider,
+            escrow,
+            ResourceId(2),
+            ResourceId(1),
+            q(500),
+            q(500),
+            10,
+            route,
+            fde_types::Tick::ZERO,
+        )
+        .unwrap();
+    (e, customer, escrow, provider, id)
+}
+
+#[test]
+fn remote_contract_repeated_failed_catchups_do_not_double_count_arrears() {
+    let (mut e, customer, escrow, provider, id) = remote_fixture(5_000, 5_000);
+    let t = fde_types::Tick::new;
+    let first = e.dispatch_remote_contract_period(id, t(10)).unwrap();
+    e.cancel_shipment(first, t(11), "failed_1").unwrap();
+    assert_eq!(e.contracts[&id].arrears, 1);
+    assert_eq!(e.contracts[&id].next_period, 2);
+
+    let second = e.dispatch_remote_contract_period(id, t(20)).unwrap();
+    assert_eq!(e.shipments[&second].quantity, q(1_000));
+    assert_eq!(e.shipments[&second].contract_period_count, Some(2));
+    e.cancel_shipment(second, t(21), "failed_2").unwrap();
+    assert_eq!(e.contracts[&id].arrears, 2);
+    assert_eq!(e.contracts[&id].next_period, 3);
+    assert_eq!(
+        e.try_balance(escrow, ResourceId(1)).unwrap().reserved,
+        Quantity::ZERO
+    );
+
+    let third = e.dispatch_remote_contract_period(id, t(30)).unwrap();
+    assert_eq!(e.shipments[&third].quantity, q(1_500));
+    assert_eq!(e.shipments[&third].contract_period, Some(3));
+    assert_eq!(e.shipments[&third].contract_period_count, Some(3));
+    assert_eq!(
+        e.try_balance(escrow, ResourceId(1)).unwrap().reserved,
+        q(1_500)
+    );
+    e.arrive(third, t(34)).unwrap();
+    assert_eq!(e.contracts[&id].arrears, 0);
+    assert_eq!(e.contracts[&id].next_period, 4);
+    assert_eq!(e.contracts[&id].last_paid_period, Some(3));
+    let settled = e.contract_events.last().unwrap();
+    assert_eq!(settled.kind, ContractEventKind::Settled);
+    assert_eq!((settled.tick, settled.period), (t(34), 3));
+    assert_eq!(e.try_available(customer, ResourceId(2)).unwrap(), q(1_500));
+    assert_eq!(e.try_available(provider, ResourceId(2)).unwrap(), q(3_500));
+    assert_eq!(e.try_available(provider, ResourceId(1)).unwrap(), q(1_500));
+    assert_eq!(e.try_available(escrow, ResourceId(1)).unwrap(), q(3_500));
+    for resource in [ResourceId(1), ResourceId(2)] {
+        let total: i64 = [customer, escrow, provider]
+            .iter()
+            .map(|account| {
+                let b = e.try_balance(*account, resource).unwrap();
+                b.available.scaled()
+                    + b.reserved.scaled()
+                    + b.in_transit.scaled()
+                    + b.inaccessible.scaled()
+            })
+            .sum();
+        assert_eq!(total, q(5_000).scaled());
+    }
+    e.validate().unwrap();
+    let fourth = e.dispatch_remote_contract_period(id, t(40)).unwrap();
+    assert_eq!(e.shipments[&fourth].quantity, q(500));
+    assert_eq!(e.shipments[&fourth].contract_period, Some(4));
+    assert_eq!(
+        serde_json::from_str::<Economy>(&serde_json::to_string(&e).unwrap()).unwrap(),
+        e
+    );
+}
+
+#[test]
+fn remote_contract_delayed_arrival_advances_cursor_from_dispatch_not_arrival() {
+    let (mut e, customer, _escrow, provider, id) = remote_fixture(5_000, 5_000);
+    let t = fde_types::Tick::new;
+    let first = e.dispatch_remote_contract_period(id, t(10)).unwrap();
+    e.arrive(first, t(34)).unwrap();
+    assert_eq!(e.contracts[&id].next_period, 2);
+    assert_eq!(e.contracts[&id].last_paid_period, Some(1));
+    assert_eq!(e.contracts[&id].arrears, 0);
+    let catchup = e.dispatch_remote_contract_period(id, t(40)).unwrap();
+    assert_eq!(e.shipments[&catchup].contract_period, Some(2));
+    assert_eq!(e.shipments[&catchup].contract_period_count, Some(3));
+    assert_eq!(e.shipments[&catchup].quantity, q(1_500));
+    assert_eq!(e.try_available(customer, ResourceId(2)).unwrap(), q(500));
+    assert_eq!(
+        e.try_balance(provider, ResourceId(2)).unwrap().in_transit,
+        q(1_500)
+    );
+    e.validate().unwrap();
+}
+
+#[test]
+fn legacy_remote_catchup_overshoot_loads_without_silent_history_repair() {
+    let (mut economy, _, _, _, id) = remote_fixture(5_000, 5_000);
+    let t = fde_types::Tick::new;
+    let first = economy.dispatch_remote_contract_period(id, t(10)).unwrap();
+    economy
+        .cancel_shipment(first, t(11), "interrupted")
+        .unwrap();
+    let catchup = economy.dispatch_remote_contract_period(id, t(20)).unwrap();
+    economy.arrive(catchup, t(24)).unwrap();
+    assert_eq!(economy.contracts[&id].next_period, 3);
+    // The previous algorithm persisted cursor 4 and paid-period 3 here.
+    let mut legacy = serde_json::to_value(&economy).unwrap();
+    legacy["contracts"][id.0.to_string()]["next_period"] = serde_json::json!(4);
+    legacy["contracts"][id.0.to_string()]["last_paid_period"] = serde_json::json!(3);
+    legacy["contract_events"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap()["period"] = serde_json::json!(3);
+    let restored: Economy = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&restored).unwrap(), legacy);
+    assert_eq!(restored.contracts[&id].next_period, 4);
+    assert_eq!(restored.ledger, economy.ledger);
 }

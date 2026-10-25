@@ -873,9 +873,14 @@ impl Economy {
                             return Err(EconomyError::InvalidState);
                         }
                     } else if s.status == ShipmentStatus::Delivered {
+                        let delivered_next = s
+                            .dispatched_at
+                            .get()
+                            .checked_div(c.period_ticks)
+                            .and_then(|period| period.checked_add(1))
+                            .ok_or(EconomyError::Overflow)?;
                         if c.pending_shipment == Some(*id)
-                            || c.next_period
-                                < start.checked_add(count).ok_or(EconomyError::Overflow)?
+                            || c.next_period < delivered_next
                             || self.reservations.contains_key(&reservation)
                         {
                             return Err(EconomyError::InvalidState);
@@ -3263,7 +3268,7 @@ impl Economy {
             "shipment_arrival",
             "arrival",
         )?;
-        if let (Some(contract_id), Some(start), Some(count), Some(escrow)) = (
+        if let (Some(contract_id), Some(_), Some(_), Some(escrow)) = (
             s.contract,
             s.contract_period,
             s.contract_period_count,
@@ -3274,15 +3279,21 @@ impl Economy {
                 .contracts
                 .get_mut(&contract_id)
                 .ok_or(EconomyError::InvalidState)?;
+            let next = s
+                .dispatched_at
+                .get()
+                .checked_div(contract.period_ticks)
+                .and_then(|period| period.checked_add(1))
+                .ok_or(EconomyError::Overflow)?;
             contract.pending_shipment = None;
             contract.payment_reservation = None;
-            contract.next_period = start.checked_add(count).ok_or(EconomyError::Overflow)?;
+            contract.next_period = next;
             contract.arrears = 0;
-            contract.last_paid_period = Some(contract.next_period - 1);
+            contract.last_paid_period = Some(next - 1);
             c.contract_events.push(ContractEvent {
                 contract: contract_id,
                 tick: t,
-                period: contract.next_period - 1,
+                period: next - 1,
                 kind: ContractEventKind::Settled,
                 cause: "remote_delivery_settled".into(),
             });
@@ -3644,11 +3655,13 @@ impl Economy {
             .ok_or(EconomyError::InvalidState)?;
         contract.pending_shipment = None;
         contract.payment_reservation = None;
-        contract.next_period = start.checked_add(count).ok_or(EconomyError::Overflow)?;
-        contract.arrears = contract
-            .arrears
-            .checked_add(count)
+        contract.next_period = s
+            .dispatched_at
+            .get()
+            .checked_div(contract.period_ticks)
+            .and_then(|period| period.checked_add(1))
             .ok_or(EconomyError::Overflow)?;
+        contract.arrears = count;
         self.contract_events.push(ContractEvent {
             contract: contract_id,
             tick: t,
