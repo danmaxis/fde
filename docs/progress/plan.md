@@ -56,6 +56,41 @@ has no external interleaving window. Whether that path or a reserved-transfer
 API safely preserves earmarks is a later tested contract decision, not settled
 by the report. No new public Economy API is authorized by this research alone.
 
+The proposed voluntary-grant test packet was returned before application for
+fixture borrow/mutability fixes and a period-accounting correction. Financing
+must not count repeated attempts as additional debt. The selected first-slice
+model keeps the oldest unpaid period as the cursor: a deferred retry does not
+advance it, and one successful period payment advances it exactly once. A
+redundant attempt-based `due_periods` counter is not approved. Standing grant
+registration must retain its original replay result even after later payments.
+The amount submitted to governance authorization must match the grant quantity;
+tests must reject a larger grant paired with a smaller authorization request.
+This is construction review; no financing test file or implementation is
+applied or verified yet.
+
+Coordinator subsequently applied a corrected first financing test packet in
+`tests/world_finance.rs`, fixing the draft's moved governance value and immutable
+fixture borrows. The actual test run observed **17 E0432/E0599 errors** for the
+missing funding types/methods, `/tmp/opencode/fde-world-finance-red.log`; no
+funding implementation has been applied. Tests pin dual consent, exact amount
+authorization, no ledger effect on registration, real conserved same-location
+or abstract transfer to the institution rather than its judge, immutable late
+registration replay, no attempt-counted debt, and schema-6 presence checks that
+retain the schema-5 contract journal requirement. Synthetic construction of
+`world/finance.rs` is now authorized for this bounded voluntary-grant slice.
+Mandatory sources, budgets, earmarks and full FIN/INT acceptance remain open.
+
+The first financing implementation draft was received but not applied.
+Coordinator review found missing ingress due/future-tick checks, no actual
+independent institutional history anchor despite its description, consent
+requests not bound back to registration inputs, and a manually duplicated
+governance algorithm. The replacement construction uses the other authorized
+Synthetic fallback, `synthetic/hf:deepseek-ai/DeepSeek-V4.1-Flash-1017`, read-only
+session `ses_e8dcb5db4ffe7VTsIf8CqF35ke`. It must reuse the existing authorization
+implementation with frozen evidence and retain exact independent phase links.
+No funding production code is applied; the 17-error API RED remains the only
+observed financing test result.
+
 ## Composed remote-contract test packet after `5bc10ef`
 
 ### Coordinator verification: first composed contract vertical
@@ -115,6 +150,60 @@ private Economy allocation counters. Historical controller liveness remains
 apply-time-only. Institutional financing is authorized before demonstration,
 but none of its new funding domain is implemented by this contract packet.
 G08 remains unaccepted; G07/frontend remain blocked.
+
+### Next contract interruption packet
+
+Coordinator applied three adapted tests for contract-cargo Block, Delay,
+CancelShipment and Lose. The worker draft omitted advancing World to tick 10
+before dispatch; coordinator corrected the fixtures before execution and used
+actual ledger tails instead of fixture-specific numeric ledger IDs. A generated
+untracked root `functions.patch` created by the read-only worker was inspected
+and removed; it was not executed or committed.
+
+Observed compiler RED: **6 E0599 errors** for the four absent command variants,
+`/tmp/opencode/fde-world-contract-interruptions-red.log`. DeepSeek construction
+of the bounded live handlers and shared replay is pending in read-only session
+`ses_e8dc14913ffewuSd4JQW23qqH3`. No interruption production patch or green
+result is claimed. The tests require real escrow release, goods return or
+explicit loss sink, failed-delivery trust, preserved phase/history, and correct
+catch-up without double-counting arrears. Whole-contract suspension/resumption,
+deferral/cancellation and other original G08 obligations remain open.
+
+Coordinator later applied the interruption handlers and shared replay. The first
+actual repository run passed **14 contract tests**,
+`/tmp/opencode/fde-world-contract-interruptions-first.log`. An additional
+semantic regression then observed **0 passed, 1 failed**: a cancelled shipment's
+receipt could omit the consumed escrow ID if its copied phase witness was
+changed consistently. Evidence:
+`/tmp/opencode/fde-world-contract-interruptions-reservation-red.log`.
+Coordinator added explicit replay checks: CancelShipment/Lose must witness the
+exact escrow ID, while Block/Delay must witness no consumed reservations.
+
+After that correction, **84 focused core-only tests passed**, including **16
+contract tests**, and strict Clippy for the library and selected compatibility
+targets passed. Modified production/test files passed rustfmt checks. Evidence:
+`/tmp/opencode/fde-contract-interruptions-final-core.log`,
+`/tmp/opencode/fde-contract-interruptions-clippy.log`,
+`/tmp/opencode/fde-contract-interruptions-final.sha256`.
+Following the server restart, all three frozen checksums matched; these completed
+checks were not repeated. The prior release command had timed out during
+compilation and had no passing result. Only the pending selected release suite
+was relaunched with one build job, background command
+`sh_172800fc5001w6VUVnEaKC44lr`. No interruption commit/acceptance or release
+success is claimed yet. Full workspace verification is also not claimed while
+the independent financing test target intentionally remains API-RED.
+
+The resumed release command completed successfully: **84 selected release
+tests passed** across five suites, matching the **84 focused core-only tests**.
+All three frozen checksums matched again. Evidence:
+`/tmp/opencode/fde-contract-interruptions-final-release.log`.
+Coordinator accepts the bounded Block/Delay/CancelShipment/Lose contract-cargo
+vertical, including the explicit consumed-reservation regression correction.
+The accompanying source/test commit excludes the unrelated API-RED financing
+test file. Strict Clippy and formatting evidence above are targeted checks,
+not a fresh all-target workspace pass; the last full workspace result remains
+the earlier 620-test contract-creation/dispatch/arrival verification. No G08 or
+financing acceptance follows from this interruption packet. No push is made.
 
 Coordinator received the Sonnet test construction and applied a smaller,
 normally formatted initial packet in `tests/world_contracts.rs`, rather than
