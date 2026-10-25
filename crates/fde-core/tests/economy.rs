@@ -1704,3 +1704,99 @@ fn legacy_remote_catchup_overshoot_loads_without_silent_history_repair() {
     assert_eq!(restored.contracts[&id].next_period, 4);
     assert_eq!(restored.ledger, economy.ledger);
 }
+
+type DispatchedContract = (
+    Economy,
+    AccountId,
+    AccountId,
+    AccountId,
+    AccountId,
+    fde_core::economy::ShipmentId,
+);
+
+fn dispatched_remote_contract() -> DispatchedContract {
+    let (mut e, customer, escrow, provider, id) = remote_fixture(5_000, 5_000);
+    let shipment = e
+        .dispatch_remote_contract_period(id, fde_types::Tick::new(10))
+        .unwrap();
+    let stranger = e
+        .create_account(
+            AccountOwner::Organization(OrganizationId(103)),
+            Some(StockLocation(3)),
+        )
+        .unwrap();
+    (e, customer, escrow, provider, stranger, shipment)
+}
+
+#[test]
+fn contract_shipment_cannot_be_diverted_to_a_third_party() {
+    let (mut e, customer, escrow, provider, stranger, shipment) = dispatched_remote_contract();
+    let before = e.clone();
+    let claims = e.shipments[&shipment].capacity_claims.clone();
+    let route = RouteSummary {
+        locations: vec![StockLocation(1), StockLocation(3)],
+        duration: 4,
+        capacity: q(5_000),
+        risk: 0,
+        maximum_accepted_risk: 20,
+    };
+    let tariff = TariffSettlement {
+        payer: escrow,
+        recipient: escrow,
+        resource: ResourceId(1),
+        amount: Quantity::ZERO,
+    };
+    assert_eq!(
+        e.divert_shipment(shipment, stranger, route, tariff, fde_types::Tick::new(11)),
+        Err(EconomyError::InvalidState)
+    );
+    assert_eq!(e, before);
+    assert_eq!(e.shipments[&shipment].to, customer);
+    assert_eq!(e.shipments[&shipment].status, ShipmentStatus::InTransit);
+    assert_eq!(e.shipments[&shipment].capacity_claims, claims);
+    e.arrive(shipment, fde_types::Tick::new(14)).unwrap();
+    assert_eq!(e.try_available(customer, ResourceId(2)).unwrap(), q(500));
+    assert_eq!(
+        e.try_available(stranger, ResourceId(2)).unwrap(),
+        Quantity::ZERO
+    );
+    assert_eq!(e.try_available(provider, ResourceId(1)).unwrap(), q(500));
+    e.validate().unwrap();
+}
+
+#[test]
+fn forged_contract_shipment_endpoint_is_rejected_on_json_ingress() {
+    let (e, _, _, _, stranger, shipment) = dispatched_remote_contract();
+    let mut value = serde_json::to_value(&e).unwrap();
+    let forged = &mut value["shipments"][shipment.0.to_string()];
+    forged["to"] = serde_json::to_value(stranger).unwrap();
+    forged["route"] = serde_json::to_value(vec![StockLocation(1), StockLocation(3)]).unwrap();
+    assert!(serde_json::from_value::<Economy>(value).is_err());
+    let clean: Economy = serde_json::from_str(&serde_json::to_string(&e).unwrap()).unwrap();
+    assert_eq!(clean, e);
+}
+
+#[test]
+fn delivered_contract_cargo_retains_its_provider_customer_resource_and_amount() {
+    let (mut e, _, _, _, stranger, shipment) = dispatched_remote_contract();
+    e.arrive(shipment, fde_types::Tick::new(14)).unwrap();
+    let clean = serde_json::to_value(&e).unwrap();
+    let mut accepted = Vec::new();
+    for (field, replacement) in [
+        ("from", serde_json::to_value(stranger).unwrap()),
+        ("to", serde_json::to_value(stranger).unwrap()),
+        ("resource", serde_json::to_value(ResourceId(1)).unwrap()),
+        ("quantity", serde_json::to_value(q(250)).unwrap()),
+    ] {
+        let mut forged = clean.clone();
+        forged["shipments"][shipment.0.to_string()][field] = replacement;
+        if serde_json::from_value::<Economy>(forged).is_ok() {
+            accepted.push(field);
+        }
+    }
+    assert!(
+        accepted.is_empty(),
+        "accepted contract cargo rewrites: {accepted:?}"
+    );
+    assert_eq!(serde_json::from_value::<Economy>(clean).unwrap(), e);
+}

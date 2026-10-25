@@ -839,6 +839,13 @@ impl Economy {
                     if count == 0 {
                         return Err(EconomyError::InvalidState);
                     }
+                    if s.from != c.provider
+                        || s.to != c.customer
+                        || s.resource != c.resource
+                        || s.quantity != multiply_quantity(c.quantity_per_period, count)?
+                    {
+                        return Err(EconomyError::InvalidState);
+                    }
                     if matches!(
                         s.status,
                         ShipmentStatus::InTransit
@@ -3384,6 +3391,9 @@ impl Economy {
             .get(&id)
             .cloned()
             .ok_or(EconomyError::UnknownShipment)?;
+        if old.contract.is_some() {
+            return Err(EconomyError::InvalidState);
+        }
         if !matches!(
             old.status,
             ShipmentStatus::InTransit | ShipmentStatus::Blocked
