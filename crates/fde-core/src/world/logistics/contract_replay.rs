@@ -580,7 +580,392 @@ impl<'a> Replay<'a> {
                 let t = self.interrupted(r, *shipment, &ACTIVE)?;
                 self.failed(&t, ShipmentStatus::Lost, cause.clone(), tick, false)
             }
+            ContractCommand::Suspend {
+                by,
+                contract,
+                cause,
+            } => {
+                let state = self
+                    .contract_state
+                    .contracts
+                    .get(contract)
+                    .cloned()
+                    .ok_or(WorldError::InvalidReceipt)?;
+                let escrow = state.payment_account.ok_or(WorldError::InvalidReceipt)?;
+                require(
+                    r.contract == Some(*contract)
+                        && state.route.is_some()
+                        && state.active
+                        && !state.suspended
+                        && self.owner(state.provider, seq)? == *by
+                        && r.shipment == state.pending_shipment,
+                )?;
+                let mut ledger = Vec::new();
+                let mut events = Vec::new();
+                let mut expected = Vec::new();
+                let mut event = None;
+                if let Some(shipment) = state.pending_shipment {
+                    // Economy's suspension cancels pending cargo exactly like a
+                    // cancellation: bucket return, escrow release, arrears event.
+                    let t = self.interrupted(r, shipment, &ACTIVE)?;
+                    let out =
+                        self.failed(&t, ShipmentStatus::Cancelled, cause.clone(), tick, true)?;
+                    ledger.extend(out.ledger);
+                    events.extend(out.events);
+                    expected.push(t.escrow.id);
+                    event = out.event;
+                }
+                // Economy defers every still-uncovered due period before
+                // suspending, so the same Arrears row must appear here ahead of
+                // the Suspended row, with the cursor moved past the due period.
+                let mut cursor = self
+                    .contract_state
+                    .contracts
+                    .get(contract)
+                    .cloned()
+                    .ok_or(WorldError::InvalidReceipt)?;
+                let period = tick
+                    .get()
+                    .checked_div(cursor.period_ticks)
+                    .ok_or(WorldError::Overflow)?;
+                if period >= cursor.next_period {
+                    let elapsed = period
+                        .checked_sub(cursor.next_period)
+                        .and_then(|n| n.checked_add(1))
+                        .ok_or(WorldError::Overflow)?;
+                    for id in [cursor.goods_reservation, cursor.payment_reservation]
+                        .into_iter()
+                        .flatten()
+                    {
+                        let hold = self.contract_state.remove(id)?;
+                        ledger.push(hold_spec(&hold, "release"));
+                        expected.push(id);
+                    }
+                    let k = self
+                        .contract_state
+                        .contracts
+                        .get_mut(contract)
+                        .ok_or(WorldError::InvalidReceipt)?;
+                    k.arrears = k.arrears.checked_add(elapsed).ok_or(WorldError::Overflow)?;
+                    k.next_period = period.checked_add(1).ok_or(WorldError::Overflow)?;
+                    k.goods_reservation = None;
+                    k.payment_reservation = None;
+                    cursor.arrears = k.arrears;
+                    cursor.next_period = k.next_period;
+                    events.push(ContractEvent {
+                        contract: *contract,
+                        tick,
+                        period,
+                        kind: ContractEventKind::Arrears,
+                        cause: cause.clone(),
+                    });
+                }
+                // Suspension releases whatever holds the deferral did not.
+                let remaining = self
+                    .contract_state
+                    .contracts
+                    .get(contract)
+                    .ok_or(WorldError::InvalidReceipt)?
+                    .clone();
+                for id in [remaining.goods_reservation, remaining.payment_reservation]
+                    .into_iter()
+                    .flatten()
+                {
+                    let hold = self.contract_state.remove(id)?;
+                    ledger.push(hold_spec(&hold, "release"));
+                    expected.push(id);
+                }
+                require(r.reservation_ids == expected)?;
+                let k = self
+                    .contract_state
+                    .contracts
+                    .get_mut(contract)
+                    .ok_or(WorldError::InvalidReceipt)?;
+                k.active = false;
+                k.suspended = true;
+                k.goods_reservation = None;
+                k.payment_reservation = None;
+                events.push(ContractEvent {
+                    contract: *contract,
+                    tick,
+                    period: cursor.next_period,
+                    kind: ContractEventKind::Suspended,
+                    cause: cause.clone(),
+                });
+                Ok(ContractOutcome {
+                    accounts: vec![state.provider, state.customer, escrow],
+                    ledger,
+                    event,
+                    events,
+                })
+            }
+            ContractCommand::DeferPeriod {
+                by,
+                contract,
+                cause,
+            } => {
+                let state = self
+                    .contract_state
+                    .contracts
+                    .get(contract)
+                    .cloned()
+                    .ok_or(WorldError::InvalidReceipt)?;
+                let escrow = state.payment_account.ok_or(WorldError::InvalidReceipt)?;
+                let holds: Vec<ReservationId> =
+                    [state.goods_reservation, state.payment_reservation]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                require(
+                    r.contract == Some(*contract)
+                        && r.shipment.is_none()
+                        && state.route.is_some()
+                        && state.active
+                        && !state.suspended
+                        && state.pending_shipment.is_none()
+                        && self.owner(state.provider, seq)? == *by
+                        && r.reservation_ids == holds,
+                )?;
+                let period = tick
+                    .get()
+                    .checked_div(state.period_ticks)
+                    .ok_or(WorldError::InvalidReceipt)?;
+                let elapsed = period
+                    .checked_sub(state.next_period)
+                    .and_then(|n| n.checked_add(1))
+                    .ok_or(WorldError::InvalidReceipt)?;
+                let arrears = state
+                    .arrears
+                    .checked_add(elapsed)
+                    .ok_or(WorldError::Overflow)?;
+                let next_period = period.checked_add(1).ok_or(WorldError::Overflow)?;
+                let mut ledger = Vec::new();
+                for id in holds {
+                    let hold = self.contract_state.remove(id)?;
+                    ledger.push(hold_spec(&hold, "release"));
+                }
+                let k = self
+                    .contract_state
+                    .contracts
+                    .get_mut(contract)
+                    .ok_or(WorldError::InvalidReceipt)?;
+                k.arrears = arrears;
+                k.next_period = next_period;
+                k.goods_reservation = None;
+                k.payment_reservation = None;
+                Ok(ContractOutcome {
+                    accounts: vec![state.provider, state.customer, escrow],
+                    ledger,
+                    event: None,
+                    events: vec![ContractEvent {
+                        contract: *contract,
+                        tick,
+                        period,
+                        kind: ContractEventKind::Arrears,
+                        cause: cause.clone(),
+                    }],
+                })
+            }
+            ContractCommand::Cancel { by, contract } => {
+                self.terminal(r, by, contract, "contract_cancelled", false)
+            }
+            ContractCommand::Fail {
+                by,
+                contract,
+                cause,
+            } => self.terminal(r, by, contract, cause, true),
+            ContractCommand::Resume { by, contract } => {
+                let state = self
+                    .contract_state
+                    .contracts
+                    .get(contract)
+                    .cloned()
+                    .ok_or(WorldError::InvalidReceipt)?;
+                let escrow = state.payment_account.ok_or(WorldError::InvalidReceipt)?;
+                require(
+                    r.contract == Some(*contract)
+                        && r.shipment.is_none()
+                        && state.route.is_some()
+                        && state.suspended
+                        && !state.active
+                        && state.pending_shipment.is_none()
+                        && state.quantity_per_period > Quantity::ZERO
+                        && state.wage_per_period > Quantity::ZERO
+                        && self.owner(state.provider, seq)? == *by,
+                )?;
+                let next = tick
+                    .get()
+                    .checked_div(state.period_ticks)
+                    .and_then(|period| period.checked_add(1))
+                    .ok_or(WorldError::Overflow)?
+                    .max(state.next_period);
+                let [goods_id, payment_id] = r.reservation_ids.as_slice() else {
+                    return Err(WorldError::InvalidReceipt);
+                };
+                let goods = Reservation {
+                    id: *goods_id,
+                    account: state.provider,
+                    resource: state.resource,
+                    quantity: state.quantity_per_period,
+                    purpose: "contract_supply".into(),
+                };
+                let payment = Reservation {
+                    id: *payment_id,
+                    account: escrow,
+                    resource: state.payment_resource,
+                    quantity: state.wage_per_period,
+                    purpose: "remote_contract_escrow".into(),
+                };
+                let ledger = vec![hold_spec(&goods, "reserve"), hold_spec(&payment, "reserve")];
+                self.contract_state.insert(goods)?;
+                self.contract_state.insert(payment)?;
+                let k = self
+                    .contract_state
+                    .contracts
+                    .get_mut(contract)
+                    .ok_or(WorldError::InvalidReceipt)?;
+                k.next_period = next;
+                k.active = true;
+                k.suspended = false;
+                k.goods_reservation = Some(*goods_id);
+                k.payment_reservation = Some(*payment_id);
+                Ok(ContractOutcome {
+                    accounts: vec![state.provider, state.customer, escrow],
+                    ledger,
+                    event: None,
+                    events: vec![ContractEvent {
+                        contract: *contract,
+                        tick,
+                        period: next,
+                        kind: ContractEventKind::Resumed,
+                        cause: "contract_resumed".into(),
+                    }],
+                })
+            }
         }
+    }
+
+    fn terminal(
+        &mut self,
+        r: &ContractReceipt,
+        by: &AccountOwner,
+        contract: &ContractId,
+        cause: &str,
+        fail: bool,
+    ) -> Result<ContractOutcome, WorldError> {
+        let (tick, seq) = (r.tick, r.ownership_sequence);
+        let state = self
+            .contract_state
+            .contracts
+            .get(contract)
+            .cloned()
+            .ok_or(WorldError::InvalidReceipt)?;
+        let escrow = state.payment_account.ok_or(WorldError::InvalidReceipt)?;
+        require(
+            r.contract == Some(*contract)
+                && state.route.is_some()
+                && (state.active || state.suspended)
+                && self.owner(state.provider, seq)? == *by
+                && r.shipment == state.pending_shipment,
+        )?;
+        let mut ledger = Vec::new();
+        let mut events = Vec::new();
+        let mut expected = Vec::new();
+        let mut event = None;
+        if let Some(shipment) = state.pending_shipment {
+            let t = self.interrupted(r, shipment, &ACTIVE)?;
+            let out = self.failed(&t, ShipmentStatus::Cancelled, cause.to_owned(), tick, true)?;
+            ledger.extend(out.ledger);
+            events.extend(out.events);
+            expected.push(t.escrow.id);
+            event = out.event;
+        }
+        let mut cursor = self
+            .contract_state
+            .contracts
+            .get(contract)
+            .cloned()
+            .ok_or(WorldError::InvalidReceipt)?;
+        let period = tick
+            .get()
+            .checked_div(cursor.period_ticks)
+            .ok_or(WorldError::Overflow)?;
+        if cursor.active && period >= cursor.next_period {
+            let elapsed = period
+                .checked_sub(cursor.next_period)
+                .and_then(|n| n.checked_add(1))
+                .ok_or(WorldError::Overflow)?;
+            for id in [cursor.goods_reservation, cursor.payment_reservation]
+                .into_iter()
+                .flatten()
+            {
+                let hold = self.contract_state.remove(id)?;
+                ledger.push(hold_spec(&hold, "release"));
+                expected.push(id);
+            }
+            let k = self
+                .contract_state
+                .contracts
+                .get_mut(contract)
+                .ok_or(WorldError::InvalidReceipt)?;
+            k.arrears = k.arrears.checked_add(elapsed).ok_or(WorldError::Overflow)?;
+            k.next_period = period.checked_add(1).ok_or(WorldError::Overflow)?;
+            k.goods_reservation = None;
+            k.payment_reservation = None;
+            cursor.next_period = k.next_period;
+            events.push(ContractEvent {
+                contract: *contract,
+                tick,
+                period,
+                kind: ContractEventKind::Arrears,
+                cause: cause.to_owned(),
+            });
+        }
+        let remaining = self
+            .contract_state
+            .contracts
+            .get(contract)
+            .ok_or(WorldError::InvalidReceipt)?
+            .clone();
+        for id in [remaining.goods_reservation, remaining.payment_reservation]
+            .into_iter()
+            .flatten()
+        {
+            let hold = self.contract_state.remove(id)?;
+            ledger.push(hold_spec(&hold, "release"));
+            expected.push(id);
+        }
+        require(r.reservation_ids == expected)?;
+        let k = self
+            .contract_state
+            .contracts
+            .get_mut(contract)
+            .ok_or(WorldError::InvalidReceipt)?;
+        k.active = false;
+        k.suspended = false;
+        k.goods_reservation = None;
+        k.payment_reservation = None;
+        if fail {
+            k.failed = true;
+            k.failure_cause = Some(cause.to_owned());
+        }
+        events.push(ContractEvent {
+            contract: *contract,
+            tick,
+            period: cursor.next_period,
+            kind: if fail {
+                ContractEventKind::Failed
+            } else {
+                ContractEventKind::Cancelled
+            },
+            cause: cause.to_owned(),
+        });
+        Ok(ContractOutcome {
+            accounts: vec![state.provider, state.customer, escrow],
+            ledger,
+            event,
+            events,
+        })
     }
 
     /// Capture the exact escrow before replay consumes it.
@@ -601,15 +986,23 @@ impl<'a> Replay<'a> {
             .contract_period_count
             .ok_or(WorldError::InvalidReceipt)?;
         let period = ship.contract_period.ok_or(WorldError::InvalidReceipt)?;
-        let consumes = matches!(
-            r.input.command,
-            ContractCommand::CancelShipment { .. } | ContractCommand::Lose { .. }
-        );
-        require(if consumes {
-            r.reservation_ids == [escrow_id]
-        } else {
-            r.reservation_ids.is_empty()
-        })?;
+        // Cancellation and loss consume exactly the pending escrow. Suspension
+        // additionally consumes any standing holds, in release order: pending
+        // escrow first, then goods, then payment. The exact list is checked
+        // against `expected` by the caller; here only the order is pinned.
+        match r.input.command {
+            ContractCommand::CancelShipment { .. } | ContractCommand::Lose { .. } => {
+                require(r.reservation_ids == [escrow_id])?
+            }
+            ContractCommand::Suspend { .. }
+            | ContractCommand::Cancel { .. }
+            | ContractCommand::Fail { .. } => require(
+                r.reservation_ids
+                    .first()
+                    .is_some_and(|first| *first == escrow_id),
+            )?,
+            _ => require(r.reservation_ids.is_empty())?,
+        }
         let state = self.contract_state.contracts.get(&contract);
         require(
             r.contract == Some(contract)

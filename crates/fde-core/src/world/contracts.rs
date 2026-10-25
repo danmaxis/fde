@@ -78,6 +78,9 @@ pub(super) fn contract_input_shape_ok(input: &ContractInput) -> bool {
             ContractCommand::Block { cause, .. }
             | ContractCommand::Delay { cause, .. }
             | ContractCommand::CancelShipment { cause, .. }
+            | ContractCommand::Suspend { cause, .. }
+            | ContractCommand::DeferPeriod { cause, .. }
+            | ContractCommand::Fail { cause, .. }
             | ContractCommand::Lose { cause, .. } => well_formed(cause),
             _ => true,
         }
@@ -118,6 +121,36 @@ pub enum ContractCommand {
     CancelShipment {
         by: AccountOwner,
         shipment: ShipmentId,
+        cause: String,
+    },
+    /// Suspend a remote contract: release its standing holds and cancel any
+    /// pending shipment, preserving the agreed terms and the earned arrears.
+    Suspend {
+        by: AccountOwner,
+        contract: ContractId,
+        cause: String,
+    },
+    /// Resume a suspended remote contract by re-reserving its one-period goods
+    /// and wage against the currently available balances.
+    Resume {
+        by: AccountOwner,
+        contract: ContractId,
+    },
+    /// Convert elapsed, uncovered periods into arrears and release standing
+    /// holds, keeping the remote contract active.
+    DeferPeriod {
+        by: AccountOwner,
+        contract: ContractId,
+        cause: String,
+    },
+    /// Stop future supply without deleting earned arrears or payment history.
+    Cancel {
+        by: AccountOwner,
+        contract: ContractId,
+    },
+    Fail {
+        by: AccountOwner,
+        contract: ContractId,
         cause: String,
     },
     Lose {
@@ -462,6 +495,151 @@ impl World {
                     .map_err(WorldError::Economy)?;
                 target.tail(shipment, escrow)
             }
+            ContractCommand::Suspend {
+                by,
+                contract,
+                cause,
+            } => {
+                let (provider, customer, escrow, pending) = {
+                    let bound = self
+                        .economy
+                        .contracts
+                        .get(&contract)
+                        .ok_or(WorldError::InvalidReference)?;
+                    // Whole-contract controls remain a remote-contract
+                    // authority; local contracts use their own Economy surface.
+                    ensure(bound.route.is_some(), WorldError::InvalidReference)?;
+                    ensure(
+                        bound.active && !bound.suspended,
+                        WorldError::Economy(EconomyError::InvalidState),
+                    )?;
+                    (
+                        bound.provider,
+                        bound.customer,
+                        bound.payment_account.ok_or(WorldError::InvalidReference)?,
+                        bound.pending_shipment,
+                    )
+                };
+                self.ensure_controls(by, &[provider])?;
+                let accounts = vec![provider, customer, escrow];
+                // Suspension must not erase periods already earned. Cancel any
+                // pending cargo first, then convert every still-uncovered due
+                // period into arrears before withdrawing the line.
+                let mut consumed = Vec::new();
+                if let Some(shipment) = pending {
+                    let escrow_hold = self
+                        .economy
+                        .shipments
+                        .get(&shipment)
+                        .and_then(|ship| ship.escrow_reservation)
+                        .ok_or(WorldError::InvalidReference)?;
+                    self.economy
+                        .cancel_shipment(shipment, tick, &cause)
+                        .map_err(WorldError::Economy)?;
+                    consumed.push(escrow_hold);
+                }
+                // Cancellation rewrote `next_period`, `arrears` and the holds,
+                // so the deferral decision reads the refreshed contract.
+                let bound = self
+                    .economy
+                    .contracts
+                    .get(&contract)
+                    .ok_or(WorldError::InvalidReference)?;
+                let period = tick
+                    .get()
+                    .checked_div(bound.period_ticks)
+                    .ok_or(WorldError::Overflow)?;
+                let due = period >= bound.next_period;
+                let holds: Vec<ReservationId> =
+                    [bound.goods_reservation, bound.payment_reservation]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                if due {
+                    self.economy
+                        .defer_contract_period(contract, tick, &cause)
+                        .map_err(WorldError::Economy)?;
+                }
+                // `defer_contract_period` releases the holds itself; otherwise
+                // `suspend_contract` does. Either way they are consumed once,
+                // goods before payment, after any pending escrow.
+                consumed.extend(holds);
+                self.economy
+                    .suspend_contract(contract, tick, &cause)
+                    .map_err(WorldError::Economy)?;
+                (Some(contract), pending, accounts, consumed)
+            }
+            ContractCommand::Resume { by, contract } => {
+                let bound = self
+                    .economy
+                    .contracts
+                    .get(&contract)
+                    .ok_or(WorldError::InvalidReference)?;
+                ensure(bound.route.is_some(), WorldError::InvalidReference)?;
+                ensure(
+                    bound.suspended && !bound.active,
+                    WorldError::Economy(EconomyError::InvalidState),
+                )?;
+                self.ensure_controls(by, &[bound.provider])?;
+                let accounts = vec![
+                    bound.provider,
+                    bound.customer,
+                    bound.payment_account.ok_or(WorldError::InvalidReference)?,
+                ];
+                self.economy
+                    .resume_contract(contract, tick)
+                    .map_err(WorldError::Economy)?;
+                let resumed = self
+                    .economy
+                    .contracts
+                    .get(&contract)
+                    .ok_or(WorldError::InvalidReference)?;
+                let held: Vec<ReservationId> =
+                    [resumed.goods_reservation, resumed.payment_reservation]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                (Some(contract), None, accounts, held)
+            }
+            ContractCommand::DeferPeriod {
+                by,
+                contract,
+                cause,
+            } => {
+                let bound = self
+                    .economy
+                    .contracts
+                    .get(&contract)
+                    .ok_or(WorldError::InvalidReference)?;
+                ensure(bound.route.is_some(), WorldError::InvalidReference)?;
+                ensure(
+                    bound.active && !bound.suspended && bound.pending_shipment.is_none(),
+                    WorldError::Economy(EconomyError::InvalidState),
+                )?;
+                self.ensure_controls(by, &[bound.provider])?;
+                let accounts = vec![
+                    bound.provider,
+                    bound.customer,
+                    bound.payment_account.ok_or(WorldError::InvalidReference)?,
+                ];
+                let holds: Vec<ReservationId> =
+                    [bound.goods_reservation, bound.payment_reservation]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                self.economy
+                    .defer_contract_period(contract, tick, &cause)
+                    .map_err(WorldError::Economy)?;
+                (Some(contract), None, accounts, holds)
+            }
+            ContractCommand::Cancel { by, contract } => {
+                self.terminal_contract(by, contract, "contract_cancelled", false)?
+            }
+            ContractCommand::Fail {
+                by,
+                contract,
+                cause,
+            } => self.terminal_contract(by, contract, &cause, true)?,
         };
         let mut parties = BTreeMap::new();
         for account in accounts {
@@ -501,6 +679,82 @@ impl World {
             .push(contract_phase_marker(&receipt)?);
         self.contract_journal.receipts.push(receipt.clone());
         Ok(receipt)
+    }
+
+    fn terminal_contract(
+        &mut self,
+        by: AccountOwner,
+        contract: ContractId,
+        cause: &str,
+        fail: bool,
+    ) -> Result<ContractTail, WorldError> {
+        let tick = self.tick;
+        let (provider, customer, escrow, pending) = {
+            let bound = self
+                .economy
+                .contracts
+                .get(&contract)
+                .ok_or(WorldError::InvalidReference)?;
+            ensure(bound.route.is_some(), WorldError::InvalidReference)?;
+            ensure(
+                bound.active || bound.suspended,
+                WorldError::Economy(EconomyError::InvalidState),
+            )?;
+            (
+                bound.provider,
+                bound.customer,
+                bound.payment_account.ok_or(WorldError::InvalidReference)?,
+                bound.pending_shipment,
+            )
+        };
+        self.ensure_controls(by, &[provider])?;
+        let mut consumed = Vec::new();
+        if let Some(shipment) = pending {
+            let escrow_hold = self
+                .economy
+                .shipments
+                .get(&shipment)
+                .and_then(|ship| ship.escrow_reservation)
+                .ok_or(WorldError::InvalidReference)?;
+            self.economy
+                .cancel_shipment(shipment, tick, cause)
+                .map_err(WorldError::Economy)?;
+            consumed.push(escrow_hold);
+        }
+        // Cancellation rewrote the cursor and holds; suspended intervals do not
+        // accrue, but every uncovered period earned while active remains owed.
+        let bound = self
+            .economy
+            .contracts
+            .get(&contract)
+            .ok_or(WorldError::InvalidReference)?;
+        let period = tick
+            .get()
+            .checked_div(bound.period_ticks)
+            .ok_or(WorldError::Overflow)?;
+        let due = bound.active && period >= bound.next_period;
+        let holds: Vec<ReservationId> = [bound.goods_reservation, bound.payment_reservation]
+            .into_iter()
+            .flatten()
+            .collect();
+        if due {
+            self.economy
+                .defer_contract_period(contract, tick, cause)
+                .map_err(WorldError::Economy)?;
+        }
+        consumed.extend(holds);
+        let terminal = if fail {
+            self.economy.fail_contract(contract, tick, cause)
+        } else {
+            self.economy.cancel_contract(contract, tick)
+        };
+        terminal.map_err(WorldError::Economy)?;
+        Ok((
+            Some(contract),
+            pending,
+            vec![provider, customer, escrow],
+            consumed,
+        ))
     }
 
     pub(super) fn validate_contracts(&self) -> Result<(), WorldError> {
