@@ -1,16 +1,26 @@
-//! Voluntary standing grants. Obligations authorize, but never create balances.
-//! Frozen consents reuse institutional authorization; finance phase witnesses
-//! preserve the independent history linkage. This is consistency, not authentication.
+//! Voluntary standing grants and institutional budget authorizations.
+//! Obligations and budget lines authorize, but never create balances. Frozen
+//! consents reuse institutional authorization; finance phase witnesses preserve
+//! the independent history linkage. This is consistency, not authentication.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use fde_types::{OrganizationId, Quantity, ResourceId, Tick};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::logistics::{ensure, max_ownership_sequence, well_formed};
 use super::{World, WorldError};
 use crate::economy::{AccountId, AccountOwner, Economy, LedgerId, LedgerMovement};
 use crate::institutions::{Authorization, AuthorizationRequest, Eligibility, Organization};
+
+mod budgets;
+pub(super) use budgets::BudgetWalk;
+pub use budgets::{
+    BudgetAuthorization, BudgetCancelRequest, BudgetCancellation, BudgetCancellationId,
+    BudgetCancellationPolicy, BudgetCommitRequest, BudgetCommitment, BudgetCommitmentId,
+    BudgetJournal, BudgetLine, BudgetLineId, BudgetLineView, BudgetSettlementReceipt,
+    BudgetSettlementRequest,
+};
 
 const PHASE_PREFIX: &str = "world_finance_phase:";
 const DEFERRED_CAUSE: &str = "insufficient_available";
@@ -99,16 +109,59 @@ pub struct FundingSettlementReceipt {
     pub phase_history_index: usize,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct FinanceStore {
     obligations: Vec<FundingObligation>,
     receipts: Vec<FundingSettlementReceipt>,
+    /// Absent only for genuine legacy saves that predate budget authorization.
+    /// An explicit `null` is refused by `explicit_budget_journal`.
+    #[serde(default, deserialize_with = "explicit_budget_journal")]
+    budgets: Option<BudgetJournal>,
+}
+
+/// A World constructed in memory always carries the journal; only a legacy
+/// snapshot decoded from wire can arrive with `None`.
+impl Default for FinanceStore {
+    fn default() -> Self {
+        Self {
+            obligations: Vec::new(),
+            receipts: Vec::new(),
+            budgets: Some(BudgetJournal::default()),
+        }
+    }
+}
+
+fn explicit_budget_journal<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<BudgetJournal>, D::Error> {
+    BudgetJournal::deserialize(deserializer).map(Some)
+}
+
+impl FinanceStore {
+    /// Resolve budget-journal presence for the declared schema version.
+    ///
+    /// A new World always carries an empty journal; a current snapshot without
+    /// one is invalid rather than a trusted bootstrap. Genuine legacy saves
+    /// (schema 1..=6) predate budgets and acquire an empty journal on migration.
+    pub(super) fn prepare_budgets(&mut self, schema_version: u32) -> Result<(), WorldError> {
+        if schema_version >= 7 && self.budgets.is_none() {
+            return Err(WorldError::InvalidConfiguration);
+        }
+        if self.budgets.is_none() {
+            self.budgets = Some(BudgetJournal::default());
+        }
+        Ok(())
+    }
 }
 
 enum Phase<'a> {
     Registration(&'a FundingObligation),
     Settlement(&'a FundingSettlementReceipt),
+    Budget(&'a BudgetLine),
+    Commitment(&'a BudgetCommitment),
+    BudgetSettlement(&'a BudgetSettlementReceipt),
+    Cancellation(&'a BudgetCancellation),
 }
 
 fn marker<T: Serialize>(record: &T) -> Result<String, WorldError> {
@@ -225,14 +278,39 @@ impl World {
             };
         }
         ensure(
-            !self
-                .finance
-                .receipts
-                .iter()
-                .any(|r| r.input.input_id == request.input_id),
+            !self.finance_input_used(&request.input_id),
             WorldError::ConflictingInput,
         )?;
         self.transaction(|world| world.register_funding_inner(request))
+    }
+
+    /// Grants and every budget command share one finance input namespace, so a
+    /// retry can never be answered by a different command family.
+    pub(super) fn finance_input_used(&self, input_id: &str) -> bool {
+        self.finance
+            .obligations
+            .iter()
+            .any(|r| r.registration.input_id == input_id)
+            || self
+                .finance
+                .receipts
+                .iter()
+                .any(|r| r.input.input_id == input_id)
+            || self.finance.budgets.as_ref().is_some_and(|journal| {
+                journal.budgets.iter().any(|r| r.input.input_id == input_id)
+                    || journal
+                        .commitments
+                        .iter()
+                        .any(|r| r.input.input_id == input_id)
+                    || journal
+                        .settlements
+                        .iter()
+                        .any(|r| r.input.input_id == input_id)
+                    || journal
+                        .cancellations
+                        .iter()
+                        .any(|r| r.input.input_id == input_id)
+            })
     }
 
     fn register_funding_inner(
@@ -336,11 +414,7 @@ impl World {
             };
         }
         ensure(
-            !self
-                .finance
-                .obligations
-                .iter()
-                .any(|r| r.registration.input_id == request.input_id),
+            !self.finance_input_used(&request.input_id),
             WorldError::ConflictingInput,
         )?;
         self.transaction(|world| world.settle_funding_inner(request))
@@ -451,6 +525,11 @@ impl World {
     }
 
     pub(super) fn validate_finance(&self) -> Result<(), WorldError> {
+        let journal = self
+            .finance
+            .budgets
+            .as_ref()
+            .ok_or(WorldError::InvalidConfiguration)?;
         ensure(
             self.finance
                 .obligations
@@ -459,6 +538,22 @@ impl World {
                 && self
                     .finance
                     .receipts
+                    .windows(2)
+                    .all(|p| p[0].phase_history_index < p[1].phase_history_index)
+                && journal
+                    .budgets
+                    .windows(2)
+                    .all(|p| p[0].phase_history_index < p[1].phase_history_index)
+                && journal
+                    .commitments
+                    .windows(2)
+                    .all(|p| p[0].phase_history_index < p[1].phase_history_index)
+                && journal
+                    .settlements
+                    .windows(2)
+                    .all(|p| p[0].phase_history_index < p[1].phase_history_index)
+                && journal
+                    .cancellations
                     .windows(2)
                     .all(|p| p[0].phase_history_index < p[1].phase_history_index),
             WorldError::InvalidReceipt,
@@ -474,13 +569,40 @@ impl World {
                     .iter()
                     .map(|r| (r.phase_history_index, Phase::Settlement(r))),
             )
+            .chain(
+                journal
+                    .budgets
+                    .iter()
+                    .map(|r| (r.phase_history_index, Phase::Budget(r))),
+            )
+            .chain(
+                journal
+                    .commitments
+                    .iter()
+                    .map(|r| (r.phase_history_index, Phase::Commitment(r))),
+            )
+            .chain(
+                journal
+                    .settlements
+                    .iter()
+                    .map(|r| (r.phase_history_index, Phase::BudgetSettlement(r))),
+            )
+            .chain(
+                journal
+                    .cancellations
+                    .iter()
+                    .map(|r| (r.phase_history_index, Phase::Cancellation(r))),
+            )
             .collect();
         ordered.sort_by_key(|(phase, _)| *phase);
         let mut phases = BTreeSet::new();
         let mut inputs = BTreeSet::new();
         let mut used_ledger = BTreeSet::new();
         let mut settled = BTreeMap::new();
+        let mut walk = BudgetWalk::default();
         let (mut registrations, mut receipts) = (0u64, 0u64);
+        let (mut lines, mut commitments, mut settlements, mut cancellations) =
+            (0u64, 0u64, 0u64, 0u64);
         let (mut previous_tick, mut previous_ledger, mut previous_ownership, mut previous_rules) =
             (Tick::ZERO, 0, 0, 0);
         for (phase, entry) in ordered {
@@ -520,6 +642,71 @@ impl World {
                     )?;
                     (r.tick, after, r.ownership_sequence, r.rules_revision)
                 }
+                Phase::Budget(r) => {
+                    lines = lines.checked_add(1).ok_or(WorldError::Overflow)?;
+                    ensure(
+                        r.id.0 == lines
+                            && inputs.insert(r.input.input_id.as_str())
+                            && self.institutions.history.get(phase) == Some(&marker(r)?),
+                        WorldError::InvalidReceipt,
+                    )?;
+                    ensure(
+                        r.ledger_boundary >= previous_ledger,
+                        WorldError::InvalidReceipt,
+                    )?;
+                    walk.line(self, r, phase)?;
+                    (
+                        r.tick,
+                        r.ledger_boundary,
+                        r.ownership_sequence,
+                        r.rules_revision,
+                    )
+                }
+                Phase::Commitment(r) => {
+                    commitments = commitments.checked_add(1).ok_or(WorldError::Overflow)?;
+                    ensure(
+                        r.id.0 == commitments
+                            && inputs.insert(r.input.input_id.as_str())
+                            && self.institutions.history.get(phase) == Some(&marker(r)?),
+                        WorldError::InvalidReceipt,
+                    )?;
+                    ensure(
+                        r.ledger_before >= previous_ledger,
+                        WorldError::InvalidReceipt,
+                    )?;
+                    let after = walk.commitment(self, r, phase)?;
+                    (r.tick, after.0, r.ownership_sequence, r.rules_revision)
+                }
+                Phase::BudgetSettlement(r) => {
+                    settlements = settlements.checked_add(1).ok_or(WorldError::Overflow)?;
+                    ensure(
+                        r.sequence == settlements
+                            && inputs.insert(r.input.input_id.as_str())
+                            && self.institutions.history.get(phase) == Some(&marker(r)?),
+                        WorldError::InvalidReceipt,
+                    )?;
+                    ensure(
+                        r.ledger_before >= previous_ledger,
+                        WorldError::InvalidReceipt,
+                    )?;
+                    let after = walk.settlement(self, r, phase)?;
+                    (r.tick, after.0, r.ownership_sequence, r.rules_revision)
+                }
+                Phase::Cancellation(r) => {
+                    cancellations = cancellations.checked_add(1).ok_or(WorldError::Overflow)?;
+                    ensure(
+                        r.id.0 == cancellations
+                            && inputs.insert(r.input.input_id.as_str())
+                            && self.institutions.history.get(phase) == Some(&marker(r)?),
+                        WorldError::InvalidReceipt,
+                    )?;
+                    ensure(
+                        r.ledger_before >= previous_ledger,
+                        WorldError::InvalidReceipt,
+                    )?;
+                    let after = walk.cancellation(self, r, phase)?;
+                    (r.tick, after.0, r.ownership_sequence, r.rules_revision)
+                }
             };
             ensure(
                 tick >= previous_tick
@@ -544,7 +731,12 @@ impl World {
                 .count()
                 == phases.len(),
             WorldError::InvalidReceipt,
-        )
+        )?;
+        ensure(
+            walk.ledger_ids().is_disjoint(&used_ledger),
+            WorldError::InvalidReceipt,
+        )?;
+        walk.finish(self)
     }
 
     fn funding_owners_fit(

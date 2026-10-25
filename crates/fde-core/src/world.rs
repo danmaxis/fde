@@ -40,6 +40,9 @@ use contracts::ContractStore;
 pub use contracts::{ContractCommand, ContractInput, ContractReceipt};
 use finance::FinanceStore;
 pub use finance::{
+    BudgetAuthorization, BudgetCancelRequest, BudgetCancellation, BudgetCancellationId,
+    BudgetCancellationPolicy, BudgetCommitRequest, BudgetCommitment, BudgetCommitmentId,
+    BudgetLine, BudgetLineId, BudgetLineView, BudgetSettlementReceipt, BudgetSettlementRequest,
     FundingConsent, FundingKind, FundingObligation, FundingObligationId, FundingOutcome,
     FundingRegistration, FundingSettlementReceipt, FundingSettlementRequest,
 };
@@ -326,12 +329,15 @@ impl<'de> Deserialize<'de> for World {
         let contract_journal = wire.contract_journal.unwrap_or_else(|| {
             ContractStore::bootstrap(&wire.economy, wire.tick, wire.rules_revision)
         });
-        if schema_version == Self::SCHEMA_VERSION && wire.finance.is_none() {
+        if schema_version >= 6 && wire.finance.is_none() {
             return Err(serde::de::Error::custom(
                 "schema 6 requires the finance journal",
             ));
         }
-        let finance = wire.finance.unwrap_or_default();
+        let mut finance = wire.finance.unwrap_or_default();
+        finance
+            .prepare_budgets(schema_version)
+            .map_err(serde::de::Error::custom)?;
         let mut world = Self {
             schema_version,
             tick: wire.tick,
@@ -393,7 +399,7 @@ impl<'de> Deserialize<'de> for World {
                 "schema 3 and later require asset registry and bootstrap witness",
             ));
         }
-        if matches!(schema_version, 1..=5) {
+        if matches!(schema_version, 1..=6) {
             world.schema_version = Self::SCHEMA_VERSION;
         }
         world.validate().map_err(serde::de::Error::custom)?;
@@ -402,7 +408,7 @@ impl<'de> Deserialize<'de> for World {
 }
 
 impl World {
-    pub const SCHEMA_VERSION: u32 = 6;
+    pub const SCHEMA_VERSION: u32 = 7;
 
     pub fn new(
         tick: Tick,

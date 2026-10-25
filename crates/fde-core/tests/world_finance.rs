@@ -220,9 +220,13 @@ fn direct_grants_reject_mixed_or_cross_location_accounts_atomically() {
 
 #[test]
 fn schema_six_requires_finance_without_weakening_schema_five_contract_witnesses() {
-    assert_eq!(World::SCHEMA_VERSION, 6);
     let w = fixture(100, (None, None));
-    let snapshot = serde_json::to_value(&w).unwrap();
+    let mut snapshot = serde_json::to_value(&w).unwrap();
+    snapshot["schema_version"] = serde_json::json!(6);
+    assert_eq!(
+        serde_json::from_value::<World>(snapshot.clone()).unwrap(),
+        w
+    );
     assert!(snapshot["finance"].is_object());
     for null in [false, true] {
         let mut forged = snapshot.clone();
