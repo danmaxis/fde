@@ -199,9 +199,15 @@ fn recurring_contract_reserves_and_delivers_two_periods_with_real_escrow() {
 
 #[test]
 fn schema_five_requires_contract_journal_without_weakening_schema_four() {
-    assert_eq!(World::SCHEMA_VERSION, 5);
     let w = world();
-    let snapshot = serde_json::to_value(&w).unwrap();
+    // Keep version-5 ingress coverage explicit after later schema additions.
+    let mut snapshot = serde_json::to_value(&w).unwrap();
+    snapshot["schema_version"] = serde_json::json!(5);
+    snapshot.as_object_mut().unwrap().remove("finance");
+    assert_eq!(
+        serde_json::from_value::<World>(snapshot.clone()).unwrap(),
+        w
+    );
     for null in [false, true] {
         let mut forged = snapshot.clone();
         if null {
