@@ -2,6 +2,56 @@
 
 **Status**: in progress — G08 is not accepted.
 
+## Recurring-contract preparation after `bfdfadf`
+
+The read-only plan at `/tmp/opencode/fde-world-contracts-plan.json` recommends a
+separate contract receipt surface sharing the shipping replay, since creation
+and status changes do not always have a shipment. That architecture has not yet
+been accepted or implemented; schema-5 and API suggestions remain proposals.
+
+Coordinator source inspection confirmed two prerequisite arithmetic paths need
+runtime regressions before composition: remote catch-up includes prior arrears
+in `contract_period_count`, but completion advances `next_period` by that total;
+failure adds the same total back onto arrears already included in the shipment.
+Coordinator applied Sonnet's tests and observed **2 passed, 2 failed** at
+runtime: catch-up completion returned cursor 5 instead of 4, and the second
+failed catch-up returned 3 arrears instead of 2. The existing assertions remain
+intact; new controls pin exact conservation, next-period delivery and delayed
+arrival using the dispatch period. A draft placeholder conservation assertion
+was rejected before applying the worker submission. Evidence:
+`/tmp/opencode/fde-remote-period-red.log`.
+Coordinator applied the bounded Sonnet correction at three Economy sites:
+remote completion and failure advance to the shipment's dispatch period plus
+one using checked division/addition; failure retains `arrears = count`, since
+the count already includes previous unpaid periods. Delivered-state validation
+uses the dispatch-derived lower bound. Goods, payments, escrow movement and
+the failure event's starting-period meaning were not changed. No new wire
+field or schema was added. The worker did not read the new tests; coordinator
+source review and execution are the evidence, not its construction claim.
+
+The focused remote run passed **4 tests**, and the complete Economy test file
+passed **30 tests**. An additional legacy control preserves an old overshot
+cursor and settled-event values byte-for-byte on load rather than silently
+rewriting history. Such already-inflated arrears/cursors remain a known legacy
+data-repair gap, not retroactively fixed by this mutation correction.
+Evidence: `/tmp/opencode/fde-remote-period-green.log`,
+`/tmp/opencode/fde-remote-period-expanded-green.log`.
+
+Final coordinator verification passed **606 workspace tests, 576 core-only
+tests and 76 selected release tests**, plus formatting, strict Clippy and the
+dependency-boundary audit. Both frozen source/test checksums matched:
+`/tmp/opencode/fde-remote-period-final-verify.log`,
+`/tmp/opencode/fde-remote-period-final-release.log`,
+`/tmp/opencode/fde-remote-period-final.sha256`.
+The cursor/arrears prerequisite is accepted; composed remote contract/escrow
+operations and G08 acceptance remain open.
+
+World continues to reject contract diversion and other contract cargo commands
+until escrow/contract effects are explicitly receipted. The proposed Economy
+diversion guard and validation strengthening are not accepted fixes without
+independent regressions. Local offers/contract settlement and affected-party
+integration remain visible acceptance work; no narrowed E07 claim is made.
+
 ## Remaining non-contract shipment lifecycle after `b46cb4d`
 
 Coordinator applied Sonnet-constructed tests for Block, Divert, ResumeDiverted,
