@@ -2,6 +2,101 @@
 
 **Status**: in progress — G08 is not accepted.
 
+## Demonstrable scenario preparation after `7480f27`
+
+The user authorized the following direction: close the remaining G08 composition
+blockers, build an integrated Rust scenario with real economic/operational/legal
+effects, then implement minimal G07 tick controls only after G08 acceptance.
+No frontend or expanded institutional-financing implementation is authorized by
+this packet; the separate financing addendum remains proposed scope.
+
+First target is reverse personnel overlap: legal advancement already excludes
+members in active operations, but operation assessment/admission does not reserve
+availability for ongoing legal work. A Sonnet regression-construction worker is
+examining the actual APIs and release transitions before a production correction.
+A second read-only worker is preparing the integrated scenario/acceptance map.
+Coordinator baseline: **62 focused tests passed** in
+`/tmp/opencode/fde-staffing-baseline.log`. The Sonnet-constructed reverse-overlap
+regression compiled and observed **0 passed, 1 failed**: assessment reported one
+two-person operation when a legal case already held one of two available people.
+Evidence: `/tmp/opencode/fde-staffing-reverse-red.log`.
+
+Correction construction preserves per-stage admission caps: the existing test
+permits one investigation and one hearing when two people are available even
+with `legal_staff = 1`. The aggregate workforce must nevertheless subtract one
+anonymous slot per admitted Investigating/Hearing case. Observed/Reported and
+non-staffed stages do not reserve workers; exclude the current case from its own
+admission check. Shortage must leave cases intact, not reject a death/custody
+observation. No named staffing or historical filing-authority rewrite is inferred.
+Personal needs/actions are not hard-locked indefinitely by this institutional
+reservation; their priority/interruption semantics require separate review.
+The coordinator applied the Sonnet-constructed correction in `world/cases.rs`
+and `world/operations.rs`: both legal admission and operation assessment now
+use the same raw live/idle member population; operations subtract all ongoing
+legal slots with saturation, and cases enforce their existing stage cap plus
+the aggregate workforce. No persisted fields, schema or historical validators
+changed. Movement validation already requires InTransit positions to reference
+active journeys, so the shared journey/native-request exclusion preserves that
+availability check. World also rejects future-dated membership at ingress;
+the worker's suggested future-join selection bypass is not reachable in a
+validated World and no unrelated fix was added.
+
+The first related run passed **63 tests**, including the reverse-overlap
+regression; expanded `world_cases` passed **33 tests** with spare-person,
+cross-stage occupancy and shortage-after-detention controls. Logs:
+`/tmp/opencode/fde-staffing-reverse-green.log`,
+`/tmp/opencode/fde-staffing-expanded-green.log`.
+Coordinator full/release verification passed: **566 workspace tests, 536
+core-only tests and 43 selected release tests**, zero failures, plus formatting,
+strict Clippy and the transitive dependency audit. All three source/test
+checksums remained unchanged. Evidence:
+`/tmp/opencode/fde-staffing-final-verify.log`,
+`/tmp/opencode/fde-staffing-final-release.log`, and
+`/tmp/opencode/fde-staffing-final.sha256`.
+Independent Sonnet source review found no production blocker:
+`/tmp/opencode/fde-staffing-final-review.json`. The review ran no tests and did
+not read the original domain specifications; coordinator source/spec review
+and execution remain the acceptance evidence. Its proposed dual-membership
+limitation was rejected: World already requires each person's active organization
+memberships to equal its singular membership relation. No unreachable-state
+limitation or unrelated code change was added.
+
+The review identified useful missing characterization coverage: aggregate-only
+case rejection, sole-worker finding self-exclusion, and authority isolation.
+Follow-up coverage is complete: aggregate-only admission rejection with retry
+after release, sole-worker finding self-exclusion with hearing-duration and
+history-prefix checks, and isolation between independent courts. The first
+follow-up run observed **35 passed, 1 failed** because the worker expected two
+operations from two members with a two-person template. Coordinator corrected
+the unit error to one operation and added an equal baseline assertion before
+the other court's case; no domain assertion or existing test was removed.
+The corrected focused suite passed **36 tests**.
+
+Renewed coordinator verification passed **569 workspace tests, 539 core-only
+tests and 46 selected release tests**, plus formatting, strict Clippy and the
+dependency-boundary audit. Frozen checksums for both production files and the
+test file remained unchanged. Evidence:
+`/tmp/opencode/fde-staffing-followup-green.log`,
+`/tmp/opencode/fde-staffing-followup-verify.log`,
+`/tmp/opencode/fde-staffing-followup-release.log`, and
+`/tmp/opencode/fde-staffing-followup-final.sha256`.
+The personnel-sharing packet is coordinator-accepted; this does not accept G08.
+Historical
+operation receipts are not retroactively capacity-checked against later cases;
+filing-authority remapping through transforms is not invented by this packet.
+G08 remains unaccepted.
+
+Integrated-scenario reconnaissance also confirmed a World composition gap:
+Economy implements shipments, delays, arrivals, remote contracts/escrow and
+delivery trust, but World exposes only read-only Economy inspection and no
+shipping/arrival commands. `docs/tasks/g08-world.md` explicitly requires true
+shipping/transit conservation in the composed World. This is not narrowed away
+or satisfied by faking delivery as a personal action. A read-only API planner
+is preparing a transactional World integration around the existing Economy
+behavior. E08/I07 affected-party wiring also remains part of the integrated
+audit; separately passing module tests do not close it. No logistics code or
+integrated scenario is claimed implemented yet.
+
 ## Strategic indicator implementation after `36aa10a`
 
 The user authorized Synthetic GLM 5.3 Flash for construction while Claude's
