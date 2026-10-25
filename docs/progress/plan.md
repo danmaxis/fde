@@ -2,6 +2,71 @@
 
 **Status**: in progress — G08 is not accepted.
 
+## Remaining non-contract shipment lifecycle after `b46cb4d`
+
+Coordinator applied Sonnet-constructed tests for Block, Divert, ResumeDiverted,
+Cancel and Lose, correcting a proposed helper-name collision before execution.
+The initial run observed compiler RED: **7 E0599 errors** for the five missing
+command variants, `/tmp/opencode/fde-logistics-lifecycle-red.log`.
+Implementation construction is in progress, confined to `world/logistics.rs`;
+no passing result or acceptance is claimed yet.
+
+Coordinator applied the Sonnet construction, adapting the missing `None`
+argument on dispatch replay's route check and removing unused draft bindings.
+The first lifecycle run passed **31 logistics tests**:
+`/tmp/opencode/fde-logistics-lifecycle-first-green.log`. Additional diversion
+coverage includes the full pool without self-double-counting, aggregate claims,
+bad authority/evidence, new-destination trust on loss and terminal rejection.
+Source review confirmed Economy's final validation already rejects live
+diversion pool overclaims; the test worker's contrary claim was not adopted.
+
+Coordinator then reproduced two historical-ingress gaps, each **0 passed,
+1 failed**: terminal cargo concealed duplicate pool claims whose sum exceeded
+the historical pool, and cancelled concurrent cargo concealed inconsistent
+capacity declarations for the same route. Both mutated Economies pass their
+standalone final-state validation. Evidence:
+`/tmp/opencode/fde-logistics-lifecycle-historical-pool-red.log`,
+`/tmp/opencode/fde-logistics-lifecycle-route-capacity-red.log`.
+The replay must enforce those invariants at each historical command, including
+after cargo stops reserving current capacity. Independent Sonnet review and
+bounded construction arrived at
+`/tmp/opencode/fde-logistics-lifecycle-review.json`. Coordinator applied the
+checked aggregate-new-claims correction and the review's route-capacity equality
+check, after independently reproducing both defects. Duplicate claims remain
+legal when their combined load fits; an explicit positive control pins that.
+No Economy code, manifest, schema, original specification or lifecycle shared
+contract was changed in this packet.
+
+The corrected suite passed **34 logistics tests**, including both runtime-red
+historical regressions and the positive duplicate-claim control. Combined
+logistics/lifecycle-asset/legal-lifecycle verification passed **63 tests**.
+Evidence: `/tmp/opencode/fde-logistics-lifecycle-historical-green.log`.
+Final coordinator verification passed **603 workspace tests, 573 core-only
+tests and 63 selected release tests**, plus formatting, strict Clippy and the
+dependency-boundary audit. Both frozen checksums remained unchanged:
+`/tmp/opencode/fde-logistics-lifecycle-final-verify.log`,
+`/tmp/opencode/fde-logistics-lifecycle-final-release.log`,
+`/tmp/opencode/fde-logistics-lifecycle-final.sha256`.
+
+Coordinator accepts the non-contract shipment lifecycle vertical. The independent
+review was source-only and did not read the complete Economy mutations; actual
+coordinator source checks and execution remain the acceptance evidence. Divert
+and Cancel are new controller orders, requiring the active source owner;
+Divert additionally requires control of its tariff payer. Block, ResumeDiverted
+and Lose are canonical host observations, not authenticated claims. No arbitrary
+host-source precedence is implemented in core. Historical owner liveness still
+has the previously documented replay limit. Contract-bound cargo still rejects
+before any authority check to prevent unreceipted escrow side effects.
+G08, recurring-contract integration and affected-party views remain open.
+
+The tests require real cancellation returning cargo but not tariff payments,
+loss as an explicit ledger sink with failed-delivery trust and realized risk,
+blocked/diverted cargo unavailable until valid progress, a second tariff for
+diversion, exact receipt coverage and replay, and aggregate pool release.
+Contract-bound cargo remains rejected until the separate escrow/contract
+integration is implemented. This packet does not close recurring contracts,
+E08/I07 views, the integrated scenario or G08 acceptance.
+
 ## World logistics construction after `adbfcca`
 
 The next bounded vertical is real dispatch, delay and explicit arrival through
