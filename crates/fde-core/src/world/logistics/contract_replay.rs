@@ -240,9 +240,8 @@ impl<'a> Replay<'a> {
                                 .map_or(0, |id| id.0)
                         && evidence.claims.iter().all(|claim| {
                             claim.normalized_quantity > Quantity::ZERO
-                                && world
-                                    .economy
-                                    .capacity_pools
+                                && self
+                                    .pools
                                     .get(&claim.pool)
                                     .is_some_and(|pool| pool.unit_profile == claim.unit_profile)
                         }),

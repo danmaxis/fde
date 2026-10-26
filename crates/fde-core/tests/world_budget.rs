@@ -962,18 +962,24 @@ fn budget_reservations_must_close_exactly_over_outstanding_commitments() {
 
 #[test]
 fn schema_seven_requires_the_budget_journal_and_retains_earlier_witnesses() {
-    assert_eq!(World::SCHEMA_VERSION, 7);
     let w = fixture(100);
     let snapshot = serde_json::to_value(&w).unwrap();
+    assert_eq!(snapshot["schema_version"], World::SCHEMA_VERSION);
     assert!(snapshot["finance"]["budgets"].is_object());
-    for null in [false, true] {
-        let mut forged = snapshot.clone();
-        if null {
-            forged["finance"]["budgets"] = serde_json::Value::Null;
-        } else {
-            forged["finance"].as_object_mut().unwrap().remove("budgets");
+    let mut schema_seven = snapshot.clone();
+    schema_seven["schema_version"] = serde_json::json!(7);
+    assert_eq!(serde_json::from_value::<World>(schema_seven).unwrap(), w);
+    for schema in [7, World::SCHEMA_VERSION] {
+        for null in [false, true] {
+            let mut forged = snapshot.clone();
+            forged["schema_version"] = serde_json::json!(schema);
+            if null {
+                forged["finance"]["budgets"] = serde_json::Value::Null;
+            } else {
+                forged["finance"].as_object_mut().unwrap().remove("budgets");
+            }
+            assert!(serde_json::from_value::<World>(forged).is_err());
         }
-        assert!(serde_json::from_value::<World>(forged).is_err());
     }
 
     // Genuine schema-6 saves predate the budget journal and still load.

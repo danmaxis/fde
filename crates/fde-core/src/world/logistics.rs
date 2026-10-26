@@ -8,13 +8,16 @@ use std::ops::Bound;
 use fde_types::{Quantity, ResourceId, Tick};
 use serde::{Deserialize, Serialize};
 
+mod capacity_replay;
 mod contract_replay;
+use super::capacity::CAPACITY_PHASE_PREFIX;
 use super::contracts::{CONTRACT_PHASE_PREFIX, ContractReceipt};
 use super::{RouteAvailability, World, WorldError};
 use crate::economy::{
-    AccountId, AccountOwner, CapacityClaim, DeliveryTrust, Economy, EconomyError, LedgerEntry,
-    LedgerId, LedgerMovement, RiskExposure, RouteSummary, Shipment, ShipmentEvent, ShipmentEventId,
-    ShipmentEventKind, ShipmentId, ShipmentStatus, TariffSettlement,
+    AccountId, AccountOwner, CapacityClaim, CapacityPool, CapacityPoolId, DeliveryTrust, Economy,
+    EconomyError, LedgerEntry, LedgerId, LedgerMovement, RiskExposure, RouteSummary, Shipment,
+    ShipmentEvent, ShipmentEventId, ShipmentEventKind, ShipmentId, ShipmentStatus,
+    TariffSettlement,
 };
 use crate::people::LifeState;
 use contract_replay::ContractReplayState;
@@ -548,23 +551,39 @@ impl World {
     }
 
     pub(super) fn validate_logistics(&self) -> Result<(), WorldError> {
+        self.validate_capacity_bootstrap()?;
         self.validate_logistics_bootstrap()?;
         let mut replay = Replay::new(self);
         let mut plain = self.logistics.receipts.iter().enumerate().peekable();
         let mut contracts = self.contract_receipts().iter().enumerate().peekable();
+        let mut pools = self.capacity_receipts().iter().enumerate().peekable();
         loop {
-            let take_contract = match (plain.peek(), contracts.peek()) {
-                (None, None) => break,
-                (None, Some(_)) => true,
-                (Some(_), None) => false,
-                (Some((_, p)), Some((_, c))) => c.phase_history_index < p.phase_history_index,
+            let heads = [
+                plain.peek().map(|(_, r)| r.phase_history_index),
+                contracts.peek().map(|(_, r)| r.phase_history_index),
+                pools.peek().map(|(_, r)| r.phase_history_index),
+            ];
+            let Some((next, _)) = heads
+                .iter()
+                .enumerate()
+                .filter_map(|(kind, at)| at.map(|at| (kind, at)))
+                .min_by_key(|(_, at)| *at)
+            else {
+                break;
             };
-            if take_contract {
-                let (index, receipt) = contracts.next().ok_or(WorldError::InvalidReceipt)?;
-                replay.contract_receipt(index, receipt)?;
-            } else {
-                let (index, receipt) = plain.next().ok_or(WorldError::InvalidReceipt)?;
-                replay.receipt(index, receipt)?;
+            match next {
+                0 => {
+                    let (index, receipt) = plain.next().ok_or(WorldError::InvalidReceipt)?;
+                    replay.receipt(index, receipt)?;
+                }
+                1 => {
+                    let (index, receipt) = contracts.next().ok_or(WorldError::InvalidReceipt)?;
+                    replay.contract_receipt(index, receipt)?;
+                }
+                _ => {
+                    let (index, receipt) = pools.next().ok_or(WorldError::InvalidReceipt)?;
+                    replay.capacity_receipt(index, receipt)?;
+                }
             }
         }
         replay.finish()
@@ -702,6 +721,9 @@ struct Replay<'a> {
     claimed_events: BTreeSet<u64>,
     input_ids: BTreeSet<(bool, &'a str)>,
     contract_state: ContractReplayState,
+    pools: BTreeMap<CapacityPoolId, CapacityPool>,
+    capacity_ids: BTreeSet<&'a str>,
+    capacity_phases: BTreeSet<usize>,
     phase_last: Option<usize>,
     phases: BTreeSet<usize>,
     floor: Floor,
@@ -751,6 +773,9 @@ impl<'a> Replay<'a> {
             claimed_events: BTreeSet::new(),
             input_ids: BTreeSet::new(),
             contract_state: ContractReplayState::new(world),
+            pools: world.capacity_journal.bootstrap_pools.clone(),
+            capacity_ids: BTreeSet::new(),
+            capacity_phases: BTreeSet::new(),
             phase_last: None,
             phases: BTreeSet::new(),
             floor: Floor {
@@ -803,7 +828,7 @@ impl<'a> Replay<'a> {
     }
 
     fn claims_fit(&self, claims: &[CapacityClaim], except: Option<ShipmentId>) -> bool {
-        let pools = &self.world.economy.capacity_pools;
+        let pools = &self.pools;
         // Duplicate claims are allowed when their combined load fits.
         let mut load = BTreeMap::new();
         for claim in claims {
@@ -1272,6 +1297,16 @@ impl<'a> Replay<'a> {
                         !(h.starts_with(PHASE_PREFIX) || h.starts_with(CONTRACT_PHASE_PREFIX))
                             || self.phases.first().is_none_or(|first| i < *first)
                             || self.phases.contains(&i)
+                    })
+                && economy.capacity_pools == self.pools
+                && self
+                    .world
+                    .institutions
+                    .history
+                    .iter()
+                    .enumerate()
+                    .all(|(i, h)| {
+                        !h.starts_with(CAPACITY_PHASE_PREFIX) || self.capacity_phases.contains(&i)
                     })
                 && economy.delivery_trust == self.trust
                 && economy.risk_exposures == self.exposures
