@@ -2,6 +2,47 @@
 
 **Status**: in progress — G08 is not accepted.
 
+## G08 completion continuation — 2026-10-26
+
+The user requested continued implementation through G08 and a complete ledger.
+Current requirement-by-requirement coverage, remaining mandatory work and new
+RED/GREEN evidence are tracked in [g08-ledger.md](g08-ledger.md). Historical
+checkpoints below remain evidence of their own phase, not current completion.
+
+The four earlier commits were successfully pushed through `616a18b`. Repeated
+Forgejo failures were caused by the temporary credential helper treating an
+assignment-form token file as the password; extracting its value fixed fetch
+and push. The generic server error did not establish token expiry. No credential
+value is recorded here.
+
+Fresh baseline verification passed 697 workspace and 667 core-only tests plus
+formatting, strict Clippy and dependency-boundary audit. Source-person identity
+validation then observed two behavioral failures before its guard and passed
+all 10 social-reference plus 4 belief tests afterward (`4733c77`). New finance
+integration characterization passed two tests under hierarchy and council,
+without production changes (`5752130`). These new commits are local only.
+
+Runtime capacity registration reached focused GREEN: eight new tests and 73
+related tests passed. Schema 8 adds the required capacity journal and historical
+pool-map replay (`cccdbe0`). Independent Sonnet review returned ACCEPT, no
+blockers; full verification then passed **710 workspace, 680 core-only and 91
+selected release tests**, plus formatting, strict Clippy and dependency-boundary
+checks. All nine checksums matched. It is preparatory scope, not a mandatory
+original G08 blocker. No final gate acceptance is claimed.
+
+After the Claude Code session quota blocked further Sonnet work, the user
+explicitly selected the numbered Synthetic/OpenCode revision
+`synthetic/hf:deepseek-ai/DeepSeek-V4.1-Flash-1017`. Disjoint workers now handle
+local recurring contracts, E08/I07 characterization and departure design.
+The [current ledger](g08-ledger.md) records ownership, decisions and evidence.
+
+The full audit exposed mandatory missing composed World paths for production,
+local offers/contracts, membership departure and people-state observations.
+E08/I07 behavioral integration and the integrated demonstration still need
+evidence. Amendments, terminal-debt forgiveness and broader proposed financing
+sources are not silently made mandatory. G07/G17 remain gated. `IMPLEMENTATION.md`
+and the original documentation remain unchanged.
+
 ## Publication requested; plan continues
 
 The user explicitly authorized committing the verified work and confirmed
@@ -1408,7 +1449,7 @@ Verified G08-O1d: environment capability input for operations (see O1d evidence 
 Verified G08-O1d: `544afdd`.
 G08-O1 is verified as a gate slice (O1a–O1d).
 Verified G08-O2: strategic conflicts composed from real operations (see O2 evidence below). Integrated G08 acceptance remains open.
-Current World snapshot schema: **3**.
+World snapshot schema at this historical checkpoint: **3**.
 Publication through `3b06a8b` succeeded after the credential retry. The local
 `origin/master` tracking ref still points to that commit; no new fetch or push
 has been performed during the current review. Claude's 20 subsequent commits
