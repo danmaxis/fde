@@ -31,6 +31,7 @@ mod logistics;
 mod movement;
 mod native;
 mod operations;
+mod production;
 mod rules;
 mod split;
 use actions::PendingAction;
@@ -67,6 +68,10 @@ pub use operations::{
     OperationAssessment, OperationAssessmentRequest, OperationInterruption,
     OperationInterruptionRecord, OperationReceipt, OperationRequest, OperationTemplate,
     OperationalConfig,
+};
+pub use production::{
+    ProductionAvailability, ProductionBottleneck, ProductionCommand, ProductionEvidence,
+    ProductionInput, ProductionOutcome, ProductionReceipt,
 };
 pub use rules::RulesSnapshot;
 pub use split::{
@@ -149,6 +154,7 @@ pub struct World {
     contract_journal: ContractStore,
     finance: FinanceStore,
     capacity_journal: CapacityStore,
+    production_journal: production::ProductionStore,
 }
 
 #[derive(Deserialize)]
@@ -196,6 +202,14 @@ struct WorldWire {
     finance: Option<FinanceStore>,
     #[serde(default, deserialize_with = "explicit_capacity_journal")]
     capacity_journal: Option<CapacityStore>,
+    #[serde(default, deserialize_with = "explicit_production_journal")]
+    production_journal: Option<production::ProductionStore>,
+}
+
+fn explicit_production_journal<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<production::ProductionStore>, D::Error> {
+    production::ProductionStore::deserialize(deserializer).map(Some)
 }
 
 fn explicit_capacity_journal<'de, D: Deserializer<'de>>(
@@ -358,6 +372,14 @@ impl<'de> Deserialize<'de> for World {
         let capacity_journal = wire
             .capacity_journal
             .unwrap_or_else(|| CapacityStore::bootstrap(&wire.economy));
+        if schema_version >= 9 && wire.production_journal.is_none() {
+            return Err(serde::de::Error::custom(
+                "schema 9 requires the production journal",
+            ));
+        }
+        let production_journal = wire.production_journal.unwrap_or_else(|| {
+            production::ProductionStore::bootstrap(&wire.economy, wire.tick, wire.rules_revision)
+        });
         let mut world = Self {
             schema_version,
             tick: wire.tick,
@@ -391,6 +413,7 @@ impl<'de> Deserialize<'de> for World {
             contract_journal,
             finance,
             capacity_journal,
+            production_journal,
         };
         if world.schema_version == 1 {
             world
@@ -420,7 +443,7 @@ impl<'de> Deserialize<'de> for World {
                 "schema 3 and later require asset registry and bootstrap witness",
             ));
         }
-        if matches!(schema_version, 1..=7) {
+        if matches!(schema_version, 1..=8) {
             world.schema_version = Self::SCHEMA_VERSION;
         }
         world.validate().map_err(serde::de::Error::custom)?;
@@ -429,7 +452,7 @@ impl<'de> Deserialize<'de> for World {
 }
 
 impl World {
-    pub const SCHEMA_VERSION: u32 = 8;
+    pub const SCHEMA_VERSION: u32 = 9;
 
     pub fn new(
         tick: Tick,
@@ -467,6 +490,7 @@ impl World {
         let logistics = LogisticsStore::bootstrap(&economy, tick, 1);
         let contract_journal = ContractStore::bootstrap(&economy, tick, 1);
         let capacity_journal = CapacityStore::bootstrap(&economy);
+        let production_journal = production::ProductionStore::bootstrap(&economy, tick, 1);
         let mut world = Self {
             schema_version: Self::SCHEMA_VERSION,
             tick,
@@ -500,6 +524,7 @@ impl World {
             contract_journal,
             finance: FinanceStore::default(),
             capacity_journal,
+            production_journal,
         };
         world.refresh_resources()?;
         world.initialize_case_authority_history()?;
@@ -723,6 +748,7 @@ impl World {
         self.validate_contracts()?;
         self.validate_logistics()?;
         self.validate_finance()?;
+        self.validate_production()?;
         self.validate_actions()
     }
 

@@ -508,18 +508,32 @@ fn capacity_journal_tampering_and_unexplained_pools_fail_closed() {
 
 #[test]
 fn schema_seven_imports_bootstrap_pools_but_schema_eight_requires_journal() {
-    assert_eq!(World::SCHEMA_VERSION, 8);
+    assert_eq!(World::SCHEMA_VERSION, 9);
     let mut w = fixture(true);
     w.apply_logistics(dispatch("old", 0, vec![claim(1)]))
         .unwrap();
     let original = snapshot(&w);
-    let mut legacy = original.clone();
-    legacy["schema_version"] = json!(7);
-    legacy.as_object_mut().unwrap().remove("capacity_journal");
-    let mut upgraded: World = serde_json::from_value(legacy.clone()).unwrap();
-    assert_eq!(upgraded, w);
-    assert_eq!(snapshot(&upgraded)["schema_version"], json!(8));
+    // An explicit schema-8 save is the capacity-era format: it has the capacity
+    // journal but predates the schema-9 production journal.
+    let mut schema_eight = original.clone();
+    schema_eight["schema_version"] = json!(8);
+    schema_eight
+        .as_object_mut()
+        .unwrap()
+        .remove("production_journal");
+    let mut upgraded: World = serde_json::from_value(schema_eight.clone()).unwrap();
+    // A genuine legacy import freezes its import-time ledger tail as the new
+    // production baseline, so the economic state, phase history and receipts
+    // must match even though the bootstrap watermark is later.
+    assert_eq!(upgraded.economy(), w.economy());
+    assert_eq!(upgraded.institutions(), w.institutions());
+    assert_eq!(upgraded.logistics_receipts(), w.logistics_receipts());
+    assert_eq!(
+        snapshot(&upgraded)["schema_version"],
+        json!(World::SCHEMA_VERSION)
+    );
     assert!(upgraded.capacity_receipts().is_empty());
+    assert!(upgraded.production_receipts().is_empty());
     let before = upgraded.clone();
     assert!(
         upgraded
@@ -531,19 +545,57 @@ fn schema_seven_imports_bootstrap_pools_but_schema_eight_requires_journal() {
         .register_capacity_pool(registration("new", 0, 8))
         .unwrap();
     roundtrip(&upgraded);
+    // The capacity schema-8 presence guards are unchanged.
     let mut absent = original.clone();
     absent.as_object_mut().unwrap().remove("capacity_journal");
-    reject(&original, absent, "schema8 missing journal");
-    legacy["capacity_journal"] = Value::Null;
-    assert!(serde_json::from_value::<World>(legacy).is_err());
-    let mut present = snapshot(&upgraded);
+    reject(&original, absent, "schema9 missing capacity journal");
+    let mut absent8 = schema_eight.clone();
+    absent8.as_object_mut().unwrap().remove("capacity_journal");
+    reject(&schema_eight, absent8, "schema8 missing capacity journal");
+    let mut null = schema_eight.clone();
+    null["capacity_journal"] = Value::Null;
+    assert!(serde_json::from_value::<World>(null).is_err());
+    // The current schema additionally requires an explicit production journal.
+    let mut no_production = original.clone();
+    no_production
+        .as_object_mut()
+        .unwrap()
+        .remove("production_journal");
+    reject(
+        &original,
+        no_production,
+        "schema9 missing production journal",
+    );
+    let mut null_production = original.clone();
+    null_production["production_journal"] = Value::Null;
+    reject(
+        &original,
+        null_production,
+        "schema9 null production journal",
+    );
+    // Genuine schema-7 saves predate both journals and still bootstrap.
+    let mut legacy = schema_eight.clone();
+    legacy["schema_version"] = json!(7);
+    legacy.as_object_mut().unwrap().remove("capacity_journal");
+    let mut imported: World = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(imported.economy(), w.economy());
+    assert!(imported.capacity_receipts().is_empty());
+    assert!(imported.production_receipts().is_empty());
+    // A supplied capacity journal in the older schema still gets full
+    // validation: a runtime receipt survives, but deleting it while its phase
+    // marker remains is rejected.
+    imported
+        .register_capacity_pool(registration("new", 0, 8))
+        .unwrap();
+    let mut present = snapshot(&imported);
     present["schema_version"] = json!(7);
     assert_eq!(
         serde_json::from_value::<World>(present.clone()).unwrap(),
-        upgraded
+        serde_json::from_value::<World>(snapshot(&imported)).unwrap()
     );
     present["capacity_journal"]["receipts"] = json!([]);
     assert!(serde_json::from_value::<World>(present).is_err());
+    roundtrip(&imported);
 }
 
 #[test]

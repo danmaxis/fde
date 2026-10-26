@@ -1895,7 +1895,7 @@ impl World {
 
     /// Only spendable stock at the exact operation boundary. Reservation
     /// settlement and shipment loss do not debit available stock a second time.
-    fn ledger_available_at(
+    pub(super) fn ledger_available_at(
         &self,
         accounts: &[AccountId],
         boundary: u64,
