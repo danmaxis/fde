@@ -524,6 +524,22 @@ impl World {
                     return Err(WorldError::MissingPerson(source));
                 }
             }
+            for source in person
+                .reputation_by_audience
+                .values()
+                .map(|record| record.source)
+                .chain(
+                    person
+                        .social_by_audience
+                        .values()
+                        .map(|record| record.source),
+                )
+                .chain(person.reputation_history.iter().map(|event| event.source))
+            {
+                if !self.people.contains_key(&source) {
+                    return Err(WorldError::MissingPerson(source));
+                }
+            }
             if (person.activity.is_some() || person.suspended_activity.is_some())
                 && !self.pending.contains_key(id)
             {

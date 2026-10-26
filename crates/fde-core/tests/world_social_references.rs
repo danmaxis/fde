@@ -255,3 +255,63 @@ fn historical_audience_references_are_checked_without_a_current_score() {
     serde_json::from_value::<Individual>(person.clone()).unwrap();
     assert!(serde_json::from_value::<World>(forged).is_err());
 }
+
+#[test]
+fn social_and_reputation_sources_must_be_existing_people() {
+    let world = compose(Spec {
+        reputation: &[LIVE_ORG],
+        social: &[LIVE_ORG],
+        ..Spec::default()
+    })
+    .unwrap();
+    let snapshot = serde_json::to_value(&world).unwrap();
+    for store in ["social_by_audience", "reputation_by_audience"] {
+        let mut forged = snapshot.clone();
+        let person = &mut forged["people"][HOLDER.0.to_string()];
+        person[store][LIVE_ORG.0.to_string()]["source"] = serde_json::json!(PersonId(99));
+        // Standalone validation cannot resolve a World roster.
+        serde_json::from_value::<Individual>(person.clone()).unwrap();
+        assert!(
+            serde_json::from_value::<World>(forged).is_err(),
+            "{store} accepted a nonexistent source person"
+        );
+    }
+}
+
+#[test]
+fn historical_reputation_source_is_checked_without_a_current_score() {
+    let world = compose(Spec {
+        reputation: &[LIVE_ORG],
+        ..Spec::default()
+    })
+    .unwrap();
+    let mut forged = serde_json::to_value(&world).unwrap();
+    let person = &mut forged["people"][HOLDER.0.to_string()];
+    person["reputation_by_audience"] = serde_json::json!({});
+    person["reputation_history"][0]["source"] = serde_json::json!(PersonId(99));
+    serde_json::from_value::<Individual>(person.clone()).unwrap();
+    assert!(serde_json::from_value::<World>(forged).is_err());
+}
+
+#[test]
+fn dead_source_identity_remains_valid_in_social_and_reputation_history() {
+    let world = compose(Spec {
+        reputation: &[LIVE_ORG],
+        social: &[LIVE_ORG],
+        ..Spec::default()
+    })
+    .unwrap();
+    let mut snapshot = serde_json::to_value(&world).unwrap();
+    let mut source = world.people()[&SOURCE].clone();
+    source.die(Tick::new(NOW)).unwrap();
+    snapshot["people"][SOURCE.0.to_string()] = serde_json::to_value(source).unwrap();
+    let restored = serde_json::from_value::<World>(snapshot).unwrap();
+    let holder = &restored.people()[&HOLDER];
+    assert_eq!(holder.social_by_audience[&LIVE_ORG].source, SOURCE);
+    assert_eq!(holder.reputation_by_audience[&LIVE_ORG].source, SOURCE);
+    assert_eq!(holder.reputation_history[0].source, SOURCE);
+    assert_eq!(
+        serde_json::from_value::<World>(serde_json::to_value(&restored).unwrap()).unwrap(),
+        restored
+    );
+}
