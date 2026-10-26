@@ -4,13 +4,43 @@ use super::*;
 use crate::economy::{
     ContractEvent, ContractEventKind, ContractId, Reservation, ReservationId, SupplyContract,
 };
-use crate::world::contracts::{ContractCommand, contract_input_shape_ok, contract_phase_marker};
+use crate::world::contracts::{
+    ContractCommand, allocator_id as allocator_id_at, contract_input_shape_ok,
+    contract_phase_marker, is_local_hold_purpose, reservation_anchor,
+};
+use std::collections::VecDeque;
+
+/// Transit causes of a settled local period. `reserve`/`release` rows carry the
+/// hold purpose, these two carry the transfer cause.
+const LOCAL_TRANSFER_CAUSES: [&str; 2] = ["contract_supply_delivery", "contract_wage_payment"];
+
+fn is_local_ledger_cause(cause: &str) -> bool {
+    is_local_hold_purpose(cause) || LOCAL_TRANSFER_CAUSES.contains(&cause)
+}
+
+/// The reservation id Economy handed out for the `reserve` ledger row `row`,
+/// re-derived from the imported anchor and the canonical ledger alone.
+fn allocator_id(world: &World, boundary: u64, anchor: u64, row: u64) -> Option<ReservationId> {
+    allocator_id_at(&world.economy, boundary, anchor, row).map(ReservationId)
+}
 
 pub(super) struct ContractReplayState {
     contracts: BTreeMap<ContractId, SupplyContract>,
     reservations: BTreeMap<ReservationId, Reservation>,
     consumed: BTreeSet<ReservationId>,
     high: u64,
+    /// First reservation id Economy may hand out after the bootstrap economy was
+    /// imported, and whether that anchor could be derived at all.
+    anchor: Option<u64>,
+    /// Post-bootstrap `reserve` rows already claimed by receipts, as allocator
+    /// ids, so no two receipts can claim the same allocation.
+    allocated: BTreeSet<u64>,
+    /// Canonical allocator ids of the `reserve` rows this receipt appended, in
+    /// ledger order. Every allocation site in the receipt must consume the next
+    /// entry, so a receipt cannot name an id the allocator never handed out.
+    pending: VecDeque<ReservationId>,
+    /// Ledger boundary the allocator anchor is relative to.
+    boundary: u64,
     cursor: usize,
 }
 
@@ -18,7 +48,13 @@ impl ContractReplayState {
     pub(super) fn new(world: &World) -> Self {
         let boot = &world.contract_journal.bootstrap;
         let mut consumed = BTreeSet::new();
-        let mut high = boot.reservations.keys().map(|id| id.0).max().unwrap_or(0);
+        let mut high = boot
+            .reservations
+            .keys()
+            .chain(boot.imported_local_holds.keys())
+            .map(|id| id.0)
+            .max()
+            .unwrap_or(0);
         for ship in world.logistics.bootstrap.shipments.values() {
             if let Some(id) = ship.escrow_reservation {
                 high = high.max(id.0);
@@ -32,14 +68,54 @@ impl ContractReplayState {
             reservations: boot.reservations.clone(),
             consumed,
             high,
+            anchor: reservation_anchor(&world.economy, boot.ledger_boundary),
+            allocated: BTreeSet::new(),
+            pending: VecDeque::new(),
+            boundary: boot.ledger_boundary,
             cursor: boot.contract_event_boundary,
         }
     }
 
+    /// Load the allocator sequence for the receipt about to be replayed. Its
+    /// ledger rows are the canonical record of which ids this call was handed:
+    /// each post-boundary `reserve` row is one counter step.
+    fn begin(&mut self, world: &World, ledger_ids: &[LedgerId]) -> Result<(), WorldError> {
+        let anchor = self.anchor.ok_or(WorldError::InvalidReceipt)?;
+        self.pending.clear();
+        for row in ledger_ids {
+            let entry = world
+                .economy
+                .ledger
+                .iter()
+                .find(|entry| entry.id == *row)
+                .ok_or(WorldError::InvalidReceipt)?;
+            if entry.operation != "reserve" {
+                continue;
+            }
+            let id = allocator_id(world, self.boundary, anchor, row.0)
+                .ok_or(WorldError::InvalidReceipt)?;
+            require(self.allocated.insert(id.0))?;
+            self.pending.push_back(id);
+        }
+        Ok(())
+    }
+
+    /// Claim the next allocator id for a hold this receipt creates. A hold that
+    /// Economy consumed in the same call still consumes its slot, so callers must
+    /// claim it even when the hold never survives.
+    fn claim(&mut self) -> Result<ReservationId, WorldError> {
+        self.pending.pop_front().ok_or(WorldError::InvalidReceipt)
+    }
+
     fn insert(&mut self, hold: Reservation) -> Result<(), WorldError> {
-        require(hold.id.0 > self.high)?;
+        let allocated = self.claim()?;
+        require(hold.id == allocated && hold.id.0 > self.high)?;
         self.high = hold.id.0;
         require(self.reservations.insert(hold.id, hold).is_none())
+    }
+
+    fn finish_receipt(&self) -> Result<(), WorldError> {
+        require(self.pending.is_empty())
     }
 
     fn remove(&mut self, id: ReservationId) -> Result<Reservation, WorldError> {
@@ -76,6 +152,20 @@ fn hold_spec(hold: &Reservation, operation: &'static str) -> Spec {
         cause: hold.purpose.clone(),
         operation,
         movement: LedgerMovement::BucketMovement,
+    }
+}
+
+/// A settled local hold: the reservation settlement debits only the holder's
+/// reserved bucket and credits only the recipient's available bucket.
+fn transfer_spec(hold: &Reservation, to: AccountId, cause: &'static str) -> Spec {
+    Spec {
+        resource: hold.resource,
+        quantity: hold.quantity,
+        from: hold.account,
+        to: Some(to),
+        cause: cause.into(),
+        operation: "reserved_transfer",
+        movement: LedgerMovement::Transfer,
     }
 }
 
@@ -116,7 +206,9 @@ impl<'a> Replay<'a> {
                 && world.institutions.history.get(r.phase_history_index)
                     == Some(&contract_phase_marker(r)?),
         )?;
+        self.contract_state.begin(world, &r.ledger_ids)?;
         let out = self.contract_command(r)?;
+        self.contract_state.finish_receipt()?;
         let ids: Vec<_> = r.ledger_ids.iter().map(|id| id.0).collect();
         let after = ids.last().copied().unwrap_or(r.ledger_before);
         require(
@@ -185,6 +277,30 @@ impl<'a> Replay<'a> {
         self.phase_last = Some(r.phase_history_index);
         self.phases.insert(r.phase_history_index);
         Ok(())
+    }
+
+    /// Available balance of one account/resource at a ledger boundary, derived
+    /// from the canonical journal through the same fold `world::split` uses.
+    /// Unknown account or resource is a hard failure, never a silent zero.
+    fn available_at(
+        &self,
+        account: AccountId,
+        resource: ResourceId,
+        boundary: u64,
+    ) -> Result<Quantity, WorldError> {
+        if !self.world.economy.accounts.contains_key(&account)
+            || self.world.economy.catalogue.get(resource).is_none()
+        {
+            return Err(WorldError::InvalidReceipt);
+        }
+        // The ledger accounts for the whole balance history, so folding every
+        // row up to the boundary needs no separate opening-balance term.
+        Ok(self
+            .world
+            .ledger_available_at(&[account], boundary)?
+            .into_iter()
+            .find(|(held, _)| *held == resource)
+            .map_or(Quantity::ZERO, |(_, amount)| amount))
     }
 
     fn contract_command(&mut self, r: &ContractReceipt) -> Result<ContractOutcome, WorldError> {
@@ -310,6 +426,524 @@ impl<'a> Replay<'a> {
                     }],
                 })
             }
+            ContractCommand::CreateLocal {
+                customer_by,
+                provider_by,
+                customer,
+                provider,
+                resource,
+                payment_resource,
+                quantity_per_period,
+                wage_per_period,
+                period_ticks,
+            } => {
+                let id = r.contract.ok_or(WorldError::InvalidReceipt)?;
+                let location = |account: AccountId| {
+                    world
+                        .economy
+                        .accounts
+                        .get(&account)
+                        .map(|account| account.location)
+                };
+                require(
+                    r.shipment.is_none()
+                        && *customer != *provider
+                        && *period_ticks > 0
+                        && (*quantity_per_period > Quantity::ZERO
+                            || *wage_per_period > Quantity::ZERO)
+                        && location(*provider).is_some()
+                        && location(*customer) == location(*provider)
+                        && self.owner(*provider, seq)? == *provider_by
+                        && self.owner(*customer, seq)? == *customer_by
+                        && id.0
+                            > self
+                                .contract_state
+                                .contracts
+                                .keys()
+                                .next_back()
+                                .map_or(0, |id| id.0),
+                )?;
+                let mut ids = r.reservation_ids.iter();
+                let mut holds: Vec<Reservation> = Vec::new();
+                let mut ledger = Vec::new();
+                if *quantity_per_period > Quantity::ZERO {
+                    holds.push(Reservation {
+                        id: ReservationId(0),
+                        account: *provider,
+                        resource: *resource,
+                        quantity: *quantity_per_period,
+                        purpose: "contract_supply".into(),
+                    });
+                }
+                if *wage_per_period > Quantity::ZERO {
+                    holds.push(Reservation {
+                        id: ReservationId(0),
+                        account: *customer,
+                        resource: *payment_resource,
+                        quantity: *wage_per_period,
+                        purpose: "contract_payment".into(),
+                    });
+                }
+                // Economy reserves only for a nonzero amount, in goods-then-payment
+                // order, so the receipt must list exactly those holds.
+                require(r.reservation_ids.len() == holds.len())?;
+                for hold in &mut holds {
+                    hold.id = *ids.next().ok_or(WorldError::InvalidReceipt)?;
+                    ledger.push(hold_spec(hold, "reserve"));
+                    self.contract_state.insert(hold.clone())?;
+                }
+                require(ids.next().is_none())?;
+                let goods_reservation =
+                    (*quantity_per_period > Quantity::ZERO).then(|| holds[0].id);
+                let payment_reservation =
+                    (*wage_per_period > Quantity::ZERO).then(|| holds[holds.len() - 1].id);
+                let next_period = tick
+                    .get()
+                    .checked_div(*period_ticks)
+                    .and_then(|period| period.checked_add(1))
+                    .ok_or(WorldError::Overflow)?;
+                self.contract_state.contracts.insert(
+                    id,
+                    SupplyContract {
+                        id,
+                        customer: *customer,
+                        provider: *provider,
+                        resource: *resource,
+                        payment_resource: *payment_resource,
+                        quantity_per_period: *quantity_per_period,
+                        wage_per_period: *wage_per_period,
+                        period_ticks: *period_ticks,
+                        last_paid_period: None,
+                        arrears: 0,
+                        goods_reservation,
+                        payment_reservation,
+                        next_period,
+                        active: true,
+                        suspended: false,
+                        failed: false,
+                        failure_cause: None,
+                        route: None,
+                        payment_account: None,
+                        pending_shipment: None,
+                        capacity_claims: vec![],
+                    },
+                );
+                let held = self
+                    .contract_state
+                    .contracts
+                    .get(&id)
+                    .ok_or(WorldError::InvalidReceipt)?;
+                require(
+                    held.goods_reservation.is_some() == (*quantity_per_period > Quantity::ZERO)
+                        && held.payment_reservation.is_some()
+                            == (*wage_per_period > Quantity::ZERO),
+                )?;
+                Ok(ContractOutcome {
+                    accounts: vec![*customer, *provider],
+                    ledger,
+                    event: None,
+                    events: vec![ContractEvent {
+                        contract: id,
+                        tick,
+                        period: next_period,
+                        kind: ContractEventKind::Created,
+                        cause: "contract_created".into(),
+                    }],
+                })
+            }
+            ContractCommand::SettleLocalPeriod { contract } => {
+                let state = self
+                    .contract_state
+                    .contracts
+                    .get(contract)
+                    .cloned()
+                    .ok_or(WorldError::InvalidReceipt)?;
+                require(
+                    r.contract == Some(*contract)
+                        && r.shipment.is_none()
+                        && state.route.is_none()
+                        && state.active
+                        && !state.suspended
+                        && state.pending_shipment.is_none()
+                        && state.payment_account.is_none()
+                        && state.capacity_claims.is_empty(),
+                )?;
+                let period = tick
+                    .get()
+                    .checked_div(state.period_ticks)
+                    .ok_or(WorldError::Overflow)?;
+                // The already-paid and not-yet-due branches are receipt-less
+                // no-ops in World, so a receipt claiming them is impossible.
+                require(period >= state.next_period && state.last_paid_period != Some(period))?;
+                let elapsed = period
+                    .checked_sub(state.next_period)
+                    .and_then(|n| n.checked_add(1))
+                    .ok_or(WorldError::Overflow)?;
+                let due = elapsed
+                    .checked_add(state.arrears)
+                    .ok_or(WorldError::Overflow)?;
+                let has_goods = state.goods_reservation.is_some();
+                let has_payment = state.payment_reservation.is_some();
+                let more_goods = due
+                    .checked_sub(u64::from(has_goods))
+                    .ok_or(WorldError::InvalidReceipt)?;
+                let more_pay = due
+                    .checked_sub(u64::from(has_payment))
+                    .ok_or(WorldError::InvalidReceipt)?;
+                let required_goods =
+                    if more_goods > 0 && state.quantity_per_period != Quantity::ZERO {
+                        times(state.quantity_per_period, more_goods)?
+                    } else {
+                        Quantity::ZERO
+                    };
+                let required_pay = if more_pay > 0 && state.wage_per_period != Quantity::ZERO {
+                    times(state.wage_per_period, more_pay)?
+                } else {
+                    Quantity::ZERO
+                };
+                // The funded/arrears branch is the one discretionary decision in
+                // this journal. Re-derive it from the canonical ledger at the
+                // receipt's own boundary rather than trusting the receipt.
+                let provider_available =
+                    self.available_at(state.provider, state.resource, r.ledger_before)?;
+                let customer_available =
+                    self.available_at(state.customer, state.payment_resource, r.ledger_before)?;
+                let funded =
+                    provider_available >= required_goods && customer_available >= required_pay;
+                let accounts = vec![state.customer, state.provider];
+                if !funded {
+                    // Economy records one Arrears event, keeps every standing hold
+                    // and writes no ledger row for this outcome.
+                    require(r.reservation_ids.is_empty())?;
+                    let k = self
+                        .contract_state
+                        .contracts
+                        .get_mut(contract)
+                        .ok_or(WorldError::InvalidReceipt)?;
+                    k.arrears = k.arrears.checked_add(elapsed).ok_or(WorldError::Overflow)?;
+                    k.next_period = period.checked_add(1).ok_or(WorldError::Overflow)?;
+                    return Ok(ContractOutcome {
+                        accounts,
+                        ledger: vec![],
+                        event: None,
+                        events: vec![ContractEvent {
+                            contract: *contract,
+                            tick,
+                            period,
+                            kind: ContractEventKind::Arrears,
+                            cause: "insufficient_resources".into(),
+                        }],
+                    });
+                }
+                // Available balance for the next-period holds, folded exactly as
+                // Economy's balance mutations do. Only same-resource flows can
+                // fund a hold: the wage credits the provider's goods balance
+                // solely when both are the same resource, and vice versa.
+                let same_resource = state.payment_resource == state.resource;
+                let mut provider_after = provider_available
+                    .checked_sub(required_goods)
+                    .ok_or(WorldError::Overflow)?;
+                let mut customer_after = customer_available
+                    .checked_sub(required_pay)
+                    .ok_or(WorldError::Overflow)?;
+                if same_resource {
+                    if has_payment {
+                        provider_after = provider_after
+                            .checked_add(state.wage_per_period)
+                            .ok_or(WorldError::Overflow)?;
+                    }
+                    provider_after = provider_after
+                        .checked_add(required_pay)
+                        .ok_or(WorldError::Overflow)?;
+                    if has_goods {
+                        customer_after = customer_after
+                            .checked_add(state.quantity_per_period)
+                            .ok_or(WorldError::Overflow)?;
+                    }
+                    customer_after = customer_after
+                        .checked_add(required_goods)
+                        .ok_or(WorldError::Overflow)?;
+                }
+                // Standing ids come first: Economy allocated them when the
+                // contract was created, before any id in this receipt.
+                let mut expected: Vec<ReservationId> =
+                    [state.goods_reservation, state.payment_reservation]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                require(
+                    r.reservation_ids
+                        .iter()
+                        .take(expected.len())
+                        .copied()
+                        .eq(expected.iter().copied()),
+                )?;
+                let mut cursor = expected.len();
+                let mut ledger = Vec::new();
+                let mut catchup_goods = None;
+                let mut catchup_pay = None;
+                for (amount, account, resource, purpose) in [
+                    (
+                        required_goods,
+                        state.provider,
+                        state.resource,
+                        "contract_catchup_supply",
+                    ),
+                    (
+                        required_pay,
+                        state.customer,
+                        state.payment_resource,
+                        "contract_catchup_payment",
+                    ),
+                ] {
+                    if amount == Quantity::ZERO {
+                        continue;
+                    }
+                    let id = *r
+                        .reservation_ids
+                        .get(cursor)
+                        .ok_or(WorldError::InvalidReceipt)?;
+                    cursor += 1;
+                    let hold = Reservation {
+                        id,
+                        account,
+                        resource,
+                        quantity: amount,
+                        purpose: purpose.into(),
+                    };
+                    ledger.push(hold_spec(&hold, "reserve"));
+                    self.contract_state.insert(hold.clone())?;
+                    expected.push(id);
+                    if purpose == "contract_catchup_supply" {
+                        catchup_goods = Some(hold);
+                    } else {
+                        catchup_pay = Some(hold);
+                    }
+                }
+                // Economy transfers the standing goods hold, then the catch-up
+                // goods hold, then the standing payment hold, then the catch-up
+                // payment hold. Each is its own ledger row.
+                let standing: Vec<Option<ReservationId>> =
+                    vec![state.goods_reservation, state.payment_reservation];
+                let catches: Vec<Option<ReservationId>> = vec![
+                    catchup_goods.map(|hold| hold.id),
+                    catchup_pay.map(|hold| hold.id),
+                ];
+                let recipients = [state.customer, state.provider];
+                let causes = ["contract_supply_delivery", "contract_wage_payment"];
+                let mut transfers = Vec::new();
+                for index in 0..2 {
+                    for id in [standing[index], catches[index]].into_iter().flatten() {
+                        let hold = self.contract_state.remove(id)?;
+                        require(
+                            Some(hold.account)
+                                == Some(if index == 0 {
+                                    state.provider
+                                } else {
+                                    state.customer
+                                }),
+                        )?;
+                        transfers.push(transfer_spec(&hold, recipients[index], causes[index]));
+                    }
+                }
+                ledger.extend(transfers);
+                let mut next_goods = None;
+                if state.quantity_per_period != Quantity::ZERO
+                    && provider_after >= state.quantity_per_period
+                {
+                    let id = *r
+                        .reservation_ids
+                        .get(cursor)
+                        .ok_or(WorldError::InvalidReceipt)?;
+                    cursor += 1;
+                    let hold = Reservation {
+                        id,
+                        account: state.provider,
+                        resource: state.resource,
+                        quantity: state.quantity_per_period,
+                        purpose: "contract_supply".into(),
+                    };
+                    ledger.push(hold_spec(&hold, "reserve"));
+                    self.contract_state.insert(hold.clone())?;
+                    expected.push(id);
+                    next_goods = Some(hold);
+                }
+                let mut next_pay = None;
+                if state.wage_per_period != Quantity::ZERO
+                    && customer_after >= state.wage_per_period
+                {
+                    let id = *r
+                        .reservation_ids
+                        .get(cursor)
+                        .ok_or(WorldError::InvalidReceipt)?;
+                    let hold = Reservation {
+                        id,
+                        account: state.customer,
+                        resource: state.payment_resource,
+                        quantity: state.wage_per_period,
+                        purpose: "contract_payment".into(),
+                    };
+                    ledger.push(hold_spec(&hold, "reserve"));
+                    self.contract_state.insert(hold.clone())?;
+                    expected.push(id);
+                    next_pay = Some(hold);
+                }
+                let next_failed = (state.quantity_per_period != Quantity::ZERO
+                    && next_goods.is_none())
+                    || (state.wage_per_period != Quantity::ZERO && next_pay.is_none());
+                if next_failed {
+                    for hold in [next_goods.take(), next_pay.take()].into_iter().flatten() {
+                        let held = self.contract_state.remove(hold.id)?;
+                        require(held == hold)?;
+                        ledger.push(hold_spec(&held, "release"));
+                    }
+                }
+                require(r.reservation_ids == expected)?;
+                let mut events = vec![ContractEvent {
+                    contract: *contract,
+                    tick,
+                    period,
+                    kind: ContractEventKind::Settled,
+                    cause: "contract_period_settled".into(),
+                }];
+                if next_failed {
+                    events.push(ContractEvent {
+                        contract: *contract,
+                        tick,
+                        period: period.checked_add(1).ok_or(WorldError::Overflow)?,
+                        kind: ContractEventKind::Failed,
+                        cause: "next_period_unfunded".into(),
+                    });
+                }
+                let k = self
+                    .contract_state
+                    .contracts
+                    .get_mut(contract)
+                    .ok_or(WorldError::InvalidReceipt)?;
+                k.last_paid_period = Some(period);
+                k.next_period = period.checked_add(1).ok_or(WorldError::Overflow)?;
+                k.arrears = 0;
+                k.goods_reservation = next_goods.map(|hold| hold.id);
+                k.payment_reservation = next_pay.map(|hold| hold.id);
+                if next_failed {
+                    k.active = false;
+                    k.failed = true;
+                    k.failure_cause = Some("next_period_unfunded".into());
+                }
+                Ok(ContractOutcome {
+                    accounts,
+                    ledger,
+                    event: None,
+                    events,
+                })
+            }
+            ContractCommand::CancelLocal { by, contract } => {
+                let state = self
+                    .contract_state
+                    .contracts
+                    .get(contract)
+                    .cloned()
+                    .ok_or(WorldError::InvalidReceipt)?;
+                // Either live party may end local service, so replay checks only
+                // the historical owner of whichever account `by` names.
+                let party = if self.owner(state.customer, seq)? == *by {
+                    state.customer
+                } else {
+                    state.provider
+                };
+                require(
+                    r.contract == Some(*contract)
+                        && r.shipment.is_none()
+                        && state.route.is_none()
+                        && (state.active || state.suspended)
+                        && state.payment_account.is_none()
+                        && state.pending_shipment.is_none()
+                        && self.owner(party, seq)? == *by,
+                )?;
+                let mut ledger = Vec::new();
+                let mut expected = Vec::new();
+                let mut events = Vec::new();
+                let mut cursor = self
+                    .contract_state
+                    .contracts
+                    .get(contract)
+                    .ok_or(WorldError::InvalidReceipt)?
+                    .clone();
+                let period = tick
+                    .get()
+                    .checked_div(cursor.period_ticks)
+                    .ok_or(WorldError::Overflow)?;
+                if cursor.active && period >= cursor.next_period {
+                    let elapsed = period
+                        .checked_sub(cursor.next_period)
+                        .and_then(|n| n.checked_add(1))
+                        .ok_or(WorldError::Overflow)?;
+                    for id in [cursor.goods_reservation, cursor.payment_reservation]
+                        .into_iter()
+                        .flatten()
+                    {
+                        let hold = self.contract_state.remove(id)?;
+                        ledger.push(hold_spec(&hold, "release"));
+                        expected.push(id);
+                    }
+                    let k = self
+                        .contract_state
+                        .contracts
+                        .get_mut(contract)
+                        .ok_or(WorldError::InvalidReceipt)?;
+                    k.arrears = k.arrears.checked_add(elapsed).ok_or(WorldError::Overflow)?;
+                    k.next_period = period.checked_add(1).ok_or(WorldError::Overflow)?;
+                    k.goods_reservation = None;
+                    k.payment_reservation = None;
+                    cursor.next_period = k.next_period;
+                    events.push(ContractEvent {
+                        contract: *contract,
+                        tick,
+                        period,
+                        kind: ContractEventKind::Arrears,
+                        cause: "contract_cancelled".into(),
+                    });
+                }
+                // Suspension already released the holds, so this loop is empty
+                // there and the cancellation stays ledger-free.
+                let remaining = self
+                    .contract_state
+                    .contracts
+                    .get(contract)
+                    .ok_or(WorldError::InvalidReceipt)?
+                    .clone();
+                for id in [remaining.goods_reservation, remaining.payment_reservation]
+                    .into_iter()
+                    .flatten()
+                {
+                    let hold = self.contract_state.remove(id)?;
+                    ledger.push(hold_spec(&hold, "release"));
+                    expected.push(id);
+                }
+                require(r.reservation_ids == expected)?;
+                let k = self
+                    .contract_state
+                    .contracts
+                    .get_mut(contract)
+                    .ok_or(WorldError::InvalidReceipt)?;
+                k.active = false;
+                k.suspended = false;
+                k.goods_reservation = None;
+                k.payment_reservation = None;
+                events.push(ContractEvent {
+                    contract: *contract,
+                    tick,
+                    period: cursor.next_period,
+                    kind: ContractEventKind::Cancelled,
+                    cause: "contract_cancelled".into(),
+                });
+                Ok(ContractOutcome {
+                    accounts: vec![state.customer, state.provider],
+                    ledger,
+                    event: None,
+                    events,
+                })
+            }
             ContractCommand::DispatchPeriod { contract, evidence } => {
                 let state = self
                     .contract_state
@@ -368,8 +1002,9 @@ impl<'a> Replay<'a> {
                     let hold = self.contract_state.remove(id)?;
                     ledger.push(hold_spec(&hold, "release"));
                 }
+                let probe_id = self.contract_state.claim()?;
                 let probe = Reservation {
-                    id: ReservationId(0),
+                    id: probe_id,
                     account: state.provider,
                     resource: state.resource,
                     quantity: goods,
@@ -1130,6 +1765,8 @@ impl<'a> Replay<'a> {
 
     pub(super) fn finish_contracts(&self) -> Result<(), WorldError> {
         let economy = &self.world.economy;
+        let boundary = self.world.contract_journal.bootstrap.ledger_boundary;
+        let imported = &self.world.contract_journal.bootstrap.imported_local_holds;
         require(
             economy.contracts == self.contract_state.contracts
                 && economy.contract_events.len() == self.contract_state.cursor
@@ -1144,8 +1781,19 @@ impl<'a> Replay<'a> {
                     .iter()
                     .all(|id| !economy.reservations.contains_key(id))
                 && economy.reservations.iter().all(|(id, hold)| {
-                    !hold.purpose.starts_with("remote_contract_")
+                    !(hold.purpose.starts_with("remote_contract_")
+                        || is_local_hold_purpose(&hold.purpose))
                         || self.contract_state.reservations.get(id) == Some(hold)
+                        || imported.get(id) == Some(hold)
+                })
+                // Local holds and deliveries are only meaningful inside a
+                // receipt. `contract_supply` is also a real remote resume
+                // purpose, but that hold is claimed by its own receipt too, so
+                // requiring coverage does not ban it. Imported rows at or before
+                // the bootstrap boundary are trusted opening state, not claims.
+                && self.ledger.iter().all(|(id, entry)| {
+                    !(is_local_ledger_cause(&entry.cause) && entry.id.0 > boundary)
+                        || self.claimed_ledger.contains(id)
                 }),
         )
     }

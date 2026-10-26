@@ -41,6 +41,46 @@ mod ownership_counter_tests {
         );
         assert_eq!(economy, before);
     }
+
+    #[test]
+    fn next_reservation_reports_the_id_the_allocator_will_hand_out() {
+        let mut catalogue = Catalogue::new(Catalogue::SCHEMA_VERSION);
+        let mut resource =
+            crate::resources::ResourceDefinition::stock(ResourceId(1), "goods", "goods", "unit");
+        resource.transferable = true;
+        catalogue.insert(resource).unwrap();
+        let mut economy = Economy::new(catalogue);
+        let account = economy
+            .create_account(AccountOwner::Person(PersonId(1)), None)
+            .unwrap();
+        economy
+            .initialize(
+                account,
+                ResourceId(1),
+                Quantity::from_scaled(10).unwrap(),
+                "stock",
+            )
+            .unwrap();
+        assert_eq!(economy.next_reservation(), ReservationId(1));
+        assert_eq!(
+            economy
+                .reserve(
+                    account,
+                    ResourceId(1),
+                    Quantity::from_scaled(2).unwrap(),
+                    "held",
+                    Tick::ZERO
+                )
+                .unwrap(),
+            ReservationId(1)
+        );
+        assert_eq!(economy.next_reservation(), ReservationId(2));
+        // Release does not rewind: the accessor is the live counter, not a bound
+        // derived from surviving holds.
+        economy.release(ReservationId(1), Tick::ZERO).unwrap();
+        assert!(economy.reservations.is_empty());
+        assert_eq!(economy.next_reservation(), ReservationId(2));
+    }
 }
 id!(AccountId);
 id!(ContractId);
@@ -1514,6 +1554,14 @@ impl Economy {
     }
     pub fn account(&self, id: AccountId) -> Result<&Account, EconomyError> {
         self.accounts.get(&id).ok_or(EconomyError::UnknownAccount)
+    }
+    /// The id the next successful `reserve` will hand out. Read-only: World's
+    /// receipt replay needs the real allocator anchor, because reservation ids
+    /// are assigned from this counter and never re-used, so the n-th `reserve`
+    /// ledger row is not the allocation of `ReservationId(n)` once a host has
+    /// imported an economy whose counter is ahead of its own journal.
+    pub(crate) fn next_reservation(&self) -> ReservationId {
+        ReservationId(self.next_reservation)
     }
     fn balance_mut(&mut self, a: AccountId, r: ResourceId) -> Result<&mut Balance, EconomyError> {
         let x = self
