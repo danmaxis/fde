@@ -502,15 +502,14 @@ impl World {
             let expected =
                 self.movements(&receipt.intent, receipt.account, receipt.rules_revision)?;
             let snapshot = self.rule_snapshot(receipt.rules_revision)?;
-            if self
-                .economy
-                .owner_at_ledger(
-                    receipt.account,
-                    receipt.ledger_ids.first().copied().unwrap_or(LedgerId(0)),
-                )
-                .map_err(WorldError::Economy)?
-                != AccountOwner::Person(receipt.intent.actor)
-            {
+            let account_owner = if let Some(id) = receipt.ledger_ids.first() {
+                self.economy
+                    .owner_at_ledger(receipt.account, *id)
+                    .map_err(WorldError::Economy)?
+            } else {
+                self.owner_at_sequence(receipt.account, snapshot.ownership_sequence)?
+            };
+            if account_owner != AccountOwner::Person(receipt.intent.actor) {
                 return Err(WorldError::InvalidReceipt);
             }
             if receipt.ledger_ids.len() != expected.len() {
