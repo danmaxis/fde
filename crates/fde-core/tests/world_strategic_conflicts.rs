@@ -1098,6 +1098,9 @@ fn dissolved_party_leaves_conflict_unresolvable() {
     // conflict stays open; the World stays valid.
     for dissolve in [true, false] {
         let mut fx = opened(ConflictType::Commercial);
+        let historical_conflict = fx.world.justice().conflicts[CONFLICT].clone();
+        let ledger = fx.world.economy().ledger.clone();
+        let receipts = fx.world.conflict_receipts().to_vec();
         let mut request = if dissolve {
             fde_core::world::LifecycleRequest::dissolve(OTHER, GUARD, PersonId(1), Tick::ZERO)
         } else {
@@ -1116,7 +1119,20 @@ fn dissolved_party_leaves_conflict_unresolvable() {
             "party gone",
         );
         assert!(fx.world.justice().conflicts[CONFLICT].resolved_at.is_none());
+        assert_eq!(fx.world.justice().conflicts[CONFLICT], historical_conflict);
+        assert_eq!(
+            fx.world.economy().ledger,
+            ledger,
+            "no implicit conflict charge"
+        );
+        assert_eq!(fx.world.conflict_receipts(), receipts);
         fx.world.validate().unwrap();
+        let restored: World =
+            serde_json::from_value(serde_json::to_value(&fx.world).unwrap()).unwrap();
+        assert_eq!(
+            restored, fx.world,
+            "unresolved history survives transformation"
+        );
     }
 }
 #[test]
