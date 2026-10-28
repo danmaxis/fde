@@ -16,8 +16,8 @@ Core and environment addon remain separate. External authority and world-specifi
 | 11 | ACCEPTED | Coordinator verification: 7 tests, fmt, clippy and core-only transitive boundary audit passed |
 | 12 | ACCEPTED | Coordinator verification: 33 workspace tests, fmt, clippy, core-only tests and boundary audit passed |
 | 13 | ACCEPTED | Coordinator: 48 workspace tests, fmt/clippy/core-only/boundary audit passed; 12 semantic addon tests |
-| 08 | RUNNING | Executable full-domain behavior; conservation; appointment/legal history; serialization |
-| 07 | BLOCKED | Ordered tick pipeline; causal trace; idempotent commands/observations; snapshots/replay; CLI/config controls |
+| 08 | ACCEPTED | Coordinator: final workspace/core-only debug checks, strict Clippy/formatting and dependency audit; 877 release core tests; bounded departure/social reviews and requirement/evidence reconciliation. See `docs/progress/g08-ledger.md`. |
+| 07 | READY | Ordered tick pipeline; causal trace; idempotent commands/observations; snapshots/replay; CLI/config controls |
 | 17 | BLOCKED | Fake adapter recovery; portability; adversarial tests; independent review; coordinator test run |
 
 ## Task protocol
