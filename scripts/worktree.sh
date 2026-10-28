@@ -141,6 +141,13 @@ cmd_remove() {
     # Accepted work is all in the integration branch, so the leftover
     # working-tree copy (including the untracked report) may be discarded.
     "$ORCA" worktree rm --worktree "path:$path" --force --json
+    # Orca finishes removal asynchronously; prune only once the checkout is gone.
+    local waited=0
+    while [[ -e "$path" && "$waited" -lt 60 ]]; do
+        sleep 1
+        waited=$((waited + 1))
+    done
+    [[ ! -e "$path" ]] || die "worktree $path still present after removal; check Orca"
     git_main worktree prune
     if [[ -n "$branch" ]] && git_main show-ref --verify --quiet "refs/heads/$branch"; then
         git_main branch -d "$branch"
