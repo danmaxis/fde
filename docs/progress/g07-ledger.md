@@ -1,0 +1,582 @@
+# G07 runtime, live laboratory and profiler
+
+## Implementation continuation — 2026-10-28
+
+G07 is still RUNNING. G17 and simul-tick are not accepted or implemented by
+these changes. The approved continuation is population/performance -> full G07
+laboratory -> G17 -> serial v2 -> Rayon -> final v2 acceptance. The user
+explicitly confirmed that the G07 laboratory includes **Vue + Phaser tile
+visualization and a Tiled importer**, with world 24x24 / quadrant 32x32 and real
+runtime entity identities. The Phaser canvas and validated Tiled subset now
+work; complete movement scheduling and the full domain laboratory remain open.
+
+### Additional component checkpoint
+
+### Claude continuation — 2026-10-28 (after Codex handoff)
+
+Authoritative path: Sol's plan, now saved verbatim at
+`docs/plans/2026-10-28-g07-g17-simul-tick.md`. The Sonnet review is kept as
+history only (`docs/plans/2026-10-28-sonnet-plan-review.md`).
+
+- Server help: one constant listing every accepted flag. Its wording on what is
+  scheduled matches the runtime. RED: `server_help_usage_lists_every_accepted_option_and_current_scheduling`
+  failed with `usage misses --population`. GREEN: backend **12**.
+- A scenario with a journey already in progress at tick 0 used to be accepted
+  as a custom scenario and then failed with `InvalidSnapshot` on tick 1 (no
+  start cause). Such scenarios are now rejected as `InvalidScenario`, like
+  in-progress activities. RED: the custom form was accepted. GREEN: spatial **9**.
+- Scheduled production (plan phase B.3): `RuntimeConfig.production`
+  (`ProductionSchedule`, omitted when empty, so the 12-tick golden hash is
+  unchanged). It is validated: sorted unique IDs, cadence and first tick of at
+  least 1, positive quantity, a known recipe, and an account owned by `by`.
+  Due runs execute after commands and before needs, in schedule ID order, as
+  real `apply_production` inputs (`schedule:<id>:<tick>`). Each run emits
+  `production_completed`/`production_blocked` events with effects, receipt and
+  causes from same-tick applied commands. Access and maintenance are declared
+  availability, and Unknown stays typed. RED: missing types. GREEN: production
+  **4**. New profiler phase `scheduled_work` (initially named `production`)
+  covers all scheduled domain work: 8 phases × 32 ticks = 256 samples, which
+  leaves zero headroom.
+- Scheduled local contracts (plan phase B.4): every due local period (core
+  `due_local_contract_periods`, contract ID order) runs after production and
+  before needs, as a real `SettleLocalPeriod` input
+  (`contract:settle:<id>:<tick>`). It emits `contract_period_settled` or
+  `contract_period_arrears`. If the core fails the contract in the same call
+  (`next_period_unfunded`), a separate `contract_failed` event is emitted,
+  caused by the settlement. A domain refusal, such as a dead party, becomes an
+  audited `contract_period_rejected` with no effects, and the tick continues.
+  Domain finding: custody does not stop a detained customer's local contract
+  from settling (no guilt, account control kept). RED: no settlement/audit, and
+  a missing `contract_failed`. Two of my own first expectations were wrong
+  about core semantics (creation holds the first period; detention does not
+  block control) and were rewritten to the real rules, not loosened. GREEN:
+  contracts **4**.
+- Regression after these changes: runtime lib/admission/batch/population/
+  spatial/production/contracts **2+4+5+10+9+4+4**, runtime **17** (240-tick
+  filtered; not rerun), server backend/transport **12+13**, CLI **9**. Strict
+  workspace Clippy, fmt (applied as rustfmt stdout patches) and diff check
+  passed.
+
+- Parallel round (2026-10-28). Two Orca worktrees, each with a local baseline
+  commit `f1e810a` of this checkout (master itself is not committed). Each
+  worker had disjoint files and a test-first brief. Worker diffs were reviewed
+  and applied here as patches. Agent completion is not acceptance; what is
+  recorded here is the coordinator's re-verification.
+  - `g07-contract-commands` (Claude Code, Sonnet): typed host
+    `CommandPayload::Contract { input }`. It is checked against the apply tick,
+    idempotent through the core input journal and audited. `SettleLocalPeriod`
+    and `Arrive` are rejected as scheduler-owned. Scheduled remote arrivals run
+    before production (`contract:arrive:<s>:<t>`) and emit
+    `contract_shipment_arrived`, caused by a new canonical
+    `shipment_causes` cursor (omitted when empty, hashed, replay-checked).
+    Worker RED/GREEN: contract_commands 7, remote_arrivals 8. Worker finding:
+    core `Arrive` asserts no owner control, so death or custody does not stop
+    delivery.
+  - Coordinator fix on top: the worker reported that a host input could claim
+    a scheduler input ID and pre-empt scheduled work in the shared core
+    journal. The `contract:settle:` and `contract:arrive:` prefixes are now
+    reserved for host contract inputs. RED:
+    `host_inputs_cannot_claim_scheduler_reserved_input_ids` was `(Applied,
+    Applied)`. The worker's refusal test relied on that takeover. It now
+    asserts the stronger property (the takeover is rejected and the shipment
+    still arrives on schedule, caused only by its dispatch). With valid state,
+    the audited arrival-rejection branch has no reachable path and stays
+    defensive. GREEN: contract_commands 8, remote_arrivals 8.
+  - `g07-ui-scheduled-work` (opencode, DeepSeek V4.1 Flash, OpenCode Go):
+    read-only `ScheduledWorkPanel.vue` plus projections for production
+    receipts (typed blocked reasons; unknown, unsupported, temporarily
+    unavailable and denied kept distinct), contract lifecycle (extended, not
+    duplicated) and scheduled-work events selectable into the causal flow.
+    Unknown future kinds render generically. The fixture is real runtime
+    output. Worker RED: 23 failed; GREEN: 151. The coordinator verified
+    `CANONICAL_QUANTITY_SCALE = 1_000` against `Quantity::SCALE`.
+  - Coordinator fix on top: quantity-bearing bottlenecks (`input_shortage`,
+    `output_exhausted`, `labor_exhausted`) were printed as raw scaled JSON.
+    They now expose `quantities` as `ScaledValue`s plus `resourceId`, formatted
+    at render. RED: 2 failed; GREEN: frontend 153; typecheck and build pass
+    (built into scratch, the tracked `dist/` is untouched).
+  - Re-verification here: runtime lib/admission/batch/population/spatial/
+    production/contracts/contract_commands/remote_arrivals
+    **2+4+5+10+9+4+4+8+8**, runtime **17** plus the 240-tick release test
+    **1 passed in 100.48 s**, server backend/transport **12+13**, CLI **9**.
+    Strict workspace Clippy, fmt and diff check passed.
+  - Remaining from this round: no component/DOM test for the panel (no
+    `@vue/test-utils`); replay frames carry no events; remote dispatch stays
+    host-driven by design; a shipment authored in transit at tick 0 has no
+    dispatch cause.
+
+Gaps: no audited command for editing production schedules mid-epoch (only
+scenario config). No host command yet for contract inputs (create, cancel,
+remote dispatch with route evidence, block or delay); remote arrivals are not
+scheduled. In the runtime, local arrears are reachable only after rejected
+periods, and have no runtime-level test yet. A permanently rejected period
+(dead party) is re-audited every tick while it stays due; ending such a
+contract is host or legal policy. The laboratory scenario has no recipes yet. Maintenance is
+declared availability, not yet a job that consumes resources. These are
+component results, not G07 acceptance.
+
+### Handoff checkpoint — travel needs
+
+Prepared `docs/handoffs/2026-10-28-codex-to-claude.md` with the complete dirty
+checkout context, approved plan, verification boundaries and prioritized work.
+Final small implementation change: logical `InTransit` now uses Traveling for
+need decay, even when automated actors are empty. Its needs event references
+the actual travel cause; after arrival the context returns to Idle. A paused
+logical journey remains in the Traveling context (no separate waiting bucket).
+RED: `a_logical_journey_uses_travel_need_costs_without_automated_actors` observed
+Energy 56 instead of 47 with configured extra decay 9. GREEN: spatial **8**,
+admission **4**, batch/profile **5**, population **10**; then runtime **17** and
+spatial **8** after formatting/return-to-idle coverage. The 240-tick test was
+explicitly filtered out of this last debug run; its prior release pass remains
+recorded below, not misrepresented as a new run. Strict workspace Clippy,
+`cargo fmt --all -- --check` and `git diff --check` passed.
+Files changed in this increment: runtime `src/lib.rs`,
+`tests/spatial_laboratory.rs`, this ledger and the new handoff document.
+No new core/UI/host contracts, commit or push in this increment.
+
+- Vue mounts Phaser 3.90 with generated terrain, world/quadrant navigation,
+  facilities and real person selection. Only confirmed positions matching
+  declared local placements are rendered. No movement is inferred.
+- The environment addon generates geometry or imports finite orthogonal Tiled
+  JSON. The server resolves initial logical positions before actor binding;
+  CLI `--spatial` produces the same generated canonical scenario.
+- Real Chromium smoke runs passed for generated and imported geometry: canvas,
+  inert navigation, tick, reset to 101 people, instance rotation and no page
+  errors. Generated CLI/server one-tick hashes matched.
+- Runtime event history shares immutable chunks when cloning a tick candidate;
+  wire JSON remains a flat array. Clone-count, serialization and suffix tests
+  pass; full runtime regression is being rerun after this change.
+- Population reset preserves explicit actor selections, including the case
+  where shrinking makes that selection temporarily equal the whole population.
+  RED: `explicit_selection_stays_explicit_after_shrinking_to_that_same_population`
+  returned actors `[1,2,3,4]` instead of `[1]`. GREEN:
+  `cargo test -p fde-runtime --test population -p fde-server --test runtime_backend -j2`
+  passed **10 population + 11 backend tests**. The sticky explicit-selection
+  flag is canonical, omitted for the default automatic selection.
+
+These checks are component evidence, not G07/G17/simul-tick acceptance.
+
+Latest rerun after shared event history and spatial bootstrap: release runtime
+**18 passed, 0 failed in 105.18 s**, including 240 ticks. Core-independent
+environment importer/example **4 + 1 passed**; runtime history/admissions/
+atomic profiling/population/spatial **2 + 4 + 5 + 10 + 4 passed**; backend and
+transport **11 + 13 passed**. Relocation commands now reject wrong-tick facts,
+record exact effects and causal ancestry, deduplicate retries and reproduce
+through save validation. The Vue regional projection follows confirmed moves
+without inventing local coordinates or requiring a spawn: its new test first
+failed with `regionalPeople is not a function`, then the **128 frontend tests**
+passed. Route/start inputs and preexisting journey progress now pass **7 spatial
+tests**, covering headless arrival exactly once, save continuation, blocking/
+reopening and authoritative interruption before progress. RED first showed the
+missing Route/StartTravel variants; the interruption regression then exposed a
+missing admission ancestor. Both were implemented without weakening assertions.
+Travel cause cursors are canonical and replay checked, omitted when empty to
+preserve the existing 12-tick golden hash. Fresh starts do not progress in their
+admission tick. Local A*, autonomous destination choice and host route-provider
+integration remain pending.
+
+Full core-only regression exited successfully after the initial-position
+addition. Strict workspace Clippy passed after journey support. A generated-map
+Chromium run timed out locating the reset confirmation once; the subsequent
+two generated runs and imported-map run passed. Failure diagnostics now capture
+the controls and alerts (and an optional screenshot). This intermittent smoke
+failure is recorded rather than counted as a pass or treated as resolved.
+
+Final component rerun for this checkpoint:
+
+- `cargo test --release -p fde-runtime --test runtime -j2`: **18 passed** in
+  **107.83 s**, including 240 ticks, after automatic journey support.
+- `cargo test -p fde-runtime --lib --test admission_batch --test batch_profile --test population --test spatial_laboratory -p fde-server --test runtime_backend --test transport -p fde-cli --test cli -j2`:
+  **61 passed, 0 failed**. Population selection also survives save/load between
+  shrinking and expanding (focused regression passed afterward).
+- Frontend **128 passed**, typecheck/build passed; strict workspace Clippy,
+  `cargo fmt --all -- --check`, `git diff --check` and five Python profiling
+  harness tests passed.
+- Fresh debug CLI/server builds passed. Both generated and imported map
+  Chromium smoke runs passed again against those builds. Screenshot inspected:
+  `/tmp/fde-live-map-latest.png`. No browser errors, no navigation mutations,
+  reset to 101 and epoch rotation; generated CLI/server hashes matched.
+
+Principal files in this checkpoint: runtime `scenario.rs`, `lib.rs`, population
+and spatial tests; server `runtime_backend.rs`; Vue tile-world model/tests and
+`LabTileMap.vue`; browser smoke diagnostics; this ledger, tile guide, profiling
+guide and ADR-0003 (aligned with the approved strict N -> N+1 plan). Formatting
+was applied through patches. No commit or push performed.
+
+Completed component work in this continuation:
+
+- `LaboratoryOptions.population` replaces the fixed generator count. Both
+  100-person runtime guards are removed. Default remains 30, with finite shop
+  stock and credits of `population * 100_000` scaled units, checked before
+  construction. Personal opening quantities and ID-derived initial needs are
+  preserved. Population is persisted and checked against the actual scenario.
+- CLI/server `--population`, HTTP reset population and Vue reset controls;
+  exclusive CLI snapshot/replay exports, exact reset retries and fresh transport
+  identity remain enforced. Read-only collections are paginated instead of
+  truncating the engine population.
+- Optional `ExecutionLimits` host ceilings are noncanonical and survive reset;
+  CLI `--max-people` / `--max-actors`, server `--max-people`. No replacement
+  universal population ceiling is imposed. Snapshot/retry transport byte
+  budgets are explicit server options, separate from domain population.
+- Consuming, validated bootstrap builders configure opening economy accounts
+  and World bindings in batches. Economy IDs/source ledger/ownership history
+  match sequential initialization exactly. World bootstrap records one actual
+  binding configuration revision instead of a growing revision per binding.
+  This representation change is explicit in provisional runtime schema 2;
+  compatibility is to be frozen only after full G07 acceptance.
+- Read-only action preflight checks touched balances, aggregate reservations,
+  destination overflow, ID allocation, completion timing and actor effects.
+  Decision evaluation no longer executes speculative World clones.
+- Ordered sequential admission batches preserve v1 decisions against earlier
+  actors' writes, but stage in one atomic World transaction. Touched-person,
+  account and ledger evidence reconstructs exactly the prior event payloads.
+  Internal economic staging is confined to unpublished World candidates;
+  public economy transactions retain their existing guarantees.
+- Needs update in one atomic ordered batch. Binding/rules lookups and receipt
+  ledger validation avoid repeated linear scans; the last-settlement index is
+  derived, validated and rebuilt on deserialize, excluded from wire/hash data.
+- Python profiling harness compares complete canonical CLI output with profiling
+  off/on; 32-tick snapshot batches preserve per-batch quantiles and typed OS
+  metrics. Timeouts, saturation and dropped samples are explicit diagnostics.
+
+Observed RED evidence (before implementation):
+
+- `cargo test --release -p fde-runtime --test population`: E0432/E0599 for the
+  missing population options and constructor.
+- `cargo test -p fde-cli --test cli population_is_configurable_and_preserved_in_snapshot_and_replay`:
+  `unknown or inapplicable flag: --population`; later the explicit host-limit
+  extension failed on `--max-people` before that option was added.
+- `cargo test -p fde-server --test runtime_backend population_reset_is_atomic_and_rotates_instance_identity`:
+  expected HTTP 200, actual 400 `INVALID_JSON` for population reset.
+- Vue population reset test: `Invalid control fields`; pagination test: missing
+  pagination module.
+- Core bootstrap, needs-batch, preflight, opening-account and staging tests:
+  missing APIs observed before adding their implementations.
+- `python3 -m unittest scripts/test_profile_sim.py -v`: missing
+  `scripts.profile_sim` before harness implementation.
+
+Verified GREEN evidence against the component changes:
+
+- `cargo test -p fde-core --no-default-features -j 2`: **889 passed, 0 failed,
+  1 ignored**, across 78 test/doc-test result summaries.
+- `timeout 600s cargo test --release -p fde-runtime --test runtime -j 2`:
+  **18 passed, 0 failed** in **115.84 s**, including the full 240-tick finite
+  stock scenario. An earlier release attempt timed out after 300 s before
+  composed admissions/economic staging were integrated; an earlier debug
+  probe was explicitly interrupted and is not passing evidence.
+- `cargo test -p fde-runtime --test admission_batch --test population --test batch_profile -j 2`:
+  **4 + 7 + 5 passed**. Construction with **3,000 people** ran, not skipped;
+  the seven population tests finished in 8.06 s in debug. Subsequent version
+  ingress coverage is being added separately.
+- Sequential 12-tick reference (seed 42011): 1,080 events, canonical SHA256
+  `d885ba8d778894a96f7250a6742cd3665413970ee1550af977d8b52a66685647`,
+  preserved by the admission refactor. This is a provisional characterization,
+  not the final G07 baseline.
+- Server/runtime backend **8 passed**, transport **13 passed**; Vue **125
+  passed**, typecheck/build passed. Python harness **5 passed**.
+- `cargo clippy --workspace --all-targets -j 2 -- -D warnings`: passed.
+  Formatting is applied through patches; workspace format check passed before
+  the most recent additional regression-test formatting.
+- `python3 scripts/profile_sim.py --ticks 1,60 --timeout 300`: passed canonical
+  equality checks. Report `reports/profiling/20261028T170546.192998Z-profile.*`:
+  60 ticks, 4,699.446427 ms engine whole-tick total, 271.446258 ms decisions/
+  admissions (5.78%), 1,019.959431 ms prior activities (21.70%),
+  2,293.744046 ms validation/hash/diff (48.81%), zero dropped samples.
+  These are local measured diagnostics, not throughput guarantees.
+
+Independent Sonnet review returned a limited PASS plus requests for explicit
+busy-actor batch rollback and behavioral deserialize-index tests; both added
+regressions pass. The atomic batch API intentionally differs from manually
+calling individual World methods; Runtime already discards its complete
+candidate tick on unexpected error. Public `Economy::release` did not perform
+full validation before this continuation either; its existing behavior was
+preserved. This review does not accept the incomplete G07 scheduler or UI.
+
+Remaining: complete production/contracts/logistics/social/legal/governance
+scheduling and live laboratory scenario, route/local movement and remaining
+map layers, integrated shock-scenario E2E and G07 acceptance; then fake
+adapter/PT/adversarial G17; then strict N -> N+1
+simul-tick, four arbitragens, bounded fallback, Rayon, replay/version safety,
+causal inspection and population/thread-count benchmarks. Canonical tick and
+World histories still have further clone/hash/diff optimization opportunities;
+no claim of complete phase-A performance architecture or constant-time hashing
+is made. No commit or push was performed.
+
+Status: running, not accepted. User approved implementing the live simulation
+adaptation and optional toggleable profiler after G08 acceptance. No automatic
+commit, push or public service exposure is authorized by this implementation
+step. Existing deferred viewer files are preserved, not assumed accepted.
+
+## Scope and boundaries
+
+- A synchronous, single-writer `fde-runtime` owns cadence, versioned phase
+  order, ordered input acceptance, canonical scheduler/configuration, causal
+  events, snapshots and deterministic replay over the accepted World APIs.
+- Pure core additions are limited to transactional need advancement, canonical
+  bound-action evaluation and resource injection/transfer composition. Runtime
+  audit records supply explicit external causes and command idempotency; raw
+  JSON rewriting is never a World mutation mechanism.
+- A thin CLI/server will expose that runtime. The viewer must distinguish live
+  simulation controls from navigation over historical scripted replay. UI and
+  OS pacing never determine domain choices.
+- `fde-profiler` measures diagnostics outside core, canonical saves/events and
+  hashes. It defaults off; bounded elapsed-time/work samples and honest process
+  CPU/memory metrics are distinct from unsupported subsystem memory attribution.
+- Server transport/serialization and browser rendering costs are separate from
+  engine phase timings. Turning profiling off bypasses collection, not merely
+  rendering its panel.
+
+## Initial ownership and integration
+
+Coordinator owns workspace manifests/lock, shared contracts and acceptance.
+The profiler worker owns only its new crate source/tests; the core bridge
+worker owns World wiring/actions/new runtime hooks and a new test target; the
+runtime worker owns only its new crate source/tests. No shared-source writers.
+Root workspace already discovers `crates/*`; coordinator created profiler and
+runtime manifests and resolved `sha2` 0.10.9 without adding any dependency to
+the domain core. Bootstrap `cargo check` results only establish dependency
+integration, not implemented runtime/profiler behavior.
+
+## Required verification
+
+Test-first command atomicity, exact retries and conflicts; real autonomous
+decisions and multi-tick settlement; 1/24/240-tick scenarios; explicit external
+resource injection and cause lookup; pause/step/reset/speed behavior; validated
+save/continuation and ordered-input replay; leader unavailability sequencing;
+profiling-off/on/toggled event/hash equivalence; bounded profiling retention
+and overhead characterization; live-client resnapshot after stream gaps and
+presentation changes that leave simulation results unchanged. Standard debug,
+release, boundary audit and independent reviews precede gate acceptance.
+
+No acceptance or passing implementation test counts are claimed yet. G17
+remains blocked. Maps/tiles and real game adapters are not prerequisites for a
+headless deterministic G07 runtime or the first live inspector.
+
+## Recovery after initial worker usage limits
+
+All three initial workers reached usage limits before complete submissions.
+Coordinator inspected preserved files: profiler source/tests survived, core
+hooks were partially implemented with fixture errors, and the runtime library
+still contained only its initial module comment. None was counted accepted.
+
+Coordinator corrected the fixture's `Quantity` Option API usage and duplicate
+catalogue keys without changing domain expectations. Added native/aggregate/
+unsupported need-authority and dead-person atomicity controls. A genuine RED
+showed an overflowing action-completion tick was reported as missing goods;
+evaluation now reports `InvalidCandidate` for that timing error and propagates
+unexplained invariant failures rather than hiding them as scarcity. Core hook,
+action and free-action targets now pass **23 tests**, with strict core Clippy
+clean. Logs: `/tmp/opencode/fde-g07-core-hooks-recovery-*`.
+
+Preserved profiler rerun: **11 passed, one ignored**, strict all-target Clippy
+clean. Explicit release overhead characterization also passed: 10,000 calls
+measured 39,936 ns disabled, 747,344 ns elapsed-time-only enabled and
+228,018,218 ns with process sampling each iteration. These are local measured
+totals, not performance guarantees or thresholds. Both enabled cases retained
+only 256 samples; disabled retained none. Logs:
+`/tmp/opencode/fde-g07-profiler-recovery-{green,clippy,overhead}.log`.
+
+Runtime implementation resumed as a bounded real autonomous vertical slice;
+UI work owns a separate live-mode branch and profiler display using
+`docs/g07-live-protocol.md`. A read-only review covers the frozen profiler and
+core hooks while those disjoint workers run. No live server is running and no
+G07 gate acceptance, commit or push is claimed.
+
+## Core bridge/profiler independently reviewed; transport implementation active
+
+Coordinator full-core regression run passed **884 tests, zero failures, one
+ignored**, `/tmp/opencode/fde-g07-core-hooks-recovery-core.log`. Independent
+bounded reviews returned PASS for core hooks and profiler; reviewer reran 23
+core targets and 11 profiler tests (one overhead test intentionally ignored in
+its ordinary run). No repository edits or mandatory counterexample reported.
+This does not accept the whole runtime or server.
+
+Coordinator created `fde-server`'s isolated manifest and resolved Axum/Tokio
+only outside the core. A third, disjoint worker owns local HTTP/SSE transport,
+request validation, retry/version safeguards and confined static assets against
+a small backend interface. Concrete runtime wiring follows the runtime's
+submitted API; no partial implementation is assumed stable. Runtime, UI and
+server workers edit separate crates/directories. No service is started.
+
+## Live frontend submitted and coordinator-rerun
+
+UI worker preserved default scripted replay and added explicit `?mode=live`,
+strict snapshot parsing, versioned controls, inline reset confirmation,
+coalesced SSE invalidations/polling, stale-response handling and separate
+engine/browser profiling. Raw World/event inspection is deliberately honest;
+it does not invent replay projections or inferred domain explanations.
+
+Coordinator reran all frontend tests: **93 passed** (65 existing plus 28 new),
+and production build/typecheck passed. Logs:
+`/tmp/opencode/fde-g07-live-ui-coordinator-{tests,build}.log`.
+The live client expects same-origin API schema 1 / World schema 12 and a new
+instance identity after reset. Server/runtime wiring and browser verification
+are still pending. This is not a working-live-server or G07 acceptance claim.
+
+## Transport submitted; reset integration correction assigned
+
+Thin HTTP/SSE transport submitted with blocking single-owner operations, strict
+local Host/Origin/JSON controls, bounded exact-retry history and confined
+opt-in static files. Coordinator reran **nine tests, all passing**, log
+`/tmp/opencode/fde-g07-server-coordinator.log`. Concrete Runtime adapter,
+listeners and shutdown integration remain pending; no service started.
+
+Coordinator inspected transport and live client together and found reset would
+move ticks backwards under an unchanged instance identity, which the client
+correctly rejects. The same transport writer is assigned a failing regression
+and bounded identity correction: reset must create a new instance identity,
+retain monotonic transport revisions and preserve byte-exact old retry
+responses before identity checks. No history clearing or semantic test
+weakening is authorized. The shared protocol now states this explicitly.
+
+## Reset identity correction verified
+
+Transport writer reproduced two failing epoch regressions, then rotated reset
+identity from the startup prefix plus monotonic transport revision, validating
+it before backend mutation and protecting startup-ID collisions. Retry history
+remains intact. Coordinator reran **11 server tests, all passing**, log
+`/tmp/opencode/fde-g07-server-reset-coordinator.log`; diff check passed. Writer
+also reports strict crate Clippy and scoped formatting clean.
+
+A bounded read-only server/live-client safety review is active before concrete
+backend exposure. The runtime worker continues its separate crate; its partial
+source is not treated as a submitted API. No listener is running, and no G07
+acceptance, commit or push has occurred.
+
+## Bounded transport PASS; client request identity HOLD reproduced
+
+Independent review returned bounded server PASS (11 targeted tests rerun), but
+live-client HOLD: the plain-HTTP fallback used a per-document counter. Different
+tabs/reloads generated the same first request ID, so the correct server cache
+could collapse two independent step intentions or reject the next one as a
+conflicting retry. Long server instance IDs also exceeded the request-ID bound.
+Reviewer executed actual-source counterexamples; no backend listener was used.
+
+The sole UI writer is assigned a test-first bounded nonce correction. Browser
+`crypto.getRandomValues` is documented for insecure contexts and can supply a
+128-bit, fixed-length request ID independent of server instance length. If no
+entropy API works, control submission must fail visibly before POST rather
+than falling back to a counter/time/Math.random identifier. Server retry logic
+is unchanged. G07 remains running, not accepted.
+
+## Client nonce correction coordinator-rerun; bounded re-review active
+
+UI writer observed 12 new identity regressions RED, then changed only the
+request-ID helper and its tests. IDs are now fixed-length UUID/128-bit random
+nonces; missing/throwing entropy fails visibly with no POST and cleared pending
+state. Injected test IDs are bounded and validated. Coordinator reran **105
+frontend tests**, typecheck and production build: all passed. Logs:
+`/tmp/opencode/fde-g07-live-request-id-coordinator{,-build}.log`.
+
+The original reviewer is rechecking its concrete collision/reload/length probes
+against frozen client source. Runtime remains a separate active submission;
+no listener or end-to-end simulation capability is claimed from frontend tests.
+
+## Runtime vertical slice submitted; concrete entry points in progress
+
+Runtime writer submitted a real thirty-person finite-stock scenario, needs,
+bound decisions and action settlement, typed status/resource/config/resumption
+commands, causal events/diffs, canonical SHA256 and replay-validated saves.
+It reports 12 release integration passes; its strengthened full 240-tick run
+was still running at submission and is not yet counted here. Scheduled
+production/contracts, travel/logistics and additional social/legal/governance
+wrappers remain explicit unfinished G07 work, not placeholder handlers.
+
+Coordinator inspected public APIs and identified an integration obligation:
+existing `step_n` intentionally commits successful earlier ticks if a later
+tick fails, but an HTTP control must be atomic on error. Runtime writer now
+adds a separately named atomic batch operation without changing `step_n`, plus
+noncanonical profiler configuration so the server can collect process metrics
+when enabled. Tests must prove rollback includes queued input outcomes/events.
+
+Server writer owns concrete Runtime adapter, safe listeners and shutdown;
+new CLI writer owns only the headless command-line crate and actual two-process
+determinism/save/replay tests. Coordinator owns their manifests/lock. Runtime,
+server and CLI source ownership is disjoint. No listener has been started.
+
+Independent client re-review closed the request-ID HOLD: real Web Crypto in
+separate contexts/reloads produces distinct bounded IDs; absent/throwing
+entropy fails visibly with zero POSTs; ambiguous failures never auto-retry.
+Reviewer reran **105 tests, zero failures**. Prior bounded transport PASS
+stands. These are component reviews, not full G07 acceptance.
+
+## Atomic batches and profiler configuration verified
+
+Runtime writer added explicit `step_n_atomic`, preserving existing partial
+`step_n` semantics. Failure restores all typed canonical state, including
+queued input outcomes, real ledger movements, events and causal references.
+`configure_profiler` constructs/validates before replacing diagnostics and
+does not mutate canonical saves, hashes or events. Coordinator release rerun:
+**five tests passed**, log
+`/tmp/opencode/fde-g07-runtime-batch-profile-coordinator.log`. Writer reports
+strict Clippy and scoped formatting clean.
+
+Runtime source is frozen for bounded independent review while concrete server
+and CLI integration proceed in separate crates. Submitted first-slice behavior
+is reviewed as such, not as completed production/contracts/travel phases. The
+earlier full 240-tick release run is still awaiting its completion evidence.
+
+## Runtime causal-chain review HOLD assigned for correction
+
+Independent submitted-slice review reproduced a mandatory explanation defect:
+duration-three work starts, detention/release/resumption follow, but the new
+action cause points only to the resume command root. Original admission and
+interruption fall out of subsequent progress/completion ancestry. Save replay
+reproduces the same disconnected trace, so ordinary persistence equality did
+not catch it. Executed probe:
+`/tmp/opencode/fde-runtime-causal-review.rs` (one expected ancestry assertion
+failed). No full-suite review or 240-tick pass is implied.
+
+The sole runtime writer is assigned test-first preservation of actual
+admission/interruption/release/resumption/completion ancestry, without attaching
+unrelated actors or rejected/no-op changes as false causes. Server/CLI workers
+consume unchanged public APIs in separate crates. Runtime remains HOLD pending
+correction and bounded independent re-review; no listener is started.
+
+## CLI coordinator release verification; real server adapter submitted
+
+CLI submitted strict run/resume/replay controls, bounded reads, exclusive file
+creation and canonical input-log replay. Coordinator release rerun passed
+**seven integration tests**, including separate-process event/hash equality,
+nonempty input replay, snapshot continuation, profiler invariance and failed
+batch no-save behavior. Log:
+`/tmp/opencode/fde-g07-cli-coordinator-release.log`. This is CLI evidence for the
+current slice, not proof of unfinished scheduler phases.
+
+Server adapter now maps actual Runtime World/hash/events/profiler and atomic
+step batches into the transport, with optional explicit static root and safe
+loopback/explicit-Tailnet listeners. Writer reports 15 component tests passed;
+coordinator release rerun is active. No listener has yet been launched, and
+signal/static/UI integration is not counted verified from fake-router tests.
+
+The explicit profiler scope also requires server snapshot/encoding diagnostics
+separate from engine and browser costs. Disjoint server/UI workers now add
+`transport_profiler` per the shared protocol: disabled-by-default bounded
+inclusive wall timings, serialized-byte work counts, prior-completed-response
+window, no duplicated CPU/RSS attribution and no canonical state/hash effects.
+The runtime causal HOLD remains the critical correction before exposure.
+
+## Server transport profiler verified; runtime causal HOLD closed; tick cost found
+
+Server `transport_profiler` (worker: opencode-go/deepseek-v4.1-flash) owns a
+disabled-by-default bounded collector in the transport `Owner`; the window is
+embedded before encoding and the span recorded after bytes exist; rejected
+controls never toggle it; cached retries record nothing. Coordinator release
+rerun: fde-server transport **12 passed**, runtime_backend **5 passed**;
+fde-cli **7 passed**; fde-profiler **7+4 passed (1 ignored)**; runtime
+batch_profile **5 passed**. Coordinator reviewed source; Clippy clean per worker.
+
+Runtime causal-chain correction: all five `causality_*` tests pass individually
+in release, together with 12 further runtime tests (17/18). The HOLD is closed
+for submitted-slice behavior.
+
+`two_hundred_forty_ticks_preserve_world_and_finite_credit_stock` does not
+finish: >120 s alone in release and it pushed the full suite past 25 min. The engine
+profiler (`fde-cli run --ticks 40 --profile`) attributes it: whole_tick
+35.7 s over 40 ticks, growing from ~0.62 s to ~1.29 s per tick for 30 people;
+`decisions_and_admissions` 25.1 s (70%), needs 4.8 s, validation/hash/diff
+3.3 s. Code causes: core `evaluate_bound_actions` runs full `World::validate`
+per actor and clones the whole World plus a transactional `start_action` per
+selectable binding; `check_action_actor` scans all receipts; runtime `step`
+clones canonical state including the full event history. Cost grows with
+ledger/receipt/event history. Not yet corrected; changes touch accepted core.
