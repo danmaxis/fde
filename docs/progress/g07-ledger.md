@@ -111,7 +111,8 @@ Gaps (written before the parallel rounds; the struck items were closed by
 them): no audited command for editing production schedules mid-epoch (only
 scenario config). ~~No host command yet for contract inputs; remote arrivals
 are not scheduled~~ (closed in round 1). In the runtime, local arrears are
-reachable only after rejected periods, and have no runtime-level test yet. A
+reachable only after rejected periods, and have no runtime-level test yet
+*(superseded: shown unreachable through valid inputs, see runtime-followups)*. A
 permanently rejected period (dead party) is re-audited every tick while it
 stays due; ending such a contract is host or legal policy. ~~The laboratory
 scenario has no recipes yet. Maintenance is declared availability~~ (closed
@@ -281,6 +282,36 @@ These are component results, not G07 acceptance.
   - Re-verification here: frontend 166, typecheck, and a build into scratch
     all pass.
   - Gaps: no click-level DOM test; no recorded justice fixture.
+- Parallel round 3 (from `a33e7f3`). `runtime-followups` (Claude Code,
+  Sonnet):
+  - Scheduled custody now maintains the travel cursor, matching the immediate
+    path. Finding: core custody interrupts an in-transit journey, which becomes
+    Interrupted with position Unknown. RED: a scheduled custody cited `[7]`,
+    not journey cause 13. GREEN: followup_custody_travel 2.
+  - Local arrears are unreachable through valid inputs:
+    - an active local contract always holds one period;
+    - the only skipped period is a rejection for a dead owner or dissolved
+      organization, which is terminal;
+    - local contracts cannot be suspended or deferred;
+    - host settlement is rejected.
+
+    Two characterisation tests pin this chain (no RED by nature). The
+    `contract_period_arrears` branch stays defensive.
+  - `Profiler::extend` adds justice wall time to the same per-tick
+    `scheduled_work` sample. It adds no sample (capacity 256 unchanged), is a
+    no-op when disabled, and counts a stale span when no sample matches.
+    Reordering the finish call was rejected because it would double-count the
+    nested phases. RED: missing method, then the justice tick showed no added
+    time. GREEN: profiler lib 11 + integration 4, followup_profile 3.
+  - Coordinator review: snapshot stats are derived from the samples, and
+    `record_elapsed` only pushes into the window, so amending a sample is
+    consistent. The justice-tick timing test is wall-clock based by necessity,
+    because it tests the profiler. Its margin is wide (100 items against 10×
+    the idle median); it passed 3 reruns here. Accepted.
+  - Re-verification here: every runtime target passes (followups 2+2+3 added);
+    profiler, CLI and server 49; strict Clippy, fmt and diff check are clean.
+  - Gaps: the scheduled custody event has `actor: None`, while the immediate
+    one names the target.
 
 ### Handoff checkpoint — travel needs
 

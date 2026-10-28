@@ -1113,8 +1113,12 @@ impl Runtime {
         }
         self.profiler
             .finish("prior_journeys", next.get(), start, journey_count as u64);
-        // Step 8: due justice work. Counted in the `scheduled_work` phase.
+        // Step 8: due justice work. Its count is in the `scheduled_work` sample
+        // closed above; its wall time extends that same per-tick sample, so the
+        // window keeps one sample per phase per tick.
+        let start = self.profiler.start();
         justice::run_due(&mut candidate, next)?;
+        self.profiler.extend("scheduled_work", next.get(), start, 0);
         let start = self.profiler.start();
         candidate.world.validate()?;
         candidate.state_version = candidate

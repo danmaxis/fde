@@ -212,25 +212,58 @@ impl Profiler {
     /// are rejected conservatively (including equal coarse-clock timestamps).
     /// Tokens belong to this instance; they are not authenticated capabilities.
     pub fn finish(&mut self, phase: &str, tick: u64, started: Option<Instant>, work_items: u64) {
-        if !self.config.enabled {
-            return;
-        }
-        let Some(started) = started else {
+        let Some(elapsed_ns) = self.elapsed_since(started) else {
             return;
         };
+        self.record_elapsed(phase, tick, elapsed_ns, work_items);
+    }
+
+    /// Adds a later span to the sample `finish` already recorded for the same
+    /// phase and tick, never creating one: the retained window keeps exactly one
+    /// sample per phase per tick. Used when work belonging to a phase runs after
+    /// the phase was closed, where a second `finish` would double its calls.
+    /// Elapsed and work items add with saturation. A span with no matching
+    /// retained sample (evicted, or never recorded) is counted as a stale span
+    /// and otherwise dropped, with the same stale-token rules as `finish`.
+    pub fn extend(&mut self, phase: &str, tick: u64, started: Option<Instant>, work_items: u64) {
+        let Some(elapsed_ns) = self.elapsed_since(started) else {
+            return;
+        };
+        match self
+            .samples
+            .iter_mut()
+            .rev()
+            .find(|sample| sample.phase == phase && sample.tick == tick)
+        {
+            Some(sample) => {
+                sample.elapsed_ns = sample.elapsed_ns.saturating_add(elapsed_ns);
+                sample.work_items = sample.work_items.saturating_add(work_items);
+            }
+            None => {
+                self.diagnostics.stale_spans = self.diagnostics.stale_spans.saturating_add(1);
+            }
+        }
+    }
+
+    /// Elapsed nanoseconds of a currently valid span token; stale or clock
+    /// regressing spans are counted and yield `None`.
+    fn elapsed_since(&mut self, started: Option<Instant>) -> Option<u64> {
+        if !self.config.enabled {
+            return None;
+        }
+        let started = started?;
         if self.epoch_start.is_none_or(|epoch| started <= epoch) {
             self.diagnostics.stale_spans = self.diagnostics.stale_spans.saturating_add(1);
-            return;
+            return None;
         }
         let Some(duration) = Instant::now().checked_duration_since(started) else {
             self.diagnostics.stale_spans = self.diagnostics.stale_spans.saturating_add(1);
-            return;
+            return None;
         };
-        let elapsed_ns = u64::try_from(duration.as_nanos()).unwrap_or_else(|_| {
+        Some(u64::try_from(duration.as_nanos()).unwrap_or_else(|_| {
             self.diagnostics.elapsed_clamped = self.diagnostics.elapsed_clamped.saturating_add(1);
             u64::MAX
-        });
-        self.record_elapsed(phase, tick, elapsed_ns, work_items);
+        }))
     }
 
     fn record_elapsed(&mut self, phase: &str, tick: u64, elapsed_ns: u64, work_items: u64) {
@@ -571,5 +604,74 @@ mod tests {
             read_proc("/proc/self/fde-profiler-no-such-counter", parse_cpu_ticks),
             Metric::Unavailable(MetricFailure::Io)
         );
+    }
+
+    /// A span timed after its phase was finished (scheduled justice work runs
+    /// after the `scheduled_work` sample is closed) adds its time to that tick's
+    /// sample. It must not add a sample, so the retained capacity of eight
+    /// phases over 32 ticks is unchanged.
+    #[test]
+    fn extend_adds_elapsed_and_work_to_the_matching_sample_without_a_new_sample() {
+        let mut profiler = enabled(8);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let first = profiler.start();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        profiler.finish("scheduled_work", 1, first, 3);
+        profiler.finish("scheduled_work", 2, profiler.start(), 5);
+        let before = profiler.snapshot();
+        let second = profiler.start();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        profiler.extend("scheduled_work", 1, second, 2);
+        let after = profiler.snapshot();
+        assert_eq!(after.retained, before.retained);
+        assert_eq!(after.dropped, before.dropped);
+        assert!(
+            after.samples[0].elapsed_ns >= before.samples[0].elapsed_ns + 2_000_000,
+            "{} vs {}",
+            after.samples[0].elapsed_ns,
+            before.samples[0].elapsed_ns
+        );
+        assert_eq!(after.samples[0].work_items, 5);
+        // Only the matching tick changes.
+        assert_eq!(after.samples[1], before.samples[1]);
+    }
+
+    #[test]
+    fn extend_at_full_capacity_evicts_nothing() {
+        let mut profiler = enabled(2);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        profiler.finish("a", 1, profiler.start(), 0);
+        profiler.finish("b", 1, profiler.start(), 0);
+        profiler.extend("a", 1, profiler.start(), 0);
+        let snapshot = profiler.snapshot();
+        assert_eq!(snapshot.retained, 2);
+        assert_eq!(snapshot.dropped, 0);
+        assert_eq!(snapshot.samples[0].phase, "a");
+    }
+
+    #[test]
+    fn extend_without_a_matching_sample_or_with_a_stale_token_is_counted_not_recorded() {
+        let mut profiler = enabled(4);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let token = profiler.start();
+        profiler.extend("scheduled_work", 1, token, 1);
+        assert_eq!(profiler.snapshot().retained, 0);
+        assert_eq!(profiler.snapshot().diagnostics.stale_spans, 1);
+        profiler.finish("scheduled_work", 1, profiler.start(), 1);
+        let stale = profiler.start();
+        profiler.reset();
+        profiler.finish("scheduled_work", 1, profiler.start(), 1);
+        profiler.extend("scheduled_work", 1, stale, 1);
+        assert_eq!(profiler.snapshot().diagnostics.stale_spans, 1);
+        assert_eq!(profiler.snapshot().samples[0].work_items, 1);
+    }
+
+    #[test]
+    fn extend_is_a_no_op_while_disabled() {
+        let mut profiler = Profiler::new(ProfilerConfig::default()).unwrap();
+        profiler.extend("scheduled_work", 1, profiler.start(), 1);
+        let snapshot = profiler.snapshot();
+        assert_eq!(snapshot.retained, 0);
+        assert_eq!(snapshot.diagnostics, ProfileDiagnostics::default());
     }
 }

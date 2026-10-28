@@ -11,7 +11,7 @@
 use fde_core::{
     institutions::RestorationConflictPolicy,
     justice::{CaseStage, Evidence, Finding, LegalCase, OrderAction},
-    world::{OrderExecutionInput, World, WorldConfirmation, WorldError},
+    world::{CurrentPosition, OrderExecutionInput, World, WorldConfirmation, WorldError},
 };
 use fde_types::{OfficeId, OrganizationId, PersonId, Tick};
 use serde::{Deserialize, Serialize};
@@ -333,6 +333,14 @@ fn fire(
             person_state(&c.world, person)?,
         ))
     });
+    // Custody also interrupts a journey in transit: like a host command, the
+    // change of position cites the journey's latest cause.
+    let prior_travel = target.and_then(|person| {
+        Some((
+            c.world.current_position(person)?,
+            c.travel_causes.get(&person).copied(),
+        ))
+    });
     let before = serde_json::to_value(&c.world)?;
     let mut world = c.world.clone();
     let result = pending
@@ -371,6 +379,13 @@ fn fire(
     let mut causes = same_tick_command_causes(c, tick);
     causes.push(pending.cause);
     causes.extend(transition);
+    if outcome == "applied"
+        && let Some((position, cause)) = prior_travel
+        && matches!(position, CurrentPosition::InTransit { .. })
+        && target.is_some_and(|person| c.world.current_position(person) != Some(position))
+    {
+        causes.extend(cause);
+    }
     causes.sort_unstable();
     causes.dedup();
     let kind = format!("justice_{slug}_{outcome}");
@@ -393,6 +408,16 @@ fn fire(
         },
     )?;
     if let Some(person) = target {
+        // Only an applied order can end the journey; a person still in transit
+        // keeps the cursor, exactly like the immediate path.
+        if outcome == "applied"
+            && !matches!(
+                c.world.current_position(person),
+                Some(CurrentPosition::InTransit { .. })
+            )
+        {
+            c.travel_causes.remove(&person);
+        }
         let idle = c
             .world
             .people()
