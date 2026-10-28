@@ -87,6 +87,46 @@ impl LaboratorySpace {
     }
 }
 
+/// Which built-in laboratory fixture a scenario was generated as. The kind is
+/// validated against the generated structure and decides which builder a reset,
+/// reseed or resize uses, so a scarcity fixture is never silently replaced by
+/// the standard laboratory. `Standard` is the default and is omitted from the
+/// wire, keeping the standard laboratory and custom scenarios byte-identical.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LaboratoryKind {
+    #[default]
+    Standard,
+    FuelShortage,
+    Fde15,
+}
+
+impl LaboratoryKind {
+    fn is_standard(&self) -> bool {
+        *self == Self::Standard
+    }
+
+    /// Number of organizations the builder always generates. A generation
+    /// invariant, never tuning.
+    fn organizations(self) -> usize {
+        match self {
+            Self::Standard | Self::FuelShortage => 1,
+            Self::Fde15 => 3,
+        }
+    }
+
+    /// Whether the kind declares the scarcity catalogue (fuel, spare parts and
+    /// power as resources 3..=5).
+    fn scarcity(self) -> bool {
+        !self.is_standard()
+    }
+
+    /// Only kinds whose builder places people and the market in a host space.
+    fn supports_space(self) -> bool {
+        !matches!(self, Self::Fde15)
+    }
+}
+
 /// Immutable initial World plus declared tuning. Custom JSON is accepted via
 /// serde then validated by Runtime::new; the library never opens file paths.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -105,6 +145,8 @@ pub struct Scenario {
     pub laboratory_space: Option<LaboratorySpace>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub actor_selection_explicit: bool,
+    #[serde(default, skip_serializing_if = "LaboratoryKind::is_standard")]
+    pub laboratory_kind: LaboratoryKind,
 }
 
 impl Scenario {
@@ -157,6 +199,7 @@ impl Scenario {
             return Err(RuntimeError::InvalidScenario);
         }
         self.world.validate()?;
+        self.validate_kind()?;
         if let Some(space) = &self.laboratory_space {
             if !self.laboratory {
                 return Err(RuntimeError::InvalidScenario);
@@ -186,15 +229,71 @@ impl Scenario {
         self.config.validate(&self.world)
     }
 
+    /// A non-laboratory scenario is `Standard` by construction. A laboratory
+    /// must carry the identity its kind generates (scarcity catalogue and
+    /// organization set), so a relabelled world cannot be rebuilt as a
+    /// different fixture. Extending a laboratory (extra recipes, accounts) stays
+    /// valid; only the identity markers are checked.
+    fn validate_kind(&self) -> Result<(), RuntimeError> {
+        let kind = self.laboratory_kind;
+        if !self.laboratory {
+            return if kind.is_standard() {
+                Ok(())
+            } else {
+                Err(RuntimeError::InvalidScenario)
+            };
+        }
+        let catalogue = &self.world.economy().catalogue;
+        let named = |id: u64, name: &str| {
+            catalogue
+                .resources
+                .iter()
+                .any(|resource| resource.id == ResourceId(id) && resource.name == name)
+        };
+        let has_scarcity = named(3, "fuel") && named(4, "spare parts") && named(5, "power");
+        let organizations = &self.world.institutions().organizations;
+        if has_scarcity != kind.scarcity()
+            || organizations.len() != kind.organizations()
+            || (self.laboratory_space.is_some() && !kind.supports_space())
+            || (kind == LaboratoryKind::Fde15
+                && (self.world.people().len() < FDE15_MIN_POPULATION
+                    || ![FDE15_GENERATOR, FDE15_MARKET, FDE15_COURT]
+                        .iter()
+                        .all(|id| organizations.contains_key(id))))
+        {
+            return Err(RuntimeError::InvalidScenario);
+        }
+        Ok(())
+    }
+
+    /// Rebuilds the fixture of this kind from a seed and options, never the
+    /// standard laboratory by default. A kind without spatial support rejects a
+    /// space instead of dropping it.
+    fn rebuild(
+        kind: LaboratoryKind,
+        seed: u64,
+        options: LaboratoryOptions,
+        space: Option<LaboratorySpace>,
+    ) -> Result<Self, RuntimeError> {
+        if space.is_some() && !kind.supports_space() {
+            return Err(RuntimeError::InvalidScenario);
+        }
+        match kind {
+            LaboratoryKind::Standard => Self::build_laboratory(seed, options, space, false),
+            LaboratoryKind::FuelShortage => Self::build_laboratory(seed, options, space, true),
+            LaboratoryKind::Fde15 => Self::build_fde15_laboratory(seed, options),
+        }
+    }
+
     pub(crate) fn reseed(&self, seed: u64) -> Result<Self, RuntimeError> {
         if self.laboratory {
             // Keep original scenario tuning, never the runtime's edited rules.
-            let mut scenario = Self::build_laboratory(
+            let mut scenario = Self::rebuild(
+                self.laboratory_kind,
                 seed,
                 self.laboratory_options
                     .ok_or(RuntimeError::InvalidScenario)?,
                 self.laboratory_space.clone(),
-                false,
             )?;
             scenario.config = self.config.clone();
             scenario.actor_selection_explicit = self.explicit_actor_selection();
@@ -227,8 +326,12 @@ impl Scenario {
         let options = self
             .laboratory_options
             .ok_or(RuntimeError::InvalidScenario)?;
-        let mut rebuilt =
-            Self::build_laboratory(seed, LaboratoryOptions { population }, space, false)?;
+        let mut rebuilt = Self::rebuild(
+            self.laboratory_kind,
+            seed,
+            LaboratoryOptions { population },
+            space,
+        )?;
         let generated_actors = rebuilt.config.actors.clone();
         let generated_budget = rebuilt.config.max_events;
         let original_default_budget = options
@@ -287,10 +390,9 @@ impl Scenario {
     ///
     /// Account layout: `accounts[0]` is the cooperative shop (payer and
     /// producer), `accounts[1]` is its workshop (an empty bystander account), and
-    /// `accounts[2..]` are person accounts in `PersonId` order. Reseeding or
-    /// resizing this fixture is not supported yet: the scenario carries no
-    /// fixture-kind marker, so those calls fail closed instead of silently
-    /// substituting the standard laboratory.
+    /// `accounts[2..]` are person accounts in `PersonId` order. The scenario is
+    /// marked `LaboratoryKind::FuelShortage`, so reseeding and resizing rebuild
+    /// this fixture, never the standard laboratory.
     pub fn fuel_shortage_laboratory(
         seed: u64,
         options: LaboratoryOptions,
@@ -328,9 +430,9 @@ impl Scenario {
     ///
     /// The default laboratory, `fuel_shortage_laboratory` and the frozen
     /// 12-tick golden hash are untouched: this is a separate constructor.
-    /// Reseeding or resizing it fails closed for the same reason as the
-    /// fuel-shortage fixture: the scenario carries no fixture-kind marker, so a
-    /// rebuild would silently substitute the standard laboratory.
+    /// It is marked `LaboratoryKind::Fde15`: reseeding and resizing rebuild the
+    /// same fixture (population of at least five, no host space), and a smaller
+    /// population or a space is a typed `InvalidScenario`.
     pub fn fde15_laboratory(seed: u64, options: LaboratoryOptions) -> Result<Self, RuntimeError> {
         Self::build_fde15_laboratory(seed, options)
     }
@@ -694,6 +796,11 @@ impl Scenario {
             laboratory_options: Some(options),
             laboratory_space: space,
             actor_selection_explicit: false,
+            laboratory_kind: if fuel_shortage {
+                LaboratoryKind::FuelShortage
+            } else {
+                LaboratoryKind::Standard
+            },
         };
         scenario.validate()?;
         Ok(scenario)
@@ -1110,6 +1217,7 @@ impl Scenario {
             laboratory_options: Some(options),
             laboratory_space: None,
             actor_selection_explicit: false,
+            laboratory_kind: LaboratoryKind::Fde15,
         };
         scenario.validate()?;
         Ok(scenario)

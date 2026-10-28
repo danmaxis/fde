@@ -29,7 +29,7 @@ use fde_core::{
 };
 use fde_runtime::{
     CausalEvent, Command, CommandPayload, CommandStatus, JusticeCommand, JusticeInput,
-    LaboratoryOptions, ReasonCode, Runtime, RuntimeError, Scenario, StepResult,
+    LaboratoryKind, LaboratoryOptions, ReasonCode, Runtime, RuntimeError, Scenario, StepResult,
 };
 use fde_types::{OfficeId, OrganizationId, PersonId, Quantity, ResourceId, Tick};
 
@@ -697,11 +697,58 @@ fn an_integrated_scenario_that_cannot_hold_the_cast_is_rejected() {
 }
 
 #[test]
-fn an_integrated_scenario_reset_fails_closed_instead_of_switching_fixtures() {
+fn an_integrated_scenario_reset_rebuilds_the_same_kind_and_continues_equally() {
     let mut runtime = runtime();
-    let before = runtime.save_json().unwrap();
-    assert_eq!(runtime.reset(SEED + 1), Err(RuntimeError::InvalidConfig));
-    assert_eq!(runtime.save_json().unwrap(), before);
+    let before = fde15_cast(&runtime);
+    let epoch = runtime.epoch();
+    runtime.step_n(3).unwrap();
+    runtime.reset(SEED + 1).unwrap();
+
+    // Same kind, same factions and cast, same absolute scarcity stocks, and a
+    // fresh epoch and world under the new seed.
+    let after = fde15_cast(&runtime);
+    assert_eq!(runtime.scenario().laboratory_kind, LaboratoryKind::Fde15);
+    assert_eq!(runtime.scenario().seed, SEED + 1);
+    assert_eq!(runtime.epoch(), epoch + 1);
+    assert_eq!(runtime.world().tick(), Tick::ZERO);
+    assert_eq!(
+        (after.commander, after.deputy, after.steward, after.judge),
+        (
+            before.commander,
+            before.deputy,
+            before.steward,
+            before.judge
+        )
+    );
+    assert_eq!(after.generator_account, before.generator_account);
+    assert_eq!(after.market_account, before.market_account);
+    assert_eq!(
+        balance(&runtime, after.generator_account, after.fuel),
+        q(3_000)
+    );
+    assert_eq!(
+        balance(&runtime, after.generator_account, after.parts),
+        q(3_000)
+    );
+    // The opening power is held by the first contracted period, exactly as in
+    // a scenario built directly with the new seed.
+    let fresh = Runtime::new(
+        Scenario::fde15_laboratory(
+            SEED + 1,
+            LaboratoryOptions {
+                population: POPULATION,
+            },
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(runtime.state_hash().unwrap(), fresh.state_hash().unwrap());
+
+    // Save/load and continuation after the reset are equal.
+    let saved = runtime.save_json().unwrap();
+    let mut loaded = Runtime::load_json(&saved).unwrap();
+    assert_eq!(runtime.step_n(5).unwrap(), loaded.step_n(5).unwrap());
+    assert_eq!(runtime.state_hash().unwrap(), loaded.state_hash().unwrap());
 }
 
 #[test]

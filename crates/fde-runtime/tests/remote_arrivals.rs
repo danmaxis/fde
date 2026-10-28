@@ -161,6 +161,7 @@ fn fixture(contracts: usize) -> Fixture {
             laboratory_options: None,
             laboratory_space: None,
             actor_selection_explicit: false,
+            laboratory_kind: Default::default(),
         },
         provider,
         recipe,

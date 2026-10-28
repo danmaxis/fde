@@ -36,7 +36,7 @@ mod scenario;
 use history::History;
 pub use justice::{JusticeCommand, JusticeInput};
 pub use maintenance::MaintenanceSchedule;
-pub use scenario::{LaboratoryOptions, LaboratorySpace, Scenario};
+pub use scenario::{LaboratoryKind, LaboratoryOptions, LaboratorySpace, Scenario};
 
 use std::collections::{BTreeMap, BTreeSet};
 

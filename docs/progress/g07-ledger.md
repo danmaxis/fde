@@ -356,6 +356,33 @@ These are component results, not G07 acceptance.
     - the scenario has no locations or routes;
     - no UI projection of the cast yet;
     - the cast IDs are not exported.
+- Parallel round 4 (from `7db2ac1`, which added the real FDE-15 fixture
+  `lab/replay/src/model/fde15Fixture.json` along the innocence path).
+  `scenario-kind` (Claude Code, Sonnet):
+  - `LaboratoryKind { Standard, FuelShortage, Fde15 }` on `Scenario`. It is
+    omitted from the wire when Standard, so standard and custom scenarios keep
+    their exact form and the golden hash is unchanged.
+  - `validate_kind` checks kind identity: a non-laboratory scenario must be
+    Standard; the scarcity catalogue appears only for a scarcity kind; the
+    organization count must match; FDE-15 needs population ≥ 5 and no space.
+  - `reseed`, `resize` and `resize_with_space` rebuild the same kind, keeping
+    population and tuning. FDE-15 rejects a space, and a population below its
+    cast, with `InvalidScenario` and no change. It never substitutes the
+    standard laboratory.
+  - The two fail-closed reset tests were replaced as assigned; the old ones
+    failed once the behaviour existed. RED: 12 of 14 failed. GREEN:
+    laboratory_kind 14, fuel 3, fde15 10.
+  - Re-verification here: every runtime target, server/CLI 34, and strict
+    Clippy, fmt and diff check pass.
+  - Gaps:
+    - the three builders are not deduplicated (deliberately);
+    - typed errors reuse `InvalidScenario`;
+    - server and CLI cannot select or label a scarcity kind yet;
+    - a pre-marker binary would read a scarcity save as Standard (no
+      forward-compatibility promise before the v1 freeze).
+- Decision (user, 2026-10-28): the independent G07 acceptance review is
+  assigned to Codex (GPT-6.1-Sol). It runs once the remaining G07 items land:
+  map layers, inspectors, and E2E with the real server.
 
 ### Handoff checkpoint — travel needs
 

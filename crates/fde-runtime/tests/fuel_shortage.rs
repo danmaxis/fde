@@ -5,7 +5,7 @@
 //! laboratory and its frozen 12-tick hash are untouched.
 use fde_core::world::{ProductionAvailability as Av, ProductionBottleneck, ProductionOutcome};
 use fde_runtime::{
-    CausalEvent, Command, CommandPayload, LaboratoryOptions, ReasonCode, Runtime, RuntimeError,
+    CausalEvent, Command, CommandPayload, LaboratoryKind, LaboratoryOptions, ReasonCode, Runtime,
     Scenario, StepResult,
 };
 use fde_types::{Quantity, ResourceId};
@@ -166,17 +166,38 @@ fn fuel_shortage_laboratory_shows_the_whole_chain_and_recovers() {
 }
 
 #[test]
-fn a_fuel_shortage_reset_fails_closed_instead_of_switching_fixtures() {
-    // The scenario carries no fixture-kind marker, so a reseed would rebuild
-    // the standard laboratory. Its missing recipe makes the reset fail before
-    // any mutation instead of silently replacing the domain.
+fn a_fuel_shortage_reset_rebuilds_the_same_kind_and_continues_equally() {
     let mut runtime = Runtime::new(
         Scenario::fuel_shortage_laboratory(19, LaboratoryOptions { population: 3 }).unwrap(),
     )
     .unwrap();
-    let before = runtime.save_json().unwrap();
-    assert_eq!(runtime.reset(20), Err(RuntimeError::InvalidConfig));
-    assert_eq!(runtime.save_json().unwrap(), before);
+    let shop = runtime.scenario().accounts[0];
+    let stock = |runtime: &Runtime, resource: u64| {
+        runtime.world().economy().accounts[&shop]
+            .balances
+            .get(&ResourceId(resource))
+            .map_or(Quantity::ZERO, |balance| balance.available)
+    };
+    let epoch = runtime.epoch();
+    runtime.step_n(3).unwrap();
+    runtime.reset(20).unwrap();
+
+    // Same kind and absolute scarcity stocks, a fresh epoch and world.
+    assert_eq!(
+        runtime.scenario().laboratory_kind,
+        LaboratoryKind::FuelShortage
+    );
+    assert_eq!(runtime.scenario().seed, 20);
+    assert_eq!(runtime.epoch(), epoch + 1);
+    assert_eq!(runtime.scenario().accounts[0], shop);
+    assert_eq!(stock(&runtime, 3), q(3_000));
+    assert_eq!(stock(&runtime, 4), q(3_000));
+
+    // Save/load and continuation after the reset are equal.
+    let saved = runtime.save_json().unwrap();
+    let mut loaded = Runtime::load_json(&saved).unwrap();
+    assert_eq!(runtime.step_n(5).unwrap(), loaded.step_n(5).unwrap());
+    assert_eq!(runtime.state_hash().unwrap(), loaded.state_hash().unwrap());
 }
 
 #[test]
