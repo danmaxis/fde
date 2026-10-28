@@ -109,8 +109,9 @@ impl World {
 
     pub(super) fn rule_snapshot(&self, revision: u64) -> Result<&RulesSnapshot, WorldError> {
         self.rules_history
-            .iter()
-            .find(|snapshot| snapshot.revision == revision)
+            .binary_search_by_key(&revision, |snapshot| snapshot.revision)
+            .ok()
+            .map(|index| &self.rules_history[index])
             .ok_or(WorldError::InvalidConfiguration)
     }
 

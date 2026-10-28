@@ -8,6 +8,42 @@ use fde_types::{OrganizationId, Quantity, ResourceId};
 fn q(n: i64) -> Quantity {
     Quantity::from_scaled(n).unwrap()
 }
+
+#[test]
+fn opening_accounts_batch_matches_all_sequential_ids_balances_and_history() {
+    use fde_core::economy::{OpeningAccount, OpeningStock};
+    let mut sequential = setup();
+    let mut openings = Vec::new();
+    let mut ids = Vec::new();
+    for actor in 1..=3 {
+        let owner = AccountOwner::Person(fde_types::PersonId(actor));
+        let account = sequential.create_account(owner, None).unwrap();
+        ids.push(account);
+        let cause = format!("opening-{actor}");
+        sequential
+            .initialize(account, ResourceId(1), q(5_000), &cause)
+            .unwrap();
+        openings.push(OpeningAccount {
+            owner,
+            location: None,
+            stock: vec![OpeningStock {
+                resource: ResourceId(1),
+                quantity: q(5_000),
+                cause,
+            }],
+        });
+    }
+    let (batched, generated_ids) = setup().with_opening_accounts(openings.clone()).unwrap();
+    assert_eq!(ids, generated_ids);
+    assert_eq!(
+        serde_json::to_value(&sequential).unwrap(),
+        serde_json::to_value(&batched).unwrap()
+    );
+    batched.validate().unwrap();
+    assert!(batched.with_opening_accounts(openings.clone()).is_err());
+    openings[1].stock[0].cause.clear();
+    assert!(setup().with_opening_accounts(openings).is_err());
+}
 fn setup() -> Economy {
     let mut catalogue = Catalogue::new(Catalogue::SCHEMA_VERSION);
     let mut credits = ResourceDefinition::stock(ResourceId(1), "credits", "money", "credit");

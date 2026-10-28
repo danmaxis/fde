@@ -20,6 +20,50 @@ mod ownership_counter_tests {
     use super::*;
 
     #[test]
+    fn staged_action_movements_match_public_transactions() {
+        let mut catalogue = Catalogue::new(1);
+        let mut resource =
+            crate::resources::ResourceDefinition::stock(ResourceId(1), "stock", "stock", "unit");
+        resource.transferable = true;
+        catalogue.insert(resource).unwrap();
+        let mut checked = Economy::new(catalogue);
+        let from = checked
+            .create_account(AccountOwner::Person(PersonId(1)), None)
+            .unwrap();
+        let to = checked
+            .create_account(AccountOwner::Person(PersonId(2)), None)
+            .unwrap();
+        let q = |n| Quantity::from_scaled(n).unwrap();
+        checked
+            .initialize(from, ResourceId(1), q(5_000), "opening")
+            .unwrap();
+        let mut staged = checked.clone();
+        let hold = checked
+            .reserve(from, ResourceId(1), q(1_000), "held", Tick::ZERO)
+            .unwrap();
+        let staged_hold = staged
+            .stage_reservation(from, ResourceId(1), q(1_000), "held", Tick::ZERO)
+            .unwrap();
+        assert_eq!(hold, staged_hold);
+        checked.release(hold, Tick::ZERO).unwrap();
+        staged.stage_release(staged_hold, Tick::ZERO).unwrap();
+        checked
+            .transfer(from, to, ResourceId(1), q(500), Tick::ZERO)
+            .unwrap();
+        staged
+            .stage_transfer(from, to, ResourceId(1), q(500), Tick::ZERO, "transfer")
+            .unwrap();
+        checked
+            .consume(from, ResourceId(1), q(200), Tick::ZERO)
+            .unwrap();
+        staged
+            .stage_consumption(from, ResourceId(1), q(200), Tick::ZERO)
+            .unwrap();
+        staged.validate().unwrap();
+        assert_eq!(staged, checked);
+    }
+
+    #[test]
     fn ownership_sequence_overflow_does_not_commit_a_batch() {
         let mut economy = Economy::new(Catalogue::new(Catalogue::SCHEMA_VERSION));
         let prior = AccountOwner::Person(PersonId(1));
@@ -180,6 +224,21 @@ pub struct Account {
     pub owner: AccountOwner,
     pub location: Option<StockLocation>,
     pub balances: BTreeMap<ResourceId, Balance>,
+}
+
+/// Unpublished bootstrap data; each stock still emits its real source row.
+#[derive(Clone, Debug)]
+pub struct OpeningAccount {
+    pub owner: AccountOwner,
+    pub location: Option<StockLocation>,
+    pub stock: Vec<OpeningStock>,
+}
+
+#[derive(Clone, Debug)]
+pub struct OpeningStock {
+    pub resource: ResourceId,
+    pub quantity: Quantity,
+    pub cause: String,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct LedgerEntry {
@@ -1521,19 +1580,68 @@ impl Economy {
         tick: Tick,
         cause: &str,
     ) -> Result<AccountId, EconomyError> {
+        let mut candidate = self.clone();
+        let id = candidate.stage_account(owner, location, tick, cause)?;
+        candidate.validate()?;
+        *self = candidate;
+        Ok(id)
+    }
+
+    /// Consumes an unpublished economy and validates the complete batch once.
+    /// Ordering and provenance are identical to sequential account creation and
+    /// initialization; no existing account/history can be overwritten.
+    pub fn with_opening_accounts(
+        mut self,
+        openings: Vec<OpeningAccount>,
+    ) -> Result<(Self, Vec<AccountId>), EconomyError> {
+        if !self.accounts.is_empty()
+            || !self.ledger.is_empty()
+            || !self.ownership_history.is_empty()
+        {
+            return Err(EconomyError::InvalidState);
+        }
+        let mut ids = Vec::new();
+        for opening in openings {
+            let id = self.stage_account(
+                opening.owner,
+                opening.location,
+                Tick::ZERO,
+                "account_created",
+            )?;
+            for stock in opening.stock {
+                self.stage_initialization(
+                    id,
+                    stock.resource,
+                    stock.quantity,
+                    Tick::ZERO,
+                    &stock.cause,
+                )?;
+            }
+            ids.push(id);
+        }
+        self.validate()?;
+        Ok((self, ids))
+    }
+
+    fn stage_account(
+        &mut self,
+        owner: AccountOwner,
+        location: Option<StockLocation>,
+        tick: Tick,
+        cause: &str,
+    ) -> Result<AccountId, EconomyError> {
         if cause.trim().is_empty() {
             return Err(EconomyError::InvalidReason);
         }
-        let mut c = self.clone();
-        if tick < c.last_economy_tick() {
+        if tick < self.last_economy_tick() {
             return Err(EconomyError::InvalidState);
         }
-        let id = AccountId(c.next_account);
-        c.next_account = c
+        let id = AccountId(self.next_account);
+        self.next_account = self
             .next_account
             .checked_add(1)
             .ok_or(EconomyError::Overflow)?;
-        c.accounts.insert(
+        self.accounts.insert(
             id,
             Account {
                 id,
@@ -1542,21 +1650,19 @@ impl Economy {
                 balances: BTreeMap::new(),
             },
         );
-        let sequence = c.next_ownership_event;
-        c.next_ownership_event = sequence.checked_add(1).ok_or(EconomyError::Overflow)?;
-        c.ownership_history.insert(
+        let sequence = self.next_ownership_event;
+        self.next_ownership_event = sequence.checked_add(1).ok_or(EconomyError::Overflow)?;
+        self.ownership_history.insert(
             id,
             vec![OwnershipEvent {
                 sequence,
                 tick,
-                ledger_boundary: LedgerId(c.ledger.last().map_or(0, |entry| entry.id.0)),
+                ledger_boundary: LedgerId(self.ledger.last().map_or(0, |entry| entry.id.0)),
                 previous_owner: None,
                 new_owner: owner,
                 cause: cause.into(),
             }],
         );
-        c.validate()?;
-        *self = c;
         Ok(id)
     }
     fn check_internal_resource(&self, r: ResourceId, q: Quantity) -> Result<(), EconomyError> {
@@ -1589,6 +1695,95 @@ impl Economy {
         self.accounts.get(&a).ok_or(EconomyError::UnknownAccount)?;
         self.catalogue.get(r).ok_or(EconomyError::UnknownResource)?;
         Ok(self.available(a, r))
+    }
+
+    /// Read-only admission check over only the balances touched by an action.
+    /// The owning World guarantees validated input state; the real transaction
+    /// still checks and records every reservation and movement at commit.
+    pub(crate) fn preflight_action(
+        &self,
+        holds: &[(AccountId, ResourceId, Quantity)],
+        movements: &[(AccountId, Option<AccountId>, ResourceId, Quantity)],
+        settles: bool,
+        tick: Tick,
+    ) -> Result<(), EconomyError> {
+        let count = u64::try_from(holds.len()).map_err(|_| EconomyError::Overflow)?;
+        self.next_reservation
+            .checked_add(count)
+            .ok_or(EconomyError::Overflow)?;
+        let entries = if settles {
+            count
+                .checked_mul(2)
+                .and_then(|n| n.checked_add(u64::try_from(movements.len()).ok()?))
+                .ok_or(EconomyError::Overflow)?
+        } else {
+            count
+        };
+        self.next_ledger
+            .checked_add(entries)
+            .ok_or(EconomyError::Overflow)?;
+        if entries > 0
+            && (self.ledger.last().is_some_and(|last| tick < last.tick)
+                || tick < self.last_ownership_tick())
+        {
+            return Err(EconomyError::InvalidState);
+        }
+        let mut balances = BTreeMap::new();
+        for &(account, resource, amount) in holds {
+            self.check_internal_resource(resource, amount)?;
+            let original = self.try_balance(account, resource)?;
+            let balance = balances.entry((account, resource)).or_insert(original);
+            balance.available = balance
+                .available
+                .checked_sub(amount)
+                .ok_or(EconomyError::InsufficientAvailable)?;
+            balance.reserved = balance
+                .reserved
+                .checked_add(amount)
+                .ok_or(EconomyError::Overflow)?;
+        }
+        if settles {
+            for &(account, resource, amount) in holds {
+                let balance = balances
+                    .get_mut(&(account, resource))
+                    .ok_or(EconomyError::InvalidState)?;
+                balance.reserved = balance
+                    .reserved
+                    .checked_sub(amount)
+                    .ok_or(EconomyError::InvalidState)?;
+                balance.available = balance
+                    .available
+                    .checked_add(amount)
+                    .ok_or(EconomyError::Overflow)?;
+            }
+            for &(from, to, resource, amount) in movements {
+                self.check_internal_resource(resource, amount)?;
+                if let Some(to) = to {
+                    self.check_transfer_resource(resource, amount)?;
+                    if from == to {
+                        return Err(EconomyError::SameAccount);
+                    }
+                    if self.account(from)?.location != self.account(to)?.location {
+                        return Err(EconomyError::InvalidLocation);
+                    }
+                }
+                let original = self.try_balance(from, resource)?;
+                let source = balances.entry((from, resource)).or_insert(original);
+                source.available = source
+                    .available
+                    .checked_sub(amount)
+                    .ok_or(EconomyError::InsufficientAvailable)?;
+                if let Some(to) = to {
+                    let original = self.try_balance(to, resource)?;
+                    let target = balances.entry((to, resource)).or_insert(original);
+                    target.available = target
+                        .available
+                        .checked_add(amount)
+                        .ok_or(EconomyError::Overflow)?;
+                }
+            }
+        }
+        Ok(())
     }
     pub fn try_balance(&self, a: AccountId, r: ResourceId) -> Result<Balance, EconomyError> {
         self.accounts.get(&a).ok_or(EconomyError::UnknownAccount)?;
@@ -1679,17 +1874,28 @@ impl Economy {
         t: Tick,
         cause: &str,
     ) -> Result<(), EconomyError> {
-        self.check_internal_resource(r, q)?;
         let mut c = self.clone();
-        c.balance_mut(a, r)?.available = c
+        c.stage_initialization(a, r, q, t, cause)?;
+        c.validate()?;
+        *self = c;
+        Ok(())
+    }
+
+    fn stage_initialization(
+        &mut self,
+        a: AccountId,
+        r: ResourceId,
+        q: Quantity,
+        t: Tick,
+        cause: &str,
+    ) -> Result<(), EconomyError> {
+        self.check_internal_resource(r, q)?;
+        self.balance_mut(a, r)?.available = self
             .balance_mut(a, r)?
             .available
             .checked_add(q)
             .ok_or(EconomyError::Overflow)?;
-        c.entry(t, r, q, None, Some(a), cause, "initialization")?;
-        c.validate()?;
-        *self = c;
-        Ok(())
+        self.entry(t, r, q, None, Some(a), cause, "initialization")
     }
     pub fn import_stock(
         &mut self,
@@ -1747,6 +1953,23 @@ impl Economy {
         t: Tick,
         cause: &str,
     ) -> Result<(), EconomyError> {
+        let mut candidate = self.clone();
+        candidate.stage_transfer(from, to, r, q, t, cause)?;
+        candidate.validate()?;
+        *self = candidate;
+        Ok(())
+    }
+
+    // Only mutate unpublished candidates owned by a larger transaction.
+    pub(crate) fn stage_transfer(
+        &mut self,
+        from: AccountId,
+        to: AccountId,
+        r: ResourceId,
+        q: Quantity,
+        t: Tick,
+        cause: &str,
+    ) -> Result<(), EconomyError> {
         if from == to {
             return Err(EconomyError::SameAccount);
         }
@@ -1759,22 +1982,19 @@ impl Economy {
         if f.location != d.location {
             return Err(EconomyError::InvalidLocation);
         }
-        let mut c = self.clone();
-        let left = c
+        let left = self
             .balance(from, r)
             .available
             .checked_sub(q)
             .ok_or(EconomyError::InsufficientAvailable)?;
-        let right = c
+        let right = self
             .balance(to, r)
             .available
             .checked_add(q)
             .ok_or(EconomyError::Overflow)?;
-        c.balance_mut(from, r)?.available = left;
-        c.balance_mut(to, r)?.available = right;
-        c.entry(t, r, q, Some(from), Some(to), cause, "transfer")?;
-        c.validate()?;
-        *self = c;
+        self.balance_mut(from, r)?.available = left;
+        self.balance_mut(to, r)?.available = right;
+        self.entry(t, r, q, Some(from), Some(to), cause, "transfer")?;
         Ok(())
     }
     pub fn consume(
@@ -1784,17 +2004,29 @@ impl Economy {
         q: Quantity,
         t: Tick,
     ) -> Result<(), EconomyError> {
+        let mut candidate = self.clone();
+        candidate.stage_consumption(a, r, q, t)?;
+        candidate.validate()?;
+        *self = candidate;
+        Ok(())
+    }
+
+    // Only mutate unpublished candidates owned by a larger transaction.
+    pub(crate) fn stage_consumption(
+        &mut self,
+        a: AccountId,
+        r: ResourceId,
+        q: Quantity,
+        t: Tick,
+    ) -> Result<(), EconomyError> {
         self.check_internal_resource(r, q)?;
-        let mut c = self.clone();
-        let n = c
+        let n = self
             .balance(a, r)
             .available
             .checked_sub(q)
             .ok_or(EconomyError::InsufficientAvailable)?;
-        c.balance_mut(a, r)?.available = n;
-        c.entry(t, r, q, Some(a), None, "consumption", "consume")?;
-        c.validate()?;
-        *self = c;
+        self.balance_mut(a, r)?.available = n;
+        self.entry(t, r, q, Some(a), None, "consumption", "consume")?;
         Ok(())
     }
     pub fn set_inaccessible(
@@ -1879,29 +2111,44 @@ impl Economy {
         purpose: &str,
         t: Tick,
     ) -> Result<ReservationId, EconomyError> {
+        let mut candidate = self.clone();
+        let result = candidate.stage_reservation(a, r, q, purpose, t)?;
+        candidate.validate()?;
+        *self = candidate;
+        Ok(result)
+    }
+
+    // Only mutate unpublished candidates owned by a larger transaction.
+    pub(crate) fn stage_reservation(
+        &mut self,
+        a: AccountId,
+        r: ResourceId,
+        q: Quantity,
+        purpose: &str,
+        t: Tick,
+    ) -> Result<ReservationId, EconomyError> {
         self.check_internal_resource(r, q)?;
         if purpose.trim().is_empty() {
             return Err(EconomyError::InvalidReason);
         }
-        let mut c = self.clone();
-        let id = ReservationId(c.next_reservation);
-        c.next_reservation = c
+        let id = ReservationId(self.next_reservation);
+        self.next_reservation = self
             .next_reservation
             .checked_add(1)
             .ok_or(EconomyError::Overflow)?;
-        let n = c
+        let n = self
             .balance(a, r)
             .available
             .checked_sub(q)
             .ok_or(EconomyError::InsufficientAvailable)?;
-        let z = c
+        let z = self
             .balance(a, r)
             .reserved
             .checked_add(q)
             .ok_or(EconomyError::Overflow)?;
-        c.balance_mut(a, r)?.available = n;
-        c.balance_mut(a, r)?.reserved = z;
-        c.reservations.insert(
+        self.balance_mut(a, r)?.available = n;
+        self.balance_mut(a, r)?.reserved = z;
+        self.reservations.insert(
             id,
             Reservation {
                 id,
@@ -1911,27 +2158,32 @@ impl Economy {
                 purpose: purpose.into(),
             },
         );
-        c.entry(t, r, q, Some(a), Some(a), purpose, "reserve")?;
-        c.validate()?;
-        *self = c;
+        self.entry(t, r, q, Some(a), Some(a), purpose, "reserve")?;
         Ok(id)
     }
     pub fn release(&mut self, id: ReservationId, t: Tick) -> Result<(), EconomyError> {
-        let mut c = self.clone();
-        let x = c
+        let mut candidate = self.clone();
+        candidate.stage_release(id, t)?;
+        *self = candidate;
+        Ok(())
+    }
+
+    // Only mutate unpublished candidates owned by a larger transaction.
+    pub(crate) fn stage_release(&mut self, id: ReservationId, t: Tick) -> Result<(), EconomyError> {
+        let x = self
             .reservations
             .remove(&id)
             .ok_or(EconomyError::UnknownReservation)?;
-        let b = c.balance(x.account, x.resource);
-        c.balance_mut(x.account, x.resource)?.reserved = b
+        let b = self.balance(x.account, x.resource);
+        self.balance_mut(x.account, x.resource)?.reserved = b
             .reserved
             .checked_sub(x.quantity)
             .ok_or(EconomyError::InvalidState)?;
-        c.balance_mut(x.account, x.resource)?.available = b
+        self.balance_mut(x.account, x.resource)?.available = b
             .available
             .checked_add(x.quantity)
             .ok_or(EconomyError::Overflow)?;
-        c.entry(
+        self.entry(
             t,
             x.resource,
             x.quantity,
@@ -1940,7 +2192,6 @@ impl Economy {
             &x.purpose,
             "release",
         )?;
-        *self = c;
         Ok(())
     }
     pub fn settle_reservation(&mut self, id: ReservationId, t: Tick) -> Result<(), EconomyError> {

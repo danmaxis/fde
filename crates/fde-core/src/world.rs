@@ -35,10 +35,14 @@ mod offers;
 mod operations;
 mod production;
 mod rules;
+mod runtime;
 mod social;
 mod split;
 use actions::PendingAction;
-pub use actions::{ActionBinding, ActionOutcome, ActorBinding, Provision, SettlementReceipt};
+pub use actions::{
+    ActionBinding, ActionOutcome, ActionTransition, ActorBinding, BoundActionResult, Provision,
+    SettlementReceipt,
+};
 use capacity::CapacityStore;
 pub use capacity::{CapacityPoolInput, CapacityReceipt};
 pub use cases::{
@@ -146,6 +150,9 @@ pub struct World {
     bindings: Vec<ActionBinding>,
     pending: BTreeMap<PersonId, PendingAction>,
     receipts: Vec<SettlementReceipt>,
+    /// Derived admission index; reconstructed from receipts, never serialized.
+    #[serde(skip)]
+    last_action_settlement: BTreeMap<PersonId, Tick>,
     next_transaction: u64,
     status: StatusStore,
     cases: cases::PrivateWorldCaseState,
@@ -464,6 +471,7 @@ impl<'de> Deserialize<'de> for World {
             bindings: wire.bindings,
             pending: wire.pending,
             receipts: wire.receipts,
+            last_action_settlement: BTreeMap::new(),
             next_transaction: wire.next_transaction,
             status: wire.status,
             cases: wire.cases,
@@ -516,6 +524,13 @@ impl<'de> Deserialize<'de> for World {
         }
         if matches!(schema_version, 1..=11) {
             world.schema_version = Self::SCHEMA_VERSION;
+        }
+        for receipt in &world.receipts {
+            world
+                .last_action_settlement
+                .entry(receipt.intent.actor)
+                .and_modify(|tick| *tick = (*tick).max(receipt.settled_at))
+                .or_insert(receipt.settled_at);
         }
         world.validate().map_err(serde::de::Error::custom)?;
         Ok(world)
@@ -589,6 +604,7 @@ impl World {
             bindings: Vec::new(),
             pending: BTreeMap::new(),
             receipts: Vec::new(),
+            last_action_settlement: BTreeMap::new(),
             next_transaction: 1,
             status: StatusStore::default(),
             cases: cases::PrivateWorldCaseState::default(),

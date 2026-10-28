@@ -6,10 +6,13 @@ use serde::{Deserialize, Serialize};
 
 use super::{World, WorldError};
 use crate::{
-    economy::{AccountId, AccountOwner, LedgerId, LedgerMovement, ReservationId},
+    economy::{
+        Account, AccountId, AccountOwner, LedgerEntry, LedgerId, LedgerMovement, ReservationId,
+    },
     people::{
         ActionCapability, ActionKind, ActionTemplate, Activity, ActivityProgress, CostedIntent,
-        DecisionContext, IntentId, LifeState, PaymentProof,
+        Decision, DecisionContext, Individual, IntentId, LifeState, PaymentProof,
+        RejectedCandidate, RejectionReason,
     },
     resources::ResourceKind,
 };
@@ -60,6 +63,24 @@ pub struct ActionOutcome {
     pub transaction_id: Option<u64>,
 }
 
+/// Exact touched-state evidence from a composed action transaction.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ActionTransition {
+    pub outcome: ActionOutcome,
+    pub person_before: Individual,
+    pub person_after: Individual,
+    pub accounts_before: BTreeMap<AccountId, Account>,
+    pub accounts_after: BTreeMap<AccountId, Account>,
+    pub ledger: Vec<LedgerEntry>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BoundActionResult {
+    pub actor: PersonId,
+    pub decision: Decision,
+    pub transition: Option<ActionTransition>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(super) struct PendingAction {
     intent: CostedIntent,
@@ -81,6 +102,109 @@ struct Movement {
 }
 
 impl World {
+    /// Sequential v1 semantics, but one World transaction/validation for the
+    /// ordered worklist. Actor B still decides against actor A's actual writes.
+    pub fn admit_bound_actions(
+        &mut self,
+        actors: &[PersonId],
+    ) -> Result<Vec<BoundActionResult>, WorldError> {
+        if actors.windows(2).any(|pair| pair[0] >= pair[1]) {
+            return Err(WorldError::InvalidConfiguration);
+        }
+        self.transaction(|candidate| {
+            let mut results = Vec::new();
+            for &actor in actors {
+                let decision = candidate.evaluate_bound_actions(actor)?;
+                let transition = if let Some(intent) = &decision.selected {
+                    let account = candidate.actor_binding(actor)?.account;
+                    let mut touched = BTreeSet::from([account]);
+                    for movement in
+                        candidate.movements(intent, account, candidate.rules_revision)?
+                    {
+                        touched.insert(movement.from);
+                        touched.extend(movement.to);
+                    }
+                    let accounts_before = touched
+                        .iter()
+                        .map(|id| {
+                            candidate
+                                .economy
+                                .account(*id)
+                                .cloned()
+                                .map(|account| (*id, account))
+                                .map_err(WorldError::Economy)
+                        })
+                        .collect::<Result<BTreeMap<_, _>, _>>()?;
+                    let person_before = candidate.people[&actor].clone();
+                    let ledger_start = candidate.economy.ledger.len();
+                    let outcome = candidate.start_action_inner(actor, intent.action_id, account)?;
+                    let accounts_after = touched
+                        .into_iter()
+                        .map(|id| {
+                            candidate
+                                .economy
+                                .account(id)
+                                .cloned()
+                                .map(|account| (id, account))
+                                .map_err(WorldError::Economy)
+                        })
+                        .collect::<Result<BTreeMap<_, _>, _>>()?;
+                    Some(ActionTransition {
+                        outcome,
+                        person_before,
+                        person_after: candidate.people[&actor].clone(),
+                        accounts_before,
+                        accounts_after,
+                        ledger: candidate.economy.ledger[ledger_start..].to_vec(),
+                    })
+                } else {
+                    None
+                };
+                results.push(BoundActionResult {
+                    actor,
+                    decision,
+                    transition,
+                });
+            }
+            Ok(results)
+        })
+    }
+
+    /// Configure a newly constructed World as a single audited revision.
+    /// Consuming the unpublished candidate avoids a clone/validation/history
+    /// snapshot per binding. Existing runtime configuration is never replaced.
+    pub fn with_bootstrap_bindings(
+        mut self,
+        actors: Vec<ActorBinding>,
+        mut bindings: Vec<ActionBinding>,
+    ) -> Result<Self, WorldError> {
+        if self.tick != fde_types::Tick::ZERO
+            || self.rules_revision != 1
+            || !self.actors.is_empty()
+            || !self.bindings.is_empty()
+        {
+            return Err(WorldError::ConfigurationLocked);
+        }
+        self.configuration_open()?;
+        for actor in actors {
+            if self.actors.insert(actor.person, actor).is_some() {
+                return Err(WorldError::InvalidBinding);
+            }
+        }
+        bindings.sort_by_key(|binding| (binding.actor, binding.action_id));
+        if bindings
+            .windows(2)
+            .any(|pair| (pair[0].actor, pair[0].action_id) == (pair[1].actor, pair[1].action_id))
+        {
+            return Err(WorldError::InvalidBinding);
+        }
+        self.bindings = bindings;
+        self.rules_revision = 2;
+        self.capture_rules_snapshot()?;
+        self.validate()?;
+        Ok(self)
+    }
+
     fn configuration_open(&self) -> Result<(), WorldError> {
         if !self.receipts.is_empty() || !self.pending.is_empty() {
             Err(WorldError::ConfigurationLocked)
@@ -144,8 +268,11 @@ impl World {
 
     fn binding(&self, actor: PersonId, action: u64) -> Result<&ActionBinding, WorldError> {
         self.bindings
-            .iter()
-            .find(|binding| binding.actor == actor && binding.action_id == action)
+            .binary_search_by_key(&(actor, action), |binding| {
+                (binding.actor, binding.action_id)
+            })
+            .ok()
+            .map(|index| &self.bindings[index])
             .ok_or(WorldError::InvalidBinding)
     }
 
@@ -475,9 +602,20 @@ impl World {
             }
         }
         let mut used_ledger = BTreeSet::new();
+        let ledger_by_id: BTreeMap<_, _> = self
+            .economy
+            .ledger
+            .iter()
+            .map(|entry| (entry.id, entry))
+            .collect();
         let mut committed = BTreeSet::new();
+        let mut last_settlement = BTreeMap::new();
         let mut previous = 0;
         for receipt in &self.receipts {
+            last_settlement
+                .entry(receipt.intent.actor)
+                .and_modify(|tick: &mut fde_types::Tick| *tick = (*tick).max(receipt.settled_at))
+                .or_insert(receipt.settled_at);
             self.intent_matches_template(&receipt.intent, receipt.rules_revision)?;
             let earliest = receipt
                 .intent
@@ -516,11 +654,9 @@ impl World {
                 return Err(WorldError::InvalidReceipt);
             }
             for (id, expected) in receipt.ledger_ids.iter().zip(expected) {
-                let entry = self
-                    .economy
-                    .ledger
-                    .iter()
-                    .find(|entry| entry.id == *id)
+                let entry = ledger_by_id
+                    .get(id)
+                    .copied()
                     .ok_or(WorldError::InvalidReceipt)?;
                 if !used_ledger.insert(*id)
                     || entry.tick != receipt.settled_at
@@ -561,7 +697,7 @@ impl World {
                 }
             }
         }
-        if self.next_transaction == 0 {
+        if self.next_transaction == 0 || last_settlement != self.last_action_settlement {
             return Err(WorldError::InvalidReceipt);
         }
         let mut actual = BTreeSet::new();
@@ -604,23 +740,15 @@ impl World {
         self.transaction(|candidate| candidate.start_action_inner(actor, action, account))
     }
 
-    fn start_action_inner(
-        &mut self,
-        actor: PersonId,
-        action: u64,
-        account: AccountId,
-    ) -> Result<ActionOutcome, WorldError> {
+    fn check_action_actor(&self, actor: PersonId, account: AccountId) -> Result<(), WorldError> {
         if self.pending.contains_key(&actor)
             || self.is_operating(actor)
             || self.has_native_travel_request(actor)
-            || self
-                .receipts
-                .iter()
-                .any(|receipt| receipt.intent.actor == actor && receipt.settled_at == self.tick)
+            || self.last_action_settlement.get(&actor) == Some(&self.tick)
         {
             return Err(WorldError::Busy);
         }
-        let profile = self.actor_binding(actor)?.clone();
+        self.actor_binding(actor)?;
         let selected_account = self.economy.account(account).map_err(WorldError::Economy)?;
         if selected_account.owner != AccountOwner::Person(actor) {
             return Err(WorldError::InvalidBinding);
@@ -640,6 +768,19 @@ impl World {
             None => return Err(WorldError::MissingPerson(actor)),
             _ => {}
         }
+        Ok(())
+    }
+
+    /// Build the same live account/capability/location context for evaluation
+    /// and execution. Each binding has its own payer and resource budgets.
+    fn bound_action_decision(
+        &self,
+        actor: PersonId,
+        action: u64,
+        account: AccountId,
+    ) -> Result<Decision, WorldError> {
+        self.check_action_actor(actor, account)?;
+        let profile = self.actor_binding(actor)?;
         let binding = self.binding(actor, action)?.clone();
         self.binding_available_at(&binding, account)?;
         let template = self.template(action)?.clone();
@@ -671,12 +812,170 @@ impl World {
                 .and_modify(|old| *old = (*old).min(available))
                 .or_insert(available);
         }
-        let decision = self
-            .people
+        self.people
             .get(&actor)
             .ok_or(WorldError::MissingPerson(actor))?
             .decide_from_templates(self.tick, &[template], &context, &self.decisions)
+            .map_err(WorldError::People)
+    }
+
+    /// Validate an admission without cloning or mutating World/history.
+    /// Like every World read API, this relies on World's private stores and
+    /// validated constructors, deserialization and transactional mutations.
+    pub fn plan_action(&self, actor: PersonId, action: u64) -> Result<CostedIntent, WorldError> {
+        let account = self.actor_binding(actor)?.account;
+        let decision = self.bound_action_decision(actor, action, account)?;
+        let intent = decision.selected.ok_or(WorldError::InfeasibleAction)?;
+        self.preflight_intent(&intent, account)?;
+        Ok(intent)
+    }
+
+    fn preflight_intent(
+        &self,
+        intent: &CostedIntent,
+        account: AccountId,
+    ) -> Result<(), WorldError> {
+        intent
+            .intent_id
+            .tick
+            .checked_add(u64::from(intent.duration - 1))
+            .ok_or(WorldError::Overflow)?;
+        let holds: Vec<_> = self
+            .holds(intent, account, self.rules_revision)?
+            .into_iter()
+            .map(|hold| (hold.from, hold.resource, hold.amount))
+            .collect();
+        let movements: Vec<_> = if intent.duration == 1 {
+            self.movements(intent, account, self.rules_revision)?
+                .into_iter()
+                .map(|movement| {
+                    (
+                        movement.from,
+                        movement.to,
+                        movement.resource,
+                        movement.amount,
+                    )
+                })
+                .collect()
+        } else {
+            vec![]
+        };
+        self.economy
+            .preflight_action(&holds, &movements, intent.duration == 1, self.tick)
+            .map_err(WorldError::Economy)?;
+        let mut person = self
+            .people
+            .get(&intent.actor)
+            .ok_or(WorldError::MissingPerson(intent.actor))?
+            .clone();
+        if intent.duration == 1 {
+            self.next_transaction
+                .checked_add(1)
+                .ok_or(WorldError::Overflow)?;
+            person
+                .apply_effect_at(
+                    intent,
+                    PaymentProof::Paid {
+                        intent_id: intent.intent_id,
+                        transaction_id: self.next_transaction,
+                        costs: intent.costs.clone(),
+                        payouts: intent.payouts.clone(),
+                    },
+                    self.tick,
+                )
+                .map_err(WorldError::People)?;
+        } else {
+            person
+                .start_activity(Activity {
+                    kind: intent.kind,
+                    physical: intent.requires_freedom,
+                    started: self.tick,
+                    remaining: intent.duration,
+                    reservation: None,
+                })
+                .map_err(WorldError::People)?;
+            person
+                .progress_activity(self.tick, 1)
+                .map_err(WorldError::People)?;
+        }
+        person.validate().map_err(WorldError::People)
+    }
+
+    /// Explain every configured binding in stable action-ID order. Admission
+    /// checks only touched balances and the actor, without speculative writes.
+    pub fn evaluate_bound_actions(&self, actor: PersonId) -> Result<Decision, WorldError> {
+        let account = self.actor_binding(actor)?.account;
+        self.check_action_actor(actor, account)?;
+        let person = self
+            .people
+            .get(&actor)
+            .ok_or(WorldError::MissingPerson(actor))?;
+        let mut result = person
+            .decide_from_templates(self.tick, &[], &DecisionContext::default(), &self.decisions)
             .map_err(WorldError::People)?;
+        let mut best = None;
+        for binding in self
+            .bindings
+            .iter()
+            .filter(|binding| binding.actor == actor)
+        {
+            let decision = match self.bound_action_decision(actor, binding.action_id, account) {
+                Ok(decision) => decision,
+                // World validation already checked structural bindings; this
+                // failure denotes a counterparty unavailable at this location.
+                Err(WorldError::InvalidBinding) => {
+                    result.rejected.push(RejectedCandidate {
+                        action_id: binding.action_id,
+                        reason: RejectionReason::KnownUnavailable,
+                    });
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            result.rejected.extend(decision.rejected);
+            if let Some(intent) = decision.selected {
+                if let Err(error) = self.preflight_intent(&intent, account) {
+                    let reason = match error {
+                        WorldError::Economy(
+                            crate::economy::EconomyError::InsufficientAvailable,
+                        ) => {
+                            // People checked individual costs/payer funds;
+                            // real provisions or aggregate holds are missing.
+                            RejectionReason::KnownUnavailable
+                        }
+                        WorldError::Overflow => RejectionReason::InvalidCandidate,
+                        // An unexplained invariant failure must not be hidden
+                        // as ordinary scarcity by the autonomy boundary.
+                        error => return Err(error),
+                    };
+                    result.rejected.push(RejectedCandidate {
+                        action_id: binding.action_id,
+                        reason,
+                    });
+                    continue;
+                }
+                let score = decision.scores[0].score;
+                if best.is_none_or(|(old_score, old_id)| {
+                    score > old_score || (score == old_score && intent.action_id < old_id)
+                }) {
+                    best = Some((score, intent.action_id));
+                    result.selected = Some(intent);
+                }
+                result.scores.extend(decision.scores);
+            }
+        }
+        result.scores.sort_by_key(|score| score.action_id);
+        result.rejected.sort_by_key(|rejected| rejected.action_id);
+        Ok(result)
+    }
+
+    fn start_action_inner(
+        &mut self,
+        actor: PersonId,
+        action: u64,
+        account: AccountId,
+    ) -> Result<ActionOutcome, WorldError> {
+        let decision = self.bound_action_decision(actor, action, account)?;
         let intent = decision.selected.ok_or(WorldError::InfeasibleAction)?;
         intent
             .intent_id
@@ -687,7 +986,7 @@ impl World {
         for hold in self.holds(&intent, account, self.rules_revision)? {
             reservations.push(
                 self.economy
-                    .reserve(
+                    .stage_reservation(
                         hold.from,
                         hold.resource,
                         hold.amount,
@@ -821,7 +1120,7 @@ impl World {
             }
             for reservation in &pending.reservations {
                 self.economy
-                    .release(*reservation, self.tick)
+                    .stage_release(*reservation, self.tick)
                     .map_err(WorldError::Economy)?;
             }
             self.pending.remove(&actor);
@@ -861,7 +1160,7 @@ impl World {
         }
         for reservation in &pending.reservations {
             self.economy
-                .release(*reservation, self.tick)
+                .stage_release(*reservation, self.tick)
                 .map_err(WorldError::Economy)?;
         }
         pending.reservations.clear();
@@ -917,7 +1216,7 @@ impl World {
                 reservations.push(
                     candidate
                         .economy
-                        .reserve(
+                        .stage_reservation(
                             hold.from,
                             hold.resource,
                             hold.amount,
@@ -954,20 +1253,21 @@ impl World {
         let movements = self.movements(intent, pending.account, pending.rules_revision)?;
         for reservation in pending.reservations {
             self.economy
-                .release(reservation, self.tick)
+                .stage_release(reservation, self.tick)
                 .map_err(WorldError::Economy)?;
         }
         let first = self.economy.ledger.len();
         for movement in movements {
             match movement.to {
-                Some(to) => self.economy.transfer(
+                Some(to) => self.economy.stage_transfer(
                     movement.from,
                     to,
                     movement.resource,
                     movement.amount,
                     self.tick,
+                    "transfer",
                 ),
-                None => self.economy.consume(
+                None => self.economy.stage_consumption(
                     movement.from,
                     movement.resource,
                     movement.amount,
@@ -1000,6 +1300,7 @@ impl World {
                 .map(|entry| entry.id)
                 .collect(),
         });
+        self.last_action_settlement.insert(actor, self.tick);
         Ok(ActionOutcome {
             intent_id: intent.intent_id,
             completed: true,
