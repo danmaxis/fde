@@ -1787,3 +1787,17 @@ were committed separately as `56faae7`, `7330cb1` and `ee01270` respectively.
 Deferred viewer/server files and research artifacts remain untouched and are
 not staged. Acceptance documentation is being committed before the branch
 merge, so no tracked local edits are carried across integration. No push.
+
+## Integration complete and verified on master
+
+Disruption/recovery branch merged without conflicts as `bb4ed4a`; its committed
+test file matches the previously integrated and verified bytes. Both the G08
+composition and disruption branch are now in local `master` history. Orca's
+disruption worktree is marked completed, not removed.
+
+Post-merge `scripts/verify.sh` passed: **1799 combined workspace/core-only test
+passes, zero failures, two ignored executions**, formatting, strict all-target
+Clippy and transitive dependency audit. Evidence:
+`/tmp/opencode/fde-master-post-integration-verify.log`. Diff check passed.
+Deferred `lab/`, server scripts, reports and research notes remain untracked and
+untouched. No push occurred.
