@@ -115,6 +115,52 @@ contract is host or legal policy. The laboratory scenario has no recipes yet. Ma
 declared availability, not yet a job that consumes resources. These are
 component results, not G07 acceptance.
 
+- Parallel round 2 (2026-10-28). Fresh task-named worktrees from committed
+  base `196508d`, created with `scripts/worktree.sh` (base verified before the
+  agent launched). Worker diffs were reviewed and applied here.
+  - `justice-schedule` (Claude Code, Sonnet), plan step 8. Survey finding:
+    core makes no justice work time-driven by itself.
+    - Custody, death, release, suspension, cover, guilt and innocence resolve
+      synchronously inside `apply_status` and finding calls.
+    - `World` exposes no way to set case deadlines.
+    - Order expiry only gates a later execution.
+    - The runtime therefore schedules only host-resolved inputs declared due at
+      a later tick.
+    - New typed `CommandPayload::Justice { input }`, covering 8 core justice
+      calls. It is checked against the apply tick, an exact retry is idempotent
+      through the input log, and a conflicting one is rejected. The `justice:`
+      prefix is reserved.
+    - An optional `due` stores the item in the canonical `justice_pending`
+      cursor, together with its scheduling event as the cause. The cursor is
+      omitted when empty, hashed and replay-checked.
+    - Each item fires exactly once after journeys
+      (`justice:<kind>:<id>:<tick>`, rule `world.justice.v1`) and emits
+      `justice_<kind>_applied` or an audited `_rejected` with no effects.
+    - Tests prove: custody suspends without removal or guilt; co-holder or
+      temporary cover; guilt removes with history kept; proven innocence
+      restores and ends temporary service; save/load/continuation are equal; a
+      forged cursor is rejected.
+    - Worker RED: missing types (compile). GREEN: justice_commands 11,
+      justice_schedule 8. Two mutation checks failed as expected and were then
+      restored.
+    - Coordinator review: the rejection detail follows the existing
+      contract-rejection convention. Accepted without changes.
+    - Re-verification here:
+      - runtime justice_commands/justice_schedule/contract_commands/
+        remote_arrivals/contract_schedule/production/admission/spatial/
+        population **11+8+8+8+4+4+4+9+10**;
+      - runtime lib **2** and runtime **17** (240-tick filtered);
+      - server **12+13** and CLI **9**;
+      - strict Clippy, fmt and diff check are clean.
+    - Gaps:
+      - Justice wall time is not inside the `scheduled_work` duration (work
+        items are counted); this needs a profiler accumulate API.
+      - Deadline archival needs a core `World::set_case_deadline` and a
+        host-declared authority.
+      - Host `Status` IDs starting `legal-order:` can collide with IDs core
+        derives (pre-existing).
+      - Scheduled items are validated only when they fire.
+
 ### Handoff checkpoint — travel needs
 
 Prepared `docs/handoffs/2026-10-28-codex-to-claude.md` with the complete dirty

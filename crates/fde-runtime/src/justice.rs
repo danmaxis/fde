@@ -1,0 +1,376 @@
+//! Host-resolved justice inputs and their scheduled application (plan step 8).
+//!
+//! Core makes no justice work time-driven by itself: custody, death, release,
+//! suspension, cover, guilt and innocence all resolve synchronously inside the
+//! core call that carries the fact, case deadlines cannot be set through
+//! `World`, and order expiry only gates a later execution. The one thing the
+//! runtime can schedule without inventing policy is therefore a justice input
+//! the host has already resolved (who is accused, the evidence, the verdict and
+//! the authority) and declared due at a later tick. The runtime fires each such
+//! item exactly once, as the same core call an immediate command would make.
+use fde_core::{
+    institutions::RestorationConflictPolicy,
+    justice::{CaseStage, Evidence, Finding, LegalCase, OrderAction},
+    world::{OrderExecutionInput, World, WorldConfirmation, WorldError},
+};
+use fde_types::{OfficeId, OrganizationId, PersonId, Tick};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::{
+    Canonical, CommandPayload, CommandStatus, EventSpec, ReasonCode, RuntimeError, changes,
+    command_reason, emit, same_tick_command_causes,
+};
+
+/// Input IDs the scheduler derives (`justice:<kind>:<id>:<tick>`). They share
+/// the core order-input journal with host inputs, so a host input may not claim
+/// them and pre-empt scheduled work.
+pub(crate) const RESERVED_PREFIX: &str = "justice:";
+
+/// One host-resolved justice fact or decision. Authority, accusation, evidence
+/// and verdict are world policy, resolved by the host before it gets here; the
+/// core still validates every call against its own domain invariants.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JusticeInput {
+    pub input_id: String,
+    /// The tick the input applies at, or the tick it was scheduled at.
+    pub observed_at: Tick,
+    pub source: String,
+    pub proof: String,
+    /// Apply later: the item fires exactly once at this tick. It must be after
+    /// `observed_at`. Omitted, the input applies now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due: Option<Tick>,
+    pub command: JusticeCommand,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum JusticeCommand {
+    EnqueueCase {
+        case: LegalCase,
+    },
+    AddEvidence {
+        case_id: String,
+        evidence: Evidence,
+    },
+    AssociateOffices {
+        case_id: String,
+        organization: OrganizationId,
+        offices: Vec<OfficeId>,
+    },
+    Transition {
+        case_id: String,
+        to: CaseStage,
+        authority: OrganizationId,
+    },
+    RecordFinding {
+        case_id: String,
+        authority: OrganizationId,
+        finding: Finding,
+    },
+    RestoreAfterAppeal {
+        case_id: String,
+        conflict_policy: RestorationConflictPolicy,
+    },
+    IssueOrder {
+        issuer: OrganizationId,
+        target: PersonId,
+        action: OrderAction,
+        jurisdiction: String,
+        expiry: Option<Tick>,
+    },
+    /// The input ID, tick, source and proof come from the enclosing input.
+    ExecuteOrder {
+        order_id: u64,
+        target: PersonId,
+        action: OrderAction,
+        executor: OrganizationId,
+        confirmation: WorldConfirmation,
+    },
+}
+
+impl JusticeCommand {
+    fn slug(&self) -> &'static str {
+        match self {
+            Self::EnqueueCase { .. } => "enqueue_case",
+            Self::AddEvidence { .. } => "add_evidence",
+            Self::AssociateOffices { .. } => "associate_offices",
+            Self::Transition { .. } => "transition",
+            Self::RecordFinding { .. } => "record_finding",
+            Self::RestoreAfterAppeal { .. } => "restore_after_appeal",
+            Self::IssueOrder { .. } => "issue_order",
+            Self::ExecuteOrder { .. } => "execute_order",
+        }
+    }
+
+    fn apply(
+        &self,
+        world: &mut World,
+        input_id: &str,
+        tick: Tick,
+        source: &str,
+        proof: &str,
+    ) -> Result<Value, WorldError> {
+        Ok(match self {
+            Self::EnqueueCase { case } => {
+                world.enqueue_case(case.clone())?;
+                Value::Bool(true)
+            }
+            Self::AddEvidence { case_id, evidence } => {
+                world.add_case_evidence(case_id, evidence.clone())?;
+                Value::Bool(true)
+            }
+            Self::AssociateOffices {
+                case_id,
+                organization,
+                offices,
+            } => {
+                world.associate_case_offices(case_id, *organization, offices)?;
+                Value::Bool(true)
+            }
+            Self::Transition {
+                case_id,
+                to,
+                authority,
+            } => {
+                world.transition_case(case_id, *to, *authority)?;
+                Value::Bool(true)
+            }
+            Self::RecordFinding {
+                case_id,
+                authority,
+                finding,
+            } => {
+                world.record_case_finding(case_id, *authority, *finding)?;
+                Value::Bool(true)
+            }
+            Self::RestoreAfterAppeal {
+                case_id,
+                conflict_policy,
+            } => {
+                world.restore_case_after_appeal(case_id, *conflict_policy)?;
+                Value::Bool(true)
+            }
+            Self::IssueOrder {
+                issuer,
+                target,
+                action,
+                jurisdiction,
+                expiry,
+            } => {
+                let order =
+                    world.issue_legal_order(*issuer, *target, *action, jurisdiction, *expiry)?;
+                serde_json::json!({ "order_id": order })
+            }
+            Self::ExecuteOrder {
+                order_id,
+                target,
+                action,
+                executor,
+                confirmation,
+            } => {
+                let executed = world.execute_legal_order(
+                    OrderExecutionInput {
+                        input_id: input_id.into(),
+                        order_id: *order_id,
+                        target: *target,
+                        action: *action,
+                        observed_at: tick,
+                        confirmation: *confirmation,
+                        source: source.into(),
+                        proof: proof.into(),
+                    },
+                    *executor,
+                )?;
+                serde_json::json!({ "executed": executed })
+            }
+        })
+    }
+}
+
+/// A scheduled item and the event that created the obligation. The cause is the
+/// canonical cursor: it is replay-checked and leaves state when the item fires.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub(crate) struct PendingJustice {
+    pub due: Tick,
+    pub cause: u64,
+    pub input: JusticeInput,
+}
+
+/// Failures that mean the candidate state itself is invalid, as opposed to a
+/// domain refusal of one input. They discard the whole tick.
+fn is_fatal(error: &RuntimeError) -> bool {
+    matches!(
+        error,
+        RuntimeError::World(
+            WorldError::InvalidPeople
+                | WorldError::InvalidEconomy
+                | WorldError::InvalidInstitutions
+                | WorldError::InvalidJustice
+                | WorldError::InvalidReceipt
+                | WorldError::InvalidReservation
+        ) | RuntimeError::Serialization(_)
+            | RuntimeError::Overflow
+    )
+}
+
+/// Apply (or schedule) one host command on a candidate `world`. Returns the
+/// receipt and, when the input was newly scheduled, its due tick. An exact
+/// retry of an already applied input is a no-op; a different input under the
+/// same ID is a conflict. Nothing is mutated on error.
+pub(crate) fn apply_host(
+    world: &mut World,
+    c: &Canonical,
+    index: usize,
+    input: &JusticeInput,
+) -> Result<(Value, Option<Tick>), RuntimeError> {
+    if input.input_id.trim().is_empty()
+        || input.input_id.len() > 128
+        || input.input_id.starts_with(RESERVED_PREFIX)
+        || input.source.trim().is_empty()
+        || input.proof.trim().is_empty()
+    {
+        return Err(RuntimeError::InvalidCommand);
+    }
+    let previous = c.inputs[..index]
+        .iter()
+        .find_map(|record| match &record.command.payload {
+            CommandPayload::Justice { input: earlier }
+                if record.outcome.status == CommandStatus::Applied
+                    && earlier.input_id == input.input_id =>
+            {
+                Some(earlier)
+            }
+            _ => None,
+        });
+    if let Some(earlier) = previous {
+        return if earlier == input {
+            Ok((serde_json::json!({ "replayed": true }), None))
+        } else {
+            Err(RuntimeError::World(WorldError::ConflictingInput))
+        };
+    }
+    if input.observed_at != world.tick() {
+        return Err(RuntimeError::InvalidCommand);
+    }
+    if let Some(due) = input.due {
+        if due <= world.tick() || due.get() > c.config.max_ticks {
+            return Err(RuntimeError::InvalidCommand);
+        }
+        if c.justice_pending.len() >= c.config.max_pending {
+            return Err(RuntimeError::LimitExceeded);
+        }
+        return Ok((serde_json::json!({ "scheduled_for": due }), Some(due)));
+    }
+    let tick = world.tick();
+    let result = input
+        .command
+        .apply(world, &input.input_id, tick, &input.source, &input.proof)?;
+    Ok((result, None))
+}
+
+/// Record a newly applied scheduling input with its creating event as cause.
+pub(crate) fn track(c: &mut Canonical, payload: &CommandPayload, due: Tick, cause: u64) {
+    if let CommandPayload::Justice { input } = payload {
+        c.justice_pending.insert(
+            input.input_id.clone(),
+            PendingJustice {
+                due,
+                cause,
+                input: input.clone(),
+            },
+        );
+    }
+}
+
+/// Items firing at `tick`, for the existing `scheduled_work` profiler phase.
+pub(crate) fn due_count(c: &Canonical, tick: Tick) -> u64 {
+    c.justice_pending
+        .values()
+        .filter(|pending| pending.due <= tick)
+        .count() as u64
+}
+
+/// Fire every item due at `tick`, in stable ID order, each exactly once. A
+/// domain refusal is an audited rejection without effects.
+pub(crate) fn run_due(c: &mut Canonical, tick: Tick) -> Result<(), RuntimeError> {
+    let due: Vec<String> = c
+        .justice_pending
+        .iter()
+        .filter(|(_, pending)| pending.due <= tick)
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in due {
+        let pending = c
+            .justice_pending
+            .remove(&id)
+            .ok_or(RuntimeError::InvalidSnapshot)?;
+        fire(c, &id, &pending, tick)?;
+    }
+    Ok(())
+}
+
+fn fire(
+    c: &mut Canonical,
+    id: &str,
+    pending: &PendingJustice,
+    tick: Tick,
+) -> Result<(), RuntimeError> {
+    let slug = pending.input.command.slug();
+    let input_id = format!("{RESERVED_PREFIX}{slug}:{id}:{}", tick.get());
+    let before = serde_json::to_value(&c.world)?;
+    let mut world = c.world.clone();
+    let result = pending
+        .input
+        .command
+        .apply(
+            &mut world,
+            &input_id,
+            tick,
+            &pending.input.source,
+            &pending.input.proof,
+        )
+        .map_err(RuntimeError::World)
+        .and_then(|value| {
+            world.validate()?;
+            Ok(value)
+        });
+    let (outcome, reason, effects, detail) = match result {
+        Ok(value) => {
+            let effects = changes("", &before, &serde_json::to_value(&world)?);
+            c.world = world;
+            ("applied", ReasonCode::Applied, effects, value)
+        }
+        Err(error) if is_fatal(&error) => return Err(error),
+        Err(error) => (
+            "rejected",
+            command_reason(&error),
+            vec![],
+            serde_json::json!({ "error": format!("{error:?}") }),
+        ),
+    };
+    let mut causes = same_tick_command_causes(c, tick);
+    causes.push(pending.cause);
+    let kind = format!("justice_{slug}_{outcome}");
+    emit(
+        c,
+        EventSpec {
+            kind: &kind,
+            actor: None,
+            causes,
+            rule: "world.justice.v1",
+            inputs: serde_json::json!({
+                "schedule_id": id,
+                "input_id": input_id,
+                "due": pending.due,
+                "result": detail,
+            }),
+            effects,
+            reason,
+            message: format!("Scheduled justice {slug} {id}"),
+        },
+    )?;
+    Ok(())
+}

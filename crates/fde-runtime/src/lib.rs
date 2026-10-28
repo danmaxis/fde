@@ -28,8 +28,10 @@
 //! from the immutable scenario, then compare the entire typed canonical state
 //! and SHA256 hash. This is validation/continuation, not event-log playback.
 mod history;
+mod justice;
 mod scenario;
 use history::History;
+pub use justice::{JusticeCommand, JusticeInput};
 pub use scenario::{LaboratoryOptions, LaboratorySpace, Scenario};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -255,6 +257,13 @@ pub enum CommandPayload {
     Contract {
         input: ContractInput,
     },
+    /// Host-resolved justice input (case, evidence, transition, finding, order,
+    /// office association), applied now or scheduled with `due`. The runtime
+    /// resolves no verdict, accusation or authority; the core validates domain
+    /// rules. The `justice:` input-ID prefix is reserved for the scheduler.
+    Justice {
+        input: JusticeInput,
+    },
 }
 
 /// Acceptance order is assigned by enqueue, never by a caller or wall clock.
@@ -381,6 +390,10 @@ struct Canonical {
     /// when empty so scenarios without contracts keep their exact wire form.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     shipment_causes: BTreeMap<ShipmentId, u64>,
+    /// Host-resolved justice items awaiting their due tick, each with the event
+    /// that scheduled it. Omitted when empty, like the other cause cursors.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    justice_pending: BTreeMap<String, justice::PendingJustice>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -479,6 +492,7 @@ impl Runtime {
                 action_causes: BTreeMap::new(),
                 travel_causes: BTreeMap::new(),
                 shipment_causes: BTreeMap::new(),
+                justice_pending: BTreeMap::new(),
             },
             original: scenario,
             limits: ExecutionLimits::default(),
@@ -757,8 +771,12 @@ impl Runtime {
         for contract in contracts {
             settle_local_contract(&mut candidate, contract, next)?;
         }
-        self.profiler
-            .finish("scheduled_work", next.get(), start, scheduled as u64);
+        self.profiler.finish(
+            "scheduled_work",
+            next.get(),
+            start,
+            scheduled as u64 + justice::due_count(&candidate, next),
+        );
 
         let actors = candidate.config.actors.clone();
         // Freeze the preexisting busy worklist; completed duration-one actions
@@ -1054,6 +1072,8 @@ impl Runtime {
         }
         self.profiler
             .finish("prior_journeys", next.get(), start, journey_count as u64);
+        // Step 8: due justice work. Counted in the `scheduled_work` phase.
+        justice::run_due(&mut candidate, next)?;
         let start = self.profiler.start();
         candidate.world.validate()?;
         candidate.state_version = candidate
@@ -1511,6 +1531,7 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
     let mut config = c.config.clone();
     let mut needs_revision = c.needs_revision;
     let mut dispatched = None;
+    let mut justice_due = None;
     let result: Result<Value, RuntimeError> = (|| {
         Ok(match &record.command.payload {
             CommandPayload::Route { observation } => {
@@ -1586,6 +1607,11 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
                     dispatched = receipt.shipment;
                 }
                 serde_json::to_value(receipt)?
+            }
+            CommandPayload::Justice { input } => {
+                let (receipt, due) = justice::apply_host(&mut world, c, index, input)?;
+                justice_due = due;
+                receipt
             }
         })
     })();
@@ -1719,6 +1745,11 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
         });
     }
     if status == CommandStatus::Applied
+        && let Some(due) = justice_due
+    {
+        justice::track(c, &record.command.payload, due, id);
+    }
+    if status == CommandStatus::Applied
         && let Some(actor) = actor
     {
         if matches!(
@@ -1796,6 +1827,8 @@ fn hash(scenario: &Scenario, canonical: &Canonical) -> Result<String, RuntimeErr
         travel_causes: &'a BTreeMap<PersonId, u64>,
         #[serde(skip_serializing_if = "BTreeMap::is_empty")]
         shipment_causes: &'a BTreeMap<ShipmentId, u64>,
+        #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+        justice_pending: &'a BTreeMap<String, justice::PendingJustice>,
     }
     let value = serde_json::to_value(HashView {
         scenario,
@@ -1813,6 +1846,7 @@ fn hash(scenario: &Scenario, canonical: &Canonical) -> Result<String, RuntimeErr
         action_causes: &canonical.action_causes,
         travel_causes: &canonical.travel_causes,
         shipment_causes: &canonical.shipment_causes,
+        justice_pending: &canonical.justice_pending,
     })?;
     Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(&value)?)))
 }
