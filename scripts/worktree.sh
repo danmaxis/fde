@@ -70,17 +70,21 @@ cmd_create() {
     find_worktree "$task" >/dev/null && die "worktree $task already exists; use a fresh task name"
     local sha
     sha="$(git_main rev-parse --verify "$base^{commit}")" || die "base $base is not a commit"
-    local args=(worktree create --repo "path:$ROOT" --name "$task" --base-branch "$sha" --no-parent --json)
-    [[ -n "$agent" ]] && args+=(--agent "$agent")
-    [[ -n "$model" ]] && args+=(--model "$model")
-    [[ -n "$prompt_file" ]] && args+=(--prompt "$(cat "$prompt_file")")
-    "$ORCA" "${args[@]}"
+    "$ORCA" worktree create --repo "path:$ROOT" --name "$task" --base-branch "$sha" --no-parent --json
     local found path head
     found="$(find_worktree "$task")" || die "Orca did not create a git worktree named $task"
     path="${found%% *}"
     head="$(git -C "$path" rev-parse HEAD)"
     [[ "$head" == "$sha" ]] || die "worktree $path started at $head, not base $sha; reset it before briefing a worker"
     echo "created $task at $path from $sha"
+    # Launch only after the base is verified. A separate launch is also what
+    # lets OpenCode select a model, which it refuses during worktree create.
+    [[ -n "$agent" ]] || return 0
+    local args=(agent launch --agent "$agent" --worktree "path:$path" --json)
+    [[ -n "$model" ]] && args+=(--model "$model")
+    [[ -n "$prompt_file" ]] && args+=(--prompt "$(cat "$prompt_file")")
+    "$ORCA" "${args[@]}"
+    echo "launched $agent${model:+ ($model)} in $task"
 }
 
 cmd_status() {
