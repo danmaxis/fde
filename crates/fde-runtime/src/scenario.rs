@@ -258,7 +258,7 @@ impl Scenario {
     /// laboratory, its options and its frozen hash are untouched.
     ///
     /// Account layout: `accounts[0]` is the cooperative shop (payer and
-    /// producer), `accounts[1]` is its workshop (maintenance provider), and
+    /// producer), `accounts[1]` is its workshop (an empty bystander account), and
     /// `accounts[2..]` are person accounts in `PersonId` order. Reseeding or
     /// resizing this fixture is not supported yet: the scenario carries no
     /// fixture-kind marker, so those calls fail closed instead of silently
@@ -361,8 +361,8 @@ impl Scenario {
             stock: shop_stock,
         }];
         if fuel_shortage {
-            // Maintenance provider store; it receives issued parts and starts
-            // empty, so it cannot mask a shortage in the paying account.
+            // Workshop account; it starts empty and maintenance consumes parts
+            // from the shop, so it cannot mask a shortage in the paying account.
             openings.push(OpeningAccount {
                 owner: AccountOwner::Organization(org),
                 location: market_location,
@@ -409,7 +409,6 @@ impl Scenario {
             .with_opening_accounts(openings)
             .map_err(|_| RuntimeError::InvalidScenario)?;
         let shop = accounts[0];
-        let workshop = fuel_shortage.then(|| accounts[1]);
         // The scarcity fixture registers its generator recipe at tick 0, before
         // the World snapshots the recipe map. It consumes fuel and yields power.
         let generator = if fuel_shortage {
@@ -567,7 +566,6 @@ impl Scenario {
                     id: "overhaul".into(),
                     by: AccountOwner::Organization(org),
                     account: shop,
-                    provider: workshop.ok_or(RuntimeError::InvalidScenario)?,
                     covers: vec!["generator".into()],
                     resource: spare_parts,
                     quantity: quantity(2_000)?,

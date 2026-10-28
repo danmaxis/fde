@@ -1,18 +1,11 @@
 //! Scheduled maintenance as real, receipted resource work.
 //!
 //! A maintenance job is due at `first_tick + k * every`, before production in
-//! the same `scheduled_work` phase. Each run issues the declared resource from
-//! the maintenance account to the provider account through the core's composed,
-//! transactional transfer primitive: the stock leaves the paying account, the
-//! ledger row is canonical, and a shortage aborts the whole core call (no
-//! effects) and becomes an audited `maintenance_blocked` with a typed reason.
-//!
-//! Known limitation, reported for the coordinator: core exposes no generic
-//! `World::consume_resource`, so the issued parts are conserved under the
-//! provider account instead of being destroyed. `Economy::consume` exists but
-//! the runtime only receives `&Economy`. A `World::consume_resource(account,
-//! resource, quantity, cause)` hook would let this module destroy the parts
-//! without changing the event or derived-state contract.
+//! the same `scheduled_work` phase. Each run consumes the declared resource
+//! from the maintenance account through the core's composed, transactional
+//! `World::consume_resource`: the stock is destroyed by a canonical sink ledger
+//! entry, and a shortage aborts the whole core call (no effects) and becomes an
+//! audited `maintenance_blocked` with a typed reason.
 //!
 //! Production of a covered schedule consumes availability the runtime derived
 //! from the latest job of the current period: granted when that job completed,
@@ -31,18 +24,15 @@ use crate::{
     emit, same_tick_command_causes,
 };
 
-/// One recurring maintenance job, due at `first_tick + k * every`. It issues
-/// `quantity` of `resource` from `account` to `provider` for every production
-/// schedule it covers. `by` must own `account`; it is provenance, not
-/// authentication.
+/// One recurring maintenance job, due at `first_tick + k * every`. It consumes
+/// `quantity` of `resource` from `account` for every production schedule it
+/// covers. `by` must own `account`; it is provenance, not authentication.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MaintenanceSchedule {
     pub id: String,
     pub by: AccountOwner,
     pub account: AccountId,
-    /// Account that receives the issued parts (the maintenance crew's store).
-    pub provider: AccountId,
     /// Covered production schedule ids, sorted and unique.
     pub covers: Vec<String>,
     pub resource: ResourceId,
@@ -69,8 +59,6 @@ impl MaintenanceSchedule {
                 .covers
                 .iter()
                 .all(|id| production.iter().any(|schedule| &schedule.id == id))
-            && self.provider != self.account
-            && economy.accounts.contains_key(&self.provider)
             && economy
                 .accounts
                 .get(&self.account)
@@ -175,46 +163,45 @@ fn run_job(
 ) -> Result<(), RuntimeError> {
     let input_id = format!("maintenance:{}:{}", schedule.id, tick.get());
     let before = serde_json::to_value(&c.world)?;
-    let (kind, reason, effects, result, completed) = match c.world.transfer_resource(
-        schedule.account,
-        schedule.provider,
-        schedule.resource,
-        schedule.quantity,
-    ) {
-        Ok(ledger_ids) => {
-            let effects = changes("", &before, &serde_json::to_value(&c.world)?);
-            (
-                "maintenance_completed",
-                ReasonCode::Applied,
-                effects,
-                serde_json::json!({
-                    "outcome": "completed",
-                    "ledger_ids": ledger_ids.iter().map(|id| id.0).collect::<Vec<_>>(),
-                }),
-                true,
-            )
-        }
-        Err(error) => {
-            // Only known domain refusals are audited. Arithmetic or invariant
-            // failure is not a refusal: the whole candidate tick is discarded,
-            // exactly like production.
-            let Some(reason) = block_reason(&c.world, schedule, &error)? else {
-                return Err(RuntimeError::World(error));
-            };
-            let error = RuntimeError::World(error);
-            let result = serde_json::json!({
-                "outcome": "blocked",
-                "reason": reason,
-            });
-            (
-                "maintenance_blocked",
-                command_reason(&error),
-                Vec::new(),
-                result,
-                false,
-            )
-        }
-    };
+    let (kind, reason, effects, result, completed) =
+        match c
+            .world
+            .consume_resource(schedule.account, schedule.resource, schedule.quantity)
+        {
+            Ok(ledger_ids) => {
+                let effects = changes("", &before, &serde_json::to_value(&c.world)?);
+                (
+                    "maintenance_completed",
+                    ReasonCode::Applied,
+                    effects,
+                    serde_json::json!({
+                        "outcome": "completed",
+                        "ledger_ids": ledger_ids.iter().map(|id| id.0).collect::<Vec<_>>(),
+                    }),
+                    true,
+                )
+            }
+            Err(error) => {
+                // Only known domain refusals are audited. Arithmetic or invariant
+                // failure is not a refusal: the whole candidate tick is discarded,
+                // exactly like production.
+                let Some(reason) = block_reason(&c.world, schedule, &error)? else {
+                    return Err(RuntimeError::World(error));
+                };
+                let error = RuntimeError::World(error);
+                let result = serde_json::json!({
+                    "outcome": "blocked",
+                    "reason": reason,
+                });
+                (
+                    "maintenance_blocked",
+                    command_reason(&error),
+                    Vec::new(),
+                    result,
+                    false,
+                )
+            }
+        };
     let causes = same_tick_command_causes(c, tick);
     let id = emit(
         c,
@@ -229,7 +216,6 @@ fn run_job(
                 "source": "runtime.production.v1",
                 "covers": schedule.covers,
                 "account": schedule.account,
-                "provider": schedule.provider,
                 "resource": schedule.resource,
                 "quantity": schedule.quantity,
                 "result": result,
@@ -281,4 +267,39 @@ fn block_reason(
         _ => return Ok(None),
     };
     Ok(Some(serde_json::to_value(reason)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Arithmetic and invariant failures are never audited as a blocked job:
+    /// `run_job` propagates them and the whole candidate tick is discarded.
+    #[test]
+    fn only_known_domain_refusals_become_blocked_jobs() {
+        let scenario =
+            crate::Scenario::laboratory_with_options(1, crate::LaboratoryOptions { population: 1 })
+                .unwrap();
+        let world = scenario.world;
+        let schedule = MaintenanceSchedule {
+            id: "overhaul".into(),
+            by: AccountOwner::Organization(fde_types::OrganizationId(1)),
+            account: AccountId(1),
+            covers: vec!["generator".into()],
+            resource: ResourceId(1),
+            quantity: Quantity::from_scaled(1_000).unwrap(),
+            first_tick: 1,
+            every: 1,
+        };
+        for fatal in [
+            WorldError::Overflow,
+            WorldError::Economy(EconomyError::Overflow),
+            WorldError::Economy(EconomyError::InvalidLedger),
+            WorldError::InvalidEconomy,
+        ] {
+            assert_eq!(block_reason(&world, &schedule, &fatal).unwrap(), None);
+        }
+        let refusal = WorldError::Economy(EconomyError::NotTransferable);
+        assert!(block_reason(&world, &schedule, &refusal).unwrap().is_some());
+    }
 }

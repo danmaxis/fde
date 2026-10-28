@@ -4,7 +4,7 @@
 //! current period, never inferred from stocks or appearance. Uncovered
 //! schedules keep their host-declared availability.
 use fde_core::{
-    economy::{AccountId, AccountOwner, RecipeId},
+    economy::{AccountId, AccountOwner, LedgerMovement, RecipeId},
     resources::ProductionAuthority,
     world::{
         ProductionAvailability as Av, ProductionBottleneck, ProductionCommand, ProductionInput,
@@ -25,9 +25,9 @@ fn q(n: i64) -> Quantity {
 }
 
 /// Two-person laboratory with a kitchen recipe. The kitchen consumes credits
-/// and yields food on Person 1's account; maintenance issues food (as workshop
-/// parts) from the cooperative shop to a provider account, so the two scheduled
-/// jobs never share a balance.
+/// and yields food on Person 1's account; maintenance consumes food (as
+/// workshop parts) from the cooperative shop, so the two scheduled jobs never
+/// share a balance. The third account is an unrelated bystander.
 fn laboratory() -> (Scenario, AccountId, AccountId, AccountId, RecipeId) {
     let mut scenario =
         Scenario::laboratory_with_options(11, LaboratoryOptions { population: 2 }).unwrap();
@@ -74,13 +74,12 @@ fn generator(producer: AccountId, recipe: RecipeId) -> ProductionSchedule {
     }
 }
 
-/// Every two ticks, one job issues 1_000 food from the shop to the provider.
-fn overhaul(shop: AccountId, provider: AccountId) -> MaintenanceSchedule {
+/// Every two ticks, one job consumes 1_000 food from the shop.
+fn overhaul(shop: AccountId) -> MaintenanceSchedule {
     MaintenanceSchedule {
         id: "overhaul".into(),
         by: AccountOwner::Organization(OrganizationId(1)),
         account: shop,
-        provider,
         covers: vec!["generator".into()],
         resource: FOOD,
         quantity: q(1_000),
@@ -104,7 +103,7 @@ fn event<'a>(step: &'a StepResult, kind: &str) -> &'a CausalEvent {
 fn completed_maintenance_issues_stock_and_causes_production() {
     let (mut scenario, shop, provider, producer, recipe) = laboratory();
     scenario.config.production = vec![generator(producer, recipe)];
-    scenario.config.maintenance = vec![overhaul(shop, provider)];
+    scenario.config.maintenance = vec![overhaul(shop)];
     let mut runtime = Runtime::new(scenario).unwrap();
     assert!(!runtime.save_json().unwrap().contains("maintenance_jobs"));
 
@@ -124,15 +123,27 @@ fn completed_maintenance_issues_stock_and_causes_production() {
     assert_eq!(maintenance.inputs["result"]["outcome"], "completed");
     assert!(!maintenance.effects.is_empty());
     assert_eq!(maintenance.reason_code, ReasonCode::Applied);
-    // The job really moves the declared stock through the core ledger.
+    // The job really destroys the declared stock through a core sink entry;
+    // no other account receives it.
     assert_eq!(
         balance(&runtime, shop, FOOD),
         shop_before.checked_sub(q(1_000)).unwrap()
     );
-    assert_eq!(
-        balance(&runtime, provider, FOOD),
-        provider_before.checked_add(q(1_000)).unwrap()
-    );
+    assert_eq!(balance(&runtime, provider, FOOD), provider_before);
+    assert!(maintenance.inputs.get("provider").is_none());
+    let ledger_ids = maintenance.inputs["result"]["ledger_ids"]
+        .as_array()
+        .unwrap();
+    assert_eq!(ledger_ids.len(), 1);
+    let entry = runtime
+        .world()
+        .economy()
+        .ledger
+        .iter()
+        .find(|entry| serde_json::json!(entry.id.0) == ledger_ids[0])
+        .unwrap();
+    assert_eq!(entry.movement, LedgerMovement::Sink);
+    assert_eq!((entry.resource, entry.quantity), (FOOD, q(1_000)));
     assert!(runtime.save_json().unwrap().contains("maintenance_jobs"));
 
     // Production runs after the job and cites it as the enabling cause.
@@ -145,9 +156,9 @@ fn completed_maintenance_issues_stock_and_causes_production() {
 
 #[test]
 fn the_granted_state_spans_the_period_and_survives_save_and_replay() {
-    let (mut scenario, shop, provider, producer, recipe) = laboratory();
+    let (mut scenario, shop, _provider, producer, recipe) = laboratory();
     scenario.config.production = vec![generator(producer, recipe)];
-    scenario.config.maintenance = vec![overhaul(shop, provider)];
+    scenario.config.maintenance = vec![overhaul(shop)];
     let mut runtime = Runtime::new(scenario).unwrap();
 
     let first = runtime.step().unwrap();
@@ -179,8 +190,8 @@ fn the_granted_state_spans_the_period_and_survives_save_and_replay() {
 
 #[test]
 fn blocked_maintenance_denies_production_until_a_host_resupply() {
-    let (mut scenario, shop, provider, producer, recipe) = laboratory();
-    let mut schedule = overhaul(shop, provider);
+    let (mut scenario, shop, _provider, producer, recipe) = laboratory();
+    let mut schedule = overhaul(shop);
     schedule.every = 1;
     // More parts than the shop holds: the job blocks on real stock, no effects.
     schedule.quantity = q(90_000_000);
@@ -246,11 +257,11 @@ fn blocked_maintenance_denies_production_until_a_host_resupply() {
 
 #[test]
 fn a_completed_job_overrides_a_declared_unknown_availability() {
-    let (mut scenario, shop, provider, producer, recipe) = laboratory();
+    let (mut scenario, shop, _provider, producer, recipe) = laboratory();
     let mut declared = generator(producer, recipe);
     declared.maintenance = Av::Unknown;
     scenario.config.production = vec![declared];
-    scenario.config.maintenance = vec![overhaul(shop, provider)];
+    scenario.config.maintenance = vec![overhaul(shop)];
     let mut runtime = Runtime::new(scenario).unwrap();
     // The job is due before production, so a covered schedule is never left
     // unknown once its first job has run.
@@ -280,7 +291,7 @@ fn uncovered_schedules_keep_their_declared_availability() {
 
 #[test]
 fn invalid_maintenance_schedules_are_rejected_at_construction() {
-    let (scenario, shop, provider, producer, recipe) = laboratory();
+    let (scenario, shop, _provider, producer, recipe) = laboratory();
     let invalid: [fn(&mut Vec<MaintenanceSchedule>); 10] = [
         |s| s[0].every = 0,
         |s| s[0].first_tick = 0,
@@ -288,8 +299,8 @@ fn invalid_maintenance_schedules_are_rejected_at_construction() {
         |s| s[0].covers = vec!["absent".into()],
         |s| s[0].covers.push("absent".into()),
         |s| s[0].covers.clear(),
-        |s| s[0].provider = s[0].account,
-        |s| s[0].provider = AccountId(999),
+        |s| s[0].account = AccountId(999),
+        |s| s[0].resource = ResourceId(999),
         |s| s[0].by = AccountOwner::Person(fde_types::PersonId(1)),
         |s| {
             let copy = s[0].clone();
@@ -299,7 +310,7 @@ fn invalid_maintenance_schedules_are_rejected_at_construction() {
     for mutate in invalid {
         let mut candidate = scenario.clone();
         candidate.config.production = vec![generator(producer, recipe)];
-        let mut schedules = vec![overhaul(shop, provider)];
+        let mut schedules = vec![overhaul(shop)];
         mutate(&mut schedules);
         candidate.config.maintenance = schedules;
         assert!(
@@ -311,9 +322,9 @@ fn invalid_maintenance_schedules_are_rejected_at_construction() {
     // Two maintenance schedules may not claim the same production schedule.
     let mut overlapping = scenario.clone();
     overlapping.config.production = vec![generator(producer, recipe)];
-    let mut second = overhaul(shop, provider);
+    let mut second = overhaul(shop);
     second.id = "overhaul-2".into();
-    overlapping.config.maintenance = vec![overhaul(shop, provider), second];
+    overlapping.config.maintenance = vec![overhaul(shop), second];
     assert!(matches!(
         Runtime::new(overlapping),
         Err(RuntimeError::InvalidConfig)
@@ -332,28 +343,5 @@ fn no_maintenance_keeps_the_config_wire_form_unchanged() {
             .save_json()
             .unwrap()
             .contains("\"maintenance_jobs\"")
-    );
-}
-
-#[test]
-fn an_arithmetic_failure_in_a_job_discards_the_tick_instead_of_auditing_a_block() {
-    // An overflow is not a domain refusal: like production, it must abort the
-    // whole candidate tick rather than become an audited `maintenance_blocked`.
-    let (mut scenario, shop, provider, producer, recipe) = laboratory();
-    let held = scenario.world.economy().accounts[&provider].balances[&FOOD].available;
-    let headroom = Quantity::from_scaled(i64::MAX - held.scaled() - 500).unwrap();
-    scenario
-        .world
-        .inject_resource(provider, FOOD, headroom, "near_capacity")
-        .unwrap();
-    scenario.config.production = vec![generator(producer, recipe)];
-    scenario.config.maintenance = vec![overhaul(shop, provider)];
-    let mut runtime = Runtime::new(scenario).unwrap();
-    let before = runtime.save_json().unwrap();
-    assert!(runtime.step().is_err(), "an overflow must not be audited");
-    assert_eq!(
-        runtime.save_json().unwrap(),
-        before,
-        "the tick is discarded"
     );
 }
