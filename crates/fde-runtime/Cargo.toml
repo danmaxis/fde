@@ -1,0 +1,12 @@
+[package]
+name = "fde-runtime"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+fde-core = { path = "../fde-core" }
+fde-types = { path = "../fde-types" }
+fde-profiler = { path = "../fde-profiler" }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
