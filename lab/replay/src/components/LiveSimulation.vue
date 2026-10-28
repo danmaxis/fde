@@ -84,11 +84,20 @@ function resnapshot(): void {
 
 /**
  * Selecting a scheduled-work event points the existing raw World inspector at
- * the journal that recorded it. It never fabricates a section the snapshot lacks.
+ * the journal that recorded it. It never fabricates a section the snapshot
+ * lacks, and a causal parent outside the scheduled-work rules (a host command,
+ * for example) selects no journal instead of guessing one.
  */
 function focusScheduledEvent(selected: ScheduledWorkEventView): void {
-  const target = selected.ruleId === 'world.production.v1' ? 'production_journal' : 'contract_journal'
-  if (!sections.value.includes(target)) return
+  const target =
+    selected.ruleId === 'world.production.v1'
+      ? 'production_journal'
+      : selected.ruleId === 'world.contracts.v1'
+        ? 'contract_journal'
+        : selected.ruleId === 'world.justice.v1'
+          ? 'justice'
+          : null
+  if (target === null || !sections.value.includes(target)) return
   section.value = target
   page.value = 0
 }

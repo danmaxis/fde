@@ -9,6 +9,7 @@ import {
   readBlockedReasons,
   readScheduledWork,
   readScheduledWorkEvents,
+  resolveCausalParent,
   type ScheduledWorkEventView,
 } from './projections'
 
@@ -25,6 +26,18 @@ interface ScheduledWorkFixture {
 
 function loadFixture(): ScheduledWorkFixture {
   const path = new URL('./scheduledWorkFixture.json', import.meta.url)
+  return JSON.parse(readFileSync(path, 'utf8')) as ScheduledWorkFixture
+}
+
+/**
+ * `maintenanceFixture.json` is real runtime output from the 12-tick
+ * fuel-shortage laboratory: `{tick, world, events}`. It contains
+ * `maintenance_completed` ×2, `maintenance_blocked` ×1 with a typed
+ * `insufficient_stock` reason, production events caused by maintenance, and
+ * host `command_applied` resupplies. It is read, never edited.
+ */
+function loadMaintenanceFixture(): ScheduledWorkFixture {
+  const path = new URL('./maintenanceFixture.json', import.meta.url)
   return JSON.parse(readFileSync(path, 'utf8')) as ScheduledWorkFixture
 }
 
@@ -218,8 +231,12 @@ describe('contract lifecycle projection', () => {
 })
 
 describe('scheduled-work event projection', () => {
-  it('declares the two rule ids it owns', () => {
-    expect(SCHEDULED_WORK_RULES).toEqual(['world.production.v1', 'world.contracts.v1'])
+  it('declares the rule ids it owns', () => {
+    expect(SCHEDULED_WORK_RULES).toEqual([
+      'world.production.v1',
+      'world.contracts.v1',
+      'world.justice.v1',
+    ])
   })
 
   it('selects only production and contract rule events, in recorded order', () => {
@@ -404,5 +421,203 @@ describe('quantity-bearing blocked reasons', () => {
     expect(reason!.quantities).toEqual([])
     expect(reason!.resourceId).toBeNull()
     expect(reason!.label).toBe('maintenance: unknown')
+  })
+})
+
+describe('maintenance events (fuel-shortage laboratory fixture)', () => {
+  function maintenanceEvents(): readonly ScheduledWorkEventView[] {
+    const fixture = loadMaintenanceFixture()
+    return readScheduledWork(fixture.world, NO_LABELS, fixture.events).events
+  }
+
+  it('names maintenance_completed and maintenance_blocked instead of the generic fallback', () => {
+    const events = maintenanceEvents()
+    expect(events.map((event) => event.id)).toEqual(
+      expect.arrayContaining([30, 73, 116]),
+    )
+
+    const completed = eventById(events, 30)
+    expect(completed.kind).toBe('maintenance_completed')
+    expect(completed.knownKind).toBe(true)
+    expect(completed.scheduleId).toBe('overhaul')
+    expect(completed.covers).toEqual(['generator'])
+    expect(completed.accountId).toBe(1)
+    expect(completed.resourceId).toBe(4)
+    expect(completed.quantity).toEqual({ kind: 'known', scaled: 2_000 })
+    expect(completed.resultOutcome).toBe('completed')
+    expect(completed.blocked).toEqual([])
+
+    const blocked = eventById(events, 73)
+    expect(blocked.kind).toBe('maintenance_blocked')
+    expect(blocked.knownKind).toBe(true)
+    expect(blocked.resultOutcome).toBe('blocked')
+  })
+
+  it('keeps the typed insufficient_stock reason verbatim with scaled needed/available', () => {
+    const blocked = eventById(maintenanceEvents(), 73)
+    expect(blocked.blocked).toHaveLength(1)
+    const reason = blocked.blocked[0]!
+    expect(reason.tag).toBe('insufficient_stock')
+    expect(reason.state).toBe('insufficient_stock')
+    expect(reason.label).toBe('insufficient_stock')
+    expect(reason.resourceId).toBe(4)
+    expect(reason.quantities).toEqual([
+      { field: 'needed', value: { kind: 'known', scaled: 2_000 } },
+      { field: 'available', value: { kind: 'known', scaled: 1_000 } },
+    ])
+    // Formatted through the canonical scaled formatter: no float arithmetic.
+    expect(formatScaledValue(reason.quantities[0]!.value, 1_000)).toBe('2.000')
+    expect(formatScaledValue(reason.quantities[1]!.value, 1_000)).toBe('1.000')
+  })
+
+  it('keeps the maintenance denial on production distinct from the typed maintenance reason', () => {
+    const events = maintenanceEvents()
+    const production = eventById(events, 74)
+    expect(production.kind).toBe('production_blocked')
+    expect(production.blocked.map((reason) => reason.label)).toEqual(['maintenance: denied'])
+    expect(production.blocked[0]!.tag).toBe('maintenance')
+    expect(production.blocked[0]!.state).toBe('denied')
+  })
+
+  it('links a blocked production event to the maintenance event that denied it', () => {
+    const fixture = loadMaintenanceFixture()
+    const production = readScheduledWorkEvents(fixture.events).find((event) => event.id === 74)!
+    expect(production.causedBy).toContain(73)
+
+    const parent = resolveCausalParent(fixture.events, 73)
+    expect(parent.status).toBe('scheduled')
+    if (parent.status !== 'scheduled') return
+    expect(parent.event.kind).toBe('maintenance_blocked')
+    expect(parent.event.scheduleId).toBe('overhaul')
+  })
+
+  it('reports an absent maintenance quantity as unknown, never as zero', () => {
+    const fixture = loadMaintenanceFixture()
+    const events = JSON.parse(JSON.stringify(fixture.events)) as Array<Record<string, unknown>>
+    const maintenance = events.find((event) => event.id === 30)!
+    const inputs = maintenance.inputs as Record<string, unknown>
+    delete inputs.quantity
+
+    const completed = readScheduledWorkEvents(events).find((event) => event.id === 30)!
+    expect(completed.quantity).toEqual({ kind: 'unknown' })
+    expect(completed.blocked).toEqual([])
+  })
+})
+
+describe('contract receipt sequences', () => {
+  it('reads receipt_sequence from inputs.result for contract receipts', () => {
+    const events = readScheduledWork(
+      loadFixture().world,
+      NO_LABELS,
+      loadFixture().events,
+    ).events
+
+    expect(eventById(events, 5).receiptSequence).toBe(3)
+    expect(eventById(events, 16).receiptSequence).toBe(5)
+    // Production receipts keep the field at the top level of `inputs`.
+    expect(eventById(events, 4).receiptSequence).toBe(3)
+    // The raw JSON stays available for inspection.
+    expect(eventById(events, 5).raw).toMatchObject({
+      inputs: { result: { receipt_sequence: 3 } },
+    })
+  })
+})
+
+describe('causal parent resolution', () => {
+  it('resolves a real command_applied parent outside the scheduled-work list', () => {
+    const fixture = loadMaintenanceFixture()
+    const event = readScheduledWorkEvents(fixture.events).find((entry) => entry.id === 63)!
+    expect(event.causedBy).toEqual([30, 62])
+
+    const parent = resolveCausalParent(fixture.events, 62)
+    expect(parent.status).toBe('external')
+    if (parent.status !== 'external') return
+    expect(parent.event.id).toBe(62)
+    expect(parent.event.rawKind).toBe('command_applied')
+    expect(parent.event.ruleId).toBe('runtime.command.apply.v1')
+    expect(parent.event.knownKind).toBe(false)
+    // The resupply is the causal parent; the scheduled production event is not
+    // filtered away just because its parent is not listed.
+    expect(event.id).toBe(63)
+  })
+
+  it('marks a parent that is not in the supplied events as missing', () => {
+    const fixture = loadMaintenanceFixture()
+    expect(resolveCausalParent(fixture.events, 999_999)).toEqual({ status: 'missing' })
+  })
+})
+
+describe('justice events (projection unit test, minimal event literal)', () => {
+  /**
+   * There is no justice runtime fixture yet, so this is deliberately a minimal
+   * wire-shaped literal, not recorded output. It exercises the generic
+   * `justice_<kind>_applied` / `justice_<kind>_rejected` projection only.
+   */
+  const justiceEvents = [
+    {
+      id: 200,
+      kind: 'justice_record_finding_applied',
+      rule_id: 'world.justice.v1',
+      tick: 6,
+      message: 'Scheduled justice record_finding case-1',
+      actor: null,
+      inputs: {
+        schedule_id: 'case-1',
+        input_id: 'justice:record_finding:case-1:6',
+        due: 6,
+        result: true,
+      },
+      reason_code: 'applied',
+      caused_by: [],
+      effects: [],
+    },
+    {
+      id: 201,
+      kind: 'justice_execute_order_rejected',
+      rule_id: 'world.justice.v1',
+      tick: 7,
+      message: 'Scheduled justice execute_order order-1',
+      actor: null,
+      inputs: {
+        schedule_id: 'order-1',
+        input_id: 'justice:execute_order:order-1:7',
+        due: 7,
+        result: { error: 'DomainRejected(NotAuthorized)' },
+      },
+      reason_code: 'domain_rejected',
+      caused_by: [200],
+      effects: [],
+    },
+  ]
+
+  it('projects justice_<kind>_applied and justice_<kind>_rejected as known kinds', () => {
+    const events = readScheduledWorkEvents(justiceEvents)
+    expect(events.map((event) => event.rawKind)).toEqual([
+      'justice_record_finding_applied',
+      'justice_execute_order_rejected',
+    ])
+    expect(events.every((event) => event.knownKind)).toBe(true)
+    expect(events.every((event) => event.ruleId === 'world.justice.v1')).toBe(true)
+  })
+
+  it('keeps kind, schedule_id, input_id, due and the result or error legible', () => {
+    const events = readScheduledWorkEvents(justiceEvents)
+    const applied = eventById(events, 200)
+    expect(applied.justiceKind).toBe('record_finding')
+    expect(applied.justiceOutcome).toBe('applied')
+    expect(applied.scheduleId).toBe('case-1')
+    expect(applied.inputId).toBe('justice:record_finding:case-1:6')
+    expect(applied.due).toBe(6)
+    expect(applied.rawResult).toBe(true)
+    expect(applied.resultError).toBeNull()
+
+    const rejected = eventById(events, 201)
+    expect(rejected.justiceKind).toBe('execute_order')
+    expect(rejected.justiceOutcome).toBe('rejected')
+    expect(rejected.scheduleId).toBe('order-1')
+    expect(rejected.inputId).toBe('justice:execute_order:order-1:7')
+    expect(rejected.due).toBe(7)
+    expect(rejected.resultError).toBe('DomainRejected(NotAuthorized)')
+    expect(rejected.causedBy).toEqual([200])
   })
 })

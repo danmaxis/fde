@@ -14,6 +14,8 @@ import { computed, ref } from 'vue'
 import { labelCase, quantityText } from '../format'
 import {
   readScheduledWork,
+  resolveCausalParent,
+  type CausalParentResolution,
   type BlockedReasonView,
   type ContractView,
   type ProductionOutcome,
@@ -47,6 +49,12 @@ const scale = computed(() => props.quantityScale)
 
 const selectedEventIndex = ref<number | null>(null)
 const openReceipt = ref<number | null>(null)
+/**
+ * A causal parent that exists in the supplied events but outside this filtered
+ * list (a host `command_applied` resupply, for example). It is still selectable
+ * and published through the same `select-event` flow.
+ */
+const externalSelection = ref<ScheduledWorkEventView | null>(null)
 
 const outcomeLabel: Record<ProductionOutcome, string> = {
   registered: 'Registered',
@@ -71,15 +79,93 @@ function selectEvent(index: number): void {
 /** Apply a selection and publish it, so a host can reuse its inspector flow. */
 function setSelection(index: number | null): void {
   selectedEventIndex.value = index
+  externalSelection.value = null
   if (index === null) return
   const selected = view.value.events[index]
   if (selected) emit('select-event', selected)
 }
 
-/** Follow a recorded `caused_by` link to the parent event, when it is listed. */
-function selectEventById(id: number): void {
-  const index = view.value.events.findIndex((event) => event.id === id)
-  if (index >= 0) setSelection(index)
+/**
+ * Resolve every `caused_by` id against the complete event set supplied to the
+ * panel, not only the filtered scheduled-work list. Resolution is recorded
+ * evidence: a parent is either listed (`scheduled`), present under another rule
+ * (`external`) or absent from the supplied window (`missing`).
+ */
+const causalIndex = computed<ReadonlyMap<number, CausalParentResolution>>(() => {
+  const map = new Map<number, CausalParentResolution>()
+  for (const event of view.value.events) {
+    for (const id of event.causedBy) {
+      if (!map.has(id)) map.set(id, resolveCausalParent(props.events, id))
+    }
+  }
+  return map
+})
+
+function parentOf(id: number): CausalParentResolution | undefined {
+  return causalIndex.value.get(id)
+}
+
+function isSelectableParent(id: number): boolean {
+  const parent = parentOf(id)
+  return parent !== undefined && parent.status !== 'missing'
+}
+
+function selectExternal(event: ScheduledWorkEventView): void {
+  selectedEventIndex.value = null
+  externalSelection.value = event
+  emit('select-event', event)
+}
+
+/** Follow a recorded causal link; a missing parent is never a live button. */
+function followCausalParent(id: number): void {
+  const parent = parentOf(id)
+  if (parent === undefined || parent.status === 'missing') return
+  if (parent.status === 'scheduled') setSelection(parent.index)
+  else selectExternal(parent.event)
+}
+
+/**
+ * The maintenance event that granted or denied a production run, when the
+ * production event records one as a causal parent.
+ */
+function maintenanceParent(event: ScheduledWorkEventView): ScheduledWorkEventView | null {
+  for (const id of event.causedBy) {
+    const parent = parentOf(id)
+    if (parent && parent.status !== 'missing' && parent.event.rawKind.startsWith('maintenance_')) {
+      return parent.event
+    }
+  }
+  return null
+}
+
+interface MaintenanceLinkView {
+  readonly id: number
+  readonly label: string
+  readonly selectable: boolean
+}
+
+function maintenanceLinks(event: ScheduledWorkEventView): readonly MaintenanceLinkView[] {
+  const parent = maintenanceParent(event)
+  if (parent === null || parent.id === null) return []
+  return [
+    {
+      id: parent.id,
+      label: `${parent.scheduleId ?? 'schedule'} · ${labelCase(parent.rawKind)}`,
+      selectable: isSelectableParent(parent.id),
+    },
+  ]
+}
+
+function isMaintenance(event: ScheduledWorkEventView): boolean {
+  return event.kind === 'maintenance_completed' || event.kind === 'maintenance_blocked'
+}
+
+/** Justice result or error, verbatim. Nothing is summarised into a verdict. */
+function justiceResultText(event: ScheduledWorkEventView): string {
+  if (event.justiceOutcome === 'rejected') return event.resultError ?? 'rejected with no error recorded'
+  if (event.rawResult === null || event.rawResult === undefined) return 'no result recorded'
+  if (typeof event.rawResult === 'string') return event.rawResult
+  return JSON.stringify(event.rawResult)
 }
 
 function eventKey(event: ScheduledWorkEventView, index: number): string {
@@ -238,9 +324,9 @@ function reasonState(reason: BlockedReasonView): string {
     <div class="group" aria-labelledby="scheduled-events-heading">
       <h3 id="scheduled-events-heading">Scheduled-work events</h3>
       <p class="hint">
-        Only events recorded under <span class="mono">world.production.v1</span> or
-        <span class="mono">world.contracts.v1</span>. Select one to inspect its recorded cause and
-        causal links; nothing is inferred.
+        Only events recorded under <span class="mono">world.production.v1</span>,
+        <span class="mono">world.contracts.v1</span> or <span class="mono">world.justice.v1</span>.
+        Select one to inspect its recorded cause and causal links; nothing is inferred.
       </p>
       <ul v-if="view.events.length > 0" class="rows events" role="list">
         <li v-for="(event, index) in view.events" :key="eventKey(event, index)">
@@ -255,11 +341,119 @@ function reasonState(reason: BlockedReasonView): string {
             <span class="row__title">
               <span class="mono muted">tick {{ event.tick ?? '—' }}</span>
               <span>{{ labelCase(event.rawKind) }}</span>
+              <span
+                v-if="isMaintenance(event) && event.resultOutcome !== null"
+                class="row__status"
+                :data-status="event.resultOutcome"
+              >
+                {{ labelCase(event.resultOutcome) }}
+              </span>
+              <span
+                v-if="event.justiceOutcome !== null"
+                class="row__status"
+                :data-status="event.justiceOutcome"
+              >
+                {{ labelCase(event.justiceOutcome) }}
+              </span>
               <span v-if="!event.knownKind" class="flag flag--warn">unrecognised kind</span>
             </span>
             <span class="row__line">{{ event.message ?? 'No message recorded.' }}</span>
             <span class="row__line mono muted">{{ event.ruleId }}</span>
           </button>
+
+          <dl v-if="isMaintenance(event)" class="facts event-facts">
+            <div>
+              <dt>Maintenance schedule</dt>
+              <dd class="mono">{{ event.scheduleId ?? '—' }}</dd>
+            </div>
+            <div>
+              <dt>Covers</dt>
+              <dd class="mono">{{ event.covers.length > 0 ? event.covers.join(', ') : '—' }}</dd>
+            </div>
+            <div>
+              <dt>Account</dt>
+              <dd class="mono">{{ event.accountId ?? '—' }}</dd>
+            </div>
+            <div>
+              <dt>Resource</dt>
+              <dd class="mono">{{ event.resourceId ?? '—' }}</dd>
+            </div>
+            <div>
+              <dt>Quantity</dt>
+              <dd class="mono">{{ quantityText(event.quantity, scale) }}</dd>
+            </div>
+            <div>
+              <dt>Result</dt>
+              <dd class="mono">{{ event.resultOutcome ?? '—' }}</dd>
+            </div>
+          </dl>
+
+          <dl v-if="event.justiceKind !== null" class="facts event-facts">
+            <div>
+              <dt>Justice kind</dt>
+              <dd class="mono">{{ event.justiceKind }}</dd>
+            </div>
+            <div>
+              <dt>Outcome</dt>
+              <dd class="mono">{{ event.justiceOutcome ?? '—' }}</dd>
+            </div>
+            <div>
+              <dt>Schedule</dt>
+              <dd class="mono">{{ event.scheduleId ?? '—' }}</dd>
+            </div>
+            <div>
+              <dt>Input</dt>
+              <dd class="mono">{{ event.inputId ?? '—' }}</dd>
+            </div>
+            <div>
+              <dt>Due tick</dt>
+              <dd class="mono">{{ event.due ?? '—' }}</dd>
+            </div>
+            <div>
+              <dt>{{ event.justiceOutcome === 'rejected' ? 'Error' : 'Result' }}</dt>
+              <dd class="mono">{{ justiceResultText(event) }}</dd>
+            </div>
+          </dl>
+
+          <p v-for="link in maintenanceLinks(event)" :key="`maintenance-${link.id}`" class="causal">
+            <span class="causal__label">Maintenance</span>
+            <button
+              v-if="link.selectable"
+              type="button"
+              class="causal__link mono"
+              @click="followCausalParent(link.id)"
+            >
+              {{ link.label }}
+            </button>
+            <span v-else class="causal__missing mono">
+              {{ link.label }} · not in the supplied event window
+            </span>
+          </p>
+
+          <p class="causal">
+            <span class="causal__label">Caused by</span>
+            <template v-if="event.causedBy.length > 0">
+              <template v-for="causeId in event.causedBy" :key="`cause-${causeId}`">
+                <button
+                  v-if="isSelectableParent(causeId)"
+                  type="button"
+                  class="causal__link mono"
+                  :data-causal-status="parentOf(causeId)?.status"
+                  @click="followCausalParent(causeId)"
+                >
+                  event {{ causeId }}
+                </button>
+                <span
+                  v-else
+                  class="causal__missing mono"
+                  :data-causal-status="parentOf(causeId)?.status ?? 'missing'"
+                >
+                  event {{ causeId }} · not in the supplied event window
+                </span>
+              </template>
+            </template>
+            <span v-else class="muted">No causal link recorded for this event.</span>
+          </p>
 
           <ul v-if="event.blocked.length > 0" class="reasons" role="list">
             <li v-for="(reason, reasonIndex) in event.blocked" :key="`${reason.tag}-${reasonIndex}`">
@@ -317,22 +511,6 @@ function reasonState(reason: BlockedReasonView): string {
               </div>
             </dl>
 
-            <p class="causal">
-              <span class="causal__label">Caused by</span>
-              <template v-if="event.causedBy.length > 0">
-                <button
-                  v-for="causeId in event.causedBy"
-                  :key="`cause-${causeId}`"
-                  type="button"
-                  class="causal__link mono"
-                  @click="selectEventById(causeId)"
-                >
-                  event {{ causeId }}
-                </button>
-              </template>
-              <span v-else class="muted">No causal link recorded for this event.</span>
-            </p>
-
             <p v-if="!event.knownKind" class="unknown-note">
               “{{ event.rawKind }}” is not a kind this viewer names; the record is shown as written.
             </p>
@@ -341,6 +519,19 @@ function reasonState(reason: BlockedReasonView): string {
           </div>
         </li>
       </ul>
+      <div v-if="externalSelection" class="json-block external" role="status">
+        <p class="row__title">
+          <span class="mono muted">tick {{ externalSelection.tick ?? '—' }}</span>
+          <span>{{ labelCase(externalSelection.rawKind) }}</span>
+          <span class="flag">outside this list</span>
+        </p>
+        <p class="hint">
+          Causal parent event {{ externalSelection.id ?? '—' }} is recorded under
+          <span class="mono">{{ externalSelection.ruleId }}</span>, not under a scheduled-work rule. It
+          is shown as recorded; no outcome is inferred from it.
+        </p>
+        <pre class="json mono">{{ JSON.stringify(externalSelection.raw, null, 2) }}</pre>
+      </div>
       <p v-else class="empty" role="status">
         No scheduled-work events are recorded in this snapshot. The view does not claim this is the
         complete runtime history.
@@ -473,7 +664,8 @@ h3 {
 
 .row__status[data-status='active'],
 .row__status[data-status='completed'],
-.row__status[data-status='registered'] {
+.row__status[data-status='registered'],
+.row__status[data-status='applied'] {
   color: var(--ok-400);
   border-color: rgba(111, 202, 143, 0.35);
 }
@@ -485,7 +677,8 @@ h3 {
 }
 
 .row__status[data-status='failed'],
-.row__status[data-status='cancelled'] {
+.row__status[data-status='cancelled'],
+.row__status[data-status='rejected'] {
   color: var(--danger-300);
   border-color: rgba(226, 99, 95, 0.45);
 }
@@ -576,6 +769,24 @@ h3 {
   background: var(--navy-750);
   color: var(--teal-300);
   cursor: pointer;
+}
+
+/* A parent absent from the supplied event window: visibly not a control. */
+.causal__missing {
+  font-size: 0.72rem;
+  padding: 0.05rem 0.35rem;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius-sm);
+  color: var(--ink-muted);
+  cursor: default;
+}
+
+.event-facts {
+  margin-top: 0.1rem;
+}
+
+.external {
+  border-style: dashed;
 }
 
 .flag {

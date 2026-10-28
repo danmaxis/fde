@@ -750,7 +750,11 @@ export function readShipments(frame: Frame, document: ReplayDocument): readonly 
 // ---------------------------------------------------------------------------
 
 /** Rule ids whose events belong to the scheduled-work view. */
-export const SCHEDULED_WORK_RULES = ['world.production.v1', 'world.contracts.v1'] as const
+export const SCHEDULED_WORK_RULES = [
+  'world.production.v1',
+  'world.contracts.v1',
+  'world.justice.v1',
+] as const
 
 export const PRODUCTION_OUTCOMES = ['registered', 'completed', 'blocked'] as const
 export type ProductionOutcome = (typeof PRODUCTION_OUTCOMES)[number] | 'unknown'
@@ -758,12 +762,40 @@ export type ProductionOutcome = (typeof PRODUCTION_OUTCOMES)[number] | 'unknown'
 export const SCHEDULED_WORK_EVENT_KINDS = [
   'production_completed',
   'production_blocked',
+  'maintenance_completed',
+  'maintenance_blocked',
   'contract_period_settled',
   'contract_period_arrears',
   'contract_period_rejected',
   'contract_failed',
 ] as const
-export type ScheduledWorkEventKind = (typeof SCHEDULED_WORK_EVENT_KINDS)[number]
+/**
+ * Justice events are derived from the host-resolved command slug, so the set is
+ * open (`justice_<kind>_applied` / `justice_<kind>_rejected`). Naming the
+ * prefix pair keeps an unknown future slug legible without enumerating every
+ * host command.
+ */
+export type JusticeEventKind =
+  | `justice_${string}_applied`
+  | `justice_${string}_rejected`
+export type ScheduledWorkEventKind =
+  | (typeof SCHEDULED_WORK_EVENT_KINDS)[number]
+  | JusticeEventKind
+
+function parseJusticeKind(
+  rawKind: string,
+): { readonly kind: string; readonly outcome: 'applied' | 'rejected' } | null {
+  if (!rawKind.startsWith('justice_')) return null
+  if (rawKind.endsWith('_applied')) {
+    const kind = rawKind.slice('justice_'.length, rawKind.length - '_applied'.length)
+    return kind.length > 0 ? { kind, outcome: 'applied' } : null
+  }
+  if (rawKind.endsWith('_rejected')) {
+    const kind = rawKind.slice('justice_'.length, rawKind.length - '_rejected'.length)
+    return kind.length > 0 ? { kind, outcome: 'rejected' } : null
+  }
+  return null
+}
 
 /**
  * One recorded blocking reason, kept verbatim. `unknown`, `unsupported`,
@@ -847,6 +879,45 @@ function readBlockedReason(raw: unknown): BlockedReasonView[] {
 
 export function readBlockedReasons(raw: unknown): readonly BlockedReasonView[] {
   return asArray(raw).flatMap(readBlockedReason)
+}
+
+/**
+ * Quantity fields the runtime writes on a typed maintenance block reason
+ * (`insufficient_stock { resource, needed, available }`). Kept separate from the
+ * production bottleneck fields so neither shape is guessed from the other.
+ */
+const MAINTENANCE_REASON_QUANTITY_FIELDS = ['needed', 'available', 'remaining'] as const
+
+/**
+ * Read one typed maintenance reason (`{"kind": "insufficient_stock", ...}`)
+ * verbatim. The reason kind stays the tag *and* the state, so it is visibly
+ * distinct from `unknown`, `unsupported`, `temporarily_unavailable` and
+ * `denied`; its quantities stay scaled values for the canonical formatter.
+ */
+function readMaintenanceReason(raw: unknown): readonly BlockedReasonView[] {
+  if (raw === null || raw === undefined) return []
+  const record = asRecord(raw)
+  if (!record) return readBlockedReason(raw)
+  const kind = asString(record.kind)
+  if (kind === null) {
+    // Not the typed shape: project the recorded tagged reasons as written.
+    return readBlockedReason(raw)
+  }
+  const quantities = MAINTENANCE_REASON_QUANTITY_FIELDS.filter((field) => field in record).map(
+    (field) => ({ field, value: readScaledQuantity(record[field]) }),
+  )
+  const detail = record.detail
+  const label = quantities.length > 0 || detail === undefined ? kind : `${kind}: ${verbatimText(detail)}`
+  return [
+    {
+      tag: kind,
+      state: kind,
+      label,
+      resourceId: asCount(record.resource),
+      quantities,
+      raw,
+    },
+  ]
 }
 
 function readOutcome(raw: unknown): {
@@ -979,61 +1050,154 @@ export interface ScheduledWorkEventView {
   readonly receiptSequence: number | null
   readonly cause: string | null
   readonly blocked: readonly BlockedReasonView[]
+  /** Production schedules this maintenance job covers; empty for other kinds. */
+  readonly covers: readonly string[]
+  /** Maintenance debit account, when the event records one. */
+  readonly accountId: number | null
+  /** Maintenance resource, when the event records one. */
+  readonly resourceId: number | null
+  /** Maintenance quantity as a scaled value; unknown when not recorded. */
+  readonly quantity: ScaledValue
+  /** `inputs.result.outcome` verbatim, e.g. `completed` / `blocked` / `applied`. */
+  readonly resultOutcome: string | null
+  /** Recorded justice slug (`record_finding`), or null for non-justice events. */
+  readonly justiceKind: string | null
+  readonly justiceOutcome: 'applied' | 'rejected' | null
+  /** Tick a host-resolved justice input was due (recorded), else null. */
+  readonly due: number | null
+  /** `inputs.result` verbatim, for the inspector; null when not recorded. */
+  readonly rawResult: unknown
+  /** Verbatim error text on a rejected justice input, else null. */
+  readonly resultError: string | null
   readonly causedBy: readonly number[]
   readonly effectCount: number
   readonly raw: unknown
 }
 
 /**
- * Project events recorded under the scheduled-work rules. An unrecognised
- * future kind is still projected (with `kind: 'unknown'` and the recorded
- * `rawKind`), so a newer runtime never blanks the list or throws.
+ * Project one recorded event into the scheduled-work view shape, without
+ * filtering by rule. An unrecognised future kind is still projected (with
+ * `kind: 'unknown'` and the recorded `rawKind`), so a newer runtime never
+ * blanks the list or throws. Returns null for entries that are not events
+ * (no `rule_id`).
  */
-export function readScheduledWorkEvents(events: unknown): readonly ScheduledWorkEventView[] {
-  const views: ScheduledWorkEventView[] = []
-  for (const entry of asArray(events)) {
-    const event = asRecord(entry)
-    if (!event) continue
-    const ruleId = asString(event.rule_id)
-    if (ruleId === null || !(SCHEDULED_WORK_RULES as readonly string[]).includes(ruleId)) continue
+export function readEventView(raw: unknown): ScheduledWorkEventView | null {
+  const event = asRecord(raw)
+  if (!event) return null
+  const ruleId = asString(event.rule_id)
+  if (ruleId === null) return null
 
-    const rawKind = asString(event.kind) ?? 'unknown'
-    const knownKind = (SCHEDULED_WORK_EVENT_KINDS as readonly string[]).includes(rawKind)
-    const inputs = asRecord(event.inputs)
-    const outcome = inputs ? readOutcome(inputs.outcome) : null
-    const blocked =
-      outcome && outcome.outcome === 'blocked'
+  const rawKind = asString(event.kind) ?? 'unknown'
+  const justice = parseJusticeKind(rawKind)
+  const knownKind =
+    (SCHEDULED_WORK_EVENT_KINDS as readonly string[]).includes(rawKind) || justice !== null
+  const inputs = asRecord(event.inputs)
+  const result = inputs ? asRecord(inputs.result) : null
+  const resultErrorRaw = result ? result.error : undefined
+  const outcome = inputs ? readOutcome(inputs.outcome) : null
+
+  // Maintenance job results stay typed: `insufficient_stock` (and friends) are
+  // read verbatim, never folded into the production availability vocabulary.
+  const blocked =
+    rawKind === 'maintenance_blocked'
+      ? readMaintenanceReason(result?.reason)
+      : outcome && outcome.outcome === 'blocked'
         ? outcome.blocked
         : inputs && Array.isArray(inputs.blocked)
           ? readBlockedReasons(inputs.blocked)
           : []
 
-    views.push({
-      id: asCount(event.id),
-      tick: asCount(event.tick),
-      kind: knownKind ? (rawKind as ScheduledWorkEventKind) : 'unknown',
-      rawKind,
-      knownKind,
-      ruleId,
-      message: asString(event.message),
-      reasonCode: asString(event.reason_code),
-      contractId: inputs ? asCount(inputs.contract) : null,
-      shipmentId: inputs ? asCount(inputs.shipment) : null,
-      period: inputs ? asCount(inputs.period) : null,
-      scheduleId: inputs ? asString(inputs.schedule_id) : null,
-      inputId: inputs ? asString(inputs.input_id) : null,
-      receiptSequence: inputs ? asCount(inputs.receipt_sequence) : null,
-      cause: inputs ? asString(inputs.cause) : null,
-      blocked,
-      causedBy: asArray(event.caused_by).flatMap((raw) => {
-        const causeId = asCount(raw)
-        return causeId === null ? [] : [causeId]
-      }),
-      effectCount: asArray(event.effects).length,
-      raw: event,
-    })
+  // Production events write `receipt_sequence` at the top level of `inputs`;
+  // contract receipts nest it under `inputs.result`.
+  const receiptSequence =
+    inputs === null
+      ? null
+      : asCount(inputs.receipt_sequence) ?? (result ? asCount(result.receipt_sequence) : null)
+
+  return {
+    id: asCount(event.id),
+    tick: asCount(event.tick),
+    kind: knownKind ? (rawKind as ScheduledWorkEventKind) : 'unknown',
+    rawKind,
+    knownKind,
+    ruleId,
+    message: asString(event.message),
+    reasonCode: asString(event.reason_code),
+    contractId: inputs ? asCount(inputs.contract) : null,
+    shipmentId: inputs ? asCount(inputs.shipment) : null,
+    period: inputs ? asCount(inputs.period) : null,
+    scheduleId: inputs ? asString(inputs.schedule_id) : null,
+    inputId: inputs ? asString(inputs.input_id) : null,
+    receiptSequence,
+    cause: inputs ? asString(inputs.cause) : null,
+    blocked,
+    covers: inputs ? asArray(inputs.covers).flatMap((entry) => {
+      const cover = asString(entry)
+      return cover === null ? [] : [cover]
+    }) : [],
+    accountId: inputs ? asCount(inputs.account) : null,
+    resourceId: inputs ? asCount(inputs.resource) : null,
+    quantity: inputs ? readScaledQuantity(inputs.quantity) : UNKNOWN,
+    resultOutcome: result ? asString(result.outcome) : null,
+    justiceKind: justice ? justice.kind : null,
+    justiceOutcome: justice ? justice.outcome : null,
+    due: inputs ? asCount(inputs.due) : null,
+    rawResult: inputs ? (inputs.result ?? null) : null,
+    resultError:
+      resultErrorRaw === undefined
+        ? null
+        : typeof resultErrorRaw === 'string'
+          ? resultErrorRaw
+          : verbatimText(resultErrorRaw),
+    causedBy: asArray(event.caused_by).flatMap((rawCause) => {
+      const causeId = asCount(rawCause)
+      return causeId === null ? [] : [causeId]
+    }),
+    effectCount: asArray(event.effects).length,
+    raw: event,
+  }
+}
+
+/** Project only the events recorded under the scheduled-work rules. */
+export function readScheduledWorkEvents(events: unknown): readonly ScheduledWorkEventView[] {
+  const views: ScheduledWorkEventView[] = []
+  for (const entry of asArray(events)) {
+    const view = readEventView(entry)
+    if (view === null || !(SCHEDULED_WORK_RULES as readonly string[]).includes(view.ruleId)) {
+      continue
+    }
+    views.push(view)
   }
   return views
+}
+
+/**
+ * Resolution of a recorded `caused_by` parent against the complete event set
+ * supplied to the panel. `scheduled` means the parent is itself listed in the
+ * scheduled-work view; `external` means it exists in the supplied window under
+ * another rule (a host command, for example); `missing` means the supplied
+ * events do not contain it, so the panel must not offer a dead button.
+ */
+export type CausalParentResolution =
+  | {
+      readonly status: 'scheduled'
+      readonly index: number
+      readonly event: ScheduledWorkEventView
+    }
+  | { readonly status: 'external'; readonly event: ScheduledWorkEventView }
+  | { readonly status: 'missing' }
+
+export function resolveCausalParent(events: unknown, id: number): CausalParentResolution {
+  const scheduled = readScheduledWorkEvents(events)
+  const index = scheduled.findIndex((event) => event.id === id)
+  if (index >= 0) {
+    return { status: 'scheduled', index, event: scheduled[index]! }
+  }
+  for (const entry of asArray(events)) {
+    const view = readEventView(entry)
+    if (view !== null && view.id === id) return { status: 'external', event: view }
+  }
+  return { status: 'missing' }
 }
 
 export interface ScheduledWorkView {
