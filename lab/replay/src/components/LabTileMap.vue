@@ -1,0 +1,126 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { isRecord } from '../model/live'
+import { placedPeople, regionalPeople, terrains, type TileWorld } from '../model/tileWorld'
+
+const props = defineProps<{ map: TileWorld; world: Record<string, unknown> }>()
+const container = ref<HTMLDivElement>()
+const mode = ref<'world' | 'quadrant'>('world')
+const region = ref(1)
+const selected = ref<string | null>(null)
+const error = ref<string | null>(null)
+const people = computed(() => placedPeople(props.map, props.world))
+const knownPeople = computed(() => regionalPeople(props.map, props.world))
+const totalPeople = computed(() => isRecord(props.world.people) ? Object.keys(props.world.people).length : undefined)
+const validRegion = computed(() => Number.isSafeInteger(region.value) && region.value >= 1 && region.value <= props.map.cells.length)
+const selectedPerson = computed(() => selected.value && isRecord(props.world.people) ? props.world.people[selected.value] : undefined)
+let game: import('phaser').Game | undefined
+let repaint: (() => void) | undefined
+let disposed = false
+
+watch(() => [props.map, props.world, mode.value, region.value], () => repaint?.())
+onUnmounted(() => { disposed = true; game?.destroy(true); repaint = undefined })
+onMounted(async () => {
+  try {
+    const Phaser = (await import('phaser')).default
+    if (disposed || !container.value) return
+    const colors = [0x7c9b64, 0x385e46, 0x898b92, 0x356d98, 0xb7a46e, 0x787984]
+    class MapScene extends Phaser.Scene {
+      private tilemap?: import('phaser').Tilemaps.Tilemap
+      private viewKey = ''
+      create() {
+        const texture = this.textures.createCanvas('lab-terrain', 16 * colors.length, 16)
+        if (!texture) throw new Error('Cannot create laboratory tile palette')
+        const context = texture.getContext()
+        colors.forEach((color, index) => {
+          context.fillStyle = `#${color.toString(16).padStart(6, '0')}`
+          context.fillRect(index * 16, 0, 16, 16)
+          context.strokeStyle = '#ffffff20'
+          context.strokeRect(index * 16 + 0.5, 0.5, 15, 15)
+        })
+        texture.refresh()
+        repaint = () => this.paint()
+        this.input.on('pointerdown', (pointer: { worldX: number; worldY: number }) => {
+          if (mode.value !== 'world') return
+          const x = Math.floor(pointer.worldX / 16)
+          const y = Math.floor(pointer.worldY / 16)
+          if (x >= 0 && y >= 0 && x < props.map.width && y < props.map.height) {
+            region.value = y * props.map.width + x + 1
+            mode.value = 'quadrant'
+          }
+        })
+        this.input.on('wheel', (_pointer: unknown, _objects: unknown, _dx: number, dy: number) => {
+          this.cameras.main.setZoom(Phaser.Math.Clamp(this.cameras.main.zoom * (dy > 0 ? 0.9 : 1.1), 0.25, 5))
+        })
+        this.paint()
+      }
+      paint() {
+        if (disposed || !validRegion.value) return
+        this.tilemap?.destroy()
+        this.children.removeAll(true)
+        const width = mode.value === 'world' ? props.map.width : props.map.quadrant_size
+        const height = mode.value === 'world' ? props.map.height : props.map.quadrant_size
+        const data = Array.from({ length: height }, (_, y) => Array.from({ length: width }, (_, x) =>
+          terrains.indexOf(mode.value === 'world' ? props.map.cells[y * width + x]! : props.map.cells[region.value - 1]!)))
+        this.tilemap = this.make.tilemap({ data, tileWidth: 16, tileHeight: 16 })
+        const tileset = this.tilemap.addTilesetImage('lab-terrain', 'lab-terrain', 16, 16, 0, 0, 0)
+        if (!tileset) throw new Error('Cannot construct laboratory tileset')
+        this.tilemap.createLayer(0, tileset, 0, 0)
+        const key = `${mode.value}:${width}:${height}:${region.value}`
+        if (key !== this.viewKey) {
+          this.cameras.main.setZoom(Math.min(640 / (width * 16), 480 / (height * 16)) * 0.94)
+          this.cameras.main.centerOn(width * 8, height * 8)
+          this.viewKey = key
+        }
+        for (const facility of props.map.facilities) {
+          if (mode.value === 'quadrant' && facility.region !== region.value) continue
+          const x = mode.value === 'world' ? ((facility.region - 1) % props.map.width) * 16 + 8 : facility.x * 16 + 8
+          const y = mode.value === 'world' ? Math.floor((facility.region - 1) / props.map.width) * 16 + 8 : facility.y * 16 + 8
+          this.add.rectangle(x, y, 12, 12, 0xddd4ba).setStrokeStyle(2, 0x273345)
+          if (mode.value === 'quadrant') this.add.text(x + 8, y - 8, facility.kind, { fontSize: '11px', color: '#ffffff', backgroundColor: '#152132' })
+        }
+        for (const person of mode.value === 'world' ? knownPeople.value : people.value) {
+          if (mode.value === 'quadrant' && person.region !== region.value) continue
+          const local = person as typeof person & { x?: number; y?: number }
+          if (mode.value === 'quadrant' && (local.x === undefined || local.y === undefined)) continue
+          const x = mode.value === 'world' ? ((person.region - 1) % props.map.width) * 16 + 8 : local.x! * 16 + 8
+          const y = mode.value === 'world' ? Math.floor((person.region - 1) / props.map.width) * 16 + 8 : local.y! * 16 + 8
+          const color = person.membership === null ? 0xeeeeee : typeof person.membership === 'number' ? colors[person.membership % colors.length]! : 0xaaaaaa
+          const marker = this.add.circle(x, y, 4, color).setStrokeStyle(person.detained ? 2 : 1, person.dead ? 0xe2635f : 0x101c2d)
+          marker.setInteractive().on('pointerdown', () => { selected.value = person.id })
+          if (mode.value === 'quadrant') this.add.text(x + 5, y - 5, `${person.dead ? 'X' : person.detained ? 'D' : person.membership === null ? 'I' : ''}${person.id}`, { fontSize: '9px', color: '#ffffff', backgroundColor: '#101c2d' })
+        }
+      }
+    }
+    game = new Phaser.Game({
+      type: Phaser.CANVAS, width: 640, height: 480, parent: container.value,
+      backgroundColor: '#101c2d', pixelArt: true, banner: false,
+      scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH },
+      fps: { target: 30 }, scene: MapScene,
+    })
+  } catch (cause) { error.value = cause instanceof Error ? cause.message : String(cause) }
+})
+</script>
+
+<template>
+  <section aria-labelledby="tile-map-title">
+    <h2 id="tile-map-title">Laboratory tile maps</h2>
+    <p>{{ map.width }}×{{ map.height }} world · {{ map.quadrant_size }}×{{ map.quadrant_size }} quadrant · {{ map.source }}. Map navigation changes presentation only.</p>
+    <p>{{ knownPeople.length }} confirmed regional positions / {{ totalPeople ?? 'unknown' }} recorded people. The quadrant shows {{ people.length }} matching initial local placements; regional moves do not imply a local tile.</p>
+    <div class="controls">
+      <button @click="mode = 'world'">World map</button>
+      <button :disabled="!validRegion" @click="mode = 'quadrant'">Quadrant</button>
+      <label>Map region <input v-model.number="region" type="number" min="1" :max="map.cells.length" step="1"></label>
+      <span>{{ mode }} · region {{ region }} · wheel to zoom</span>
+    </div>
+    <p v-if="error" role="alert">Map renderer unavailable: {{ error }}</p>
+    <div ref="container" class="lab-map-canvas" role="img" :aria-label="`${mode} tile map, region ${region}`"></div>
+    <p>Terrain: plain · forest · mountain · river · rural · urban. Markers: I independent, D detained, X dead; membership colors retain separate status labels.</p>
+    <details v-if="selectedPerson"><summary>Person {{ selected }}</summary><pre>{{ JSON.stringify(selectedPerson, null, 2) }}</pre></details>
+  </section>
+</template>
+
+<style scoped>
+.lab-map-canvas { width: 100%; max-width: 800px; aspect-ratio: 4 / 3; background: #101c2d; overflow: hidden; }
+.lab-map-canvas :deep(canvas) { display: block; }
+</style>

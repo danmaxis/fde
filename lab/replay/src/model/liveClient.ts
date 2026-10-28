@@ -1,0 +1,232 @@
+import { boundedInteger, BrowserProfile, isRecord, parseLiveSnapshot, safeCount, type LiveSnapshot } from './live'
+
+export type Action = 'start' | 'pause' | 'step' | 'reset' | 'speed' | 'profiler' | 'profiler/reset'
+export interface StreamLike {
+  addEventListener(name: string, callback: (event: MessageEvent) => void): void
+  close(): void
+}
+interface ClientOptions {
+  readonly fetch: typeof fetch
+  readonly stream?: () => StreamLike
+  readonly requestId?: () => string
+  readonly changed?: () => void
+}
+
+/** Control-only nonce, independent of canonical state and unique across documents. */
+function requestId(): string {
+  try {
+    const crypto = globalThis.crypto
+    if (typeof crypto?.randomUUID === 'function') {
+      const uuid = crypto.randomUUID()
+      if (typeof uuid !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(uuid)) {
+        throw new Error('Invalid randomUUID result')
+      }
+      return `fde-${uuid}`
+    }
+    // getRandomValues is also available in insecure HTTP contexts, unlike randomUUID.
+    if (typeof crypto?.getRandomValues !== 'function') throw new Error('Secure randomness is unavailable')
+    const bytes = new Uint8Array(16)
+    crypto.getRandomValues(bytes)
+    return `fde-${Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')}`
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    throw new Error(`Cannot create secure request ID: ${detail}`)
+  }
+}
+
+function checkedRequestId(value: unknown): string {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(value)) {
+    throw new Error('Invalid request ID: expected 1–128 ASCII letters, digits, hyphens or underscores')
+  }
+  return value
+}
+
+export class LiveClient {
+  snapshot: LiveSnapshot | null = null
+  error: string | null = null
+  pending = false
+  loading = false
+  connected = false
+  streamConnected = false
+  readonly browser = new BrowserProfile()
+  private disposed = false
+  private generation = 0
+  private abort = new AbortController()
+  private fetching: Promise<void> | null = null
+  private dirty = false
+  private debounce: ReturnType<typeof setTimeout> | undefined
+  private poll: ReturnType<typeof setInterval> | undefined
+  private source: StreamLike | undefined
+  private readonly retired = new Set<string>()
+
+  constructor(private readonly options: ClientOptions) {}
+
+  get canControl(): boolean {
+    return !this.disposed && this.snapshot !== null && this.connected && !this.pending && !this.loading && this.error === null
+  }
+
+  private changed(): void { if (!this.disposed) this.options.changed?.() }
+
+  start(): void {
+    if (this.disposed || this.poll !== undefined) return
+    void this.refresh()
+    this.poll = setInterval(() => this.invalidate(), 2_000)
+    try {
+      this.source = this.options.stream?.()
+      this.source?.addEventListener('open', () => {
+        this.streamConnected = true
+        this.invalidate()
+        this.changed()
+      })
+      this.source?.addEventListener('error', () => {
+        this.streamConnected = false
+        this.connected = false
+        this.invalidate()
+        this.changed()
+      })
+      this.source?.addEventListener('state', (event) => {
+        try {
+          const raw: unknown = JSON.parse(event.data)
+          if (!isRecord(raw) || raw.schema_version !== 1 || typeof raw.instance_id !== 'string' ||
+            !raw.instance_id.trim() || !safeCount(raw.state_version)) throw new Error('Invalid SSE state notification')
+          // Every notification is an invalidation, including gaps/duplicates/restarts, never a delta.
+          this.invalidate()
+        } catch (error) {
+          this.error = error instanceof Error ? error.message : 'Invalid SSE notification'
+          this.invalidate()
+          this.changed()
+        }
+      })
+    } catch {
+      this.streamConnected = false // polling remains available without EventSource
+    }
+  }
+
+  private invalidate(): void {
+    if (this.disposed) return
+    this.dirty = true
+    if (this.fetching || this.pending || this.debounce !== undefined) return
+    this.debounce = setTimeout(() => {
+      this.debounce = undefined
+      if (this.disposed || this.pending || this.fetching) return
+      this.dirty = false
+      void this.refresh(false)
+    }, 100)
+  }
+
+  private accept(raw: unknown): void {
+    const parsed = parseLiveSnapshot(raw)
+    if (!parsed.ok) throw new Error(parsed.error)
+    const next = parsed.snapshot
+    if (this.retired.has(next.instance_id)) return
+    if (this.snapshot?.instance_id === next.instance_id && next.state_version < this.snapshot.state_version) return
+    if (this.snapshot?.instance_id === next.instance_id) {
+      if (next.tick < this.snapshot.tick) throw new Error('Tick moved backwards without a new instance')
+      if (next.state_version === this.snapshot.state_version &&
+        (next.tick !== this.snapshot.tick || next.state_hash !== this.snapshot.state_hash)) {
+        throw new Error('Contradictory canonical state for the same version')
+      }
+    }
+    if (this.snapshot && this.snapshot.instance_id !== next.instance_id) this.retired.add(this.snapshot.instance_id)
+    this.snapshot = next
+    this.browser.setEnabled(next.profiler.enabled)
+    this.connected = true
+  }
+
+  async refresh(clearError = true): Promise<void> {
+    if (this.disposed || this.pending) return
+    if (this.fetching) return this.fetching
+    if (clearError) this.error = null
+    this.loading = true
+    const generation = this.generation
+    this.changed()
+    this.fetching = (async () => {
+      try {
+        const fetching = this.browser.begin()
+        const response = await this.options.fetch('/api/v1/simulation/state', {
+          headers: { accept: 'application/json' }, signal: this.abort.signal, cache: 'no-store',
+        })
+        if (this.disposed || generation !== this.generation) return
+        this.browser.finish('fetch', fetching)
+        if (!response.ok) throw new Error(`Snapshot HTTP ${response.status}`)
+        const decoding = this.browser.begin()
+        const raw: unknown = await response.json()
+        if (this.disposed || generation !== this.generation) return
+        this.accept(raw)
+        this.browser.finish('decode', decoding)
+      } catch (error) {
+        if (this.disposed || generation !== this.generation) return
+        this.connected = false
+        this.error = error instanceof Error ? error.message : String(error)
+      } finally {
+        if (generation === this.generation) {
+          this.loading = false
+          this.fetching = null
+          this.changed()
+          if (this.dirty) this.invalidate()
+        }
+      }
+    })()
+    return this.fetching
+  }
+
+  async act(action: Action, fields: Record<string, unknown> = {}): Promise<void> {
+    if (!this.canControl || !this.snapshot) throw new Error('Controls unavailable while pending, disconnected or in error')
+    const keys = Object.keys(fields)
+    const expected = action === 'step' ? 'ticks' : action === 'reset' ? 'seed' :
+      action === 'speed' ? 'ticks_per_second' : action === 'profiler' ? 'enabled' : null
+    const resetFields = action === 'reset' && keys.includes('seed') && keys.every((key) => key === 'seed' || key === 'population')
+    if (!resetFields && (expected === null ? keys.length !== 0 : keys.length !== 1 || keys[0] !== expected)) throw new Error('Invalid control fields')
+    if (action === 'step' && (this.snapshot.running || !boundedInteger(fields.ticks, 1, 100))) throw new Error('Step requires paused state and 1–100 integer ticks')
+    if (action === 'reset' && !boundedInteger(fields.seed, 0, 0xffff_ffff)) throw new Error('Seed must be an integer in 0–4294967295')
+    if (action === 'reset' && keys.includes('population') && !boundedInteger(fields.population, 1, Number.MAX_SAFE_INTEGER)) throw new Error('Population must be a positive safe integer')
+    if (action === 'speed' && !boundedInteger(fields.ticks_per_second, 1, 20)) throw new Error('Speed must be an integer in 1–20 ticks/s')
+    if (action === 'profiler' && typeof fields.enabled !== 'boolean') throw new Error('Profiler enabled must be boolean')
+    const current = this.snapshot
+    const generation = this.generation
+    this.pending = true
+    this.changed()
+    let conflict = false
+    try {
+      const id = checkedRequestId(this.options.requestId ? this.options.requestId() : requestId())
+      const response = await this.options.fetch(`/api/v1/simulation/${action}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-FDE-Lab': '1' },
+        signal: this.abort.signal,
+        body: JSON.stringify({ schema_version: 1,
+          request_id: id,
+          expected_instance_id: current.instance_id, expected_state_version: current.state_version, ...fields }),
+      })
+      const raw: unknown = await response.json()
+      if (this.disposed || generation !== this.generation) return
+      if (!response.ok) {
+        conflict = response.status === 409
+        const detail = isRecord(raw) && isRecord(raw.error) && typeof raw.error.message === 'string'
+          ? `${String(raw.error.code)}: ${raw.error.message}` : `Control HTTP ${response.status}`
+        throw new Error(detail)
+      }
+      if (action === 'reset' && isRecord(raw) && raw.instance_id === current.instance_id) {
+        throw new Error('Reset must establish a new instance')
+      }
+      this.accept(raw)
+      if (action === 'profiler/reset') this.browser.reset()
+    } catch (error) {
+      if (this.disposed || generation !== this.generation) return
+      this.error = error instanceof Error ? error.message : String(error)
+    } finally {
+      this.pending = false
+      this.changed()
+    }
+    if (conflict) await this.refresh(false)
+    if (this.dirty) this.invalidate()
+  }
+
+  dispose(): void {
+    this.disposed = true
+    this.generation++
+    this.abort.abort()
+    this.source?.close()
+    clearInterval(this.poll)
+    clearTimeout(this.debounce)
+    this.browser.setEnabled(false)
+  }
+}

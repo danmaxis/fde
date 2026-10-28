@@ -1,0 +1,131 @@
+/* Restrained lab palette: deep navy ground, teal accent, amber caution.
+   No external fonts or CDNs; system stacks only. */
+
+:root {
+  color-scheme: dark;
+  --navy-900: #080f1a;
+  --navy-850: #0c1523;
+  --navy-800: #101c2d;
+  --navy-750: #142235;
+  --navy-700: #1a2c43;
+  --line: #22374f;
+  --line-soft: #1a2a3e;
+  --ink: #e7eef6;
+  --ink-soft: #b9c8d8;
+  --ink-muted: #8296ab;
+  --teal-300: #7de0d4;
+  --teal-400: #4fd1c5;
+  --teal-500: #2fb3a8;
+  --teal-700: #1c7c74;
+  --amber-300: #ffd58a;
+  --amber-400: #f7c05c;
+  --amber-600: #b8862f;
+  --danger-300: #ffadad;
+  --danger-500: #e2635f;
+  --ok-400: #6fca8f;
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --sans: "Inter", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+
+  --radius: 10px;
+  --radius-sm: 6px;
+  --focus-ring: 0 0 0 2px var(--navy-900), 0 0 0 4px var(--teal-400);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  min-height: 100%;
+}
+
+body {
+  background:
+    radial-gradient(1100px 600px at 12% -10%, #14263c 0%, transparent 60%),
+    radial-gradient(900px 500px at 100% 0%, #102431 0%, transparent 55%),
+    var(--navy-900);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 15px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3,
+h4 {
+  margin: 0;
+  line-height: 1.25;
+  font-weight: 620;
+  letter-spacing: 0.01em;
+}
+
+p {
+  margin: 0;
+}
+
+a {
+  color: var(--teal-300);
+}
+
+a:focus-visible,
+button:focus-visible,
+select:focus-visible,
+input:focus-visible,
+summary:focus-visible,
+[tabindex]:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+  border-radius: var(--radius-sm);
+}
+
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 0;
+  z-index: 100;
+  padding: 0.6rem 1rem;
+  background: var(--teal-400);
+  color: #04121a;
+  font-weight: 700;
+  border-radius: 0 0 var(--radius-sm) 0;
+}
+
+.skip-link:focus {
+  left: 0;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.shell {
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 1.25rem clamp(0.75rem, 2.2vw, 2rem) 3.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1.1rem;
+}
+
+@media (max-width: 640px) {
+  body {
+    font-size: 14.5px;
+  }
+  .shell {
+    padding: 0.85rem 0.6rem 2.5rem;
+    gap: 0.9rem;
+  }
+}
