@@ -2,13 +2,15 @@
 //!
 //! This provisional pipeline supports explicit status/import/transfer/need-rule
 //! and host-resolved spatial and contract inputs, scheduled remote shipment
-//! arrivals, scheduled production, local contract settlement, needs, bound
+//! arrivals, scheduled maintenance, scheduled production, local contract
+//! settlement, needs, bound
 //! actions and logical journey progress. Governance and legal findings remain
 //! open G07 work before the v1 compatibility freeze.
 //!
 //! Pipeline v1 advances exactly one checked tick: resolved status inputs first,
 //! other inputs in acceptance order, due contract shipment arrivals in shipment
-//! ID order, due production schedules in schedule ID order, due local contract
+//! ID order, due maintenance jobs in maintenance ID order, due production
+//! schedules in schedule ID order, due local contract
 //! periods in contract ID order, needs for every
 //! living person, automated
 //! idle decisions/admissions in PersonId order, then preexisting activities,
@@ -29,9 +31,11 @@
 //! and SHA256 hash. This is validation/continuation, not event-log playback.
 mod history;
 mod justice;
+mod maintenance;
 mod scenario;
 use history::History;
 pub use justice::{JusticeCommand, JusticeInput};
+pub use maintenance::MaintenanceSchedule;
 pub use scenario::{LaboratoryOptions, LaboratorySpace, Scenario};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -103,12 +107,20 @@ pub struct RuntimeConfig {
     /// empty so configurations without schedules keep their exact wire form.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub production: Vec<ProductionSchedule>,
+    /// Recurring maintenance, run before production in the same phase and
+    /// omitted when empty. A covered production schedule consumes the derived
+    /// availability instead of its declared one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub maintenance: Vec<MaintenanceSchedule>,
 }
 
 /// One recurring abstract-producer run, due at `first_tick + k * every`. Each
 /// run is a real receipted core production input; blocked runs are receipted
-/// too. Access and maintenance are host-declared availability (unknown is not
-/// denied) and are never inferred from terrain, stocks or appearance.
+/// too. Access is host-declared availability (unknown is not denied) and is
+/// never inferred from terrain, stocks or appearance. `maintenance` is the
+/// host's declaration, used as-is only while no maintenance schedule covers
+/// this id or before its first job; a covered schedule consumes the runtime's
+/// derived maintenance state instead.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProductionSchedule {
@@ -167,6 +179,22 @@ impl RuntimeConfig {
                 .windows(2)
                 .any(|pair| pair[0].id >= pair[1].id)
             || self.production.iter().any(|s| !s.validate(world))
+            || self
+                .maintenance
+                .windows(2)
+                .any(|pair| pair[0].id >= pair[1].id)
+            || self
+                .maintenance
+                .iter()
+                .any(|s| !s.validate(world, &self.production))
+            || {
+                // Each production schedule has at most one maintenance authority.
+                let mut covered = BTreeSet::new();
+                self.maintenance
+                    .iter()
+                    .flat_map(|schedule| schedule.covers.iter())
+                    .any(|id| !covered.insert(id))
+            }
             || world
                 .action_config()
                 .templates
@@ -394,6 +422,10 @@ struct Canonical {
     /// that scheduled it. Omitted when empty, like the other cause cursors.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     justice_pending: BTreeMap<String, justice::PendingJustice>,
+    /// Latest scheduled maintenance job per maintenance schedule id. Omitted
+    /// when empty so scenarios without maintenance keep their exact wire form.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    maintenance_jobs: BTreeMap<String, maintenance::MaintenanceJob>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -493,6 +525,7 @@ impl Runtime {
                 travel_causes: BTreeMap::new(),
                 shipment_causes: BTreeMap::new(),
                 justice_pending: BTreeMap::new(),
+                maintenance_jobs: BTreeMap::new(),
             },
             original: scenario,
             limits: ExecutionLimits::default(),
@@ -758,15 +791,23 @@ impl Runtime {
             .cloned()
             .collect();
         let contracts = candidate.world.due_local_contract_periods();
-        // Deliveries precede production: plan order is arrivals, production,
-        // then contract periods. Shipment ID order is the core's own.
+        // Deliveries precede maintenance, which precedes production: plan order
+        // is arrivals, production/maintenance and then contract periods.
         let arrivals = candidate.world.due_contract_arrivals();
-        let scheduled = arrivals.len() + due.len() + contracts.len();
+        let maintenance_jobs = candidate
+            .config
+            .maintenance
+            .iter()
+            .filter(|schedule| schedule.due_at(next.get()))
+            .count();
+        let scheduled = arrivals.len() + maintenance_jobs + due.len() + contracts.len();
         for shipment in arrivals {
             arrive_shipment(&mut candidate, shipment, next)?;
         }
+        maintenance::run_due(&mut candidate, next)?;
         for schedule in due {
-            run_production(&mut candidate, &schedule, next)?;
+            let (maintenance, causes) = maintenance::availability(&candidate, &schedule, next);
+            run_production(&mut candidate, &schedule, next, maintenance, causes)?;
         }
         for contract in contracts {
             settle_local_contract(&mut candidate, contract, next)?;
@@ -1211,6 +1252,8 @@ fn run_production(
     c: &mut Canonical,
     schedule: &ProductionSchedule,
     tick: Tick,
+    maintenance: ProductionAvailability,
+    maintenance_causes: Vec<u64>,
 ) -> Result<(), RuntimeError> {
     let input_id = format!("schedule:{}:{}", schedule.id, tick.get());
     let input = ProductionInput {
@@ -1226,11 +1269,11 @@ fn run_production(
                 quantity: schedule.quantity,
                 labor: schedule.labor,
                 access_granted: schedule.access == ProductionAvailability::Granted,
-                maintenance_current: schedule.maintenance == ProductionAvailability::Granted,
+                maintenance_current: maintenance == ProductionAvailability::Granted,
             },
             evidence: ProductionEvidence {
                 access: schedule.access,
-                maintenance: schedule.maintenance,
+                maintenance,
                 expires_at: tick,
             },
         },
@@ -1238,7 +1281,8 @@ fn run_production(
     let before = serde_json::to_value(&c.world)?;
     let receipt = c.world.apply_production(input)?;
     let effects = changes("", &before, &serde_json::to_value(&c.world)?);
-    let causes = same_tick_command_causes(c, tick);
+    let mut causes = same_tick_command_causes(c, tick);
+    causes.extend(maintenance_causes);
     let (kind, reason) = match &receipt.outcome {
         ProductionOutcome::Completed => ("production_completed", ReasonCode::Applied),
         ProductionOutcome::Blocked(bottlenecks)
@@ -1829,6 +1873,8 @@ fn hash(scenario: &Scenario, canonical: &Canonical) -> Result<String, RuntimeErr
         shipment_causes: &'a BTreeMap<ShipmentId, u64>,
         #[serde(skip_serializing_if = "BTreeMap::is_empty")]
         justice_pending: &'a BTreeMap<String, justice::PendingJustice>,
+        #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+        maintenance_jobs: &'a BTreeMap<String, maintenance::MaintenanceJob>,
     }
     let value = serde_json::to_value(HashView {
         scenario,
@@ -1847,6 +1893,7 @@ fn hash(scenario: &Scenario, canonical: &Canonical) -> Result<String, RuntimeErr
         travel_causes: &canonical.travel_causes,
         shipment_causes: &canonical.shipment_causes,
         justice_pending: &canonical.justice_pending,
+        maintenance_jobs: &canonical.maintenance_jobs,
     })?;
     Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(&value)?)))
 }

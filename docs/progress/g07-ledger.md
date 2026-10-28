@@ -160,6 +160,56 @@ component results, not G07 acceptance.
       - Host `Status` IDs starting `legal-order:` can collide with IDs core
         derives (pre-existing).
       - Scheduled items are validated only when they fire.
+  - `maintenance-fuel-lab` (opencode, DeepSeek V4.1 Flash), plan step 3:
+    - `RuntimeConfig.maintenance` (`MaintenanceSchedule`), omitted when empty.
+      It is validated: sorted unique IDs, covered schedules exist, at most one
+      maintenance authority per production schedule, and the account is owned
+      by `by`.
+    - Due jobs run before production inside `scheduled_work`
+      (`maintenance:<id>:<tick>`) as a real core `transfer_resource` from the
+      account to a provider account. They emit `maintenance_completed` or an
+      audited `maintenance_blocked` with a typed reason.
+    - A covered production schedule uses the derived availability:
+      - Granted while the current period's job completed;
+      - Denied once it was blocked or missed;
+      - never Unknown after the first job.
+
+      Its causes include that maintenance event. The canonical
+      `maintenance_jobs` map is omitted when empty, hashed and replay-checked.
+    - New opt-in `Scenario::fuel_shortage_laboratory`. The run shows fuel
+      exhaustion, then production blocked by stock, then maintenance blocked,
+      then production denied by maintenance, then recovery after a host
+      resupply. The default laboratory and the 12-tick golden hash are
+      unchanged.
+    - Worker RED: missing types (compile). GREEN: maintenance 7, fuel_shortage
+      3.
+  - Merge: `lib.rs` conflicted with justice on module, cursor, constructor and
+    `HashView` lines only. Both sides were kept, and `maintenance_jobs` got its
+    own `skip_serializing_if`.
+  - Coordinator fix on top: `run_job` tested for `Overflow` or `Serialization`
+    after wrapping the error in `RuntimeError::World`, so that guard never
+    fired. An `Other` fallback also audited any unexpected core failure as a
+    block. Now only known economy refusals are audited, and any other error
+    discards the tick, as production does. RED:
+    `an_arithmetic_failure_in_a_job_discards_the_tick_instead_of_auditing_a_block`
+    (a near-capacity provider) stepped successfully. GREEN: maintenance 8.
+  - Re-verification here (justice and maintenance together):
+    - runtime unit 2, admission 4, batch_profile 5, contract_commands 8,
+      contract_schedule 4, fuel_shortage 3, justice_commands 11,
+      justice_schedule 8, maintenance 8, population 10, production 4,
+      remote_arrivals 8, runtime 17, 240-tick release **1 passed in 101.93 s**,
+      spatial 9;
+    - core, environment, types, server and CLI: 940 passed;
+    - strict Clippy, fmt and diff check are clean.
+  - Gaps:
+    - Parts are transferred to a provider account, not destroyed. This needs a
+      core `World::consume_resource` (requested).
+    - `maintenance:` IDs are not core journal keys; exactly-once comes from the
+      scheduler.
+    - A fuel-shortage scenario cannot be reset or reseeded; it fails closed and
+      needs a scenario-profile marker.
+    - There is no UI projection for maintenance events yet, and no audited
+      mid-epoch schedule edit.
 
 ### Handoff checkpoint — travel needs
 

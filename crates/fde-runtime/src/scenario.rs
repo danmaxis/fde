@@ -9,16 +9,17 @@ use fde_core::{
         ActivityKind, DecisionConfig, Individual, Need, NeedConfig, NeedRelief, NeedValue,
         PaymentFlow,
     },
-    resources::{Catalogue, ResourceDefinition},
+    resources::{Catalogue, ProductionAuthority, ResourceDefinition},
     world::{
-        ActionBinding, ActorBinding, CurrentPosition, Provision, RelocationObservation, World,
+        ActionBinding, ActorBinding, CurrentPosition, ProductionAvailability, Provision,
+        RelocationObservation, World,
     },
 };
 use fde_types::{LocationId, OrganizationId, PersonId, Quantity, ResourceId, Tick};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::{RuntimeConfig, RuntimeError, SCHEMA_VERSION};
+use crate::{MaintenanceSchedule, ProductionSchedule, RuntimeConfig, RuntimeError, SCHEMA_VERSION};
 
 /// Canonical generation options, preserved across resets and input replay.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -165,6 +166,7 @@ impl Scenario {
                 self.laboratory_options
                     .ok_or(RuntimeError::InvalidScenario)?,
                 self.laboratory_space.clone(),
+                false,
             )?;
             scenario.config = self.config.clone();
             scenario.actor_selection_explicit = self.explicit_actor_selection();
@@ -197,7 +199,8 @@ impl Scenario {
         let options = self
             .laboratory_options
             .ok_or(RuntimeError::InvalidScenario)?;
-        let mut rebuilt = Self::build_laboratory(seed, LaboratoryOptions { population }, space)?;
+        let mut rebuilt =
+            Self::build_laboratory(seed, LaboratoryOptions { population }, space, false)?;
         let generated_actors = rebuilt.config.actors.clone();
         let generated_budget = rebuilt.config.max_events;
         let original_default_budget = options
@@ -236,7 +239,7 @@ impl Scenario {
         seed: u64,
         options: LaboratoryOptions,
     ) -> Result<Self, RuntimeError> {
-        Self::build_laboratory(seed, options, None)
+        Self::build_laboratory(seed, options, None, false)
     }
 
     pub fn laboratory_with_space(
@@ -244,13 +247,34 @@ impl Scenario {
         options: LaboratoryOptions,
         space: LaboratorySpace,
     ) -> Result<Self, RuntimeError> {
-        Self::build_laboratory(seed, options, Some(space))
+        Self::build_laboratory(seed, options, Some(space), false)
+    }
+
+    /// Opt-in scarcity fixture. It declares a generator that consumes fuel, a
+    /// maintenance job that issues spare parts, and deliberately finite opening
+    /// stocks for both, so a run shows fuel exhaustion, production blocked by
+    /// stock, maintenance blocked and production denied by maintenance. Supplies
+    /// are absolute and never scaled with population (plan §2). The default
+    /// laboratory, its options and its frozen hash are untouched.
+    ///
+    /// Account layout: `accounts[0]` is the cooperative shop (payer and
+    /// producer), `accounts[1]` is its workshop (maintenance provider), and
+    /// `accounts[2..]` are person accounts in `PersonId` order. Reseeding or
+    /// resizing this fixture is not supported yet: the scenario carries no
+    /// fixture-kind marker, so those calls fail closed instead of silently
+    /// substituting the standard laboratory.
+    pub fn fuel_shortage_laboratory(
+        seed: u64,
+        options: LaboratoryOptions,
+    ) -> Result<Self, RuntimeError> {
+        Self::build_laboratory(seed, options, None, true)
     }
 
     fn build_laboratory(
         seed: u64,
         options: LaboratoryOptions,
         space: Option<LaboratorySpace>,
+        fuel_shortage: bool,
     ) -> Result<Self, RuntimeError> {
         if let Some(space) = &space {
             space.validate(options.population)?;
@@ -275,6 +299,11 @@ impl Scenario {
         let org = OrganizationId(1);
         let credits = ResourceId(1);
         let food = ResourceId(2);
+        // Opt-in scarcity resources. They exist only in the fuel-shortage
+        // fixture, so the default laboratory keeps its exact catalogue.
+        let fuel = ResourceId(3);
+        let spare_parts = ResourceId(4);
+        let power = ResourceId(5);
         let mut catalogue = Catalogue::new(1);
         for (id, name) in [(credits, "credits"), (food, "food")] {
             let mut definition = ResourceDefinition::stock(id, name, name, name);
@@ -283,25 +312,64 @@ impl Scenario {
                 .insert(definition)
                 .map_err(|_| RuntimeError::InvalidScenario)?;
         }
+        if fuel_shortage {
+            for (id, name) in [
+                (fuel, "fuel"),
+                (spare_parts, "spare parts"),
+                (power, "power"),
+            ] {
+                let mut definition = ResourceDefinition::stock(id, name, name, name);
+                definition.transferable = true;
+                catalogue
+                    .insert(definition)
+                    .map_err(|_| RuntimeError::InvalidScenario)?;
+            }
+        }
+        let mut shop_stock = vec![
+            OpeningStock {
+                resource: credits,
+                quantity: quantity(opening_supply)?,
+                cause: "finite lab employer opening funds".into(),
+            },
+            OpeningStock {
+                resource: food,
+                quantity: quantity(opening_supply)?,
+                cause: "finite lab food opening stock".into(),
+            },
+        ];
+        if fuel_shortage {
+            // Absolute scarcity: three generator runs of fuel and one
+            // maintenance job plus change of spare parts.
+            shop_stock.push(OpeningStock {
+                resource: fuel,
+                quantity: quantity(3_000)?,
+                cause: "finite lab fuel opening stock".into(),
+            });
+            shop_stock.push(OpeningStock {
+                resource: spare_parts,
+                quantity: quantity(3_000)?,
+                cause: "finite lab spare parts opening stock".into(),
+            });
+        }
+        let market_location = space
+            .as_ref()
+            .and_then(|space| space.market)
+            .map(|id| StockLocation(id.0));
         let mut openings = vec![OpeningAccount {
             owner: AccountOwner::Organization(org),
-            location: space
-                .as_ref()
-                .and_then(|space| space.market)
-                .map(|id| StockLocation(id.0)),
-            stock: vec![
-                OpeningStock {
-                    resource: credits,
-                    quantity: quantity(opening_supply)?,
-                    cause: "finite lab employer opening funds".into(),
-                },
-                OpeningStock {
-                    resource: food,
-                    quantity: quantity(opening_supply)?,
-                    cause: "finite lab food opening stock".into(),
-                },
-            ],
+            location: market_location,
+            stock: shop_stock,
         }];
+        if fuel_shortage {
+            // Maintenance provider store; it receives issued parts and starts
+            // empty, so it cannot mask a shortage in the paying account.
+            openings.push(OpeningAccount {
+                owner: AccountOwner::Organization(org),
+                location: market_location,
+                stock: vec![],
+            });
+        }
+        let first_person_account = openings.len();
         let mut people = BTreeMap::new();
         let mut actors = Vec::new();
         for id in 1..=population {
@@ -337,10 +405,29 @@ impl Scenario {
             people.insert(actor, person);
             actors.push(actor);
         }
-        let (economy, accounts) = Economy::new(catalogue)
+        let (mut economy, accounts) = Economy::new(catalogue)
             .with_opening_accounts(openings)
             .map_err(|_| RuntimeError::InvalidScenario)?;
         let shop = accounts[0];
+        let workshop = fuel_shortage.then(|| accounts[1]);
+        // The scarcity fixture registers its generator recipe at tick 0, before
+        // the World snapshots the recipe map. It consumes fuel and yields power.
+        let generator = if fuel_shortage {
+            Some(
+                economy
+                    .register_recipe(
+                        "lab_generator",
+                        power,
+                        quantity(5_000)?,
+                        quantity(5_000)?,
+                        vec![(fuel, quantity(5_000)?)],
+                        ProductionAuthority::Fde,
+                    )
+                    .map_err(|_| RuntimeError::InvalidScenario)?,
+            )
+        } else {
+            None
+        };
         let template = |action_id, kind, relief| ActionTemplate {
             action_id,
             kind,
@@ -426,7 +513,7 @@ impl Scenario {
         for (offset, &actor) in actors.iter().enumerate() {
             actor_bindings.push(ActorBinding {
                 person: actor,
-                account: accounts[offset + 1],
+                account: accounts[offset + first_person_account],
                 capabilities: vec![
                     ActionCapability::Supplier,
                     ActionCapability::Employer,
@@ -461,6 +548,36 @@ impl Scenario {
             }
         }
         let world = world.with_bootstrap_bindings(actor_bindings, action_bindings)?;
+        let (production, maintenance) = match (fuel_shortage, generator) {
+            (true, Some(recipe)) => (
+                vec![ProductionSchedule {
+                    id: "generator".into(),
+                    by: AccountOwner::Organization(org),
+                    account: shop,
+                    recipe,
+                    quantity: quantity(1_000)?,
+                    labor: quantity(1_000)?,
+                    first_tick: 1,
+                    every: 1,
+                    access: ProductionAvailability::Granted,
+                    // Covered by "overhaul": the runtime derives the state.
+                    maintenance: ProductionAvailability::Granted,
+                }],
+                vec![MaintenanceSchedule {
+                    id: "overhaul".into(),
+                    by: AccountOwner::Organization(org),
+                    account: shop,
+                    provider: workshop.ok_or(RuntimeError::InvalidScenario)?,
+                    covers: vec!["generator".into()],
+                    resource: spare_parts,
+                    quantity: quantity(2_000)?,
+                    first_tick: 4,
+                    every: 4,
+                }],
+            ),
+            (false, None) => (vec![], vec![]),
+            _ => return Err(RuntimeError::InvalidScenario),
+        };
         let config = RuntimeConfig {
             version: 1,
             needs: NeedConfig::default(),
@@ -477,14 +594,44 @@ impl Scenario {
             max_pending: 128,
             max_step_n: 1_000,
             max_ticks: 10_000,
-            production: vec![],
+            production,
+            maintenance,
         };
-        let scenario = Self { schema_version: SCHEMA_VERSION, seed, world, config, accounts,
-            assumptions: vec![if space.is_some() { format!("{population} synthetic people; host-declared logical locations; no native game") } else { format!("{population} synthetic people; no native environment or map") },
+        let assumptions = if fuel_shortage {
+            vec![
+                if space.is_some() {
+                    format!("{population} synthetic people; host-declared logical locations; no native game")
+                } else {
+                    format!("{population} synthetic people; no native environment or map")
+                },
+                "Absolute scarce fuel and spare parts; a generator recipe consumes fuel and a scheduled overhaul issues spare parts".into(),
+                "Finite opening food and employer/personal credits; failure and recovery stay auditable events".into(),
+                "Seed strategy v1: SHA256 little-endian seed and person ID; initial needs 35..64".into(),
+            ]
+        } else {
+            vec![
+                if space.is_some() {
+                    format!("{population} synthetic people; host-declared logical locations; no native game")
+                } else {
+                    format!("{population} synthetic people; no native environment or map")
+                },
                 "Finite opening food and employer/personal credits; no scheduled production or recurring contracts in pipeline v1".into(),
                 "Purchase consumes real seller food; work reserves and transfers employer funds; rest/social have finite need relief".into(),
-                "Seed strategy v1: SHA256 little-endian seed and person ID; initial needs 35..64".into()], laboratory: true,
-            laboratory_options: Some(options), laboratory_space: space, actor_selection_explicit: false };
+                "Seed strategy v1: SHA256 little-endian seed and person ID; initial needs 35..64".into(),
+            ]
+        };
+        let scenario = Self {
+            schema_version: SCHEMA_VERSION,
+            seed,
+            world,
+            config,
+            accounts,
+            assumptions,
+            laboratory: true,
+            laboratory_options: Some(options),
+            laboratory_space: space,
+            actor_selection_explicit: false,
+        };
         scenario.validate()?;
         Ok(scenario)
     }
