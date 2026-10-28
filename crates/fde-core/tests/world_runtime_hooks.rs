@@ -588,3 +588,52 @@ fn rejected_mutations_preserve_every_store_and_quantity_contract() {
     assert_eq!(actual.is_ok(), expected.is_ok());
     assert_eq!(world.economy(), &economy);
 }
+
+#[test]
+fn composed_consumption_destroys_stock_with_a_real_sink_entry_atomically() {
+    let (mut world, _, provider) = fixture(0, 0, 1);
+    world
+        .inject_resource(provider, ResourceId(2), q(2_000), "debug:parts")
+        .unwrap();
+    world.set_tick(Tick::new(3)).unwrap();
+    let held = world
+        .economy()
+        .try_available(provider, ResourceId(2))
+        .unwrap();
+    let first = world.economy().ledger.len();
+    let ids = world
+        .consume_resource(provider, ResourceId(2), q(1_500))
+        .unwrap();
+    assert_eq!(
+        ids,
+        world.economy().ledger[first..]
+            .iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(ids.len(), 1);
+    let entry = &world.economy().ledger[first];
+    assert_eq!(entry.movement, LedgerMovement::Sink);
+    assert_eq!(entry.tick, Tick::new(3));
+    assert_eq!(
+        world
+            .economy()
+            .try_available(provider, ResourceId(2))
+            .unwrap(),
+        held.checked_sub(q(1_500)).unwrap()
+    );
+    world.validate().unwrap();
+    // A shortfall or an unknown account changes nothing.
+    let before = world.clone();
+    assert_eq!(
+        world.consume_resource(provider, ResourceId(2), q(1_000)),
+        Err(WorldError::Economy(EconomyError::InsufficientAvailable))
+    );
+    assert_eq!(world, before);
+    assert!(
+        world
+            .consume_resource(AccountId(999), ResourceId(2), q(1))
+            .is_err()
+    );
+    assert_eq!(world, before);
+}

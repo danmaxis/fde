@@ -76,6 +76,32 @@ impl World {
         })
     }
 
+    /// Non-idempotent composed consumption at the current tick: the stock leaves
+    /// the account through a real sink ledger entry. Runtime wrappers must
+    /// retain the canonical command journal and causal event linkage.
+    pub fn consume_resource(
+        &mut self,
+        account: AccountId,
+        resource: ResourceId,
+        amount: Quantity,
+    ) -> Result<Vec<LedgerId>, WorldError> {
+        self.transaction(|candidate| {
+            candidate
+                .economy
+                .account(account)
+                .map_err(WorldError::Economy)?;
+            let first = candidate.economy.ledger.len();
+            candidate
+                .economy
+                .stage_consumption(account, resource, amount, candidate.tick)
+                .map_err(WorldError::Economy)?;
+            Ok(candidate.economy.ledger[first..]
+                .iter()
+                .map(|entry| entry.id)
+                .collect())
+        })
+    }
+
     /// Non-idempotent composed transfer at the current tick. Runtime wrappers
     /// must retain the canonical command journal and causal event linkage.
     pub fn transfer_resource(
