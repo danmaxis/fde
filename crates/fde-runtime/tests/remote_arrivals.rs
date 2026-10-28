@@ -567,3 +567,31 @@ fn arrivals_count_inside_the_existing_scheduled_work_phase() {
         snapshot.phases.keys().collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn an_arithmetic_failure_on_arrival_discards_the_tick_instead_of_auditing_a_rejection() {
+    // A destination balance with 500 scaled units of headroom cannot receive
+    // the 1_000 food arriving at tick 7. Overflow is not a domain refusal: the
+    // whole candidate tick is discarded and nothing is audited.
+    let mut f = fixture(1);
+    let customer = f.scenario.accounts[1];
+    let held = f.scenario.world.economy().accounts[&customer].balances[&FOOD].available;
+    f.scenario
+        .world
+        .inject_resource(
+            customer,
+            FOOD,
+            q(i64::MAX - held.scaled() - 500),
+            "near_capacity",
+        )
+        .unwrap();
+    let mut runtime = Runtime::new(f.scenario).unwrap();
+    advance_to(&mut runtime, 3);
+    runtime
+        .enqueue(dispatch(&runtime, "dispatch", ContractId(1)))
+        .unwrap();
+    advance_to(&mut runtime, 6);
+    let before = runtime.save_json().unwrap();
+    assert!(runtime.step().is_err(), "an overflow must not be audited");
+    assert_eq!(runtime.save_json().unwrap(), before);
+}

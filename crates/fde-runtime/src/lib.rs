@@ -45,7 +45,7 @@ use fde_core::{
         AccountId, AccountOwner, ContractEventKind, ContractId, EconomyError, ProductionPlan,
         RecipeId, ShipmentId, ShipmentStatus,
     },
-    people::{ActionKind, ActivityKind, LegalStatus, LifeState, NeedConfig},
+    people::{ActionKind, ActivityKind, LegalStatus, LifeState, NeedConfig, PeopleError},
     world::{
         ContractCommand, ContractInput, CurrentPosition, ProductionAvailability,
         ProductionBottleneck, ProductionCommand, ProductionEvidence, ProductionInput,
@@ -1377,6 +1377,7 @@ fn settle_local_contract(
                 )
             }
         }
+        Err(error) if is_fatal_scheduled(&error) => return Err(RuntimeError::World(error)),
         Err(error) => {
             let error = RuntimeError::World(error);
             let detail = serde_json::json!({"error": format!("{error:?}")});
@@ -1473,6 +1474,7 @@ fn arrive_shipment(
             changes("", &before, &serde_json::to_value(&c.world)?),
             serde_json::json!({"receipt_sequence": receipt.sequence}),
         ),
+        Err(error) if is_fatal_scheduled(&error) => return Err(RuntimeError::World(error)),
         Err(error) => {
             let error = RuntimeError::World(error);
             (
@@ -1553,6 +1555,7 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
         CommandPayload::Relocation { observation } => Some(observation.subject),
         CommandPayload::StartTravel { actor, .. } => Some(*actor),
         CommandPayload::ResumeAction { actor } => Some(*actor),
+        CommandPayload::Justice { input } => input.command.custody_target(),
         _ => None,
     };
     // Retain the actual pre-command activity and its runtime admission chain,
@@ -1726,6 +1729,8 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
                     CommandPayload::ResumeAction { .. } => {
                         before.3.is_some() && after.activity.is_some() && changed
                     }
+                    // Executed custody changes the target exactly like a status.
+                    CommandPayload::Justice { .. } => had_activity && changed,
                     _ => false,
                 }
             });
@@ -1814,6 +1819,26 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
         }
     }
     Ok(())
+}
+
+/// Integrity or arithmetic failure inside scheduled work. Scheduled work has no
+/// external input to blame, so such a failure discards the whole candidate tick
+/// instead of being audited as a domain refusal. Host commands keep their own
+/// classification: an input whose values overflow is rejected without effects.
+pub(crate) fn is_fatal_scheduled(error: &WorldError) -> bool {
+    matches!(
+        error,
+        WorldError::InvalidPeople
+            | WorldError::InvalidEconomy
+            | WorldError::InvalidInstitutions
+            | WorldError::InvalidJustice
+            | WorldError::InvalidReceipt
+            | WorldError::InvalidReservation
+            | WorldError::RetrogradeTick
+            | WorldError::Overflow
+            | WorldError::Economy(EconomyError::Overflow | EconomyError::InvalidLedger)
+            | WorldError::People(PeopleError::ArithmeticOverflow | PeopleError::TickOverflow)
+    )
 }
 
 fn command_reason(error: &RuntimeError) -> ReasonCode {

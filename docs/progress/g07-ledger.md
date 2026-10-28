@@ -81,7 +81,9 @@ history only (`docs/plans/2026-10-28-sonnet-plan-review.md`).
     asserts the stronger property (the takeover is rejected and the shipment
     still arrives on schedule, caused only by its dispatch). With valid state,
     the audited arrival-rejection branch has no reachable path and stays
-    defensive. GREEN: contract_commands 8, remote_arrivals 8.
+    defensive. GREEN: contract_commands 8, remote_arrivals 8. *(Corrected by
+    the review below: a valid near-capacity destination reaches this branch
+    through an overflow, which was then wrongly audited.)*
   - `g07-ui-scheduled-work` (opencode, DeepSeek V4.1 Flash, OpenCode Go):
     read-only `ScheduledWorkPanel.vue` plus projections for production
     receipts (typed blocked reasons; unknown, unsupported, temporarily
@@ -105,15 +107,16 @@ history only (`docs/plans/2026-10-28-sonnet-plan-review.md`).
     host-driven by design; a shipment authored in transit at tick 0 has no
     dispatch cause.
 
-Gaps: no audited command for editing production schedules mid-epoch (only
-scenario config). No host command yet for contract inputs (create, cancel,
-remote dispatch with route evidence, block or delay); remote arrivals are not
-scheduled. In the runtime, local arrears are reachable only after rejected
-periods, and have no runtime-level test yet. A permanently rejected period
-(dead party) is re-audited every tick while it stays due; ending such a
-contract is host or legal policy. The laboratory scenario has no recipes yet. Maintenance is
-declared availability, not yet a job that consumes resources. These are
-component results, not G07 acceptance.
+Gaps (written before the parallel rounds; the struck items were closed by
+them): no audited command for editing production schedules mid-epoch (only
+scenario config). ~~No host command yet for contract inputs; remote arrivals
+are not scheduled~~ (closed in round 1). In the runtime, local arrears are
+reachable only after rejected periods, and have no runtime-level test yet. A
+permanently rejected period (dead party) is re-audited every tick while it
+stays due; ending such a contract is host or legal policy. ~~The laboratory
+scenario has no recipes yet. Maintenance is declared availability~~ (closed
+in round 2: fuel-shortage laboratory and resource-consuming maintenance).
+These are component results, not G07 acceptance.
 
 - Parallel round 2 (2026-10-28). Fresh task-named worktrees from committed
   base `196508d`, created with `scripts/worktree.sh` (base verified before the
@@ -210,6 +213,74 @@ component results, not G07 acceptance.
       needs a scenario-profile marker.
     - There is no UI projection for maintenance events yet, and no audited
       mid-epoch schedule edit.
+- Core hook and maintenance follow-up (coordinator). Added composed
+  `World::consume_resource` (a sink ledger entry in one validated transaction).
+  RED: missing method. GREEN: world_runtime_hooks 12; core 891. Maintenance now
+  consumes its parts, and `MaintenanceSchedule.provider` is removed. Tests were
+  rewritten to assert a sink entry and no recipient (RED: missing field); the
+  validation cases on `provider` became cases on account and resource. The
+  near-capacity overflow integration test no longer applies, because
+  consumption has no destination to overflow. Its guarantee moved to a unit
+  test on the refusal classifier
+  (`only_known_domain_refusals_become_blocked_jobs`). GREEN: maintenance 7 +
+  unit 1, fuel_shortage 3.
+- Independent review (Codex, GPT-6.1-Sol, worktree `review-latest-merges`,
+  read-only). Report: `docs/handoffs/2026-10-28-review-latest-merges.md`.
+  Verdicts: round 1 HOLD, justice HOLD, maintenance ACCEPT WITH FOLLOW-UPS.
+  Coordinator resolution, test-first:
+  - F1 (confirmed): scheduled arrival and local settlement audited a
+    destination `Economy(Overflow)` as a rejection and committed the tick.
+    - New shared `is_fatal_scheduled` covers store invariants,
+      `RetrogradeTick`, and arithmetic or ledger corruption, including the
+      wrapped economy and people variants. Such failures now discard the tick.
+    - RED: both near-capacity tests stepped successfully. GREEN:
+      contract_schedule 5, remote_arrivals 9.
+    - Decision: host commands keep their classification, so an input whose
+      own values overflow is rejected without effects. Making it fatal would
+      wedge the runtime on that pending input.
+  - F3 (plausible): justice's fatal filter missed wrapped arithmetic errors. It
+    now uses the shared classifier. RED observed by temporarily restoring the
+    old filter under the new unit test, then GREEN.
+  - F2 (confirmed): justice custody bypassed the activity cause cursor.
+    - Immediate: `CommandPayload::Justice` now names the custody target as
+      actor, and an executed order that changes an admitted activity counts as
+      a transition, like a status.
+    - Scheduled: `fire` cites the prior activity cause and advances or clears
+      the cursor.
+    - RED: custody cited `[34]` rather than `[31, 34]` (the reviewer's exact
+      numbers), and the scheduled event lacked the admission. GREEN:
+      justice_activity 3 (immediate, scheduled, idle target), each continuing
+      through release, resume, settlement and save/load.
+  - F4 (low, UI inert causal buttons): assigned to worker
+    `ui-maintenance-causes`.
+  - Re-verification: runtime unit 4 and every runtime integration target
+    (admission 4, batch 5, contract_commands 8, contract_schedule 5, fuel 3,
+    justice_activity 3, justice_commands 11, justice_schedule 8, maintenance
+    7, population 10, production 4, remote_arrivals 9, runtime 17, spatial 9;
+    240-tick release **1 passed in 99.25 s**);
+    core, environment, types, server and CLI 941; strict Clippy and fmt clean.
+  - Remaining: scheduled custody does not yet maintain the travel cursor for a
+    target in transit (the immediate path does).
+- `ui-maintenance-causes` (opencode, DeepSeek V4.1 Flash), from `2eca672`,
+  using the new real fixture `maintenanceFixture.json`.
+  - F4 fix: `resolveCausalParent` resolves a parent against the complete
+    supplied events. A parent is `scheduled` (in the list), `external` (shown
+    inline and still selected through the same flow) or `missing` (a
+    non-interactive label with a reason); no enabled button does nothing.
+  - Maintenance kinds are first-class: covers, account, resource, scaled
+    quantity, and the typed reason verbatim. An absent quantity shows `—`,
+    never 0.
+  - `receiptSequence` falls back to `inputs.result.receipt_sequence`.
+  - `world.justice.v1` events are projected generically by prefix. They are
+    tested with a labelled minimal literal, since no justice fixture exists
+    yet.
+  - `LiveSimulation` no longer routes every non-production event to
+    `contract_journal`.
+  - Worker RED: 13 failed; GREEN: 166. SSR markup tests were added, since there
+    is no DOM harness.
+  - Re-verification here: frontend 166, typecheck, and a build into scratch
+    all pass.
+  - Gaps: no click-level DOM test; no recorded justice fixture.
 
 ### Handoff checkpoint — travel needs
 

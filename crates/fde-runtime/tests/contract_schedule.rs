@@ -227,3 +227,29 @@ fn a_party_that_cannot_act_is_audited_without_failing_the_tick() {
     // The runtime keeps advancing.
     runtime.step().unwrap();
 }
+
+#[test]
+fn an_arithmetic_failure_in_settlement_discards_the_tick_instead_of_auditing_a_rejection() {
+    // The customer can hold only 500 more scaled food, so delivering period 1
+    // at tick 2 overflows. That discards the tick; it is never a rejection.
+    let (mut scenario, _, customer, _) = supply(500);
+    let held = balance_in(&scenario, customer, FOOD);
+    scenario
+        .world
+        .inject_resource(
+            customer,
+            FOOD,
+            q(i64::MAX - held.scaled() - 500),
+            "near_capacity",
+        )
+        .unwrap();
+    let mut runtime = Runtime::new(scenario).unwrap();
+    runtime.step().unwrap();
+    let before = runtime.save_json().unwrap();
+    assert!(runtime.step().is_err(), "an overflow must not be audited");
+    assert_eq!(runtime.save_json().unwrap(), before);
+}
+
+fn balance_in(scenario: &Scenario, account: AccountId, resource: ResourceId) -> Quantity {
+    scenario.world.economy().accounts[&account].balances[&resource].available
+}

@@ -19,7 +19,7 @@ use serde_json::Value;
 
 use super::{
     Canonical, CommandPayload, CommandStatus, EventSpec, ReasonCode, RuntimeError, changes,
-    command_reason, emit, same_tick_command_causes,
+    command_reason, emit, is_fatal_scheduled, same_tick_command_causes,
 };
 
 /// Input IDs the scheduler derives (`justice:<kind>:<id>:<tick>`). They share
@@ -102,6 +102,15 @@ impl JusticeCommand {
             Self::RestoreAfterAppeal { .. } => "restore_after_appeal",
             Self::IssueOrder { .. } => "issue_order",
             Self::ExecuteOrder { .. } => "execute_order",
+        }
+    }
+
+    /// The person whose custody state an executed order may change. Such a
+    /// change must maintain that person's activity cause cursor.
+    pub(crate) fn custody_target(&self) -> Option<PersonId> {
+        match self {
+            Self::ExecuteOrder { target, .. } => Some(*target),
+            _ => None,
         }
     }
 
@@ -199,21 +208,15 @@ pub(crate) struct PendingJustice {
     pub input: JusticeInput,
 }
 
-/// Failures that mean the candidate state itself is invalid, as opposed to a
-/// domain refusal of one input. They discard the whole tick.
+/// Failures that mean the candidate state itself is invalid or arithmetic
+/// failed, as opposed to a domain refusal of one input. They discard the whole
+/// tick; the classification is shared with the other scheduled work.
 fn is_fatal(error: &RuntimeError) -> bool {
-    matches!(
-        error,
-        RuntimeError::World(
-            WorldError::InvalidPeople
-                | WorldError::InvalidEconomy
-                | WorldError::InvalidInstitutions
-                | WorldError::InvalidJustice
-                | WorldError::InvalidReceipt
-                | WorldError::InvalidReservation
-        ) | RuntimeError::Serialization(_)
-            | RuntimeError::Overflow
-    )
+    match error {
+        RuntimeError::World(error) => is_fatal_scheduled(error),
+        RuntimeError::Serialization(_) | RuntimeError::Overflow => true,
+        _ => false,
+    }
 }
 
 /// Apply (or schedule) one host command on a candidate `world`. Returns the
@@ -320,6 +323,16 @@ fn fire(
 ) -> Result<(), RuntimeError> {
     let slug = pending.input.command.slug();
     let input_id = format!("{RESERVED_PREFIX}{slug}:{id}:{}", tick.get());
+    // Like a host status, executed custody that changes an admitted activity
+    // cites that activity's cause and becomes its new cause.
+    let target = pending.input.command.custody_target();
+    let prior = target.and_then(|person| {
+        Some((
+            person,
+            c.action_causes.get(&person).copied()?,
+            person_state(&c.world, person)?,
+        ))
+    });
     let before = serde_json::to_value(&c.world)?;
     let mut world = c.world.clone();
     let result = pending
@@ -351,10 +364,17 @@ fn fire(
             serde_json::json!({ "error": format!("{error:?}") }),
         ),
     };
+    let transition = prior.as_ref().and_then(|(person, cause, state)| {
+        (outcome == "applied" && person_state(&c.world, *person).as_ref() != Some(state))
+            .then_some(*cause)
+    });
     let mut causes = same_tick_command_causes(c, tick);
     causes.push(pending.cause);
+    causes.extend(transition);
+    causes.sort_unstable();
+    causes.dedup();
     let kind = format!("justice_{slug}_{outcome}");
-    emit(
+    let event = emit(
         c,
         EventSpec {
             kind: &kind,
@@ -372,5 +392,48 @@ fn fire(
             message: format!("Scheduled justice {slug} {id}"),
         },
     )?;
+    if let Some(person) = target {
+        let idle = c
+            .world
+            .people()
+            .get(&person)
+            .is_none_or(|p| p.activity.is_none() && p.suspended_activity.is_none());
+        if idle {
+            c.action_causes.remove(&person);
+        } else if transition.is_some() {
+            c.action_causes.insert(person, event);
+        }
+    }
     Ok(())
+}
+
+/// The custody-relevant state of one person, compared before and after a
+/// scheduled order to detect an activity transition.
+fn person_state(world: &World, person: PersonId) -> Option<Value> {
+    let p = world.people().get(&person)?;
+    serde_json::to_value((&p.life, &p.legal_status, &p.activity, &p.suspended_activity)).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fde_core::{economy::EconomyError, people::PeopleError};
+
+    /// Core arithmetic failures arrive wrapped in `WorldError`; a scheduled
+    /// item hitting one must discard the tick, not be consumed as rejected.
+    #[test]
+    fn wrapped_arithmetic_and_integrity_failures_are_fatal_for_scheduled_items() {
+        for fatal in [
+            WorldError::Overflow,
+            WorldError::Economy(EconomyError::Overflow),
+            WorldError::People(PeopleError::ArithmeticOverflow),
+            WorldError::InvalidJustice,
+        ] {
+            assert!(is_fatal(&RuntimeError::World(fatal)));
+        }
+        assert!(is_fatal(&RuntimeError::Overflow));
+        for refusal in [WorldError::InvalidCase, WorldError::InvalidLegalOrder] {
+            assert!(!is_fatal(&RuntimeError::World(refusal)));
+        }
+    }
 }
