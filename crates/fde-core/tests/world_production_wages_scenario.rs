@@ -197,14 +197,40 @@ struct Fixture {
     local: ContractId,
 }
 
+/// Test-only observation points inside the shared fixture. The fixture itself
+/// gains no behavior: with no observer every callback is a no-op, so the two
+/// behavioral tests keep exactly the world they had before.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum FixtureMoment {
+    /// Trusted seeded state, before any recipe registration or production.
+    BeforeProduction,
+    /// The real recipe registration receipt, before any output exists.
+    AfterRegistration,
+    /// The completed production receipt and its real ledger rows.
+    AfterProduction,
+    /// Both recurring agreements exist and the wage reserve is held.
+    AfterContracts,
+}
+
 /// Seeds the two sites, the three vehicles, the recipe-backed fuel, and the two
 /// live recurring agreements. Everything here is trusted opening state except
 /// the recipe registration and production, which go through `apply_production`.
 fn fixture() -> Fixture {
+    fixture_with_observer(|_, _| {})
+}
+
+fn fixture_with_observer(observer: impl FnMut(FixtureMoment, &World)) -> Fixture {
+    fixture_named_with_observer(&FixtureNames::default(), observer)
+}
+
+fn fixture_named_with_observer(
+    names: &FixtureNames,
+    mut observer: impl FnMut(FixtureMoment, &World),
+) -> Fixture {
     let mut people = BTreeMap::new();
     let mut guard = Organization::new(
         GUARD,
-        "district guard",
+        names.organization(GUARD, "district guard"),
         GovernancePolicy::Decentralized { local_limit: 100 },
     )
     .expect("valid guard organization");
@@ -214,20 +240,20 @@ fn fixture() -> Fixture {
         guard
             .add_member(PersonId(member), Tick::ZERO)
             .expect("join");
-        let mut person = Individual::new(PersonId(member), "guard");
+        let mut person = Individual::new(PersonId(member), names.person(PersonId(member), "guard"));
         person.relations.membership = Some(GUARD);
         people.insert(person.id, person);
     }
     let mut supplier = Organization::new(
         SUPPLIER,
-        "fuel supplier",
+        names.organization(SUPPLIER, "fuel supplier"),
         GovernancePolicy::Decentralized { local_limit: 100 },
     )
     .expect("valid supplier organization");
     supplier.set_lifecycle_mode(LifecycleMode::Dynamic);
     for (id, name) in [(DIRECTOR, "supplier director"), (DEPUTY, "supplier deputy")] {
         supplier.add_member(id, Tick::ZERO).expect("join");
-        let mut person = Individual::new(id, name);
+        let mut person = Individual::new(id, names.person(id, name));
         person.relations.membership = Some(SUPPLIER);
         people.insert(person.id, person);
     }
@@ -254,7 +280,10 @@ fn fixture() -> Fixture {
         .expect("assign director");
     people.insert(
         INDEPENDENT_PERSON,
-        Individual::new(INDEPENDENT_PERSON, "independent hauler"),
+        Individual::new(
+            INDEPENDENT_PERSON,
+            names.person(INDEPENDENT_PERSON, "independent hauler"),
+        ),
     );
 
     let mut catalogue = Catalogue::new(1);
@@ -376,6 +405,8 @@ fn fixture() -> Fixture {
         })
         .expect("patrol configuration");
 
+    observer(FixtureMoment::BeforeProduction, &world);
+
     // Real recipe registration through the audited World surface: 10 ore ->
     // 30 fuel, with aggregate per-recipe labour capacity (no named workers).
     let recipe = match world
@@ -397,6 +428,7 @@ fn fixture() -> Fixture {
         ProductionOutcome::Registered(id) => id,
         other => panic!("expected registration, got {other:?}"),
     };
+    observer(FixtureMoment::AfterRegistration, &world);
     let produced = world
         .apply_production(production_input(
             "produce fuel",
@@ -445,6 +477,7 @@ fn fixture() -> Fixture {
             && entry.movement == LedgerMovement::Source
     }));
     roundtrip(&world);
+    observer(FixtureMoment::AfterProduction, &world);
 
     let remote = world
         .apply_contract(contract_input(
@@ -494,6 +527,7 @@ fn fixture() -> Fixture {
         2_000,
         "the wage is really reserved, not promised"
     );
+    observer(FixtureMoment::AfterContracts, &world);
 
     Fixture {
         world,
@@ -1163,4 +1197,1224 @@ fn reseal_production_receipt(
     let body = serde_json::to_string(&receipt).expect("marker body");
     snapshot["institutions"]["history"][at] = serde_json::json!(format!("{prefix}{body}"));
     snapshot
+}
+
+// --- Scripted replay projection -------------------------------------------
+//
+// The frames below are produced by replaying the *same* fixture and the *same*
+// `World` commands the behavioural tests above use. Nothing here invents a
+// snapshot, a ledger row, a receipt id or an explanation: each frame carries the
+// serialized canonical `World` at that moment and an evidence list derived from
+// the real delta against the previous frame. Browser data is never an input.
+
+/// One real observation moment inside the shared fixture.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+enum CapturedMoment {
+    BeforeProduction,
+    AfterRegistration,
+    AfterProduction,
+    AfterContracts,
+}
+
+impl From<FixtureMoment> for CapturedMoment {
+    fn from(moment: FixtureMoment) -> Self {
+        match moment {
+            FixtureMoment::BeforeProduction => Self::BeforeProduction,
+            FixtureMoment::AfterRegistration => Self::AfterRegistration,
+            FixtureMoment::AfterProduction => Self::AfterProduction,
+            FixtureMoment::AfterContracts => Self::AfterContracts,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ReplayReceipt {
+    store: &'static str,
+    id: String,
+}
+
+#[derive(Clone, Debug)]
+struct ReplayFrame {
+    id: String,
+    title: String,
+    description: String,
+    tick: u64,
+    world: World,
+    potential: u32,
+    binding: Vec<Bottleneck>,
+    ledger_ids: Vec<u64>,
+    receipts: Vec<ReplayReceipt>,
+}
+
+#[derive(Clone, Debug)]
+struct ScriptedReplay {
+    frames: Vec<ReplayFrame>,
+    final_world: World,
+}
+
+/// Builds the canonical frame list by executing the accepted production/wage/
+/// custody chain. Used by the projection test (no I/O) and by the explicitly
+/// ignored export test.
+fn scripted_replay() -> ScriptedReplay {
+    scripted_replay_with_names(&FixtureNames::default())
+}
+
+fn scripted_replay_with_names(names: &FixtureNames) -> ScriptedReplay {
+    let mut captured = BTreeMap::new();
+    let Fixture {
+        mut world,
+        vehicles,
+        remote,
+        local,
+        ..
+    } = fixture_named_with_observer(names, |moment, snapshot| {
+        captured.insert(CapturedMoment::from(moment), snapshot.clone());
+    });
+
+    let before_production = captured
+        .remove(&CapturedMoment::BeforeProduction)
+        .expect("fixture captured the pre-production state");
+    let after_registration = captured
+        .remove(&CapturedMoment::AfterRegistration)
+        .expect("fixture captured the registration state");
+    let after_production = captured
+        .remove(&CapturedMoment::AfterProduction)
+        .expect("fixture captured the produced state");
+    let after_contracts = captured
+        .remove(&CapturedMoment::AfterContracts)
+        .expect("fixture captured both agreements");
+
+    let mut frames = Vec::new();
+    let mut push =
+        |id: &str, title: &str, description: &str, world: &World, status_inputs: &[&str]| {
+            let previous = frames.last().map(|frame: &ReplayFrame| frame.world.clone());
+            frames.push(replay_frame(
+                id,
+                title,
+                description,
+                world,
+                previous.as_ref(),
+                status_inputs,
+            ));
+        };
+
+    push(
+        "f00-opening",
+        "Opening state before any production",
+        "Trusted seeded state: guard depot 20.000 fuel, supplier worksite 40.000 ore, guard escrow 100.000 credits and supplier payroll 10.000 credits. No recipe is registered and no output exists; the patrol assessment on this state is potential 2, bound by fuel.",
+        &before_production,
+        &[],
+    );
+    push(
+        "f01-recipe-registered",
+        "Fuel recipe registered",
+        "World::apply_production(\"register fuel refining\") with ProductionCommand::RegisterRecipe: 10 ore in, up to 30 fuel out per tick, 30 aggregate labour, authority Fde. Registration creates no stock and consumes nothing.",
+        &after_registration,
+        &[],
+    );
+    push(
+        "f02-fuel-produced",
+        "30.000 fuel produced from 10.000 ore",
+        "World::apply_production(\"produce fuel\") with ProductionCommand::Produce for 30.000 fuel and 30.000 labour. The canonical ledger records a 10.000 ore Sink consumption row and a 30.000 fuel Source row, so the worksite ore falls to 30.000 and its produced fuel is 30.000.",
+        &after_production,
+        &[],
+    );
+    push(
+        "f03-contracts-live",
+        "Recurring supply and independent wage agreements",
+        "World::apply_contract(\"remote supply\") creates the guard-to-supplier remote recurring contract (30.000 fuel per period, 10.000 credits wage, 10-tick periods, 3-tick route) and World::apply_contract(\"local independent wage\") creates the supplier's co-located wage-only contract (zero goods, 2.000 credits per period) for the unaffiliated independent. The 2.000 first-period wage is reserved, not promised.",
+        &after_contracts,
+        &[],
+    );
+
+    world.set_tick(Tick::new(10)).expect("advance to dispatch");
+    dispatch_remote(&mut world, remote);
+    push(
+        "f04-dispatch-10",
+        "Period one dispatched at tick 10",
+        "World::apply_contract(\"dispatch period one\") with ContractCommand::DispatchPeriod at tick 10. 30.000 produced fuel moves to the worksite's in-transit bucket and cannot be spent; the depot still holds 20.000 and the assessment stays potential 2.",
+        &world,
+        &[],
+    );
+    world
+        .apply_contract(contract_input(
+            "settle local wage one",
+            10,
+            ContractCommand::SettleLocalPeriod { contract: local },
+        ))
+        .expect("settle first wage period");
+    push(
+        "f05-wage-one-10",
+        "First independent wage settled at tick 10",
+        "World::apply_contract(\"settle local wage one\") with ContractCommand::SettleLocalPeriod: one real reserved_transfer row moves 2.000 credits from supplier payroll to the independent wallet, during the same tick the cargo is in transit. The independent gains no membership, employment or protection.",
+        &world,
+        &[],
+    );
+
+    world.set_tick(Tick::new(13)).expect("advance to arrival");
+    let shipment = world
+        .economy()
+        .shipments
+        .values()
+        .find(|shipment| shipment.contract == Some(remote))
+        .expect("period one shipment exists")
+        .id;
+    arrive(&mut world, 13, shipment);
+    push(
+        "f06-arrival-13",
+        "Cargo arrives at the depot at tick 13",
+        "World::apply_contract(\"arrive period one\") with ContractCommand::Arrive at tick 13, the route duration after dispatch. The 30.000 fuel leaves in-transit and becomes depot stock: 20.000 seeded + 30.000 delivered = 50.000, so the assessment rises to potential 3 and vehicles bind.",
+        &world,
+        &[],
+    );
+    world
+        .execute_operation(OperationRequest {
+            input_id: 1,
+            template: 1,
+            organization: GUARD,
+            accounts: vec![DEPOT],
+            personnel: personnel(1..=6),
+            assets: vehicles.clone(),
+            count: 3,
+            tick: Tick::new(13),
+        })
+        .expect("three patrols are affordable");
+    push(
+        "f07-patrols-13",
+        "Three paid patrols executed at tick 13",
+        "World::execute_operation with input_id 1 executes three patrol batches, each costing 10.000 fuel. The receipt and ledger record a 30.000 fuel Sink, leaving 20.000 available. Immediate capacity is zero because all three vehicles are occupied until tick 15; remaining stock is not immediately executable capacity.",
+        &world,
+        &[],
+    );
+
+    world.set_tick(Tick::new(14)).expect("advance to custody");
+    world
+        .apply_status(StatusObservation {
+            input_id: "confirmed custody of supplier director".into(),
+            subject: DIRECTOR,
+            observed_at: Tick::new(14),
+            change: LifeChange::Detained,
+            source: "host".into(),
+            proof: "confirmed custody order".into(),
+        })
+        .expect("apply confirmed custody");
+    push(
+        "f08-custody-14",
+        "Confirmed custody of the supplier director at tick 14",
+        "World::apply_status(\"confirmed custody of supplier director\") records the host-confirmed Detained life change for person 20. The office is suspended with temporary acting cover by person 21; ownership, stock, both agreements and all production history are unchanged, and no legal case or guilt finding is invented.",
+        &world,
+        &["confirmed custody of supplier director"],
+    );
+
+    world
+        .set_tick(Tick::new(20))
+        .expect("advance to policy tick");
+    world
+        .apply_contract(contract_input(
+            "supplier cannot cover period two",
+            20,
+            ContractCommand::DeferPeriod {
+                by: organization(SUPPLIER),
+                contract: remote,
+                cause: "no delivery during unresolved custody".into(),
+            },
+        ))
+        .expect("record uncovered period as arrears");
+    push(
+        "f09-defer-20",
+        "Period two explicitly deferred into arrears at tick 20",
+        "World::apply_contract(\"supplier cannot cover period two\") with ContractCommand::DeferPeriod records period two as one open arrear. Period one stays settled and the unpaid debt is preserved instead of being hidden or cancelled.",
+        &world,
+        &[],
+    );
+    world
+        .apply_contract(contract_input(
+            "settle local wage two",
+            20,
+            ContractCommand::SettleLocalPeriod { contract: local },
+        ))
+        .expect("the independent's second wage still settles during custody");
+    push(
+        "f10-wage-two-20",
+        "Second independent wage settled during custody at tick 20",
+        "World::apply_contract(\"settle local wage two\") with ContractCommand::SettleLocalPeriod pays the independent a second real 2.000 credit period from supplier payroll. The wage contract is unaffected by the director's custody, so the independent wallet holds 4.000 and still has no membership or employment.",
+        &world,
+        &[],
+    );
+    world
+        .apply_contract(contract_input(
+            "scenario suspends supply",
+            20,
+            ContractCommand::Suspend {
+                by: organization(SUPPLIER),
+                contract: remote,
+                cause: "scenario policy: pause supply during custody".into(),
+            },
+        ))
+        .expect("explicit suspension");
+    push(
+        "f11-suspend-20",
+        "Remote supply explicitly suspended at tick 20",
+        "World::apply_contract(\"scenario suspends supply\") with ContractCommand::Suspend pauses the remote agreement as an explicit host-scenario policy. The settled period, the one arrear, the 30.000 quantity and 10.000 wage terms, and the append-only contract history (Created, Settled, Arrears, Suspended) are all retained.",
+        &world,
+        &[],
+    );
+
+    world
+        .set_tick(Tick::new(30))
+        .expect("advance past the next period");
+    push(
+        "f12-final-30",
+        "Final tick 30 with no automatic contract change",
+        "World::set_tick(30) alone. The suspended agreement dispatches nothing, no period three becomes due, and no automatic contract event is written; the final world validates and serializes losslessly.",
+        &world,
+        &[],
+    );
+
+    ScriptedReplay {
+        frames,
+        final_world: world,
+    }
+}
+
+fn replay_frame(
+    id: &str,
+    title: &str,
+    description: &str,
+    world: &World,
+    previous: Option<&World>,
+    status_inputs: &[&str],
+) -> ReplayFrame {
+    let operation_assessment = assessment(world);
+    let ledger_ids = new_ledger_ids(world, previous);
+    let mut receipts = new_store_receipts(world, previous);
+    receipts.extend(status_inputs.iter().map(|input| ReplayReceipt {
+        store: "status",
+        id: (*input).to_string(),
+    }));
+    ReplayFrame {
+        id: id.into(),
+        title: title.into(),
+        description: description.into(),
+        tick: world.tick().get(),
+        world: world.clone(),
+        potential: operation_assessment.potential,
+        binding: operation_assessment.binding,
+        ledger_ids,
+        receipts,
+    }
+}
+
+/// Ledger rows that exist in `world` and not in `previous`, in canonical order.
+fn new_ledger_ids(world: &World, previous: Option<&World>) -> Vec<u64> {
+    let known: BTreeSet<u64> = previous
+        .into_iter()
+        .flat_map(|previous| previous.economy().ledger.iter().map(|entry| entry.id.0))
+        .collect();
+    let current: Vec<u64> = world
+        .economy()
+        .ledger
+        .iter()
+        .map(|entry| entry.id.0)
+        .collect();
+    assert!(
+        current.len() >= known.len(),
+        "the canonical ledger is append-only between frames"
+    );
+    current
+        .into_iter()
+        .filter(|id| !known.contains(id))
+        .collect()
+}
+
+/// Real receipts appended to each World journal since `previous`.
+fn new_store_receipts(world: &World, previous: Option<&World>) -> Vec<ReplayReceipt> {
+    let mut receipts = Vec::new();
+    let production_before = previous.map_or(0, |previous| previous.production_receipts().len());
+    for receipt in &world.production_receipts()[production_before..] {
+        receipts.push(ReplayReceipt {
+            store: "production",
+            id: receipt.input.input_id.clone(),
+        });
+    }
+    let contract_before = previous.map_or(0, |previous| previous.contract_receipts().len());
+    for receipt in &world.contract_receipts()[contract_before..] {
+        receipts.push(ReplayReceipt {
+            store: "contract",
+            id: receipt.input.input_id.clone(),
+        });
+    }
+    let operation_before = previous.map_or(0, |previous| previous.operation_receipts().len());
+    for receipt in &world.operation_receipts()[operation_before..] {
+        receipts.push(ReplayReceipt {
+            store: "operation",
+            id: receipt.request.input_id.to_string(),
+        });
+    }
+    receipts
+}
+
+/// The fixed JSON contract consumed by the read-only Lab replay viewer.
+fn replay_projection(frames: &[ReplayFrame]) -> serde_json::Value {
+    let accounts: serde_json::Map<String, serde_json::Value> = [
+        ("1", "Supplier worksite"),
+        ("2", "Guard depot"),
+        ("3", "Guard escrow"),
+        ("4", "Supplier payroll"),
+        ("5", "Independent wallet"),
+    ]
+    .into_iter()
+    .map(|(id, label)| (id.to_string(), serde_json::json!(label)))
+    .collect();
+    let resources: serde_json::Map<String, serde_json::Value> =
+        [("1", "Ore"), ("2", "Fuel"), ("3", "Credits")]
+            .into_iter()
+            .map(|(id, label)| (id.to_string(), serde_json::json!(label)))
+            .collect();
+    let people: serde_json::Map<String, serde_json::Value> = [
+        ("20", "Supplier director"),
+        ("21", "Acting deputy"),
+        ("40", "Independent worker"),
+    ]
+    .into_iter()
+    .map(|(id, label)| (id.to_string(), serde_json::json!(label)))
+    .collect();
+    let organizations: serde_json::Map<String, serde_json::Value> =
+        [("1", "District guard"), ("2", "Fuel supplier")]
+            .into_iter()
+            .map(|(id, label)| (id.to_string(), serde_json::json!(label)))
+            .collect();
+
+    let frames: Vec<serde_json::Value> = frames
+        .iter()
+        .map(|frame| {
+            let receipts: Vec<serde_json::Value> = frame
+                .receipts
+                .iter()
+                .map(|receipt| serde_json::json!({ "store": receipt.store, "id": receipt.id }))
+                .collect();
+            serde_json::json!({
+                "id": frame.id,
+                "title": frame.title,
+                "description": frame.description,
+                "tick": frame.tick,
+                "world": serde_json::to_value(&frame.world)
+                    .expect("frame world serializes losslessly"),
+                "assessment": {
+                    "potential": frame.potential,
+                    "binding": serde_json::to_value(&frame.binding)
+                        .expect("bottlenecks serialize"),
+                },
+                "evidence": {
+                    "ledger_ids": frame.ledger_ids,
+                    "receipts": receipts,
+                },
+            })
+        })
+        .collect();
+
+    serde_json::json!({
+        "schema_version": 1,
+        "title": "Fuel, wages and institutional continuity",
+        "description": "Scripted replay of the accepted production, logistics, wage and custody chain: canonical World snapshots captured from real World commands, not an autonomous simulation.",
+        "quantity_scale": 1000,
+        "source": {
+            "scenario": "world_production_wages_scenario",
+            "mode": "scripted_replay",
+            "note": "Canonical World snapshots; this is not autonomous simulation",
+        },
+        "labels": {
+            "accounts": accounts,
+            "resources": resources,
+            "people": people,
+            "organizations": organizations,
+        },
+        "frames": frames,
+    })
+}
+
+fn decoded_world(frame: &serde_json::Value) -> World {
+    serde_json::from_value(frame["world"].clone()).expect("frame world decodes as a real World")
+}
+
+/// Frames stay a small, ordered, explicit set: a viewer never sorts or infers
+/// order from the tick, and same-tick frames keep their execution order.
+#[test]
+fn scripted_replay_projection_is_canonical_and_frame_local() {
+    let ScriptedReplay {
+        frames,
+        final_world,
+    } = scripted_replay();
+    assert!(
+        (10..=14).contains(&frames.len()),
+        "the scripted replay keeps a bounded frame count, got {}",
+        frames.len()
+    );
+    final_world.validate().expect("the final world validates");
+
+    let ids: Vec<&str> = frames.iter().map(|frame| frame.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec![
+            "f00-opening",
+            "f01-recipe-registered",
+            "f02-fuel-produced",
+            "f03-contracts-live",
+            "f04-dispatch-10",
+            "f05-wage-one-10",
+            "f06-arrival-13",
+            "f07-patrols-13",
+            "f08-custody-14",
+            "f09-defer-20",
+            "f10-wage-two-20",
+            "f11-suspend-20",
+            "f12-final-30",
+        ],
+        "frame order is explicit, not derived from ticks"
+    );
+    assert_eq!(
+        frames.iter().map(|frame| frame.tick).collect::<Vec<_>>(),
+        vec![0, 0, 0, 0, 10, 10, 13, 13, 14, 20, 20, 20, 30]
+    );
+    assert_eq!(
+        frames.last().expect("frames").world,
+        final_world,
+        "the last frame is the world the scenario actually ended on"
+    );
+
+    for (index, frame) in frames.iter().enumerate() {
+        frame.world.validate().expect("every frame world validates");
+        let json = serde_json::to_value(&frame.world).expect("frame serializes");
+        let decoded: World = serde_json::from_value(json.clone()).expect("frame reloads");
+        assert_eq!(decoded, frame.world, "frame {} is lossless", frame.id);
+        assert_eq!(
+            json["economy"]["ledger"]
+                .as_array()
+                .expect("raw ledger included")
+                .len(),
+            frame.world.economy().ledger.len(),
+            "each frame carries the complete raw ledger"
+        );
+        assert_eq!(
+            json["people"]
+                .as_object()
+                .expect("raw people included")
+                .len(),
+            frame.world.people().len(),
+            "each frame carries every person"
+        );
+        // Conservation over every bucket and every Source/Sink row, per frame.
+        for resource in [ORE, FUEL, MONEY] {
+            let sources = ledger_quantity(&frame.world, resource, LedgerMovement::Source);
+            let sinks = ledger_quantity(&frame.world, resource, LedgerMovement::Sink);
+            assert_eq!(
+                sources - sinks,
+                buckets_total(&frame.world, resource),
+                "frame {} conserves {resource:?}",
+                frame.id
+            );
+        }
+        // Evidence is the real delta against the immediately preceding frame.
+        let previous = index.checked_sub(1).map(|prior| &frames[prior]);
+        assert_eq!(
+            frame.ledger_ids,
+            new_ledger_ids(&frame.world, previous.map(|prior| &prior.world)),
+            "frame {} evidence lists only the ledger rows it actually added",
+            frame.id
+        );
+        for id in &frame.ledger_ids {
+            assert!(
+                frame
+                    .world
+                    .economy()
+                    .ledger
+                    .iter()
+                    .any(|entry| entry.id.0 == *id),
+                "frame {} cites a real ledger row {id}",
+                frame.id
+            );
+        }
+        for receipt in &frame.receipts {
+            match receipt.store {
+                "production" => assert!(
+                    frame
+                        .world
+                        .production_receipts()
+                        .iter()
+                        .any(|real| real.input.input_id == receipt.id),
+                    "frame {} cites a real production receipt",
+                    frame.id
+                ),
+                "contract" => assert!(
+                    frame
+                        .world
+                        .contract_receipts()
+                        .iter()
+                        .any(|real| real.input.input_id == receipt.id),
+                    "frame {} cites a real contract receipt",
+                    frame.id
+                ),
+                "operation" => assert!(
+                    frame.world.operation_receipts().iter().any(|real| real
+                        .request
+                        .input_id
+                        .to_string()
+                        == receipt.id),
+                    "frame {} cites a real operation receipt",
+                    frame.id
+                ),
+                "status" => assert!(
+                    matches!(
+                        frame.world.people()[&DIRECTOR].legal_status,
+                        fde_core::people::LegalStatus::Detained { since } if since == Tick::new(frame.tick)
+                    ),
+                    "frame {} status evidence names an applied custody input",
+                    frame.id
+                ),
+                other => panic!("unexpected receipt store {other}"),
+            }
+        }
+    }
+
+    let projection = replay_projection(&frames);
+    assert_eq!(projection["schema_version"], 1);
+    assert_eq!(projection["quantity_scale"], 1000);
+    assert_eq!(
+        projection["source"]["scenario"],
+        "world_production_wages_scenario"
+    );
+    assert_eq!(projection["source"]["mode"], "scripted_replay");
+    assert_eq!(projection["labels"]["accounts"]["1"], "Supplier worksite");
+    assert_eq!(projection["labels"]["accounts"]["5"], "Independent wallet");
+    assert_eq!(projection["labels"]["resources"]["2"], "Fuel");
+    assert_eq!(projection["labels"]["people"]["21"], "Acting deputy");
+    assert_eq!(projection["labels"]["organizations"]["2"], "Fuel supplier");
+    let serialized_frames = projection["frames"].as_array().expect("frames array");
+    assert_eq!(serialized_frames.len(), frames.len());
+    for (frame, serialized) in frames.iter().zip(serialized_frames) {
+        let field_ids: Vec<&str> = serialized
+            .as_object()
+            .expect("frame object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            field_ids,
+            vec![
+                "assessment",
+                "description",
+                "evidence",
+                "id",
+                "tick",
+                "title",
+                "world"
+            ],
+            "the fixed frame contract is not extended per frame"
+        );
+        assert_eq!(
+            decoded_world(serialized),
+            frame.world,
+            "the exported JSON is the canonical World, byte-identical after a round trip"
+        );
+        assert!(
+            serialized["description"]
+                .as_str()
+                .is_some_and(|text| !text.is_empty()),
+            "demands a plaintext explanation of the actual command"
+        );
+        // No formatted quantity strings leak into canonical world data.
+        assert!(
+            !serialized["world"]["economy"]["ledger"]
+                .as_array()
+                .expect("ledger")
+                .iter()
+                .any(|entry| entry["quantity"].is_string()),
+            "scaled integers stay integers in canonical world data"
+        );
+    }
+
+    // The scenario's own headline facts, read from the real frames.
+    assert_eq!(
+        balance(&frames[0].world, DEPOT, FUEL).available.scaled(),
+        20_000,
+        "frame 0 opens with 20.000 depot fuel"
+    );
+    assert!(frames[0].world.production_receipts().is_empty());
+    assert_eq!(
+        balance(&frames[2].world, SUPPLY_ORIGIN, FUEL)
+            .available
+            .scaled(),
+        30_000,
+        "frame 2 produced 30.000 fuel"
+    );
+    assert_eq!(
+        balance(&frames[4].world, SUPPLY_ORIGIN, FUEL)
+            .in_transit
+            .scaled(),
+        30_000,
+        "frame 4 keeps 30.000 fuel in transit"
+    );
+    assert_eq!(
+        balance(&frames[6].world, DEPOT, FUEL).available.scaled(),
+        50_000,
+        "frame 6 arrives at 20.000 + 30.000 = 50.000"
+    );
+    assert_eq!(
+        balance(&frames[7].world, DEPOT, FUEL).available.scaled(),
+        20_000,
+        "frame 7 spends 30.000 on three patrols"
+    );
+    assert_eq!(
+        balance(&frames[5].world, INDEPENDENT, MONEY)
+            .available
+            .scaled(),
+        2_000
+    );
+    assert_eq!(
+        balance(&frames[10].world, INDEPENDENT, MONEY)
+            .available
+            .scaled(),
+        4_000
+    );
+    assert_eq!(
+        frames[8].world.economy().contracts[&remote_id(&frames[8].world)],
+        frames[7].world.economy().contracts[&remote_id(&frames[7].world)],
+        "custody alone changes no contract term"
+    );
+    assert_eq!(
+        frames[8].world.economy().contract_events.len(),
+        frames[7].world.economy().contract_events.len(),
+        "custody writes no automatic contract event"
+    );
+    assert_eq!(
+        frames[9].world.economy().contracts[&remote_id(&frames[9].world)].arrears,
+        1,
+        "the defer is explicit evidence, not an inferred consequence"
+    );
+    assert!(
+        frames[11].world.economy().contracts[&remote_id(&frames[11].world)].suspended,
+        "the suspension is explicit"
+    );
+    assert_eq!(
+        balance(&frames[11].world, SUPPLY_ORIGIN, ORE)
+            .available
+            .scaled(),
+        30_000,
+        "the supplier's raw stock survives the intervention"
+    );
+    assert!(frames[12].world.due_contract_periods().is_empty());
+}
+
+fn remote_id(world: &World) -> ContractId {
+    world
+        .economy()
+        .contracts
+        .values()
+        .find(|contract| contract.route.is_some())
+        .expect("one remote recurring contract exists")
+        .id
+}
+
+// Trusted inline label inputs, not simulated host output or a naming generator.
+fn naming_test_manifest() -> serde_json::Value {
+    let entries: Vec<_> = (1..=12)
+        .chain([20, 21, 40])
+        .map(|id| ("character", id, match id {
+            20 => "Supplier director",
+            21 => "Acting deputy",
+            40 => "Independent worker",
+            _ => "Guard member",
+        }))
+        .chain([("faction", 1, "District guard"), ("faction", 2, "Fuel supplier")])
+        .map(|(kind, id, role)| {
+            let subject = serde_json::json!({kind: id});
+            serde_json::json!({
+                "request": {"world_seed": 7, "namespace": "inline-label-fixture",
+                    "subject": subject, "pack": null, "native": null},
+                "resolved": {"namespace": "inline-label-fixture", "subject": subject,
+                    "display": format!("Étiquette {kind} {id}"),
+                    "origin": {"kind": "native", "source": "trusted test labels", "reference": "inline"}},
+                "role": role,
+            })
+        }).collect();
+    serde_json::json!({"schema_version": 1, "scenario": "world_production_wages_scenario",
+        "config": {"schema_version": 1, "revision": "inline", "packs": {}}, "entries": entries})
+}
+
+/// Test-only trusted label ingress. Configuration, requests and origins are
+/// retained verbatim for artifact pinning, NOT authenticated here. Generation,
+/// remapping and authority remain exclusively the host's responsibility.
+#[derive(Default)]
+struct FixtureNames {
+    people: BTreeMap<PersonId, (String, String)>,
+    organizations: BTreeMap<OrganizationId, (String, String)>,
+    manifest: Option<serde_json::Value>,
+}
+
+impl FixtureNames {
+    fn from_manifest(manifest: serde_json::Value) -> Result<Self, String> {
+        fn fields(value: &serde_json::Value, expected: &[&str]) -> Result<(), String> {
+            let object = value.as_object().ok_or("expected naming object")?;
+            if object.len() != expected.len()
+                || expected.iter().any(|key| !object.contains_key(*key))
+            {
+                return Err("unexpected naming fields".into());
+            }
+            Ok(())
+        }
+        fn text(value: &serde_json::Value) -> Result<&str, String> {
+            let text = value.as_str().ok_or("expected naming text")?;
+            // A fixture ingress bound, not a configurable domain invariant.
+            if text.trim().is_empty()
+                || text.chars().count() > 256
+                || text.chars().any(char::is_control)
+            {
+                return Err("empty, overlong or control-containing naming text".into());
+            }
+            Ok(text)
+        }
+        fields(
+            &manifest,
+            &["schema_version", "scenario", "config", "entries"],
+        )?;
+        if manifest["schema_version"].as_u64() != Some(1)
+            || manifest["scenario"] != "world_production_wages_scenario"
+            || !manifest["config"].is_object()
+        {
+            return Err("unsupported naming manifest".into());
+        }
+        let mut names = Self::default();
+        let entries = manifest["entries"]
+            .as_array()
+            .ok_or("expected naming entries")?;
+        if entries.len() != 17 {
+            return Err("naming manifest must cover 15 people and 2 factions".into());
+        }
+        for entry in entries {
+            fields(entry, &["request", "resolved", "role"])?;
+            let request = &entry["request"];
+            let resolved = &entry["resolved"];
+            fields(
+                request,
+                &["world_seed", "namespace", "subject", "pack", "native"],
+            )?;
+            fields(resolved, &["namespace", "subject", "display", "origin"])?;
+            text(&request["namespace"])?;
+            if request["namespace"] != resolved["namespace"]
+                || request["subject"] != resolved["subject"]
+                || request["world_seed"].as_u64().is_none()
+                || !(request["pack"].is_null() || request["pack"].is_string())
+                || !(request["native"].is_null() || request["native"].is_object())
+                || !resolved["origin"].is_object()
+            {
+                return Err("inconsistent naming request/result".into());
+            }
+            let subject = resolved["subject"]
+                .as_object()
+                .ok_or("expected tagged subject")?;
+            if subject.len() != 1 {
+                return Err("expected exactly one subject kind".into());
+            }
+            let (kind, id) = subject.iter().next().expect("one subject");
+            let id = id.as_u64().ok_or("expected integer subject id")?;
+            let role = text(&entry["role"])?;
+            let display = text(&resolved["display"])?;
+            let label = (display.to_owned(), role.to_owned());
+            let (expected_role, duplicate) = match (kind.as_str(), id) {
+                ("character", 1..=12 | 20 | 21 | 40) => {
+                    let expected_role = match id {
+                        20 => "Supplier director",
+                        21 => "Acting deputy",
+                        40 => "Independent worker",
+                        _ => "Guard member",
+                    };
+                    (
+                        expected_role,
+                        names.people.insert(PersonId(id), label).is_some(),
+                    )
+                }
+                ("faction", 1 | 2) => {
+                    let expected_role = if id == 1 {
+                        "District guard"
+                    } else {
+                        "Fuel supplier"
+                    };
+                    (
+                        expected_role,
+                        names
+                            .organizations
+                            .insert(OrganizationId(id), label)
+                            .is_some(),
+                    )
+                }
+                _ => return Err("unknown naming subject kind or id".into()),
+            };
+            if duplicate || role != expected_role {
+                return Err("duplicate naming entity or incorrect role".into());
+            }
+        }
+        if names.people.len() != 15 || names.organizations.len() != 2 {
+            return Err("incomplete naming coverage".into());
+        }
+        names.manifest = Some(manifest);
+        Ok(names)
+    }
+
+    fn person<'a>(&'a self, id: PersonId, fallback: &'a str) -> &'a str {
+        self.people.get(&id).map_or(fallback, |(name, _)| name)
+    }
+
+    fn organization<'a>(&'a self, id: OrganizationId, fallback: &'a str) -> &'a str {
+        self.organizations
+            .get(&id)
+            .map_or(fallback, |(name, _)| name)
+    }
+}
+
+fn replay_projection_named(frames: &[ReplayFrame], names: &FixtureNames) -> serde_json::Value {
+    let mut projection = replay_projection(frames);
+    if let Some(manifest) = &names.manifest {
+        projection["naming"] = manifest.clone();
+        projection["labels"]["people"] = names
+            .people
+            .iter()
+            .map(|(id, (display, role))| {
+                (
+                    id.0.to_string(),
+                    serde_json::json!(format!("{display} — {role}")),
+                )
+            })
+            .collect::<serde_json::Map<_, _>>()
+            .into();
+        projection["labels"]["organizations"] = names
+            .organizations
+            .iter()
+            .map(|(id, (display, role))| {
+                (
+                    id.0.to_string(),
+                    serde_json::json!(format!("{display} — {role}")),
+                )
+            })
+            .collect::<serde_json::Map<_, _>>()
+            .into();
+    }
+    projection
+}
+
+fn without_entity_names(world: &World) -> serde_json::Value {
+    let mut value = serde_json::to_value(world).expect("world JSON");
+    for person in value["people"]
+        .as_object_mut()
+        .expect("people")
+        .values_mut()
+    {
+        person.as_object_mut().expect("person").remove("name");
+    }
+    for organization in value["institutions"]["organizations"]
+        .as_object_mut()
+        .expect("organizations")
+        .values_mut()
+    {
+        organization
+            .as_object_mut()
+            .expect("organization")
+            .remove("name");
+    }
+    value
+}
+
+#[test]
+fn naming_labels_are_initial_and_stable_without_domain_changes() {
+    let manifest = naming_test_manifest();
+    let names = FixtureNames::from_manifest(manifest.clone()).expect("trusted labels");
+    let mut opening_seen = false;
+    fixture_named_with_observer(&names, |moment, world| {
+        if moment == FixtureMoment::BeforeProduction {
+            opening_seen = true;
+            assert!(world.production_receipts().is_empty());
+            assert_eq!(world.people()[&DIRECTOR].name, "Étiquette character 20");
+            assert_eq!(
+                world.institutions().organizations[&GUARD].name,
+                "Étiquette faction 1"
+            );
+        }
+    });
+    assert!(opening_seen);
+    let baseline = scripted_replay();
+    let named = scripted_replay_with_names(&names);
+    assert_eq!(named.frames.len(), 13);
+    let projection = replay_projection_named(&named.frames, &names);
+    assert_eq!(projection["naming"], manifest);
+    assert_eq!(
+        projection["labels"]["people"].as_object().unwrap().len(),
+        15
+    );
+    assert_eq!(
+        projection["labels"]["organizations"]
+            .as_object()
+            .unwrap()
+            .len(),
+        2
+    );
+    for (plain, frame) in baseline.frames.iter().zip(&named.frames) {
+        frame.world.validate().expect("named frame validates");
+        roundtrip(&frame.world);
+        assert_eq!(
+            without_entity_names(&plain.world),
+            without_entity_names(&frame.world)
+        );
+        assert_eq!(plain.id, frame.id);
+        assert_eq!(plain.potential, frame.potential);
+        assert_eq!(plain.binding, frame.binding);
+        assert_eq!(plain.ledger_ids, frame.ledger_ids);
+        for entry in manifest["entries"].as_array().unwrap() {
+            let subject = &entry["resolved"]["subject"];
+            let display = entry["resolved"]["display"].as_str().unwrap();
+            let (group, id, raw) = if let Some(id) = subject["character"].as_u64() {
+                (
+                    "people",
+                    id,
+                    frame.world.people()[&PersonId(id)].name.as_str(),
+                )
+            } else {
+                let id = subject["faction"].as_u64().unwrap();
+                (
+                    "organizations",
+                    id,
+                    frame.world.institutions().organizations[&OrganizationId(id)]
+                        .name
+                        .as_str(),
+                )
+            };
+            assert_eq!(raw, display, "raw name stays unformatted in {}", frame.id);
+            assert_eq!(
+                projection["labels"][group][id.to_string()],
+                format!("{display} — {}", entry["role"].as_str().unwrap())
+            );
+        }
+        for resource in [ORE, FUEL, MONEY] {
+            assert_eq!(
+                ledger_quantity(&frame.world, resource, LedgerMovement::Source)
+                    - ledger_quantity(&frame.world, resource, LedgerMovement::Sink),
+                buckets_total(&frame.world, resource)
+            );
+        }
+    }
+    assert_eq!(
+        without_entity_names(&baseline.final_world),
+        without_entity_names(&named.final_world)
+    );
+}
+
+#[test]
+fn naming_input_errors_fail_closed_but_cross_kind_ids_are_allowed() {
+    let valid = naming_test_manifest();
+    assert!(
+        FixtureNames::from_manifest(valid.clone()).is_ok(),
+        "person and faction 1 coexist"
+    );
+    let invalid = |edit: fn(&mut serde_json::Value)| {
+        let mut manifest = valid.clone();
+        edit(&mut manifest);
+        assert!(FixtureNames::from_manifest(manifest).is_err());
+    };
+    invalid(|m| {
+        let duplicate = m["entries"][0].clone();
+        m["entries"][1] = duplicate;
+    });
+    invalid(|m| m["scenario"] = serde_json::json!("another-scenario"));
+    invalid(|m| m["schema_version"] = serde_json::json!(2));
+    invalid(|m| m["entries"][0]["request"]["subject"] = serde_json::json!({"character": 2}));
+    invalid(|m| m["entries"][0]["request"]["namespace"] = serde_json::json!("other"));
+    invalid(|m| m["entries"][0]["resolved"]["display"] = serde_json::json!(""));
+    invalid(|m| m["entries"][0]["resolved"]["display"] = serde_json::json!("  "));
+    invalid(|m| m["entries"][0]["resolved"]["display"] = serde_json::json!("bad\nname"));
+    invalid(|m| m["entries"][0]["resolved"]["display"] = serde_json::json!("é".repeat(257)));
+    invalid(|m| {
+        m["entries"].as_array_mut().unwrap().pop();
+    });
+    invalid(|m| {
+        for field in ["request", "resolved"] {
+            m["entries"][0][field]["subject"] = serde_json::json!({"character": 99});
+        }
+    });
+    invalid(|m| {
+        for field in ["request", "resolved"] {
+            m["entries"][0][field]["subject"] = serde_json::json!({"organization": 1});
+        }
+    });
+    invalid(|m| m["entries"][0]["role"] = serde_json::json!("Director"));
+    // Display labels are not identities; repeated names are valid.
+    let mut repeated = valid;
+    let display = repeated["entries"][0]["resolved"]["display"].clone();
+    repeated["entries"][1]["resolved"]["display"] = display;
+    assert!(FixtureNames::from_manifest(repeated).is_ok());
+}
+
+/// Explicit opt-in export. Ignored by default so an ordinary test run performs
+/// no filesystem I/O at all; the path comes only from `FDE_REPLAY_OUTPUT`.
+#[test]
+#[ignore = "writes the Lab replay export; run explicitly with FDE_REPLAY_OUTPUT set"]
+fn export_scripted_replay() {
+    // The optional manifest is read only by this ignored exporter. Invalid
+    // supplied input fails closed before executing any scenario commands.
+    let names = match std::env::var_os("FDE_REPLAY_NAMES") {
+        Some(path) => {
+            let path = std::path::PathBuf::from(path);
+            assert!(
+                path.is_absolute(),
+                "FDE_REPLAY_NAMES must be an absolute path"
+            );
+            let bytes = std::fs::read(path).expect("read host naming manifest");
+            let manifest = serde_json::from_slice(&bytes).expect("host naming manifest JSON");
+            FixtureNames::from_manifest(manifest).expect("valid trusted host label inputs")
+        }
+        None => FixtureNames::default(),
+    };
+    let output = std::env::var_os("FDE_REPLAY_OUTPUT").expect(
+        "set FDE_REPLAY_OUTPUT to the absolute replay.json path before running this ignored test",
+    );
+    let output = std::path::PathBuf::from(output);
+    assert!(
+        output.is_absolute(),
+        "FDE_REPLAY_OUTPUT must be an absolute path, got {output:?}"
+    );
+    let ScriptedReplay {
+        frames,
+        final_world,
+    } = scripted_replay_with_names(&names);
+    final_world
+        .validate()
+        .expect("the exported final world validates");
+    let projection = replay_projection_named(&frames, &names);
+    let encoded = serde_json::to_vec_pretty(&projection).expect("projection encodes");
+    if let Some(parent) = output.parent() {
+        std::fs::create_dir_all(parent).expect("create the export directory");
+    }
+    std::fs::write(&output, &encoded).expect("write the replay export");
+
+    // Verify the written file, not the in-memory value.
+    let written = std::fs::read(&output).expect("read back the export");
+    let decoded: serde_json::Value = serde_json::from_slice(&written).expect("valid JSON on disk");
+    assert_eq!(decoded["labels"], projection["labels"]);
+    assert_eq!(decoded.get("naming"), names.manifest.as_ref());
+    assert_eq!(decoded["schema_version"], 1);
+    assert_eq!(decoded["quantity_scale"], 1000);
+    assert_eq!(decoded["title"], "Fuel, wages and institutional continuity");
+    assert!(
+        decoded["description"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty())
+    );
+    assert_eq!(
+        decoded["source"]["scenario"],
+        "world_production_wages_scenario"
+    );
+    assert_eq!(decoded["source"]["mode"], "scripted_replay");
+    assert_eq!(
+        decoded["source"]["note"],
+        "Canonical World snapshots; this is not autonomous simulation"
+    );
+    for (field, expected) in [
+        ("accounts", vec!["Supplier payroll", "Independent wallet"]),
+        ("resources", vec!["Ore", "Fuel", "Credits"]),
+        ("people", vec!["Supplier director", "Acting deputy"]),
+        ("organizations", vec!["District guard", "Fuel supplier"]),
+    ] {
+        if names.manifest.is_some() && ["people", "organizations"].contains(&field) {
+            // Dynamic labels are checked in full against the named projection
+            // above; retain the original fixed assertions for unnamed exports.
+            continue;
+        }
+        let labels = decoded["labels"][field]
+            .as_object()
+            .unwrap_or_else(|| panic!("labels.{field} must be an id-keyed object"));
+        for label in expected {
+            assert!(
+                labels.values().any(|value| value == label),
+                "labels.{field} carries {label}"
+            );
+        }
+    }
+    // The export must not leak machine paths or credentials.
+    let text = String::from_utf8_lossy(&written);
+    for forbidden in ["/home/", "ai-debian", "FDE_REPLAY_OUTPUT", "token"] {
+        assert!(
+            !text.contains(forbidden),
+            "exported replay must not contain {forbidden:?}"
+        );
+    }
+    let written_frames = decoded["frames"].as_array().expect("frames array");
+    assert_eq!(written_frames.len(), frames.len());
+    for (frame, written_frame) in frames.iter().zip(written_frames) {
+        frame
+            .world
+            .validate()
+            .expect("every exported frame validates");
+        roundtrip(&frame.world);
+        for resource in [ORE, FUEL, MONEY] {
+            assert_eq!(
+                ledger_quantity(&frame.world, resource, LedgerMovement::Source)
+                    - ledger_quantity(&frame.world, resource, LedgerMovement::Sink),
+                buckets_total(&frame.world, resource)
+            );
+        }
+        assert_eq!(decoded_world(written_frame), frame.world);
+        assert_eq!(written_frame["id"], frame.id);
+        assert_eq!(written_frame["tick"], frame.tick);
+        assert_eq!(written_frame["assessment"]["potential"], frame.potential);
+        assert_eq!(written_frame["evidence"]["ledger_ids"], {
+            serde_json::json!(frame.ledger_ids)
+        });
+        assert_eq!(
+            written_frame["evidence"]["receipts"]
+                .as_array()
+                .expect("receipts array")
+                .len(),
+            frame.receipts.len()
+        );
+        let binding = written_frame["assessment"]["binding"]
+            .as_array()
+            .expect("binding array");
+        assert_eq!(
+            binding.len(),
+            frame.binding.len(),
+            "binding is serialized, not summarized away"
+        );
+        let stores: Vec<&str> = written_frame["evidence"]["receipts"]
+            .as_array()
+            .expect("receipts")
+            .iter()
+            .map(|receipt| {
+                receipt["store"]
+                    .as_str()
+                    .expect("receipt store is a string")
+            })
+            .collect();
+        for store in stores {
+            assert!(
+                ["production", "contract", "operation", "status"].contains(&store),
+                "receipt store {store} is part of the fixed contract"
+            );
+        }
+    }
+    assert_eq!(
+        decoded_world(written_frames.last().expect("final frame")),
+        final_world
+    );
+    let ledger_rows: usize = frames
+        .iter()
+        .map(|frame| frame.world.economy().ledger.len())
+        .max()
+        .expect("frames");
+    println!(
+        "exported {} frames, {} bytes, {} ledger rows at the final frame, {} receipts cited",
+        frames.len(),
+        written.len(),
+        ledger_rows,
+        frames
+            .iter()
+            .map(|frame| frame.receipts.len())
+            .sum::<usize>(),
+    );
 }
