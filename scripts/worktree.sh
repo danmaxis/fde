@@ -3,7 +3,7 @@
 #
 #   scripts/worktree.sh create <task> [--base <ref>] [--agent <id> --model <id>] [--prompt-file <file>]
 #   scripts/worktree.sh status
-#   scripts/worktree.sh remove <task> [--dry-run]
+#   scripts/worktree.sh remove <task> [--dry-run] [--reviewed]
 #
 # create  refuses a dirty main checkout, resolves the base to an exact commit
 #         (default: HEAD of the integration branch), and verifies the new
@@ -11,7 +11,9 @@
 # remove  refuses unless the worker's report is committed under docs/handoffs/
 #         with the task name, any commits on the worker branch are already in
 #         the integration branch, and the worktree has no changes that differ
-#         from the integration branch. It never uses rm -rf or git branch -D.
+#         from the integration branch. When the coordinator changed worker files
+#         while merging (conflicts, review fixes), --reviewed accepts the listed
+#         differences after review. It never uses rm -rf or git branch -D.
 #
 # Environment: ORCA (Orca CLI path), FDE_INTEGRATION (integration branch,
 # default: the main checkout's current branch).
@@ -108,9 +110,17 @@ cmd_status() {
 }
 
 cmd_remove() {
-    local task="${1:-}" dry_run=0
-    [[ -n "$task" ]] || die "usage: remove <task> [--dry-run]"
-    [[ "${2:-}" == "--dry-run" ]] && dry_run=1
+    local task="${1:-}" dry_run=0 reviewed=0
+    [[ -n "$task" ]] || die "usage: remove <task> [--dry-run] [--reviewed]"
+    shift
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --dry-run) dry_run=1 ;;
+            --reviewed) reviewed=1 ;;
+            *) die "unknown option $1" ;;
+        esac
+        shift
+    done
     local found path branch
     found="$(find_worktree "$task")" || die "no linked worktree named $task"
     path="${found%% *}"; branch="${found#* }"
@@ -120,7 +130,10 @@ cmd_remove() {
         || die "branch $branch has commits not in $INTEGRATION"
     local pending
     pending="$(unmerged_files "$path")"
-    [[ -z "$pending" ]] || die "worktree changes not in $INTEGRATION:"$'\n'"$pending"
+    if [[ -n "$pending" && "$reviewed" -eq 0 ]]; then
+        die "worktree changes not in $INTEGRATION (pass --reviewed if the coordinator superseded them):"$'\n'"$pending"
+    fi
+    [[ -z "$pending" ]] || echo "accepted as reviewed (superseded in $INTEGRATION):"$'\n'"$pending"
     if [[ "$dry_run" -eq 1 ]]; then
         echo "dry-run: $task at $path ($branch) is safe to remove"
         return 0
@@ -139,5 +152,5 @@ case "${1:-}" in
     create) shift; cmd_create "$@" ;;
     status) cmd_status ;;
     remove) shift; cmd_remove "$@" ;;
-    *) sed -n '2,8p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    *) sed -n '2,10p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
