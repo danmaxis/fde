@@ -1,0 +1,425 @@
+//! Real child-process acceptance tests. Unique fixtures remain in /tmp/opencode
+//! for inspection; no repository files or preexisting user files are removed.
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::PathBuf,
+    process::{Command, Output},
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+#[test]
+fn population_is_configurable_and_preserved_in_snapshot_and_replay() {
+    let snapshot = path("population-snapshot");
+    let log = path("population-log");
+    success(&[
+        "run",
+        "--population",
+        "101",
+        "--ticks",
+        "0",
+        "--save",
+        snapshot.to_str().unwrap(),
+        "--export-input-log",
+        log.to_str().unwrap(),
+    ]);
+    let save: Value = serde_json::from_slice(&fs::read(&snapshot).unwrap()).unwrap();
+    assert_eq!(
+        save["scenario"]["world"]["people"]
+            .as_object()
+            .unwrap()
+            .len(),
+        101
+    );
+    assert_eq!(save["scenario"]["laboratory_options"]["population"], 101);
+    let resumed = success(&[
+        "resume",
+        "--snapshot",
+        snapshot.to_str().unwrap(),
+        "--ticks",
+        "0",
+    ]);
+    same(
+        &resumed,
+        &success(&["replay", "--input-log", log.to_str().unwrap()]),
+    );
+    failure(&["run", "--population", "0", "--ticks", "0"], "population");
+    failure(
+        &[
+            "resume",
+            "--snapshot",
+            snapshot.to_str().unwrap(),
+            "--population",
+            "30",
+        ],
+        "population",
+    );
+    failure(
+        &[
+            "run",
+            "--population",
+            "101",
+            "--max-people",
+            "100",
+            "--ticks",
+            "0",
+        ],
+        "LimitExceeded",
+    );
+}
+
+#[test]
+fn spatial_laboratory_is_explicit_and_replays_without_any_map_dependency() {
+    let snapshot = path("spatial-snapshot");
+    success(&[
+        "run",
+        "--spatial",
+        "--population",
+        "2",
+        "--ticks",
+        "1",
+        "--save",
+        snapshot.to_str().unwrap(),
+    ]);
+    let save: Value = serde_json::from_slice(&fs::read(&snapshot).unwrap()).unwrap();
+    assert_eq!(
+        save["scenario"]["world"]["movement"]["positions"]["2"]["known_at"],
+        1
+    );
+    let resumed = success(&[
+        "resume",
+        "--snapshot",
+        snapshot.to_str().unwrap(),
+        "--ticks",
+        "1",
+    ]);
+    same(
+        &resumed,
+        &success(&["run", "--spatial", "--population", "2", "--ticks", "2"]),
+    );
+}
+fn path(label: &str) -> PathBuf {
+    PathBuf::from(format!(
+        "/tmp/opencode/fde-cli-{}-{}-{label}.json",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+fn cli(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_fde-cli"))
+        .args(args)
+        .output()
+        .expect("launch CLI")
+}
+fn success(args: &[&str]) -> Value {
+    let out = cli(args);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).expect("JSON stdout")
+}
+fn failure(args: &[&str], code: &str) {
+    let out = cli(args);
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains(code),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+fn same(a: &Value, b: &Value) {
+    for key in ["tick", "state_version", "state_hash", "events", "input_log"] {
+        assert_eq!(a[key], b[key], "{key}");
+    }
+    assert_eq!(a["state_hash"].as_str().unwrap().len(), 64);
+}
+
+#[test]
+fn two_independent_processes_reproduce_complete_events_and_sha256() {
+    let a = success(&["run", "--seed", "42011", "--ticks", "2"]);
+    let b = success(&["run", "--seed", "42011", "--ticks", "2"]);
+    same(&a, &b);
+    assert!(!a["events"].as_array().unwrap().is_empty());
+    assert_eq!(a["profiler"], Value::Null);
+}
+
+#[test]
+fn profiling_and_process_metrics_do_not_change_canonical_output_or_exports() {
+    let a_save = path("plain-save");
+    let b_save = path("profile-save");
+    let a_log = path("plain-log");
+    let b_log = path("profile-log");
+    let a = success(&[
+        "run",
+        "--ticks",
+        "1",
+        "--save",
+        a_save.to_str().unwrap(),
+        "--export-input-log",
+        a_log.to_str().unwrap(),
+    ]);
+    let b = success(&[
+        "run",
+        "--ticks",
+        "1",
+        "--profile",
+        "--process-metrics",
+        "--save",
+        b_save.to_str().unwrap(),
+        "--export-input-log",
+        b_log.to_str().unwrap(),
+    ]);
+    same(&a, &b);
+    assert_eq!(fs::read(a_save).unwrap(), fs::read(b_save).unwrap());
+    assert_eq!(fs::read(a_log).unwrap(), fs::read(b_log).unwrap());
+    assert_eq!(b["profiler"]["enabled"], true);
+    assert_eq!(b["profiler"]["process_metrics"], true);
+    assert!(
+        b["profiler"]["phases"]["whole_tick"]["calls"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    assert!(!b["profiler"]["process"].is_null());
+    let zero = success(&["run", "--ticks", "0", "--profile"]);
+    assert_eq!(zero["profiler"]["retained"], 0);
+    assert_eq!(zero["profiler"]["process"], Value::Null);
+}
+
+#[test]
+fn snapshot_continuation_matches_uninterrupted_run_and_log_replays() {
+    let snapshot = path("snapshot");
+    let log = path("log");
+    success(&["run", "--ticks", "1", "--save", snapshot.to_str().unwrap()]);
+    let resumed = success(&[
+        "resume",
+        "--snapshot",
+        snapshot.to_str().unwrap(),
+        "--ticks",
+        "1",
+        "--export-input-log",
+        log.to_str().unwrap(),
+    ]);
+    same(&resumed, &success(&["run", "--ticks", "2"]));
+    same(
+        &resumed,
+        &success(&["replay", "--input-log", log.to_str().unwrap()]),
+    );
+    let profiled = success(&[
+        "replay",
+        "--input-log",
+        log.to_str().unwrap(),
+        "--profile",
+        "--process-metrics",
+    ]);
+    same(&resumed, &profiled);
+    assert_eq!(profiled["profiler"]["retained"], 0);
+    assert!(profiled["profiler"]["process"].is_null());
+}
+
+#[test]
+fn real_input_records_roundtrip_and_tampered_outcomes_are_rejected() {
+    let mut runtime =
+        fde_runtime::Runtime::new(fde_runtime::Scenario::laboratory(42011).unwrap()).unwrap();
+    let command = fde_runtime::Command::new(
+        "cli-fixture",
+        &runtime,
+        fde_runtime::CommandPayload::SetNeeds {
+            revision: 1,
+            config: runtime.config().needs.clone(),
+        },
+    );
+    runtime.enqueue(command).unwrap();
+    runtime.step().unwrap();
+    let snapshot = path("input-snapshot");
+    let log = path("input-log");
+    fs::write(&snapshot, runtime.save_json().unwrap()).unwrap();
+    let resumed = success(&[
+        "resume",
+        "--snapshot",
+        snapshot.to_str().unwrap(),
+        "--ticks",
+        "0",
+        "--export-input-log",
+        log.to_str().unwrap(),
+    ]);
+    assert_eq!(resumed["input_log"].as_array().unwrap().len(), 1);
+    same(
+        &resumed,
+        &success(&["replay", "--input-log", log.to_str().unwrap()]),
+    );
+    let mut value: Value = serde_json::from_slice(&fs::read(&log).unwrap()).unwrap();
+    value["inputs"][0]["outcome"]["reason"] = json!("invalid_input");
+    let tampered = path("tampered-outcome");
+    let save = path("must-not-save");
+    fs::write(&tampered, serde_json::to_vec(&value).unwrap()).unwrap();
+    failure(
+        &[
+            "replay",
+            "--input-log",
+            tampered.to_str().unwrap(),
+            "--save",
+            save.to_str().unwrap(),
+        ],
+        "validation",
+    );
+    assert!(!save.exists());
+}
+
+#[test]
+fn malformed_tampered_and_oversized_inputs_never_write_outputs() {
+    let input = path("bad-input");
+    let save = path("bad-output");
+    fs::write(&input, b"not JSON").unwrap();
+    failure(
+        &[
+            "resume",
+            "--snapshot",
+            input.to_str().unwrap(),
+            "--save",
+            save.to_str().unwrap(),
+        ],
+        "validation",
+    );
+    assert!(!save.exists());
+    let log = path("hash-log");
+    success(&[
+        "run",
+        "--ticks",
+        "0",
+        "--export-input-log",
+        log.to_str().unwrap(),
+    ]);
+    let mut value: Value = serde_json::from_slice(&fs::read(&log).unwrap()).unwrap();
+    value["state_hash"] = json!("0".repeat(64));
+    fs::write(&log, serde_json::to_vec(&value).unwrap()).unwrap();
+    failure(
+        &[
+            "replay",
+            "--input-log",
+            log.to_str().unwrap(),
+            "--save",
+            save.to_str().unwrap(),
+        ],
+        "validation",
+    );
+    assert!(!save.exists());
+    // A huge target must be rejected by the runtime's configuration boundary,
+    // never drive a caller-controlled unbounded replay loop.
+    value["tick"] = json!(u64::MAX);
+    fs::write(&log, serde_json::to_vec(&value).unwrap()).unwrap();
+    failure(
+        &[
+            "replay",
+            "--input-log",
+            log.to_str().unwrap(),
+            "--save",
+            save.to_str().unwrap(),
+        ],
+        "validation",
+    );
+    assert!(!save.exists());
+    let snapshot = path("tampered-snapshot");
+    success(&["run", "--ticks", "0", "--save", snapshot.to_str().unwrap()]);
+    let mut snapshot_value: Value = serde_json::from_slice(&fs::read(&snapshot).unwrap()).unwrap();
+    snapshot_value["state_hash"] = json!("0".repeat(64));
+    fs::write(&snapshot, serde_json::to_vec(&snapshot_value).unwrap()).unwrap();
+    failure(
+        &[
+            "resume",
+            "--snapshot",
+            snapshot.to_str().unwrap(),
+            "--save",
+            save.to_str().unwrap(),
+        ],
+        "validation",
+    );
+    assert!(!save.exists());
+    let huge = path("oversized");
+    fs::File::create(&huge)
+        .unwrap()
+        .set_len(128 * 1024 * 1024 + 1)
+        .unwrap();
+    failure(
+        &[
+            "resume",
+            "--snapshot",
+            huge.to_str().unwrap(),
+            "--save",
+            save.to_str().unwrap(),
+        ],
+        "input_too_large",
+    );
+    assert!(!save.exists());
+}
+
+#[test]
+fn help_and_invalid_arguments_are_handled_before_runtime_or_files() {
+    let help = cli(&["--help"]);
+    assert!(help.status.success());
+    let help = String::from_utf8(help.stdout).unwrap();
+    for text in [
+        "run",
+        "resume",
+        "replay",
+        "42011",
+        "240",
+        "--process-metrics",
+        "never overwritten",
+    ] {
+        assert!(help.contains(text), "{text}");
+    }
+    for args in [
+        vec![],
+        vec!["wat"],
+        vec!["run", "--unknown"],
+        vec!["run", "--seed"],
+        vec!["run", "--ticks", "241"],
+        vec!["run", "--ticks", "-1"],
+        vec!["run", "--seed", "4294967296"],
+        vec!["run", "--seed", "1", "--seed", "2"],
+        vec!["run", "--profile", "--profile"],
+        vec!["run", "--process-metrics"],
+        vec!["resume"],
+        vec!["replay"],
+        vec!["resume", "--snapshot", "/missing", "--ticks", "241"],
+        vec!["replay", "--input-log", "/missing", "--ticks", "1"],
+    ] {
+        failure(&args, "usage");
+    }
+}
+
+#[test]
+fn existing_output_is_preserved_and_failed_batch_writes_nothing() {
+    let existing = path("existing");
+    fs::write(&existing, b"user data").unwrap();
+    failure(
+        &["run", "--ticks", "0", "--save", existing.to_str().unwrap()],
+        "output",
+    );
+    assert_eq!(fs::read(existing).unwrap(), b"user data");
+    let mut scenario = fde_runtime::Scenario::laboratory(42011).unwrap();
+    scenario.config.max_ticks = 1;
+    let runtime = fde_runtime::Runtime::new(scenario).unwrap();
+    let snapshot = path("limited");
+    let save = path("failed-batch");
+    fs::write(&snapshot, runtime.save_json().unwrap()).unwrap();
+    failure(
+        &[
+            "resume",
+            "--snapshot",
+            snapshot.to_str().unwrap(),
+            "--ticks",
+            "2",
+            "--save",
+            save.to_str().unwrap(),
+        ],
+        "runtime",
+    );
+    assert!(!save.exists());
+}
