@@ -312,6 +312,50 @@ These are component results, not G07 acceptance.
     profiler, CLI and server 49; strict Clippy, fmt and diff check are clean.
   - Gaps: the scheduled custody event has `actor: None`, while the immediate
     one names the target.
+- `fde15-integrated-scenario` (opencode, DeepSeek V4.1 Flash): opt-in
+  `Scenario::fde15_laboratory`.
+  - The cast:
+    - Generator Directorate, with a Commander office held by person 1 and an
+      eligible deputy, person 2;
+    - Market Cooperative, the employer and food supplier;
+    - District Court, with `legal_staff` and an authority grant;
+    - independents from person 5.
+  - It keeps the fuel/parts scarcity with absolute stocks, plus one local
+    power-supply contract.
+  - `fde15_scenario.rs` drives the story through host Inject, Justice and
+    Status only:
+    1. scarcity: production is blocked, and the contract is settled and then
+       fails (`next_period_unfunded`);
+    2. a scheduled custody order arrests the commander: the titular seat is
+       preserved but suspended, and the deputy covers temporarily;
+    3. a case through hearing, then two outcomes:
+       - innocence plus release restores the commander and ends temporary
+         service;
+       - guilt removes the commander, with history kept;
+    4. a parts resupply brings maintenance and production back;
+    5. save/load/continuation is equal.
+  - Worker RED: missing API, then 4 failed on its own expectations about core,
+    each replaced by the observed rule. GREEN: fde15 10. Two mutation checks
+    failed as expected.
+  - Core findings:
+    - guilt leaves temporary service in place, without promoting the deputy;
+    - the finding covers custody-suspended offices only after
+      `AssociateOffices`;
+    - stock shortage and maintenance denial coexist, as `InsufficientResources`
+      with both bottlenecks.
+  - Coordinator review: these findings are consistent with AGENTS.md, which
+    only requires innocence to end temporary service. The builder is separate
+    and duplicates part of the fuel lab; this was accepted, because it keeps
+    both other laboratories and the golden hash byte-identical.
+  - Re-verification here: every runtime target passes (fde15 10 added),
+    240-tick release **1 passed in 99.23 s**, other crates 956;
+    strict Clippy, fmt and diff check are clean.
+  - Gaps:
+    - deduplicate the laboratory builders behind a scenario-kind marker, which
+      would also make reset and reseed work for both scarcity fixtures;
+    - the scenario has no locations or routes;
+    - no UI projection of the cast yet;
+    - the cast IDs are not exported.
 
 ### Handoff checkpoint — travel needs
 

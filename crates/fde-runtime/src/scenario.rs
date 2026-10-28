@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use fde_core::{
     economy::{AccountId, AccountOwner, Economy, OpeningAccount, OpeningStock, StockLocation},
-    institutions::{GovernancePolicy, Institutions, Organization},
-    justice::{Justice, LegalProfile},
+    institutions::{Eligibility, GovernancePolicy, Institutions, Office, Organization},
+    justice::{AuthorityGrant, Competency, Justice, LegalProfile},
     people::{
         ActionCapability, ActionCost, ActionKind, ActionTemplate, ActionTemplateConfig,
         ActivityKind, DecisionConfig, Individual, Need, NeedConfig, NeedRelief, NeedValue,
@@ -11,15 +11,43 @@ use fde_core::{
     },
     resources::{Catalogue, ProductionAuthority, ResourceDefinition},
     world::{
-        ActionBinding, ActorBinding, CurrentPosition, ProductionAvailability, Provision,
-        RelocationObservation, World,
+        ActionBinding, ActorBinding, ContractCommand, ContractInput, CurrentPosition,
+        ProductionAvailability, Provision, RelocationObservation, World,
     },
 };
-use fde_types::{LocationId, OrganizationId, PersonId, Quantity, ResourceId, Tick};
+use fde_types::{LocationId, OfficeId, OrganizationId, PersonId, Quantity, ResourceId, Tick};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{MaintenanceSchedule, ProductionSchedule, RuntimeConfig, RuntimeError, SCHEMA_VERSION};
+
+/// Stable factions and cast of the integrated FDE-15 fixture. They are fixed
+/// identities, independent of the seed and of the population.
+const FDE15_GENERATOR: OrganizationId = OrganizationId(1);
+const FDE15_MARKET: OrganizationId = OrganizationId(2);
+const FDE15_COURT: OrganizationId = OrganizationId(3);
+const FDE15_COMMANDER: PersonId = PersonId(1);
+const FDE15_DEPUTY: PersonId = PersonId(2);
+const FDE15_STEWARD: PersonId = PersonId(3);
+const FDE15_JUDGE: PersonId = PersonId(4);
+/// Office IDs are globally unique across organizations.
+const FDE15_COMMANDER_OFFICE: OfficeId = OfficeId(1);
+const FDE15_JUDGE_OFFICE: OfficeId = OfficeId(2);
+/// The cast needs the commander, an eligible deputy, the market steward, the
+/// judge and at least one independent.
+const FDE15_MIN_POPULATION: usize = 5;
+const FDE15_JURISDICTION: &str = "district";
+/// Absolute scarcity stock: three generator runs of fuel, one overhaul and
+/// change of spare parts, and the opening power that funds the first
+/// contracted period.
+const FDE15_FUEL_OPENING: i64 = 3_000;
+const FDE15_PARTS_OPENING: i64 = 3_000;
+const FDE15_POWER_OPENING: i64 = 3_000;
+/// One local power period: three absolute units, paid with eight credits,
+/// settled every four ticks.
+const FDE15_POWER_PER_PERIOD: i64 = 3_000;
+const FDE15_POWER_WAGE: i64 = 8_000;
+const FDE15_POWER_PERIOD_TICKS: u64 = 4;
 
 /// Canonical generation options, preserved across resets and input replay.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -268,6 +296,43 @@ impl Scenario {
         options: LaboratoryOptions,
     ) -> Result<Self, RuntimeError> {
         Self::build_laboratory(seed, options, None, true)
+    }
+
+    /// Opt-in integrated FDE-15 fixture (plan §3.B, "concluir o laboratório
+    /// funcional"): the fuel-shortage scarcity domain inside three factions of
+    /// real organizations, plus independents, a court that can issue and execute
+    /// custody orders, and one recurring local supply contract whose settlement
+    /// is a real economic consequence of the shortage.
+    ///
+    /// Stable cast, assigned by `PersonId` and never by the seed:
+    /// - `PersonId(1)` commands the generator directorate and holds its
+    ///   `Commander` office; `PersonId(2)` is an eligible member without a seat,
+    ///   so custody of the commander can be covered temporarily;
+    /// - `PersonId(3)` is the market cooperative's steward;
+    /// - `PersonId(4)` is the district court's judge and holder of its `Judge`
+    ///   office;
+    /// - `PersonId(5..)` are independents with no faction membership.
+    ///
+    /// Account layout: `accounts[0]` is the directorate (fuel, spare parts,
+    /// opening power), `accounts[1]` the market cooperative (finite credits and
+    /// food), `accounts[2]` the court (an empty account), and `accounts[3..]`
+    /// are person accounts in `PersonId` order.
+    ///
+    /// The local power contract sells three absolute units of power per four
+    /// ticks from the directorate to the market, funded one period ahead. While
+    /// the generator runs the period is settled; once the absolute fuel stock is
+    /// gone the next period cannot be held, so core fails the contract in the
+    /// same settlement. Scarcity supplies stay absolute (fuel and spare parts),
+    /// while the market's wages and food remain the finite, population-scaled
+    /// stocks of the laboratory.
+    ///
+    /// The default laboratory, `fuel_shortage_laboratory` and the frozen
+    /// 12-tick golden hash are untouched: this is a separate constructor.
+    /// Reseeding or resizing it fails closed for the same reason as the
+    /// fuel-shortage fixture: the scenario carries no fixture-kind marker, so a
+    /// rebuild would silently substitute the standard laboratory.
+    pub fn fde15_laboratory(seed: u64, options: LaboratoryOptions) -> Result<Self, RuntimeError> {
+        Self::build_fde15_laboratory(seed, options)
     }
 
     fn build_laboratory(
@@ -628,6 +693,422 @@ impl Scenario {
             laboratory: true,
             laboratory_options: Some(options),
             laboratory_space: space,
+            actor_selection_explicit: false,
+        };
+        scenario.validate()?;
+        Ok(scenario)
+    }
+
+    /// Integrated FDE-15 fixture: three factions, a court, and the same
+    /// absolute scarcity domain as `fuel_shortage_laboratory`, built from
+    /// scratch because a World's organizations and accounts are immutable once
+    /// constructed. See `fde15_laboratory` for the stable cast, the account
+    /// layout and the economic contract that ties the shortage to real events.
+    fn build_fde15_laboratory(seed: u64, options: LaboratoryOptions) -> Result<Self, RuntimeError> {
+        if options.population < FDE15_MIN_POPULATION {
+            return Err(RuntimeError::InvalidScenario);
+        }
+        let population =
+            u64::try_from(options.population).map_err(|_| RuntimeError::InvalidScenario)?;
+        let opening_supply = i64::try_from(population)
+            .ok()
+            .and_then(|n| n.checked_mul(100_000))
+            .ok_or(RuntimeError::InvalidScenario)?;
+        let max_events = options
+            .population
+            .checked_mul(240)
+            .and_then(|n| n.checked_mul(8))
+            .and_then(|n| n.checked_add(100_000))
+            .ok_or(RuntimeError::InvalidScenario)?;
+        let quantity = |n| Quantity::from_scaled(n).ok_or(RuntimeError::InvalidScenario);
+        let credits = ResourceId(1);
+        let food = ResourceId(2);
+        let fuel = ResourceId(3);
+        let spare_parts = ResourceId(4);
+        let power = ResourceId(5);
+        let mut catalogue = Catalogue::new(1);
+        for (id, name) in [
+            (credits, "credits"),
+            (food, "food"),
+            (fuel, "fuel"),
+            (spare_parts, "spare parts"),
+            (power, "power"),
+        ] {
+            let mut definition = ResourceDefinition::stock(id, name, name, name);
+            definition.transferable = true;
+            catalogue
+                .insert(definition)
+                .map_err(|_| RuntimeError::InvalidScenario)?;
+        }
+        // One account per faction: the directorate's absolute fuel, parts and
+        // opening power, the market's finite population-scaled wages and food,
+        // and an empty court account so the court owns custody of nothing.
+        let mut openings = vec![
+            OpeningAccount {
+                owner: AccountOwner::Organization(FDE15_GENERATOR),
+                location: None,
+                stock: vec![
+                    OpeningStock {
+                        resource: fuel,
+                        quantity: quantity(FDE15_FUEL_OPENING)?,
+                        cause: "absolute lab fuel opening stock".into(),
+                    },
+                    OpeningStock {
+                        resource: spare_parts,
+                        quantity: quantity(FDE15_PARTS_OPENING)?,
+                        cause: "absolute lab spare parts opening stock".into(),
+                    },
+                    OpeningStock {
+                        resource: power,
+                        quantity: quantity(FDE15_POWER_OPENING)?,
+                        cause: "opening power for the first contracted period".into(),
+                    },
+                ],
+            },
+            OpeningAccount {
+                owner: AccountOwner::Organization(FDE15_MARKET),
+                location: None,
+                stock: vec![
+                    OpeningStock {
+                        resource: credits,
+                        quantity: quantity(opening_supply)?,
+                        cause: "finite market opening funds".into(),
+                    },
+                    OpeningStock {
+                        resource: food,
+                        quantity: quantity(opening_supply)?,
+                        cause: "finite market food opening stock".into(),
+                    },
+                ],
+            },
+            OpeningAccount {
+                owner: AccountOwner::Organization(FDE15_COURT),
+                location: None,
+                stock: vec![],
+            },
+        ];
+        let first_person_account = openings.len();
+        let mut people = BTreeMap::new();
+        let mut actors = Vec::new();
+        for id in 1..=population {
+            let actor = PersonId(id);
+            let mut person = Individual::new(actor, format!("Person {id}"));
+            let digest = Sha256::digest([seed.to_le_bytes(), id.to_le_bytes()].concat());
+            for (i, need) in Need::ALL.into_iter().enumerate() {
+                person.needs.insert(
+                    need,
+                    NeedValue::new(35 + u16::from(digest[i] % 30))
+                        .map_err(|_| RuntimeError::InvalidScenario)?,
+                );
+            }
+            // Stable faction membership: the cast is assigned by person ID, not
+            // by the seed. Everyone else stays independent.
+            person.relations.membership = match actor {
+                FDE15_COMMANDER | FDE15_DEPUTY => Some(FDE15_GENERATOR),
+                FDE15_STEWARD => Some(FDE15_MARKET),
+                FDE15_JUDGE => Some(FDE15_COURT),
+                _ => None,
+            };
+            openings.push(OpeningAccount {
+                owner: AccountOwner::Person(actor),
+                location: None,
+                stock: vec![
+                    OpeningStock {
+                        resource: credits,
+                        quantity: quantity(10_000)?,
+                        cause: "finite lab personal opening funds".into(),
+                    },
+                    OpeningStock {
+                        resource: food,
+                        quantity: quantity(2_000)?,
+                        cause: "finite lab personal opening food".into(),
+                    },
+                ],
+            });
+            people.insert(actor, person);
+            actors.push(actor);
+        }
+        let (mut economy, accounts) = Economy::new(catalogue)
+            .with_opening_accounts(openings)
+            .map_err(|_| RuntimeError::InvalidScenario)?;
+        let generator_account = accounts[0];
+        let market_account = accounts[1];
+        // The scarcity recipe is unchanged from the fuel-shortage laboratory:
+        // it consumes fuel and yields power.
+        let generator = economy
+            .register_recipe(
+                "lab_generator",
+                power,
+                quantity(5_000)?,
+                quantity(5_000)?,
+                vec![(fuel, quantity(5_000)?)],
+                ProductionAuthority::Fde,
+            )
+            .map_err(|_| RuntimeError::InvalidScenario)?;
+        let eligibility = |person: PersonId, organization: OrganizationId| Eligibility {
+            person,
+            alive: true,
+            in_custody: false,
+            skills: vec![],
+            support: 50,
+            member_of: vec![organization],
+        };
+        let mut generator_org = Organization::new(
+            FDE15_GENERATOR,
+            "Generator Directorate",
+            GovernancePolicy::Hierarchical {
+                office: FDE15_COMMANDER_OFFICE,
+            },
+        )
+        .map_err(|_| RuntimeError::InvalidScenario)?;
+        generator_org
+            .define_office(Office::new(FDE15_COMMANDER_OFFICE, "Commander", 1, vec![]))
+            .map_err(|_| RuntimeError::InvalidScenario)?;
+        for member in [FDE15_COMMANDER, FDE15_DEPUTY] {
+            generator_org
+                .add_member(member, Tick::ZERO)
+                .map_err(|_| RuntimeError::InvalidScenario)?;
+        }
+        generator_org
+            .assign(
+                FDE15_COMMANDER_OFFICE,
+                &eligibility(FDE15_COMMANDER, FDE15_GENERATOR),
+                Tick::ZERO,
+                false,
+            )
+            .map_err(|_| RuntimeError::InvalidScenario)?;
+        let mut market_org = Organization::new(
+            FDE15_MARKET,
+            "Market Cooperative",
+            GovernancePolicy::Decentralized { local_limit: 10 },
+        )
+        .map_err(|_| RuntimeError::InvalidScenario)?;
+        market_org
+            .add_member(FDE15_STEWARD, Tick::ZERO)
+            .map_err(|_| RuntimeError::InvalidScenario)?;
+        market_org.capacities = vec![("food_supply".into(), 1)];
+        let mut court = Organization::new(
+            FDE15_COURT,
+            "District Court",
+            GovernancePolicy::Hierarchical {
+                office: FDE15_JUDGE_OFFICE,
+            },
+        )
+        .map_err(|_| RuntimeError::InvalidScenario)?;
+        court.capacities = vec![("legal_staff".into(), 1)];
+        court
+            .define_office(Office::new(FDE15_JUDGE_OFFICE, "Judge", 1, vec![]))
+            .map_err(|_| RuntimeError::InvalidScenario)?;
+        court
+            .add_member(FDE15_JUDGE, Tick::ZERO)
+            .map_err(|_| RuntimeError::InvalidScenario)?;
+        court
+            .assign(
+                FDE15_JUDGE_OFFICE,
+                &eligibility(FDE15_JUDGE, FDE15_COURT),
+                Tick::ZERO,
+                false,
+            )
+            .map_err(|_| RuntimeError::InvalidScenario)?;
+        // The court is the only legal authority this world declares: it may
+        // investigate, prosecute, judge, hear appeals, and issue and execute
+        // orders inside its own jurisdiction. The host still resolves every
+        // accusation, piece of evidence, verdict and confirmation.
+        let mut justice =
+            Justice::new(LegalProfile::default()).map_err(|_| RuntimeError::InvalidScenario)?;
+        justice
+            .register_authority(AuthorityGrant {
+                organization: FDE15_COURT,
+                competencies: vec![
+                    Competency::Investigate,
+                    Competency::Prosecute,
+                    Competency::Judge,
+                    Competency::Appeal,
+                    Competency::IssueOrder,
+                    Competency::ExecuteOrder,
+                ],
+                jurisdictions: vec![FDE15_JURISDICTION.into()],
+            })
+            .map_err(|_| RuntimeError::InvalidScenario)?;
+        let template = |action_id, kind, relief| ActionTemplate {
+            action_id,
+            kind,
+            relief,
+            costs: vec![],
+            payouts: vec![],
+            duration: 1,
+            economic_value: 0,
+            affinity: 0,
+            perceived_risk: 0,
+            principle_penalty: 0,
+            requires_freedom: true,
+            required_capabilities: vec![],
+            required_skill: None,
+            belief_subject: None,
+        };
+        let mut eat = template(1, ActionKind::Eat, NeedRelief::one(Need::Satiety, 25));
+        eat.costs.push(ActionCost {
+            resource: food,
+            amount: quantity(1_000)?,
+        });
+        let mut buy = template(
+            2,
+            ActionKind::PurchaseFood,
+            NeedRelief::one(Need::Satiety, 25),
+        );
+        buy.costs.push(ActionCost {
+            resource: credits,
+            amount: quantity(1_000)?,
+        });
+        buy.required_capabilities.push(ActionCapability::Supplier);
+        // The market cooperative is the employer: work pays from its account.
+        let mut work = template(3, ActionKind::Work, NeedRelief::one(Need::Wellbeing, 8));
+        work.payouts.push(PaymentFlow {
+            payer: FDE15_MARKET,
+            resource: credits,
+            amount: quantity(1_000)?,
+        });
+        work.duration = 2;
+        let rest = template(4, ActionKind::Rest, NeedRelief::one(Need::Energy, 20));
+        let social = template(
+            5,
+            ActionKind::Socialize,
+            NeedRelief::one(Need::Sociability, 20),
+        );
+        let world = World::new(
+            Tick::ZERO,
+            people,
+            economy,
+            Institutions::new([generator_org, market_org, court])
+                .map_err(|_| RuntimeError::InvalidScenario)?,
+            justice,
+            ActionTemplateConfig {
+                version: 1,
+                templates: vec![eat, buy, work, rest, social],
+            },
+            DecisionConfig::default(),
+        )?;
+        let mut actor_bindings = Vec::new();
+        let mut action_bindings = Vec::new();
+        for (offset, &actor) in actors.iter().enumerate() {
+            actor_bindings.push(ActorBinding {
+                person: actor,
+                account: accounts[offset + first_person_account],
+                capabilities: vec![
+                    ActionCapability::Supplier,
+                    ActionCapability::Employer,
+                    ActionCapability::SocialContact,
+                ],
+                skills: BTreeMap::new(),
+                location: None,
+            });
+            for action_id in 1..=5 {
+                action_bindings.push(ActionBinding {
+                    actor,
+                    action_id,
+                    cost_destinations: match action_id {
+                        1 => vec![None],
+                        2 => vec![Some(market_account)],
+                        _ => vec![],
+                    },
+                    provisions: if action_id == 2 {
+                        vec![Provision {
+                            from: market_account,
+                            resource: food,
+                            amount: quantity(1_000)?,
+                        }]
+                    } else {
+                        vec![]
+                    },
+                    payout_accounts: if action_id == 3 {
+                        vec![market_account]
+                    } else {
+                        vec![]
+                    },
+                });
+            }
+        }
+        let mut world = world.with_bootstrap_bindings(actor_bindings, action_bindings)?;
+        // One recurring local supply contract between the two economic factions:
+        // the directorate sells power, the market pays wages. The first period is
+        // held at construction, so settlement is a real core contract input.
+        world.apply_contract(ContractInput {
+            input_id: "fde15:power-supply".into(),
+            observed_at: Tick::ZERO,
+            source: "scenario.fde15.v1".into(),
+            proof: "fde15:power-supply".into(),
+            command: ContractCommand::CreateLocal {
+                customer_by: AccountOwner::Organization(FDE15_MARKET),
+                provider_by: AccountOwner::Organization(FDE15_GENERATOR),
+                customer: market_account,
+                provider: generator_account,
+                resource: power,
+                payment_resource: credits,
+                quantity_per_period: quantity(FDE15_POWER_PER_PERIOD)?,
+                wage_per_period: quantity(FDE15_POWER_WAGE)?,
+                period_ticks: FDE15_POWER_PERIOD_TICKS,
+            },
+        })?;
+        let config = RuntimeConfig {
+            version: 1,
+            needs: NeedConfig::default(),
+            activity_mapping: BTreeMap::from([
+                (ActionKind::Eat, ActivityKind::Idle),
+                (ActionKind::PurchaseFood, ActivityKind::Idle),
+                (ActionKind::Work, ActivityKind::Working),
+                (ActionKind::Rest, ActivityKind::Sleeping),
+                (ActionKind::Socialize, ActivityKind::Socializing),
+            ]),
+            actors,
+            max_commands: 10_000,
+            max_events,
+            max_pending: 128,
+            max_step_n: 1_000,
+            max_ticks: 10_000,
+            production: vec![ProductionSchedule {
+                id: "generator".into(),
+                by: AccountOwner::Organization(FDE15_GENERATOR),
+                account: generator_account,
+                recipe: generator,
+                quantity: quantity(1_000)?,
+                labor: quantity(1_000)?,
+                first_tick: 1,
+                every: 1,
+                access: ProductionAvailability::Granted,
+                // Covered by "overhaul": the runtime derives the state.
+                maintenance: ProductionAvailability::Granted,
+            }],
+            maintenance: vec![MaintenanceSchedule {
+                id: "overhaul".into(),
+                by: AccountOwner::Organization(FDE15_GENERATOR),
+                account: generator_account,
+                covers: vec!["generator".into()],
+                resource: spare_parts,
+                quantity: quantity(2_000)?,
+                first_tick: 4,
+                every: 4,
+            }],
+        };
+        let assumptions = vec![
+            format!(
+                "{population} synthetic people; three factions by stable ID and independents; no native environment or map"
+            ),
+            "Absolute scarce fuel and spare parts; a generator recipe consumes fuel and a scheduled overhaul consumes spare parts".into(),
+            "One local power contract per four ticks links the directorate and the market; an unfundable next period is a real core failure".into(),
+            "Finite opening food and market/personal credits; failure and recovery stay auditable events".into(),
+            "A district court holds every legal competency for custody orders; the host resolves authority, evidence, verdict and confirmation".into(),
+            "Seed strategy v1: SHA256 little-endian seed and person ID; initial needs 35..64".into(),
+        ];
+        let scenario = Self {
+            schema_version: SCHEMA_VERSION,
+            seed,
+            world,
+            config,
+            accounts,
+            assumptions,
+            laboratory: true,
+            laboratory_options: Some(options),
+            laboratory_space: None,
             actor_selection_explicit: false,
         };
         scenario.validate()?;
