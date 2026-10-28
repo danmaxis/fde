@@ -23,6 +23,7 @@
 mod runtime_backend;
 mod security;
 mod static_files;
+pub use fde_runtime::{CommandPayload, LaboratoryKind};
 pub use runtime_backend::{MAX_RECENT_EVENTS, RuntimeBackend};
 
 use axum::{
@@ -98,9 +99,20 @@ pub enum Control {
     Step {
         ticks: u32,
     },
+    /// `kind` selects the built-in laboratory fixture to rebuild; absent keeps
+    /// the current kind. A combination the runtime cannot build is a typed
+    /// rejection, never a partial reset.
     Reset {
         seed: u32,
         population: Option<usize>,
+        kind: Option<LaboratoryKind>,
+    },
+    /// One audited host command, enqueued exactly like any other runtime input
+    /// and applied at the next step. The transport decides no domain outcome;
+    /// the request ID is the runtime command ID.
+    Command {
+        command_id: String,
+        payload: Box<CommandPayload>,
     },
     Speed {
         ticks_per_second: u32,
@@ -287,6 +299,7 @@ fn transport_control_of(control: &Control) -> TransportProfilerControl {
         | Control::Pause
         | Control::Step { .. }
         | Control::Reset { .. }
+        | Control::Command { .. }
         | Control::Speed { .. } => TransportProfilerControl::None,
     }
 }
@@ -649,11 +662,57 @@ struct ControlRequest {
     ticks_per_second: Option<u32>,
     #[serde(default, deserialize_with = "present")]
     enabled: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
+    kind: Option<LaboratoryKind>,
+    /// Kept raw so the explicit subset and unknown fields are checked before any
+    /// typed conversion; see [`host_payload`].
+    #[serde(default, deserialize_with = "present")]
+    payload: Option<Value>,
+}
+
+/// Removes null-valued object members so an omitted optional and an explicit
+/// null compare equal in [`host_payload`].
+fn without_nulls(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .filter(|(_, v)| !v.is_null())
+                .map(|(k, v)| (k.clone(), without_nulls(v)))
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.iter().map(without_nulls).collect()),
+        other => other.clone(),
+    }
+}
+
+/// The small, explicit subset of runtime commands the laboratory host may issue
+/// over HTTP: resupply (`inject`), custody/release/death (`status`) and justice
+/// inputs (`justice`, with an optional `due`). Anything else, and any field the
+/// typed payload does not know (checked by re-serializing and comparing), is
+/// refused before it can reach the runtime.
+fn host_payload(value: &Value) -> Option<CommandPayload> {
+    let kind = value.as_object()?.get("kind")?.as_str()?;
+    if !["inject", "status", "justice"].contains(&kind) {
+        return None;
+    }
+    let payload: CommandPayload = serde_json::from_value(value.clone()).ok()?;
+    if !matches!(
+        payload,
+        CommandPayload::Inject { .. }
+            | CommandPayload::Status { .. }
+            | CommandPayload::Justice { .. }
+    ) {
+        return None;
+    }
+    let echoed = serde_json::to_value(&payload).ok()?;
+    (without_nulls(&echoed) == without_nulls(value)).then_some(payload)
 }
 impl ControlRequest {
     fn control(&self, route: &str) -> Option<Control> {
         if self.population.is_some_and(|population| population == 0)
             || (self.population.is_some() && route != "reset")
+            || (self.kind.is_some() && route != "reset")
+            || (self.payload.is_some() && route != "command")
         {
             return None;
         }
@@ -672,6 +731,10 @@ impl ControlRequest {
             self.enabled.is_some(),
         );
         match (route, has) {
+            ("command", (false, false, false, false)) => Some(Control::Command {
+                command_id: self.request_id.clone(),
+                payload: Box::new(host_payload(self.payload.as_ref()?)?),
+            }),
             ("start", (false, false, false, false)) => Some(Control::Start),
             ("pause", (false, false, false, false)) => Some(Control::Pause),
             ("profiler/reset", (false, false, false, false)) => Some(Control::ProfilerReset),
@@ -682,6 +745,7 @@ impl ControlRequest {
             ("reset", (false, true, false, false)) => self.seed.map(|seed| Control::Reset {
                 seed,
                 population: self.population,
+                kind: self.kind,
             }),
             ("speed", (false, false, true, false)) => self
                 .ticks_per_second
@@ -702,6 +766,7 @@ async fn dispatch(State(handle): State<LabHandle>, request: Request) -> Response
             "pause",
             "step",
             "reset",
+            "command",
             "speed",
             "profiler",
             "profiler/reset",

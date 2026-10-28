@@ -404,6 +404,35 @@ These are component results, not G07 acceptance.
     - no DOM interaction tests;
     - ended-titular and rejected-justice branches are covered only by clones,
       not recorded output.
+- Parallel round 5 (from `e3abc52`). `server-host-controls` (Claude Code,
+  Sonnet):
+  - New startup flag `fde-server --laboratory-kind standard|fuel_shortage|fde15`,
+    mirrored in `fde-cli run`.
+  - An optional `kind` on the reset control.
+  - `scenario.id` names the real kind; the standard IDs are unchanged.
+  - New `POST /simulation/command` carries exactly `inject`, `status` and
+    `justice` payloads, using the runtime's own types.
+    - Any other payload kind is `400 INVALID_CONTROL`, and unknown fields are
+      refused by a parse, re-serialize and compare check.
+    - It reuses the envelope, the request-ID cache, the optimistic version
+      check and the 64 KiB limit.
+    - Success means acceptance only; the command applies at the next step.
+  - The protocol doc's Controls section was extended additively.
+  - Tests: the FDE-15 story over HTTP (scarcity, custody, case to an innocent
+    finding, release, resupply, recovery); retry and conflict; stale version;
+    disallowed kind; oversized body; reset-with-kind identity rotation.
+  - Worker RED: 8 of 8 failed (404 or the wrong id), plus the HELP and CLI
+    tests. GREEN: host_controls 8, runtime_backend 12, transport 13, CLI 10.
+  - Coordinator review: a kind switch builds a fresh `Runtime`, so the runtime
+    epoch restarts. The transport `state_version` is the server's own revision
+    counter, so it stays monotonic as the protocol requires. Accepted.
+  - Re-verification here: server/CLI 43, runtime 138, strict Clippy, fmt and
+    diff check pass.
+  - Gaps and requests:
+    - a runtime-owned `reset_to_scenario` or kind reset, to keep the epoch
+      monotonic across a kind switch;
+    - a public constructor by kind with an optional space;
+    - no real-TCP-listener test for the new route.
 - Decision (user, 2026-10-28): the independent G07 acceptance review is
   assigned to Codex (GPT-6.1-Sol). It runs once the remaining G07 items land:
   map layers, inspectors, and E2E with the real server.

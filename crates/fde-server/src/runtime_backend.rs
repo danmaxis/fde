@@ -4,7 +4,8 @@ use crate::{BackendError, BackendSnapshot, Control, LabBackend};
 use fde_environment::laboratory::LabWorld;
 use fde_profiler::ProfilerConfig;
 use fde_runtime::{
-    ExecutionLimits, LaboratoryOptions, LaboratorySpace, Runtime, RuntimeError, Scenario,
+    Command, ExecutionLimits, LaboratoryKind, LaboratoryOptions, LaboratorySpace, Runtime,
+    RuntimeError, Scenario,
 };
 use serde_json::json;
 
@@ -16,6 +17,20 @@ pub struct RuntimeBackend {
     runtime: Runtime,
     laboratory_map: Option<LabWorld>,
     imported_map: bool,
+    /// Needed to rebuild a runtime when a reset switches laboratory kind; the
+    /// runtime's own reset keeps the kind it was created with.
+    limits: ExecutionLimits,
+    profiler_enabled: bool,
+}
+
+/// Stable public scenario identity. The standard identities are unchanged.
+fn scenario_id(kind: LaboratoryKind, spatial: bool) -> &'static str {
+    match (kind, spatial) {
+        (LaboratoryKind::Standard, true) => "laboratory-spatial",
+        (LaboratoryKind::Standard, false) => "laboratory",
+        (LaboratoryKind::FuelShortage, _) => "laboratory-fuel-shortage",
+        (LaboratoryKind::Fde15, _) => "laboratory-fde15",
+    }
 }
 
 impl RuntimeBackend {
@@ -61,13 +76,7 @@ impl RuntimeBackend {
         limits: ExecutionLimits,
     ) -> Result<Self, BackendError> {
         let mut runtime = Runtime::new_with_limits(scenario, limits).map_err(runtime_error)?;
-        runtime
-            .configure_profiler(ProfilerConfig {
-                enabled: false,
-                process_metrics: true,
-                ..ProfilerConfig::default()
-            })
-            .map_err(runtime_error)?;
+        Self::configure_profiler(&mut runtime, false)?;
         let laboratory_map = if runtime.scenario().laboratory
             && runtime
                 .scenario()
@@ -91,7 +100,65 @@ impl RuntimeBackend {
             runtime,
             laboratory_map,
             imported_map: false,
+            limits,
+            profiler_enabled: false,
         })
+    }
+
+    fn configure_profiler(runtime: &mut Runtime, enabled: bool) -> Result<(), BackendError> {
+        runtime
+            .configure_profiler(ProfilerConfig {
+                enabled,
+                process_metrics: true,
+                ..ProfilerConfig::default()
+            })
+            .map_err(runtime_error)
+    }
+
+    /// The fixture of `kind` at the current population, with host limits and
+    /// the profiler switch preserved. Built completely before the live runtime
+    /// is replaced, so any rejection leaves the backend untouched. A kind switch
+    /// takes the new fixture's declared tuning, not the old one's.
+    fn rebuilt_runtime(
+        &self,
+        seed: u64,
+        count: usize,
+        kind: LaboratoryKind,
+    ) -> Result<Runtime, BackendError> {
+        // No space-capable constructor exists for the scarcity kinds, and FDE-15
+        // refuses a space outright; never drop host geometry silently.
+        if self.runtime.scenario().laboratory_space.is_some() {
+            return Err(runtime_error(RuntimeError::InvalidScenario));
+        }
+        let options = LaboratoryOptions { population: count };
+        let scenario = match kind {
+            LaboratoryKind::Standard => Scenario::laboratory_with_options(seed, options),
+            LaboratoryKind::FuelShortage => Scenario::fuel_shortage_laboratory(seed, options),
+            LaboratoryKind::Fde15 => Scenario::fde15_laboratory(seed, options),
+        }
+        .map_err(runtime_error)?;
+        let mut runtime = Runtime::new_with_limits(scenario, self.limits).map_err(runtime_error)?;
+        Self::configure_profiler(&mut runtime, self.profiler_enabled)?;
+        Ok(runtime)
+    }
+
+    /// A reset must not remove a person an authored map still places.
+    fn check_authored_people(&self, count: usize) -> Result<(), BackendError> {
+        if !self.imported_map {
+            return Ok(());
+        }
+        let last_id = u64::try_from(count).map_err(|_| runtime_error(RuntimeError::Overflow))?;
+        if self
+            .laboratory_map
+            .as_ref()
+            .is_some_and(|map| map.spawns.iter().any(|spawn| spawn.person.0 > last_id))
+        {
+            return Err(BackendError::new(
+                "LAB_MAP_UNKNOWN_PERSON",
+                "Reset population would remove an authored map person",
+            ));
+        }
+        Ok(())
     }
 
     /// Attach authored geometry without treating its spawns as observations.
@@ -131,7 +198,7 @@ impl LabBackend for RuntimeBackend {
             running: runtime.is_running(),
             speed_ticks_per_second: runtime.speed(),
             scenario: json!({
-                "id":if runtime.scenario().laboratory_space.is_some() { "laboratory-spatial" } else { "laboratory" }, "title":"FDE Simulation Lab",
+                "id":scenario_id(runtime.scenario().laboratory_kind, runtime.scenario().laboratory_space.is_some()), "title":"FDE Simulation Lab",
                 "assumptions":runtime.scenario().assumptions,
                 "population":runtime.world().people().len(),
                 "map":self.laboratory_map,
@@ -162,8 +229,45 @@ impl LabBackend for RuntimeBackend {
                 }
                 self.runtime.step_n_atomic(ticks).map_err(runtime_error)?;
             }
-            Control::Reset { seed, population } => {
+            Control::Command {
+                command_id,
+                payload,
+            } => {
+                // Accepted now, applied and audited by the runtime at the next
+                // step. Enqueue is atomic: a rejection mutates nothing.
+                let command = Command::new(&command_id, &self.runtime, *payload);
+                self.runtime.enqueue(command).map_err(runtime_error)?;
+            }
+            Control::Reset {
+                seed,
+                population,
+                kind,
+            } => {
                 let count = population.unwrap_or(self.runtime.scenario().world.people().len());
+                let switch = kind.filter(|kind| *kind != self.runtime.scenario().laboratory_kind);
+                if let Some(kind) = switch {
+                    if !self.runtime.scenario().laboratory {
+                        return Err(runtime_error(RuntimeError::InvalidScenario));
+                    }
+                    self.runtime
+                        .validate_laboratory_population(count)
+                        .map_err(runtime_error)?;
+                    self.check_authored_people(count)?;
+                    let runtime = self.rebuilt_runtime(u64::from(seed), count, kind)?;
+                    let map = if self.imported_map {
+                        self.laboratory_map.clone()
+                    } else {
+                        Some(LabWorld::generate(u64::from(seed), count).map_err(|_| {
+                            BackendError::new(
+                                "LAB_MAP_ERROR",
+                                "Laboratory geometry could not be constructed",
+                            )
+                        })?)
+                    };
+                    self.runtime = runtime;
+                    self.laboratory_map = map;
+                    return Ok(());
+                }
                 if self.runtime.scenario().laboratory {
                     self.runtime
                         .validate_laboratory_population(count)
@@ -173,17 +277,8 @@ impl LabBackend for RuntimeBackend {
                 }
                 // Prepare the addon before reset: failure cannot half-apply a control.
                 let map = if self.imported_map {
-                    let last_id =
-                        u64::try_from(count).map_err(|_| runtime_error(RuntimeError::Overflow))?;
-                    if self.runtime.scenario().laboratory
-                        && self.laboratory_map.as_ref().is_some_and(|map| {
-                            map.spawns.iter().any(|spawn| spawn.person.0 > last_id)
-                        })
-                    {
-                        return Err(BackendError::new(
-                            "LAB_MAP_UNKNOWN_PERSON",
-                            "Reset population would remove an authored map person",
-                        ));
+                    if self.runtime.scenario().laboratory {
+                        self.check_authored_people(count)?;
                     }
                     self.laboratory_map.clone()
                 } else if self.runtime.scenario().laboratory {
@@ -228,7 +323,10 @@ impl LabBackend for RuntimeBackend {
                     .set_speed(ticks_per_second)
                     .map_err(runtime_error)?;
             }
-            Control::Profiler { enabled } => self.runtime.set_profiler_enabled(enabled),
+            Control::Profiler { enabled } => {
+                self.runtime.set_profiler_enabled(enabled);
+                self.profiler_enabled = enabled;
+            }
             Control::ProfilerReset => self.runtime.reset_profiler(),
         }
         Ok(())

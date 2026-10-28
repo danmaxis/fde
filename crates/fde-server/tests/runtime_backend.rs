@@ -96,7 +96,8 @@ fn backend_host_limits_block_resizing_without_changing_the_snapshot() {
         backend
             .apply_control(Control::Reset {
                 seed: 77,
-                population: Some(2)
+                population: Some(2),
+                kind: None
             })
             .is_err()
     );
@@ -124,12 +125,14 @@ fn backend_seed_reset_respects_an_explicit_automated_actor_subset() {
         .apply_control(Control::Reset {
             seed: 77,
             population: None,
+            kind: None,
         })
         .unwrap();
     backend
         .apply_control(Control::Reset {
             seed: 78,
             population: Some(4),
+            kind: None,
         })
         .unwrap();
 }
@@ -173,6 +176,7 @@ fn server_help_usage_lists_every_accepted_option_and_current_scheduling() {
         "--tailnet",
         "--static-root",
         "--tiled-map",
+        "--laboratory-kind",
     ] {
         assert!(usage.contains(option), "usage misses {option}");
         assert!(
@@ -184,6 +188,15 @@ fn server_help_usage_lists_every_accepted_option_and_current_scheduling() {
     // Already-started travel progresses every tick; production/contracts do not.
     assert!(!help.contains("contracts/travel"), "stale travel claim");
     assert!(help.contains("travel"), "travel scheduling undocumented");
+    // The audited host-command route is documented with its small subset.
+    assert!(
+        help.contains("simulation/command"),
+        "command route undocumented"
+    );
+    assert!(
+        help.contains("standard|fuel_shortage|fde15"),
+        "laboratory kinds undocumented"
+    );
 }
 
 #[test]
@@ -205,6 +218,7 @@ fn laboratory_geometry_is_an_optional_addon_and_tracks_resets() {
         .apply_control(Control::Reset {
             seed: 77,
             population: Some(2),
+            kind: None,
         })
         .unwrap();
     let reset = backend.snapshot().unwrap();
@@ -229,6 +243,7 @@ fn imported_geometry_preserves_authored_data_across_seed_reset() {
         .apply_control(Control::Reset {
             seed: 77,
             population: Some(2),
+            kind: None,
         })
         .unwrap();
     assert_eq!(
@@ -468,6 +483,8 @@ fn binary_help_is_honest_and_invalid_args_fail_before_binding() {
         vec!["--seed", "4294967296"],
         vec!["--unknown"],
         vec!["--port", "4173", "--port", "4174"],
+        vec!["--laboratory-kind", "bogus"],
+        vec!["--laboratory-kind", "fde15", "--population", "4"],
     ] {
         let output = std::process::Command::new(binary)
             .args(args)

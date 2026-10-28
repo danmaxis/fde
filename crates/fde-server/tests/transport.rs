@@ -39,7 +39,7 @@ impl LabBackend for Fake {
                 self.running = false;
             }
             Control::Speed { ticks_per_second } => self.speed = ticks_per_second,
-            Control::Profiler { .. } | Control::ProfilerReset => {}
+            Control::Profiler { .. } | Control::ProfilerReset | Control::Command { .. } => {}
         }
         Ok(())
     }

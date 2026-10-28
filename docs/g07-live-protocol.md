@@ -47,17 +47,70 @@ grant wildcard CORS or bind a LAN/public wildcard by default.
 | `/simulation/start` | none | Resume automatic cadence |
 | `/simulation/pause` | none | Pause without advancing a tick |
 | `/simulation/step` | `ticks` | Bounded explicit advance, only while paused |
-| `/simulation/reset` | `seed` | Reset from immutable original scenario; return a new instance ID |
+| `/simulation/reset` | `seed`, optional `population`, optional `kind` | Reset from immutable original scenario; return a new instance ID |
+| `/simulation/command` | `payload` | Enqueue one audited host command (see below); applied at the next step |
 | `/simulation/speed` | `ticks_per_second` | Validated pacing only |
 | `/simulation/profiler` | `enabled` | Toggle collection, not merely panel visibility |
 | `/simulation/profiler/reset` | none | Reset diagnostics only |
+
+### Laboratory kind (additive to v1)
+
+`reset` accepts an optional `kind`: `standard`, `fuel_shortage` or `fde15`.
+Absent keeps the current kind, so existing v1 bodies are unchanged. A different
+kind rebuilds that built-in fixture at `population` (default: the current one)
+and takes the new fixture's declared tuning. A combination the runtime cannot
+build (FDE-15 below its minimum population of 5, or any kind switch from a
+spatial laboratory, because the scarcity kinds have no host space) is
+`422 RUNTIME_INVALID_SCENARIO` with no mutation, no new instance ID and no
+revision change. An unknown `kind`, or `kind` on any other route, is
+`400 INVALID_JSON`/`INVALID_CONTROL`. `scenario.id` names the real kind:
+`laboratory` and `laboratory-spatial` (unchanged), `laboratory-fuel-shortage`
+and `laboratory-fde15`. `fde-server --laboratory-kind` selects the startup kind;
+the scarcity kinds take no `--tiled-map`.
+
+### Host commands: `POST /simulation/command`
+
+`payload` is required and is one of exactly three kinds. Any other `kind`
+(contract, relocation, route, transfer, needs rules, travel, resume) is
+`400 INVALID_CONTROL` with no mutation; unknown fields anywhere in the body or
+the payload are refused (`400`). Optional members may be omitted or `null`.
+
+```json
+{"schema_version":1,"request_id":"r1","expected_instance_id":"…","expected_state_version":7,
+ "payload":{"kind":"inject","account":1,"resource":3,"amount":5000,"cause":"host fuel resupply"}}
+{"payload":{"kind":"status","observation":{"input_id":"release","subject":1,"observed_at":12,
+  "change":"released","source":"host","proof":"confirmed:release"}}}
+{"payload":{"kind":"justice","input":{"input_id":"custody-exec","observed_at":10,"source":"host",
+  "proof":"confirmed:custody-exec","due":12,"command":{"kind":"execute_order","order_id":1,
+  "target":1,"action":"custody","executor":3,"confirmation":"confirmed"}}}}
+```
+
+`inject` is a resupply into a real account; `status.change` is `detained`,
+`released` or `dead`; `justice.input` is the runtime's justice input (case,
+evidence, office association, transition, finding, order issue/execution) with an
+optional `due` tick. The member types are the runtime's own, so ticks are
+integers and quantities are scaled integers. The envelope is exactly the one
+above: `request_id` becomes the runtime command ID, exact retries return the
+cached response without a second acceptance, a different body or route under the
+same ID is `409 REQUEST_ID_CONFLICT`, and a stale `expected_*` is a `409`
+conflict. The body limit is the same 64 KiB (`413 BODY_TOO_LARGE`).
+
+Success returns the snapshot after acceptance: the tick and domain world are
+unchanged, a `command_accepted` event is appended and the state hash and
+`state_version` advance. The command is applied (or refused by the domain) at
+the next step or cadence tick with `command_applied` / `command_rejected`, which
+cite the acceptance. The server decides no domain outcome; a well-formed command
+the domain refuses (an unknown account, an ineligible actor) is still accepted
+here and shows as `command_rejected`. Typed runtime refusals at acceptance map to
+`422 RUNTIME_*` with nothing enqueued. `observed_at` (and `due`) are host
+inputs: the host reads the tick from the snapshot and supplies the next one.
 
 Success returns the current snapshot. Failures return a non-2xx JSON object
 with `error.code` and `error.message`; the client displays the error and
 resnapshots after a version/instance conflict. No automatic mutation retries.
 Exact request retries are deduplicated before optimistic version validation;
-changed content under the same request ID conflicts. Controls are not domain
-commands, and acceptance must not be confused with domain execution.
+changed content under the same request ID conflicts. Only `/command` carries a
+domain input; acceptance must not be confused with domain execution.
 
 Transport state versions increase monotonically, including across reset. A
 reset changes the instance identity before returning tick zero; a fresh request

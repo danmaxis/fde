@@ -9,7 +9,9 @@ use std::{
 };
 
 use fde_profiler::ProfilerConfig;
-use fde_runtime::{ExecutionLimits, InputRecord, LaboratoryOptions, Runtime, Scenario};
+use fde_runtime::{
+    ExecutionLimits, InputRecord, LaboratoryKind, LaboratoryOptions, Runtime, Scenario,
+};
 use fde_types::Tick;
 use serde::{Deserialize, Serialize};
 
@@ -28,6 +30,8 @@ Replay targets obey the scenario's validated runtime tick limit (at most 10000).
 Options:
   --population <N>          Positive laboratory population (run only; default 30)
   --spatial                 Host-declared initial logical locations (run only)
+  --laboratory-kind <KIND>  standard|fuel_shortage|fde15 (run only; default
+                            standard; scarcity kinds take no --spatial)
   --max-people <N>          Optional host population ceiling; no default ceiling
   --max-actors <N>          Optional host automated-actor ceiling
   --profile                 Export noncanonical runtime diagnostics on stdout
@@ -76,6 +80,7 @@ struct Options {
     source: Source,
     population: usize,
     spatial: bool,
+    kind: LaboratoryKind,
     limits: ExecutionLimits,
     ticks: u32,
     profile: bool,
@@ -131,6 +136,7 @@ fn parse(args: Vec<OsString>) -> Result<Option<Options>, CliError> {
         let flag = flag.to_str().ok_or_else(|| usage("flags must be UTF-8"))?;
         let takes_value = match flag {
             "--spatial" if command == "run" => false,
+            "--laboratory-kind" if command == "run" => true,
             "--profile" | "--process-metrics" => false,
             "--save" | "--export-input-log" => true,
             "--max-people" | "--max-actors" => true,
@@ -204,6 +210,25 @@ fn parse(args: Vec<OsString>) -> Result<Option<Options>, CliError> {
         })
         .transpose()?
         .unwrap_or(30);
+    let kind = match flags
+        .get("--laboratory-kind")
+        .map(|value| value.to_str())
+        .unwrap_or(Some("standard"))
+    {
+        Some("standard") => LaboratoryKind::Standard,
+        Some("fuel_shortage") => LaboratoryKind::FuelShortage,
+        Some("fde15") => LaboratoryKind::Fde15,
+        _ => {
+            return Err(usage(
+                "--laboratory-kind must be standard, fuel_shortage or fde15",
+            ));
+        }
+    };
+    if kind != LaboratoryKind::Standard && flags.contains_key("--spatial") {
+        return Err(usage(
+            "--spatial is not supported by scarcity laboratory kinds",
+        ));
+    }
     let save = flags.get("--save").map(PathBuf::from);
     let ceiling = |flag: &str| {
         flags
@@ -232,6 +257,7 @@ fn parse(args: Vec<OsString>) -> Result<Option<Options>, CliError> {
         source,
         population,
         spatial: flags.contains_key("--spatial"),
+        kind,
         limits,
         ticks,
         profile,
@@ -278,6 +304,21 @@ fn create_output(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
 fn execute(options: Options) -> Result<(), CliError> {
     let replay = matches!(&options.source, Source::Replay(_));
     let mut runtime = match options.source {
+        Source::Run(seed) if options.kind != LaboratoryKind::Standard => {
+            let laboratory = LaboratoryOptions {
+                population: options.population,
+            };
+            let seed = u64::from(seed);
+            let scenario = match options.kind {
+                LaboratoryKind::FuelShortage => {
+                    Scenario::fuel_shortage_laboratory(seed, laboratory)
+                }
+                _ => Scenario::fde15_laboratory(seed, laboratory),
+            }
+            .map_err(|e| CliError::Runtime(e.to_string()))?;
+            Runtime::new_with_limits(scenario, options.limits)
+                .map_err(|e| CliError::Runtime(e.to_string()))?
+        }
         Source::Run(seed) => {
             let constructor = if options.spatial {
                 Runtime::spatial_laboratory

@@ -100,6 +100,88 @@ fn spatial_laboratory_is_explicit_and_replays_without_any_map_dependency() {
         &success(&["run", "--spatial", "--population", "2", "--ticks", "2"]),
     );
 }
+
+#[test]
+fn laboratory_kind_selects_the_scarcity_fixture_and_replays() {
+    let snapshot = path("kind-snapshot");
+    let log = path("kind-log");
+    success(&[
+        "run",
+        "--laboratory-kind",
+        "fde15",
+        "--population",
+        "8",
+        "--ticks",
+        "3",
+        "--save",
+        snapshot.to_str().unwrap(),
+        "--export-input-log",
+        log.to_str().unwrap(),
+    ]);
+    let save: Value = serde_json::from_slice(&fs::read(&snapshot).unwrap()).unwrap();
+    assert_eq!(save["scenario"]["laboratory_kind"], "fde15");
+    assert_eq!(
+        save["scenario"]["world"]["institutions"]["organizations"]
+            .as_object()
+            .unwrap()
+            .len(),
+        3
+    );
+    same(
+        &success(&[
+            "resume",
+            "--snapshot",
+            snapshot.to_str().unwrap(),
+            "--ticks",
+            "0",
+        ]),
+        &success(&["replay", "--input-log", log.to_str().unwrap()]),
+    );
+    let fuel = success(&["run", "--laboratory-kind", "fuel_shortage", "--ticks", "1"]);
+    assert_eq!(fuel["tick"], 1);
+    // `standard` is the default and stays byte-identical.
+    same(
+        &success(&["run", "--laboratory-kind", "standard", "--ticks", "2"]),
+        &success(&["run", "--ticks", "2"]),
+    );
+    failure(
+        &["run", "--laboratory-kind", "bogus", "--ticks", "0"],
+        "laboratory-kind",
+    );
+    failure(
+        &[
+            "run",
+            "--laboratory-kind",
+            "fde15",
+            "--population",
+            "4",
+            "--ticks",
+            "0",
+        ],
+        "runtime",
+    );
+    failure(
+        &[
+            "run",
+            "--laboratory-kind",
+            "fde15",
+            "--spatial",
+            "--ticks",
+            "0",
+        ],
+        "spatial",
+    );
+    failure(
+        &[
+            "resume",
+            "--snapshot",
+            snapshot.to_str().unwrap(),
+            "--laboratory-kind",
+            "fde15",
+        ],
+        "laboratory-kind",
+    );
+}
 fn path(label: &str) -> PathBuf {
     PathBuf::from(format!(
         "/tmp/opencode/fde-cli-{}-{}-{label}.json",

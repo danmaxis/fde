@@ -1,7 +1,7 @@
 //! Opt-in local server executable. Nothing here is run by library construction.
 
 use fde_environment::laboratory::LabWorld;
-use fde_runtime::{ExecutionLimits, LaboratoryOptions};
+use fde_runtime::{ExecutionLimits, LaboratoryKind, LaboratoryOptions, Scenario};
 use fde_server::{BackendError, RuntimeBackend, ServerConfig, build_app};
 use std::{
     collections::BTreeSet,
@@ -17,6 +17,7 @@ const HELP: &str = "FDE local simulation laboratory (real synchronous runtime)
 Usage: fde-server [--port PORT] [--seed SEED] [--population N] [--max-people N]
                   [--max-snapshot-bytes N] [--max-history-bytes N] [--tailnet IPV4]
                   [--static-root DIRECTORY] [--tiled-map FILE]
+                  [--laboratory-kind standard|fuel_shortage|fde15]
   --port                  Unprivileged port 1024..65535 (default 4173)
   --seed                  Integer 0..4294967295 (default 42011)
   --population            Positive laboratory population (default 30)
@@ -26,6 +27,8 @@ Usage: fde-server [--port PORT] [--seed SEED] [--population N] [--max-people N]
   --tailnet               Optional exact 100.64.0.0/10 IPv4 listener; never a wildcard
   --static-root           Explicit built UI/replay asset directory (Linux only)
   --tiled-map             Optional authored map geometry (16 MiB input budget)
+  --laboratory-kind       standard|fuel_shortage|fde15 (default standard). The scarcity
+                          kinds take no --tiled-map; fde15 needs population >= 5
   --help                  Show this help without creating a runtime or opening a socket
 
 Default: API-only, bound ONLY to 127.0.0.1, initially paused.
@@ -34,8 +37,11 @@ is provided; enable it only on a trusted Tailnet. No CORS wildcard or repo-root
 static exposure. The runtime currently schedules needs, bound actions, configured
 production schedules, due local contract periods, due contract shipment arrivals
 and the progression of already-started travel; remote dispatch stays a host input,
-and spatial and contract commands are not exposed over HTTP. Events in live
-snapshots are a recent window.
+and spatial and contract commands are not exposed over HTTP. The only domain
+inputs over HTTP are POST /api/v1/simulation/command with inject (resupply),
+status (custody, release, death) and justice payloads: enqueued, then applied and
+audited by the runtime at the next step. Events in live snapshots are a recent
+window.
 Ctrl-C / SIGTERM: graceful shutdown, then force-close after 5 seconds if SSE
 clients remain. Runtime cadence errors stop the server and exit unsuccessfully.
 ";
@@ -50,6 +56,7 @@ struct Args {
     tailnet: Option<Ipv4Addr>,
     static_root: Option<PathBuf>,
     tiled_map: Option<PathBuf>,
+    laboratory_kind: LaboratoryKind,
 }
 fn failure(code: &str, message: &str) -> BackendError {
     BackendError::new(code, message)
@@ -66,6 +73,7 @@ fn parse_args() -> Result<Option<Args>, BackendError> {
         tailnet: None,
         static_root: None,
         tiled_map: None,
+        laboratory_kind: LaboratoryKind::Standard,
     };
     let mut seen = BTreeSet::new();
     while let Some(name) = args.next() {
@@ -88,6 +96,7 @@ fn parse_args() -> Result<Option<Args>, BackendError> {
             "--tailnet",
             "--static-root",
             "--tiled-map",
+            "--laboratory-kind",
         ]
         .contains(&name)
             || !seen.insert(name.to_owned())
@@ -158,6 +167,19 @@ fn parse_args() -> Result<Option<Args>, BackendError> {
                     )
                 })?
             }
+            "--laboratory-kind" => {
+                parsed.laboratory_kind = match value {
+                    "standard" => LaboratoryKind::Standard,
+                    "fuel_shortage" => LaboratoryKind::FuelShortage,
+                    "fde15" => LaboratoryKind::Fde15,
+                    _ => {
+                        return Err(failure(
+                            "INVALID_ARGUMENT",
+                            "Laboratory kind must be standard, fuel_shortage or fde15",
+                        ));
+                    }
+                }
+            }
             "--tailnet" => {
                 parsed.tailnet = Some(value.parse().map_err(|_| {
                     failure(
@@ -179,6 +201,12 @@ fn parse_args() -> Result<Option<Args>, BackendError> {
         return Err(failure(
             "INVALID_ARGUMENT",
             "Population exceeds the explicit host ceiling",
+        ));
+    }
+    if parsed.laboratory_kind != LaboratoryKind::Standard && parsed.tiled_map.is_some() {
+        return Err(failure(
+            "INVALID_ARGUMENT",
+            "Scarcity laboratory kinds take no authored map geometry",
         ));
     }
     Ok(Some(parsed))
@@ -214,6 +242,27 @@ async fn run(args: Args) -> Result<(), BackendError> {
         config = config.with_static_root(root)?;
     }
     let (router, handle) = tokio::task::spawn_blocking(move || {
+        if args.laboratory_kind != LaboratoryKind::Standard {
+            // Scarcity fixtures declare no host space; the runtime reports an
+            // unsupported population (fde15 below five) as a rejected scenario.
+            let options = LaboratoryOptions {
+                population: args.population,
+            };
+            let seed = u64::from(args.seed);
+            let scenario = match args.laboratory_kind {
+                LaboratoryKind::FuelShortage => Scenario::fuel_shortage_laboratory(seed, options),
+                _ => Scenario::fde15_laboratory(seed, options),
+            }
+            .map_err(|_| failure("SCENARIO_ERROR", "Laboratory scenario construction failed"))?;
+            let backend = RuntimeBackend::new_with_limits(
+                scenario,
+                ExecutionLimits {
+                    max_people: args.max_people,
+                    max_automated_actors: None,
+                },
+            )?;
+            return build_app(backend, config);
+        }
         let tiled_map = args
             .tiled_map
             .map(|path| {
