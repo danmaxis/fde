@@ -1767,6 +1767,17 @@ impl<'a> Replay<'a> {
         let economy = &self.world.economy;
         let boundary = self.world.contract_journal.bootstrap.ledger_boundary;
         let imported = &self.world.contract_journal.bootstrap.imported_local_holds;
+        // An imported offer hold may carry a contract ledger cause. Exclude
+        // only its receipt's exact rows, not other rows sharing that label.
+        // This is closure partitioning, not authentication: mandatory whole-
+        // World validation separately replays offers and rejects overlap with
+        // contract/logistics receipt ids. This check alone cannot validate them.
+        let offer_ledger: BTreeSet<_> = self
+            .world
+            .offer_receipts()
+            .iter()
+            .flat_map(|receipt| receipt.ledger_ids.iter().map(|id| id.0))
+            .collect();
         require(
             economy.contracts == self.contract_state.contracts
                 && economy.contract_events.len() == self.contract_state.cursor
@@ -1794,6 +1805,7 @@ impl<'a> Replay<'a> {
                 && self.ledger.iter().all(|(id, entry)| {
                     !(is_local_ledger_cause(&entry.cause) && entry.id.0 > boundary)
                         || self.claimed_ledger.contains(id)
+                        || offer_ledger.contains(id)
                 }),
         )
     }

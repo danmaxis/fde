@@ -557,7 +557,23 @@ fn fixed_rejected_internal_only_denied() {
     assert!(receipt.formation.is_none());
     assert!(receipt.moved_resources.is_empty());
     assert_eq!(receipt.moved_capacity, 0);
-    assert_eq!(internal.world.institutions(), &before_orgs);
+    // A recorded denial adds exactly its receipt-bound phase marker, but no
+    // institutional domain state changes. The rejected Fixed command above
+    // still requires the entire World to remain unchanged.
+    let marker = format!(
+        "world_split_phase:{}:{}:{}:{}:{}",
+        receipt.sequence,
+        receipt.lifecycle_sequence,
+        receipt.request.source.0,
+        receipt.request.target.0,
+        receipt.request.tick.get()
+    );
+    let mut expected_history = before_orgs.history.clone();
+    expected_history.push(marker.clone());
+    assert_eq!(internal.world.institutions().history, expected_history);
+    let mut institutions_without_audit = internal.world.institutions().clone();
+    assert_eq!(institutions_without_audit.history.pop(), Some(marker));
+    assert_eq!(institutions_without_audit, before_orgs);
     assert_eq!(totals(&internal.world), totals_before);
     assert_eq!(op_cap(&internal.world, SRC), 10);
     assert!(

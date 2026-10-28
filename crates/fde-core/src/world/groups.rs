@@ -258,7 +258,7 @@ impl World {
                     .contains_key(&receipt.authorization_request.actor)
                 || !self.group_id_matches_status_history(*id, receipt.created_at)
                 || !receipt_membership_is_valid(self, &receipt)
-                || !support_matches_current(self, &receipt)
+                || !support_matches_phase(self, &receipt)
                 || !authorization_matches_governance(self, &receipt)
                 || !receipt_rules_match(self, &receipt)
                 || !self
@@ -318,22 +318,33 @@ fn receipt_person_was_member(
     person: PersonId,
 ) -> bool {
     usize::try_from(receipt.existing_split_receipts).is_ok_and(|split_floor| {
-        world.member_at_transformation_phase(
+        let Some(phase) = world.group_phase_index(receipt.id) else {
+            return false;
+        };
+        let departure_floor = world
+            .departure_receipts()
+            .iter()
+            .take_while(|r| r.phase_history_index < phase)
+            .count();
+        world.member_at_departure_phase(
             receipt.parent,
             person,
             receipt.created_at,
             receipt.lifecycle_sequence,
             split_floor,
+            departure_floor,
         )
     })
 }
 
-fn support_matches_current(world: &World, receipt: &InternalGroupReceipt) -> bool {
-    let Some(person) = world.people.get(&receipt.leader) else {
+fn support_matches_phase(world: &World, receipt: &InternalGroupReceipt) -> bool {
+    let Some(score) = world
+        .group_phase_index(receipt.id)
+        .and_then(|phase| world.reputation_at_social_phase(receipt.leader, receipt.parent, phase))
+    else {
         return false;
     };
-    u32::try_from((i32::from(person.reputation(receipt.parent)) + 100) / 2).ok()
-        == Some(receipt.support)
+    u32::try_from((i32::from(score) + 100) / 2).ok() == Some(receipt.support)
 }
 
 fn authorization_matches_governance(world: &World, receipt: &InternalGroupReceipt) -> bool {
@@ -404,9 +415,12 @@ fn authorization_matches_governance(world: &World, receipt: &InternalGroupReceip
         } => (
             request.actor == leader
                 && actor_is_available
-                && world.people.get(&leader).is_some_and(|person| {
-                    (i32::from(person.reputation(receipt.parent)) + 100) / 2 >= minimum_support
-                }),
+                && world
+                    .group_phase_index(receipt.id)
+                    .and_then(|phase| {
+                        world.reputation_at_social_phase(leader, receipt.parent, phase)
+                    })
+                    .is_some_and(|score| (i32::from(score) + 100) / 2 >= minimum_support),
             "eligible charismatic leader",
             1,
             1,
@@ -455,7 +469,23 @@ fn council_ballots_at_phase(world: &World, receipt: &InternalGroupReceipt) -> (u
 }
 
 fn board_ballots_at_phase(world: &World, receipt: &InternalGroupReceipt) -> (u64, u64, bool) {
-    let Some(parent) = world.institutions.organizations.get(&receipt.parent) else {
+    let Some(phase) = world.group_phase_index(receipt.id) else {
+        return (0, 0, false);
+    };
+    let Ok(split_floor) = usize::try_from(receipt.existing_split_receipts) else {
+        return (0, 0, false);
+    };
+    let departures = world
+        .departure_receipts()
+        .iter()
+        .take_while(|r| r.phase_history_index < phase)
+        .count();
+    let Ok(weights) = world.board_weights_at_departure_phase(
+        receipt.parent,
+        receipt.lifecycle_sequence,
+        split_floor,
+        departures,
+    ) else {
         return (0, 0, false);
     };
     let mut voters = std::collections::BTreeSet::new();
@@ -465,11 +495,7 @@ fn board_ballots_at_phase(world: &World, receipt: &InternalGroupReceipt) -> (u64
         if !voters.insert(*person)
             || !receipt_person_was_member(world, receipt, *person)
             || !person_available_at_phase(world, receipt, *person)
-            || parent
-                .board_weights
-                .iter()
-                .find(|(registered, _)| registered == person)
-                .is_none_or(|(_, registered)| registered != weight)
+            || weights.get(person) != Some(weight)
         {
             return (yes, total, false);
         }
@@ -501,6 +527,9 @@ fn office_holder_at_phase(
         office,
         (receipt.lifecycle_sequence, split_floor),
     );
+    if let Some(allowed) = world.departure_authority_at_group(owner, office, actor, receipt.id) {
+        return allowed;
+    }
     world
         .institutions
         .organizations
@@ -516,6 +545,7 @@ fn office_holder_at_phase(
                 .titular
                 .iter()
                 .chain(&candidate.acting)
+                .chain(&candidate.history)
                 .any(|assignment| {
                     assignment.person == actor
                         && assignment.start <= receipt.created_at
@@ -672,6 +702,7 @@ impl World {
             }
             let mut members = receipt.members.clone();
             for (index, split) in splits.iter().enumerate().skip(floor) {
+                self.replay_true_group_departures(*id, receipt, index, &mut members)?;
                 if split.outcome != SplitOutcome::Split
                     || group_parent_before_split(self, *id, receipt, split.lifecycle_sequence)
                         != split.request.source
@@ -701,6 +732,7 @@ impl World {
                 }
                 expected[index].insert(*id, departed);
             }
+            self.replay_true_group_departures(*id, receipt, splits.len(), &mut members)?;
             finals.insert(*id, members);
         }
         for (index, split) in splits.iter().enumerate() {
@@ -739,6 +771,40 @@ impl World {
             }
         }
         Ok(finals)
+    }
+
+    fn replay_true_group_departures(
+        &self,
+        id: u64,
+        creation: &InternalGroupReceipt,
+        split_floor: usize,
+        members: &mut Vec<PersonId>,
+    ) -> Result<(), WorldError> {
+        let phase = self
+            .group_phase_index(id)
+            .ok_or(WorldError::InvalidReference)?;
+        for receipt in self
+            .departure_receipts()
+            .iter()
+            .filter(|r| r.split_receipts_before == split_floor)
+        {
+            let parent = group_parent_before_split(
+                self,
+                id,
+                creation,
+                receipt.lifecycle_entries_before as u64,
+            );
+            let affected = receipt.phase_history_index > phase
+                && parent == receipt.input.organization
+                && members.contains(&receipt.input.subject);
+            if receipt.group_departures.contains(&id) != affected {
+                return Err(WorldError::InvalidReference);
+            }
+            if affected {
+                members.retain(|person| *person != receipt.input.subject);
+            }
+        }
+        Ok(())
     }
 
     /// A group's `member_left_split` history must match the recorded

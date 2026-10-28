@@ -249,11 +249,38 @@ fn assert_nothing_moved(fx: &Fx, before: &World, receipt: &SplitReceipt) {
     assert!(receipt.moved_asset_labels.is_empty());
     assert!(receipt.moved_contract_labels.is_empty());
     assert_eq!(receipt.moved_capacity, 0);
+    // Recorded Denied is Ok: its receipt and one exact audit event are allowed.
+    // The Err-command helper below still compares the entire unchanged World.
+    let marker = format!(
+        "world_split_phase:{}:{}:{}:{}:{}",
+        receipt.sequence,
+        receipt.lifecycle_sequence,
+        receipt.request.source.0,
+        receipt.request.target.0,
+        receipt.request.tick.get()
+    );
+    let before_history = &before.institutions().history;
+    let actual_history = &fx.world.institutions().history;
+    assert_eq!(actual_history.len(), before_history.len() + 1);
+    assert_eq!(&actual_history[..before_history.len()], before_history);
+    let mut expected_history = before_history.clone();
+    expected_history.push(marker.clone());
+    assert_eq!(actual_history, &expected_history);
     let mut after = value(&fx.world);
     let mut prior = value(before);
     after.as_object_mut().unwrap().remove("split_receipts");
     prior.as_object_mut().unwrap().remove("split_receipts");
-    assert_eq!(after, prior, "only the receipt may be added");
+    assert_eq!(
+        after["institutions"]["history"]
+            .as_array_mut()
+            .unwrap()
+            .pop(),
+        Some(serde_json::json!(marker))
+    );
+    assert_eq!(
+        after, prior,
+        "only the receipt and its exact audit marker may be added"
+    );
     assert_eq!(
         fx.world.economy().account(fx.a_sel).unwrap().owner,
         AccountOwner::Organization(SRC)

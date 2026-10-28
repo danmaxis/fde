@@ -468,20 +468,21 @@ fn owner_is_alive_at(world: &World, owner: AccountOwner, tick: Tick) -> bool {
     }
 }
 
-/// Replay-only liveness. A person's death tick is historical, so it can be
-/// checked exactly. An organization's `dissolved` flag is only current state:
+/// Replay-only liveness. Same-tick person deaths require the shared status
+/// phase witness, not an inclusive tick comparison. The offer-named helper
+/// compares positions in the same history used by production markers.
+/// An organization's `dissolved` flag is only current state:
 /// demanding it undissolved would retroactively invalidate receipts made while
 /// the organization was operating, so replay checks existence only.
-fn owner_existed_at(world: &World, owner: AccountOwner, tick: Tick) -> bool {
+fn owner_existed_at(
+    world: &World,
+    owner: AccountOwner,
+    tick: Tick,
+    receipt_phase: usize,
+) -> Result<bool, WorldError> {
     match owner {
-        AccountOwner::Person(id) => world
-            .people
-            .get(&id)
-            .is_some_and(|person| match person.life {
-                LifeState::Alive => true,
-                LifeState::Dead { at } => at > tick,
-            }),
-        AccountOwner::Organization(id) => world.institutions.organizations.contains_key(&id),
+        AccountOwner::Person(id) => world.person_alive_at_offer(id, receipt_phase, tick),
+        AccountOwner::Organization(id) => Ok(world.institutions.organizations.contains_key(&id)),
     }
 }
 
@@ -1094,7 +1095,7 @@ impl<'a> ProductionReplay<'a> {
                 )
                 .unwrap_or(false)
                 && r.owner == Some(by)
-                && owner_existed_at(self.world, by, tick)
+                && owner_existed_at(self.world, by, tick, r.phase_history_index)?
                 && evidence_is_coherent(plan, evidence)
                 && evidence.expires_at >= tick
                 && plan.quantity > Quantity::ZERO

@@ -81,6 +81,49 @@ mod ownership_counter_tests {
         assert!(economy.reservations.is_empty());
         assert_eq!(economy.next_reservation(), ReservationId(2));
     }
+
+    #[test]
+    fn next_offer_reports_the_id_the_allocator_will_hand_out() {
+        let mut catalogue = Catalogue::new(Catalogue::SCHEMA_VERSION);
+        let mut resource =
+            crate::resources::ResourceDefinition::stock(ResourceId(1), "goods", "goods", "unit");
+        resource.transferable = true;
+        catalogue.insert(resource).unwrap();
+        let mut economy = Economy::new(catalogue);
+        let seller = economy
+            .create_account(AccountOwner::Person(PersonId(1)), None)
+            .unwrap();
+        let buyer = economy
+            .create_account(AccountOwner::Person(PersonId(2)), None)
+            .unwrap();
+        economy
+            .initialize(
+                seller,
+                ResourceId(1),
+                Quantity::from_scaled(10).unwrap(),
+                "stock",
+            )
+            .unwrap();
+        assert_eq!(economy.next_offer(), OfferId(1));
+        let offer = economy
+            .make_offer(
+                seller,
+                buyer,
+                ResourceId(1),
+                Quantity::from_scaled(2).unwrap(),
+                ResourceId(1),
+                Quantity::from_scaled(1).unwrap(),
+                Tick::new(10),
+                Tick::ZERO,
+            )
+            .unwrap();
+        assert_eq!(offer, OfferId(1));
+        assert_eq!(economy.next_offer(), OfferId(2));
+        // Cancelling does not rewind the allocator either.
+        economy.cancel_offer(offer, Tick::ZERO).unwrap();
+        assert!(economy.reservations.is_empty());
+        assert_eq!(economy.next_offer(), OfferId(2));
+    }
 }
 id!(AccountId);
 id!(ContractId);
@@ -1562,6 +1605,13 @@ impl Economy {
     /// imported an economy whose counter is ahead of its own journal.
     pub(crate) fn next_reservation(&self) -> ReservationId {
         ReservationId(self.next_reservation)
+    }
+    /// The id the next successful `make_offer` will hand out. Read-only: the
+    /// World offer journal derives its imported allocator position from this
+    /// real counter, because Economy only requires it to exceed every surviving
+    /// id, so a host may import an economy whose counter is ahead of its offers.
+    pub(crate) fn next_offer(&self) -> OfferId {
+        OfferId(self.next_offer)
     }
     fn balance_mut(&mut self, a: AccountId, r: ResourceId) -> Result<&mut Balance, EconomyError> {
         let x = self

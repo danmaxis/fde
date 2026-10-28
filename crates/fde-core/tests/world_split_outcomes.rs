@@ -217,6 +217,35 @@ fn without_receipts(world: &World) -> serde_json::Value {
     v
 }
 
+/// An Ok recorded denial adds only its receipt and one exact audit event.
+/// Err commands keep their existing, unnormalized whole-World equality checks.
+fn without_recorded_denial_audit(
+    world: &World,
+    before: &World,
+    receipt: &SplitReceipt,
+) -> serde_json::Value {
+    let marker = format!(
+        "world_split_phase:{}:{}:{}:{}:{}",
+        receipt.sequence,
+        receipt.lifecycle_sequence,
+        receipt.request.source.0,
+        receipt.request.target.0,
+        receipt.request.tick.get()
+    );
+    let mut expected_history = before.institutions().history.clone();
+    expected_history.push(marker.clone());
+    assert_eq!(world.institutions().history, expected_history);
+    let mut actual = without_receipts(world);
+    assert_eq!(
+        actual["institutions"]["history"]
+            .as_array_mut()
+            .unwrap()
+            .pop(),
+        Some(serde_json::json!(marker))
+    );
+    actual
+}
+
 fn observe(world: &mut World, subject: PersonId, change: LifeChange, id: &str) {
     world
         .apply_status(StatusObservation {
@@ -298,7 +327,10 @@ fn fixed_mode_recorded_as_denied() {
     assert!(receipt.moved_assets.is_empty());
     assert_eq!(receipt.moved_capacity, 0);
     assert_eq!(fx.world.split_receipts(), std::slice::from_ref(&receipt));
-    assert_eq!(without_receipts(&fx.world), without_receipts(&before));
+    assert_eq!(
+        without_recorded_denial_audit(&fx.world, &before, &receipt),
+        without_receipts(&before)
+    );
     fx.world.validate().unwrap();
 
     let mut with_group = fixture(LifecycleMode::Fixed);
@@ -313,7 +345,7 @@ fn fixed_mode_recorded_as_denied() {
     );
     assert!(with_group.world.institutions().internal_groups.is_empty());
     assert_eq!(
-        without_receipts(&with_group.world),
+        without_recorded_denial_audit(&with_group.world, &before, &receipt),
         without_receipts(&before)
     );
 }
@@ -390,7 +422,10 @@ fn internal_only_without_downgrade_denied() {
         SplitOutcome::Denied(SplitDenial::InternalOnly)
     );
     assert!(fx.world.institutions().internal_groups.is_empty());
-    assert_eq!(without_receipts(&fx.world), without_receipts(&before));
+    assert_eq!(
+        without_recorded_denial_audit(&fx.world, &before, &receipt),
+        without_receipts(&before)
+    );
 }
 
 #[test]
@@ -412,7 +447,10 @@ fn insufficient_support_recorded() {
     assert!(receipt.old_owners.is_empty());
     assert!(receipt.moved_resources.is_empty());
     assert!(fx.world.institutions().internal_groups.is_empty());
-    assert_eq!(without_receipts(&fx.world), without_receipts(&before));
+    assert_eq!(
+        without_recorded_denial_audit(&fx.world, &before, &receipt),
+        without_receipts(&before)
+    );
     fx.world.validate().unwrap();
     let restored: World = serde_json::from_str(&json(&fx.world)).unwrap();
     assert_eq!(restored, fx.world);

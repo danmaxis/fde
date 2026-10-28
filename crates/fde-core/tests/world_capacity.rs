@@ -508,7 +508,7 @@ fn capacity_journal_tampering_and_unexplained_pools_fail_closed() {
 
 #[test]
 fn schema_seven_imports_bootstrap_pools_but_schema_eight_requires_journal() {
-    assert_eq!(World::SCHEMA_VERSION, 9);
+    assert_eq!(World::SCHEMA_VERSION, 12);
     let mut w = fixture(true);
     w.apply_logistics(dispatch("old", 0, vec![claim(1)]))
         .unwrap();
@@ -548,6 +548,13 @@ fn schema_seven_imports_bootstrap_pools_but_schema_eight_requires_journal() {
     // The capacity schema-8 presence guards are unchanged.
     let mut absent = original.clone();
     absent.as_object_mut().unwrap().remove("capacity_journal");
+    reject(
+        &original,
+        absent.clone(),
+        "schema10 missing capacity journal",
+    );
+    absent["schema_version"] = json!(9);
+    absent.as_object_mut().unwrap().remove("offer_journal");
     reject(&original, absent, "schema9 missing capacity journal");
     let mut absent8 = schema_eight.clone();
     absent8.as_object_mut().unwrap().remove("capacity_journal");

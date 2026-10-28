@@ -45,6 +45,8 @@ struct CaseAssignmentLink {
     office: fde_types::OfficeId,
     person: PersonId,
     started: Tick,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    occurrence: usize,
     associated_at: Tick,
     #[serde(
         default,
@@ -55,6 +57,60 @@ struct CaseAssignmentLink {
     finding_effect_index: Option<usize>,
     state: AssignmentLinkState,
     restoration: Option<AssignmentRestoration>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retirement: Option<AssignmentRetirement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    association_history_index: Option<usize>,
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AssignmentRetirement {
+    departure: u64,
+    at: Tick,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DepartureCaseLink {
+    pub case_id: String,
+    pub organization: OrganizationId,
+    pub office: fde_types::OfficeId,
+    pub person: PersonId,
+    pub started: Tick,
+    pub occurrence: usize,
+    pub associated_at: Tick,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeparturePendingFinding {
+    pub case_id: String,
+    pub effect_index: usize,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PendingRetirement {
+    key: CaseFindingKey,
+    departure: u64,
+    at: Tick,
+}
+
+fn departure_case_key(link: &CaseAssignmentLink) -> DepartureCaseLink {
+    DepartureCaseLink {
+        case_id: link.case_id.clone(),
+        organization: link.organization,
+        office: link.office,
+        person: link.person,
+        started: link.started,
+        occurrence: link.occurrence,
+        associated_at: link.associated_at,
+    }
 }
 
 /// An association's position in the existing transformation timeline, not a
@@ -85,6 +141,8 @@ struct AssignmentRestoration {
     kind: RestorationKind,
     input_id: Option<String>,
     replacement_started: Option<Tick>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replacement_occurrence: Option<usize>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Ord, PartialOrd)]
@@ -94,12 +152,14 @@ struct CaseFindingKey {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Ord, PartialOrd)]
-struct CaseOfficeKey {
+pub(super) struct CaseOfficeKey {
     case_id: String,
     organization: OrganizationId,
     office: fde_types::OfficeId,
     person: PersonId,
     started: Tick,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    occurrence: usize,
     associated_at: Tick,
     #[serde(
         default,
@@ -107,6 +167,37 @@ struct CaseOfficeKey {
         deserialize_with = "explicit_association_phase"
     )]
     association_phase: Option<CaseAssociationPhase>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    association_history_index: Option<usize>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum CaseOfficeChange {
+    Guilty,
+    Innocent {
+        release_input: Option<String>,
+    },
+    Appeal {
+        conflict_policy: RestorationConflictPolicy,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CaseOfficeEvent {
+    sequence: u64,
+    pub phase_history_index: usize,
+    pub at: Tick,
+    pub rules_revision: u64,
+    pub organization: OrganizationId,
+    pub subject: PersonId,
+    case_id: String,
+    effect_index: usize,
+    lifecycle_sequence: u64,
+    split_receipts_before: usize,
+    change: CaseOfficeChange,
+    links: Vec<CaseOfficeKey>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -192,6 +283,10 @@ pub(super) struct PrivateWorldCaseState {
     effect_cursor: usize,
     assignments: Vec<CaseAssignmentLink>,
     pending_restoration: BTreeSet<CaseFindingKey>,
+    #[serde(default)]
+    retired_pending: Vec<PendingRetirement>,
+    #[serde(default)]
+    office_events: Vec<CaseOfficeEvent>,
     order_inputs: BTreeMap<String, OrderInputRecord>,
     #[serde(default)]
     order_authority_sequences: BTreeMap<u64, u64>,
@@ -275,8 +370,16 @@ fn case_office_key(link: &CaseAssignmentLink) -> CaseOfficeKey {
         office: link.office,
         person: link.person,
         started: link.started,
+        occurrence: link.occurrence,
         associated_at: link.associated_at,
         association_phase: link.association_phase,
+        association_history_index: link.association_history_index,
+    }
+}
+
+impl PrivateWorldCaseState {
+    pub(super) fn association_keys(&self) -> Vec<CaseOfficeKey> {
+        self.assignments.iter().map(case_office_key).collect()
     }
 }
 
@@ -287,6 +390,582 @@ fn encode_world_event<T: Serialize>(kind: &str, value: &T) -> Result<String, Wor
 }
 
 impl World {
+    fn case_key_location(
+        &self,
+        key: &CaseOfficeKey,
+        lifecycle: u64,
+        splits: usize,
+    ) -> (OrganizationId, fde_types::OfficeId) {
+        let after = key
+            .association_phase
+            .map(|p| (p.lifecycle_sequence, p.existing_split_receipts as usize))
+            .unwrap_or((0, 0));
+        self.office_location_between(key.organization, key.office, after, (lifecycle, splits))
+    }
+
+    fn record_case_office_event(
+        &mut self,
+        case_id: &str,
+        subject: PersonId,
+        effect_index: usize,
+        organization: OrganizationId,
+        change: CaseOfficeChange,
+        mut links: Vec<CaseOfficeKey>,
+    ) -> Result<(), WorldError> {
+        links.sort();
+        if links.is_empty() || links.windows(2).any(|p| p[0] == p[1]) {
+            return Err(WorldError::InvalidCase);
+        }
+        let event = CaseOfficeEvent {
+            sequence: u64::try_from(self.cases.office_events.len())
+                .map_err(|_| WorldError::Overflow)?
+                .checked_add(1)
+                .ok_or(WorldError::Overflow)?,
+            phase_history_index: self.institutions.history.len(),
+            at: self.tick,
+            rules_revision: self.rules_revision,
+            organization,
+            subject,
+            case_id: case_id.into(),
+            effect_index,
+            lifecycle_sequence: self.current_authority_sequence(),
+            split_receipts_before: self.split_receipts.len(),
+            change,
+            links,
+        };
+        let marker = encode_world_event("world_case_office_change", &event)?;
+        self.institutions.history.push(marker.clone());
+        self.justice.history.push(marker);
+        self.cases.office_events.push(event);
+        Ok(())
+    }
+
+    pub(super) fn case_office_event_at(&self, phase: usize) -> Option<&CaseOfficeEvent> {
+        self.cases
+            .office_events
+            .iter()
+            .find(|e| e.phase_history_index == phase)
+    }
+
+    pub(super) fn case_office_event_targets(
+        &self,
+        event: &CaseOfficeEvent,
+    ) -> Vec<(OrganizationId, fde_types::OfficeId)> {
+        event
+            .links
+            .iter()
+            .map(|key| {
+                self.case_key_location(key, event.lifecycle_sequence, event.split_receipts_before)
+            })
+            .collect()
+    }
+
+    pub(super) fn replay_case_office_event(
+        &self,
+        event: &CaseOfficeEvent,
+        organization: &mut crate::institutions::Organization,
+        eligibility: &[Eligibility],
+    ) -> Result<(), WorldError> {
+        if event.organization != organization.id {
+            return Ok(());
+        }
+        let id = organization.offices[0].id;
+        let keys: Vec<_> = event
+            .links
+            .iter()
+            .filter(|key| {
+                self.case_key_location(key, event.lifecycle_sequence, event.split_receipts_before)
+                    == (organization.id, id)
+            })
+            .collect();
+        if keys.is_empty() {
+            return Ok(());
+        }
+        if keys.len() != 1 {
+            return Err(WorldError::InvalidCase);
+        }
+        let key = keys[0];
+        let office = &organization.offices[0];
+        let row = office
+            .titular
+            .iter()
+            .filter(|a| a.person == key.person && a.start == key.started)
+            .nth(key.occurrence)
+            .ok_or(WorldError::InvalidCase)?;
+        let mut eligibility = eligibility.to_vec();
+        match &event.change {
+            CaseOfficeChange::Guilty => {
+                if row.end.is_some() {
+                    return Err(WorldError::InvalidCase);
+                }
+                if !row.suspended {
+                    organization
+                        .suspend(event.subject, event.at, &eligibility)
+                        .map_err(WorldError::Institution)?;
+                }
+                organization
+                    .resolve_suspension_for_offices(
+                        event.subject,
+                        crate::institutions::Finding::Guilty,
+                        event.at,
+                        &eligibility,
+                        &[id],
+                    )
+                    .map_err(WorldError::Institution)?;
+            }
+            CaseOfficeChange::Innocent { release_input } => {
+                if row.end.is_some() || !row.suspended {
+                    return Err(WorldError::InvalidCase);
+                }
+                if release_input.is_some() {
+                    eligibility
+                        .iter_mut()
+                        .find(|e| e.person == event.subject)
+                        .ok_or(WorldError::InvalidCase)?
+                        .in_custody = false;
+                }
+                organization
+                    .resolve_suspension_for_offices(
+                        event.subject,
+                        crate::institutions::Finding::Innocent,
+                        event.at,
+                        &eligibility,
+                        &[id],
+                    )
+                    .map_err(WorldError::Institution)?;
+            }
+            CaseOfficeChange::Appeal { conflict_policy } => {
+                // The entitlement is this exact linked tenure. The primitive
+                // creates a NEW row (resetting every field except the bound
+                // person); its template search never supplies the entitlement.
+                if row.end_reason != Some(AssignmentEndReason::GuiltyFinding) {
+                    return Err(WorldError::InvalidCase);
+                }
+                let receipt = self
+                    .justice
+                    .appeal_restoration_receipt(&event.case_id)
+                    .map_err(|_| WorldError::InvalidCase)?;
+                let request = AppealRestorationRequest {
+                    person: event.subject,
+                    offices: vec![id],
+                    receipt,
+                    tick: event.at,
+                    eligibility: eligibility
+                        .into_iter()
+                        .find(|e| e.person == event.subject)
+                        .ok_or(WorldError::InvalidCase)?,
+                    conflict_policy: *conflict_policy,
+                };
+                organization
+                    .restore_after_appeal(&request)
+                    .map_err(WorldError::Institution)?;
+                let restored = organization.offices[0]
+                    .titular
+                    .iter()
+                    .filter(|a| a.person == event.subject && a.start == event.at)
+                    .count()
+                    .checked_sub(1)
+                    .ok_or(WorldError::InvalidCase)?;
+                let link = self
+                    .cases
+                    .assignments
+                    .iter()
+                    .find(|link| case_office_key(link) == *key)
+                    .ok_or(WorldError::InvalidCase)?;
+                if link
+                    .restoration
+                    .as_ref()
+                    .is_none_or(|r| r.replacement_occurrence != Some(restored))
+                {
+                    return Err(WorldError::InvalidCase);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_case_office_events(&self) -> Result<(), WorldError> {
+        let mut phases = BTreeSet::new();
+        let mut prior: Option<&CaseOfficeEvent> = None;
+        for (index, event) in self.cases.office_events.iter().enumerate() {
+            let marker = encode_world_event("world_case_office_change", event)?;
+            if event.sequence != index as u64 + 1
+                || !phases.insert(event.phase_history_index)
+                || self.institutions.history.get(event.phase_history_index) != Some(&marker)
+                || self
+                    .justice
+                    .history
+                    .iter()
+                    .filter(|e| **e == marker)
+                    .count()
+                    != 1
+                || event.links.is_empty()
+                || event.links.windows(2).any(|p| p[0] >= p[1])
+                || prior.is_some_and(|p| {
+                    p.phase_history_index >= event.phase_history_index
+                        || p.at > event.at
+                        || p.lifecycle_sequence > event.lifecycle_sequence
+                        || p.split_receipts_before > event.split_receipts_before
+                })
+            {
+                return Err(WorldError::InvalidCase);
+            }
+            prior = Some(event);
+            self.validate_history_position(
+                event.phase_history_index,
+                event.lifecycle_sequence,
+                event.split_receipts_before,
+                event.at,
+            )?;
+            let finding = if matches!(event.change, CaseOfficeChange::Guilty) {
+                Finding::Guilty
+            } else {
+                Finding::Innocent
+            };
+            let Some(JusticeEffect::LegalFinding {
+                case_id,
+                subject,
+                finding: actual_finding,
+                tick,
+                ..
+            }) = self.justice.effects.get(event.effect_index)
+            else {
+                return Err(WorldError::InvalidCase);
+            };
+            if case_id != &event.case_id
+                || *subject != event.subject
+                || *actual_finding != finding
+                || *tick > event.at
+                || self.rule_snapshot(event.rules_revision)?.captured_at > event.at
+            {
+                return Err(WorldError::InvalidCase);
+            }
+            if let CaseOfficeChange::Innocent {
+                release_input: Some(input),
+            } = &event.change
+            {
+                let observation = self
+                    .status_observation(input)
+                    .ok_or(WorldError::InvalidCase)?;
+                if observation.subject != event.subject
+                    || observation.change != LifeChange::Released
+                    || observation.observed_at != event.at
+                {
+                    return Err(WorldError::InvalidCase);
+                }
+                let marker = super::legal::status_phase_marker(
+                    input,
+                    event.subject,
+                    LifeChange::Released,
+                    event.at,
+                )?;
+                let release = self
+                    .institutions
+                    .history
+                    .iter()
+                    .position(|e| *e == marker)
+                    .ok_or(WorldError::InvalidCase)?;
+                if release <= event.phase_history_index {
+                    return Err(WorldError::InvalidCase);
+                }
+                for marker in &self.institutions.history[event.phase_history_index + 1..release] {
+                    let payload = marker
+                        .strip_prefix("world_case_office_change:")
+                        .ok_or(WorldError::InvalidCase)?;
+                    let other: CaseOfficeEvent =
+                        serde_json::from_str(payload).map_err(|_| WorldError::InvalidCase)?;
+                    if !matches!(&other.change, CaseOfficeChange::Innocent { release_input: Some(other) } if other == input)
+                    {
+                        return Err(WorldError::InvalidCase);
+                    }
+                }
+            } else if !matches!(event.change, CaseOfficeChange::Appeal { .. }) && *tick != event.at
+            {
+                return Err(WorldError::InvalidCase);
+            }
+            for key in &event.links {
+                let link = self
+                    .cases
+                    .assignments
+                    .iter()
+                    .find(|link| case_office_key(link) == *key)
+                    .ok_or(WorldError::InvalidCase)?;
+                if key.case_id != event.case_id
+                    || key.person != event.subject
+                    || key.associated_at > event.at
+                    || key
+                        .association_history_index
+                        .is_some_and(|phase| phase >= event.phase_history_index)
+                    || self
+                        .case_key_location(
+                            key,
+                            event.lifecycle_sequence,
+                            event.split_receipts_before,
+                        )
+                        .0
+                        != event.organization
+                    || link.retirement.as_ref().is_some_and(|retirement| {
+                        self.departure_receipts().iter().any(|r| {
+                            r.sequence == retirement.departure
+                                && r.phase_history_index <= event.phase_history_index
+                        })
+                    })
+                {
+                    return Err(WorldError::InvalidCase);
+                }
+                match &event.change {
+                    CaseOfficeChange::Guilty => {
+                        if link.finding_effect_index != Some(event.effect_index)
+                            || link.state == AssignmentLinkState::Suspended
+                        {
+                            return Err(WorldError::InvalidCase);
+                        }
+                    }
+                    CaseOfficeChange::Innocent { release_input } => {
+                        if link.restoration.as_ref().is_none_or(|r| {
+                            r.kind != RestorationKind::InitialInnocence
+                                || r.effect_index != event.effect_index
+                                || r.at != event.at
+                                || &r.input_id != release_input
+                        }) {
+                            return Err(WorldError::InvalidCase);
+                        }
+                    }
+                    CaseOfficeChange::Appeal { .. } => {
+                        if link.restoration.as_ref().is_none_or(|r| {
+                            r.kind != RestorationKind::AppealReversal
+                                || r.effect_index != event.effect_index
+                                || r.at != event.at
+                                || r.replacement_occurrence.is_none()
+                        }) {
+                            return Err(WorldError::InvalidCase);
+                        }
+                    }
+                }
+            }
+            self.validate_case_office_projection(event)?;
+        }
+        if self
+            .institutions
+            .history
+            .iter()
+            .enumerate()
+            .any(|(index, e)| {
+                e.starts_with("world_case_office_change:") && !phases.contains(&index)
+            })
+            || self
+                .justice
+                .history
+                .iter()
+                .filter(|e| e.starts_with("world_case_office_change:"))
+                .count()
+                != self.cases.office_events.len()
+        {
+            return Err(WorldError::InvalidCase);
+        }
+        for link in self
+            .cases
+            .assignments
+            .iter()
+            .filter(|link| link.association_history_index.is_some())
+        {
+            if (link.state == AssignmentLinkState::GuiltyEnded
+                || link
+                    .restoration
+                    .as_ref()
+                    .is_some_and(|r| r.kind == RestorationKind::AppealReversal))
+                && !self.cases.office_events.iter().any(|e| {
+                    matches!(e.change, CaseOfficeChange::Guilty)
+                        && Some(e.effect_index) == link.finding_effect_index
+                        && e.links.contains(&case_office_key(link))
+                })
+            {
+                return Err(WorldError::InvalidCase);
+            }
+            if let Some(restoration) = &link.restoration
+                && !self.cases.office_events.iter().any(|e| {
+                    e.at == restoration.at
+                        && e.effect_index == restoration.effect_index
+                        && !matches!(e.change, CaseOfficeChange::Guilty)
+                        && e.links.contains(&case_office_key(link))
+                })
+            {
+                return Err(WorldError::InvalidCase);
+            }
+        }
+        Ok(())
+    }
+
+    fn case_link_precedes_departure(
+        &self,
+        link: &CaseAssignmentLink,
+        departure: &super::DepartureReceipt,
+    ) -> bool {
+        if link.person != departure.input.subject
+            || link.associated_at > departure.input.observed_at
+            || link
+                .association_history_index
+                .is_some_and(|index| index >= departure.phase_history_index)
+        {
+            return false;
+        }
+        let after = link
+            .association_phase
+            .map(|p| (p.lifecycle_sequence, p.existing_split_receipts as usize))
+            .unwrap_or((0, 0));
+        let through = (
+            departure.lifecycle_entries_before as u64,
+            departure.split_receipts_before,
+        );
+        after <= through
+            && self
+                .office_location_between(link.organization, link.office, after, through)
+                .0
+                == departure.input.organization
+    }
+
+    pub(super) fn retire_departed_case_assignments(
+        &mut self,
+        departure: &super::DepartureReceipt,
+    ) -> Result<(Vec<DepartureCaseLink>, Vec<DeparturePendingFinding>), WorldError> {
+        let selected: Vec<_> = self
+            .cases
+            .assignments
+            .iter()
+            .enumerate()
+            .filter(|(_, link)| {
+                link.retirement.is_none() && self.case_link_precedes_departure(link, departure)
+            })
+            .map(|(index, _)| index)
+            .collect();
+        let mut links = Vec::new();
+        for index in selected {
+            let link = &mut self.cases.assignments[index];
+            link.retirement = Some(AssignmentRetirement {
+                departure: departure.sequence,
+                at: departure.input.observed_at,
+            });
+            links.push(departure_case_key(link));
+        }
+        links.sort();
+        let pending: Vec<_> = self
+            .cases
+            .pending_restoration
+            .iter()
+            .filter(|key| {
+                self.justice
+                    .cases
+                    .get(&key.case_id)
+                    .is_some_and(|case| case.subject == departure.input.subject)
+                    && self.cases.assignments.iter().any(|link| {
+                        link.case_id == key.case_id
+                            && link.finding_effect_index == Some(key.effect_index)
+                            && link
+                                .retirement
+                                .as_ref()
+                                .is_some_and(|r| r.departure == departure.sequence)
+                    })
+                    && !self.cases.assignments.iter().any(|link| {
+                        link.case_id == key.case_id
+                            && link.finding_effect_index == Some(key.effect_index)
+                            && link.state == AssignmentLinkState::Suspended
+                            && link.retirement.is_none()
+                    })
+            })
+            .cloned()
+            .collect();
+        let mut retired = Vec::new();
+        for key in pending {
+            self.cases.pending_restoration.remove(&key);
+            let record = PendingRetirement {
+                key: key.clone(),
+                departure: departure.sequence,
+                at: departure.input.observed_at,
+            };
+            self.justice
+                .history
+                .push(encode_world_event("world_restoration_retired", &record)?);
+            self.cases.retired_pending.push(record);
+            retired.push(DeparturePendingFinding {
+                case_id: key.case_id,
+                effect_index: key.effect_index,
+            });
+        }
+        self.cases.retired_pending.sort();
+        retired.sort();
+        Ok((links, retired))
+    }
+
+    fn validate_case_retirements(&self) -> Result<(), WorldError> {
+        let mut expected = BTreeMap::<u64, Vec<DepartureCaseLink>>::new();
+        for link in &self.cases.assignments {
+            let departure = self
+                .departure_receipts()
+                .iter()
+                .find(|r| self.case_link_precedes_departure(link, r));
+            match (departure, &link.retirement) {
+                (Some(departure), Some(retirement))
+                    if retirement.departure == departure.sequence
+                        && retirement.at == departure.input.observed_at =>
+                {
+                    expected
+                        .entry(departure.sequence)
+                        .or_default()
+                        .push(departure_case_key(link));
+                }
+                (None, None) => {}
+                _ => return Err(WorldError::InvalidCase),
+            }
+        }
+        for departure in self.departure_receipts() {
+            let mut keys = expected.remove(&departure.sequence).unwrap_or_default();
+            keys.sort();
+            if keys != departure.retired_case_links {
+                return Err(WorldError::InvalidCase);
+            }
+            let mut pending: Vec<_> = self
+                .cases
+                .retired_pending
+                .iter()
+                .filter(|r| r.departure == departure.sequence)
+                .map(|r| DeparturePendingFinding {
+                    case_id: r.key.case_id.clone(),
+                    effect_index: r.key.effect_index,
+                })
+                .collect();
+            pending.sort();
+            if pending != departure.retired_pending {
+                return Err(WorldError::InvalidCase);
+            }
+        }
+        for record in &self.cases.retired_pending {
+            let departure = self
+                .departure_receipts()
+                .iter()
+                .find(|r| r.sequence == record.departure)
+                .ok_or(WorldError::InvalidCase)?;
+            if record.at != departure.input.observed_at
+                || !self.cases.assignments.iter().any(|link| {
+                    link.case_id == record.key.case_id
+                        && link.finding_effect_index == Some(record.key.effect_index)
+                        && link
+                            .retirement
+                            .as_ref()
+                            .is_some_and(|r| r.departure == departure.sequence)
+                })
+                || self.cases.assignments.iter().any(|link| {
+                    link.case_id == record.key.case_id
+                        && link.finding_effect_index == Some(record.key.effect_index)
+                        && link.state == AssignmentLinkState::Suspended
+                        && link.retirement.is_none()
+                })
+            {
+                return Err(WorldError::InvalidCase);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn legal_binding_witnesses(
         &self,
     ) -> Vec<(OrganizationId, u8, fde_types::ResourceId, AccountId)> {
@@ -1102,11 +1781,19 @@ impl World {
                     office: *office_id,
                     person: case.subject,
                     started: assignment.start,
+                    occurrence: office
+                        .titular
+                        .iter()
+                        .take_while(|a| !std::ptr::eq(*a, assignment))
+                        .filter(|a| a.person == assignment.person && a.start == assignment.start)
+                        .count(),
                     associated_at: candidate.tick,
                     association_phase: Some(candidate.current_case_association_phase()?),
                     finding_effect_index: None,
                     state: AssignmentLinkState::Suspended,
                     restoration: None,
+                    retirement: None,
+                    association_history_index: Some(candidate.institutions.history.len()),
                 };
                 let key = case_office_key(&link);
                 let already_linked = candidate.cases.assignments.iter().any(|existing| {
@@ -1117,8 +1804,10 @@ impl World {
                                 && existing_office == resolved_office
                                 && existing.person == case.subject
                                 && existing.started == assignment.start
+                                && existing.occurrence == link.occurrence
                                 && (existing.case_id == case_id
-                                    || existing.state != AssignmentLinkState::Restored)
+                                    || (existing.state != AssignmentLinkState::Restored
+                                        && existing.retirement.is_none()))
                         })
                 });
                 if already_linked {
@@ -1126,6 +1815,10 @@ impl World {
                 }
                 candidate
                     .justice
+                    .history
+                    .push(encode_world_event("world_case_office_associated", &key)?);
+                candidate
+                    .institutions
                     .history
                     .push(encode_world_event("world_case_office_associated", &key)?);
                 candidate.cases.assignments.push(link);
@@ -1321,6 +2014,9 @@ impl World {
                 .appeal_restoration_receipt(case_id)
                 .map_err(|_| WorldError::InvalidCase)?;
             let subject = receipt.subject();
+            if candidate.cases.assignments.iter().any(|link| link.case_id == case_id && link.person == subject && link.retirement.is_some()) {
+                return Err(WorldError::InvalidCase);
+            }
             let finding_effect_index = candidate.justice.effects.iter().position(|effect| matches!(effect,
                 JusticeEffect::LegalFinding { case_id: found_case, subject: found_subject, finding: Finding::Innocent, tick, .. }
                 if found_case == case_id && *found_subject == subject && *tick == receipt.finding_tick()
@@ -1336,6 +2032,7 @@ impl World {
                 link.case_id == case_id
                     && link.person == subject
                     && link.state == AssignmentLinkState::GuiltyEnded
+                    && link.retirement.is_none()
             }) {
                 let (organization, office) = candidate.resolve_case_office(link.organization, link.office)?;
                 by_org
@@ -1373,12 +2070,21 @@ impl World {
                     link.case_id == case_id
                         && link.person == subject
                         && link.state == AssignmentLinkState::GuiltyEnded
+                        && link.retirement.is_none()
                 }).filter_map(|link| {
                     candidate.resolve_case_office(link.organization, link.office).ok()
                         .filter(|(organization, office)| *organization == org_id && offices.contains(office))
                         .map(|_| case_office_key(link))
                 }).collect();
+                let mut replacement_occurrences = BTreeMap::new();
+                for key in &resolved_links {
+                    let (_, office_id) = candidate.case_key_location(key, candidate.current_authority_sequence(), candidate.split_receipts.len());
+                    let office = candidate.institutions.organizations[&org_id].offices.iter().find(|o| o.id == office_id).ok_or(WorldError::InvalidCase)?;
+                    let active = office.titular.iter().find(|a| a.person == subject && a.end.is_none()).ok_or(WorldError::InvalidCase)?;
+                    replacement_occurrences.insert(key.clone(), office.titular.iter().take_while(|a| !std::ptr::eq(*a, active)).filter(|a| a.person == subject && a.start == candidate.tick).count());
+                }
                 for link in candidate.cases.assignments.iter_mut().filter(|link| resolved_links.contains(&case_office_key(link))) {
+                    let occurrence = replacement_occurrences[&case_office_key(link)];
                     link.state = AssignmentLinkState::Restored;
                     link.restoration = Some(AssignmentRestoration {
                         effect_index: finding_effect_index,
@@ -1386,9 +2092,12 @@ impl World {
                         kind: RestorationKind::AppealReversal,
                         input_id: None,
                         replacement_started: Some(candidate.tick),
+                        replacement_occurrence: Some(occurrence),
                     });
                     candidate.justice.history.push(encode_world_event("world_case_office_restored", &(case_office_key(link), link.restoration.clone().expect("set above")))?);
                 }
+                candidate.record_case_office_event(case_id, subject, finding_effect_index, org_id,
+                    CaseOfficeChange::Appeal { conflict_policy }, resolved_links)?;
             }
             candidate.sort_case_office_links();
             Ok(())
@@ -1595,13 +2304,27 @@ impl World {
                             office: office.id,
                             person: subject,
                             started: assignment.start,
+                            occurrence: office
+                                .titular
+                                .iter()
+                                .take_while(|a| !std::ptr::eq(*a, assignment))
+                                .filter(|a| {
+                                    a.person == assignment.person && a.start == assignment.start
+                                })
+                                .count(),
                             associated_at: self.tick,
                             association_phase: Some(self.current_case_association_phase()?),
                             finding_effect_index: Some(effect_index),
                             state: AssignmentLinkState::Suspended,
                             restoration: None,
+                            retirement: None,
+                            association_history_index: Some(self.institutions.history.len()),
                         };
                         self.justice.history.push(encode_world_event(
+                            "world_case_office_associated",
+                            &case_office_key(&link),
+                        )?);
+                        self.institutions.history.push(encode_world_event(
                             "world_case_office_associated",
                             &case_office_key(&link),
                         )?);
@@ -1614,6 +2337,7 @@ impl World {
                 link.case_id == case_id
                     && link.person == subject
                     && link.state == AssignmentLinkState::Suspended
+                    && link.retirement.is_none()
             }) {
                 link.finding_effect_index = Some(effect_index);
             }
@@ -1621,6 +2345,7 @@ impl World {
                 link.case_id == case_id
                     && link.person == subject
                     && link.state == AssignmentLinkState::Suspended
+                    && link.retirement.is_none()
             }) {
                 let (organization, office) =
                     self.resolve_case_office(link.organization, link.office)?;
@@ -1660,6 +2385,7 @@ impl World {
                         link.case_id == case_id
                             && link.person == subject
                             && link.state == AssignmentLinkState::Suspended
+                            && link.retirement.is_none()
                     })
                     .filter_map(|link| {
                         self.resolve_case_office(link.organization, link.office)
@@ -1678,6 +2404,14 @@ impl World {
                 {
                     link.state = AssignmentLinkState::GuiltyEnded;
                 }
+                self.record_case_office_event(
+                    case_id,
+                    subject,
+                    effect_index,
+                    org_id,
+                    CaseOfficeChange::Guilty,
+                    resolved_links,
+                )?;
             }
         } else {
             let mut linked_orgs = BTreeMap::<OrganizationId, Vec<fde_types::OfficeId>>::new();
@@ -1685,6 +2419,7 @@ impl World {
                 link.case_id == case_id
                     && link.person == subject
                     && link.state == AssignmentLinkState::Suspended
+                    && link.retirement.is_none()
             }) {
                 let (organization, office) =
                     self.resolve_case_office(link.organization, link.office)?;
@@ -1694,6 +2429,7 @@ impl World {
                 link.case_id == case_id
                     && link.person == subject
                     && link.state == AssignmentLinkState::Suspended
+                    && link.retirement.is_none()
             }) {
                 link.finding_effect_index = Some(effect_index);
             }
@@ -1737,6 +2473,7 @@ impl World {
                         link.case_id == case_id
                             && link.person == subject
                             && link.state == AssignmentLinkState::Suspended
+                            && link.retirement.is_none()
                     })
                     .filter_map(|link| {
                         self.resolve_case_office(link.organization, link.office)
@@ -1760,6 +2497,7 @@ impl World {
                         kind: RestorationKind::InitialInnocence,
                         input_id: release_input.map(str::to_owned),
                         replacement_started: None,
+                        replacement_occurrence: None,
                     });
                     self.justice.history.push(encode_world_event(
                         "world_case_office_restored",
@@ -1769,6 +2507,16 @@ impl World {
                         ),
                     )?);
                 }
+                self.record_case_office_event(
+                    case_id,
+                    subject,
+                    effect_index,
+                    org_id,
+                    CaseOfficeChange::Innocent {
+                        release_input: release_input.map(str::to_owned),
+                    },
+                    resolved_links,
+                )?;
             }
             if let Some(input_id) = release_input {
                 self.cases.pending_restoration.remove(&CaseFindingKey {
@@ -1828,6 +2576,7 @@ impl World {
                 link.office,
                 link.person,
                 link.started,
+                link.occurrence,
             )
         });
     }
@@ -2566,12 +3315,14 @@ impl World {
                 pair[0].office,
                 pair[0].person,
                 pair[0].started,
+                pair[0].occurrence,
             ) >= (
                 pair[1].case_id.as_str(),
                 pair[1].organization,
                 pair[1].office,
                 pair[1].person,
                 pair[1].started,
+                pair[1].occurrence,
             )
         }) {
             return Err(WorldError::InvalidCase);
@@ -2580,6 +3331,7 @@ impl World {
         let mut restoration_events = Vec::new();
         let mut pending_events = BTreeSet::new();
         let mut completed_restorations = BTreeSet::new();
+        let mut retired_pending_events = Vec::new();
         for event in &self.justice.history {
             if let Some(payload) = event.strip_prefix("world_case_office_associated:") {
                 association_events.insert(
@@ -2600,6 +3352,11 @@ impl World {
                 let (key, _input_id, _tick): (CaseFindingKey, String, Tick) =
                     serde_json::from_str(payload).map_err(|_| WorldError::InvalidCase)?;
                 completed_restorations.insert(key);
+            } else if let Some(payload) = event.strip_prefix("world_restoration_retired:") {
+                retired_pending_events.push(
+                    serde_json::from_str::<PendingRetirement>(payload)
+                        .map_err(|_| WorldError::InvalidCase)?,
+                );
             }
         }
         let expected_associations: BTreeSet<_> =
@@ -2630,16 +3387,68 @@ impl World {
         }
         let unresolved: BTreeSet<_> = pending_events
             .difference(&completed_restorations)
+            .filter(|key| !self.cases.retired_pending.iter().any(|r| &r.key == *key))
             .cloned()
             .collect();
         if unresolved != self.cases.pending_restoration
             || completed_restorations
                 .iter()
                 .any(|key| !pending_events.contains(key))
+            || self.cases.retired_pending.iter().any(|r| {
+                !pending_events.contains(&r.key) || completed_restorations.contains(&r.key)
+            })
         {
             return Err(WorldError::InvalidCase);
         }
+        retired_pending_events.sort();
+        if retired_pending_events != self.cases.retired_pending
+            || self
+                .cases
+                .retired_pending
+                .windows(2)
+                .any(|r| r[0].key == r[1].key)
+        {
+            return Err(WorldError::InvalidCase);
+        }
+        self.validate_case_retirements()?;
+        let mut association_phases = BTreeSet::new();
         for link in &self.cases.assignments {
+            if let Some(phase) = link.association_history_index {
+                let marker = self
+                    .institutions
+                    .history
+                    .get(phase)
+                    .and_then(|entry| entry.strip_prefix("world_case_office_associated:"))
+                    .ok_or(WorldError::InvalidCase)?;
+                let mut shared_key: CaseOfficeKey =
+                    serde_json::from_str(marker).map_err(|_| WorldError::InvalidCase)?;
+                if serde_json::to_string(&shared_key).map_err(|_| WorldError::InvalidCase)?
+                    != marker
+                {
+                    return Err(WorldError::InvalidCase);
+                }
+                let position = shared_key.association_phase;
+                // Old case links/audits may omit the transformation phase.
+                // Keep their tick-bounded compatibility without discarding the
+                // exact shared-history identity or promoting absence to a new
+                // canonical authorization witness.
+                if link.association_phase.is_none() {
+                    shared_key.association_phase = None;
+                }
+                if !association_phases.insert(phase) || shared_key != case_office_key(link) {
+                    return Err(WorldError::InvalidCase);
+                }
+                if let Some(position) = position {
+                    self.validate_history_position(
+                        phase,
+                        position.lifecycle_sequence,
+                        position.existing_split_receipts as usize,
+                        link.associated_at,
+                    )?;
+                }
+            } else if !self.imported_case_association(&case_office_key(link)) {
+                return Err(WorldError::InvalidCase);
+            }
             let case = self
                 .justice
                 .cases
@@ -2663,10 +3472,10 @@ impl World {
             let assignment = office
                 .titular
                 .iter()
-                .chain(&office.history)
-                .find(|assignment| {
+                .filter(|assignment| {
                     assignment.person == link.person && assignment.start == link.started
                 })
+                .nth(link.occurrence)
                 .ok_or(WorldError::InvalidCase)?;
             if link.associated_at > self.tick
                 || link.started > link.associated_at
@@ -2711,7 +3520,7 @@ impl World {
                     let appeal_valid = restoration.kind != RestorationKind::AppealReversal || (assignment.end_reason == Some(AssignmentEndReason::GuiltyFinding)
                         && case.filings.iter().position(|filing| filing.stage == CaseStage::Appeal).is_some_and(|appeal_at| case.filings.iter().enumerate().any(|(i, filing)| i < appeal_at && filing.stage == CaseStage::Convicted)));
                     let release_valid = restoration.input_id.as_ref().is_none_or(|input_id| self.status_observation(input_id).is_some_and(|observation| observation.subject == link.person && observation.change == LifeChange::Released && observation.observed_at == restoration.at));
-                    let replacement_valid = restoration.replacement_started.is_none_or(|started| started == restoration.at && office.titular.iter().chain(&office.history).any(|candidate| candidate.person == link.person && candidate.start == started));
+                    let replacement_valid = restoration.replacement_started.is_none_or(|started| started == restoration.at && office.titular.iter().filter(|candidate| candidate.person == link.person && candidate.start == started).nth(restoration.replacement_occurrence.unwrap_or(0)).is_some());
                     exact_finding && appeal_valid && release_valid && replacement_valid && assignment.person == link.person
                 }
             };
@@ -2719,6 +3528,19 @@ impl World {
                 return Err(WorldError::InvalidCase);
             }
         }
+        if self
+            .institutions
+            .history
+            .iter()
+            .enumerate()
+            .any(|(index, entry)| {
+                entry.starts_with("world_case_office_associated:")
+                    && !association_phases.contains(&index)
+            })
+        {
+            return Err(WorldError::InvalidCase);
+        }
+        self.validate_case_office_events()?;
         for pending in &self.cases.pending_restoration {
             if !self
                 .justice

@@ -486,17 +486,21 @@ fn invalid_group_id_name_tick_and_member_selection_are_atomic() {
     );
     assert_eq!(dead_member, before);
 
-    let mut inactive_member = serde_json::to_value(fixture(LifecycleMode::InternalOnly)).unwrap();
-    let memberships = inactive_member["institutions"]["organizations"]["10"]["members"]
-        .as_array_mut()
+    let mut inactive_member = fixture(LifecycleMode::InternalOnly);
+    // A current-schema membership ending must have its canonical departure
+    // receipt; this fixture tests later group eligibility, not orphan ingress.
+    inactive_member
+        .record_departure(fde_core::world::DepartureInput {
+            input_id: "group-fixture-departure".into(),
+            subject: MEMBER,
+            organization: PARENT,
+            observed_at: Tick::ZERO,
+            source: "host".into(),
+            proof: "confirmed membership departure".into(),
+        })
         .unwrap();
-    let member = memberships
-        .iter_mut()
-        .find(|membership| membership["person"] == serde_json::json!(2))
-        .unwrap();
-    member["left"] = serde_json::json!(0);
-    inactive_member["people"]["2"]["relations"]["membership"] = serde_json::Value::Null;
-    let mut inactive_member: World = serde_json::from_value(inactive_member).unwrap();
+    let mut inactive_member: World =
+        serde_json::from_value(serde_json::to_value(inactive_member).unwrap()).unwrap();
     let before = inactive_member.clone();
     assert!(
         inactive_member

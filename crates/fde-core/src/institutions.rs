@@ -343,9 +343,13 @@ impl Organization {
                 !self
                     .members
                     .iter()
-                    .any(|m| m.person == *person && m.left.is_none())
+                    .any(|m| m.person == *person && (self.dissolved || m.left.is_none()))
             }) {
-                return Err("board share holder is not an active member".into());
+                return Err(if self.dissolved {
+                    "historical board share holder has no membership tenure".into()
+                } else {
+                    "board share holder is not an active member".into()
+                });
             }
         }
         for pair in self.members.windows(2) {

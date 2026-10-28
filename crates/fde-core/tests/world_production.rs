@@ -387,6 +387,178 @@ fn snapshot(w: &World) -> Value {
 fn roundtrip(w: &World) {
     assert_eq!(serde_json::from_value::<World>(snapshot(w)).unwrap(), *w);
 }
+
+fn artisan_death(id: &str, at: u64) -> fde_core::world::StatusObservation {
+    fde_core::world::StatusObservation {
+        input_id: id.into(),
+        subject: ARTISAN,
+        observed_at: Tick::new(at),
+        change: fde_core::world::LifeChange::Dead,
+        source: "host".into(),
+        proof: "confirmed".into(),
+    }
+}
+
+#[test]
+fn production_before_same_tick_death_survives_with_retry_and_atomic_refusal() {
+    let mut control = fixture(false);
+    assert_eq!(control.apply_status(artisan_death("dead", 0)), Ok(true));
+    roundtrip(&control);
+    // Registration declares a recipe, not a person-owned action: no owner or
+    // signer exists on that command, so death must not gate registration.
+    mill(&mut control, "register-after-death", "mill");
+    roundtrip(&control);
+
+    let mut w = fixture(false);
+    let recipe = mill(&mut w, "register", "mill");
+    let by = AccountOwner::Person(ARTISAN);
+    let account = account_of(&w, by);
+    let input = produce("batch", 0, by, plan(account, recipe, 1000, 1000));
+    let receipt = w.apply_production(input.clone()).unwrap();
+    assert_eq!(receipt.outcome, ProductionOutcome::Completed);
+    assert_eq!(w.apply_status(artisan_death("dead", 0)), Ok(true));
+    roundtrip(&w);
+    let frozen = w.clone();
+    assert_eq!(w.apply_production(input.clone()), Ok(receipt.clone()));
+    assert_eq!(w, frozen);
+    assert_eq!(
+        w.apply_production(produce("new", 0, by, plan(account, recipe, 1000, 1000))),
+        Err(WorldError::InvalidReference)
+    );
+    assert_eq!(w, frozen, "a new post-death batch is atomic");
+    w.set_tick(Tick::new(2)).unwrap();
+    let frozen = w.clone();
+    assert_eq!(w.apply_production(input), Ok(receipt));
+    assert_eq!(w, frozen);
+    roundtrip(&w);
+}
+
+#[test]
+fn production_spliced_after_same_tick_death_rejects_despite_canonical_economy_and_marker() {
+    let mut base = fixture(false);
+    let recipe = mill(&mut base, "register", "mill");
+    let by = AccountOwner::Person(ARTISAN);
+    let account = account_of(&base, by);
+    let input = produce("batch", 0, by, plan(account, recipe, 1000, 1000));
+    let mut alive = base.clone();
+    let receipt = alive.apply_production(input.clone()).unwrap();
+    assert_eq!(receipt.outcome, ProductionOutcome::Completed);
+    roundtrip(&alive);
+
+    let mut dead = base;
+    assert_eq!(dead.apply_status(artisan_death("dead", 0)), Ok(true));
+    let frozen = dead.clone();
+    assert_eq!(
+        dead.apply_production(input),
+        Err(WorldError::InvalidReference)
+    );
+    assert_eq!(dead, frozen, "funded death-first production is refused");
+    roundtrip(&dead);
+
+    let mut forged = snapshot(&dead);
+    forged["economy"] = snapshot(&alive)["economy"].clone();
+    let mut spliced = receipt;
+    spliced.phase_history_index = forged["institutions"]["history"].as_array().unwrap().len();
+    let status_phase = forged["status"]["events"][0]["phase_history_index"]
+        .as_u64()
+        .unwrap();
+    assert!(spliced.phase_history_index as u64 > status_phase);
+    forged["production_journal"]["receipts"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::to_value(&spliced).unwrap());
+    let marker = format!(
+        "world_production_phase:{}",
+        serde_json::to_string(&spliced).unwrap()
+    );
+    forged["institutions"]["history"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(marker));
+    assert_eq!(
+        forged["institutions"]["history"][spliced.phase_history_index],
+        json!(marker)
+    );
+    serde_json::from_value::<Economy>(forged["economy"].clone())
+        .expect("real canonical ledger and recipes");
+    // The identical receipt, ledger, allocator and marker slot load if the
+    // subject is alive: rejection cannot be blamed on a missing marker or id.
+    let mut live_counterfactual = forged.clone();
+    live_counterfactual["people"] = snapshot(&alive)["people"].clone();
+    live_counterfactual["status"] = snapshot(&alive)["status"].clone();
+    live_counterfactual["institutions"]["history"][status_phase as usize] =
+        json!("counterfactual: no death");
+    let live: World =
+        serde_json::from_value(live_counterfactual).expect("live counterfactual loads");
+    roundtrip(&live);
+    reject(
+        &snapshot(&dead),
+        forged,
+        "real receipt ordered after same-tick death",
+    );
+}
+
+#[test]
+fn production_same_tick_legacy_unmarked_death_is_not_a_liveness_witness() {
+    let mut w = fixture(false);
+    let recipe = mill(&mut w, "register", "mill");
+    let mut person = Individual::new(ARTISAN, "artisan");
+    person.die(Tick::ZERO).unwrap();
+    let mut control = snapshot(&w);
+    control["people"][ARTISAN.0.to_string()] = serde_json::to_value(&person).unwrap();
+    let imported: World =
+        serde_json::from_value(control).expect("unmarked legacy death alone loads");
+    roundtrip(&imported);
+    let by = AccountOwner::Person(ARTISAN);
+    let account = account_of(&w, by);
+    w.apply_production(produce("batch", 0, by, plan(account, recipe, 1000, 1000)))
+        .unwrap();
+    let mut legacy = snapshot(&w);
+    legacy["people"][ARTISAN.0.to_string()] = serde_json::to_value(person).unwrap();
+    // A legacy imported life state has no status event or phase proof.
+    assert_eq!(legacy["status"], snapshot(&w)["status"]);
+    reject(
+        &snapshot(&w),
+        legacy,
+        "unmarked same-tick death fails closed",
+    );
+}
+
+#[test]
+fn production_cannot_borrow_later_tick_death_witness() {
+    let mut initial = snapshot(&fixture(false));
+    initial["people"][DEAD.0.to_string()] =
+        serde_json::to_value(Individual::new(DEAD, "neighbour")).unwrap();
+    let mut w: World = serde_json::from_value(initial).unwrap();
+    let recipe = mill(&mut w, "register", "mill");
+    let by = AccountOwner::Person(ARTISAN);
+    let account = account_of(&w, by);
+    w.apply_production(produce("batch", 0, by, plan(account, recipe, 1000, 1000)))
+        .unwrap();
+    assert_eq!(w.apply_status(artisan_death("dead-earlier", 0)), Ok(true));
+    w.set_tick(Tick::new(1)).unwrap();
+    let mut later = artisan_death("dead-later", 1);
+    later.subject = DEAD;
+    assert_eq!(w.apply_status(later), Ok(true));
+    roundtrip(&w);
+    let original = snapshot(&w);
+    // Both deaths are real. The earlier death cannot borrow the later tick's
+    // genuine marker (even though both positions follow the batch).
+    let mut forged = original.clone();
+    let earlier_phase = original["status"]["events"][0]["phase_history_index"]
+        .as_u64()
+        .unwrap();
+    let later_phase = original["status"]["events"][1]["phase_history_index"]
+        .as_u64()
+        .unwrap();
+    assert!(earlier_phase < later_phase);
+    forged["status"]["events"][0]["phase_history_index"] = json!(later_phase);
+    reject(
+        &original,
+        forged,
+        "later-tick witness cannot prove earlier death order",
+    );
+}
 fn reject(original: &Value, forged: Value, name: &str) {
     assert_ne!(original, &forged, "{name}: unchanged forgery");
     assert!(serde_json::from_value::<World>(forged).is_err(), "{name}");
@@ -960,15 +1132,23 @@ fn forged_receipts_fail_closed_even_with_coherent_markers() {
 
 #[test]
 fn schema_eight_migrates_to_nine_and_journal_presence_is_enforced() {
-    assert_eq!(World::SCHEMA_VERSION, 9, "this slice declares schema 9");
+    assert_eq!(
+        World::SCHEMA_VERSION,
+        12,
+        "the social slice is the current schema; production stays mandatory from 9"
+    );
     let w = fixture(true);
     let original = snapshot(&w);
     let mut legacy = original.clone();
     legacy["schema_version"] = json!(8);
     legacy.as_object_mut().unwrap().remove("production_journal");
+    legacy.as_object_mut().unwrap().remove("offer_journal");
     let mut upgraded: World = serde_json::from_value(legacy.clone()).unwrap();
     assert_eq!(upgraded, w);
-    assert_eq!(snapshot(&upgraded)["schema_version"], json!(9));
+    assert_eq!(
+        snapshot(&upgraded)["schema_version"],
+        json!(World::SCHEMA_VERSION)
+    );
     assert!(upgraded.production_receipts().is_empty());
     roundtrip(&upgraded);
     // The pre-existing recipe and its production ledger entry are baseline.
@@ -997,13 +1177,36 @@ fn schema_eight_migrates_to_nine_and_journal_presence_is_enforced() {
         null_capacity,
         "schema 8 with null capacity journal",
     );
-    // The current schema requires an explicit non-null journal.
+    // An explicit schema-9 save is the production-era format: the production
+    // journal is required there and only the later offer journal may be absent.
+    let mut schema_nine = original.clone();
+    schema_nine["schema_version"] = json!(9);
+    schema_nine.as_object_mut().unwrap().remove("offer_journal");
+    assert_eq!(
+        serde_json::from_value::<World>(schema_nine.clone()).unwrap(),
+        w,
+        "schema 9 still loads without the later offer journal"
+    );
+    let mut absent_nine = schema_nine.clone();
+    absent_nine
+        .as_object_mut()
+        .unwrap()
+        .remove("production_journal");
+    reject(
+        &schema_nine,
+        absent_nine,
+        "schema 9 missing production journal",
+    );
+    let mut null_nine = schema_nine.clone();
+    null_nine["production_journal"] = Value::Null;
+    reject(&schema_nine, null_nine, "schema 9 null production journal");
+    // The current schema requires an explicit non-null production journal too.
     let mut absent = original.clone();
     absent.as_object_mut().unwrap().remove("production_journal");
-    reject(&original, absent, "schema 9 missing journal");
+    reject(&original, absent, "schema 10 missing production journal");
     let mut null = original.clone();
     null["production_journal"] = Value::Null;
-    reject(&original, null, "schema 9 null journal");
+    reject(&original, null, "schema 10 null production journal");
     // A supplied journal in an older schema still receives full validation
     // (the capacity precedent): coherent receipts stay valid, but deleting the
     // receipts while their phase markers remain is rejected.
@@ -1016,10 +1219,29 @@ fn schema_eight_migrates_to_nine_and_journal_presence_is_enforced() {
     );
     older["production_journal"]["receipts"] = json!([]);
     reject(&present, older, "schema 8 notices without receipts");
-    // ...but an explicit empty journal in the older schema still validates.
+    // ...but an explicit empty journal in the older schema still validates. A
+    // legacy import bootstraps the offer journal at the ledger tail current at
+    // import, so the economic state and phase history must match exactly and
+    // the only difference from the constructed fixture is that watermark.
     let mut empty8 = snapshot(&w);
     empty8["schema_version"] = json!(8);
-    assert_eq!(serde_json::from_value::<World>(empty8).unwrap(), w);
+    empty8.as_object_mut().unwrap().remove("offer_journal");
+    let reimported: World = serde_json::from_value(empty8).unwrap();
+    assert_eq!(reimported.economy(), w.economy());
+    assert_eq!(reimported.institutions(), w.institutions());
+    assert!(reimported.offer_receipts().is_empty());
+    assert!(reimported.production_receipts().is_empty());
+    let tail = w
+        .economy()
+        .ledger
+        .iter()
+        .map(|entry| entry.id.0)
+        .max()
+        .unwrap_or(0);
+    let mut expected = snapshot(&reimported);
+    expected["offer_journal"]["bootstrap"]["ledger_boundary"] = json!(tail);
+    assert_eq!(expected, snapshot(&w), "only the offer watermark differs");
+    roundtrip(&reimported);
     // The imported bootstrap recipe is frozen: an edited baseline copy is
     // rejected, and so is an unreceipted extra Economy recipe.
     let clean = snapshot(&w);

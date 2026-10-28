@@ -619,6 +619,8 @@ pub struct OperationReceipt {
     /// in legacy receipts (a same-tick choice then fails closed).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capability_observations_before: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase_history_index: Option<usize>,
 }
 
 /// Why an active operation ended early.
@@ -630,6 +632,10 @@ pub enum OperationInterruption {
     },
     ParticipantDetained {
         person: PersonId,
+    },
+    ParticipantLeft {
+        person: PersonId,
+        organization: OrganizationId,
     },
     /// Merge, dissolve or split touching the operating organization, or
     /// moving an occupied person or asset.
@@ -665,6 +671,19 @@ impl OperationReceipt {
 }
 
 const CAUSE_PREFIX: &str = "operation:";
+const OPERATION_PHASE: &str = "world_operation_phase:";
+
+pub(super) fn operation_phase_marker(receipt: &OperationReceipt) -> String {
+    format!(
+        "{OPERATION_PHASE}{}:{}:{}:{}:{:?}:{:?}",
+        receipt.sequence,
+        receipt.request.input_id,
+        receipt.request.organization.0,
+        receipt.request.tick.get(),
+        receipt.lifecycle_entries_before,
+        receipt.split_receipts_before
+    )
+}
 
 fn strictly_ascending<T: Ord>(items: &[T]) -> bool {
     items.windows(2).all(|pair| pair[0] < pair[1])
@@ -922,7 +941,11 @@ impl World {
                 u64::try_from(self.capability_observations.len())
                     .map_err(|_| WorldError::Overflow)?,
             ),
+            phase_history_index: Some(self.institutions.history.len()),
         };
+        self.institutions
+            .history
+            .push(operation_phase_marker(&receipt));
         self.operation_receipts.push(receipt.clone());
         Ok(receipt)
     }
@@ -1044,6 +1067,30 @@ impl World {
                         && member.joined <= request.tick
                         && member.left.is_none_or(|left| left >= request.tick)
                 }))?;
+                if let Some(phase) = receipt.phase_history_index {
+                    let lifecycle = receipt
+                        .lifecycle_entries_before
+                        .ok_or(WorldError::InvalidReceipt)?;
+                    let splits = usize::try_from(
+                        receipt
+                            .split_receipts_before
+                            .ok_or(WorldError::InvalidReceipt)?,
+                    )
+                    .map_err(|_| WorldError::InvalidReceipt)?;
+                    let departures = self
+                        .departure_receipts()
+                        .iter()
+                        .take_while(|r| r.phase_history_index < phase)
+                        .count();
+                    check(self.member_at_departure_phase(
+                        request.organization,
+                        *person,
+                        request.tick,
+                        lifecycle,
+                        splits,
+                        departures,
+                    ))?;
+                }
             }
 
             // Assets: owned then, roles from the snapshot, capacity covers.
@@ -1299,6 +1346,33 @@ impl World {
         });
     }
 
+    pub(super) fn interrupt_operations_after_departure(
+        &mut self,
+        departure: &super::DepartureReceipt,
+    ) -> Vec<u64> {
+        let before: BTreeSet<_> = self
+            .operation_receipts
+            .iter()
+            .filter(|r| r.interrupted.is_some())
+            .map(|r| r.sequence)
+            .collect();
+        let person = departure.input.subject;
+        let organization = departure.input.organization;
+        self.interrupt_operations(departure.sequence, |receipt| {
+            (receipt.request.organization == organization
+                && receipt.request.personnel.contains(&person))
+            .then_some(OperationInterruption::ParticipantLeft {
+                person,
+                organization,
+            })
+        });
+        self.operation_receipts
+            .iter()
+            .filter(|r| r.interrupted.is_some() && !before.contains(&r.sequence))
+            .map(|r| r.sequence)
+            .collect()
+    }
+
     /// Called after a merge/dissolve journal entry `sequence` was recorded.
     pub(super) fn interrupt_operations_after_transform(
         &mut self,
@@ -1385,6 +1459,25 @@ impl World {
                 });
             }
         }
+        for (d, departure) in self.departure_receipts().iter().enumerate() {
+            if departure.input.organization == request.organization
+                && request.personnel.contains(&departure.input.subject)
+                && in_window(departure.input.observed_at)
+                && index < departure.operation_receipts_before
+            {
+                found.push(Forcing {
+                    at: departure.input.observed_at,
+                    place: Place::Departure(d),
+                    cause: OperationInterruption::ParticipantLeft {
+                        person: departure.input.subject,
+                        organization: departure.input.organization,
+                    },
+                    witness: departure.sequence,
+                    lifecycle_before: None,
+                    splits_before: 0,
+                });
+            }
+        }
         for (k, split) in self.split_receipts.iter().enumerate() {
             let later = receipt
                 .split_receipts_before
@@ -1421,6 +1514,9 @@ impl World {
         if a.at != b.at {
             return Ok(a.at < b.at);
         }
+        if matches!(a.place, Place::Departure(_)) || matches!(b.place, Place::Departure(_)) {
+            return Ok(self.forcing_history_index(a.place)? < self.forcing_history_index(b.place)?);
+        }
         let life_seq = |j: usize| u64::try_from(j).ok().and_then(|j| j.checked_add(1));
         let status_before_life = |status: &Forcing, j: usize| -> Result<bool, WorldError> {
             let before = status.lifecycle_before.ok_or(WorldError::InvalidReceipt)?;
@@ -1443,7 +1539,64 @@ impl World {
             (Place::Split(k), Place::Status(_)) => b.splits_before > k,
             (Place::Life(j), Place::Split(k)) => life_before_split(j, k)?,
             (Place::Split(k), Place::Life(j)) => !life_before_split(j, k)?,
+            (Place::Departure(_), _) | (_, Place::Departure(_)) => {
+                unreachable!("departure phases compared above")
+            }
         })
+    }
+
+    fn forcing_history_index(&self, place: Place) -> Result<usize, WorldError> {
+        match place {
+            Place::Departure(index) => self
+                .departure_receipts()
+                .get(index)
+                .map(|r| r.phase_history_index)
+                .ok_or(WorldError::InvalidReceipt),
+            Place::Life(index) => self.lifecycle_history_index(index),
+            Place::Split(index) => self
+                .split_history_index(index)?
+                .ok_or(WorldError::InvalidReceipt),
+            Place::Status(index) => self
+                .status_history_indices()?
+                .get(&index)
+                .copied()
+                .ok_or(WorldError::InvalidReceipt),
+        }
+    }
+
+    pub(super) fn status_history_indices(&self) -> Result<BTreeMap<usize, usize>, WorldError> {
+        let changed: Vec<_> = self
+            .status_facts()?
+            .into_iter()
+            .filter(|f| f.changed)
+            .collect();
+        let markers: Vec<_> = self
+            .institutions
+            .history
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.starts_with(super::legal::STATUS_PHASE_PREFIX))
+            .collect();
+        let skip = changed
+            .len()
+            .checked_sub(markers.len())
+            .ok_or(WorldError::InvalidReceipt)?;
+        let mut result = BTreeMap::new();
+        for (fact, (phase, marker)) in changed.iter().skip(skip).zip(markers) {
+            let value: serde_json::Value = serde_json::from_str(
+                marker
+                    .strip_prefix(super::legal::STATUS_PHASE_PREFIX)
+                    .expect("filtered marker"),
+            )
+            .map_err(|_| WorldError::InvalidReceipt)?;
+            check(
+                value["subject"] == serde_json::json!(fact.person)
+                    && value["change"] == serde_json::json!(fact.change)
+                    && value["at"] == serde_json::json!(fact.at),
+            )?;
+            result.insert(fact.index, phase);
+        }
+        Ok(result)
     }
 
     /// Witness plausibility against the stored ticks, so a forged same-tick
@@ -1566,6 +1719,11 @@ impl World {
         };
         let proven = match record.cause {
             OperationInterruption::Cancelled => true,
+            OperationInterruption::ParticipantLeft { .. } => self
+                .departure_receipts()
+                .iter()
+                .find(|r| r.sequence == record.witness)
+                .is_some_and(|r| r.operation_receipts_before <= later_index),
             OperationInterruption::ParticipantDied { .. }
             | OperationInterruption::ParticipantDetained { .. } => usize::try_from(record.witness)
                 .ok()
@@ -1590,6 +1748,7 @@ enum Place {
     Status(usize),
     Life(usize),
     Split(usize),
+    Departure(usize),
 }
 
 #[derive(Clone, Debug)]

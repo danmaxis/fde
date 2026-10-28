@@ -265,7 +265,10 @@ fn decisions_filter_infeasible_then_score_deterministically() {
             ActionCandidate::new(3, ActionKind::Socialize),
         ],
     };
-    let choice = p.decide(&input, &DecisionConfig::default()).unwrap();
+    let config = DecisionConfig::default();
+    let choice = p.decide(&input, &config).unwrap();
+    let repeated = p.clone().decide(&input.clone(), &config).unwrap();
+    assert_eq!(choice, repeated);
     assert_eq!(choice.selected.unwrap().action_id, 2);
     assert!(choice.rejected.iter().any(|r| r.action_id == 1));
 }

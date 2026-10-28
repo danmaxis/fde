@@ -6,7 +6,10 @@ use fde_core::{
         AuthorizationRequest, GovernancePolicy, Institutions, LifecycleMode, Organization,
     },
     justice::{Justice, LegalProfile},
-    people::{ActionTemplateConfig, DecisionConfig, Individual, LegalStatus},
+    people::{
+        ActionTemplateConfig, DecisionConfig, Individual, LegalStatus, ReputationCause,
+        ReputationChange,
+    },
     resources::Catalogue,
     world::{
         InternalGroupFormationRequest, InternalGroupReceipt, LifeChange, StatusObservation, World,
@@ -21,6 +24,13 @@ const VOTER: PersonId = PersonId(3);
 const OTHER: PersonId = PersonId(4);
 
 fn council_world(detained_before_creation: &[PersonId]) -> World {
+    council_world_with_reputation(detained_before_creation, None)
+}
+
+fn council_world_with_reputation(
+    detained_before_creation: &[PersonId],
+    leader_reputation: Option<i16>,
+) -> World {
     let mut parent = Organization::new(
         PARENT,
         "Council",
@@ -47,6 +57,20 @@ fn council_world(detained_before_creation: &[PersonId]) -> World {
         if detained_before_creation.contains(&id) {
             person.legal_status = LegalStatus::Detained { since: Tick::ZERO };
             person.last_event_tick = Some(Tick::ZERO);
+        }
+        if id == LEADER
+            && let Some(delta) = leader_reputation
+        {
+            person
+                .adjust_reputation(ReputationChange::new(
+                    PARENT,
+                    delta,
+                    ReputationCause::Support,
+                    VOTER,
+                    100,
+                    Tick::ZERO,
+                ))
+                .unwrap();
         }
         people.insert(id, person);
     }
@@ -198,30 +222,39 @@ fn preexisting_nonleader_detention_is_allowed_but_leader_and_voter_detention_are
 
 #[test]
 fn same_tick_reputation_history_does_not_authorize_a_forged_earlier_support_value() {
-    let mut world = council_world(&[]);
-    let mut snapshot = serde_json::to_value(&world).unwrap();
-    snapshot["people"][LEADER.0.to_string()]["reputation_by_audience"][PARENT.0.to_string()] = serde_json::json!({
-        "score": -20,
-        "source": VOTER.0,
-        "confidence": 100,
-        "cause": "support",
-        "tick": 0
-    });
-    snapshot["people"][LEADER.0.to_string()]["reputation_history"] = serde_json::json!([
-        {
-            "audience": PARENT.0,
-            "before": 0,
-            "after": -20,
-            "source": VOTER.0,
-            "confidence": 100,
-            "cause": "support",
-            "tick": 0
-        }
-    ]);
-    snapshot["people"][LEADER.0.to_string()]["last_event_tick"] = serde_json::json!(0);
-    world = serde_json::from_value(snapshot).unwrap();
+    let mut world = council_world_with_reputation(&[], Some(-20));
+    let leader = &world.people()[&LEADER];
+    assert_eq!(leader.reputation_by_audience[&PARENT].score, -20);
+    assert_eq!(leader.reputation_history.len(), 1);
+    let event = &leader.reputation_history[0];
+    assert_eq!((event.before, event.after), (0, -20));
+    assert_eq!(
+        (
+            event.audience,
+            event.source,
+            event.confidence,
+            event.cause,
+            event.tick
+        ),
+        (PARENT, VOTER, 100, ReputationCause::Support, Tick::ZERO)
+    );
+    let snapshot = serde_json::to_value(&world).unwrap();
+    let bootstrap = &snapshot["social_journal"]["bootstrap"][LEADER.0.to_string()];
+    assert_eq!(
+        bootstrap["reputation_by_audience"][PARENT.0.to_string()]["score"],
+        -20
+    );
+    assert_eq!(
+        bootstrap["reputation_history"],
+        serde_json::to_value(&leader.reputation_history).unwrap()
+    );
+    assert_eq!(serde_json::from_value::<World>(snapshot).unwrap(), world);
     let receipt = world.create_internal_group(request()).unwrap();
     assert_eq!(receipt.support, 40);
+    assert_eq!(
+        serde_json::from_value::<World>(serde_json::to_value(&world).unwrap()).unwrap(),
+        world
+    );
 
     let mut forged = serde_json::to_value(&world).unwrap();
     for local in [true, false] {
