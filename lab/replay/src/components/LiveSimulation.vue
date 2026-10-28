@@ -8,7 +8,9 @@ import { pageCollection } from '../model/pagination'
 import LabTileMap from './LabTileMap.vue'
 import { parseTileWorld } from '../model/tileWorld'
 import ScheduledWorkPanel from './ScheduledWorkPanel.vue'
+import InstitutionsPanel from './InstitutionsPanel.vue'
 import { CANONICAL_QUANTITY_SCALE } from '../model/quantity'
+import { focusSectionForEvent } from '../model/institutions'
 import type { ScheduledWorkEventView } from '../model/projections'
 
 const revision = ref(0)
@@ -83,21 +85,15 @@ function resnapshot(): void {
 }
 
 /**
- * Selecting a scheduled-work event points the existing raw World inspector at
- * the journal that recorded it. It never fabricates a section the snapshot
- * lacks, and a causal parent outside the scheduled-work rules (a host command,
- * for example) selects no journal instead of guessing one.
+ * Selecting a justice, command or institutions event points the existing raw
+ * World inspector at the section the event actually recorded changes in. The
+ * source is the recorded effect paths, then the rule or command payload kind;
+ * it never fabricates a section the snapshot lacks, and an event that changed
+ * no inspected field selects nothing instead of guessing one.
  */
 function focusScheduledEvent(selected: ScheduledWorkEventView): void {
-  const target =
-    selected.ruleId === 'world.production.v1'
-      ? 'production_journal'
-      : selected.ruleId === 'world.contracts.v1'
-        ? 'contract_journal'
-        : selected.ruleId === 'world.justice.v1'
-          ? 'justice'
-          : null
-  if (target === null || !sections.value.includes(target)) return
+  const target = focusSectionForEvent(selected, sections.value)
+  if (target === null) return
   section.value = target
   page.value = 0
 }
@@ -170,6 +166,11 @@ onUnmounted(() => {
           :world="view.snapshot.world"
           :events="view.snapshot.events"
           :quantity-scale="CANONICAL_QUANTITY_SCALE"
+          @select-event="focusScheduledEvent"
+        />
+        <InstitutionsPanel
+          :world="view.snapshot.world"
+          :events="view.snapshot.events"
           @select-event="focusScheduledEvent"
         />
         <section aria-labelledby="world-title">

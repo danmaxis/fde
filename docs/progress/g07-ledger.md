@@ -380,6 +380,30 @@ These are component results, not G07 acceptance.
     - server and CLI cannot select or label a scarcity kind yet;
     - a pre-marker binary would read a scarcity save as Standard (no
       forward-compatibility promise before the v1 freeze).
+- `ui-institutions-panel` (opencode, DeepSeek V4.1 Flash): read-only
+  `InstitutionsPanel` plus `institutions.ts` projections over the real FDE-15
+  fixture.
+  - Factions show governance, members and capacities. Independents are people
+    whose membership is explicitly null; a missing field is unknown.
+  - Offices show titular, acting and history with tri-state flags, and
+    "suspended, still titular" separate from removed. Ended temporary service
+    stays in history.
+  - People show life and legal status. Guilt comes only from recorded
+    `LegalFinding` effects, never from custody.
+  - Cases show filings, evidence and findings plus the associated offices.
+    Orders show a tri-state execution state.
+  - Institutional events select through the shared `resolveCausalParent`.
+  - Worker RED: missing modules, then two review-found over-claims (an
+    unrecorded suspension shown as an active holder; a filing authority
+    labelled as a person). GREEN: 213. Six mutation checks failed as expected.
+  - Re-verification here: frontend 213, typecheck, and a build into scratch
+    all pass.
+  - Gaps:
+    - no pagination at scale;
+    - event relevance is a heuristic over effect path and payload;
+    - no DOM interaction tests;
+    - ended-titular and rejected-justice branches are covered only by clones,
+      not recorded output.
 - Decision (user, 2026-10-28): the independent G07 acceptance review is
   assigned to Codex (GPT-6.1-Sol). It runs once the remaining G07 items land:
   map layers, inspectors, and E2E with the real server.
