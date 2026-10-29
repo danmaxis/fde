@@ -478,6 +478,41 @@ async fn only_the_small_explicit_payload_subset_is_accepted_without_mutation() {
 }
 
 #[tokio::test]
+async fn null_valued_unknown_fields_are_refused_at_every_nesting_level() {
+    let mut client = Client::fde15(6).await;
+    client.refresh().await;
+    let before = client.snapshot.clone();
+    let account = generator_account(&client.snapshot);
+    let tick = client.tick();
+    let execute = json!({"kind": "execute_order", "order_id": 1, "target": 1,
+        "action": "custody", "executor": 3, "confirmation": "confirmed"});
+    let mut top = payload_inject(account, 3, 1, "x")["payload"].clone();
+    top["unrecognized_authority"] = Value::Null;
+    let mut observation = payload_status("s", tick + 1, 1, "detained")["payload"].clone();
+    observation["observation"]["unrecognized_authority"] = Value::Null;
+    let mut input = payload_justice("j", tick + 1, None, execute.clone())["payload"].clone();
+    input["input"]["unrecognized_authority"] = Value::Null;
+    let mut command = payload_justice("k", tick + 1, None, execute.clone())["payload"].clone();
+    command["input"]["command"]["unrecognized_authority"] = Value::Null;
+    for (index, payload) in [top, observation, input, command].into_iter().enumerate() {
+        let mut body = client.envelope(&format!("null-unknown-{index}"));
+        body["payload"] = payload.clone();
+        let (status, error) = client.try_post("command", body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{payload}: {error}");
+    }
+    client.refresh().await;
+    assert_eq!(client.snapshot, before, "no rejected body mutated anything");
+
+    // A known optional member stays omittable as an explicit null.
+    let mut known = payload_justice("due-null", tick + 1, None, execute)["payload"].clone();
+    known["input"]["due"] = Value::Null;
+    let mut body = client.envelope("known-null");
+    body["payload"] = known;
+    let (status, error) = client.try_post("command", body).await;
+    assert_eq!(status, StatusCode::OK, "{error}");
+}
+
+#[tokio::test]
 async fn a_domain_rejection_is_audited_at_the_step_not_decided_by_the_server() {
     let mut client = Client::fde15(6).await;
     // Well-formed but unknown account: accepted, rejected by the runtime at the step.

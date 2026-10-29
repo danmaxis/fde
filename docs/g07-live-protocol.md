@@ -78,7 +78,7 @@ not canonical state and is excluded from the state hash. `fde-server
 `payload` is required and is one of exactly three kinds. Any other `kind`
 (contract, relocation, route, transfer, needs rules, travel, resume) is
 `400 INVALID_CONTROL` with no mutation; unknown fields anywhere in the body or
-the payload are refused (`400`). Optional members may be omitted or `null`.
+the payload are refused (`400`). Known optional members may be omitted or `null`; an unknown member is refused even when its value is `null`.
 
 ```json
 {"schema_version":1,"request_id":"r1","expected_instance_id":"…","expected_state_version":7,

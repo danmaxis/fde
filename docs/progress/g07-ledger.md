@@ -515,6 +515,47 @@ These are component results, not G07 acceptance.
   - strict Clippy, fmt and diff check pass; frontend 291 and typecheck pass;
   - real-browser `smoke:fde15` and `smoke:live` PASS against the rebuilt
     server.
+- **Independent G07 acceptance review (Codex, GPT-6.1-Sol) at `4e1a88b`:
+  HOLD.** Report: `docs/handoffs/2026-10-28-review-g07-acceptance.md`.
+  - Its own runs all passed: workspace 1,144 tests, core-only 891, the
+    240-tick release test (119.16 s), the golden hash, frontend 291, and
+    `smoke:fde15`.
+  - Accepted items: pipeline steps 2, 3, 5 and 6; the 24×24 world and 32×32
+    quadrant; the profiler split; suspension, cover, guilt and innocence; and
+    1, 24 and 240 ticks, separate CLI processes, and save/continuation/replay.
+  - Blockers before the v1 freeze:
+    - **F1 (High).** Aggregate operations
+      (`World::execute_operation`) and governance and institutional
+      lifecycle (formation, split, merge, dissolution) have no runtime command
+      or schedule. The immediate-versus-due phase of judicial inputs is also
+      unresolved against step 8.
+    - **F2 (High).** No three-faction spatial laboratory: FDE-15 has no
+      runtime locations or routes and refuses a space, and the spatial
+      laboratories have one organization.
+    - **F3 (Medium).** No live tuning surface: no metadata, editor or route
+      connects validated tuning to the runtime.
+    - **F4 (Medium, confirmed).** Unknown payload fields with a `null` value
+      bypassed the strictness check.
+    - **F5 (Medium, confirmed).** The plan's §2 budget preflight is missing:
+      `max_events=1` is accepted at construction and fails only at the first
+      tick.
+    - The first supported frozen revision, and the policy for saves made
+      before the freeze, must be declared.
+  - Process qualification: workers delivered uncommitted diffs, which the
+    coordinator applied as patches, so `git log --merges` is empty. The
+    routine's literal branch merge was not followed. From round 7, worker
+    diffs are committed on the task branch and merged `--no-ff`.
+- F4 fixed by the coordinator, test-first.
+  - New `null_valued_unknown_fields_are_refused_at_every_nesting_level`
+    covers the payload, the status observation, the justice input and the
+    justice command; a known optional `"due": null` stays accepted.
+  - RED: HTTP 200 instead of 400.
+  - Fix: a null key the typed echo omits is probed by replacing it with a
+    value no typed member accepts. If the payload still parses, the key is
+    unknown and the request is refused.
+  - GREEN: host_controls 11, runtime_backend 13, transport 13, CLI 10;
+    Clippy, fmt and diff check pass. The protocol wording now says "known
+    optional members".
 - Decision (user, 2026-10-28): the independent G07 acceptance review is
   assigned to Codex (GPT-6.1-Sol). It runs once the remaining G07 items land:
   map layers, inspectors, and E2E with the real server.

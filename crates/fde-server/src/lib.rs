@@ -705,7 +705,60 @@ fn host_payload(value: &Value) -> Option<CommandPayload> {
         return None;
     }
     let echoed = serde_json::to_value(&payload).ok()?;
-    (without_nulls(&echoed) == without_nulls(value)).then_some(payload)
+    if without_nulls(&echoed) != without_nulls(value) {
+        return None;
+    }
+    // Normalizing nulls also hides unknown keys whose value is null. A null key
+    // the echo omits is accepted only when the typed payload knows it: replaced
+    // by a value no typed member accepts, a known member fails to parse, while
+    // an unknown one is still silently ignored.
+    let mut omitted = Vec::new();
+    omitted_nulls(value, &echoed, &mut Vec::new(), &mut omitted);
+    for path in omitted {
+        let mut probe = value.clone();
+        *probe.pointer_mut(&pointer(&path))? = json!({ "\u{0}unknown_field_probe": [] });
+        if serde_json::from_value::<CommandPayload>(probe).is_ok() {
+            return None;
+        }
+    }
+    Some(payload)
+}
+
+/// Paths of null-valued object members in `value` that `echoed` omits.
+fn omitted_nulls(
+    value: &Value,
+    echoed: &Value,
+    path: &mut Vec<String>,
+    out: &mut Vec<Vec<String>>,
+) {
+    match (value, echoed) {
+        (Value::Object(map), Value::Object(typed)) => {
+            for (key, member) in map {
+                path.push(key.clone());
+                match typed.get(key) {
+                    None if member.is_null() => out.push(path.clone()),
+                    Some(typed_member) => omitted_nulls(member, typed_member, path, out),
+                    None => {}
+                }
+                path.pop();
+            }
+        }
+        (Value::Array(items), Value::Array(typed)) => {
+            for (index, (item, typed_item)) in items.iter().zip(typed).enumerate() {
+                path.push(index.to_string());
+                omitted_nulls(item, typed_item, path, out);
+                path.pop();
+            }
+        }
+        _ => {}
+    }
+}
+
+/// RFC 6901 JSON pointer for `path`.
+fn pointer(path: &[String]) -> String {
+    path.iter()
+        .map(|segment| format!("/{}", segment.replace('~', "~0").replace('/', "~1")))
+        .collect()
 }
 impl ControlRequest {
     fn control(&self, route: &str) -> Option<Control> {
