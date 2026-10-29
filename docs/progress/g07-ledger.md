@@ -57,6 +57,9 @@ confirmed the effective agent/model for each worker. No push is authorized.
   113.78 s**; full Rust baseline re-verification is still underway.
 - All inherited Claude/OpenCode agent terminals have now been closed after
   completed reports/handoff; active workers are Codex Luna.
+- User resolved the judicial-phase question: immediate inputs stay in step 1,
+  scheduled inputs fire in step 8. Recorded in ADR-0005. The earlier pending
+  checkpoint is superseded; byte-for-byte v1 freeze still requires approval.
 
 ## Implementation continuation — 2026-10-28
 
