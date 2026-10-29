@@ -32,6 +32,23 @@ explicitly PENDING against the old server. Same-task follow-up
 assert autonomy after correction. Terminals were reused only for these direct
 follow-ups, transferring cleanup ownership. No F2 code is merged or accepted.
 
+Follow-up diagnosis: after arrival, the person's fixed-site wallet stays at the
+origin. `evaluate_bound_actions` calls `check_action_actor`, returns
+`InvalidMovement`, and aborts the whole `admit_bound_actions` batch. Coordinator
+approved a narrow evaluation-only unavailable-candidate result for this actual
+co-location mismatch, using existing `KnownUnavailable`; direct start/progress
+and movement validation must remain strict. Assigned core `world/actions.rs`
+and optional new `tests/world_travel_admission.rs`, with failing regression,
+other actors' autonomous decisions/settlements, return-trip recovery and stock
+conservation required. No wallet teleportation, blanket error suppression or
+new reason enum is approved. This remains a pending correction, not acceptance.
+
+Real browser also found a snapshot-contract failure: new fixture routes and
+remote-contract evidence use `u64::MAX` expiry, rejected by existing safe-JSON
+integer validation. Coordinator directed finite checked expiry covering the
+fixture horizon; browser parsing must not be weakened. Browser RED and its
+subsequent rerun must remain explicit in the amended report.
+
 Baseline verification is complete and archived at
 `docs/handoffs/2026-10-29-worker-luna-baseline-verification.md`: inherited
 workspace **1,156 passed**, release 240 ticks **1 passed**, core-only **891
