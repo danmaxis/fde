@@ -117,3 +117,5 @@ resume quota accounting, targeted split handling and causal regression coverage.
 Earlier provisional probes used another checkout's cached library and malformed
 JSON paths; those provisional observations are excluded from acceptance. The
 reviewer reran final evidence against its own target and exact reviewed revision.
+The review branch subsequently committed its report as `951e190`; that local
+artifact commit is integrated, and the report is retained here under handoffs.
