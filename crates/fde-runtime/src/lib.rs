@@ -723,7 +723,13 @@ impl Runtime {
             .check(population, self.original.automated_count_at(population)?)
     }
 
-    fn reset_scenario(&mut self, scenario: Scenario) -> Result<(), RuntimeError> {
+    fn reset_scenario(&mut self, mut scenario: Scenario) -> Result<(), RuntimeError> {
+        // Applied tuning becomes the immutable starting configuration of the
+        // next epoch. A different fixture kind supplies its own tuning rules.
+        // Unapplied commands remain in the old epoch and are never carried over.
+        if scenario.laboratory_kind == self.original.laboratory_kind {
+            scenario.config.needs = self.canonical.config.needs.clone();
+        }
         self.limits
             .check(scenario.world.people().len(), scenario.config.actors.len())?;
         let epoch = self

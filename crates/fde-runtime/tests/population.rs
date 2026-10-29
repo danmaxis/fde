@@ -2,6 +2,59 @@ use fde_runtime::{ExecutionLimits, LaboratoryOptions, Runtime, RuntimeError, Sce
 use fde_types::{PersonId, ResourceId};
 
 #[test]
+fn every_same_kind_reset_preserves_applied_tuning_as_the_new_epoch_baseline() {
+    use fde_core::people::Need;
+    use fde_runtime::{Command, CommandPayload, LaboratoryKind, LaboratorySpace};
+    use fde_types::LocationId;
+    use std::collections::BTreeMap;
+
+    let scenario =
+        Scenario::laboratory_with_options(42, LaboratoryOptions { population: 1 }).unwrap();
+    let mut runtime = Runtime::new(scenario).unwrap();
+    let mut tuned = runtime.config().needs.clone();
+    tuned.base_decay.insert(Need::Energy, 9);
+    runtime
+        .enqueue(Command::new(
+            "tune-before-reset",
+            &runtime,
+            CommandPayload::SetNeeds {
+                revision: 1,
+                config: tuned.clone(),
+            },
+        ))
+        .unwrap();
+    runtime.step().unwrap();
+    assert_eq!(runtime.config().needs, tuned);
+    let save = runtime.save_json().unwrap();
+    let space = LaboratorySpace {
+        source: "reset-test.v1".into(),
+        market: Some(LocationId(2)),
+        locations: BTreeMap::from([(PersonId(1), LocationId(1))]),
+    };
+    for method in 0..5 {
+        let mut loaded = Runtime::load_json(&save).unwrap();
+        assert_eq!(loaded.config().needs, tuned, "loaded tuning before reset");
+        match method {
+            0 => loaded.reset(77),
+            1 => loaded.reset_laboratory(77, 2),
+            2 => loaded.reset_laboratory_with_space(77, 2, space.clone()),
+            3 => loaded.reset_laboratory_kind(LaboratoryKind::Standard, 77, 2, None),
+            _ => loaded.reset_laboratory_kind(LaboratoryKind::Standard, 77, 2, Some(space.clone())),
+        }
+        .unwrap();
+        assert_eq!(loaded.config().needs, tuned, "reset method {method}");
+        assert_eq!(loaded.scenario().config.needs, tuned);
+        assert_eq!(loaded.epoch(), runtime.epoch() + 1);
+        assert_eq!(loaded.needs_revision(), 0);
+        assert!(loaded.input_log().is_empty());
+        loaded.step().unwrap();
+        let restored = Runtime::load_json(&loaded.save_json().unwrap()).unwrap();
+        assert_eq!(loaded.state_hash().unwrap(), restored.state_hash().unwrap());
+        assert_eq!(restored.config().needs, tuned);
+    }
+}
+
+#[test]
 fn configurable_population_crosses_the_former_limit_and_scales_finite_supply() {
     let scenario =
         Scenario::laboratory_with_options(42, LaboratoryOptions { population: 101 }).unwrap();

@@ -27,6 +27,37 @@ confirmed the effective agent/model for each worker. No push is authorized.
 - Immediate judicial phase decision remains pending with the user; no phase
   change or v1 freeze is authorized by this checkpoint. G07 remains RUNNING.
 
+### Inherited F1/F3 integration checkpoint
+
+- F1 committed on its original task branch as `25d8b6e`, merged with `--no-ff`
+  as `f558802`. Full governance acceptance remains held for the Luna review's
+  omissions; fresh `luna-governance-inputs` owns those fixes from that commit.
+- F3 committed on its task branch as `dc965cc`, merged with `--no-ff` as
+  `518a675`. Conflict resolution retained both budget exports and tuning module
+  declarations. The original reports are archived in `docs/handoffs/` with
+  their task names. Their verification claims remain attributed to the workers.
+- Coordinator found applied live tuning was lost on same-kind reset. RED:
+  `CARGO_INCREMENTAL=0 cargo test -p fde-runtime --test population every_same_kind_reset_preserves_applied_tuning -j1`
+  exited 101: reset method 0 returned Energy decay **1**, expected **9**.
+  Log: `/tmp/fde-reset-tuning-red.log`.
+- Fix carries applied NeedConfig into the new immutable scenario baseline in
+  the shared reset path; unapplied inputs remain in the old epoch, a new epoch
+  starts tuning revision 0, and changing fixture kind uses its own defaults.
+  Regression covers reseed, resize, spatial resize and same-kind resets with
+  and without supplied space, plus subsequent save/replay.
+- Coordinator GREEN uses a dedicated target to avoid cross-checkout artifact
+  replacement: `CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=/tmp/fde-codex-current-target CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 cargo test -p fde-runtime --test population --test admission_batch --test operations_schedule --test institutions_schedule -j1`.
+  **11 + 4 + 12 + 15 passed**, including the unchanged twelve-tick golden.
+  Log: `/tmp/fde-codex-scheduler-reset-green.log`. Debug symbols are disabled;
+  optimization and debug assertions are unchanged. An earlier shared-target
+  run still observed the pre-fix result and is not claimed as GREEN.
+- Integrated frontend: **302 tests passed**, typecheck and scratch build passed
+  (`/tmp/fde-codex-integrated-{npm,typecheck,ui}.log`). Fmt/diff checks pass.
+- Baseline worker's separate 240-tick release test at `3324b5b`: **1 passed in
+  113.78 s**; full Rust baseline re-verification is still underway.
+- All inherited Claude/OpenCode agent terminals have now been closed after
+  completed reports/handoff; active workers are Codex Luna.
+
 ## Implementation continuation — 2026-10-28
 
 G07 is still RUNNING. G17 and simul-tick are not accepted or implemented by
