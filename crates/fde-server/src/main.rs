@@ -17,7 +17,7 @@ const HELP: &str = "FDE local simulation laboratory (real synchronous runtime)
 Usage: fde-server [--port PORT] [--seed SEED] [--population N] [--max-people N]
                   [--max-snapshot-bytes N] [--max-history-bytes N] [--tailnet IPV4]
                   [--static-root DIRECTORY] [--tiled-map FILE]
-                  [--laboratory-kind standard|fuel_shortage|fde15]
+                  [--laboratory-kind standard|fuel_shortage|fde15|daily_life]
   --port                  Unprivileged port 1024..65535 (default 4173)
   --seed                  Integer 0..4294967295 (default 42011)
   --population            Positive laboratory population (default 30)
@@ -27,22 +27,23 @@ Usage: fde-server [--port PORT] [--seed SEED] [--population N] [--max-people N]
   --tailnet               Optional exact 100.64.0.0/10 IPv4 listener; never a wildcard
   --static-root           Explicit built UI/replay asset directory (Linux only)
   --tiled-map             Optional authored map geometry (16 MiB input budget)
-  --laboratory-kind       standard|fuel_shortage|fde15 (default standard). The scarcity
-                          kinds are spatial fixtures; fde15 needs population >= 5 and
-                          declares no host space, so it refuses --tiled-map
+  --laboratory-kind       standard|fuel_shortage|fde15|daily_life (default standard).
+                          fde15 and daily_life need population >= 5 and use three
+                          connected faction sites; authored maps must match them
   --help                  Show this help without creating a runtime or opening a socket
 
 Default: API-only, bound ONLY to 127.0.0.1, initially paused.
 An optional Tailnet listener shares the same owner and cadence. No authentication
 is provided; enable it only on a trusted Tailnet. No CORS wildcard or repo-root
-static exposure. The runtime currently schedules needs, bound actions, configured
-production schedules, due local contract periods, due contract shipment arrivals
-and the progression of already-started travel; remote dispatch stays a host input,
-and spatial and contract commands are not exposed over HTTP. The only domain
-inputs over HTTP are POST /api/v1/simulation/command with inject (resupply),
-status (custody, release, death) and justice payloads: enqueued, then applied and
-audited by the runtime at the next step. Events in live snapshots are a recent
-window.
+static exposure. The runtime schedules needs, actions, maintenance/production,
+local contract periods, shipment arrivals, travel, operations and institutions.
+Remote dispatch stays a host input. POST /api/v1/simulation/command accepts
+inject, status, justice, route, start_travel and contract create_remote or
+dispatch_period: accepted inputs are applied or rejected with runtime audit at
+the next step. Revisioned needs tuning uses /api/v1/simulation/tuning.
+Daily life offers local needs services; fde15 keeps deliberate finite fuel/parts
+shortages. Neither kind autonomously dispatches or constructs buildings yet.
+Events in live snapshots are a recent window.
 Ctrl-C / SIGTERM: graceful shutdown, then force-close after 5 seconds if SSE
 clients remain. Runtime cadence errors stop the server and exit unsuccessfully.
 ";
@@ -173,10 +174,11 @@ fn parse_args() -> Result<Option<Args>, BackendError> {
                     "standard" => LaboratoryKind::Standard,
                     "fuel_shortage" => LaboratoryKind::FuelShortage,
                     "fde15" => LaboratoryKind::Fde15,
+                    "daily_life" => LaboratoryKind::DailyLife,
                     _ => {
                         return Err(failure(
                             "INVALID_ARGUMENT",
-                            "Laboratory kind must be standard, fuel_shortage or fde15",
+                            "Laboratory kind must be standard, fuel_shortage, fde15 or daily_life",
                         ));
                     }
                 }
@@ -263,7 +265,11 @@ async fn run(args: Args) -> Result<(), BackendError> {
             .transpose()?;
         let map = match tiled_map {
             Some(map) => map,
-            None if args.laboratory_kind == LaboratoryKind::Fde15 => {
+            None if matches!(
+                args.laboratory_kind,
+                LaboratoryKind::Fde15 | LaboratoryKind::DailyLife
+            ) =>
+            {
                 LabWorld::generate_fde15(u64::from(args.seed), args.population).map_err(|_| {
                     failure("LAB_MAP_ERROR", "Cannot generate connected FDE-15 geometry")
                 })?

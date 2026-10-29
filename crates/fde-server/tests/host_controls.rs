@@ -19,14 +19,30 @@ async fn daily_life_reset_is_an_explicit_connected_kind_and_rotates_identity() {
     let mut client = Client::spatial_fde15(8).await;
     let before = client.snapshot["instance_id"].clone();
     client
-        .post("reset", "daily-life", json!({"seed": 1517, "population": 8, "kind": "daily_life"}))
+        .post(
+            "reset",
+            "daily-life",
+            json!({"seed": 1517, "population": 8, "kind": "daily_life"}),
+        )
         .await;
     assert_eq!(client.snapshot["scenario"]["id"], "laboratory-daily-life");
     assert_ne!(client.snapshot["instance_id"], before);
     assert_eq!(client.snapshot["tick"], 0);
-    assert_eq!(client.snapshot["world"]["people"].as_object().unwrap().len(), 8);
-    assert_eq!(client.snapshot["scenario"]["map_authority"], "synthetic-logical-locations");
-    assert_eq!(client.snapshot["world"]["movement"]["positions"]["4"]["known_at"], 3);
+    assert_eq!(
+        client.snapshot["world"]["people"]
+            .as_object()
+            .unwrap()
+            .len(),
+        8
+    );
+    assert_eq!(
+        client.snapshot["scenario"]["map_authority"],
+        "synthetic-logical-locations"
+    );
+    assert_eq!(
+        client.snapshot["world"]["movement"]["positions"]["4"]["known_at"],
+        3
+    );
     client.step(1).await;
     assert_eq!(client.tick(), 1);
 }

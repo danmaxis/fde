@@ -31,7 +31,7 @@ Replay targets obey the scenario's validated runtime tick limit (at most 10000).
 Options:
   --population <N>          Positive laboratory population (run only; default 30)
   --spatial                 Host-declared initial logical locations (run only)
-  --laboratory-kind <KIND>  standard|fuel_shortage|fde15 (run only; default
+  --laboratory-kind <KIND>  standard|fuel_shortage|fde15|daily_life (run only; default
                             standard; supports --spatial)
   --max-people <N>          Optional host population ceiling; no default ceiling
   --max-actors <N>          Optional host automated-actor ceiling
@@ -219,9 +219,10 @@ fn parse(args: Vec<OsString>) -> Result<Option<Options>, CliError> {
         Some("standard") => LaboratoryKind::Standard,
         Some("fuel_shortage") => LaboratoryKind::FuelShortage,
         Some("fde15") => LaboratoryKind::Fde15,
+        Some("daily_life") => LaboratoryKind::DailyLife,
         _ => {
             return Err(usage(
-                "--laboratory-kind must be standard, fuel_shortage or fde15",
+                "--laboratory-kind must be standard, fuel_shortage, fde15 or daily_life",
             ));
         }
     };
@@ -303,7 +304,7 @@ fn spatial_space(kind: LaboratoryKind, population: usize) -> Result<LaboratorySp
         .map_err(|_| CliError::Validation("population does not fit a location map".into()))?;
     let locations = (1..=count)
         .map(|id| {
-            let location = if kind == LaboratoryKind::Fde15 {
+            let location = if matches!(kind, LaboratoryKind::Fde15 | LaboratoryKind::DailyLife) {
                 match id {
                     1 | 2 => 1,
                     4 => 3,
@@ -317,11 +318,13 @@ fn spatial_space(kind: LaboratoryKind, population: usize) -> Result<LaboratorySp
         .collect();
     Ok(LaboratorySpace {
         source: "generated.v1".into(),
-        market: Some(LocationId(if kind == LaboratoryKind::Fde15 {
-            2
-        } else {
-            1
-        })),
+        market: Some(LocationId(
+            if matches!(kind, LaboratoryKind::Fde15 | LaboratoryKind::DailyLife) {
+                2
+            } else {
+                1
+            },
+        )),
         locations,
     })
 }
@@ -334,7 +337,7 @@ fn execute(options: Options) -> Result<(), CliError> {
                 population: options.population,
             };
             let seed = u64::from(seed);
-            let scenario = if options.spatial {
+            let scenario = if options.spatial || options.kind == LaboratoryKind::DailyLife {
                 Scenario::laboratory_of_kind(
                     options.kind,
                     seed,

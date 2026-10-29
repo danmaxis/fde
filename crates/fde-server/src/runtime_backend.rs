@@ -26,6 +26,7 @@ fn scenario_id(kind: LaboratoryKind, spatial: bool) -> &'static str {
         (LaboratoryKind::Standard, false) => "laboratory",
         (LaboratoryKind::FuelShortage, _) => "laboratory-fuel-shortage",
         (LaboratoryKind::Fde15, _) => "laboratory-fde15",
+        (LaboratoryKind::DailyLife, _) => "laboratory-daily-life",
     }
 }
 
@@ -66,7 +67,9 @@ impl RuntimeBackend {
     ) -> Result<Scenario, BackendError> {
         map.validate()
             .map_err(|_| BackendError::new("LAB_MAP_ERROR", "Invalid laboratory map"))?;
-        if kind == LaboratoryKind::Fde15 && !is_connected_fde15_map(map) {
+        if matches!(kind, LaboratoryKind::Fde15 | LaboratoryKind::DailyLife)
+            && !is_connected_fde15_map(map)
+        {
             return Err(BackendError::new(
                 "LAB_MAP_MISMATCH",
                 "FDE-15 map must declare its generator, market and court at the fixture places",
@@ -89,8 +92,10 @@ impl RuntimeBackend {
         let mut runtime = Runtime::new_with_limits(scenario, limits).map_err(runtime_error)?;
         Self::configure_profiler(&mut runtime, false)?;
         let laboratory_map = if runtime.scenario().laboratory
-            && (runtime.scenario().laboratory_kind != LaboratoryKind::Fde15
-                || runtime.scenario().laboratory_space.is_some())
+            && (!matches!(
+                runtime.scenario().laboratory_kind,
+                LaboratoryKind::Fde15 | LaboratoryKind::DailyLife
+            ) || runtime.scenario().laboratory_space.is_some())
             && runtime
                 .scenario()
                 .laboratory_space
@@ -170,10 +175,12 @@ impl RuntimeBackend {
                 "Map spawn refers to an unknown World person",
             ));
         }
-        if self.runtime.scenario().laboratory_kind == LaboratoryKind::Fde15
-            && (!is_connected_fde15_map(&map)
-                || self.runtime.scenario().laboratory_space.as_ref()
-                    != Some(&Self::space_for_map(&map)))
+        if matches!(
+            self.runtime.scenario().laboratory_kind,
+            LaboratoryKind::Fde15 | LaboratoryKind::DailyLife
+        ) && (!is_connected_fde15_map(&map)
+            || self.runtime.scenario().laboratory_space.as_ref()
+                != Some(&Self::space_for_map(&map)))
         {
             return Err(BackendError::new(
                 "LAB_MAP_MISMATCH",
@@ -191,7 +198,7 @@ fn generate_map(
     seed: u64,
     population: usize,
 ) -> Result<LabWorld, fde_environment::laboratory::LabWorldError> {
-    if kind == LaboratoryKind::Fde15 {
+    if matches!(kind, LaboratoryKind::Fde15 | LaboratoryKind::DailyLife) {
         LabWorld::generate_fde15(seed, population)
     } else {
         LabWorld::generate(seed, population)
@@ -375,7 +382,7 @@ impl LabBackend for RuntimeBackend {
                 // The connected FDE-15 form is only meaningful when its map
                 // declares the three faction facilities at the fixture's
                 // logical places; refuse a mismatched map before any reset.
-                if target == LaboratoryKind::Fde15 {
+                if matches!(target, LaboratoryKind::Fde15 | LaboratoryKind::DailyLife) {
                     let map = map.as_ref().ok_or_else(|| {
                         BackendError::new(
                             "LAB_MAP_MISMATCH",
@@ -395,7 +402,7 @@ impl LabBackend for RuntimeBackend {
                 // space from the same map that will be displayed. The runtime,
                 // not this host, validates the selected kind's own place rules,
                 // and it owns the epoch, the profiler window and the limits.
-                let space = if target == LaboratoryKind::Fde15
+                let space = if matches!(target, LaboratoryKind::Fde15 | LaboratoryKind::DailyLife)
                     || self.runtime.scenario().laboratory_space.is_some()
                 {
                     Some(Self::space_for_map(map.as_ref().ok_or_else(|| {
