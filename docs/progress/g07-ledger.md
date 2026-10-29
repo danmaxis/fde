@@ -556,6 +556,30 @@ These are component results, not G07 acceptance.
   - GREEN: host_controls 11, runtime_backend 13, transport 13, CLI 10;
     Clippy, fmt and diff check pass. The protocol wording now says "known
     optional members".
+- Round 7 (from `948ca8a`). `budget-preflight` (Claude Code, Sonnet) fixes
+  review F5. Merged with a real `--no-ff` merge, `645bb7d`.
+  - New `budget.rs`: a versioned estimator (`BUDGET_ESTIMATOR_VERSION = 1`)
+    gives a per-phase upper bound with checked arithmetic.
+  - `RuntimeConfig::validate` refuses `max_events` below one tick's bound
+    with `BudgetTooSmall { required, available }`, at construction, load and
+    every reset. An explicit budget is never enlarged.
+  - The serialized default (`pop×240×8+100000`) is kept, so the estimator is
+    a floor and the golden hash is unchanged.
+  - Read-only `Runtime::tick_budget()`; the server maps the new error to
+    `RUNTIME_BUDGET_TOO_SMALL`.
+  - Worker RED: compile, plus a mutation that failed 3 tests. GREEN:
+    budget_preflight 11.
+  - The coordinator updated `runtime.rs::limits_fail_atomically_without_losing_history`
+    to the new contract. `max_events=1` is now asserted refused with
+    `BudgetTooSmall`, and the original atomic-exhaustion assertions run at
+    the smallest accepted budget. No assertion was dropped. It passes but
+    takes 206 s in debug; a smaller population would shorten it.
+  - Gaps:
+    - the bound is loose (about 11k for the default laboratory);
+    - the default is not scaled to the horizon;
+    - no host retention or transport fields in `ExecutionLimits`;
+    - new phases or jobs (round 7's operations and institutions) need
+      `BudgetInputs` terms and a version bump.
 - Decision (user, 2026-10-28): the independent G07 acceptance review is
   assigned to Codex (GPT-6.1-Sol). It runs once the remaining G07 items land:
   map layers, inspectors, and E2E with the real server.

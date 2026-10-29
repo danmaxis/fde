@@ -243,10 +243,26 @@ fn queued_snapshot_continuation_replay_and_tamper_rejection() {
 fn limits_fail_atomically_without_losing_history() {
     let mut s = Scenario::laboratory(42).unwrap();
     s.config.max_events = 1;
+    // A retention that cannot hold one tick is refused before execution.
+    let required = match Runtime::new(s.clone()) {
+        Err(fde_runtime::RuntimeError::BudgetTooSmall {
+            required,
+            available: 1,
+        }) => required,
+        other => panic!("expected BudgetTooSmall, got {:?}", other.err()),
+    };
+    // The smallest accepted retention still exhausts atomically, keeping history.
+    s.config.max_events = required;
     let mut r = Runtime::new(s).unwrap();
+    loop {
+        let before = r.save_json().unwrap();
+        if r.step().is_err() {
+            assert_eq!(before, r.save_json().unwrap());
+            break;
+        }
+        assert!(r.events().len() <= required);
+    }
     let before = r.save_json().unwrap();
-    assert!(r.step().is_err());
-    assert_eq!(before, r.save_json().unwrap());
     assert!(r.step_n(10_001).is_err());
     assert_eq!(before, r.save_json().unwrap());
 }
