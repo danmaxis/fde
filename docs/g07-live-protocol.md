@@ -117,6 +117,50 @@ Exact request retries are deduplicated before optimistic version validation;
 changed content under the same request ID conflicts. Only `/command` carries a
 domain input; acceptance must not be confused with domain execution.
 
+### Tuning metadata and `POST /simulation/tuning`
+
+The snapshot carries an additive `tuning` member with its own
+`schema_version: 1`:
+
+```json
+{"tuning":{"schema_version":1,"revision":0,"parameters":[
+  {"name":"needs.base_decay.satiety","group":"needs.base_decay","type":"integer",
+   "unit":"need points per tick","min":0,"max":100,"value":1,"default":1},
+  {"name":"needs.activity_decay.working.satiety","group":"needs.activity_decay",
+   "type":"integer","unit":"need points per tick","min":0,"max":100,"value":0,"default":0}]}}
+```
+
+`parameters` is derived by the runtime from the same `NeedConfig` validation it
+uses for `SetNeeds`; the browser must not hard-code ranges. `min`/`max` are
+inclusive and `revision` is the audited needs revision. Invariants and
+implementation ceilings (`version`, budgets, population, seed, actors,
+schedules) are never listed.
+
+`POST /simulation/tuning` is a separate explicit contract; `/command` keeps its
+three-kind domain subset and continues to refuse `set_needs`. The envelope is
+the same one above plus:
+
+| Field | Behavior |
+|---|---|
+| `revision` | Required. Must be the snapshot's `tuning.revision + 1`; a stale or ahead value is `422 TUNING_REVISION_CONFLICT` with no mutation. |
+| `changes` | Required non-empty object mapping an advertised parameter name to an integer value. An unknown name is `422 TUNING_UNKNOWN_PARAMETER`; a value outside its advertised inclusive range is `422 TUNING_OUT_OF_RANGE`. |
+
+```json
+{"schema_version":1,"request_id":"t1","expected_instance_id":"…","expected_state_version":7,
+ "revision":1,"changes":{"needs.base_decay.satiety":2}}
+```
+
+The server resolves the names through the runtime's tuning module, validates the
+candidate with the runtime's `NeedConfig` rules, and enqueues the runtime's own
+`SetNeeds`. The request ID becomes the runtime command ID. Acceptance returns
+the snapshot with the tick, world, tuning `value`s and `tuning.revision`
+unchanged plus a `command_accepted` event; the change is applied at the next
+step/cadence tick as `command_applied` (or refused as `command_rejected`) and
+then updates `tuning.revision` and the affected values. The body limit is the
+same 64 KiB (`413 BODY_TOO_LARGE`), exact retries are cached, a different body
+under the same ID is `409 REQUEST_ID_CONFLICT`, and unknown envelope or
+`changes` members (including null) are refused.
+
 Transport state versions increase monotonically, including across reset. A
 reset changes the instance identity before returning tick zero; a fresh request
 carrying the older identity is rejected. Exact cached retries retain their

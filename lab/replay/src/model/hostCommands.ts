@@ -87,9 +87,10 @@ export function parseJusticeInput(text: string): JusticeParse {
 }
 
 /** What the client remembers about a command the server accepted. */
+export type CommandKind = HostPayload['kind'] | 'tuning'
 export interface HostCommandRecord {
   readonly requestId: string
-  readonly kind: HostPayload['kind']
+  readonly kind: CommandKind
   readonly summary: string
 }
 
@@ -103,13 +104,25 @@ export function summarizeHostPayload(payload: HostPayload): string {
 export type HostCommandState = 'accepted' | 'applied' | 'rejected'
 export interface HostCommandView {
   readonly requestId: string
-  readonly kind: string
+  readonly kind: CommandKind
   readonly summary: string
   readonly state: HostCommandState
   /** Server wording of the latest audit event for this command. */
   readonly detail: string
   readonly reason: string | null
   readonly tick: number | null
+}
+
+export const HOST_COMMAND_STATE_LABEL: Record<HostCommandState, string> = {
+  accepted: 'Accepted — awaiting runtime audit',
+  applied: 'Applied by runtime',
+  rejected: 'Rejected by runtime',
+}
+
+/** Accepted is never rendered as applied; the tick is shown only when audited. */
+export function hostCommandStateLabel(command: HostCommandView): string {
+  const label = HOST_COMMAND_STATE_LABEL[command.state]
+  return command.tick === null ? label : `${label} at tick ${command.tick}`
 }
 
 const text = (value: unknown) => typeof value === 'string' ? value : null

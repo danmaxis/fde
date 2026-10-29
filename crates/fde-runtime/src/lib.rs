@@ -36,6 +36,7 @@ mod justice;
 mod maintenance;
 mod operations;
 mod scenario;
+pub mod tuning;
 pub use budget::{
     BUDGET_ESTIMATOR_VERSION, BudgetError, BudgetInputs, PhaseBound, TickBudget,
     estimate_tick_budget,
@@ -46,6 +47,7 @@ pub use justice::{JusticeCommand, JusticeInput};
 pub use maintenance::MaintenanceSchedule;
 pub use operations::{OperationCommand, OperationInput};
 pub use scenario::{LaboratoryKind, LaboratoryOptions, LaboratorySpace, Scenario};
+pub use tuning::{TuningError, TuningMetadata, TuningParameter};
 
 use std::collections::{BTreeMap, BTreeSet};
 
