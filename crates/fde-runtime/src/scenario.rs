@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use fde_core::{
+    assets::{AssetDescription, AssetId, AssetRegistry},
     economy::{
         AccountId, AccountOwner, Economy, OpeningAccount, OpeningStock, RouteSummary, StockLocation,
     },
@@ -13,9 +14,10 @@ use fde_core::{
     },
     resources::{Catalogue, ProductionAuthority, ResourceDefinition},
     world::{
-        ActionBinding, ActorBinding, ContractCommand, ContractInput, CurrentPosition,
-        ProductionAvailability, Provision, RelocationObservation, RouteAvailability, RouteEvidence,
-        RouteObservation, World,
+        ActionBinding, ActorBinding, AssetRole, ContractCommand, ContractInput, CurrentPosition,
+        OperationalConfig, ProductionAvailability, Provision, RelocationObservation,
+        RouteAvailability, RouteEvidence, RouteObservation, ServiceBinding, ServiceCapacity,
+        ServiceDefinition, ServiceId, ServiceStaffing, World,
     },
 };
 use fde_types::{LocationId, OfficeId, OrganizationId, PersonId, Quantity, ResourceId, Tick};
@@ -61,6 +63,10 @@ const FDE15_POWER_OPENING: i64 = 3_000;
 const FDE15_POWER_PER_PERIOD: i64 = 3_000;
 const FDE15_POWER_WAGE: i64 = 8_000;
 const FDE15_POWER_PERIOD_TICKS: u64 = 4;
+/// Daily-life operating horizon: 60 generator runs and 60 overhauls over 240
+/// ticks, with no replenishment or automatic dispatch beyond explicit schedules.
+const DAILY_LIFE_FUEL_OPENING: i64 = 60_000;
+const DAILY_LIFE_PARTS_OPENING: i64 = 120_000;
 
 /// Canonical generation options, preserved across resets and input replay.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -112,6 +118,7 @@ pub enum LaboratoryKind {
     Standard,
     FuelShortage,
     Fde15,
+    DailyLife,
 }
 
 impl LaboratoryKind {
@@ -124,7 +131,7 @@ impl LaboratoryKind {
     fn organizations(self) -> usize {
         match self {
             Self::Standard | Self::FuelShortage => 1,
-            Self::Fde15 => 3,
+            Self::Fde15 | Self::DailyLife => 3,
         }
     }
 
@@ -229,7 +236,10 @@ impl Scenario {
                     return Err(RuntimeError::InvalidScenario);
                 }
             }
-            let market_account_index = if self.laboratory_kind == LaboratoryKind::Fde15 {
+            let market_account_index = if matches!(
+                self.laboratory_kind,
+                LaboratoryKind::Fde15 | LaboratoryKind::DailyLife
+            ) {
                 1
             } else {
                 0
@@ -273,7 +283,7 @@ impl Scenario {
         if has_scarcity != kind.scarcity()
             || organizations.len() != kind.organizations()
             || (self.laboratory_space.is_some() && !kind.supports_space())
-            || (kind == LaboratoryKind::Fde15
+            || (matches!(kind, LaboratoryKind::Fde15 | LaboratoryKind::DailyLife)
                 && (self.world.people().len() < FDE15_MIN_POPULATION
                     || ![FDE15_GENERATOR, FDE15_MARKET, FDE15_COURT]
                         .iter()
@@ -300,6 +310,7 @@ impl Scenario {
             LaboratoryKind::Standard => Self::build_laboratory(seed, options, space, false),
             LaboratoryKind::FuelShortage => Self::build_laboratory(seed, options, space, true),
             LaboratoryKind::Fde15 => Self::build_fde15_laboratory(seed, options, space),
+            LaboratoryKind::DailyLife => Self::build_daily_life_laboratory(seed, options, space),
         }
     }
 
@@ -846,6 +857,15 @@ impl Scenario {
         options: LaboratoryOptions,
         space: Option<LaboratorySpace>,
     ) -> Result<Self, RuntimeError> {
+        Self::build_fde15_laboratory_kind(seed, options, space, false)
+    }
+
+    fn build_fde15_laboratory_kind(
+        seed: u64,
+        options: LaboratoryOptions,
+        space: Option<LaboratorySpace>,
+        daily_life: bool,
+    ) -> Result<Self, RuntimeError> {
         if options.population < FDE15_MIN_POPULATION {
             return Err(RuntimeError::InvalidScenario);
         }
@@ -893,6 +913,13 @@ impl Scenario {
         // One account per faction: the directorate's absolute fuel, parts and
         // opening power, the market's finite population-scaled wages and food,
         // and an empty court account so the court owns custody of nothing.
+        let opening_share = opening_supply / 3;
+        let market_opening = if space.is_some() {
+            opening_supply - opening_share * 2
+        } else {
+            opening_supply
+        };
+        let site_opening = if space.is_some() { opening_share } else { 0 };
         let mut openings = vec![
             OpeningAccount {
                 owner: AccountOwner::Organization(FDE15_GENERATOR),
@@ -902,12 +929,20 @@ impl Scenario {
                 stock: vec![
                     OpeningStock {
                         resource: fuel,
-                        quantity: quantity(FDE15_FUEL_OPENING)?,
+                        quantity: quantity(if daily_life {
+                            DAILY_LIFE_FUEL_OPENING
+                        } else {
+                            FDE15_FUEL_OPENING
+                        })?,
                         cause: "absolute lab fuel opening stock".into(),
                     },
                     OpeningStock {
                         resource: spare_parts,
-                        quantity: quantity(FDE15_PARTS_OPENING)?,
+                        quantity: quantity(if daily_life {
+                            DAILY_LIFE_PARTS_OPENING
+                        } else {
+                            FDE15_PARTS_OPENING
+                        })?,
                         cause: "absolute lab spare parts opening stock".into(),
                     },
                     OpeningStock {
@@ -926,12 +961,12 @@ impl Scenario {
                 stock: vec![
                     OpeningStock {
                         resource: credits,
-                        quantity: quantity(opening_supply)?,
+                        quantity: quantity(market_opening)?,
                         cause: "finite market opening funds".into(),
                     },
                     OpeningStock {
                         resource: food,
-                        quantity: quantity(opening_supply)?,
+                        quantity: quantity(market_opening)?,
                         cause: "finite market food opening stock".into(),
                     },
                 ],
@@ -1024,11 +1059,43 @@ impl Scenario {
                 }
             }
         }
+        // Spatial site employers/suppliers are appended only after all
+        // legacy market, person, escrow and travel-wallet accounts. Their
+        // finite balances are carved out of the original market opening total.
+        let site_account_indices = if space.is_some() {
+            let mut indices = BTreeMap::new();
+            for site in [FDE15_GENERATOR_SITE, FDE15_COURT_SITE] {
+                indices.insert(site, openings.len());
+                openings.push(OpeningAccount {
+                    owner: AccountOwner::Organization(FDE15_MARKET),
+                    location: Some(StockLocation(site.0)),
+                    stock: vec![
+                        OpeningStock {
+                            resource: credits,
+                            quantity: quantity(site_opening)?,
+                            cause: "redistributed finite local site employer funds".into(),
+                        },
+                        OpeningStock {
+                            resource: food,
+                            quantity: quantity(site_opening)?,
+                            cause: "redistributed finite local site food".into(),
+                        },
+                    ],
+                });
+            }
+            indices
+        } else {
+            BTreeMap::new()
+        };
         let (mut economy, accounts) = Economy::new(catalogue)
             .with_opening_accounts(openings)
             .map_err(|_| RuntimeError::InvalidScenario)?;
         let generator_account = accounts[0];
         let market_account = accounts[1];
+        let mut site_accounts = BTreeMap::from([(FDE15_MARKET_SITE, market_account)]);
+        for (site, index) in site_account_indices {
+            site_accounts.insert(site, accounts[index]);
+        }
         // The scarcity recipe is unchanged from the fuel-shortage laboratory:
         // it consumes fuel and yields power.
         let generator = economy
@@ -1159,6 +1226,10 @@ impl Scenario {
         buy.required_capabilities.push(ActionCapability::Supplier);
         // The market cooperative is the employer: work pays from its account.
         let mut work = template(3, ActionKind::Work, NeedRelief::one(Need::Wellbeing, 8));
+        if space.is_some() {
+            // A modest job value keeps paid work feasible between urgent needs.
+            work.economic_value = 250;
+        }
         work.payouts.push(PaymentFlow {
             payer: FDE15_MARKET,
             resource: credits,
@@ -1171,20 +1242,138 @@ impl Scenario {
             ActionKind::Socialize,
             NeedRelief::one(Need::Sociability, 20),
         );
-        let world = World::new(
-            Tick::ZERO,
-            people,
-            economy,
-            Institutions::new([generator_org, market_org, court])
-                .map_err(|_| RuntimeError::InvalidScenario)?,
-            justice,
-            ActionTemplateConfig {
-                version: 1,
-                templates: vec![eat, buy, work, rest, social],
-            },
-            DecisionConfig::default(),
-        )?;
-        let mut world = if let Some(space) = &space {
+        let mut templates = vec![eat, buy, work, rest, social];
+        let mut service_assets = AssetRegistry::new();
+        let mut service_definitions = Vec::new();
+        let mut service_ids = BTreeMap::new();
+        let mut operational_config = OperationalConfig::default();
+        if space.is_some() {
+            let population_capacity =
+                u32::try_from(options.population).map_err(|_| RuntimeError::InvalidScenario)?;
+            let facility_capacity = population_capacity
+                .checked_mul(3)
+                .ok_or(RuntimeError::InvalidScenario)?;
+            let sites = [
+                (
+                    FDE15_GENERATOR_SITE,
+                    FDE15_GENERATOR,
+                    "generator-directorate",
+                    "generator",
+                ),
+                (
+                    FDE15_MARKET_SITE,
+                    FDE15_MARKET,
+                    "market-cooperative",
+                    "market",
+                ),
+                (FDE15_COURT_SITE, FDE15_COURT, "district-court", "court"),
+            ];
+            for (site, owner, asset_name, building_kind) in sites {
+                let facility =
+                    AssetId::new(asset_name).map_err(|_| RuntimeError::InvalidScenario)?;
+                service_assets
+                    .declare_asset(
+                        facility.clone(),
+                        owner,
+                        Some(site),
+                        AssetDescription {
+                            type_name: "facility".into(),
+                            metadata: serde_json::json!({
+                                "kind": building_kind,
+                                "facility_kind": building_kind,
+                                "service_areas": ["shelter", "comfort", "recreation"],
+                            }),
+                        },
+                        Tick::ZERO,
+                        "daily-life scenario facility opening",
+                        0,
+                    )
+                    .map_err(|_| RuntimeError::InvalidScenario)?;
+                operational_config.asset_roles.push((
+                    facility.clone(),
+                    AssetRole::Facility,
+                    facility_capacity,
+                ));
+                for (offset, (action_id, kind)) in [
+                    (6, ActionKind::SeekSafety),
+                    (7, ActionKind::Comfort),
+                    (8, ActionKind::Wellbeing),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let service_id = ServiceId(
+                        site.0
+                            .checked_sub(1)
+                            .and_then(|n| n.checked_mul(3))
+                            .and_then(|n| n.checked_add(u64::try_from(offset + 1).ok()?))
+                            .ok_or(RuntimeError::InvalidScenario)?,
+                    );
+                    service_ids.insert((site, action_id), service_id);
+                    service_definitions.push(ServiceDefinition {
+                        version: 1,
+                        id: service_id,
+                        facility: facility.clone(),
+                        owner,
+                        site,
+                        allowed_action_ids: vec![action_id],
+                        allowed_action_kinds: vec![kind],
+                        capacity: ServiceCapacity {
+                            concurrent: population_capacity,
+                            per_tick: population_capacity,
+                        },
+                        staffing: ServiceStaffing {
+                            minimum: 0,
+                            eligible_staff: vec![],
+                        },
+                    });
+                }
+            }
+            let mut safety = template(6, ActionKind::SeekSafety, NeedRelief::one(Need::Safety, 25));
+            safety.required_capabilities.push(ActionCapability::Shelter);
+            let mut comfort = template(7, ActionKind::Comfort, NeedRelief::one(Need::Comfort, 25));
+            comfort
+                .required_capabilities
+                .push(ActionCapability::Shelter);
+            let mut wellbeing = template(
+                8,
+                ActionKind::Wellbeing,
+                NeedRelief::one(Need::Wellbeing, 25),
+            );
+            wellbeing
+                .required_capabilities
+                .push(ActionCapability::SocialContact);
+            templates.extend([safety, comfort, wellbeing]);
+        }
+        let institutions = Institutions::new([generator_org, market_org, court])
+            .map_err(|_| RuntimeError::InvalidScenario)?;
+        let action_config = ActionTemplateConfig {
+            version: 1,
+            templates,
+        };
+        let world = if space.is_some() {
+            World::new_with_assets(
+                Tick::ZERO,
+                people,
+                economy,
+                institutions,
+                justice,
+                action_config,
+                DecisionConfig::default(),
+                service_assets,
+            )?
+        } else {
+            World::new(
+                Tick::ZERO,
+                people,
+                economy,
+                institutions,
+                justice,
+                action_config,
+                DecisionConfig::default(),
+            )?
+        };
+        let world = if let Some(space) = &space {
             world.with_initial_positions(
                 space
                     .locations
@@ -1202,16 +1391,9 @@ impl Scenario {
         } else {
             world
         };
-        if space.is_some() {
-            // Canonical host observations, not geometry: the fixture declares
-            // the logical corridors between its three sites so a journey can
-            // start without a tile-derived path.
-            for observation in fde15_routes() {
-                world.apply_route_observation(observation)?;
-            }
-        }
         let mut actor_bindings = Vec::new();
         let mut action_bindings = Vec::new();
+        let mut service_bindings = Vec::new();
         for (offset, &actor) in actors.iter().enumerate() {
             actor_bindings.push(ActorBinding {
                 person: actor,
@@ -1224,18 +1406,38 @@ impl Scenario {
                 skills: BTreeMap::new(),
                 location: None,
             });
-            for action_id in 1..=5 {
+            let home_site = space
+                .as_ref()
+                .and_then(|space| space.locations.get(&actor))
+                .copied();
+            if home_site.is_some() {
+                actor_bindings
+                    .last_mut()
+                    .expect("actor binding was just added")
+                    .capabilities
+                    .push(ActionCapability::Shelter);
+            }
+            let local_market = home_site
+                .and_then(|site| site_accounts.get(&site).copied())
+                .unwrap_or(market_account);
+            let local_employer = local_market;
+            for action_id in 1..=if space.is_some() { 8 } else { 5 } {
+                if action_id >= 6
+                    && home_site.is_none_or(|site| !service_ids.contains_key(&(site, action_id)))
+                {
+                    continue;
+                }
                 action_bindings.push(ActionBinding {
                     actor,
                     action_id,
                     cost_destinations: match action_id {
                         1 => vec![None],
-                        2 => vec![Some(market_account)],
+                        2 => vec![Some(local_market)],
                         _ => vec![],
                     },
                     provisions: if action_id == 2 {
                         vec![Provision {
-                            from: market_account,
+                            from: local_market,
                             resource: food,
                             amount: quantity(1_000)?,
                         }]
@@ -1243,14 +1445,41 @@ impl Scenario {
                         vec![]
                     },
                     payout_accounts: if action_id == 3 {
-                        vec![market_account]
+                        vec![local_employer]
                     } else {
                         vec![]
                     },
                 });
+                if let Some(site) = home_site
+                    && let Some(service_id) = service_ids.get(&(site, action_id))
+                {
+                    service_bindings.push(ServiceBinding {
+                        version: 1,
+                        actor,
+                        action_id,
+                        service_id: *service_id,
+                    });
+                }
             }
         }
         let mut world = world.with_bootstrap_bindings(actor_bindings, action_bindings)?;
+        if space.is_some() {
+            operational_config
+                .asset_roles
+                .sort_by(|left, right| left.0.cmp(&right.0));
+            world.configure_operations(operational_config)?;
+        }
+        if !service_definitions.is_empty() {
+            world = world.with_bootstrap_services(service_definitions, service_bindings)?;
+        }
+        if space.is_some() {
+            // Canonical host observations, not geometry: the fixture declares
+            // the logical corridors between its three sites so a journey can
+            // start without a tile-derived path.
+            for observation in fde15_routes() {
+                world.apply_route_observation(observation)?;
+            }
+        }
         // One recurring local supply contract between the two economic factions:
         // the directorate sells power, the market pays wages. The first period is
         // held at construction, so settlement is a real core contract input.
@@ -1295,23 +1524,31 @@ impl Scenario {
                 period_ticks: FDE15_POWER_PERIOD_TICKS,
             }
         };
-        world.apply_contract(ContractInput {
-            input_id: "fde15:power-supply".into(),
-            observed_at: Tick::ZERO,
-            source: "scenario.fde15.v1".into(),
-            proof: "fde15:power-supply".into(),
-            command: power_contract_command,
-        })?;
+        if !daily_life {
+            world.apply_contract(ContractInput {
+                input_id: "fde15:power-supply".into(),
+                observed_at: Tick::ZERO,
+                source: "scenario.fde15.v1".into(),
+                proof: "fde15:power-supply".into(),
+                command: power_contract_command,
+            })?;
+        }
+        let mut activity_mapping = BTreeMap::from([
+            (ActionKind::Eat, ActivityKind::Idle),
+            (ActionKind::PurchaseFood, ActivityKind::Idle),
+            (ActionKind::Work, ActivityKind::Working),
+            (ActionKind::Rest, ActivityKind::Sleeping),
+            (ActionKind::Socialize, ActivityKind::Socializing),
+        ]);
+        if space.is_some() {
+            activity_mapping.insert(ActionKind::SeekSafety, ActivityKind::Sheltered);
+            activity_mapping.insert(ActionKind::Comfort, ActivityKind::Sheltered);
+            activity_mapping.insert(ActionKind::Wellbeing, ActivityKind::Socializing);
+        }
         let config = RuntimeConfig {
             version: 1,
             needs: NeedConfig::default(),
-            activity_mapping: BTreeMap::from([
-                (ActionKind::Eat, ActivityKind::Idle),
-                (ActionKind::PurchaseFood, ActivityKind::Idle),
-                (ActionKind::Work, ActivityKind::Working),
-                (ActionKind::Rest, ActivityKind::Sleeping),
-                (ActionKind::Socialize, ActivityKind::Socializing),
-            ]),
+            activity_mapping,
             actors,
             max_commands: 10_000,
             max_events,
@@ -1326,7 +1563,7 @@ impl Scenario {
                 quantity: quantity(1_000)?,
                 labor: quantity(1_000)?,
                 first_tick: 1,
-                every: 1,
+                every: if daily_life { 4 } else { 1 },
                 access: ProductionAvailability::Granted,
                 // Covered by "overhaul": the runtime derives the state.
                 maintenance: ProductionAvailability::Granted,
@@ -1358,18 +1595,32 @@ impl Scenario {
                     "{population} synthetic people; three factions by stable ID and independents; no native environment or map"
                 )
             },
-            "Absolute scarce fuel and spare parts; a generator recipe consumes fuel and a scheduled overhaul consumes spare parts".into(),
-            if space.is_some() {
+            if daily_life {
+                "Daily life redistributes finite opening credits and food among local site accounts; finite fuel and parts cover 240 ticks, with no automatic refill or remote dispatch".into()
+            } else {
+                "Absolute scarce fuel and spare parts; a generator recipe consumes fuel and a scheduled overhaul consumes spare parts".into()
+            },
+            if daily_life {
+                "The daily-life fixture has no recurring power contract; remote dispatch remains host-controlled"
+            } else if space.is_some() {
                 "One routed remote power contract per four ticks runs from the directorate site to the market site; goods and payment move only when a host dispatches the period and the shipment arrives"
             } else {
                 "One local power contract per four ticks links the directorate and the market; an unfundable next period is a real core failure"
             }
             .into(),
-            "Finite opening food and market/personal credits; failure and recovery stay auditable events".into(),
+            if daily_life {
+                "Finite opening food and credits are conserved across market, local site and personal accounts; failure remains auditable"
+            } else {
+                "Finite opening food and market/personal credits; failure and recovery stay auditable events"
+            }.into(),
             "A district court holds every legal competency for custody orders; the host resolves authority, evidence, verdict and confirmation".into(),
             "Seed strategy v1: SHA256 little-endian seed and person ID; initial needs 35..64".into(),
         ];
         if space.is_some() {
+            assumptions.insert(
+                3,
+                "Generator, market and court facilities provide explicit capacity-limited self-service for shelter, comfort and recreation; no staffed hours or service stocks are assumed".into(),
+            );
             assumptions.insert(
                 1,
                 "Automated actors act only where their bound wallet is: a journey temporarily makes the traveler unavailable for autonomous action, without moving stock; every other actor keeps deciding and scheduled work continues"
@@ -1392,9 +1643,24 @@ impl Scenario {
             laboratory_options: Some(options),
             laboratory_space: space,
             actor_selection_explicit: false,
-            laboratory_kind: LaboratoryKind::Fde15,
+            laboratory_kind: if daily_life {
+                LaboratoryKind::DailyLife
+            } else {
+                LaboratoryKind::Fde15
+            },
         };
         scenario.validate()?;
+        Ok(scenario)
+    }
+
+    /// Daily-life shares the canonical three-faction graph and stable cast,
+    /// while redistributing finite market openings to local site accounts.
+    fn build_daily_life_laboratory(
+        seed: u64,
+        options: LaboratoryOptions,
+        space: Option<LaboratorySpace>,
+    ) -> Result<Self, RuntimeError> {
+        let scenario = Self::build_fde15_laboratory_kind(seed, options, space, true)?;
         Ok(scenario)
     }
 }

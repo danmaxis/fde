@@ -259,16 +259,13 @@ fn a_save_after_a_kind_switch_loads_and_continues_equally() {
         Runtime::new(Scenario::laboratory_with_options(31, options(POPULATION)).unwrap()).unwrap();
     runtime.step_n(2).unwrap();
     runtime
-        .reset_laboratory_kind(LaboratoryKind::FuelShortage, 32, POPULATION, None)
+        .reset_laboratory_kind(LaboratoryKind::DailyLife, 32, POPULATION, None)
         .unwrap();
     runtime.step_n(2).unwrap();
     let saved = runtime.save_json().unwrap();
     let mut loaded = Runtime::load_json(&saved).unwrap();
     assert_eq!(loaded.epoch(), runtime.epoch());
-    assert_eq!(
-        loaded.scenario().laboratory_kind,
-        LaboratoryKind::FuelShortage
-    );
+    assert_eq!(loaded.scenario().laboratory_kind, LaboratoryKind::DailyLife);
     assert_eq!(loaded.save_json().unwrap(), saved);
     for _ in 0..3 {
         assert_eq!(runtime.step().unwrap(), loaded.step().unwrap());
@@ -297,7 +294,7 @@ fn a_kind_switch_keeps_the_profiler_configuration_and_its_samples() {
     assert!(before.enabled && !before.process_metrics);
     assert!(before.retained > 0, "samples collected before the switch");
     runtime
-        .reset_laboratory_kind(LaboratoryKind::FuelShortage, SEED + 1, POPULATION, None)
+        .reset_laboratory_kind(LaboratoryKind::DailyLife, SEED + 1, POPULATION, None)
         .unwrap();
     let after = runtime.profile_snapshot();
     assert!(after.enabled && !after.process_metrics);
@@ -323,6 +320,7 @@ fn the_kind_constructor_reuses_the_runtime_validation() {
         LaboratoryKind::Standard,
         LaboratoryKind::FuelShortage,
         LaboratoryKind::Fde15,
+        LaboratoryKind::DailyLife,
     ] {
         let scenario = Scenario::laboratory_of_kind(kind, SEED, options(POPULATION), None).unwrap();
         assert_eq!(scenario.laboratory_kind, kind);
@@ -377,4 +375,161 @@ fn the_kind_constructor_reuses_the_runtime_validation() {
         Some(RuntimeError::InvalidScenario)
     );
     assert_eq!(custom.save_json().unwrap(), before);
+}
+
+#[test]
+fn daily_life_has_a_stable_wire_kind_and_rebuilds_as_daily_life() {
+    assert_eq!(
+        serde_json::to_string(&LaboratoryKind::DailyLife).unwrap(),
+        "\"daily_life\""
+    );
+    let scenario =
+        Scenario::laboratory_of_kind(LaboratoryKind::DailyLife, SEED, options(POPULATION), None)
+            .unwrap();
+    let mut runtime = Runtime::new(scenario).unwrap();
+    runtime
+        .reset_laboratory_kind(LaboratoryKind::DailyLife, SEED + 1, POPULATION, None)
+        .unwrap();
+    assert_eq!(
+        runtime.scenario().laboratory_kind,
+        LaboratoryKind::DailyLife
+    );
+}
+
+#[test]
+fn daily_life_keeps_legacy_account_ids_and_redistributes_openings_without_minting() {
+    use fde_core::economy::{AccountOwner, StockLocation};
+    use fde_types::{OrganizationId, ResourceId};
+
+    let locations = (1..=u64::try_from(POPULATION).unwrap())
+        .map(|person| {
+            let site = match person {
+                1 | 2 => 1,
+                4 => 3,
+                _ => 2,
+            };
+            (PersonId(person), LocationId(site))
+        })
+        .collect();
+    let space = LaboratorySpace {
+        source: "daily-life-test".into(),
+        market: Some(LocationId(2)),
+        locations,
+    };
+    let daily = Scenario::laboratory_of_kind(
+        LaboratoryKind::DailyLife,
+        SEED,
+        options(POPULATION),
+        Some(space.clone()),
+    )
+    .unwrap();
+    let old = Scenario::fde15_laboratory_with_space(SEED, options(POPULATION), space).unwrap();
+    let nonspatial = Scenario::fde15_laboratory(SEED, options(POPULATION)).unwrap();
+    assert_eq!(daily.accounts[0].0, 1);
+    assert_eq!(daily.accounts[1].0, 2);
+    assert_eq!(daily.accounts[2].0, 3);
+    for (offset, person) in daily.world.people().keys().enumerate() {
+        assert_eq!(
+            daily.accounts[3 + offset].0,
+            u64::try_from(offset + 4).unwrap()
+        );
+        assert_eq!(daily.accounts[3 + offset], old.accounts[3 + offset]);
+        assert_eq!(
+            daily.world.current_position(*person),
+            old.world.current_position(*person)
+        );
+    }
+    let escrow_index = 3 + POPULATION;
+    assert_eq!(
+        daily.accounts[escrow_index].0,
+        u64::try_from(POPULATION + 4).unwrap(),
+        "the escrow keeps its historical ID n + 4"
+    );
+    let legacy_prefix = 3 + POPULATION + 1 + 2 * POPULATION;
+    assert_eq!(
+        &daily.accounts[..legacy_prefix],
+        &old.accounts[..legacy_prefix],
+        "existing faction, person, escrow and travel-wallet account IDs stay fixed"
+    );
+    assert_eq!(
+        daily.world.economy().accounts[&daily.accounts[legacy_prefix]].location,
+        Some(StockLocation(1)),
+        "the generator-site account is appended after legacy accounts"
+    );
+    assert_eq!(
+        daily.world.economy().accounts[&daily.accounts[legacy_prefix + 1]].location,
+        Some(StockLocation(3)),
+        "the court-site account is appended after legacy accounts"
+    );
+    for resource in [ResourceId(1), ResourceId(2)] {
+        let total = |scenario: &Scenario| {
+            scenario
+                .world
+                .economy()
+                .accounts
+                .values()
+                .map(|account| {
+                    account.balances.get(&resource).map_or(0, |balance| {
+                        balance.available.scaled()
+                            + balance.reserved.scaled()
+                            + balance.in_transit.scaled()
+                            + balance.inaccessible.scaled()
+                    })
+                })
+                .sum::<i64>()
+        };
+        let spatial_escrow = if resource == ResourceId(1) { 16_000 } else { 0 };
+        assert_eq!(
+            total(&daily),
+            total(&nonspatial) + spatial_escrow,
+            "resource {resource:?} preserves all original opening quantities"
+        );
+        assert_eq!(total(&daily), total(&old), "resource {resource:?}");
+    }
+    for site in [1, 2, 3] {
+        assert!(
+            daily.world.economy().accounts.values().any(|account| {
+                account.owner == AccountOwner::Organization(OrganizationId(2))
+                    && account.location == Some(StockLocation(site))
+                    && (site == 2 || account.id != daily.accounts[1])
+                    && account
+                        .balances
+                        .get(&ResourceId(1))
+                        .is_some_and(|b| b.available > fde_types::Quantity::ZERO)
+                    && account
+                        .balances
+                        .get(&ResourceId(2))
+                        .is_some_and(|b| b.available > fde_types::Quantity::ZERO)
+            }),
+            "site {site} needs an explicitly stocked local seller/employer"
+        );
+    }
+    let mut runtime = Runtime::new(daily.clone()).unwrap();
+    runtime
+        .reset_laboratory_kind(
+            LaboratoryKind::DailyLife,
+            SEED + 4,
+            POPULATION,
+            Some(LaboratorySpace {
+                source: "daily-life-test".into(),
+                market: Some(LocationId(2)),
+                locations: (1..=u64::try_from(POPULATION).unwrap())
+                    .map(|person| {
+                        let site = match person {
+                            1 | 2 => 1,
+                            4 => 3,
+                            _ => 2,
+                        };
+                        (PersonId(person), LocationId(site))
+                    })
+                    .collect(),
+            }),
+        )
+        .unwrap();
+    assert_eq!(
+        runtime.scenario().laboratory_kind,
+        LaboratoryKind::DailyLife
+    );
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash(), runtime.state_hash());
 }
