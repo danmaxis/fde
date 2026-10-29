@@ -507,6 +507,7 @@ impl World {
                 input_id: observation.input_id.clone(),
             },
         });
+        self.interrupt_services_after_relocation(observation.subject)?;
         self.movement
             .relocation_order
             .push(observation.input_id.clone());
@@ -558,6 +559,7 @@ impl World {
             || self.movement.active_journeys.contains_key(&actor)
             || self.movement.native_requests.contains_key(&actor)
             || self.is_operating(actor)
+            || self.is_claimed_service_staff(actor)
         {
             return Err(WorldError::Busy);
         }

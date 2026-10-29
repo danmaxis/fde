@@ -12,8 +12,9 @@ use fde_core::{
     resources::Catalogue,
     world::{
         ActionBinding, ActorBinding, AssetRole, CurrentPosition, LifeChange, LifecycleRequest,
-        OperationalConfig, RelocationObservation, ServiceBinding, ServiceCapacity,
-        ServiceDefinition, ServiceId, ServiceStaffing, StatusObservation, World,
+        OperationalConfig, RelocationObservation, RouteAvailability, RouteObservation,
+        ServiceBinding, ServiceCapacity, ServiceDefinition, ServiceId, ServiceStaffing,
+        StatusObservation, World,
     },
 };
 use fde_types::{LocationId, OrganizationId, PersonId, Tick};
@@ -36,13 +37,319 @@ fn fixture_with(duration: u32, capacity: ServiceCapacity) -> World {
             minimum: 1,
             eligible_staff: vec![PersonId(2), PersonId(3)],
         },
+        true,
     )
+}
+
+#[test]
+fn explicit_cancel_of_suspended_service_is_audited_and_releases_person() {
+    let mut world = fixture();
+    world.start_action(PersonId(1), 10).unwrap();
+    world.set_tick(Tick::new(1)).unwrap();
+    world
+        .apply_status(StatusObservation {
+            input_id: "detain-cancel".into(),
+            subject: PersonId(1),
+            observed_at: Tick::new(1),
+            change: LifeChange::Detained,
+            source: "test".into(),
+            proof: "proof".into(),
+        })
+        .unwrap();
+    assert!(world.cancel_suspended_action(PersonId(1)).unwrap());
+    assert!(!world.cancel_suspended_action(PersonId(1)).unwrap());
+    assert!(world.resume_action(PersonId(1)).is_err());
+    let event = serde_json::to_value(&world).unwrap();
+    assert_eq!(
+        event["service_store"]["events"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()["kind"],
+        "cancelled"
+    );
+    world.set_tick(Tick::new(2)).unwrap();
+    world
+        .apply_status(StatusObservation {
+            input_id: "release-cancel".into(),
+            subject: PersonId(1),
+            observed_at: Tick::new(2),
+            change: LifeChange::Released,
+            source: "test".into(),
+            proof: "proof".into(),
+        })
+        .unwrap();
+    assert!(world.start_action(PersonId(1), 10).is_ok());
+}
+
+#[test]
+fn cancellation_does_not_allow_same_tick_intent_id_reuse() {
+    let mut world = fixture_with(
+        2,
+        ServiceCapacity {
+            concurrent: 2,
+            per_tick: 2,
+        },
+    );
+    let started = world.start_action(PersonId(1), 10).unwrap();
+    world
+        .apply_relocation(RelocationObservation {
+            input_id: "away-now".into(),
+            subject: PersonId(1),
+            observed_at: Tick::ZERO,
+            position: CurrentPosition::Unknown,
+            source: "host".into(),
+            proof: "left".into(),
+        })
+        .unwrap();
+    assert!(world.cancel_suspended_action(PersonId(1)).unwrap());
+    world
+        .apply_relocation(RelocationObservation {
+            input_id: "back-now".into(),
+            subject: PersonId(1),
+            observed_at: Tick::ZERO,
+            position: CurrentPosition::KnownAt(LocationId(9)),
+            source: "host".into(),
+            proof: "returned".into(),
+        })
+        .unwrap();
+    assert!(world.start_action(PersonId(1), 10).is_err());
+    world.set_tick(Tick::new(1)).unwrap();
+    assert_ne!(
+        world.start_action(PersonId(1), 10).unwrap().intent_id,
+        started.intent_id
+    );
+}
+
+#[test]
+fn authoritative_relocation_suspends_service_and_preserves_intent() {
+    let mut world = fixture();
+    let started = world.start_action(PersonId(1), 10).unwrap();
+    world.set_tick(Tick::new(1)).unwrap();
+    assert!(
+        world
+            .apply_relocation(RelocationObservation {
+                input_id: "actor-left".into(),
+                subject: PersonId(1),
+                observed_at: Tick::new(1),
+                position: CurrentPosition::Unknown,
+                source: "host".into(),
+                proof: "relocation".into(),
+            })
+            .is_ok()
+    );
+    assert!(world.people()[&PersonId(1)].activity.is_none());
+    assert_eq!(
+        world.people()[&PersonId(1)]
+            .suspended_activity
+            .as_ref()
+            .unwrap()
+            .reason,
+        ActivityInterruptionReason::ServiceUnavailable
+    );
+    assert_eq!(
+        world.resume_action(PersonId(1)).unwrap_err(),
+        fde_core::world::WorldError::InfeasibleAction
+    );
+    assert_eq!(
+        serde_json::to_value(&world).unwrap()["service_store"]["claims"]["1"]["intent_id"],
+        serde_json::to_value(started.intent_id).unwrap()
+    );
+}
+
+#[test]
+fn resumes_consume_the_service_per_tick_quota() {
+    let mut world = fixture_configured(
+        2,
+        ServiceCapacity {
+            concurrent: 2,
+            per_tick: 1,
+        },
+        ServiceStaffing {
+            minimum: 0,
+            eligible_staff: vec![],
+        },
+        true,
+    );
+    let first = world.start_action(PersonId(1), 10).unwrap();
+    world.set_tick(Tick::new(1)).unwrap();
+    let second = world.start_action(PersonId(3), 10).unwrap();
+    for (input, person) in [("d1", PersonId(1)), ("d3", PersonId(3))] {
+        world
+            .apply_status(StatusObservation {
+                input_id: input.into(),
+                subject: person,
+                observed_at: Tick::new(1),
+                change: LifeChange::Detained,
+                source: "host".into(),
+                proof: "custody".into(),
+            })
+            .unwrap();
+    }
+    world.set_tick(Tick::new(2)).unwrap();
+    for (input, person) in [("r1", PersonId(1)), ("r3", PersonId(3))] {
+        world
+            .apply_status(StatusObservation {
+                input_id: input.into(),
+                subject: person,
+                observed_at: Tick::new(2),
+                change: LifeChange::Released,
+                source: "host".into(),
+                proof: "release".into(),
+            })
+            .unwrap();
+    }
+    assert_eq!(
+        world.resume_action(PersonId(1)).unwrap().intent_id,
+        first.intent_id
+    );
+    let before = serde_json::to_value(&world).unwrap();
+    assert!(world.resume_action(PersonId(3)).is_err());
+    assert_eq!(serde_json::to_value(&world).unwrap(), before);
+    world.set_tick(Tick::new(3)).unwrap();
+    assert_eq!(
+        world.resume_action(PersonId(3)).unwrap().intent_id,
+        second.intent_id
+    );
+    world.validate().unwrap();
+    let mut forged = serde_json::to_value(&world).unwrap();
+    let uses = forged["service_store"]["tick_use"].as_array_mut().unwrap();
+    let current = uses.iter_mut().find(|entry| entry["tick"] == 2).unwrap();
+    current["used"] = serde_json::json!(2);
+    assert!(serde_json::from_value::<World>(forged).is_err());
+}
+
+#[test]
+fn ingress_rejects_nonphysical_service_action_templates() {
+    let world = fixture();
+    let mut forged = serde_json::to_value(&world).unwrap();
+    forged["actions"]["templates"][0]["requires_freedom"] = serde_json::json!(false);
+    for snapshot in forged["rules_history"].as_array_mut().unwrap() {
+        snapshot["actions"]["templates"][0]["requires_freedom"] = serde_json::json!(false);
+    }
+    assert!(serde_json::from_value::<World>(forged).is_err());
+}
+
+#[test]
+fn relocated_staff_suspends_claim_but_same_site_observation_does_not() {
+    let mut world = fixture();
+    world.start_action(PersonId(1), 10).unwrap();
+    assert!(
+        world
+            .apply_relocation(RelocationObservation {
+                input_id: "staff-same-site".into(),
+                subject: PersonId(2),
+                observed_at: Tick::ZERO,
+                position: CurrentPosition::KnownAt(LocationId(9)),
+                source: "host".into(),
+                proof: "same".into(),
+            })
+            .unwrap()
+    );
+    assert!(world.people()[&PersonId(1)].activity.is_some());
+    assert!(
+        world
+            .apply_relocation(RelocationObservation {
+                input_id: "staff-left".into(),
+                subject: PersonId(2),
+                observed_at: Tick::ZERO,
+                position: CurrentPosition::Unknown,
+                source: "host".into(),
+                proof: "left".into(),
+            })
+            .unwrap()
+    );
+    assert!(world.people()[&PersonId(1)].activity.is_none());
+    assert_eq!(
+        world.people()[&PersonId(1)]
+            .suspended_activity
+            .as_ref()
+            .unwrap()
+            .reason,
+        ActivityInterruptionReason::ServiceUnavailable
+    );
+    assert_eq!(
+        world
+            .apply_relocation(RelocationObservation {
+                input_id: "staff-left".into(),
+                subject: PersonId(2),
+                observed_at: Tick::ZERO,
+                position: CurrentPosition::Unknown,
+                source: "host".into(),
+                proof: "left".into(),
+            })
+            .unwrap(),
+        false
+    );
+}
+
+#[test]
+fn active_service_staff_cannot_begin_logical_travel() {
+    let mut world = fixture();
+    world.start_action(PersonId(1), 10).unwrap();
+    assert!(
+        world
+            .apply_route_observation(RouteObservation {
+                input_id: "route".into(),
+                route_id: "out".into(),
+                from: LocationId(9),
+                to: LocationId(10),
+                path: vec![LocationId(9), LocationId(10)],
+                duration: 1,
+                costs: vec![],
+                fees: vec![],
+                status: RouteAvailability::Open,
+                schema_version: 1,
+                observed_at: Tick::ZERO,
+                expires_at: Tick::new(10),
+                source: "host".into(),
+                proof: "route".into(),
+            })
+            .unwrap()
+    );
+    let before = world.clone();
+    assert_eq!(
+        world.start_travel(PersonId(2), "out").unwrap_err(),
+        fde_core::world::WorldError::Busy
+    );
+    assert_eq!(world, before);
+}
+
+#[test]
+fn all_staff_loss_can_be_explicitly_cancelled_without_settlement() {
+    let mut world = fixture();
+    let start = world.start_action(PersonId(1), 10).unwrap();
+    world.set_tick(Tick::new(1)).unwrap();
+    for (input, person) in [("staff2-dead", PersonId(2)), ("staff3-dead", PersonId(3))] {
+        world
+            .apply_status(StatusObservation {
+                input_id: input.into(),
+                subject: person,
+                observed_at: Tick::new(1),
+                change: LifeChange::Dead,
+                source: "host".into(),
+                proof: "dead".into(),
+            })
+            .unwrap();
+    }
+    assert!(world.people()[&PersonId(1)].suspended_activity.is_some());
+    assert!(world.cancel_suspended_action(PersonId(1)).unwrap());
+    world.validate().unwrap();
+    let restored: World = serde_json::from_str(&serde_json::to_string(&world).unwrap()).unwrap();
+    assert_eq!(restored, world);
+    assert!(
+        world
+            .receipts()
+            .iter()
+            .all(|receipt| receipt.intent.intent_id != start.intent_id)
+    );
 }
 
 fn fixture_configured(
     duration: u32,
     capacity: ServiceCapacity,
     staffing: ServiceStaffing,
+    requires_freedom: bool,
 ) -> World {
     let organization = OrganizationId(1);
     let actor = PersonId(1);
@@ -136,7 +443,7 @@ fn fixture_configured(
                 affinity: 0,
                 perceived_risk: 0,
                 principle_penalty: 0,
-                requires_freedom: true,
+                requires_freedom,
                 required_capabilities: vec![],
                 required_skill: None,
                 belief_subject: None,
@@ -331,6 +638,7 @@ fn explicit_zero_minimum_staffing_allows_self_service() {
             minimum: 0,
             eligible_staff: vec![PersonId(2)],
         },
+        true,
     );
     assert!(
         world
@@ -430,10 +738,15 @@ fn ingress_rejects_overstaffed_claim_even_when_history_matches() {
 }
 
 #[test]
-fn ingress_rejects_active_service_with_moved_facility() {
-    let mut world = fixture();
-    world.start_action(PersonId(1), 10).unwrap();
+fn ingress_rejects_malformed_asset_history_even_without_service_claims() {
+    let world = fixture();
     let mut forged = serde_json::to_value(&world).unwrap();
+    forged.as_object_mut().unwrap().remove("service_store");
+    for snapshot in forged["rules_history"].as_array_mut().unwrap() {
+        snapshot["service_definitions"] = serde_json::json!([]);
+        snapshot["service_bindings"] = serde_json::json!([]);
+    }
+    assert!(serde_json::from_value::<World>(forged.clone()).is_ok());
     forged["assets"]["assets"]["clinic"]["owner"] = serde_json::json!(2);
     forged["assets"]["assets"]["clinic"]["history"]
         .as_array_mut()

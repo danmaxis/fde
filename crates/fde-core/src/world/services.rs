@@ -189,6 +189,31 @@ impl World {
         Ok(())
     }
 
+    pub(super) fn interrupt_services_after_relocation(
+        &mut self,
+        subject: PersonId,
+    ) -> Result<(), WorldError> {
+        let position = self.current_position(subject);
+        let affected: Vec<_> = self
+            .service_store
+            .claims
+            .iter()
+            .filter_map(|(actor, claim)| {
+                if !claim.active {
+                    return None;
+                }
+                let definition = self.service_store.definition(claim.service_id)?;
+                ((subject == *actor || claim.staff.contains(&subject))
+                    && position != Some(super::CurrentPosition::KnownAt(definition.site)))
+                .then_some(*actor)
+            })
+            .collect();
+        for actor in affected {
+            self.suspend_service_activity(actor)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn suspend_services_for_owner_change(
         &mut self,
         owner: OrganizationId,
@@ -203,6 +228,30 @@ impl World {
                         .service_store
                         .definition(claim.service_id)
                         .is_some_and(|definition| definition.owner == owner)
+            })
+            .map(|(actor, _)| *actor)
+            .collect();
+        for actor in affected {
+            self.suspend_service_activity(actor)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn suspend_services_for_moved_facilities(
+        &mut self,
+        facilities: &[AssetId],
+    ) -> Result<(), WorldError> {
+        let moved: BTreeSet<_> = facilities.iter().cloned().collect();
+        let affected: Vec<_> = self
+            .service_store
+            .claims
+            .iter()
+            .filter(|(_, claim)| {
+                claim.active
+                    && self
+                        .service_store
+                        .definition(claim.service_id)
+                        .is_some_and(|definition| moved.contains(&definition.facility))
             })
             .map(|(actor, _)| *actor)
             .collect();
@@ -528,6 +577,38 @@ impl World {
                 .is_some_and(|person| person.activity.is_some())
     }
 
+    fn consume_service_tick_quota(&mut self, service_id: ServiceId) -> Result<(), WorldError> {
+        let definition = self
+            .service_store
+            .definition(service_id)
+            .ok_or(WorldError::InvalidBinding)?;
+        let index = self
+            .service_store
+            .tick_use
+            .binary_search_by_key(&(service_id, self.tick), |entry| {
+                (entry.service_id, entry.tick)
+            });
+        match index {
+            Ok(index) => {
+                let used = self.service_store.tick_use[index].used;
+                if used >= definition.capacity.per_tick {
+                    return Err(WorldError::InfeasibleAction);
+                }
+                self.service_store.tick_use[index].used =
+                    used.checked_add(1).ok_or(WorldError::Overflow)?;
+            }
+            Err(index) => self.service_store.tick_use.insert(
+                index,
+                ServiceTickUse {
+                    service_id,
+                    tick: self.tick,
+                    used: 1,
+                },
+            ),
+        }
+        Ok(())
+    }
+
     pub(super) fn service_assessment_for_action(
         &self,
         actor: PersonId,
@@ -573,33 +654,7 @@ impl World {
         let staff = self
             .assess_service_for(actor, action_id, &definition, false)
             .map_err(|_| WorldError::InfeasibleAction)?;
-        let count = self
-            .service_store
-            .tick_use
-            .binary_search_by_key(&(definition.id, self.tick), |entry| {
-                (entry.service_id, entry.tick)
-            })
-            .ok();
-        if let Some(index) = count {
-            self.service_store.tick_use[index].used = self.service_store.tick_use[index]
-                .used
-                .checked_add(1)
-                .ok_or(WorldError::Overflow)?;
-        } else {
-            let value = ServiceTickUse {
-                service_id: definition.id,
-                tick: self.tick,
-                used: 1,
-            };
-            let at = self
-                .service_store
-                .tick_use
-                .binary_search_by_key(&(value.service_id, value.tick), |entry| {
-                    (entry.service_id, entry.tick)
-                })
-                .unwrap_or_else(|at| at);
-            self.service_store.tick_use.insert(at, value);
-        }
+        self.consume_service_tick_quota(definition.id)?;
         self.service_store.claims.insert(
             actor,
             ServiceClaim {
@@ -652,6 +707,7 @@ impl World {
         let staff = self
             .assess_service_for(actor, action, &definition, true)
             .map_err(|_| WorldError::InfeasibleAction)?;
+        self.consume_service_tick_quota(definition.id)?;
         let claim = self
             .service_store
             .claims
@@ -778,7 +834,9 @@ impl World {
             }
             for action in &definition.allowed_action_ids {
                 let template = self.template(*action)?;
-                if !definition.allowed_action_kinds.contains(&template.kind) {
+                if !definition.allowed_action_kinds.contains(&template.kind)
+                    || !template.requires_freedom
+                {
                     return Err(WorldError::InvalidConfiguration);
                 }
             }
@@ -935,6 +993,7 @@ impl World {
         let mut active_service_count = BTreeMap::<ServiceId, u32>::new();
         let mut active_facility_count = BTreeMap::<AssetId, u32>::new();
         let mut admissions = BTreeMap::<(ServiceId, Tick), u32>::new();
+        let mut admitted_intents = BTreeSet::new();
         let completed_receipts: BTreeSet<_> = self
             .receipts
             .iter()
@@ -999,7 +1058,9 @@ impl World {
             }
             match event.kind {
                 ServiceEventKind::Admitted => {
-                    if event.tick != event.intent_id.tick {
+                    if event.tick != event.intent_id.tick
+                        || !admitted_intents.insert(event.intent_id)
+                    {
                         return Err(WorldError::InvalidReservation);
                     }
                     if event_state
@@ -1086,6 +1147,10 @@ impl World {
                     {
                         return Err(WorldError::InvalidReservation);
                     }
+                    let count = admissions
+                        .entry((event.service_id, event.tick))
+                        .or_default();
+                    *count = count.checked_add(1).ok_or(WorldError::Overflow)?;
                     for staff in &event.staff {
                         if historical_staff.insert(*staff, event.actor).is_some() {
                             return Err(WorldError::InvalidReservation);

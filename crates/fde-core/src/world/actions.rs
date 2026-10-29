@@ -102,6 +102,43 @@ struct Movement {
 }
 
 impl World {
+    /// Explicitly abandon a suspended action after its interruption. The
+    /// candidate transaction preserves the original intent in activity and
+    /// service audit history while granting no action effects.
+    pub fn cancel_suspended_action(&mut self, actor: PersonId) -> Result<bool, WorldError> {
+        if !self.people.contains_key(&actor) {
+            return Err(WorldError::MissingPerson(actor));
+        }
+        let Some(pending) = self.pending.get(&actor) else {
+            return Ok(false);
+        };
+        if !pending.suspended {
+            return Err(WorldError::Busy);
+        }
+        self.transaction(|candidate| {
+            let pending = candidate
+                .pending
+                .get(&actor)
+                .cloned()
+                .ok_or(WorldError::MissingPendingAction)?;
+            if !pending.suspended {
+                return Err(WorldError::Busy);
+            }
+            if !pending.reservations.is_empty() {
+                return Err(WorldError::InvalidReservation);
+            }
+            candidate
+                .people
+                .get_mut(&actor)
+                .ok_or(WorldError::MissingPerson(actor))?
+                .cancel_suspended_activity(candidate.tick)
+                .map_err(WorldError::People)?;
+            candidate.pending.remove(&actor);
+            candidate.finish_service(actor, false)?;
+            Ok(true)
+        })
+    }
+
     /// Sequential v1 semantics, but one World transaction/validation for the
     /// ordered worklist. Actor B still decides against actor A's actual writes.
     pub fn admit_bound_actions(
@@ -1044,6 +1081,13 @@ impl World {
         action: u64,
         account: AccountId,
     ) -> Result<ActionOutcome, WorldError> {
+        if self.people.get(&actor).is_some_and(|person| {
+            person.activity_history.iter().any(|event| {
+                event.tick == self.tick && event.kind == crate::people::ActivityEventKind::Cancelled
+            })
+        }) {
+            return Err(WorldError::Busy);
+        }
         let decision = self.bound_action_decision(actor, action, account)?;
         let intent = decision.selected.ok_or(WorldError::InfeasibleAction)?;
         self.service_assessment_for_action(actor, action)?;
