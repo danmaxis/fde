@@ -56,6 +56,13 @@ correction, plus stable rejected-ID order. Review message
 broader core/release checks; do not mistake those default-config passes for
 the missing focused evidence. Do not merge or accept until this is resolved.
 
+Coordinator canceled one newly repeated workspace Cargo child with SIGINT
+(exit 130) to prioritize the queued focused review; this is a canceled check,
+not a product-test failure or passing evidence. The agent retried that broad
+command, so coordinator also delivered a terminal attention nudge pointing to
+the durable inbox messages. Do not waive the focused custom-weight RED/GREEN.
+Final integrated full verification is still required after the final fix.
+
 ## Next coordinator actions
 
 Process/ack worker mail, review amended report and final diff, run focused
