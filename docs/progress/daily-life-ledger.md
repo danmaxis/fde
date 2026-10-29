@@ -41,6 +41,15 @@ not be committed. Root target remains `target/codex-coordinator`.
 
 ## Coordinator test-first evidence
 
+UI worker completed successfully and was released. Reviewed source committed
+`33e0f5e`, merged with `--no-ff`; coordinator independently reran **338**
+frontend tests and typecheck, PASS. Worker scratch build PASS. Report archived
+`docs/handoffs/2026-10-29-worker-daily-life-activity-ui.md`. Full Rust/browser
+acceptance remains pending; current preview is untouched. New panel uses full
+receipts, tick-aged decisions and block/recovery evidence, location labels and
+partial-evidence warnings; no domain mutation logic. Coordinator review may
+polish technical UI copy before acceptance.
+
 - Server reset `kind: daily_life` RED: HTTP400 INVALID_JSON, expected200;
   command `cargo test -p fde-server --test host_controls daily_life_reset -j1`,
   log `/tmp/fde-daily-kind-server-red.log`.
