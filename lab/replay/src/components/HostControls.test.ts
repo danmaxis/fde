@@ -26,7 +26,10 @@ describe('HostControls', () => {
   it('offers resupply, custody/release/death and a raw justice box', async () => {
     const html = await render()
     for (const text of ['Resupply account', 'Resupply resource', 'Resupply amount', 'Resupply cause', 'Queue resupply',
-      'Queue custody', 'Queue release', 'Queue death', 'Justice input (JSON)', 'Queue justice input'])
+      'Queue custody', 'Queue release', 'Queue death', 'Justice input (JSON)', 'Queue justice input',
+      'Route observation (JSON)', 'Queue route observation', 'Travel actor (ID)', 'Travel route ID',
+      'Use observed route ID', 'Start travel',
+      'Remote contract input (JSON)', 'Queue remote contract input'])
       expect(html).toContain(text)
     expect(html).toContain('Person 2')
   })
@@ -61,6 +64,14 @@ describe('HostControls', () => {
 
   it('disables every submit control while controls are unavailable', async () => {
     const html = await render({ canControl: false })
-    expect(html.match(/<button[^>]*disabled/g)?.length).toBe(5)
+    expect(html.match(/<button[^>]*disabled/g)?.length).toBe(9)
+  })
+
+  it('keeps expert route and contract inputs clearly separated from accepted runtime outcomes', async () => {
+    const html = await render({ commands: [view('accepted', 'Queued, not yet applied', { kind: 'contract', summary: 'contract create_remote' })] })
+    expect(html).toContain('Route geometry, authority, costs, and evidence come from the host observer.')
+    expect(html).toContain('Only create_remote and dispatch_period are requestable here; arrival and local settlement are scheduler-owned.')
+    expect(html).toContain('data-state="accepted"')
+    expect(html).not.toContain('Applied by runtime')
   })
 })

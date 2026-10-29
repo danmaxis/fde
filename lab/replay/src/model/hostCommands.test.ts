@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import {
-  injectPayload, justicePayload, parseJusticeInput, resolveHostCommands, statusPayload,
+  contractPayload, injectPayload, justicePayload, parseContractInput, parseJusticeInput,
+  parseRouteObservation, resolveHostCommands, routePayload, startTravelPayload, statusPayload,
+  summarizeHostPayload,
 } from './hostCommands'
 import { LiveClient } from './liveClient'
 import { parseWholeUnits } from './quantity'
@@ -22,6 +24,43 @@ function snapshot(version = 0, instance = 'epoch-a') {
 }
 
 const respond = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })
+
+/** Exact `core::world::movement::RouteObservation` wire shape. */
+function route(overrides: Record<string, unknown> = {}): any {
+  return {
+    input_id: 'route-open', route_id: 'R1', from: 1, to: 2, path: [1, 2], duration: 2,
+    costs: [{ resource: 3, amount: 5000 }], fees: [{ payer_resource: 1, amount: 100, recipient: 2 }],
+    status: 'open', schema_version: 1, observed_at: 1, expires_at: 10,
+    source: 'host', proof: 'observed:R1', ...overrides,
+  }
+}
+/** Exact `core::economy::RouteSummary` wire shape. */
+function routeSummary(overrides: Record<string, unknown> = {}): any {
+  return { locations: [1, 2], duration: 2, capacity: 5000, risk: 0, maximum_accepted_risk: 0, ...overrides }
+}
+/** Exact `core::world::logistics::RouteEvidence` wire shape. */
+function routeEvidence(overrides: Record<string, unknown> = {}): any {
+  return { route: routeSummary(), claims: [], availability: 'open', expires_at: 10, ...overrides }
+}
+/** Exact `core::world::contracts::ContractInput` create_remote wire shape. */
+function createRemote(overrides: Record<string, unknown> = {}): any {
+  return {
+    input_id: 'remote-create', observed_at: 0, source: 'host', proof: 'authorized:remote',
+    command: {
+      kind: 'create_remote', customer_by: { kind: 'organization', id: 2 }, provider_by: { kind: 'organization', id: 1 },
+      customer: 2, provider: 1, escrow: 3, resource: 5, payment_resource: 1,
+      quantity_per_period: 1000, wage_per_period: 500, period_ticks: 4, evidence: routeEvidence(),
+    },
+    ...overrides,
+  }
+}
+/** Exact `ContractInput` dispatch_period wire shape. */
+function dispatchPeriod(overrides: Record<string, unknown> = {}): any {
+  return {
+    input_id: 'remote-dispatch', observed_at: 0, source: 'host', proof: 'authorized:dispatch',
+    command: { kind: 'dispatch_period', contract: 1, evidence: routeEvidence() }, ...overrides,
+  }
+}
 const envelope = (id: string, version = 0, instance = 'epoch-a') =>
   `"schema_version":1,"request_id":"${id}","expected_instance_id":"${instance}","expected_state_version":${version}`
 
@@ -84,9 +123,76 @@ describe('host command wire format', () => {
       { kind: 'transfer' }, { kind: 'inject', account: 1, resource: 3, amount: 1.5, cause: 'x' },
       { kind: 'inject', account: 1, resource: 3, amount: -1, cause: 'x' }, { kind: 'justice', input: [] },
       { kind: 'status', observation: { change: 'imprisoned' } },
+      { kind: 'route', observation: route({ from: 1.5 }) },
+      { kind: 'start_travel', actor: -1, route_id: 'R1' },
+      { kind: 'start_travel', actor: 1, route_id: '   ' },
+      { kind: 'contract', input: createRemote({ command: { kind: 'create_local' } }) },
+      { kind: 'contract', input: dispatchPeriod({ command: { kind: 'arrive', shipment: 1 } }) },
+      { kind: 'contract', input: createRemote({ command: { ...createRemote().command, evidence: { route: { locations: [1] } } } }) },
     ]) await expect(client.command(payload as never)).rejects.toThrow()
     expect(fetcher).toHaveBeenCalledTimes(1)
     client.dispose()
+  })
+
+  it('sends only the route, travel, and two supported remote-contract command shapes', async () => {
+    const { client, fetcher } = await ready(respond(snapshot(1)), respond(snapshot(2)), respond(snapshot(3)), respond(snapshot(4)))
+    const observation = route()
+    const create = createRemote()
+    const dispatch = dispatchPeriod()
+    await client.command(routePayload(observation))
+    await client.command(startTravelPayload({ actor: 1, routeId: 'R1' }))
+    await client.command(contractPayload(create))
+    await client.command(contractPayload(dispatch))
+    expect(fetcher.mock.calls.slice(1).map((call) => JSON.parse(String(call[1]?.body)).payload.kind))
+      .toEqual(['route', 'start_travel', 'contract', 'contract'])
+    expect(JSON.parse(postBody(fetcher, 1)).payload).toEqual({ kind: 'route', observation })
+    expect(JSON.parse(postBody(fetcher, 2)).payload).toEqual({ kind: 'start_travel', actor: 1, route_id: 'R1' })
+    expect(JSON.parse(postBody(fetcher, 3)).payload.input.command.kind).toBe('create_remote')
+    expect(JSON.parse(postBody(fetcher, 3)).payload.input.command.evidence).toEqual(create.command.evidence)
+    expect(JSON.parse(postBody(fetcher, 4)).payload.input.command.kind).toBe('dispatch_period')
+    client.dispose()
+  })
+
+  it('parses route and remote contract editors using the core serde shapes', () => {
+    expect(parseRouteObservation(JSON.stringify(route())).ok).toBe(true)
+    for (const malformed of [
+      route({ from: 2, path: [2, 2] }),
+      route({ from: 1, to: 1, path: [1, 1] }),
+      route({ from: 1, path: [2, 1] }),
+      route({ path: [1, 1, 2] }),
+      route({ status: 'closed' }),
+      route({ schema_version: 2 }),
+      route({ expires_at: 0, observed_at: 1 }),
+      route({ duration: 0 }),
+      route({ costs: [{ resource: 3, amount: 0 }] }),
+      route({ costs: [{ resource: 3, amount: 1.5 }] }),
+      route({ fees: [{ payer_resource: 1, amount: 1.5, recipient: 2 }] }),
+      route({ from: 1.5 }),
+    ]) expect(parseRouteObservation(JSON.stringify(malformed)).ok).toBe(false)
+    expect(parseRouteObservation('{"route_id":"R","from":1.5}').ok).toBe(false)
+
+    expect(parseContractInput(JSON.stringify(createRemote())).ok).toBe(true)
+    expect(parseContractInput(JSON.stringify(dispatchPeriod())).ok).toBe(true)
+    expect(parseContractInput(JSON.stringify(createRemote({
+      command: { ...createRemote().command, quantity_per_period: 1.5 },
+    }))).ok).toBe(false)
+    expect(parseContractInput(JSON.stringify(createRemote({
+      command: { ...createRemote().command, quantity_per_period: 0 },
+    }))).ok).toBe(false)
+    expect(parseContractInput(JSON.stringify(createRemote({
+      command: { ...createRemote().command, customer_by: { kind: 'organization' } },
+    }))).ok).toBe(false)
+    expect(parseContractInput(JSON.stringify(createRemote({
+      command: { ...createRemote().command, evidence: { ...routeEvidence(), route: { ...routeSummary(), capacity: 999 } } },
+    }))).ok).toBe(false)
+    expect(parseContractInput(JSON.stringify(createRemote({
+      command: { ...createRemote().command, evidence: { ...routeEvidence(), route: { ...routeSummary(), locations: [1] } } },
+    }))).ok).toBe(false)
+    expect(parseContractInput(JSON.stringify(dispatchPeriod({
+      command: { kind: 'dispatch_period', contract: 1 },
+    }))).ok).toBe(false)
+    for (const kind of ['settle_local_period', 'arrive', 'cancel', 'create_local', 'dispatch'])
+      expect(parseContractInput(JSON.stringify({ input_id: 'c', observed_at: 1, source: 'host', proof: 'p', command: { kind } })).ok).toBe(false)
   })
 })
 
@@ -150,6 +256,13 @@ describe('acceptance is not execution', () => {
 })
 
 describe('input helpers', () => {
+  it('summarizes route, travel and contract requests without predicting outcomes', () => {
+    expect(summarizeHostPayload(routePayload(route()))).toBe('route observation R1 1→2 (open)')
+    expect(summarizeHostPayload(startTravelPayload({ actor: 3, routeId: 'R1' }))).toBe('start travel person 3 on route R1')
+    expect(summarizeHostPayload(contractPayload(createRemote()))).toBe('contract create_remote (remote-create) customer 2 ← provider 1')
+    expect(summarizeHostPayload(contractPayload(dispatchPeriod()))).toBe('contract dispatch_period (remote-dispatch) contract 1')
+  })
+
   it('validates justice JSON for shape only', () => {
     expect(parseJusticeInput('{"input_id":"a","command":{"kind":"enqueue_case"}}')).toMatchObject({ ok: true })
     for (const text of ['', 'not json', '[]', '{}', '{"command":{}}', '{"command":{"kind":3}}', 'null'])

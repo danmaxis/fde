@@ -37,7 +37,84 @@ export interface JusticePayload {
   readonly kind: 'justice'
   readonly input: Record<string, unknown>
 }
-export type HostPayload = InjectPayload | StatusPayload | JusticePayload
+
+/** `core::world::movement::RouteAvailability` on the wire. */
+export const ROUTE_STATUSES = [
+  'open', 'blocked', 'unknown', 'unsupported', 'temporarily_unavailable', 'stale',
+] as const
+export type RouteStatus = typeof ROUTE_STATUSES[number]
+
+/** `core::world::movement::TravelCost`; amounts are canonical scaled integers. */
+export interface TravelCostInput { readonly resource: number; readonly amount: number }
+/** `core::world::movement::TravelFee`; amounts are canonical scaled integers. */
+export interface TravelFeeInput { readonly payer_resource: number; readonly amount: number; readonly recipient: number }
+/** `core::world::movement::RouteObservation`, already resolved by the host observer. */
+export interface RouteObservationInput {
+  readonly input_id: string
+  readonly route_id: string
+  readonly from: number
+  readonly to: number
+  readonly path: readonly number[]
+  readonly duration: number
+  readonly costs: readonly TravelCostInput[]
+  readonly fees: readonly TravelFeeInput[]
+  readonly status: RouteStatus
+  readonly schema_version: 1
+  readonly observed_at: number
+  readonly expires_at: number
+  readonly source: string
+  readonly proof: string
+}
+
+/** `core::economy::AccountOwner` on the wire. */
+export interface AccountOwnerInput { readonly kind: 'person' | 'organization'; readonly id: number }
+/** `core::economy::RouteSummary`; quantities are canonical scaled integers. */
+export interface RouteSummaryInput {
+  readonly locations: readonly number[]
+  readonly duration: number
+  readonly capacity: number
+  readonly risk: number
+  readonly maximum_accepted_risk: number
+}
+/** `core::world::logistics::RouteEvidence`, already resolved by the host. */
+export interface RouteEvidenceInput {
+  readonly route: RouteSummaryInput
+  readonly claims: readonly Record<string, unknown>[]
+  readonly availability: RouteStatus
+  readonly expires_at: number
+}
+export interface CreateRemoteCommandInput {
+  readonly kind: 'create_remote'
+  readonly customer_by: AccountOwnerInput
+  readonly provider_by: AccountOwnerInput
+  readonly customer: number
+  readonly provider: number
+  readonly escrow: number
+  readonly resource: number
+  readonly payment_resource: number
+  readonly quantity_per_period: number
+  readonly wage_per_period: number
+  readonly period_ticks: number
+  readonly evidence: RouteEvidenceInput
+}
+export interface DispatchPeriodCommandInput {
+  readonly kind: 'dispatch_period'
+  readonly contract: number
+  readonly evidence: RouteEvidenceInput
+}
+/** `core::world::contracts::ContractInput` limited to the HTTP-admitted subset. */
+export interface ContractInputRecord {
+  readonly input_id: string
+  readonly observed_at: number
+  readonly source: string
+  readonly proof: string
+  readonly command: CreateRemoteCommandInput | DispatchPeriodCommandInput
+}
+
+export interface RoutePayload { readonly kind: 'route'; readonly observation: RouteObservationInput }
+export interface StartTravelPayload { readonly kind: 'start_travel'; readonly actor: number; readonly route_id: string }
+export interface ContractPayload { readonly kind: 'contract'; readonly input: ContractInputRecord }
+export type HostPayload = InjectPayload | StatusPayload | JusticePayload | RoutePayload | StartTravelPayload | ContractPayload
 
 export function injectPayload(fields: { account: number; resource: number; amount: number; cause: string }): InjectPayload {
   return { kind: 'inject', account: fields.account, resource: fields.resource, amount: fields.amount, cause: fields.cause }
@@ -52,6 +129,143 @@ export function statusPayload(fields: { inputId: string; subject: number; observ
 
 export function justicePayload(input: Record<string, unknown>): JusticePayload {
   return { kind: 'justice', input }
+}
+
+export function routePayload(observation: RouteObservationInput): RoutePayload { return { kind: 'route', observation } }
+export function startTravelPayload(fields: { actor: number; routeId: string }): StartTravelPayload {
+  return { kind: 'start_travel', actor: fields.actor, route_id: fields.routeId }
+}
+export function contractPayload(input: ContractInputRecord): ContractPayload { return { kind: 'contract', input } }
+
+const isSafeInteger = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value)
+const isCount = (value: unknown): value is number => isSafeInteger(value) && value >= 0
+const isPositive = (value: unknown): value is number => isSafeInteger(value) && value > 0
+const nonemptyText = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0
+
+const safeIntegers = (value: unknown): boolean => {
+  if (typeof value === 'number') return Number.isSafeInteger(value)
+  if (Array.isArray(value)) return value.every(safeIntegers)
+  if (isRecord(value)) return Object.values(value).every(safeIntegers)
+  return true
+}
+
+const isRouteStatus = (value: unknown): value is RouteStatus =>
+  typeof value === 'string' && (ROUTE_STATUSES as readonly string[]).includes(value)
+
+function ownerError(value: unknown): string | null {
+  if (!isRecord(value)) return 'account owner must be an object'
+  if (value.kind !== 'person' && value.kind !== 'organization') return 'account owner kind must be person or organization'
+  if (!isCount(value.id)) return 'account owner id must be a nonnegative safe integer'
+  return null
+}
+
+const SCALED_INTEGERS = 'numeric fields must be safe integers (canonical quantities stay scaled integers; no floats)'
+const ROUTE_SHAPE = 'Route observation is missing required fields or has an invalid shape'
+
+function routeShapeError(value: unknown): string | null {
+  if (!isRecord(value)) return 'Route observation must be a JSON object'
+  if (!nonemptyText(value.input_id)) return `${ROUTE_SHAPE}: input_id`
+  if (!nonemptyText(value.route_id)) return `${ROUTE_SHAPE}: route_id`
+  if (!isCount(value.from) || !isCount(value.to)) return `${ROUTE_SHAPE}: from/to location IDs`
+  if (value.from === value.to) return 'Route observation needs distinct from/to locations'
+  if (!Array.isArray(value.path) || value.path.length < 2 || !value.path.every(isCount))
+    return `${ROUTE_SHAPE}: path needs at least two nonnegative location IDs`
+  if (value.path[0] !== value.from || value.path[value.path.length - 1] !== value.to)
+    return 'Route observation path must start at from and end at to'
+  if (new Set(value.path).size !== value.path.length) return 'Route observation path must not repeat a location'
+  if (!isPositive(value.duration)) return `${ROUTE_SHAPE}: duration must be a positive integer`
+  if (!Array.isArray(value.costs)) return `${ROUTE_SHAPE}: costs array`
+  for (const cost of value.costs) {
+    if (!isRecord(cost) || !isCount(cost.resource) || !isPositive(cost.amount))
+      return 'Route costs need nonnegative resource IDs and positive scaled integer amounts'
+  }
+  if (!Array.isArray(value.fees)) return `${ROUTE_SHAPE}: fees array`
+  for (const fee of value.fees) {
+    if (!isRecord(fee) || !isCount(fee.payer_resource) || !isPositive(fee.amount) || !isCount(fee.recipient))
+      return 'Route fees need nonnegative resource/recipient IDs and positive scaled integer amounts'
+  }
+  if (!isRouteStatus(value.status)) return `Route status must be one of ${ROUTE_STATUSES.join(', ')}`
+  if (value.schema_version !== 1) return 'Route observation schema_version must be 1'
+  if (!isCount(value.observed_at)) return `${ROUTE_SHAPE}: observed_at`
+  if (!isCount(value.expires_at) || value.expires_at < value.observed_at)
+    return 'Route observation expires_at must be a safe integer at or after observed_at'
+  if (!nonemptyText(value.source)) return `${ROUTE_SHAPE}: source`
+  if (!nonemptyText(value.proof)) return `${ROUTE_SHAPE}: proof`
+  return null
+}
+
+function routeSummaryError(value: unknown): string | null {
+  if (!isRecord(value)) return 'route evidence needs a route summary object'
+  if (!Array.isArray(value.locations) || value.locations.length < 2 || !value.locations.every(isCount))
+    return 'route locations need at least two nonnegative location IDs'
+  if (!isPositive(value.duration)) return 'route duration must be a positive integer'
+  if (!isCount(value.capacity)) return 'route capacity must be a nonnegative scaled integer'
+  if (!isCount(value.risk) || value.risk > 1000) return 'route risk must be an integer in 0–1000'
+  if (!isCount(value.maximum_accepted_risk) || value.maximum_accepted_risk > 1000)
+    return 'route maximum_accepted_risk must be an integer in 0–1000'
+  if (value.risk > value.maximum_accepted_risk) return 'route risk cannot exceed maximum_accepted_risk'
+  return null
+}
+
+function routeEvidenceError(value: unknown): string | null {
+  if (!isRecord(value)) return 'evidence must be a route evidence object'
+  const route = routeSummaryError(value.route)
+  if (route !== null) return route
+  if (!Array.isArray(value.claims)) return 'route evidence claims must be an array'
+  if (!isRouteStatus(value.availability)) return `route evidence availability must be one of ${ROUTE_STATUSES.join(', ')}`
+  if (!isCount(value.expires_at)) return 'route evidence expires_at must be a nonnegative safe integer'
+  return null
+}
+
+/** Parse the host-resolved canonical route observation without inventing route data. */
+export function parseRouteObservation(text: string): RouteParse {
+  let raw: unknown
+  try { raw = JSON.parse(text) } catch { return { ok: false, error: 'Route observation is not valid JSON' } }
+  if (!isRecord(raw)) return { ok: false, error: 'Route observation must be a JSON object' }
+  if (!safeIntegers(raw)) return { ok: false, error: `Route observation ${SCALED_INTEGERS}` }
+  const error = routeShapeError(raw)
+  if (error !== null) return { ok: false, error }
+  return { ok: true, input: raw as unknown as RouteObservationInput }
+}
+
+/** Only the two server-admitted remote contract inputs are accepted locally. */
+export function parseContractInput(text: string): ContractParse {
+  let raw: unknown
+  try { raw = JSON.parse(text) } catch { return { ok: false, error: 'Contract input is not valid JSON' } }
+  if (!isRecord(raw)) return { ok: false, error: 'Contract input must be a JSON object' }
+  if (!safeIntegers(raw)) return { ok: false, error: `Contract input ${SCALED_INTEGERS}` }
+  if (!nonemptyText(raw.input_id)) return { ok: false, error: 'Contract input needs a nonempty input_id' }
+  if (!isCount(raw.observed_at)) return { ok: false, error: 'Contract input observed_at must be a nonnegative safe integer' }
+  if (!nonemptyText(raw.source)) return { ok: false, error: 'Contract input needs a nonempty source' }
+  if (!nonemptyText(raw.proof)) return { ok: false, error: 'Contract input needs a nonempty proof' }
+  if (!isRecord(raw.command)) return { ok: false, error: 'Contract input needs a command object with a kind' }
+  const command = raw.command
+  const kind = command.kind
+  if (kind !== 'create_remote' && kind !== 'dispatch_period')
+    return { ok: false, error: `Unsupported contract command: ${String(kind)}; only create_remote and dispatch_period can be requested here` }
+  if (kind === 'create_remote') {
+    const customer = ownerError(command.customer_by)
+    if (customer !== null) return { ok: false, error: `customer_by: ${customer}` }
+    const provider = ownerError(command.provider_by)
+    if (provider !== null) return { ok: false, error: `provider_by: ${provider}` }
+    for (const field of ['customer', 'provider', 'escrow', 'resource', 'payment_resource'] as const) {
+      if (!isCount(command[field])) return { ok: false, error: `create_remote ${field} must be a nonnegative safe integer` }
+    }
+    for (const field of ['quantity_per_period', 'wage_per_period'] as const) {
+      if (!isPositive(command[field])) return { ok: false, error: `create_remote ${field} must be a positive scaled integer` }
+    }
+    if (!isPositive(command.period_ticks)) return { ok: false, error: 'create_remote period_ticks must be a positive integer' }
+    const evidence = routeEvidenceError(command.evidence)
+    if (evidence !== null) return { ok: false, error: `create_remote ${evidence}` }
+    const quantity = command.quantity_per_period as number
+    const capacity = (command.evidence as RouteEvidenceInput).route.capacity
+    if (capacity < quantity) return { ok: false, error: 'create_remote route capacity is below quantity_per_period' }
+  } else {
+    if (!isCount(command.contract)) return { ok: false, error: 'dispatch_period contract must be a nonnegative safe integer' }
+    const evidence = routeEvidenceError(command.evidence)
+    if (evidence !== null) return { ok: false, error: `dispatch_period ${evidence}` }
+  }
+  return { ok: true, input: raw as unknown as ContractInputRecord }
 }
 
 /** Shape-only check before sending; the server and runtime stay authoritative. */
@@ -69,12 +283,25 @@ export function validateHostPayload(payload: unknown): asserts payload is HostPa
       !(STATUS_CHANGES as readonly unknown[]).includes(o.change)) throw new Error('Invalid status observation')
   } else if (payload.kind === 'justice') {
     if (!isRecord(payload.input)) throw new Error('Justice input must be a JSON object')
+  } else if (payload.kind === 'route') {
+    if (!isRecord(payload.observation)) throw new Error('Route observation must be a JSON object')
+    const parsed = parseRouteObservation(JSON.stringify(payload.observation))
+    if (!parsed.ok) throw new Error(parsed.error)
+  } else if (payload.kind === 'start_travel') {
+    if (!boundedInteger(payload.actor, 0, Number.MAX_SAFE_INTEGER) || typeof payload.route_id !== 'string' || !payload.route_id.trim())
+      throw new Error('Travel requires a nonnegative actor ID and route ID')
+  } else if (payload.kind === 'contract') {
+    if (!isRecord(payload.input)) throw new Error('Contract input must be a JSON object')
+    const parsed = parseContractInput(JSON.stringify(payload.input))
+    if (!parsed.ok) throw new Error(parsed.error)
   } else {
-    throw new Error('Host command kind must be inject, status or justice')
+    throw new Error('Host command kind must be inject, status, justice, route, start_travel or supported contract')
   }
 }
 
 export type JusticeParse = { readonly ok: true; readonly input: Record<string, unknown> } | { readonly ok: false; readonly error: string }
+export type RouteParse = { readonly ok: true; readonly input: RouteObservationInput } | { readonly ok: false; readonly error: string }
+export type ContractParse = { readonly ok: true; readonly input: ContractInputRecord } | { readonly ok: false; readonly error: string }
 
 /** The justice box holds the runtime's justice input; only its outer shape is checked here. */
 export function parseJusticeInput(text: string): JusticeParse {
@@ -97,6 +324,14 @@ export interface HostCommandRecord {
 export function summarizeHostPayload(payload: HostPayload): string {
   if (payload.kind === 'inject') return `resupply account ${payload.account} resource ${payload.resource} +${payload.amount} scaled (${payload.cause})`
   if (payload.kind === 'status') return `${payload.observation.change} person ${payload.observation.subject} at tick ${payload.observation.observed_at}`
+  if (payload.kind === 'route') return `route observation ${payload.observation.route_id} ${payload.observation.from}→${payload.observation.to} (${payload.observation.status})`
+  if (payload.kind === 'start_travel') return `start travel person ${payload.actor} on route ${payload.route_id}`
+  if (payload.kind === 'contract') {
+    const command = payload.input.command
+    if (command.kind === 'create_remote')
+      return `contract create_remote (${payload.input.input_id}) customer ${command.customer} ← provider ${command.provider}`
+    return `contract dispatch_period (${payload.input.input_id}) contract ${command.contract}`
+  }
   const command = isRecord(payload.input.command) ? String(payload.input.command.kind) : 'input'
   return `justice ${command} (${String(payload.input.input_id ?? 'unnamed')})`
 }

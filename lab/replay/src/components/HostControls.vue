@@ -2,7 +2,8 @@
 import { computed, ref } from 'vue'
 
 import {
-  hostCommandStateLabel as stateLabel, injectPayload, justicePayload, parseJusticeInput, statusPayload,
+  contractPayload, hostCommandStateLabel as stateLabel, injectPayload, justicePayload, parseContractInput,
+  parseJusticeInput, parseRouteObservation, routePayload, startTravelPayload, statusPayload,
   type HostCommandView, type HostPayload, type StatusChange,
 } from '../model/hostCommands'
 import { parseWholeUnits } from '../model/quantity'
@@ -28,6 +29,11 @@ const amount = ref('')
 const cause = ref('host resupply')
 const person = ref('')
 const justice = ref('')
+const route = ref('')
+const travelActor = ref('')
+const travelRouteId = ref('')
+const contract = ref('')
+const observedRouteId = ref<string | null>(null)
 const localError = ref<string | null>(null)
 
 const integer = (value: string) => /^\d+$/.test(value) ? Number(value) : NaN
@@ -58,6 +64,34 @@ function submitJustice(): void {
   localError.value = parsed.ok ? null : parsed.error
   if (parsed.ok) emit('submit', justicePayload(parsed.input))
 }
+
+const travelValid = computed(() => Number.isSafeInteger(integer(travelActor.value)) && travelRouteId.value.trim().length > 0)
+
+function submitRoute(): void {
+  const parsed = parseRouteObservation(route.value)
+  localError.value = parsed.ok ? null : parsed.error
+  if (!parsed.ok) return
+  observedRouteId.value = parsed.input.route_id
+  emit('submit', routePayload(parsed.input))
+}
+
+function useObservedRoute(): void {
+  if (observedRouteId.value !== null) travelRouteId.value = observedRouteId.value
+}
+
+function startTravel(): void {
+  localError.value = null
+  const actor = integer(travelActor.value)
+  if (!Number.isSafeInteger(actor)) { localError.value = 'Travel actor must be a nonnegative integer person ID'; return }
+  if (travelRouteId.value.trim().length === 0) { localError.value = 'Travel needs an observed route ID'; return }
+  emit('submit', startTravelPayload({ actor, routeId: travelRouteId.value.trim() }))
+}
+
+function submitContract(): void {
+  const parsed = parseContractInput(contract.value)
+  localError.value = parsed.ok ? null : parsed.error
+  if (parsed.ok) emit('submit', contractPayload(parsed.input))
+}
 </script>
 
 <template>
@@ -66,7 +100,7 @@ function submitJustice(): void {
     <p>
       These controls ask the server to enqueue a command. Acceptance is not execution: a command is applied or
       refused by the runtime at the next step, and that audit event is what changes the state shown below.
-      Observation time is the next tick (tick {{ tick + 1 }}).
+      Person-status and route observation times are that apply tick (tick {{ tick + 1 }}).
     </p>
     <p v-if="error || localError" class="host__error" role="alert" data-testid="host-error">{{ error ?? localError }}</p>
 
@@ -100,6 +134,46 @@ function submitJustice(): void {
       <button :disabled="!canControl || justice.trim() === ''" @click="submitJustice">Queue justice input</button>
     </fieldset>
 
+    <fieldset>
+      <legend>Route observation</legend>
+      <p class="host__hint">
+        Route geometry, authority, costs, and evidence come from the host observer. This forwards an already
+        resolved observation; the runtime validates it at the apply tick (tick {{ tick + 1 }}) and keeps the
+        audited outcome. expires_at must not precede observed_at.
+      </p>
+      <label>Route observation (JSON)
+        <textarea v-model="route" rows="8" spellcheck="false" :disabled="!canControl"
+          placeholder='{"input_id":"…","route_id":"…","from":1,"to":2,"path":[1,2],"duration":1,"costs":[],"fees":[],"status":"open","schema_version":1,"observed_at":0,"expires_at":0,"source":"…","proof":"…"}' />
+      </label>
+      <button :disabled="!canControl || route.trim() === ''" @click="submitRoute">Queue route observation</button>
+    </fieldset>
+
+    <fieldset>
+      <legend>Personal travel</legend>
+      <p class="host__hint">
+        Starting a trip cites a currently open observation from the person's confirmed position. The browser
+        never infers movement, arrival or a route. The runtime decides and records the journey.
+      </p>
+      <label>Travel actor (ID) <input v-model="travelActor" type="text" inputmode="numeric" :disabled="!canControl"></label>
+      <label>Travel route ID <input v-model="travelRouteId" type="text" :disabled="!canControl"></label>
+      <button :disabled="!canControl || observedRouteId === null" @click="useObservedRoute">Use observed route ID</button>
+      <button :disabled="!canControl || !travelValid" @click="startTravel">Start travel</button>
+    </fieldset>
+
+    <fieldset>
+      <legend>Remote supply contract</legend>
+      <p class="host__hint">
+        Only create_remote and dispatch_period are requestable here; arrival and local settlement are
+        scheduler-owned. Amounts are canonical scaled integers and the contract evidence must match the
+        recorded route.
+      </p>
+      <label>Remote contract input (JSON)
+        <textarea v-model="contract" rows="10" spellcheck="false" :disabled="!canControl"
+          placeholder='{"input_id":"…","observed_at":0,"source":"host","proof":"…","command":{"kind":"create_remote"}}' />
+      </label>
+      <button :disabled="!canControl || contract.trim() === ''" @click="submitContract">Queue remote contract input</button>
+    </fieldset>
+
     <h3>Accepted commands</h3>
     <p v-if="commands.length === 0">No host command accepted in this instance.</p>
     <ul v-else aria-label="Host commands" class="host__list">
@@ -120,6 +194,7 @@ fieldset { display: flex; gap: 0.65rem; flex-wrap: wrap; align-items: end; borde
 label { display: inline-flex; flex-direction: column; gap: 0.25rem; }
 textarea { min-width: 24rem; font-family: var(--mono); font-size: 0.8rem; color: var(--ink); background: var(--navy-750); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 0.4rem 0.6rem; }
 .host__error { padding: 0.8rem; border: 1px solid var(--amber-400); color: var(--amber-300); }
+.host__hint { flex-basis: 100%; margin: 0; color: var(--ink-muted, #8fa3b8); font-size: 0.85rem; }
 .host__list { display: grid; gap: 0.4rem; padding-left: 1.2rem; }
 .host__list li[data-state='applied'] { color: var(--teal-300); }
 .host__list li[data-state='rejected'] { color: var(--amber-300); }
