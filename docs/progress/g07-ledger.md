@@ -1,5 +1,32 @@
 # G07 runtime, live laboratory and profiler
 
+## Codex continuation — 2026-10-29
+
+User requested continuation from Claude's committed handoff with Codex workers
+using `gpt-6-luna` in fresh task worktrees. Integration starts at `3324b5b`.
+Orca Run `run_de6fcfdf0715` owns the new supervised round; launch receipts
+confirmed the effective agent/model for each worker. No push is authorized.
+
+- `luna-f1-review`: read-only inspection found the implemented scheduler paths
+  coherent, but holds complete step-8 coverage for missing internal-group and
+  strategic-conflict commands plus dedicated AttemptSplit coverage. Its targeted
+  test compilation was SIGKILLed; no passing execution evidence is claimed.
+  Report: `docs/handoffs/2026-10-29-worker-luna-f1-review.md`.
+- `luna-baseline-verification`: full inherited Rust verification underway.
+  Initial workspace compilation was SIGKILLed during concurrent builds. Retry
+  directed to one build job with unchanged test coverage. VM has 8.7 GiB RAM,
+  full 8 GiB swap and about 47 GiB free disk at this checkpoint.
+- `luna-scheduler-budget`: exclusive budget module/test ownership; test-first
+  operation/institution bounds and estimator-version update underway.
+- Coordinator baseline frontend: `npm test` **291 passed**, `npm run typecheck`
+  passed, scratch production build passed at `/tmp/fde-codex-baseline-ui`.
+  Logs: `/tmp/fde-codex-baseline-{npm,typecheck,build}.log`.
+- Completed Claude scheduler terminal was closed; its uncommitted submission
+  and report are preserved. Existing OpenCode live-tuning worker was asked to
+  finish its current check, write its report and idle. New tasks use Luna.
+- Immediate judicial phase decision remains pending with the user; no phase
+  change or v1 freeze is authorized by this checkpoint. G07 remains RUNNING.
+
 ## Implementation continuation — 2026-10-28
 
 G07 is still RUNNING. G17 and simul-tick are not accepted or implemented by
