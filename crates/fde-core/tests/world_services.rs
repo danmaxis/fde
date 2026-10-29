@@ -546,6 +546,22 @@ fn facility_owner_and_action_kind_tampering_are_rejected_on_ingress() {
     let mut erased = serde_json::to_value(&world).unwrap();
     erased["service_store"] = serde_json::Value::Null;
     assert!(serde_json::from_value::<World>(erased).is_err());
+    let mut dropped = serde_json::to_value(&world).unwrap();
+    dropped["service_store"]["definitions"] = serde_json::json!([]);
+    dropped["service_store"]["bindings"] = serde_json::json!([]);
+    assert!(serde_json::from_value::<World>(dropped).is_err());
+}
+
+#[test]
+fn ingress_rejects_forged_claim_start_and_event_action_provenance() {
+    let mut world = fixture();
+    world.start_action(PersonId(1), 10).unwrap();
+    let mut forged_start = serde_json::to_value(&world).unwrap();
+    forged_start["service_store"]["claims"]["1"]["started_at"] = serde_json::json!(1);
+    assert!(serde_json::from_value::<World>(forged_start).is_err());
+    let mut forged_event = serde_json::to_value(&world).unwrap();
+    forged_event["service_store"]["events"][0]["action_id"] = serde_json::json!(11);
+    assert!(serde_json::from_value::<World>(forged_event).is_err());
 }
 
 #[test]
