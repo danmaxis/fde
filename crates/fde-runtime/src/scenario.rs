@@ -19,6 +19,7 @@ use fde_types::{LocationId, OfficeId, OrganizationId, PersonId, Quantity, Resour
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::budget::laboratory_default_events;
 use crate::{MaintenanceSchedule, ProductionSchedule, RuntimeConfig, RuntimeError, SCHEMA_VERSION};
 
 /// Stable factions and cast of the integrated FDE-15 fixture. They are fixed
@@ -334,12 +335,7 @@ impl Scenario {
         )?;
         let generated_actors = rebuilt.config.actors.clone();
         let generated_budget = rebuilt.config.max_events;
-        let original_default_budget = options
-            .population
-            .checked_mul(240)
-            .and_then(|n| n.checked_mul(8))
-            .and_then(|n| n.checked_add(100_000))
-            .ok_or(RuntimeError::InvalidScenario)?;
+        let original_default_budget = laboratory_default_events(options.population)?;
         rebuilt.config = self.config.clone();
         rebuilt.actor_selection_explicit = self.explicit_actor_selection();
         rebuilt.config.actors = if rebuilt.actor_selection_explicit {
@@ -469,12 +465,7 @@ impl Scenario {
             .ok_or(RuntimeError::InvalidScenario)?;
         // A finite diagnostic/audit budget, scaled for the required 240-tick
         // laboratory experiment. Exhaustion still stops explicitly.
-        let max_events = options
-            .population
-            .checked_mul(240)
-            .and_then(|n| n.checked_mul(8))
-            .and_then(|n| n.checked_add(100_000))
-            .ok_or(RuntimeError::InvalidScenario)?;
+        let max_events = laboratory_default_events(options.population)?;
         let quantity = |n| Quantity::from_scaled(n).ok_or(RuntimeError::InvalidScenario);
         let org = OrganizationId(1);
         let credits = ResourceId(1);
@@ -834,12 +825,7 @@ impl Scenario {
             .ok()
             .and_then(|n| n.checked_mul(100_000))
             .ok_or(RuntimeError::InvalidScenario)?;
-        let max_events = options
-            .population
-            .checked_mul(240)
-            .and_then(|n| n.checked_mul(8))
-            .and_then(|n| n.checked_add(100_000))
-            .ok_or(RuntimeError::InvalidScenario)?;
+        let max_events = laboratory_default_events(options.population)?;
         let quantity = |n| Quantity::from_scaled(n).ok_or(RuntimeError::InvalidScenario);
         let credits = ResourceId(1);
         let food = ResourceId(2);
