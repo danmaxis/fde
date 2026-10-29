@@ -36,6 +36,7 @@ mod operations;
 mod production;
 mod rules;
 mod runtime;
+mod services;
 mod social;
 mod split;
 use actions::PendingAction;
@@ -86,6 +87,10 @@ pub use production::{
     ProductionInput, ProductionOutcome, ProductionReceipt,
 };
 pub use rules::RulesSnapshot;
+pub use services::{
+    ServiceAssessment, ServiceAvailability, ServiceBinding, ServiceCapacity, ServiceDefinition,
+    ServiceId, ServiceStaffing, ServiceUnavailableReason,
+};
 pub use social::{SocialCommand, SocialInput, SocialReceipt, SocialState};
 pub use split::{
     DowngradeGroup, FormationEvidence, OrganizationSplitRequest, SplitDenial, SplitHoldings,
@@ -153,6 +158,8 @@ pub struct World {
     /// Derived admission index; reconstructed from receipts, never serialized.
     #[serde(skip)]
     last_action_settlement: BTreeMap<PersonId, Tick>,
+    #[serde(skip)]
+    service_history_validated: bool,
     next_transaction: u64,
     status: StatusStore,
     cases: cases::PrivateWorldCaseState,
@@ -174,6 +181,8 @@ pub struct World {
     offer_journal: offers::OfferStore,
     departure_journal: departure::DepartureStore,
     social_journal: social::SocialStore,
+    #[serde(default, skip_serializing_if = "services::ServiceStore::is_empty")]
+    service_store: services::ServiceStore,
 }
 
 #[derive(Deserialize)]
@@ -229,6 +238,14 @@ struct WorldWire {
     departure_journal: Option<departure::DepartureStore>,
     #[serde(default, deserialize_with = "explicit_social_journal")]
     social_journal: Option<social::SocialStore>,
+    #[serde(default, deserialize_with = "explicit_service_store")]
+    service_store: Option<services::ServiceStore>,
+}
+
+fn explicit_service_store<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<services::ServiceStore>, D::Error> {
+    services::ServiceStore::deserialize(deserializer).map(Some)
 }
 
 fn explicit_social_journal<'de, D: Deserializer<'de>>(
@@ -472,6 +489,7 @@ impl<'de> Deserialize<'de> for World {
             pending: wire.pending,
             receipts: wire.receipts,
             last_action_settlement: BTreeMap::new(),
+            service_history_validated: false,
             next_transaction: wire.next_transaction,
             status: wire.status,
             cases: wire.cases,
@@ -493,6 +511,7 @@ impl<'de> Deserialize<'de> for World {
             offer_journal,
             departure_journal,
             social_journal,
+            service_store: wire.service_store.unwrap_or_default(),
         };
         if world.schema_version == 1 {
             world
@@ -533,6 +552,7 @@ impl<'de> Deserialize<'de> for World {
                 .or_insert(receipt.settled_at);
         }
         world.validate().map_err(serde::de::Error::custom)?;
+        world.service_history_validated = true;
         Ok(world)
     }
 }
@@ -605,6 +625,7 @@ impl World {
             pending: BTreeMap::new(),
             receipts: Vec::new(),
             last_action_settlement: BTreeMap::new(),
+            service_history_validated: true,
             next_transaction: 1,
             status: StatusStore::default(),
             cases: cases::PrivateWorldCaseState::default(),
@@ -626,6 +647,7 @@ impl World {
             offer_journal,
             departure_journal,
             social_journal,
+            service_store: services::ServiceStore::default(),
         };
         world.refresh_resources()?;
         world.initialize_case_authority_history()?;
@@ -656,6 +678,7 @@ impl World {
             .validate()
             .map_err(|_| WorldError::InvalidJustice)?;
         self.validate_asset_registry()?;
+        self.validate_services()?;
         self.actions
             .validate()
             .map_err(|_| WorldError::InvalidConfiguration)?;

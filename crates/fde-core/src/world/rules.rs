@@ -2,7 +2,10 @@
 //! actions were agreed.
 use serde::{Deserialize, Serialize};
 
-use super::{ActionBinding, ActorBinding, LifecyclePolicy, OperationalConfig, World, WorldError};
+use super::{
+    ActionBinding, ActorBinding, LifecyclePolicy, OperationalConfig, ServiceBinding,
+    ServiceDefinition, World, WorldError,
+};
 use crate::{
     economy::AccountOwner,
     people::{ActionTemplateConfig, DecisionConfig},
@@ -24,6 +27,10 @@ pub struct RulesSnapshot {
     pub existing_internal_group_ids: std::collections::BTreeSet<u64>,
     #[serde(default)]
     pub operations: OperationalConfig,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub service_definitions: Vec<ServiceDefinition>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub service_bindings: Vec<ServiceBinding>,
 }
 
 // A typed wire preserves JSON's numeric-ID map-key decoding; flattening an
@@ -43,6 +50,10 @@ struct RulesSnapshotWire {
     existing_internal_group_ids: Option<std::collections::BTreeSet<u64>>,
     #[serde(default)]
     operations: OperationalConfig,
+    #[serde(default)]
+    service_definitions: Vec<ServiceDefinition>,
+    #[serde(default)]
+    service_bindings: Vec<ServiceBinding>,
 }
 
 pub(super) fn deserialize_rules_history<'de, D: serde::Deserializer<'de>>(
@@ -65,6 +76,8 @@ pub(super) fn deserialize_rules_history<'de, D: serde::Deserializer<'de>>(
                 lifecycle_policy: record.lifecycle_policy,
                 existing_internal_group_ids: std::collections::BTreeSet::new(),
                 operations: record.operations,
+                service_definitions: record.service_definitions,
+                service_bindings: record.service_bindings,
             },
         })
         .collect())
@@ -97,6 +110,8 @@ impl World {
                 .copied()
                 .collect(),
             operations: self.operations.clone(),
+            service_definitions: self.service_store.definitions.clone(),
+            service_bindings: self.service_store.bindings.clone(),
         };
         if let Some(last) = self.rules_history.last()
             && snapshot.revision <= last.revision
@@ -159,11 +174,13 @@ impl World {
                     || last.bindings != self.bindings
                     || last.lifecycle_policy != self.lifecycle_policy
                     || last.operations != self.operations
+                    || last.service_definitions != self.service_store.definitions
+                    || last.service_bindings != self.service_store.bindings
             })
         {
             return Err(WorldError::InvalidConfiguration);
         }
-        for snapshot in &self.rules_history {
+        for (snapshot_index, snapshot) in self.rules_history.iter().enumerate() {
             snapshot
                 .actions
                 .validate()
@@ -174,6 +191,123 @@ impl World {
                 .map_err(|_| WorldError::InvalidConfiguration)?;
             snapshot.lifecycle_policy.validate()?;
             snapshot.operations.validate_structure()?;
+            let previous = snapshot_index
+                .checked_sub(1)
+                .map(|index| &self.rules_history[index]);
+            if snapshot
+                .service_definitions
+                .windows(2)
+                .any(|w| w[0].id >= w[1].id)
+                || snapshot
+                    .service_bindings
+                    .windows(2)
+                    .any(|w| (w[0].actor, w[0].action_id) >= (w[1].actor, w[1].action_id))
+                || previous.is_some_and(|old| {
+                    !old.service_definitions.is_empty()
+                        && (old.service_definitions != snapshot.service_definitions
+                            || old.service_bindings != snapshot.service_bindings)
+                })
+            {
+                return Err(WorldError::InvalidConfiguration);
+            }
+            for service in &snapshot.service_definitions {
+                let Some(asset) = self.assets.asset(&service.facility) else {
+                    return Err(WorldError::InvalidReference);
+                };
+                if service.version != 1
+                    || service.id.0 == 0
+                    || service.capacity.concurrent == 0
+                    || service.capacity.per_tick == 0
+                    || service.allowed_action_ids.is_empty()
+                    || service.allowed_action_ids.windows(2).any(|w| w[0] >= w[1])
+                    || service.allowed_action_kinds.is_empty()
+                    || service
+                        .allowed_action_kinds
+                        .windows(2)
+                        .any(|w| w[0] >= w[1])
+                    || service
+                        .staffing
+                        .eligible_staff
+                        .windows(2)
+                        .any(|w| w[0] >= w[1])
+                    || usize::from(service.staffing.minimum) > service.staffing.eligible_staff.len()
+                    || !self.institutions.organizations.contains_key(&service.owner)
+                    || asset.description().type_name != "facility"
+                    || asset
+                        .description()
+                        .metadata
+                        .get("facility_kind")
+                        .and_then(serde_json::Value::as_str)
+                        .is_none_or(|kind| kind.trim().is_empty())
+                    || !asset.history().iter().any(|ownership| {
+                        ownership.owner == service.owner && ownership.tick <= snapshot.captured_at
+                    })
+                    || !snapshot
+                        .operations
+                        .asset_roles
+                        .iter()
+                        .any(|(id, role, capacity)| {
+                            id == &service.facility
+                                && *role == super::AssetRole::Facility
+                                && *capacity > 0
+                        })
+                {
+                    return Err(WorldError::InvalidConfiguration);
+                }
+                for action_id in &service.allowed_action_ids {
+                    let template = snapshot
+                        .actions
+                        .templates
+                        .iter()
+                        .find(|template| template.action_id == *action_id)
+                        .ok_or(WorldError::InvalidBinding)?;
+                    if !service.allowed_action_kinds.contains(&template.kind) {
+                        return Err(WorldError::InvalidConfiguration);
+                    }
+                }
+            }
+            for binding in &snapshot.service_bindings {
+                let Some(service) = snapshot
+                    .service_definitions
+                    .iter()
+                    .find(|service| service.id == binding.service_id)
+                else {
+                    return Err(WorldError::InvalidBinding);
+                };
+                if binding.version != 1
+                    || !snapshot.actors.contains_key(&binding.actor)
+                    || !service.allowed_action_ids.contains(&binding.action_id)
+                    || !snapshot.bindings.iter().any(|action| {
+                        action.actor == binding.actor && action.action_id == binding.action_id
+                    })
+                {
+                    return Err(WorldError::InvalidBinding);
+                }
+            }
+            if previous.is_none_or(|old| old.service_definitions.is_empty())
+                && !snapshot.service_definitions.is_empty()
+            {
+                let mut claimed_capacity =
+                    std::collections::BTreeMap::<&crate::assets::AssetId, u32>::new();
+                for service in &snapshot.service_definitions {
+                    let total = claimed_capacity.entry(&service.facility).or_default();
+                    *total = total
+                        .checked_add(service.capacity.concurrent)
+                        .ok_or(WorldError::Overflow)?;
+                }
+                for (facility, required) in claimed_capacity {
+                    let declared = snapshot
+                        .operations
+                        .asset_roles
+                        .iter()
+                        .find(|(id, role, _)| id == facility && *role == super::AssetRole::Facility)
+                        .map(|(_, _, capacity)| *capacity)
+                        .ok_or(WorldError::InvalidReference)?;
+                    if required > declared {
+                        return Err(WorldError::InvalidConfiguration);
+                    }
+                }
+            }
             if snapshot.captured_at > self.tick
                 || snapshot
                     .existing_internal_group_ids
