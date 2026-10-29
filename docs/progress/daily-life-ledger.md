@@ -289,6 +289,16 @@ Long characterization reached700ticks: satiety minimum fell26by500 and0by600;
 the other five need minima stayed unchanged. This is beyond the declared240
 horizon and must be reported honestly with final stocks/blocked causes. Do not
 claim1000tick sustainability. Stage2 remains gated afterG17.
+Fresh final acceptance at14fdb41 settled succeeded: independent41focused tests
+PASS and no reproducible blocker, F1-F6 closed. Report archived in
+`docs/handoffs/2026-10-29-worker-daily-life-final-acceptance.md` (`442a4f5`).
+Its agent was released; only the verified unused default shell remains, and
+guarded worktree removal follows this ledger checkpoint. No worker task remains
+active; earlier partial/failed outcomes remain recorded honestly. Root full
+verification session52893 and long characterization71286 are still running.
+To meet the review's exact-revision gate, root also started final release daily
+suite (including240) at corrected source14fdb41, session71501, log
+`/tmp/fde-daily-final-release-240.log`. No further semantic source changes planned.
 
 Process/ack inbox, review core prerequisite and merge after real tests, then
 allow runtime worker to consume that commit. Review/merge UI independently.
