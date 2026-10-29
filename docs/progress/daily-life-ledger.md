@@ -17,6 +17,20 @@ Run `run_3de5a8e19710`, coordinator
 | daily-life-activity-ui | OpenCode Go DeepSeek v4.1 Flash | task_0696fdfffa7e / ctx_62df93eff95a | replay model/components/tests, optional new smoke/script entry |
 | daily-life-services-core | Codex gpt-6-luna | task_20034fd61115 / ctx_08af3ea11b67 | core world.rs/actions.rs/new services.rs/new tests, narrow operations occupancy hook |
 
+Core scope was explicitly extended to `world/rules.rs` for immutable service
+definitions/bindings in rule history and ingress validation. Dynamic legitimate
+asset ownership changes should make a stale declaration unavailable, not make
+unrelated otherwise-valid lifecycle transactions permanently invalid. Bootstrap
+still requires matching current ownership/site/Facility role. Historical claims
+must retain actual intent/revision provenance. No unassigned subsystem edits.
+
+Coordinator also owns new `runtime/tests/daily_life_characterization.rs`, an
+explicit ignored-by-default 1000-tick release characterization, which must be
+run explicitly and report need minima, completed actions, blocked outcomes and
+ledger work. Daily life must have a declared finite production/maintenance
+operating horizon, rather than remove scheduled production to hide shortages.
+This target currently awaits DailyLife enum/core prerequisite; no GREEN yet.
+
 Runtime/UI branch from committed plan `10d884e`; core branch from committed
 test-first host requirements `d5d9ae2`. Main has three pending host source edits
 and formatting of the new tests; they reference DailyLife which is not merged
