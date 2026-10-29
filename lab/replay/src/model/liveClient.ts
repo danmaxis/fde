@@ -1,6 +1,6 @@
 import { boundedInteger, BrowserProfile, isRecord, parseLiveSnapshot, safeCount, type LiveSnapshot } from './live'
 import {
-  isLabKind, summarizeHostPayload, validateHostPayload,
+  LAB_KINDS, isLabKind, summarizeHostPayload, validateHostPayload,
   type CommandKind, type HostCommandRecord, type HostPayload,
 } from './hostCommands'
 import { summarizeTuning, validTuningValue } from './tuning'
@@ -220,7 +220,8 @@ export class LiveClient {
     if (action === 'step' && (this.snapshot.running || !boundedInteger(fields.ticks, 1, 100))) throw new Error('Step requires paused state and 1–100 integer ticks')
     if (action === 'reset' && !boundedInteger(fields.seed, 0, 0xffff_ffff)) throw new Error('Seed must be an integer in 0–4294967295')
     if (action === 'reset' && keys.includes('population') && !boundedInteger(fields.population, 1, Number.MAX_SAFE_INTEGER)) throw new Error('Population must be a positive safe integer')
-    if (action === 'reset' && keys.includes('kind') && !isLabKind(fields.kind)) throw new Error('Laboratory kind must be standard, fuel_shortage or fde15')
+    if (action === 'reset' && keys.includes('kind') && !isLabKind(fields.kind))
+      throw new Error(`Laboratory kind must be one of ${LAB_KINDS.join(', ')}`)
     if (action === 'speed' && !boundedInteger(fields.ticks_per_second, 1, 20)) throw new Error('Speed must be an integer in 1–20 ticks/s')
     if (action === 'profiler' && typeof fields.enabled !== 'boolean') throw new Error('Profiler enabled must be boolean')
     await this.send(action, fields)

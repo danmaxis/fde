@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import {
-  contractPayload, injectPayload, justicePayload, parseContractInput, parseJusticeInput,
-  parseRouteObservation, resolveHostCommands, routePayload, startTravelPayload, statusPayload,
-  summarizeHostPayload,
+  LAB_KINDS, contractPayload, injectPayload, isLabKind, justicePayload, parseContractInput,
+  parseJusticeInput, parseRouteObservation, resolveHostCommands, routePayload, startTravelPayload,
+  statusPayload, summarizeHostPayload,
 } from './hostCommands'
 import { LiveClient } from './liveClient'
 import { parseWholeUnits } from './quantity'
@@ -114,6 +114,18 @@ describe('host command wire format', () => {
     expect(postBody(fetcher)).toBe(`{${envelope('r1')},"seed":7,"population":8,"kind":"fde15"}`)
     await client.act('reset', { seed: 7 })
     expect(postBody(fetcher, 2)).not.toContain('kind')
+    client.dispose()
+  })
+
+  it('advertises the exact daily_life spelling and forwards it unchanged', async () => {
+    expect(LAB_KINDS).toContain('daily_life')
+    expect(isLabKind('daily_life')).toBe(true)
+    expect(isLabKind('daily-life')).toBe(false)
+    expect(isLabKind('Daily_Life')).toBe(false)
+
+    const { client, fetcher } = await ready(respond(snapshot(0, 'e4')), respond(snapshot(0, 'e5')))
+    await client.act('reset', { seed: 11, population: 30, kind: 'daily_life' })
+    expect(postBody(fetcher)).toBe(`{${envelope('r1')},"seed":11,"population":30,"kind":"daily_life"}`)
     client.dispose()
   })
 
