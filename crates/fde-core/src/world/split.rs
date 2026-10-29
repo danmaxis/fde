@@ -883,6 +883,7 @@ impl World {
                     &known,
                 )
                 .map_err(|_| WorldError::InvalidReference)?;
+            world.suspend_services_for_moved_facilities(&holdings.assets)?;
 
             world
                 .institutions
