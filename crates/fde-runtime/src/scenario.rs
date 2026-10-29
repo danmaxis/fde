@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 
 use fde_core::{
-    economy::{AccountId, AccountOwner, Economy, OpeningAccount, OpeningStock, StockLocation},
+    economy::{
+        AccountId, AccountOwner, Economy, OpeningAccount, OpeningStock, RouteSummary, StockLocation,
+    },
     institutions::{Eligibility, GovernancePolicy, Institutions, Office, Organization},
     justice::{AuthorityGrant, Competency, Justice, LegalProfile},
     people::{
@@ -12,7 +14,8 @@ use fde_core::{
     resources::{Catalogue, ProductionAuthority, ResourceDefinition},
     world::{
         ActionBinding, ActorBinding, ContractCommand, ContractInput, CurrentPosition,
-        ProductionAvailability, Provision, RelocationObservation, World,
+        ProductionAvailability, Provision, RelocationObservation, RouteAvailability, RouteEvidence,
+        RouteObservation, World,
     },
 };
 use fde_types::{LocationId, OfficeId, OrganizationId, PersonId, Quantity, ResourceId, Tick};
@@ -38,6 +41,15 @@ const FDE15_JUDGE_OFFICE: OfficeId = OfficeId(2);
 /// judge and at least one independent.
 const FDE15_MIN_POPULATION: usize = 5;
 const FDE15_JURISDICTION: &str = "district";
+/// Stable logical sites of the connected FDE-15 form. They are canonical
+/// domain identities, not tile coordinates: the addon map projects them.
+const FDE15_GENERATOR_SITE: LocationId = LocationId(1);
+const FDE15_MARKET_SITE: LocationId = LocationId(2);
+const FDE15_COURT_SITE: LocationId = LocationId(3);
+/// Finite, checked route/evidence expiry of the connected form. It covers the
+/// declared 10_000-tick execution horizon and stays a JavaScript-safe integer
+/// (the browser snapshot parser refuses precision-losing numbers).
+const FDE15_ROUTE_EXPIRY: u64 = 100_000;
 /// Absolute scarcity stock: three generator runs of fuel, one overhaul and
 /// change of spare parts, and the opening power that funds the first
 /// contracted period.
@@ -124,7 +136,7 @@ impl LaboratoryKind {
 
     /// Only kinds whose builder places people and the market in a host space.
     pub fn supports_space(self) -> bool {
-        !matches!(self, Self::Fde15)
+        true
     }
 }
 
@@ -217,9 +229,14 @@ impl Scenario {
                     return Err(RuntimeError::InvalidScenario);
                 }
             }
+            let market_account_index = if self.laboratory_kind == LaboratoryKind::Fde15 {
+                1
+            } else {
+                0
+            };
             let market = self
                 .accounts
-                .first()
+                .get(market_account_index)
                 .and_then(|id| self.world.economy().accounts.get(id));
             if market.is_none_or(|account| {
                 account.location != space.market.map(|id| StockLocation(id.0))
@@ -282,7 +299,7 @@ impl Scenario {
         match kind {
             LaboratoryKind::Standard => Self::build_laboratory(seed, options, space, false),
             LaboratoryKind::FuelShortage => Self::build_laboratory(seed, options, space, true),
-            LaboratoryKind::Fde15 => Self::build_fde15_laboratory(seed, options),
+            LaboratoryKind::Fde15 => Self::build_fde15_laboratory(seed, options, space),
         }
     }
 
@@ -440,10 +457,19 @@ impl Scenario {
     /// The default laboratory, `fuel_shortage_laboratory` and the frozen
     /// 12-tick golden hash are untouched: this is a separate constructor.
     /// It is marked `LaboratoryKind::Fde15`: reseeding and resizing rebuild the
-    /// same fixture (population of at least five, no host space), and a smaller
-    /// population or a space is a typed `InvalidScenario`.
+    /// same fixture (population of at least five); the optional space supplies
+    /// host-resolved logical positions while the fixture owns its stable facility
+    /// locations.
     pub fn fde15_laboratory(seed: u64, options: LaboratoryOptions) -> Result<Self, RuntimeError> {
-        Self::build_fde15_laboratory(seed, options)
+        Self::build_fde15_laboratory(seed, options, None)
+    }
+
+    pub fn fde15_laboratory_with_space(
+        seed: u64,
+        options: LaboratoryOptions,
+        space: LaboratorySpace,
+    ) -> Result<Self, RuntimeError> {
+        Self::build_fde15_laboratory(seed, options, Some(space))
     }
 
     fn build_laboratory(
@@ -815,9 +841,27 @@ impl Scenario {
     /// scratch because a World's organizations and accounts are immutable once
     /// constructed. See `fde15_laboratory` for the stable cast, the account
     /// layout and the economic contract that ties the shortage to real events.
-    fn build_fde15_laboratory(seed: u64, options: LaboratoryOptions) -> Result<Self, RuntimeError> {
+    fn build_fde15_laboratory(
+        seed: u64,
+        options: LaboratoryOptions,
+        space: Option<LaboratorySpace>,
+    ) -> Result<Self, RuntimeError> {
         if options.population < FDE15_MIN_POPULATION {
             return Err(RuntimeError::InvalidScenario);
+        }
+        if let Some(space) = &space {
+            space.validate(options.population)?;
+            // The connected fixture owns its three logical sites: a space that
+            // moves the market away from the market site, or invents a fourth
+            // place, would display facilities and identities at places the
+            // runtime economy does not declare.
+            if space.market != Some(FDE15_MARKET_SITE)
+                || space.locations.values().any(|site| {
+                    ![FDE15_GENERATOR_SITE, FDE15_MARKET_SITE, FDE15_COURT_SITE].contains(site)
+                })
+            {
+                return Err(RuntimeError::InvalidScenario);
+            }
         }
         let population =
             u64::try_from(options.population).map_err(|_| RuntimeError::InvalidScenario)?;
@@ -852,7 +896,9 @@ impl Scenario {
         let mut openings = vec![
             OpeningAccount {
                 owner: AccountOwner::Organization(FDE15_GENERATOR),
-                location: None,
+                location: space
+                    .as_ref()
+                    .map(|_| StockLocation(FDE15_GENERATOR_SITE.0)),
                 stock: vec![
                     OpeningStock {
                         resource: fuel,
@@ -873,7 +919,10 @@ impl Scenario {
             },
             OpeningAccount {
                 owner: AccountOwner::Organization(FDE15_MARKET),
-                location: None,
+                location: space
+                    .as_ref()
+                    .and_then(|space| space.market)
+                    .map(|location| StockLocation(location.0)),
                 stock: vec![
                     OpeningStock {
                         resource: credits,
@@ -889,7 +938,7 @@ impl Scenario {
             },
             OpeningAccount {
                 owner: AccountOwner::Organization(FDE15_COURT),
-                location: None,
+                location: space.as_ref().map(|_| StockLocation(FDE15_COURT_SITE.0)),
                 stock: vec![],
             },
         ];
@@ -917,7 +966,10 @@ impl Scenario {
             };
             openings.push(OpeningAccount {
                 owner: AccountOwner::Person(actor),
-                location: None,
+                location: space
+                    .as_ref()
+                    .and_then(|space| space.locations.get(&actor))
+                    .map(|location| StockLocation(location.0)),
                 stock: vec![
                     OpeningStock {
                         resource: credits,
@@ -933,6 +985,44 @@ impl Scenario {
             });
             people.insert(actor, person);
             actors.push(actor);
+        }
+        // A remote contract's customer escrow is owned by the market but must
+        // be co-located with the provider at the route origin (generator site).
+        // Its funds are an explicit finite opening stock, separate from the
+        // market's operating account at the market facility. Nothing is minted
+        // when the route is dispatched and paid.
+        let escrow_index = openings.len();
+        if space.is_some() {
+            openings.push(OpeningAccount {
+                owner: AccountOwner::Organization(FDE15_MARKET),
+                location: Some(StockLocation(FDE15_GENERATOR_SITE.0)),
+                stock: vec![OpeningStock {
+                    resource: credits,
+                    quantity: quantity(FDE15_POWER_WAGE * 2)?,
+                    cause: "finite market remote-contract escrow opening funds".into(),
+                }],
+            });
+            // Zero-stock travel wallets at the other logical sites let a person
+            // start a return trip from the site they visited. The bound home
+            // wallet remains the single action wallet and never moves; these
+            // accounts carry no stock and mint nothing.
+            if let Some(space) = &space {
+                for actor in 1..=population {
+                    let person = PersonId(actor);
+                    let Some(home) = space.locations.get(&person).copied() else {
+                        continue;
+                    };
+                    for site in [FDE15_GENERATOR_SITE, FDE15_MARKET_SITE, FDE15_COURT_SITE] {
+                        if site != home {
+                            openings.push(OpeningAccount {
+                                owner: AccountOwner::Person(person),
+                                location: Some(StockLocation(site.0)),
+                                stock: vec![],
+                            });
+                        }
+                    }
+                }
+            }
         }
         let (mut economy, accounts) = Economy::new(catalogue)
             .with_opening_accounts(openings)
@@ -1094,6 +1184,32 @@ impl Scenario {
             },
             DecisionConfig::default(),
         )?;
+        let mut world = if let Some(space) = &space {
+            world.with_initial_positions(
+                space
+                    .locations
+                    .iter()
+                    .map(|(&subject, &location)| RelocationObservation {
+                        input_id: format!("fde15:spawn:{}", subject.0),
+                        subject,
+                        observed_at: Tick::ZERO,
+                        position: CurrentPosition::KnownAt(location),
+                        source: space.source.clone(),
+                        proof: format!("{}:initial-location:{}", space.source, location.0),
+                    })
+                    .collect(),
+            )?
+        } else {
+            world
+        };
+        if space.is_some() {
+            // Canonical host observations, not geometry: the fixture declares
+            // the logical corridors between its three sites so a journey can
+            // start without a tile-derived path.
+            for observation in fde15_routes() {
+                world.apply_route_observation(observation)?;
+            }
+        }
         let mut actor_bindings = Vec::new();
         let mut action_bindings = Vec::new();
         for (offset, &actor) in actors.iter().enumerate() {
@@ -1138,12 +1254,36 @@ impl Scenario {
         // One recurring local supply contract between the two economic factions:
         // the directorate sells power, the market pays wages. The first period is
         // held at construction, so settlement is a real core contract input.
-        world.apply_contract(ContractInput {
-            input_id: "fde15:power-supply".into(),
-            observed_at: Tick::ZERO,
-            source: "scenario.fde15.v1".into(),
-            proof: "fde15:power-supply".into(),
-            command: ContractCommand::CreateLocal {
+        let power_contract_command = if space.is_some() {
+            ContractCommand::CreateRemote {
+                customer_by: AccountOwner::Organization(FDE15_MARKET),
+                provider_by: AccountOwner::Organization(FDE15_GENERATOR),
+                customer: market_account,
+                provider: generator_account,
+                escrow: accounts[escrow_index],
+                resource: power,
+                payment_resource: credits,
+                quantity_per_period: quantity(FDE15_POWER_PER_PERIOD)?,
+                wage_per_period: quantity(FDE15_POWER_WAGE)?,
+                period_ticks: FDE15_POWER_PERIOD_TICKS,
+                evidence: RouteEvidence {
+                    route: RouteSummary {
+                        locations: vec![
+                            StockLocation(FDE15_GENERATOR_SITE.0),
+                            StockLocation(FDE15_MARKET_SITE.0),
+                        ],
+                        duration: 1,
+                        capacity: quantity(FDE15_POWER_PER_PERIOD)?,
+                        risk: 0,
+                        maximum_accepted_risk: 0,
+                    },
+                    claims: vec![],
+                    availability: RouteAvailability::Open,
+                    expires_at: Tick::new(FDE15_ROUTE_EXPIRY),
+                },
+            }
+        } else {
+            ContractCommand::CreateLocal {
                 customer_by: AccountOwner::Organization(FDE15_MARKET),
                 provider_by: AccountOwner::Organization(FDE15_GENERATOR),
                 customer: market_account,
@@ -1153,7 +1293,14 @@ impl Scenario {
                 quantity_per_period: quantity(FDE15_POWER_PER_PERIOD)?,
                 wage_per_period: quantity(FDE15_POWER_WAGE)?,
                 period_ticks: FDE15_POWER_PERIOD_TICKS,
-            },
+            }
+        };
+        world.apply_contract(ContractInput {
+            input_id: "fde15:power-supply".into(),
+            observed_at: Tick::ZERO,
+            source: "scenario.fde15.v1".into(),
+            proof: "fde15:power-supply".into(),
+            command: power_contract_command,
         })?;
         let config = RuntimeConfig {
             version: 1,
@@ -1195,16 +1342,45 @@ impl Scenario {
                 every: 4,
             }],
         };
-        let assumptions = vec![
-            format!(
-                "{population} synthetic people; three factions by stable ID and independents; no native environment or map"
-            ),
+        // The connected form keeps the full automated cast. A person's bound
+        // wallet is a single physical store and does not travel with them, so a
+        // traveler is temporarily ineligible for autonomous action until it
+        // returns to the wallet's site; every other actor keeps deciding.
+        // The headless assumptions are byte-identical to the pre-connected
+        // fixture; only the connected form adds its spatial notes.
+        let mut assumptions = vec![
+            if space.is_some() {
+                format!(
+                    "{population} synthetic people; three factions by stable ID and independents; logical host space: generator 1, market 2, court 3 with declared corridors; geometry is an external addon"
+                )
+            } else {
+                format!(
+                    "{population} synthetic people; three factions by stable ID and independents; no native environment or map"
+                )
+            },
             "Absolute scarce fuel and spare parts; a generator recipe consumes fuel and a scheduled overhaul consumes spare parts".into(),
-            "One local power contract per four ticks links the directorate and the market; an unfundable next period is a real core failure".into(),
+            if space.is_some() {
+                "One routed remote power contract per four ticks runs from the directorate site to the market site; goods and payment move only when a host dispatches the period and the shipment arrives"
+            } else {
+                "One local power contract per four ticks links the directorate and the market; an unfundable next period is a real core failure"
+            }
+            .into(),
             "Finite opening food and market/personal credits; failure and recovery stay auditable events".into(),
             "A district court holds every legal competency for custody orders; the host resolves authority, evidence, verdict and confirmation".into(),
             "Seed strategy v1: SHA256 little-endian seed and person ID; initial needs 35..64".into(),
         ];
+        if space.is_some() {
+            assumptions.insert(
+                1,
+                "Automated actors act only where their bound wallet is: a journey temporarily makes the traveler unavailable for autonomous action, without moving stock; every other actor keeps deciding and scheduled work continues"
+                    .into(),
+            );
+            assumptions.insert(
+                2,
+                "Route and contract evidence expiries are finite (tick 100000), cover the 10000-tick execution horizon and remain JavaScript-safe snapshot numbers"
+                    .into(),
+            );
+        }
         let scenario = Self {
             schema_version: SCHEMA_VERSION,
             seed,
@@ -1214,11 +1390,43 @@ impl Scenario {
             assumptions,
             laboratory: true,
             laboratory_options: Some(options),
-            laboratory_space: None,
+            laboratory_space: space,
             actor_selection_explicit: false,
             laboratory_kind: LaboratoryKind::Fde15,
         };
         scenario.validate()?;
         Ok(scenario)
     }
+}
+
+/// Fixture-declared logical corridors of the connected FDE-15 form. Each is an
+/// ordered canonical `RouteObservation` at tick zero, exactly like a host
+/// observation: core only sees places, a duration, open status and provenance,
+/// never tiles or a rendered map. A host may refresh or block a corridor later.
+fn fde15_routes() -> Vec<RouteObservation> {
+    let corridors = [
+        ("generator-market", FDE15_GENERATOR_SITE, FDE15_MARKET_SITE),
+        ("market-generator", FDE15_MARKET_SITE, FDE15_GENERATOR_SITE),
+        ("market-court", FDE15_MARKET_SITE, FDE15_COURT_SITE),
+        ("court-market", FDE15_COURT_SITE, FDE15_MARKET_SITE),
+    ];
+    corridors
+        .into_iter()
+        .map(|(name, from, to)| RouteObservation {
+            input_id: format!("fde15:route:{name}"),
+            route_id: format!("fde15:corridor:{name}"),
+            from,
+            to,
+            path: vec![from, to],
+            duration: 1,
+            costs: vec![],
+            fees: vec![],
+            status: RouteAvailability::Open,
+            schema_version: 1,
+            observed_at: Tick::ZERO,
+            expires_at: Tick::new(FDE15_ROUTE_EXPIRY),
+            source: "scenario.fde15.routes.v1".into(),
+            proof: format!("scenario.fde15.routes.v1:{name}"),
+        })
+        .collect()
 }

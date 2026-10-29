@@ -55,6 +55,75 @@ fn generated_tiles_are_deterministic_and_do_not_mint_resource_stocks() {
 }
 
 #[test]
+fn connected_fde15_geometry_uses_runtime_places_and_named_facilities() {
+    let map = LabWorld::generate_fde15(1517, 8).unwrap();
+    assert_eq!(map, LabWorld::generate_fde15(1517, 8).unwrap());
+    assert_eq!((map.width, map.height, map.quadrant_size), (24, 24, 32));
+    assert_eq!(map.cells.len(), 24 * 24);
+    assert_eq!(map.source, "generated.v1");
+    assert_eq!(map.seed, Some(1517));
+    for (spawn, site) in map.spawns.iter().zip([1, 1, 2, 3, 2, 2, 2, 2]) {
+        assert_eq!(spawn.region, LocationId(site));
+        assert!(spawn.x < map.quadrant_size && spawn.y < map.quadrant_size);
+    }
+    let ids: Vec<_> = map.spawns.iter().map(|spawn| spawn.person.0).collect();
+    assert_eq!(ids, (1..=8).collect::<Vec<_>>(), "stable person identities");
+    assert_eq!(map.facilities.len(), 3);
+    let names: Vec<_> = map
+        .facilities
+        .iter()
+        .map(|facility| {
+            (
+                facility.id.as_str(),
+                facility.kind.as_str(),
+                facility.region.0,
+                facility.x,
+                facility.y,
+            )
+        })
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            ("generator-directorate", "generator", 1, 8, 8),
+            ("market-cooperative", "market", 2, 16, 16),
+            ("district-court", "court", 3, 24, 24),
+        ]
+    );
+    // The environment snapshot projects the same identities and facilities at
+    // the same logical regions; it mints no stock and no service capacity.
+    let snapshot = map.snapshot(Tick::new(1), 10).unwrap();
+    snapshot.validate().unwrap();
+    assert!(snapshot.stock_observations.is_none());
+    assert!(snapshot.service_capacities.is_none());
+    let locations = snapshot.locations.as_ref().unwrap();
+    assert_eq!(locations.len(), 8);
+    for spawn in &map.spawns {
+        match &locations[&spawn.person] {
+            Availability::Known { value, .. } => assert_eq!(*value, spawn.region),
+            other => panic!("spawn location must be known: {other:?}"),
+        }
+    }
+    let facilities = snapshot.facilities.as_ref().unwrap();
+    for (site, descriptor) in [
+        (1, "generator:generator-directorate"),
+        (2, "market:market-cooperative"),
+        (3, "court:district-court"),
+    ] {
+        let Availability::Known { value, .. } = &facilities[&LocationId(site)] else {
+            panic!("facility site {site} is known");
+        };
+        assert_eq!(value.len(), 1);
+        assert_eq!(value[0].descriptor, descriptor);
+        assert!(value[0].capacity.is_none(), "features never mint capacity");
+    }
+    assert_eq!(
+        map.snapshot(Tick::new(1), u64::MAX),
+        Err(LabWorldError::Overflow)
+    );
+}
+
+#[test]
 fn tiled_import_uses_declared_properties_and_stable_domain_ids() {
     let map = LabWorld::from_tiled_json(&tiled().to_string()).unwrap();
     assert_eq!(

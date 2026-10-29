@@ -10,9 +10,10 @@ use std::{
 
 use fde_profiler::ProfilerConfig;
 use fde_runtime::{
-    ExecutionLimits, InputRecord, LaboratoryKind, LaboratoryOptions, Runtime, Scenario,
+    ExecutionLimits, InputRecord, LaboratoryKind, LaboratoryOptions, LaboratorySpace, Runtime,
+    Scenario,
 };
-use fde_types::Tick;
+use fde_types::{LocationId, PersonId, Tick};
 use serde::{Deserialize, Serialize};
 
 const MAX_INPUT_BYTES: u64 = 128 * 1024 * 1024;
@@ -31,7 +32,7 @@ Options:
   --population <N>          Positive laboratory population (run only; default 30)
   --spatial                 Host-declared initial logical locations (run only)
   --laboratory-kind <KIND>  standard|fuel_shortage|fde15 (run only; default
-                            standard; scarcity kinds take no --spatial)
+                            standard; supports --spatial)
   --max-people <N>          Optional host population ceiling; no default ceiling
   --max-actors <N>          Optional host automated-actor ceiling
   --profile                 Export noncanonical runtime diagnostics on stdout
@@ -224,11 +225,6 @@ fn parse(args: Vec<OsString>) -> Result<Option<Options>, CliError> {
             ));
         }
     };
-    if kind != LaboratoryKind::Standard && flags.contains_key("--spatial") {
-        return Err(usage(
-            "--spatial is not supported by scarcity laboratory kinds",
-        ));
-    }
     let save = flags.get("--save").map(PathBuf::from);
     let ceiling = |flag: &str| {
         flags
@@ -301,6 +297,35 @@ fn create_output(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
         .and_then(|()| file.flush())
         .map_err(|e| CliError::Output(format!("{}: {e}", path.display())))
 }
+
+fn spatial_space(kind: LaboratoryKind, population: usize) -> Result<LaboratorySpace, CliError> {
+    let count = u64::try_from(population)
+        .map_err(|_| CliError::Validation("population does not fit a location map".into()))?;
+    let locations = (1..=count)
+        .map(|id| {
+            let location = if kind == LaboratoryKind::Fde15 {
+                match id {
+                    1 | 2 => 1,
+                    4 => 3,
+                    _ => 2,
+                }
+            } else {
+                1
+            };
+            (PersonId(id), LocationId(location))
+        })
+        .collect();
+    Ok(LaboratorySpace {
+        source: "generated.v1".into(),
+        market: Some(LocationId(if kind == LaboratoryKind::Fde15 {
+            2
+        } else {
+            1
+        })),
+        locations,
+    })
+}
+
 fn execute(options: Options) -> Result<(), CliError> {
     let replay = matches!(&options.source, Source::Replay(_));
     let mut runtime = match options.source {
@@ -309,11 +334,20 @@ fn execute(options: Options) -> Result<(), CliError> {
                 population: options.population,
             };
             let seed = u64::from(seed);
-            let scenario = match options.kind {
-                LaboratoryKind::FuelShortage => {
-                    Scenario::fuel_shortage_laboratory(seed, laboratory)
+            let scenario = if options.spatial {
+                Scenario::laboratory_of_kind(
+                    options.kind,
+                    seed,
+                    laboratory,
+                    Some(spatial_space(options.kind, options.population)?),
+                )
+            } else {
+                match options.kind {
+                    LaboratoryKind::FuelShortage => {
+                        Scenario::fuel_shortage_laboratory(seed, laboratory)
+                    }
+                    _ => Scenario::fde15_laboratory(seed, laboratory),
                 }
-                _ => Scenario::fde15_laboratory(seed, laboratory),
             }
             .map_err(|e| CliError::Runtime(e.to_string()))?;
             Runtime::new_with_limits(scenario, options.limits)

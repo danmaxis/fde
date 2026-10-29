@@ -55,9 +55,24 @@ impl RuntimeBackend {
         options: LaboratoryOptions,
         map: &LabWorld,
     ) -> Result<Scenario, BackendError> {
+        Self::scenario_for_kind(seed, options, LaboratoryKind::Standard, map)
+    }
+
+    pub fn scenario_for_kind(
+        seed: u64,
+        options: LaboratoryOptions,
+        kind: LaboratoryKind,
+        map: &LabWorld,
+    ) -> Result<Scenario, BackendError> {
         map.validate()
             .map_err(|_| BackendError::new("LAB_MAP_ERROR", "Invalid laboratory map"))?;
-        Scenario::laboratory_with_space(seed, options, Self::space_for_map(map))
+        if kind == LaboratoryKind::Fde15 && !is_connected_fde15_map(map) {
+            return Err(BackendError::new(
+                "LAB_MAP_MISMATCH",
+                "FDE-15 map must declare its generator, market and court at the fixture places",
+            ));
+        }
+        Scenario::laboratory_of_kind(kind, seed, options, Some(Self::space_for_map(map)))
             .map_err(runtime_error)
     }
     /// Builds a paused real runtime from an immutable validated scenario. The
@@ -74,6 +89,8 @@ impl RuntimeBackend {
         let mut runtime = Runtime::new_with_limits(scenario, limits).map_err(runtime_error)?;
         Self::configure_profiler(&mut runtime, false)?;
         let laboratory_map = if runtime.scenario().laboratory
+            && (runtime.scenario().laboratory_kind != LaboratoryKind::Fde15
+                || runtime.scenario().laboratory_space.is_some())
             && runtime
                 .scenario()
                 .laboratory_space
@@ -81,13 +98,17 @@ impl RuntimeBackend {
                 .is_none_or(|space| space.source == "generated.v1")
         {
             Some(
-                LabWorld::generate(runtime.scenario().seed, runtime.world().people().len())
-                    .map_err(|_| {
-                        BackendError::new(
-                            "LAB_MAP_ERROR",
-                            "Laboratory geometry could not be constructed",
-                        )
-                    })?,
+                generate_map(
+                    runtime.scenario().laboratory_kind,
+                    runtime.scenario().seed,
+                    runtime.world().people().len(),
+                )
+                .map_err(|_| {
+                    BackendError::new(
+                        "LAB_MAP_ERROR",
+                        "Laboratory geometry could not be constructed",
+                    )
+                })?,
             )
         } else {
             None
@@ -149,10 +170,65 @@ impl RuntimeBackend {
                 "Map spawn refers to an unknown World person",
             ));
         }
+        if self.runtime.scenario().laboratory_kind == LaboratoryKind::Fde15
+            && (!is_connected_fde15_map(&map)
+                || self.runtime.scenario().laboratory_space.as_ref()
+                    != Some(&Self::space_for_map(&map)))
+        {
+            return Err(BackendError::new(
+                "LAB_MAP_MISMATCH",
+                "FDE-15 map does not match its runtime logical places and facility identities",
+            ));
+        }
         self.imported_map = map.source == "tiled-json.v1";
         self.laboratory_map = Some(map);
         Ok(self)
     }
+}
+
+fn generate_map(
+    kind: LaboratoryKind,
+    seed: u64,
+    population: usize,
+) -> Result<LabWorld, fde_environment::laboratory::LabWorldError> {
+    if kind == LaboratoryKind::Fde15 {
+        LabWorld::generate_fde15(seed, population)
+    } else {
+        LabWorld::generate(seed, population)
+    }
+}
+
+fn is_connected_fde15_map(map: &LabWorld) -> bool {
+    map.width == 24
+        && map.height == 24
+        && map.quadrant_size == 32
+        && map.facilities.len() == 3
+        && map.facilities.iter().any(|facility| {
+            facility.id == "generator-directorate"
+                && facility.kind == "generator"
+                && facility.region.0 == 1
+                && (facility.x, facility.y) == (8, 8)
+        })
+        && map.facilities.iter().any(|facility| {
+            facility.id == "market-cooperative"
+                && facility.kind == "market"
+                && facility.region.0 == 2
+                && (facility.x, facility.y) == (16, 16)
+        })
+        && map.facilities.iter().any(|facility| {
+            facility.id == "district-court"
+                && facility.kind == "court"
+                && facility.region.0 == 3
+                && (facility.x, facility.y) == (24, 24)
+        })
+        && map.spawns.iter().all(|spawn| {
+            spawn.region.0
+                == match spawn.person.0 {
+                    1 | 2 => 1,
+                    4 => 3,
+                    _ => 2,
+                }
+        })
 }
 
 impl LabBackend for RuntimeBackend {
@@ -283,23 +359,45 @@ impl LabBackend for RuntimeBackend {
                     .validate_laboratory_population(count)
                     .map_err(runtime_error)?;
                 self.check_authored_people(count)?;
+                let target = kind.unwrap_or(self.runtime.scenario().laboratory_kind);
                 // Prepare the addon before the reset: failure cannot half-apply a
                 // control.
                 let map = if self.imported_map {
                     self.laboratory_map.clone()
                 } else {
-                    Some(LabWorld::generate(u64::from(seed), count).map_err(|_| {
+                    Some(generate_map(target, u64::from(seed), count).map_err(|_| {
                         BackendError::new(
                             "LAB_MAP_ERROR",
                             "Laboratory geometry could not be constructed",
                         )
                     })?)
                 };
-                // A spatial laboratory keeps its host space; a logical-only one
-                // stays logical-only. The runtime, not this host, decides whether
-                // the selected kind can carry that space (FDE-15 cannot), and it
-                // owns the epoch, the profiler window and the execution limits.
-                let space = if self.runtime.scenario().laboratory_space.is_some() {
+                // The connected FDE-15 form is only meaningful when its map
+                // declares the three faction facilities at the fixture's
+                // logical places; refuse a mismatched map before any reset.
+                if target == LaboratoryKind::Fde15 {
+                    let map = map.as_ref().ok_or_else(|| {
+                        BackendError::new(
+                            "LAB_MAP_MISMATCH",
+                            "Connected FDE-15 needs its declared map",
+                        )
+                    })?;
+                    if !is_connected_fde15_map(map) {
+                        return Err(BackendError::new(
+                            "LAB_MAP_MISMATCH",
+                            "FDE-15 map must declare its generator, market and court at the fixture places",
+                        ));
+                    }
+                }
+                // A spatial laboratory keeps its host space and a logical-only
+                // one stays logical-only, except that the connected FDE-15 kind
+                // is spatial by definition: switching to it always derives the
+                // space from the same map that will be displayed. The runtime,
+                // not this host, validates the selected kind's own place rules,
+                // and it owns the epoch, the profiler window and the limits.
+                let space = if target == LaboratoryKind::Fde15
+                    || self.runtime.scenario().laboratory_space.is_some()
+                {
                     Some(Self::space_for_map(map.as_ref().ok_or_else(|| {
                         BackendError::new(
                             "LAB_MAP_ERROR",
@@ -309,7 +407,6 @@ impl LabBackend for RuntimeBackend {
                 } else {
                     None
                 };
-                let target = kind.unwrap_or(self.runtime.scenario().laboratory_kind);
                 if target == self.runtime.scenario().laboratory_kind {
                     // A same-kind reset keeps its exact previous behaviour.
                     match (population, space) {
