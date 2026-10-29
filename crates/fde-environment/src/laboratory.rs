@@ -192,6 +192,50 @@ impl LabWorld {
         Ok(map)
     }
 
+    /// Connected FDE-15 geometry. Logical region IDs are stable fixture
+    /// identities: generator 1, market 2, court 3. These labels and coordinates
+    /// project existing runtime entities; they do not create stocks or routes.
+    pub fn generate_fde15(seed: u64, population: usize) -> Result<Self, LabWorldError> {
+        let mut map = Self::generate(seed, population)?;
+        map.cells[0] = Terrain::Urban;
+        map.cells[1] = Terrain::Urban;
+        map.cells[2] = Terrain::Urban;
+        for spawn in &mut map.spawns {
+            spawn.region = match spawn.person.0 {
+                1 | 2 => LocationId(1),
+                4 => LocationId(3),
+                _ => LocationId(2),
+            };
+            spawn.x = 4 + ((spawn.person.0 - 1) % 24) as u32;
+            spawn.y = 4 + (((spawn.person.0 - 1) / 24) % 24) as u32;
+        }
+        map.facilities = vec![
+            FacilityPlacement {
+                id: "generator-directorate".into(),
+                kind: "generator".into(),
+                region: LocationId(1),
+                x: 8,
+                y: 8,
+            },
+            FacilityPlacement {
+                id: "market-cooperative".into(),
+                kind: "market".into(),
+                region: LocationId(2),
+                x: 16,
+                y: 16,
+            },
+            FacilityPlacement {
+                id: "district-court".into(),
+                kind: "court".into(),
+                region: LocationId(3),
+                x: 24,
+                y: 24,
+            },
+        ];
+        map.validate()?;
+        Ok(map)
+    }
+
     /// Convert finite orthogonal, embedded-tileset Tiled JSON. Missing semantic
     /// properties are errors; terrain is never inferred from a color or image.
     pub fn from_tiled_json(json: &str) -> Result<Self, LabWorldError> {

@@ -258,6 +258,213 @@ fn imported_geometry_preserves_authored_data_across_seed_reset() {
     );
 }
 
+#[test]
+fn connected_fde15_backend_keeps_places_facilities_and_identities_across_resets() {
+    use fde_environment::laboratory::LabWorld;
+    use fde_runtime::{LaboratoryKind, LaboratoryOptions};
+    let map = LabWorld::generate_fde15(1517, 8).unwrap();
+    let scenario = RuntimeBackend::scenario_for_kind(
+        1517,
+        LaboratoryOptions { population: 8 },
+        LaboratoryKind::Fde15,
+        &map,
+    )
+    .unwrap();
+    assert_eq!(
+        scenario.laboratory_space,
+        Some(RuntimeBackend::space_for_map(&map))
+    );
+    let expected = Runtime::new(scenario.clone()).unwrap();
+    let mut backend = RuntimeBackend::new(scenario)
+        .unwrap()
+        .with_lab_world(map.clone())
+        .unwrap();
+    let snapshot = backend.snapshot().unwrap();
+    assert_eq!(snapshot.state_hash, expected.state_hash().unwrap());
+    assert_js_safe(&serde_json::to_value(&snapshot).unwrap());
+    assert_eq!(snapshot.scenario["id"], "laboratory-fde15");
+    assert_eq!(
+        snapshot.scenario["map_authority"],
+        "synthetic-logical-locations"
+    );
+    assert_eq!(
+        snapshot.scenario["map"],
+        serde_json::to_value(&map).unwrap()
+    );
+    for spawn in &map.spawns {
+        assert_eq!(
+            snapshot.world["movement"]["positions"][spawn.person.0.to_string()]["known_at"],
+            spawn.region.0,
+            "person {} displays at its runtime region",
+            spawn.person.0
+        );
+    }
+    assert_eq!(
+        snapshot.world["economy"]["accounts"][scenario_account(&expected, 1).to_string()]["location"],
+        2,
+        "the market account is at the market facility region"
+    );
+    assert_eq!(
+        snapshot.world["economy"]["accounts"][scenario_account(&expected, 0).to_string()]["location"],
+        1
+    );
+    assert_eq!(
+        snapshot.world["economy"]["accounts"][scenario_account(&expected, 2).to_string()]["location"],
+        3
+    );
+    assert_eq!(map.facilities.len(), 3);
+
+    // A same-kind reset regenerates the connected map for the new seed and
+    // population, and the runtime takes the same logical places from it.
+    backend
+        .apply_control(Control::Reset {
+            seed: 99,
+            population: Some(10),
+            kind: None,
+        })
+        .unwrap();
+    let reset = backend.snapshot().unwrap();
+    assert_js_safe(&serde_json::to_value(&reset).unwrap());
+    assert_eq!(reset.scenario["map"]["seed"], 99);
+    assert_eq!(
+        reset.scenario["map"]["spawns"].as_array().unwrap().len(),
+        10
+    );
+    assert_eq!(
+        reset.scenario["map"]["facilities"],
+        serde_json::to_value(&LabWorld::generate_fde15(99, 10).unwrap().facilities).unwrap()
+    );
+    assert_eq!(
+        reset.world["movement"]["positions"]["10"]["known_at"], 2,
+        "a resized person keeps the map's declared region"
+    );
+    assert_eq!(
+        reset.world["economy"]["accounts"][scenario_account(&expected, 1).to_string()]["location"],
+        2
+    );
+    assert!(reset.world["movement"]["routes"]["fde15:corridor:generator-market"].is_object());
+}
+
+#[test]
+fn switching_a_logical_laboratory_to_fde15_derives_the_connected_space() {
+    use fde_runtime::{LaboratoryKind, LaboratoryOptions};
+    let mut backend = RuntimeBackend::new(
+        Scenario::laboratory_with_options(5, LaboratoryOptions { population: 5 }).unwrap(),
+    )
+    .unwrap();
+    backend
+        .apply_control(Control::Reset {
+            seed: 6,
+            population: Some(8),
+            kind: Some(LaboratoryKind::Fde15),
+        })
+        .unwrap();
+    let snapshot = backend.snapshot().unwrap();
+    assert_eq!(snapshot.scenario["id"], "laboratory-fde15");
+    assert_eq!(
+        snapshot.scenario["map_authority"],
+        "synthetic-logical-locations"
+    );
+    assert_eq!(
+        snapshot.scenario["map"]["facilities"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(snapshot.world["movement"]["positions"]["4"]["known_at"], 3);
+    assert_eq!(
+        snapshot.world["movement"]["routes"]["fde15:corridor:market-court"]["to"],
+        3
+    );
+}
+
+#[test]
+fn a_foreign_connected_map_is_refused_without_mutating_the_backend() {
+    use fde_environment::laboratory::LabWorld;
+    use fde_runtime::{LaboratoryKind, LaboratoryOptions};
+    let map = LabWorld::generate_fde15(1517, 8).unwrap();
+    let scenario = RuntimeBackend::scenario_for_kind(
+        1517,
+        LaboratoryOptions { population: 8 },
+        LaboratoryKind::Fde15,
+        &map,
+    )
+    .unwrap();
+    let backend = RuntimeBackend::new(scenario)
+        .unwrap()
+        .with_lab_world(map.clone())
+        .unwrap();
+    let before = serde_json::to_value(backend.snapshot().unwrap()).unwrap();
+    let mut foreign = map.clone();
+    // A map that calls another facility the directorate must not be accepted
+    // as the connected fixture.
+    foreign.facilities[0].kind = "market".into();
+    assert_eq!(
+        RuntimeBackend::scenario_for_kind(
+            1517,
+            LaboratoryOptions { population: 8 },
+            LaboratoryKind::Fde15,
+            &foreign
+        )
+        .err()
+        .unwrap()
+        .code,
+        "LAB_MAP_MISMATCH"
+    );
+    assert_eq!(
+        RuntimeBackend::new(
+            RuntimeBackend::scenario_for_kind(
+                1517,
+                LaboratoryOptions { population: 8 },
+                LaboratoryKind::Fde15,
+                &map
+            )
+            .unwrap()
+        )
+        .unwrap()
+        .with_lab_world(foreign)
+        .err()
+        .unwrap()
+        .code,
+        "LAB_MAP_MISMATCH"
+    );
+    assert_eq!(
+        serde_json::to_value(backend.snapshot().unwrap()).unwrap(),
+        before
+    );
+}
+
+fn scenario_account(runtime: &Runtime, index: usize) -> u64 {
+    runtime.scenario().accounts[index].0
+}
+
+/// The browser snapshot parser is JavaScript: every number in the served
+/// snapshot must round-trip exactly. `u64::MAX` expiries used to fail here.
+fn assert_js_safe(value: &Value) {
+    const MAX_SAFE: u64 = 9_007_199_254_740_991;
+    match value {
+        Value::Number(number) => {
+            if let Some(unsigned) = number.as_u64() {
+                assert!(unsigned <= MAX_SAFE, "unsafe snapshot integer {unsigned}");
+            } else if let Some(signed) = number.as_i64() {
+                assert!(
+                    signed.unsigned_abs() <= MAX_SAFE,
+                    "unsafe snapshot integer {signed}"
+                );
+            } else if let Some(float) = number.as_f64() {
+                assert!(
+                    float.abs() <= MAX_SAFE as f64,
+                    "unsafe snapshot number {float}"
+                );
+            }
+        }
+        Value::Array(items) => items.iter().for_each(assert_js_safe),
+        Value::Object(map) => map.values().for_each(assert_js_safe),
+        _ => {}
+    }
+}
+
 #[tokio::test]
 async fn real_world_step_pump_stream_and_reset_match_runtime() {
     use futures_util::StreamExt;
@@ -500,7 +707,7 @@ fn binary_help_is_honest_and_invalid_args_fail_before_binding() {
 }
 
 #[test]
-fn a_spatial_scarcity_startup_reaches_binding_and_fde15_reports_the_runtime_refusal() {
+fn a_spatial_scarcity_startup_reaches_binding_and_a_foreign_fde15_map_is_refused() {
     let binary = env!("CARGO_BIN_EXE_fde-server");
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let tiled = manifest.join("../../scenarios/laboratory/tiled-demo.tmj");
@@ -525,8 +732,9 @@ fn a_spatial_scarcity_startup_reaches_binding_and_fde15_reports_the_runtime_refu
     assert!(stderr.contains("BIND_ERROR"), "{stderr}");
     assert!(!stderr.contains("INVALID_ARGUMENT"), "{stderr}");
     assert!(!stderr.contains("RUNTIME_INVALID_SCENARIO"), "{stderr}");
-    // FDE-15 declares no host space: that is the runtime's typed refusal, not a
-    // host argument error.
+    // The connected FDE-15 form needs its own map: an authored map without the
+    // three declared faction facilities is a typed host mismatch, refused
+    // before binding and without starting a server.
     let output = std::process::Command::new(binary)
         .args([
             "--laboratory-kind",
@@ -540,8 +748,18 @@ fn a_spatial_scarcity_startup_reaches_binding_and_fde15_reports_the_runtime_refu
         .unwrap();
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(!output.status.success());
-    assert!(stderr.contains("RUNTIME_INVALID_SCENARIO"), "{stderr}");
+    assert!(stderr.contains("LAB_MAP_MISMATCH"), "{stderr}");
     assert!(!stderr.contains("INVALID_ARGUMENT"), "{stderr}");
+    assert!(!stderr.contains("listening on"), "{stderr}");
+    // The server's own connected FDE-15 map reaches binding.
+    let output = std::process::Command::new(binary)
+        .args(["--laboratory-kind", "fde15", "--port", &port_number])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success());
+    assert!(stderr.contains("BIND_ERROR"), "{stderr}");
+    assert!(!stderr.contains("LAB_MAP"), "{stderr}");
 }
 
 #[tokio::test]

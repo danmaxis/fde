@@ -1,7 +1,7 @@
 //! Opt-in local server executable. Nothing here is run by library construction.
 
 use fde_environment::laboratory::LabWorld;
-use fde_runtime::{ExecutionLimits, LaboratoryKind, LaboratoryOptions, Scenario};
+use fde_runtime::{ExecutionLimits, LaboratoryKind, LaboratoryOptions};
 use fde_server::{BackendError, RuntimeBackend, ServerConfig, build_app};
 use std::{
     collections::BTreeSet,
@@ -261,30 +261,24 @@ async fn run(args: Args) -> Result<(), BackendError> {
                 })
             })
             .transpose()?;
-        let authored = tiled_map.is_some();
         let map = match tiled_map {
             Some(map) => map,
+            None if args.laboratory_kind == LaboratoryKind::Fde15 => {
+                LabWorld::generate_fde15(u64::from(args.seed), args.population).map_err(|_| {
+                    failure("LAB_MAP_ERROR", "Cannot generate connected FDE-15 geometry")
+                })?
+            }
             None => LabWorld::generate(u64::from(args.seed), args.population)
                 .map_err(|_| failure("LAB_MAP_ERROR", "Cannot generate laboratory geometry"))?,
         };
-        // A kind that supports a host space always places people and the market
-        // in the geometry. FDE-15 declares no host space, so only an explicitly
-        // authored map is handed to it, and the runtime reports its own typed
-        // refusal instead of this host pre-checking the combination.
-        let space = if authored || args.laboratory_kind.supports_space() {
-            Some(RuntimeBackend::space_for_map(&map))
-        } else {
-            None
-        };
-        let scenario = Scenario::laboratory_of_kind(
-            args.laboratory_kind,
+        let scenario = RuntimeBackend::scenario_for_kind(
             u64::from(args.seed),
             LaboratoryOptions {
                 population: args.population,
             },
-            space,
-        )
-        .map_err(RuntimeBackend::scenario_error)?;
+            args.laboratory_kind,
+            &map,
+        )?;
         let mut backend = RuntimeBackend::new_with_limits(
             scenario,
             ExecutionLimits {

@@ -160,16 +160,31 @@ fn laboratory_kind_selects_the_scarcity_fixture_and_replays() {
         ],
         "runtime",
     );
+    // The connected form accepts the host spatial flag; the runtime still
+    // refuses a population below its declared cast.
+    let spatial = success(&[
+        "run",
+        "--laboratory-kind",
+        "fde15",
+        "--spatial",
+        "--population",
+        "8",
+        "--ticks",
+        "1",
+    ]);
+    assert_eq!(spatial["tick"], 1);
     failure(
         &[
             "run",
             "--laboratory-kind",
             "fde15",
             "--spatial",
+            "--population",
+            "4",
             "--ticks",
             "0",
         ],
-        "spatial",
+        "runtime",
     );
     failure(
         &[
@@ -180,6 +195,95 @@ fn laboratory_kind_selects_the_scarcity_fixture_and_replays() {
             "fde15",
         ],
         "laboratory-kind",
+    );
+}
+
+#[test]
+fn spatial_fde15_kind_persists_matching_logical_places_and_account_locations() {
+    let snapshot = path("fde15-spatial-snapshot");
+    success(&[
+        "run",
+        "--laboratory-kind",
+        "fde15",
+        "--spatial",
+        "--population",
+        "8",
+        "--ticks",
+        "0",
+        "--save",
+        snapshot.to_str().unwrap(),
+    ]);
+    let save: Value = serde_json::from_slice(&fs::read(&snapshot).unwrap()).unwrap();
+    assert_eq!(save["scenario"]["laboratory_kind"], "fde15");
+    assert_eq!(
+        save["scenario"]["world"]["movement"]["positions"]["1"]["known_at"],
+        1
+    );
+    assert_eq!(
+        save["scenario"]["world"]["movement"]["positions"]["3"]["known_at"],
+        2
+    );
+    assert_eq!(
+        save["scenario"]["world"]["movement"]["positions"]["4"]["known_at"],
+        3
+    );
+    assert_eq!(
+        save["scenario"]["world"]["economy"]["accounts"]["2"]["location"],
+        2
+    );
+    assert_eq!(
+        save["scenario"]["world"]["economy"]["accounts"]["1"]["location"],
+        1
+    );
+    assert_eq!(
+        save["scenario"]["world"]["economy"]["accounts"]["3"]["location"],
+        3
+    );
+    assert_eq!(
+        save["scenario"]["world"]["institutions"]["organizations"]
+            .as_object()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(
+        save["scenario"]["world"]["movement"]["routes"]["fde15:corridor:generator-market"]["to"],
+        2
+    );
+    let contracts = save["scenario"]["world"]["economy"]["contracts"]
+        .as_object()
+        .unwrap();
+    assert_eq!(contracts.len(), 1);
+    assert_eq!(
+        contracts.values().next().unwrap()["route"]["locations"],
+        serde_json::json!([1, 2])
+    );
+    // Separate processes continue and replay the same spatial fixture.
+    let continued = path("fde15-spatial-continued");
+    let log = path("fde15-spatial-log");
+    success(&[
+        "run",
+        "--laboratory-kind",
+        "fde15",
+        "--spatial",
+        "--population",
+        "8",
+        "--ticks",
+        "3",
+        "--save",
+        continued.to_str().unwrap(),
+        "--export-input-log",
+        log.to_str().unwrap(),
+    ]);
+    same(
+        &success(&[
+            "resume",
+            "--snapshot",
+            continued.to_str().unwrap(),
+            "--ticks",
+            "0",
+        ]),
+        &success(&["replay", "--input-log", log.to_str().unwrap()]),
     );
 }
 fn path(label: &str) -> PathBuf {

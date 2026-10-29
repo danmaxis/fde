@@ -705,22 +705,43 @@ fn without_nulls(value: &Value) -> Value {
 }
 
 /// The small, explicit subset of runtime commands the laboratory host may issue
-/// over HTTP: resupply (`inject`), custody/release/death (`status`) and justice
-/// inputs (`justice`, with an optional `due`). Anything else, and any field the
-/// typed payload does not know (checked by re-serializing and comparing), is
-/// refused before it can reach the runtime.
+/// over HTTP: resupply, status/justice, host route observations and trip starts,
+/// and remote supply contract creation/dispatch. Geometry and authority are
+/// resolved by the host before enqueue. Anything else, including scheduler-owned
+/// shipment arrival/local settlement, is refused before it reaches the runtime.
 fn host_payload(value: &Value) -> Option<CommandPayload> {
     let kind = value.as_object()?.get("kind")?.as_str()?;
-    if !["inject", "status", "justice"].contains(&kind) {
+    if ![
+        "inject",
+        "status",
+        "justice",
+        "route",
+        "start_travel",
+        "contract",
+    ]
+    .contains(&kind)
+    {
         return None;
     }
     let payload: CommandPayload = serde_json::from_value(value.clone()).ok()?;
-    if !matches!(
-        payload,
+    let admitted = match &payload {
         CommandPayload::Inject { .. }
-            | CommandPayload::Status { .. }
-            | CommandPayload::Justice { .. }
-    ) {
+        | CommandPayload::Status { .. }
+        | CommandPayload::Justice { .. }
+        | CommandPayload::Route { .. }
+        | CommandPayload::StartTravel { .. } => true,
+        CommandPayload::Contract { input } => serde_json::to_value(&input.command)
+            .ok()
+            .and_then(|command| {
+                command
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .is_some_and(|kind| matches!(kind.as_str(), "create_remote" | "dispatch_period")),
+        _ => false,
+    };
+    if !admitted {
         return None;
     }
     let echoed = serde_json::to_value(&payload).ok()?;

@@ -162,17 +162,35 @@ fn a_custom_scenario_cannot_claim_a_scarcity_kind() {
 }
 
 #[test]
-fn an_integrated_scenario_cannot_carry_a_space() {
-    let mut scenario = fde15(1, 5);
-    scenario.laboratory_space = Some(LaboratorySpace {
-        source: "host".into(),
-        market: None,
-        locations: BTreeMap::new(),
-    });
-    assert_eq!(
-        Runtime::new(scenario).err(),
-        Some(RuntimeError::InvalidScenario)
-    );
+fn an_integrated_scenario_accepts_only_its_declared_logical_places() {
+    // The connected form is accepted and round-trips through the runtime.
+    let spatial =
+        Scenario::laboratory_of_kind(LaboratoryKind::Fde15, 1, options(5), Some(fde15_space(5)))
+            .unwrap();
+    assert!(spatial.laboratory_space.is_some());
+    Runtime::new(spatial).unwrap();
+    for foreign in [
+        LaboratorySpace {
+            source: "host".into(),
+            market: None,
+            locations: BTreeMap::new(),
+        },
+        LaboratorySpace {
+            source: "host".into(),
+            market: Some(LocationId(900)),
+            locations: fde15_space(5).locations,
+        },
+        LaboratorySpace {
+            source: "host".into(),
+            market: Some(LocationId(2)),
+            locations: BTreeMap::from([(PersonId(1), LocationId(99))]),
+        },
+    ] {
+        assert_eq!(
+            Scenario::laboratory_of_kind(LaboratoryKind::Fde15, 1, options(5), Some(foreign)).err(),
+            Some(RuntimeError::InvalidScenario)
+        );
+    }
 }
 
 fn assert_reset_rebuilds_the_same_kind(scenario: Scenario, kind: LaboratoryKind) {
@@ -291,12 +309,34 @@ fn space(population: u64) -> LaboratorySpace {
     }
 }
 
+fn fde15_space(population: u64) -> LaboratorySpace {
+    LaboratorySpace {
+        source: "generated.v1".into(),
+        market: Some(LocationId(2)),
+        locations: (1..=population)
+            .map(|id| {
+                let site = match id {
+                    1 | 2 => 1,
+                    4 => 3,
+                    _ => 2,
+                };
+                (PersonId(id), LocationId(site))
+            })
+            .collect(),
+    }
+}
+
 #[test]
-fn a_kind_without_spatial_support_rejects_a_spatial_resize() {
+fn an_integrated_spatial_resize_keeps_its_places_or_refuses_a_foreign_space() {
     let mut runtime = runtime_of(fde15(4, 8));
+    runtime
+        .reset_laboratory_with_space(5, 8, fde15_space(8))
+        .unwrap();
+    assert_eq!(runtime.scenario().laboratory_kind, LaboratoryKind::Fde15);
+    assert_eq!(runtime.scenario().laboratory_space, Some(fde15_space(8)));
     let before = runtime.save_json().unwrap();
     assert_eq!(
-        runtime.reset_laboratory_with_space(5, 8, space(8)),
+        runtime.reset_laboratory_with_space(6, 8, space(8)),
         Err(RuntimeError::InvalidScenario)
     );
     assert_eq!(runtime.save_json().unwrap(), before);

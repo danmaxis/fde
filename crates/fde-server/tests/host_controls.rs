@@ -6,7 +6,7 @@ use axum::{
     http::{Request, StatusCode},
 };
 use fde_environment::laboratory::LabWorld;
-use fde_runtime::{LaboratoryOptions, Scenario};
+use fde_runtime::{LaboratoryKind, LaboratoryOptions, Scenario};
 use fde_server::{RuntimeBackend, ServerConfig, build_app};
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -63,6 +63,25 @@ impl Client {
                 Scenario::fde15_laboratory(SEED, LaboratoryOptions { population }).unwrap(),
             )
             .unwrap(),
+        )
+        .await
+    }
+    /// The exact connected host fixture the binary serves for FDE-15: one map,
+    /// one canonical space, declared routes and a routed remote contract.
+    async fn spatial_fde15(population: usize) -> Self {
+        let map = LabWorld::generate_fde15(SEED, population).unwrap();
+        let scenario = RuntimeBackend::scenario_for_kind(
+            SEED,
+            LaboratoryOptions { population },
+            LaboratoryKind::Fde15,
+            &map,
+        )
+        .unwrap();
+        Self::new(
+            RuntimeBackend::new(scenario)
+                .unwrap()
+                .with_lab_world(map)
+                .unwrap(),
         )
         .await
     }
@@ -177,6 +196,26 @@ fn generator_account(snapshot: &Value) -> u64 {
         .expect("the directorate account")["id"]
         .as_u64()
         .unwrap()
+}
+
+fn stock_part(snapshot: &Value, account: u64, resource: &str, part: &str) -> i64 {
+    snapshot["world"]["economy"]["accounts"][account.to_string()]["balances"][resource][part]
+        .as_i64()
+        .unwrap_or(0)
+}
+
+fn total_stock(snapshot: &Value, resource: &str) -> i64 {
+    snapshot["world"]["economy"]["accounts"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|account| {
+            ["available", "reserved", "in_transit", "inaccessible"]
+                .into_iter()
+                .map(|part| account["balances"][resource][part].as_i64().unwrap_or(0))
+                .sum::<i64>()
+        })
+        .sum()
 }
 
 fn detained(snapshot: &Value, person: u64) -> bool {
@@ -426,7 +465,6 @@ async fn only_the_small_explicit_payload_subset_is_accepted_without_mutation() {
     let disallowed = [
         json!({"kind": "transfer", "from": 1, "to": 2, "resource": 1, "amount": 1}),
         json!({"kind": "set_needs", "revision": 1, "config": {}}),
-        json!({"kind": "start_travel", "actor": 1, "route_id": "r"}),
         json!({"kind": "resume_action", "actor": 1}),
         json!({"kind": "contract", "input": {}}),
         json!({"kind": "route", "observation": {}}),
@@ -444,6 +482,85 @@ async fn only_the_small_explicit_payload_subset_is_accepted_without_mutation() {
             ["INVALID_CONTROL", "INVALID_JSON"].contains(&error["error"]["code"].as_str().unwrap()),
             "{error}"
         );
+    }
+    // The widened subset admits contract inputs only for remote creation and
+    // dispatch; scheduler-owned arrival and local settlement stay unreachable.
+    for (index, command) in [
+        json!({"kind": "arrive", "shipment": 1}),
+        json!({"kind": "settle_local_period", "contract": 1}),
+        json!({"kind": "cancel_local", "by": "organization", "contract": 1}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut body = client.envelope(&format!("scheduler-{index}"));
+        body["payload"] = json!({"kind": "contract", "input": {
+            "input_id": format!("host:scheduler:{index}"),
+            "observed_at": 0,
+            "source": "host",
+            "proof": format!("host:scheduler:{index}"),
+            "command": command,
+        }});
+        let (status, error) = client.try_post("command", body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+        assert_eq!(error["error"]["code"], "INVALID_CONTROL");
+    }
+    // A structurally valid remote dispatch proves the nesting probe: unknown
+    // members, including explicit nulls, are refused at every level.
+    let dispatch = json!({"kind": "contract", "input": {
+        "input_id": "host:dispatch-probe",
+        "observed_at": 0,
+        "source": "host",
+        "proof": "host:dispatch-probe",
+        "command": {
+            "kind": "dispatch_period",
+            "contract": 1,
+            "evidence": {
+                "route": {"locations": [1, 2], "duration": 1, "capacity": 1, "risk": 0, "maximum_accepted_risk": 0},
+                "claims": [],
+                "availability": "open",
+                "expires_at": 10,
+            },
+        },
+    }});
+    let route_probe = json!({"kind": "route", "observation": {
+        "input_id": "host:route-probe",
+        "route_id": "probe",
+        "from": 1,
+        "to": 2,
+        "path": [1, 2],
+        "duration": 1,
+        "costs": [],
+        "fees": [],
+        "status": "open",
+        "schema_version": 1,
+        "observed_at": 0,
+        "expires_at": 10,
+        "source": "host",
+        "proof": "host:route-probe",
+    }});
+    for (index, (payload, pointer)) in [
+        (dispatch.clone(), "/input/surprise"),
+        (dispatch.clone(), "/input/command/surprise"),
+        (dispatch.clone(), "/input/command/evidence/route/surprise"),
+        (route_probe.clone(), "/observation/surprise"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for value in [json!(null), json!(1)] {
+            let mut body = client.envelope(&format!("nested-{index}"));
+            let mut payload = payload.clone();
+            let (parent, key) = pointer.rsplit_once('/').unwrap();
+            payload.pointer_mut(parent).unwrap()[key] = value.clone();
+            body["payload"] = payload;
+            let (status, error) = client.try_post("command", body).await;
+            assert_eq!(
+                status,
+                StatusCode::BAD_REQUEST,
+                "{pointer} {value}: {error}"
+            );
+        }
     }
     // Unknown fields are rejected on the envelope and inside the payload.
     let account = generator_account(&client.snapshot);
@@ -475,6 +592,163 @@ async fn only_the_small_explicit_payload_subset_is_accepted_without_mutation() {
     );
     client.refresh().await;
     assert_eq!(client.snapshot, before, "no rejected body mutated anything");
+}
+
+#[tokio::test]
+async fn served_spatial_fde15_has_declared_routes_and_completes_one_real_trip() {
+    let mut client = Client::spatial_fde15(8).await;
+    assert_eq!(client.snapshot["scenario"]["id"], "laboratory-fde15");
+    assert_eq!(
+        client.snapshot["scenario"]["map_authority"],
+        "synthetic-logical-locations"
+    );
+    assert_eq!(
+        client.snapshot["scenario"]["map"]["facilities"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3,
+        "the served map declares the three faction facilities"
+    );
+    assert_eq!(
+        client.snapshot["world"]["movement"]["routes"]["fde15:corridor:market-generator"]["from"],
+        2
+    );
+    assert_eq!(
+        client.snapshot["world"]["movement"]["routes"]["fde15:corridor:market-generator"]["to"],
+        1
+    );
+    // The route is part of the served fixture; no ad-hoc observation is posted.
+    let start = json!({"payload":{"kind":"start_travel","actor":3,
+        "route_id":"fde15:corridor:market-generator"}});
+    client.post("command", "steward-trip", start).await;
+    client.step(2).await;
+    assert_eq!(client.events("journey_arrived").len(), 1);
+    assert_eq!(
+        client.snapshot["world"]["movement"]["positions"]["3"]["known_at"],
+        1
+    );
+    client.step(1).await;
+    assert_eq!(
+        client.events("journey_arrived").len(),
+        1,
+        "a completed journey is never delivered twice"
+    );
+}
+
+#[tokio::test]
+async fn served_spatial_fde15_accepts_a_host_route_refresh_without_geometry() {
+    let mut client = Client::spatial_fde15(8).await;
+    let refresh = json!({"payload":{"kind":"route","observation":{
+        "input_id":"host:route-refresh:1",
+        "route_id":"fde15:corridor:market-generator",
+        "from":2,
+        "to":1,
+        "path":[2,1],
+        "duration":1,
+        "costs":[],
+        "fees":[],
+        "status":"open",
+        "schema_version":1,
+        "observed_at":1,
+        "expires_at":100,
+        "source":"host.laboratory.v1",
+        "proof":"host:route-refresh:1"
+    }}});
+    let accepted = client.post("command", "host-route", refresh).await;
+    assert_eq!(accepted["events"].as_array().unwrap().len(), 1);
+    assert_eq!(client.events("command_applied").len(), 0);
+    client.step(1).await;
+    assert_eq!(client.events("command_applied").len(), 1);
+    assert_eq!(
+        client.snapshot["world"]["movement"]["routes"]["fde15:corridor:market-generator"]["proof"],
+        "host:route-refresh:1"
+    );
+}
+
+#[tokio::test]
+async fn served_spatial_fde15_dispatch_moves_conserved_power_and_payment_after_delay() {
+    let map = LabWorld::generate_fde15(SEED, 8).unwrap();
+    let scenario = RuntimeBackend::scenario_for_kind(
+        SEED,
+        LaboratoryOptions { population: 8 },
+        LaboratoryKind::Fde15,
+        &map,
+    )
+    .unwrap();
+    let contract = scenario
+        .world
+        .economy()
+        .contracts
+        .values()
+        .next()
+        .unwrap()
+        .clone();
+    let generator = scenario.accounts[0].0;
+    let market = scenario.accounts[1].0;
+    let escrow = contract.payment_account.unwrap().0;
+    let contract_id = contract.id.0;
+    let evidence = json!({
+        "route": contract.route,
+        "claims": contract.capacity_claims,
+        "availability": "open",
+        "expires_at": 100_000,
+    });
+    let mut client = Client::new(
+        RuntimeBackend::new(scenario)
+            .unwrap()
+            .with_lab_world(map)
+            .unwrap(),
+    )
+    .await;
+    client.step(3).await;
+    let before = client.snapshot.clone();
+    let power_before = total_stock(&before, "5");
+    let credits_before = total_stock(&before, "1");
+    let generator_credits = stock_part(&before, generator, "1", "available");
+    assert_eq!(stock_part(&before, generator, "5", "reserved"), 3000);
+    let dispatch = json!({"payload":{"kind":"contract","input":{
+        "input_id":"host:power-period:1",
+        "observed_at":4,
+        "source":"laboratory.fde15.v1",
+        "proof":"host:power-period:1",
+        "command":{"kind":"dispatch_period","contract":contract_id,"evidence":evidence},
+    }}});
+    client
+        .post("command", "host-power-dispatch", dispatch)
+        .await;
+    assert_eq!(client.events("command_applied").len(), 0);
+    client.step(1).await;
+    assert_eq!(client.events("command_applied").len(), 1);
+    assert_eq!(
+        client.snapshot["world"]["economy"]["contracts"][contract_id.to_string()]["pending_shipment"],
+        1
+    );
+    assert_eq!(
+        stock_part(&client.snapshot, generator, "5", "reserved"),
+        0,
+        "the standing period hold becomes the shipment"
+    );
+    assert_eq!(
+        stock_part(&client.snapshot, generator, "5", "in_transit"),
+        3000
+    );
+    assert_eq!(total_stock(&client.snapshot, "5"), power_before);
+    // The shipment arrives one tick later: delivery is delayed, not instant.
+    client.step(1).await;
+    assert_eq!(client.events("contract_shipment_arrived").len(), 1);
+    assert_eq!(stock_part(&client.snapshot, market, "5", "available"), 3000);
+    assert_eq!(
+        stock_part(&client.snapshot, generator, "5", "in_transit"),
+        0
+    );
+    assert_eq!(stock_part(&client.snapshot, escrow, "1", "reserved"), 0);
+    assert_eq!(
+        stock_part(&client.snapshot, generator, "1", "available"),
+        generator_credits + 8000
+    );
+    assert_eq!(total_stock(&client.snapshot, "5"), power_before);
+    assert_eq!(total_stock(&client.snapshot, "1"), credits_before);
 }
 
 #[tokio::test]
@@ -599,7 +873,8 @@ async fn reset_with_kind_rebuilds_that_fixture_and_rotates_identity() {
         .await;
     assert_eq!(again["scenario"]["id"], "laboratory-fde15");
     assert_eq!(again["scenario"]["population"], 9);
-    // Back to standard, byte-identical to a fresh standard laboratory.
+    // Back to standard: the connected kind made this instance spatial, and a
+    // spatial laboratory keeps its host space across a kind switch.
     let standard = client
         .post(
             "reset",
@@ -607,11 +882,17 @@ async fn reset_with_kind_rebuilds_that_fixture_and_rotates_identity() {
             json!({"seed": 7, "kind": "standard"}),
         )
         .await;
-    assert_eq!(standard["scenario"]["id"], "laboratory");
+    assert_eq!(standard["scenario"]["id"], "laboratory-spatial");
     // The switch keeps the current population (9) and rebuilds from the new seed.
+    let fresh_map = LabWorld::generate(7, 9).unwrap();
     let fresh = Client::new(
         RuntimeBackend::new(
-            Scenario::laboratory_with_options(7, LaboratoryOptions { population: 9 }).unwrap(),
+            Scenario::laboratory_with_space(
+                7,
+                LaboratoryOptions { population: 9 },
+                RuntimeBackend::space_for_map(&fresh_map),
+            )
+            .unwrap(),
         )
         .unwrap(),
     )
@@ -637,7 +918,8 @@ async fn a_kind_switch_over_http_continues_the_runtime_epoch() {
     for (id, kind, scenario_id, seed) in [
         ("to-fde15", "fde15", "laboratory-fde15", 9_u32),
         ("to-fuel", "fuel_shortage", "laboratory-fuel-shortage", 10),
-        ("to-standard", "standard", "laboratory", 11),
+        // The FDE-15 switch introduced a host space, and every later kind keeps it.
+        ("to-standard", "standard", "laboratory-spatial", 11),
     ] {
         let epoch = u64::try_from(versions.len()).unwrap();
         let after = client
@@ -742,7 +1024,8 @@ async fn invalid_kind_resets_are_typed_rejections_without_mutation() {
     client.refresh().await;
     assert_eq!(client.snapshot, before);
 
-    // FDE-15 cannot take a host space: the spatial laboratory refuses the switch.
+    // A generic spatial laboratory can switch to FDE-15: the host generates the
+    // connected map for the target kind and the runtime takes its places.
     let map = LabWorld::generate(SEED, 8).unwrap();
     let mut spatial = Client::new(
         RuntimeBackend::new(
@@ -754,13 +1037,54 @@ async fn invalid_kind_resets_are_typed_rejections_without_mutation() {
         .unwrap(),
     )
     .await;
-    let before = spatial.snapshot.clone();
-    let mut body = spatial.envelope("space");
+    let switched = spatial
+        .post(
+            "reset",
+            "connected",
+            json!({"seed": 1, "kind": "fde15", "population": 8}),
+        )
+        .await;
+    assert_eq!(switched["scenario"]["id"], "laboratory-fde15");
+    assert_eq!(
+        switched["scenario"]["map"]["facilities"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(
+        switched["world"]["movement"]["positions"]["4"]["known_at"],
+        3
+    );
+
+    // An imported map without the three declared faction facilities is refused
+    // before any mutation of the running spatial laboratory.
+    let tiled =
+        LabWorld::from_tiled_json(include_str!("../../../scenarios/laboratory/tiled-demo.tmj"))
+            .unwrap();
+    let mut imported = Client::new(
+        RuntimeBackend::new(
+            Scenario::laboratory_with_space(
+                SEED,
+                LaboratoryOptions { population: 1 },
+                RuntimeBackend::space_for_map(&tiled),
+            )
+            .unwrap(),
+        )
+        .unwrap()
+        .with_lab_world(tiled)
+        .unwrap(),
+    )
+    .await;
+    imported.step(1).await;
+    let before = imported.snapshot.clone();
+    let mut body = imported.envelope("foreign-map");
     body["seed"] = json!(1);
     body["kind"] = json!("fde15");
-    let (status, error) = spatial.try_post("reset", body).await;
+    body["population"] = json!(8);
+    let (status, error) = imported.try_post("reset", body).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{error}");
-    assert_eq!(error["error"]["code"], "RUNTIME_INVALID_SCENARIO");
-    spatial.refresh().await;
-    assert_eq!(spatial.snapshot, before);
+    assert_eq!(error["error"]["code"], "LAB_MAP_MISMATCH");
+    imported.refresh().await;
+    assert_eq!(imported.snapshot, before);
 }

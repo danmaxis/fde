@@ -903,9 +903,22 @@ impl World {
 
     /// Explain every configured binding in stable action-ID order. Admission
     /// checks only touched balances and the actor, without speculative writes.
+    ///
+    /// A person whose bound wallet is at another physical site is a valid
+    /// post-travel state, not a broken world: evaluation reports every bound
+    /// action as known-unavailable instead of aborting the whole autonomy
+    /// batch. `start_action` and `progress_action` keep their strict location
+    /// guard, so the wallet never moves and no stock is teleported.
     pub fn evaluate_bound_actions(&self, actor: PersonId) -> Result<Decision, WorldError> {
         let account = self.actor_binding(actor)?.account;
-        self.check_action_actor(actor, account)?;
+        if let Err(error) = self.check_action_actor(actor, account) {
+            if matches!(error, WorldError::InvalidMovement)
+                && self.bound_wallet_is_elsewhere(actor, account)
+            {
+                return self.unavailable_decision(actor);
+            }
+            return Err(error);
+        }
         let person = self
             .people
             .get(&actor)
@@ -967,6 +980,45 @@ impl World {
         result.scores.sort_by_key(|score| score.action_id);
         result.rejected.sort_by_key(|rejected| rejected.action_id);
         Ok(result)
+    }
+
+    /// True only for the specific, legitimate case: the actor has a known
+    /// physical position and the bound wallet has a known different site.
+    /// In-transit, unknown and unlocated-wallet states keep their strict
+    /// `InvalidMovement` classification.
+    fn bound_wallet_is_elsewhere(&self, actor: PersonId, account: AccountId) -> bool {
+        let Some(super::CurrentPosition::KnownAt(position)) = self.current_position(actor) else {
+            return false;
+        };
+        self.economy
+            .account(account)
+            .ok()
+            .and_then(|account| account.location)
+            .is_some_and(|site| site != crate::economy::StockLocation(position.0))
+    }
+
+    fn unavailable_decision(&self, actor: PersonId) -> Result<Decision, WorldError> {
+        // Reuse the ordinary empty-candidate path so configured decision
+        // weights and any people/config error keep their normal semantics.
+        let person = self
+            .people
+            .get(&actor)
+            .ok_or(WorldError::MissingPerson(actor))?;
+        let mut decision = person
+            .decide_from_templates(self.tick, &[], &DecisionContext::default(), &self.decisions)
+            .map_err(WorldError::People)?;
+        decision.selected = None;
+        decision.scores.clear();
+        decision.rejected = self
+            .bindings
+            .iter()
+            .filter(|binding| binding.actor == actor)
+            .map(|binding| RejectedCandidate {
+                action_id: binding.action_id,
+                reason: RejectionReason::KnownUnavailable,
+            })
+            .collect();
+        Ok(decision)
     }
 
     fn start_action_inner(
