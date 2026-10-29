@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use fde_core::{
     assets::{AssetDescription, AssetId},
     economy::{AccountOwner, Economy},
-    institutions::{GovernancePolicy, Institutions, Organization},
+    institutions::{GovernancePolicy, Institutions, LifecycleMode, Organization},
     justice::{Justice, LegalProfile},
     people::{
         ActionKind, ActionTemplate, ActionTemplateConfig, ActivityInterruptionReason,
@@ -11,9 +11,9 @@ use fde_core::{
     },
     resources::Catalogue,
     world::{
-        ActionBinding, ActorBinding, AssetRole, CurrentPosition, LifeChange, OperationalConfig,
-        RelocationObservation, ServiceBinding, ServiceCapacity, ServiceDefinition, ServiceId,
-        ServiceStaffing, StatusObservation, World,
+        ActionBinding, ActorBinding, AssetRole, CurrentPosition, LifeChange, LifecycleRequest,
+        OperationalConfig, RelocationObservation, ServiceBinding, ServiceCapacity,
+        ServiceDefinition, ServiceId, ServiceStaffing, StatusObservation, World,
     },
 };
 use fde_types::{LocationId, OrganizationId, PersonId, Tick};
@@ -90,18 +90,34 @@ fn fixture_configured(
             0,
         )
         .unwrap();
-    let institutions = Institutions::new([Organization::new(
+    let mut clinic = Organization::new(
         organization,
         "Clinic",
         GovernancePolicy::Decentralized { local_limit: 10 },
     )
-    .unwrap()])
     .unwrap();
+    clinic.set_lifecycle_mode(LifecycleMode::Dynamic);
+    clinic.capacities = vec![("operating".into(), 1)];
+    clinic.add_member(actor, Tick::ZERO).unwrap();
+    let mut successor = Organization::new(
+        OrganizationId(2),
+        "Successor",
+        GovernancePolicy::Decentralized { local_limit: 10 },
+    )
+    .unwrap();
+    successor.set_lifecycle_mode(LifecycleMode::Dynamic);
+    successor.capacities = vec![("operating".into(), 1)];
+    successor.add_member(staff, Tick::ZERO).unwrap();
+    let institutions = Institutions::new([clinic, successor]).unwrap();
+    let mut actor_person = Individual::new(actor, "Actor");
+    actor_person.relations.membership = Some(organization);
+    let mut staff_person = Individual::new(staff, "Staff");
+    staff_person.relations.membership = Some(OrganizationId(2));
     let mut world = World::new_with_assets(
         Tick::ZERO,
         BTreeMap::from([
-            (actor, Individual::new(actor, "Actor")),
-            (staff, Individual::new(staff, "Staff")),
+            (actor, actor_person),
+            (staff, staff_person),
             (competitor, Individual::new(competitor, "Competitor")),
         ]),
         economy,
@@ -431,6 +447,84 @@ fn ingress_rejects_active_service_with_moved_facility() {
         }));
     forged["assets"]["next_sequence"] = serde_json::json!(3);
     assert!(serde_json::from_value::<World>(forged).is_err());
+}
+
+#[test]
+fn completed_service_does_not_block_later_facility_ownership_merge() {
+    let mut world = fixture_with(
+        1,
+        ServiceCapacity {
+            concurrent: 1,
+            per_tick: 1,
+        },
+    );
+    assert!(world.start_action(PersonId(1), 10).unwrap().completed);
+    let mut request = LifecycleRequest::merge(
+        OrganizationId(1),
+        OrganizationId(2),
+        PersonId(2),
+        Tick::ZERO,
+    );
+    request.source_authorization.actor = PersonId(1);
+    request.successor_authorization.actor = PersonId(2);
+    world.merge_organizations(request).unwrap();
+    assert!(world.validate().is_ok());
+    assert!(
+        !world
+            .assess_service(PersonId(3), 10)
+            .unwrap()
+            .is_available()
+    );
+}
+
+#[test]
+fn authorized_merge_suspends_active_service_and_keeps_it_unavailable() {
+    let mut world = fixture();
+    world.start_action(PersonId(1), 10).unwrap();
+    let mut request = LifecycleRequest::merge(
+        OrganizationId(1),
+        OrganizationId(2),
+        PersonId(2),
+        Tick::ZERO,
+    );
+    request.source_authorization.actor = PersonId(1);
+    request.successor_authorization.actor = PersonId(2);
+    world.merge_organizations(request).unwrap();
+    assert!(world.validate().is_ok());
+    assert!(world.people()[&PersonId(1)].activity.is_none());
+    assert_eq!(
+        world.people()[&PersonId(1)]
+            .suspended_activity
+            .as_ref()
+            .unwrap()
+            .reason,
+        ActivityInterruptionReason::ServiceUnavailable
+    );
+    let claim = &serde_json::to_value(&world).unwrap()["service_store"]["claims"]["1"];
+    assert_eq!(claim["active"], serde_json::json!(false));
+    assert_eq!(claim["staff"], serde_json::json!([]));
+    let restored: World = serde_json::from_str(&serde_json::to_string(&world).unwrap()).unwrap();
+    assert_eq!(restored, world);
+    let before_resume = world.clone();
+    assert!(world.resume_action(PersonId(1)).is_err());
+    assert_eq!(world, before_resume);
+}
+
+#[test]
+fn failed_authorization_does_not_interrupt_active_service() {
+    let mut world = fixture();
+    world.start_action(PersonId(1), 10).unwrap();
+    let before = world.clone();
+    let mut request = LifecycleRequest::merge(
+        OrganizationId(1),
+        OrganizationId(2),
+        PersonId(2),
+        Tick::ZERO,
+    );
+    request.source_authorization.actor = PersonId(3);
+    request.successor_authorization.actor = PersonId(2);
+    assert!(world.merge_organizations(request).is_err());
+    assert_eq!(world, before);
 }
 
 #[test]
