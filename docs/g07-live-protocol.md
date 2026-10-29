@@ -55,7 +55,8 @@ grant wildcard CORS or bind a LAN/public wildcard by default.
 
 ### Laboratory kind (additive to v1)
 
-`reset` accepts an optional `kind`: `standard`, `fuel_shortage` or `fde15`.
+`reset` accepts an optional `kind`: `standard`, `fuel_shortage`, `fde15` or
+`daily_life`.
 Absent keeps the current kind, so existing v1 bodies are unchanged. A different
 kind rebuilds that built-in fixture at `population` (default: the current one)
 and takes the new fixture's declared tuning. The runtime owns the switch: the
@@ -66,7 +67,8 @@ no mutation, no new instance ID and no revision change. `fuel_shortage` switches
 inside the same space. An unknown `kind`, or `kind` on any other route, is
 `400 INVALID_JSON`/`INVALID_CONTROL`. `scenario.id` names the real kind:
 `laboratory` and `laboratory-spatial` (unchanged), `laboratory-fuel-shortage`
-and `laboratory-fde15`. `scenario.epoch` is a read-only diagnostic: the runtime
+and `laboratory-fde15`, plus `laboratory-daily-life` for the daily-life profile.
+`scenario.epoch` is a read-only diagnostic: the runtime
 epoch, which advances once per accepted reset, including a kind switch. It is
 not canonical state and is excluded from the state hash. `fde-server
 --laboratory-kind` selects the startup kind. The server generates a connected
@@ -75,6 +77,17 @@ and a remote supply contract. `fuel_shortage` accepts `--tiled-map`; an authored
 FDE-15 map must match the fixture's logical sites and facility identities,
 otherwise startup or reset returns `LAB_MAP_MISMATCH` without changing state.
 The headless FDE-15 constructor retains its existing nonspatial local contract.
+
+The daily-life profile is opt-in and uses the same three logical faction sites
+with local food, work and restorative services. Services declare actual
+facilities, local ownership, finite capacity and explicit staffing or self-service
+requirements. Supplies are finite and the operating horizon is declared; no
+periodic stock injection is implied. Connected FDE-15 receives the same access
+repairs while retaining deliberate fuel/parts shortages and host-dispatched
+remote supply. Autonomous procurement, travel purses and new construction belong
+to the separately gated post-G17 expansion. Profile implementation and acceptance
+status are tracked in `docs/progress/daily-life-ledger.md`; documentation alone
+does not establish a passing scenario.
 
 ### Host commands: `POST /simulation/command`
 
