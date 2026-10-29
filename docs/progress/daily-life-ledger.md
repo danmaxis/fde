@@ -261,6 +261,34 @@ tick0/newinstance `lab-1796145-1793310776268182865`. User received link. Origina
 port4173 process/session/static root remain intact. Do not silently reset either.
 Core review-fix worker still active; final whole-workspace/Clippy/boundary and
 fresh integrated acceptance remain pending its corrected source and long run.
+That worker subsequently settled **failed/partial** with checkpoint `d77ea9d`,
+27service/14movement/13split-asset tests green, leaving the explicitly assigned
+builder and active-service split cases absent. Released its agent, integrated
+checkpoint (`ae2276b`), and archived report/disposition under
+`docs/handoffs/2026-10-29-worker-daily-life-service-review-fixes.md`.
+Coordinator completed those gaps: test-first two behavioral failures on old core
+(`7704703`, log `/tmp/fde-service-split-builder-red.log`), then both green after
+the checkpoint. Added funded split/moved-vs-unmoved service, failed authorization
+rollback, unchanged balances, intent/history/roundtrip and explicit cancel then
+another ordinary action. A further historical physical-template ingress test
+was RED on d77ea9d and fixed in rules.rs. Final focused11rules/3split/27services
+PASS; semantic source `9a42f47`, strict test-lint polish `14fdb41`.
+
+Full `scripts/verify.sh` at14fdb41 is running (session52893), log
+`/tmp/fde-daily-final-verify.log`. Its first attempt found2test-only Clippy lints;
+both fixed without changing assertions. Fresh independent Luna acceptance
+worktree daily-life-final-acceptance starts at14fdb41, task9f7a413853c2,
+dispatchctx_0a1257c4909e, terminalterm_af08a360-6109-4331-a8ef-39a04f4e3f09.
+Read-only source plus WORKER_REPORT only, focused tests only; broad checks remain
+coordinator-owned. The partial fix worktree is now released with only an unused
+default shell and is eligible for guarded cleanup after this ledger commit.
+
+Daily browser smoke also now proves CLI/server canonical hash equality at24
+ticks, PASS586settlements/127Work, log `/tmp/fde-daily-browser-cli-parity.log`.
+Long characterization reached700ticks: satiety minimum fell26by500 and0by600;
+the other five need minima stayed unchanged. This is beyond the declared240
+horizon and must be reported honestly with final stocks/blocked causes. Do not
+claim1000tick sustainability. Stage2 remains gated afterG17.
 
 Process/ack inbox, review core prerequisite and merge after real tests, then
 allow runtime worker to consume that commit. Review/merge UI independently.
