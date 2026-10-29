@@ -7,7 +7,7 @@
  */
 import { boundedInteger, isRecord } from './live'
 
-export const LAB_KINDS = ['standard', 'fuel_shortage', 'fde15'] as const
+export const LAB_KINDS = ['standard', 'fuel_shortage', 'fde15', 'daily_life'] as const
 export type LabKind = typeof LAB_KINDS[number]
 export const isLabKind = (value: unknown): value is LabKind =>
   typeof value === 'string' && (LAB_KINDS as readonly string[]).includes(value)

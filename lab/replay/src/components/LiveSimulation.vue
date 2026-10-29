@@ -7,12 +7,13 @@ import ProfilerPanel from './ProfilerPanel.vue'
 import { pageCollection } from '../model/pagination'
 import LabTileMap from './LabTileMap.vue'
 import { parseTileWorld } from '../model/tileWorld'
+import ActivityPanel from './ActivityPanel.vue'
 import ScheduledWorkPanel from './ScheduledWorkPanel.vue'
 import InstitutionsPanel from './InstitutionsPanel.vue'
 import EconomyPanel from './EconomyPanel.vue'
 import HostControls from './HostControls.vue'
 import TuningPanel from './TuningPanel.vue'
-import { isLabKind, resolveHostCommands, type HostPayload } from '../model/hostCommands'
+import { LAB_KINDS, isLabKind, resolveHostCommands, type HostPayload } from '../model/hostCommands'
 import { CANONICAL_QUANTITY_SCALE } from '../model/quantity'
 import { personDisplayName } from '../model/personNames'
 import { focusSectionForEvent } from '../model/institutions'
@@ -192,9 +193,7 @@ onUnmounted(() => {
           <label>Reset laboratory kind
             <select v-model="resetKind" :disabled="!view.canControl">
               <option value="">Keep current</option>
-              <option value="standard">standard</option>
-              <option value="fuel_shortage">fuel_shortage</option>
-              <option value="fde15">fde15</option>
+              <option v-for="kind in LAB_KINDS" :key="kind" :value="kind">{{ kind }}</option>
             </select>
           </label>
           <button :disabled="!view.canControl || !seedValid || !populationValid" @click="confirmReset = true">Reset…</button>
@@ -223,6 +222,11 @@ onUnmounted(() => {
           :commands="hostCommands"
           :error="tuningError"
           @submit="submitTuning"
+        />
+        <ActivityPanel
+          :world="view.snapshot.world"
+          :events="view.snapshot.events"
+          :quantity-scale="CANONICAL_QUANTITY_SCALE"
         />
         <ScheduledWorkPanel
           :world="view.snapshot.world"
