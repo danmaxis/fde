@@ -20,6 +20,18 @@ briefs with approved contracts, assigned paths, test-first rules, no shared
 build target, pending scenario data and truthful reporting requirements.
 Neither inherited partial diff is accepted or merged at this checkpoint.
 
+OpenCode first submissions were reviewed after the user requested continuation.
+Reports are archived with `-initial` suffixes for both connected worktrees.
+Coordinator HOLD: the spatial builder clears all automated actors to avoid an
+account-location failure after travel. Disabling required autonomous decisions
+is not an accepted F2 solution. Same-task follow-up `ctx_c46868481046` owns
+investigation/correction; core and runtime lib changes require coordinator
+assignment. Browser initial frontend **312 passed**, but connected smoke was
+explicitly PENDING against the old server. Same-task follow-up
+`ctx_c47cd484e990` now runs it against the actual connected server and must
+assert autonomy after correction. Terminals were reused only for these direct
+follow-ups, transferring cleanup ownership. No F2 code is merged or accepted.
+
 Baseline verification is complete and archived at
 `docs/handoffs/2026-10-29-worker-luna-baseline-verification.md`: inherited
 workspace **1,156 passed**, release 240 ticks **1 passed**, core-only **891
