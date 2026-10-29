@@ -1,81 +1,64 @@
-# Open F2 coordinator checkpoint
+# G07 final verification checkpoint
 
-G07 remains running; nothing is pushed or frozen. User approved immediate
-justice in step 1 and scheduled justice in step 8 (ADR-0005). Freeze policy is
-proposed in ADR-0006 and still requires explicit user approval after acceptance.
+F2 is now merged and independently reviewed. G07 remains RUNNING only pending
+final full Rust verification and the explicit user approval required before
+the proposed sequential v1 freeze. G17 has not started. Nothing is pushed.
 
-The user switched two Luna worktrees to OpenCode Go DeepSeek v4.1 Flash.
-Orca executable: `/home/ai-debian/.config/orca/cli/bin/orca`.
-Run: `run_de6fcfdf0715`.
+Source revision reviewed and browser-tested:
+`2cea34779059dcbbb04825ead9cdb2d3d65da547`.
+Subsequent commits only archive reports and evidence. Current branch:
+`g07-integration`.
 
-## Integrated and verified
+## Completed
 
-Inherited operations/institutions, audited tuning, budget estimator v2,
-same-kind reset preserving applied tuning, complete governance commands, and
-background-refresh control availability are integrated. Reports and exact
-RED/GREEN are in `docs/progress/g07-ledger.md` and `docs/handoffs/`.
-Inherited baseline: workspace 1156, core-only 891, release 240 ticks pass.
+- Flash connected Rust work committed `4495c0e`, merged `1a20913`.
+  All autonomous actors retained, narrow away-wallet evaluation preserves
+  configured weights and canonical rejection order through the ordinary
+  decision path. Mutation RED/GREEN in worker report. Direct action guards
+  remain strict; stock does not travel; finite JS-safe route expiry 100000.
+- Connected browser UI committed/merged earlier; integrated frontend **312**
+  tests, typecheck and scratch production build PASS.
+- Integrated real Chromium `smoke:connected`, `smoke:fde15`,
+  `smoke:live` PASS. Connected: one arrival, delivery tick5, conserved
+  power3000/wage8000, 59 autonomous decisions, post-resupply production,
+  finaltick16, zero navigation mutations/page errors. Live: population101
+  reset/identity rotation and CLI hash parity.
+- Actual listener restart probe PASS: connection loss gates controls,
+  explicit authoritative resnapshot observes new instance/re-enables controls,
+  SSE reconnects, zero mutation retries/page errors; SIGTERM exits [0,0].
+- Independent fresh Codex Luna review at source revision: no new blocking
+  semantic defect, F1-F5 resolved, **74** focused Rust tests pass. HOLD only
+  because full verification was still running and freeze approval remains.
+- Strict integrated workspace Clippy and fmt PASS.
+- Final integrated release 240-tick regression PASS, **1 test**, **105.80s**.
+- Both Flash worktrees and final Luna review worktree released/closed/removed,
+  branches pruned after reports archived. No active/reclaimable worker remains.
 
-Connected browser UI is committed as `b7043ab` and merged. Its amended report
-is `2026-10-29-worker-luna-connected-browser.md`; its worktree is removed.
-Coordinator frontend: 312 tests, typecheck/build pass. Actual connected smoke
-passes through tick 16: one arrival, delayed conserved power 3000/wage 8000,
-one runtime rejection, 59 autonomous decisions, custody/innocence/restoration,
-post-resupply production and zero page errors/navigation mutations. Evidence:
-`/tmp/fde-connected-coordinator-smoke.log`. It uses the F2 worker binary, so
-final integrated Rust verification remains necessary.
+## Still running
 
-## Active Rust follow-up
+`scripts/verify.sh` launched at the source revision, one Cargo job,
+incremental/debug symbols off, private target `target/codex-coordinator` and
+TMPDIR `target/codex-tmp`. Unified exec session **71693**. Log:
+`/tmp/fde-integrated-final-rust.log`.
 
-Worktree `/home/ai-debian/orca/workspaces/fde/luna-connected-laboratory`, branch
-`Danilo/luna-connected-laboratory`, base `f54ae6e`, uncommitted diffs.
-Task `task_667b35579be9`, Dispatch `ctx_c46868481046`, terminal
-`term_102481fa-1fda-4bde-8d22-818e4d19ab77` (same Flash session reused only for
-direct F2 follow-up). Initial report is archived with `-initial` suffix.
+It has passed >1000 tests with no failure, currently the long debug runtime
+tests (including 240 ticks and atomic limit exhaustion). After workspace it
+runs core-only then dependency audit. Do not cancel or report final PASS yet.
+Release session 89895 has completed; log:
+`/tmp/fde-integrated-final-release240.log`.
 
-Initial submission was HOLD because it cleared all autonomous actors. The
-approved correction keeps the cast: after a journey, a fixed-site wallet is
-not co-located with its owner; core evaluation now returns unavailable
-candidates for that precise case instead of aborting every actor's admission.
-Direct start/progress/movement guards remain strict; no stock teleportation or
-blanket error suppression is allowed. Worker owns core `world/actions.rs` and
-the original F2 runtime/server/CLI/environment files, plus an optional new
-`core/tests/world_travel_admission.rs`. No reason-enum change is assigned.
+## Next
 
-Another real-browser RED was `u64::MAX` expiry in new routes/contract evidence,
-which safe JSON parsing refuses. Worker replaced it with finite fixture expiry
-100000; parsing must not be weakened. Focused connected suite reported 7 passes;
-broader workspace/Clippy passed before the latest weights correction.
+Finish full script, collect exact workspace/core-only totals, preserve any
+failure and fix test-first if found. Confirm source remains unchanged from the
+reviewed revision, diff/fmt clean, and no reclaimable workers. Record final
+acceptance evidence/exact revision and ask user before byte freeze per
+`docs/decisions/0006-v1-freeze-policy.md`; do not start G17 before that gate.
 
-Remaining review finding: unavailable decisions initially used
-`DecisionWeights::default()` instead of configured values. Worker changed it
-to `self.decisions.weights.clone()` but MUST add the requested nondefault-weight
-regression with observed failure against the old helper and GREEN after the
-correction, plus stable rejected-ID order. Review message
-`msg_40115612c076` reiterates this requirement. At this checkpoint it is running
-broader core/release checks; do not mistake those default-config passes for
-the missing focused evidence. Do not merge or accept until this is resolved.
-
-Coordinator canceled one newly repeated workspace Cargo child with SIGINT
-(exit 130) to prioritize the queued focused review; this is a canceled check,
-not a product-test failure or passing evidence. The agent retried that broad
-command, so coordinator also delivered a terminal attention nudge pointing to
-the durable inbox messages. Do not waive the focused custom-weight RED/GREEN.
-Final integrated full verification is still required after the final fix.
-
-## Next coordinator actions
-
-Process/ack worker mail, review amended report and final diff, run focused
-tests for correction, then commit on task branch excluding WORKER_REPORT and
-merge `--no-ff`. Update live protocol's old three-kind allowlist documentation
-for Route/StartTravel and Contract CreateRemote/DispatchPeriod only. Review
-fixture implications; preserve Standard/nonspatial goldens. Run integrated
-workspace/core-only/strict Clippy/fmt/boundary/frontend and real browser checks,
-plus release 240 ticks, then fresh independent acceptance review. Ask before
-v1 byte freeze; G17 remains gated. Archive final report, update ledger and use
-guarded worktree removal after acceptance.
-
-Use per-worktree disk targets, incremental off, one build job, debug symbols
-off and disk-local TMPDIR. Shared targets caused stale cross-checkout artifacts;
-`/tmp` is a small tmpfs. Coordinator cache is `target/codex-coordinator` and
-temp path `target/codex-tmp`. No cache deletion or credentials access is needed.
+Authoritative reports:
+`docs/handoffs/2026-10-29-worker-luna-connected-laboratory.md`,
+`docs/handoffs/2026-10-29-worker-luna-connected-browser.md`,
+`docs/handoffs/2026-10-29-worker-luna-g07-final-review.md`.
+Full history and logs in `docs/progress/g07-ledger.md`.
+Browser/frontend logs: `/tmp/fde-integrated-final-{connected,story,live,reconnect,ui,types,build}.log`.
+Standalone restart probe: `target/codex-tmp/reconnect-smoke.cjs`.
