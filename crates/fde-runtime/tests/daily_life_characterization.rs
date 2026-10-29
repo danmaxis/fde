@@ -1,0 +1,51 @@
+//! Explicit long-horizon characterization; not a timing-threshold benchmark.
+use std::collections::BTreeMap;
+
+use fde_core::people::Need;
+use fde_runtime::{LaboratoryKind, LaboratoryOptions, LaboratorySpace, Runtime, Scenario};
+use fde_types::{LocationId, PersonId};
+
+#[test]
+#[ignore = "explicit 1000-tick daily-life depletion and operating-cost characterization"]
+fn daily_life_thousand_tick_characterization() {
+    let space = LaboratorySpace {
+        source: "generated.v1".into(),
+        market: Some(LocationId(2)),
+        locations: (1..=30)
+            .map(|id| (PersonId(id), LocationId(match id { 1 | 2 => 1, 4 => 3, _ => 2 })))
+            .collect(),
+    };
+    let scenario = Scenario::laboratory_of_kind(
+        LaboratoryKind::DailyLife,
+        1517,
+        LaboratoryOptions { population: 30 },
+        Some(space),
+    ).unwrap();
+    let mut runtime = Runtime::new(scenario).unwrap();
+    let mut minima: BTreeMap<String, u16> = BTreeMap::new();
+    let mut blocked = BTreeMap::<String, usize>::new();
+    for tick in 1..=1000 {
+        let result = runtime.step().unwrap_or_else(|error| panic!("daily-life stopped at tick {tick}: {error:?}"));
+        for person in runtime.world().people().values() {
+            for need in Need::ALL {
+                let value = person.needs[&need].get();
+                minima.entry(format!("{need:?}")).and_modify(|old| *old = (*old).min(value)).or_insert(value);
+            }
+        }
+        for event in result.events {
+            if event.kind.ends_with("_blocked") || event.kind.ends_with("_rejected") {
+                *blocked.entry(format!("{}:{:?}", event.kind, event.reason_code)).or_default() += 1;
+            }
+        }
+    }
+    assert_eq!(runtime.world().people().len(), 30);
+    let mut completed = BTreeMap::<String, usize>::new();
+    for receipt in runtime.world().receipts() {
+        *completed.entry(format!("{:?}", receipt.intent.kind)).or_default() += 1;
+    }
+    println!("{}", serde_json::json!({
+        "ticks": 1000, "population": 30, "minimum_needs": minima,
+        "completed_actions": completed, "blocked_or_rejected": blocked,
+        "ledger_entries": runtime.world().economy().ledger.len(),
+    }));
+}

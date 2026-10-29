@@ -76,6 +76,20 @@ completed actions and operator dispatch. Integrated frontend now **340 passed**,
 typecheck PASS; logs `/tmp/fde-daily-ui-integrated-{tests,types}.log`.
 This is component acceptance, not a Rust/daily-life/browser completion claim.
 
+Coordinator added `npm run smoke:daily-life` with a real listener/Chromium
+24-tick, 30-person scenario, full receipt count, pagination, map hash/no-mutation
+checks and graceful shutdown. Component run against the existing FDE15 binary
+PASS: 537 actual settlements, including174work, no navigation mutations/page
+errors. Log `/tmp/fde-daily-ui-current-runtime-smoke.log`; scratch UI build
+`target/daily-life-ui`. This does NOT establish daily_life runtime acceptance;
+the default smoke must still pass against the final new binary/profile.
+
+Core focused source now reports12tests GREEN, including staff death/detention
+and explicit resume. Coordinator authorized one focused local source checkpoint
+commit to unblock runtime compilation; this does not accept known lifecycle or
+scaling gaps. Core task continues with review and full verification. No dirty
+source may be copied between worktrees. Core changes are not yet merged here.
+
 - Server reset `kind: daily_life` RED: HTTP400 INVALID_JSON, expected200;
   command `cargo test -p fde-server --test host_controls daily_life_reset -j1`,
   log `/tmp/fde-daily-kind-server-red.log`.
