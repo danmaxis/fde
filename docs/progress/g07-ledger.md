@@ -49,6 +49,23 @@ integer validation. Coordinator directed finite checked expiry covering the
 fixture horizon; browser parsing must not be weakened. Browser RED and its
 subsequent rerun must remain explicit in the amended report.
 
+Browser follow-up completed: OpenCode reports three consecutive connected
+smoke passes against rebuilt F2. UI committed as `b7043ab` and merged with
+`--no-ff`; coordinator reran **312 frontend tests**, typecheck/build and the
+real connected smoke against F2's worktree binary with integrated UI. PASS:
+24x24 map/three facilities, one arrival, contract 2 created, contract 1 dispatched,
+delivery tick 5, conserved power **3000** and wage **8000**, one rejected command,
+**59 autonomous decisions**, restored custody/innocence story, production after
+resupply, final tick 16, zero navigation mutations/page errors. Logs:
+`/tmp/fde-connected-ui-{tests,types,build}.log` and
+`/tmp/fde-connected-coordinator-smoke.log`. This is component evidence against
+the worker binary, not final integrated Rust acceptance. Amended report:
+`docs/handoffs/2026-10-29-worker-luna-connected-browser.md`.
+
+Core review additionally requires unavailable decisions to preserve configured
+weights and stable rejection order, rather than introducing default weights;
+the assigned worker must add the nondefault-weight regression before F2 merge.
+
 Baseline verification is complete and archived at
 `docs/handoffs/2026-10-29-worker-luna-baseline-verification.md`: inherited
 workspace **1,156 passed**, release 240 ticks **1 passed**, core-only **891
