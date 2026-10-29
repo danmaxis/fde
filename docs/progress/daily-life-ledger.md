@@ -239,6 +239,28 @@ ticks/30people:586settlements including127Work, all8action kinds, no navigation
 mutations/page errors. Log `/tmp/fde-daily-browser-profile.log`. Root explicit
 1000 release characterization has started (session71286), building in the private
 coordinator target; log `/tmp/fde-daily-1000-characterization.log`.
+Runtime worker has now settled succeeded: final240release test **PASS156.04s**;
+report archived in `docs/handoffs/2026-10-29-worker-daily-life-runtime.md`.
+Release returned retained/user_takeover. Both original core and runtime
+worktrees/terminals remain preserved under that ownership; their source is
+already merged, report archived, and no more task work is assigned there.
+The Flash review worktree was released, closed and guarded-removed/pruned.
+
+Additional real browser checks PASS against the repaired profile's server:
+connected FDE15 (one journey arrival, dispatch/delivery conservation, production
+resupply, no navigation mutations), story (commander restored, temporary deputy
+service ended), and live-map (CLI hash equality, resize101 and reset identity,
+canvas/navigation). Logs `/tmp/fde-daily-{connected,story,live}-browser.log`.
+Root1000run reached200ticks with all six need minima unchanged from100ticks:
+Comfort37, Energy32, Safety38, Satiety35, Sociability34, Wellbeing38.
+
+Separate updated preview started in coordinator shell session51629, port4174,
+loopback plus100.118.107.55, daily_life seed1517/population30, initiallypaused,
+static root `target/daily-life-ui`, same32MiB/128MiB transport budgets. GET proves
+tick0/newinstance `lab-1796145-1793310776268182865`. User received link. Original
+port4173 process/session/static root remain intact. Do not silently reset either.
+Core review-fix worker still active; final whole-workspace/Clippy/boundary and
+fresh integrated acceptance remain pending its corrected source and long run.
 
 Process/ack inbox, review core prerequisite and merge after real tests, then
 allow runtime worker to consume that commit. Review/merge UI independently.
