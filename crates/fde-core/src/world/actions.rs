@@ -83,14 +83,14 @@ pub struct BoundActionResult {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(super) struct PendingAction {
-    intent: CostedIntent,
+    pub(super) intent: CostedIntent,
     account: AccountId,
-    rules_revision: u64,
-    remaining: u32,
-    progressed_at: Tick,
-    reservations: Vec<ReservationId>,
+    pub(super) rules_revision: u64,
+    pub(super) remaining: u32,
+    pub(super) progressed_at: Tick,
+    pub(super) reservations: Vec<ReservationId>,
     #[serde(default)]
-    suspended: bool,
+    pub(super) suspended: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -258,7 +258,7 @@ impl World {
         &self.receipts
     }
 
-    fn template(&self, id: u64) -> Result<&ActionTemplate, WorldError> {
+    pub(super) fn template(&self, id: u64) -> Result<&ActionTemplate, WorldError> {
         self.actions
             .templates
             .iter()
@@ -745,6 +745,7 @@ impl World {
             || self.is_operating(actor)
             || self.has_native_travel_request(actor)
             || self.last_action_settlement.get(&actor) == Some(&self.tick)
+            || self.is_claimed_service_staff(actor)
         {
             return Err(WorldError::Busy);
         }
@@ -779,7 +780,16 @@ impl World {
         action: u64,
         account: AccountId,
     ) -> Result<Decision, WorldError> {
-        self.check_action_actor(actor, account)?;
+        if self.is_service_bound(actor, action) {
+            self.service_assessment_for_action(actor, action)?;
+        }
+        if let Err(error) = self.check_action_actor(actor, account) {
+            if self.is_service_bound(actor, action) && matches!(error, WorldError::InvalidMovement)
+            {
+                return Err(WorldError::InfeasibleAction);
+            }
+            return Err(error);
+        }
         let profile = self.actor_binding(actor)?;
         let binding = self.binding(actor, action)?.clone();
         self.binding_available_at(&binding, account)?;
@@ -943,6 +953,13 @@ impl World {
                     });
                     continue;
                 }
+                Err(WorldError::InfeasibleAction) => {
+                    result.rejected.push(RejectedCandidate {
+                        action_id: binding.action_id,
+                        reason: RejectionReason::KnownUnavailable,
+                    });
+                    continue;
+                }
                 Err(error) => return Err(error),
             };
             result.rejected.extend(decision.rejected);
@@ -1029,6 +1046,7 @@ impl World {
     ) -> Result<ActionOutcome, WorldError> {
         let decision = self.bound_action_decision(actor, action, account)?;
         let intent = decision.selected.ok_or(WorldError::InfeasibleAction)?;
+        self.service_assessment_for_action(actor, action)?;
         intent
             .intent_id
             .tick
@@ -1048,6 +1066,7 @@ impl World {
                     .map_err(WorldError::Economy)?,
             );
         }
+        self.admit_service(actor, &intent, self.rules_revision)?;
         let mut pending = PendingAction {
             intent: intent.clone(),
             account,
@@ -1176,6 +1195,7 @@ impl World {
                     .map_err(WorldError::Economy)?;
             }
             self.pending.remove(&actor);
+            self.finish_service(actor, false)?;
             return Ok(());
         }
         if !pending.intent.requires_freedom {
@@ -1219,6 +1239,7 @@ impl World {
         pending.progressed_at = self.tick;
         pending.suspended = true;
         self.pending.insert(actor, pending);
+        self.suspend_service(actor)?;
         Ok(())
     }
 
@@ -1284,6 +1305,7 @@ impl World {
                 .ok_or(WorldError::MissingPerson(actor))?
                 .resume_activity(candidate.tick, None)
                 .map_err(WorldError::People)?;
+            candidate.resume_service(actor)?;
             pending.reservations = reservations;
             pending.progressed_at = candidate.tick;
             pending.suspended = false;
@@ -1301,6 +1323,7 @@ impl World {
             .pending
             .remove(&actor)
             .ok_or(WorldError::MissingPendingAction)?;
+        self.finish_service(actor, true)?;
         let intent = &pending.intent;
         let movements = self.movements(intent, pending.account, pending.rules_revision)?;
         for reservation in pending.reservations {

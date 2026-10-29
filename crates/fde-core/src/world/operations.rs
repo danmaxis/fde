@@ -232,12 +232,14 @@ impl World {
     fn occupied_people(&self) -> BTreeSet<PersonId> {
         self.active_receipts()
             .flat_map(|receipt| receipt.request.personnel.iter().copied())
+            .chain(self.service_occupied_people())
             .collect()
     }
 
     fn occupied_assets(&self) -> BTreeSet<AssetId> {
         self.active_receipts()
             .flat_map(|receipt| receipt.request.assets.iter().cloned())
+            .chain(self.service_occupied_assets())
             .collect()
     }
 

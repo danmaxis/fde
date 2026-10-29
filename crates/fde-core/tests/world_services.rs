@@ -1,0 +1,599 @@
+use std::collections::BTreeMap;
+
+use fde_core::{
+    assets::{AssetDescription, AssetId},
+    economy::{AccountOwner, Economy},
+    institutions::{GovernancePolicy, Institutions, Organization},
+    justice::{Justice, LegalProfile},
+    people::{
+        ActionKind, ActionTemplate, ActionTemplateConfig, ActivityInterruptionReason,
+        DecisionConfig, Individual, Need, NeedRelief,
+    },
+    resources::Catalogue,
+    world::{
+        ActionBinding, ActorBinding, AssetRole, CurrentPosition, LifeChange, OperationalConfig,
+        RelocationObservation, ServiceBinding, ServiceCapacity, ServiceDefinition, ServiceId,
+        ServiceStaffing, StatusObservation, World,
+    },
+};
+use fde_types::{LocationId, OrganizationId, PersonId, Tick};
+
+fn fixture() -> World {
+    fixture_with(
+        2,
+        ServiceCapacity {
+            concurrent: 1,
+            per_tick: 1,
+        },
+    )
+}
+
+fn fixture_with(duration: u32, capacity: ServiceCapacity) -> World {
+    fixture_configured(
+        duration,
+        capacity,
+        ServiceStaffing {
+            minimum: 1,
+            eligible_staff: vec![PersonId(2), PersonId(3)],
+        },
+    )
+}
+
+fn fixture_configured(
+    duration: u32,
+    capacity: ServiceCapacity,
+    staffing: ServiceStaffing,
+) -> World {
+    let organization = OrganizationId(1);
+    let actor = PersonId(1);
+    let staff = PersonId(2);
+    let competitor = PersonId(3);
+    let site = LocationId(9);
+    let mut economy = Economy::new(Catalogue::new(1));
+    let wallet = economy
+        .create_account_at(
+            AccountOwner::Person(actor),
+            Some(fde_core::economy::StockLocation(site.0)),
+            Tick::ZERO,
+            "fixture",
+        )
+        .unwrap();
+    let staff_wallet = economy
+        .create_account_at(
+            AccountOwner::Person(staff),
+            Some(fde_core::economy::StockLocation(site.0)),
+            Tick::ZERO,
+            "fixture",
+        )
+        .unwrap();
+    let competitor_wallet = economy
+        .create_account_at(
+            AccountOwner::Person(competitor),
+            Some(fde_core::economy::StockLocation(site.0)),
+            Tick::ZERO,
+            "fixture",
+        )
+        .unwrap();
+    let facility = AssetId::new("clinic").unwrap();
+    let mut assets = fde_core::assets::AssetRegistry::new();
+    assets
+        .declare_asset(
+            facility.clone(),
+            organization,
+            Some(site),
+            AssetDescription {
+                type_name: "facility".into(),
+                metadata: serde_json::json!({"facility_kind":"clinic"}),
+            },
+            Tick::ZERO,
+            "scenario",
+            0,
+        )
+        .unwrap();
+    let institutions = Institutions::new([Organization::new(
+        organization,
+        "Clinic",
+        GovernancePolicy::Decentralized { local_limit: 10 },
+    )
+    .unwrap()])
+    .unwrap();
+    let mut world = World::new_with_assets(
+        Tick::ZERO,
+        BTreeMap::from([
+            (actor, Individual::new(actor, "Actor")),
+            (staff, Individual::new(staff, "Staff")),
+            (competitor, Individual::new(competitor, "Competitor")),
+        ]),
+        economy,
+        institutions,
+        Justice::new(LegalProfile::default()).unwrap(),
+        ActionTemplateConfig {
+            version: 1,
+            templates: vec![ActionTemplate {
+                action_id: 10,
+                kind: ActionKind::SeekSafety,
+                relief: NeedRelief::one(Need::Safety, 10),
+                costs: vec![],
+                payouts: vec![],
+                duration,
+                economic_value: 0,
+                affinity: 0,
+                perceived_risk: 0,
+                principle_penalty: 0,
+                requires_freedom: true,
+                required_capabilities: vec![],
+                required_skill: None,
+                belief_subject: None,
+            }],
+        },
+        DecisionConfig::default(),
+        assets,
+    )
+    .unwrap();
+    world = world
+        .with_bootstrap_bindings(
+            vec![
+                ActorBinding {
+                    person: actor,
+                    account: wallet,
+                    capabilities: vec![],
+                    skills: BTreeMap::new(),
+                    location: Some(site),
+                },
+                ActorBinding {
+                    person: competitor,
+                    account: competitor_wallet,
+                    capabilities: vec![],
+                    skills: BTreeMap::new(),
+                    location: Some(site),
+                },
+                ActorBinding {
+                    person: staff,
+                    account: staff_wallet,
+                    capabilities: vec![],
+                    skills: BTreeMap::new(),
+                    location: Some(site),
+                },
+            ],
+            vec![
+                ActionBinding {
+                    actor,
+                    action_id: 10,
+                    cost_destinations: vec![],
+                    provisions: vec![],
+                    payout_accounts: vec![],
+                },
+                ActionBinding {
+                    actor: competitor,
+                    action_id: 10,
+                    cost_destinations: vec![],
+                    provisions: vec![],
+                    payout_accounts: vec![],
+                },
+                ActionBinding {
+                    actor: staff,
+                    action_id: 10,
+                    cost_destinations: vec![],
+                    provisions: vec![],
+                    payout_accounts: vec![],
+                },
+            ],
+        )
+        .unwrap();
+    world
+        .configure_operations(OperationalConfig {
+            templates: vec![],
+            asset_roles: vec![(facility.clone(), AssetRole::Facility, capacity.concurrent)],
+            schedule_slots: vec![],
+        })
+        .unwrap();
+    assert!(
+        serde_json::to_value(&world)
+            .unwrap()
+            .get("service_store")
+            .is_none()
+    );
+    let services = vec![ServiceDefinition {
+        version: 1,
+        id: ServiceId(1),
+        facility,
+        owner: organization,
+        site,
+        allowed_action_ids: vec![10],
+        allowed_action_kinds: vec![ActionKind::SeekSafety],
+        capacity,
+        staffing,
+    }];
+    let bindings = vec![
+        ServiceBinding {
+            version: 1,
+            actor,
+            action_id: 10,
+            service_id: ServiceId(1),
+        },
+        ServiceBinding {
+            version: 1,
+            actor: competitor,
+            action_id: 10,
+            service_id: ServiceId(1),
+        },
+    ];
+    world = world.with_bootstrap_services(services, bindings).unwrap();
+    for (input_id, subject) in [
+        ("actor", actor),
+        ("staff", staff),
+        ("competitor", competitor),
+    ] {
+        world
+            .apply_relocation(RelocationObservation {
+                input_id: input_id.into(),
+                subject,
+                observed_at: Tick::ZERO,
+                position: CurrentPosition::KnownAt(site),
+                source: "scenario".into(),
+                proof: "fixture".into(),
+            })
+            .unwrap();
+    }
+    world
+}
+
+#[test]
+fn declared_facility_service_is_assessable_and_persisted() {
+    let world = fixture();
+    assert!(
+        world
+            .assess_service(PersonId(1), 10)
+            .unwrap()
+            .is_available()
+    );
+    let encoded = serde_json::to_string(&world).unwrap();
+    let decoded: World = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(world, decoded);
+}
+
+#[test]
+fn action_admission_uses_finite_service_capacity_and_releases_on_completion() {
+    let mut world = fixture();
+    let started = world.start_action(PersonId(1), 10).unwrap();
+    assert!(!started.completed);
+    assert!(
+        !world
+            .assess_service(PersonId(3), 10)
+            .unwrap()
+            .is_available()
+    );
+    world.set_tick(Tick::new(1)).unwrap();
+    assert!(world.progress_action(PersonId(1)).unwrap().completed);
+    assert!(
+        world
+            .assess_service(PersonId(3), 10)
+            .unwrap()
+            .is_available()
+    );
+    world.validate().unwrap();
+}
+
+#[test]
+fn immediate_completion_still_spends_this_ticks_admission() {
+    let mut world = fixture_with(
+        1,
+        ServiceCapacity {
+            concurrent: 1,
+            per_tick: 1,
+        },
+    );
+    assert!(world.start_action(PersonId(1), 10).unwrap().completed);
+    let before = world.clone();
+    assert!(world.start_action(PersonId(3), 10).is_err());
+    assert_eq!(world, before);
+    assert!(
+        !world
+            .assess_service(PersonId(3), 10)
+            .unwrap()
+            .is_available()
+    );
+    assert!(
+        world
+            .evaluate_bound_actions(PersonId(3))
+            .unwrap()
+            .rejected
+            .iter()
+            .any(|candidate| candidate.action_id == 10)
+    );
+}
+
+#[test]
+fn explicit_zero_minimum_staffing_allows_self_service() {
+    let mut world = fixture_configured(
+        2,
+        ServiceCapacity {
+            concurrent: 1,
+            per_tick: 1,
+        },
+        ServiceStaffing {
+            minimum: 0,
+            eligible_staff: vec![PersonId(2)],
+        },
+    );
+    assert!(
+        world
+            .assess_service(PersonId(1), 10)
+            .unwrap()
+            .is_available()
+    );
+    world.start_action(PersonId(1), 10).unwrap();
+    world.validate().unwrap();
+}
+
+#[test]
+fn identical_bootstrap_is_idempotent_even_after_admission() {
+    let mut world = fixture();
+    let serialized = serde_json::to_value(&world).unwrap();
+    let definitions: Vec<ServiceDefinition> =
+        serde_json::from_value(serialized["service_store"]["definitions"].clone()).unwrap();
+    let bindings: Vec<ServiceBinding> =
+        serde_json::from_value(serialized["service_store"]["bindings"].clone()).unwrap();
+    let same = world
+        .clone()
+        .with_bootstrap_services(definitions.clone(), bindings.clone())
+        .unwrap();
+    assert_eq!(same, world);
+    world.start_action(PersonId(1), 10).unwrap();
+    let same = world
+        .clone()
+        .with_bootstrap_services(definitions, bindings)
+        .unwrap();
+    assert_eq!(same, world);
+}
+
+#[test]
+fn staff_cannot_be_double_allocated_across_concurrent_claims() {
+    let mut world = fixture_with(
+        2,
+        ServiceCapacity {
+            concurrent: 2,
+            per_tick: 2,
+        },
+    );
+    assert!(world.start_action(PersonId(1), 10).is_ok());
+    let before_staff_attempt = world.clone();
+    assert!(world.start_action(PersonId(2), 10).is_err());
+    assert_eq!(world, before_staff_attempt);
+    assert!(
+        !world
+            .assess_service(PersonId(3), 10)
+            .unwrap()
+            .is_available()
+    );
+}
+
+#[test]
+fn wrong_site_is_an_unavailable_candidate_and_serde_rejects_claim_tampering() {
+    let mut world = fixture();
+    world
+        .apply_relocation(RelocationObservation {
+            input_id: "move-actor".into(),
+            subject: PersonId(1),
+            observed_at: Tick::ZERO,
+            position: CurrentPosition::KnownAt(LocationId(10)),
+            source: "scenario".into(),
+            proof: "moved".into(),
+        })
+        .unwrap();
+    assert!(
+        !world
+            .assess_service(PersonId(1), 10)
+            .unwrap()
+            .is_available()
+    );
+    world
+        .apply_relocation(RelocationObservation {
+            input_id: "return-actor".into(),
+            subject: PersonId(1),
+            observed_at: Tick::ZERO,
+            position: CurrentPosition::KnownAt(LocationId(9)),
+            source: "scenario".into(),
+            proof: "returned".into(),
+        })
+        .unwrap();
+    world.start_action(PersonId(1), 10).unwrap();
+    let mut forged = serde_json::to_value(&world).unwrap();
+    forged["service_store"]["claims"]["1"]["staff"] = serde_json::json!([3]);
+    assert!(serde_json::from_value::<World>(forged).is_err());
+}
+
+#[test]
+fn ingress_rejects_overstaffed_claim_even_when_history_matches() {
+    let mut world = fixture();
+    world.start_action(PersonId(1), 10).unwrap();
+    let mut forged = serde_json::to_value(&world).unwrap();
+    forged["service_store"]["claims"]["1"]["staff"] = serde_json::json!([2, 3]);
+    forged["service_store"]["events"][0]["staff"] = serde_json::json!([2, 3]);
+    assert!(serde_json::from_value::<World>(forged).is_err());
+}
+
+#[test]
+fn ingress_rejects_active_service_with_moved_facility() {
+    let mut world = fixture();
+    world.start_action(PersonId(1), 10).unwrap();
+    let mut forged = serde_json::to_value(&world).unwrap();
+    forged["assets"]["assets"]["clinic"]["owner"] = serde_json::json!(2);
+    forged["assets"]["assets"]["clinic"]["history"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "sequence": 2,
+            "owner": 2,
+            "tick": 0,
+            "cause": "scenario_transfer",
+            "operation_boundary": 0
+        }));
+    forged["assets"]["next_sequence"] = serde_json::json!(3);
+    assert!(serde_json::from_value::<World>(forged).is_err());
+}
+
+#[test]
+fn facility_owner_and_action_kind_tampering_are_rejected_on_ingress() {
+    let world = fixture();
+    let mut wrong_owner = serde_json::to_value(&world).unwrap();
+    wrong_owner["service_store"]["definitions"][0]["owner"] = serde_json::json!(99);
+    assert!(serde_json::from_value::<World>(wrong_owner).is_err());
+    let mut wrong_site = serde_json::to_value(&world).unwrap();
+    wrong_site["service_store"]["definitions"][0]["site"] = serde_json::json!(10);
+    assert!(serde_json::from_value::<World>(wrong_site).is_err());
+    let mut wrong_role = serde_json::to_value(&world).unwrap();
+    wrong_role["operations"]["asset_roles"][0][1] = serde_json::json!("vehicle");
+    assert!(serde_json::from_value::<World>(wrong_role).is_err());
+    let mut wrong_kind = serde_json::to_value(&world).unwrap();
+    wrong_kind["service_store"]["definitions"][0]["allowed_action_kinds"] =
+        serde_json::json!(["work"]);
+    assert!(serde_json::from_value::<World>(wrong_kind).is_err());
+    let mut erased = serde_json::to_value(&world).unwrap();
+    erased["service_store"] = serde_json::Value::Null;
+    assert!(serde_json::from_value::<World>(erased).is_err());
+}
+
+#[test]
+fn suspension_releases_service_staff_and_resume_keeps_the_same_action() {
+    let mut world = fixture();
+    let started = world.start_action(PersonId(1), 10).unwrap();
+    world.set_tick(Tick::new(1)).unwrap();
+    let input = StatusObservation {
+        input_id: "detain".into(),
+        subject: PersonId(1),
+        observed_at: Tick::new(1),
+        change: LifeChange::Detained,
+        source: "host".into(),
+        proof: "custody".into(),
+    };
+    world.apply_status(input).unwrap();
+    assert!(
+        world
+            .assess_service(PersonId(3), 10)
+            .unwrap()
+            .is_available()
+    );
+    world.set_tick(Tick::new(2)).unwrap();
+    world
+        .apply_status(StatusObservation {
+            input_id: "release".into(),
+            subject: PersonId(1),
+            observed_at: Tick::new(2),
+            change: LifeChange::Released,
+            source: "host".into(),
+            proof: "released".into(),
+        })
+        .unwrap();
+    assert_eq!(
+        world.resume_action(PersonId(1)).unwrap().intent_id,
+        started.intent_id
+    );
+    world.set_tick(Tick::new(3)).unwrap();
+    assert!(world.progress_action(PersonId(1)).unwrap().completed);
+    world.validate().unwrap();
+}
+
+#[test]
+fn death_cancels_service_claim_and_duplicate_status_is_idempotent() {
+    let mut world = fixture();
+    world.start_action(PersonId(1), 10).unwrap();
+    world.set_tick(Tick::new(1)).unwrap();
+    let death = StatusObservation {
+        input_id: "death".into(),
+        subject: PersonId(1),
+        observed_at: Tick::new(1),
+        change: LifeChange::Dead,
+        source: "host".into(),
+        proof: "dead".into(),
+    };
+    assert!(world.apply_status(death.clone()).unwrap());
+    assert!(!world.apply_status(death).unwrap());
+    world.set_tick(Tick::new(2)).unwrap();
+    assert!(
+        world
+            .assess_service(PersonId(3), 10)
+            .unwrap()
+            .is_available()
+    );
+    world.start_action(PersonId(3), 10).unwrap();
+    world.validate().unwrap();
+}
+
+#[test]
+fn detained_service_staff_suspends_dependent_action_and_release_allows_resume() {
+    let mut world = fixture();
+    let started = world.start_action(PersonId(1), 10).unwrap();
+    world.set_tick(Tick::new(1)).unwrap();
+    let detention = StatusObservation {
+        input_id: "staff-detained".into(),
+        subject: PersonId(2),
+        observed_at: Tick::new(1),
+        change: LifeChange::Detained,
+        source: "host".into(),
+        proof: "custody".into(),
+    };
+    assert!(world.apply_status(detention).unwrap());
+    assert!(world.people()[&PersonId(1)].activity.is_none());
+    assert!(world.people()[&PersonId(1)].suspended_activity.is_some());
+    assert_eq!(
+        world.people()[&PersonId(1)]
+            .suspended_activity
+            .as_ref()
+            .unwrap()
+            .reason,
+        ActivityInterruptionReason::ServiceUnavailable
+    );
+    world.set_tick(Tick::new(2)).unwrap();
+    assert!(
+        world
+            .apply_status(StatusObservation {
+                input_id: "staff-released".into(),
+                subject: PersonId(2),
+                observed_at: Tick::new(2),
+                change: LifeChange::Released,
+                source: "host".into(),
+                proof: "released".into(),
+            })
+            .unwrap()
+    );
+    assert_eq!(
+        world.resume_action(PersonId(1)).unwrap().intent_id,
+        started.intent_id
+    );
+    world.set_tick(Tick::new(3)).unwrap();
+    assert!(world.progress_action(PersonId(1)).unwrap().completed);
+    world.validate().unwrap();
+}
+
+#[test]
+fn dead_service_staff_suspends_claim_and_resume_selects_another_eligible_person() {
+    let mut world = fixture();
+    let started = world.start_action(PersonId(1), 10).unwrap();
+    world.set_tick(Tick::new(1)).unwrap();
+    assert!(
+        world
+            .apply_status(StatusObservation {
+                input_id: "staff-dead".into(),
+                subject: PersonId(2),
+                observed_at: Tick::new(1),
+                change: LifeChange::Dead,
+                source: "host".into(),
+                proof: "dead".into(),
+            })
+            .unwrap()
+    );
+    assert!(world.people()[&PersonId(2)].life != fde_core::people::LifeState::Alive);
+    world.set_tick(Tick::new(2)).unwrap();
+    assert_eq!(
+        world.resume_action(PersonId(1)).unwrap().intent_id,
+        started.intent_id
+    );
+    assert!(world.people()[&PersonId(1)].activity.is_some());
+    let claims = serde_json::to_value(&world).unwrap();
+    assert_eq!(
+        claims["service_store"]["claims"]["1"]["staff"],
+        serde_json::json!([3])
+    );
+    world.validate().unwrap();
+}
