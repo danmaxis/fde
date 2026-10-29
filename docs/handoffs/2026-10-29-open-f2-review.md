@@ -1,4 +1,21 @@
-# G07 final verification checkpoint
+# G07 verification complete — preview and freeze checkpoint
+
+**Supersedes the running-check state below:** full `scripts/verify.sh` finished
+exit 0: workspace 1227 passed, core-only 892 passed, no failures; strict
+Clippy/fmt and core boundary audit pass. Debug runtime18 includes actual240ticks
+(473.69s suite); release240 passes (105.80s). Full technical acceptance record:
+`docs/handoffs/2026-10-29-g07-verified-baseline.md`. Source remains identical to
+reviewed `2cea34779059dcbbb04825ead9cdb2d3d65da547`; only evidence docs changed.
+
+User requested preview; it is running in Orca terminal
+`term_3852f0cf-b175-4509-a98b-90ea88b250c0`, link
+`http://100.118.107.55:4173/?mode=live` (Tailnet), FDE-15/seed1517/30 people,
+paused at tick0, static root `target/fde-preview-ui`. HTML/API checked HTTP200.
+Keep this user-owned preview alive. No supervised worker remains. Next decision
+is user approval before v1 freeze, explicitly required by the Claude handoff;
+G17 is still gated. Nothing pushed.
+
+## Earlier running-check checkpoint (historical)
 
 F2 is now merged and independently reviewed. G07 remains RUNNING only pending
 final full Rust verification and the explicit user approval required before

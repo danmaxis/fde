@@ -2,6 +2,28 @@
 
 ## Codex continuation — 2026-10-29
 
+### Final integrated verification complete; preview served
+
+At reviewed source revision `2cea34779059dcbbb04825ead9cdb2d3d65da547`,
+`scripts/verify.sh` completed **exit 0**: workspace **1,227 passed**, 0 failed,
+2 ignored, 0 filtered (124 summaries); core-only **892 passed**, 0 failed,
+1 ignored, 0 filtered (79 summaries); strict Clippy/fmt and transitive core
+dependency audit PASS. Debug runtime **18 passed**, including actual 240 ticks,
+suite body **473.69 s**. Separate release 240 ticks **1 passed**, **105.80 s**.
+Only explicit replay export and profiler overhead characterization are ignored.
+Complete technical acceptance evidence is archived in
+`docs/handoffs/2026-10-29-g07-verified-baseline.md`. No source difference from the
+independently reviewed/browser-tested revision; freeze approval remains pending.
+
+User requested a preview. Orca terminal
+`term_3852f0cf-b175-4509-a98b-90ea88b250c0` now runs the verified debug server
+at port 4173, loopback plus exact Tailnet address `100.118.107.55`, static build
+`target/fde-preview-ui`, FDE-15 seed 1517/population 30, initially paused.
+Both HTML and snapshot return HTTP 200 through Tailnet; snapshot confirms tick
+0, 30 people and three connected facilities. Preview URL:
+`http://100.118.107.55:4173/?mode=live`. This user-owned preview remains running;
+all supervised agent worktrees are released/removed. No push or freeze occurred.
+
 ### Exact-revision browser and independent review checkpoint
 
 At `2cea34779059dcbbb04825ead9cdb2d3d65da547`, coordinator reran **312**
