@@ -224,6 +224,21 @@ staff travel Busy; resumes consume checked admission quota including replay;
 authorized split suspends only facilities actually moved; strengthen causal
 ingress regression. RED/GREEN required. Focused commits authorized; no push.
 Flash reviewer asked to finish report now, no further broad probes needed.
+Flash review settled succeeded and was released; final findings archived in
+`docs/handoffs/2026-10-29-worker-daily-life-services-review.md`. Its report-only
+commit `951e190` and review merge595be35 are integrated; the duplicate root
+WORKER_REPORT was removed in favor of the archive. Review worktree has only an
+unused default shell remaining, verified by terminal list, and is being removed
+with the guarded lifecycle script. Findings remain assigned to the fresh fix task.
+
+Runtime follow-up `8ba2e9b` is integrated (`81de86e`): default headless logical
+space, connected-profile job value5000, and both daily/scarcity paid-work tests.
+Worker reports first240 run passed and is finishing a redundant post-checkpoint
+run; no further unchanged runs authorized. Real browser daily-life PASS at24
+ticks/30people:586settlements including127Work, all8action kinds, no navigation
+mutations/page errors. Log `/tmp/fde-daily-browser-profile.log`. Root explicit
+1000 release characterization has started (session71286), building in the private
+coordinator target; log `/tmp/fde-daily-1000-characterization.log`.
 
 Process/ack inbox, review core prerequisite and merge after real tests, then
 allow runtime worker to consume that commit. Review/merge UI independently.
