@@ -268,8 +268,8 @@ fn relocated_staff_suspends_claim_but_same_site_observation_does_not() {
             .reason,
         ActivityInterruptionReason::ServiceUnavailable
     );
-    assert_eq!(
-        world
+    assert!(
+        !world
             .apply_relocation(RelocationObservation {
                 input_id: "staff-left".into(),
                 subject: PersonId(2),
@@ -278,8 +278,7 @@ fn relocated_staff_suspends_claim_but_same_site_observation_does_not() {
                 source: "host".into(),
                 proof: "left".into(),
             })
-            .unwrap(),
-        false
+            .unwrap()
     );
 }
 
@@ -893,7 +892,7 @@ fn bootstrap_rejects_shared_facility_concurrency_above_declared_capacity() {
     }
     let world: World = serde_json::from_value(data).unwrap();
     let mut first: ServiceDefinition = serde_json::from_value(
-        serde_json::to_value(&fixture()).unwrap()["service_store"]["definitions"][0].clone(),
+        serde_json::to_value(fixture()).unwrap()["service_store"]["definitions"][0].clone(),
     )
     .unwrap();
     first.capacity.concurrent = 1;
