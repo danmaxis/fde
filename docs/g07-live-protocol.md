@@ -47,7 +47,7 @@ grant wildcard CORS or bind a LAN/public wildcard by default.
 | `/simulation/start` | none | Resume automatic cadence |
 | `/simulation/pause` | none | Pause without advancing a tick |
 | `/simulation/step` | `ticks` | Bounded explicit advance, only while paused |
-| `/simulation/reset` | `seed`, optional `population`, optional `kind` | Reset from immutable original scenario; return a new instance ID |
+| `/simulation/reset` | `seed`, optional `population`, optional `kind` | Rebuild the scenario; same-kind reset preserves applied needs tuning as the new epoch baseline; return a new instance ID |
 | `/simulation/command` | `payload` | Enqueue one audited host command (see below); applied at the next step |
 | `/simulation/speed` | `ticks_per_second` | Validated pacing only |
 | `/simulation/profiler` | `enabled` | Toggle collection, not merely panel visibility |
@@ -60,8 +60,8 @@ Absent keeps the current kind, so existing v1 bodies are unchanged. A different
 kind rebuilds that built-in fixture at `population` (default: the current one)
 and takes the new fixture's declared tuning. The runtime owns the switch: the
 host hands over its space, if any, and the runtime decides whether the kind can
-carry it. A combination the runtime cannot build (FDE-15 below its minimum
-population of 5, or FDE-15 with a space) is `422 RUNTIME_INVALID_SCENARIO` with
+carry it. A combination the runtime cannot build (including FDE-15 below its
+minimum population of 5) is `422 RUNTIME_INVALID_SCENARIO` with
 no mutation, no new instance ID and no revision change. `fuel_shortage` switches
 inside the same space. An unknown `kind`, or `kind` on any other route, is
 `400 INVALID_JSON`/`INVALID_CONTROL`. `scenario.id` names the real kind:
@@ -69,15 +69,21 @@ inside the same space. An unknown `kind`, or `kind` on any other route, is
 and `laboratory-fde15`. `scenario.epoch` is a read-only diagnostic: the runtime
 epoch, which advances once per accepted reset, including a kind switch. It is
 not canonical state and is excluded from the state hash. `fde-server
---laboratory-kind` selects the startup kind. `fuel_shortage` accepts
-`--tiled-map`; FDE-15 with `--tiled-map` fails at startup with
-`RUNTIME_INVALID_SCENARIO`.
+--laboratory-kind` selects the startup kind. The server generates a connected
+FDE-15 map with stable generator, market and court sites, declared corridors
+and a remote supply contract. `fuel_shortage` accepts `--tiled-map`; an authored
+FDE-15 map must match the fixture's logical sites and facility identities,
+otherwise startup or reset returns `LAB_MAP_MISMATCH` without changing state.
+The headless FDE-15 constructor retains its existing nonspatial local contract.
 
 ### Host commands: `POST /simulation/command`
 
-`payload` is required and is one of exactly three kinds. Any other `kind`
-(contract, relocation, route, transfer, needs rules, travel, resume) is
-`400 INVALID_CONTROL` with no mutation; unknown fields anywhere in the body or
+`payload` is required and is one of six kinds: `inject`, `status`, `justice`,
+`route`, `start_travel`, or `contract`. `contract.input.command.kind` is limited
+to `create_remote` and `dispatch_period`; arrival and local-period settlement
+remain scheduler-owned. Any other kind or contract subcommand (including
+relocation, transfer, needs rules and resume) is `400 INVALID_CONTROL` with no
+mutation; unknown fields anywhere in the body or
 the payload are refused (`400`). Known optional members may be omitted or `null`; an unknown member is refused even when its value is `null`.
 
 ```json
@@ -93,7 +99,13 @@ the payload are refused (`400`). Known optional members may be omitted or `null`
 `inject` is a resupply into a real account; `status.change` is `detained`,
 `released` or `dead`; `justice.input` is the runtime's justice input (case,
 evidence, office association, transition, finding, order issue/execution) with an
-optional `due` tick. The member types are the runtime's own, so ticks are
+optional `due` tick. Immediate judicial inputs run in step 1; scheduled judicial
+inputs run in step 8. `route.observation` carries an already host-resolved
+`RouteObservation`; `start_travel` carries `actor` and `route_id`. `contract.input`
+carries `input_id`, `observed_at`, `source`, `proof` and the admitted typed
+contract command, including its host-resolved route evidence. Core validates
+these canonical inputs; the host retains observation authority and geometry.
+The member types are the runtime's own, so ticks are
 integers and quantities are scaled integers. The envelope is exactly the one
 above: `request_id` becomes the runtime command ID, exact retries return the
 cached response without a second acceptance, a different body or route under the
@@ -137,7 +149,7 @@ implementation ceilings (`version`, budgets, population, seed, actors,
 schedules) are never listed.
 
 `POST /simulation/tuning` is a separate explicit contract; `/command` keeps its
-three-kind domain subset and continues to refuse `set_needs`. The envelope is
+six-kind domain subset and continues to refuse `set_needs`. The envelope is
 the same one above plus:
 
 | Field | Behavior |
