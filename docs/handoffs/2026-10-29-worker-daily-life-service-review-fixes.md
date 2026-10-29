@@ -40,3 +40,23 @@ Focused passing commands:
 - The nonphysical-template rejection has crafted consistent-ingress RED/GREEN coverage, but no separate genuine builder-only regression was added.
 - Split suspension is hooked after the authorized asset move and existing split asset tests pass, but a composed authorized split fixture with moved and unmoved active services plus failure rollback was not added in this worker slice.
 - No broad workspace/core suite was run; coordinator owns final broad verification.
+
+## Coordinator completion of the partial submission
+
+The worker settled failed with a usable checkpoint, not a completed task.
+Coordinator added `world_service_split.rs` and observed two behavioral failures
+against pre-fix core12b641d: nonphysical service declaration was accepted, and
+funded authorized split returned InvalidReservation. Log:
+`/tmp/fde-service-split-builder-red.log` (0passed/2failed). Integrated d77ea9d
+turns both GREEN. The split case checks moved/unmoved active services, failed
+authorization rollback, preserved intent, unchanged balances, save roundtrip,
+explicit cancellation without benefits and subsequent ordinary action use.
+
+A further coordinator regression found that an earlier rules revision could
+still contain a nonphysical service template while current rules were valid.
+Observed RED: `/tmp/fde-service-history-physical-red.log` (0passed/1failed).
+Fixed the same physical-service invariant in `world/rules.rs`. Focused GREEN:
+rules-history11 + composed service-split3 + services27, log
+`/tmp/fde-service-coordinator-regressions-green.log`. Strengthened split/cancel
+case also passed all3 in `/tmp/fde-service-split-cancel-green.log`.
+Full integrated verification and fresh independent acceptance remain pending.

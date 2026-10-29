@@ -116,6 +116,13 @@ fn fixture(requires_freedom: bool) -> Result<Fixture, WorldError> {
             provisions: vec![],
             payout_accounts: vec![],
         });
+        bindings.push(ActionBinding {
+            actor: person,
+            action_id: 11,
+            cost_destinations: vec![],
+            provisions: vec![],
+            payout_accounts: vec![],
+        });
         service_bindings.push(ServiceBinding {
             version: 1,
             actor: person,
@@ -148,22 +155,40 @@ fn fixture(requires_freedom: bool) -> Result<Fixture, WorldError> {
         Justice::new(LegalProfile::default()).unwrap(),
         ActionTemplateConfig {
             version: 1,
-            templates: vec![ActionTemplate {
-                action_id: 10,
-                kind: ActionKind::SeekSafety,
-                relief: NeedRelief::one(Need::Safety, 10),
-                costs: vec![],
-                payouts: vec![],
-                duration: 4,
-                economic_value: 0,
-                affinity: 0,
-                perceived_risk: 0,
-                principle_penalty: 0,
-                requires_freedom,
-                required_capabilities: vec![],
-                required_skill: None,
-                belief_subject: None,
-            }],
+            templates: vec![
+                ActionTemplate {
+                    action_id: 10,
+                    kind: ActionKind::SeekSafety,
+                    relief: NeedRelief::one(Need::Safety, 10),
+                    costs: vec![],
+                    payouts: vec![],
+                    duration: 4,
+                    economic_value: 0,
+                    affinity: 0,
+                    perceived_risk: 0,
+                    principle_penalty: 0,
+                    requires_freedom,
+                    required_capabilities: vec![],
+                    required_skill: None,
+                    belief_subject: None,
+                },
+                ActionTemplate {
+                    action_id: 11,
+                    kind: ActionKind::Rest,
+                    relief: NeedRelief::one(Need::Energy, 1),
+                    costs: vec![],
+                    payouts: vec![],
+                    duration: 1,
+                    economic_value: 0,
+                    affinity: 0,
+                    perceived_risk: 0,
+                    principle_penalty: 0,
+                    requires_freedom: true,
+                    required_capabilities: vec![],
+                    required_skill: None,
+                    belief_subject: None,
+                },
+            ],
         },
         DecisionConfig::default(),
         assets,
@@ -301,8 +326,46 @@ fn funded_split_suspends_only_moved_service_and_preserves_history() {
         world.economy().accounts[&moved_account].owner,
         AccountOwner::Organization(TARGET)
     );
+    for (account, initial) in &before.economy().accounts {
+        assert_eq!(world.economy().accounts[account].balances, initial.balances);
+    }
     let encoded = serde_json::to_string(&world).unwrap();
     let restored: World = serde_json::from_str(&encoded).unwrap();
     assert_eq!(restored, world);
     assert_eq!(serde_json::to_string(&restored).unwrap(), encoded);
+    assert!(world.cancel_suspended_action(PersonId(1)).unwrap());
+    assert!(
+        world.receipts().is_empty(),
+        "cancellation grants no benefits"
+    );
+    world.set_tick(Tick::new(2)).unwrap();
+    assert!(world.start_action(PersonId(1), 11).unwrap().completed);
+    let restored: World = serde_json::from_str(&serde_json::to_string(&world).unwrap()).unwrap();
+    assert_eq!(
+        restored, world,
+        "another feasible action must remain usable"
+    );
+}
+
+#[test]
+fn ingress_validates_physical_services_in_earlier_rules_revisions() {
+    let mut world = fixture(true).unwrap().world;
+    world
+        .configure_lifecycle(fde_core::world::LifecyclePolicy::default())
+        .unwrap();
+    let mut forged = serde_json::to_value(&world).unwrap();
+    assert!(serde_json::from_value::<World>(forged.clone()).is_ok());
+    let history = forged["rules_history"].as_array_mut().unwrap();
+    let last_revision = history.last().unwrap()["revision"].clone();
+    let declaration = history
+        .iter_mut()
+        .find(|snapshot| {
+            snapshot["service_definitions"]
+                .as_array()
+                .is_some_and(|definitions| !definitions.is_empty())
+        })
+        .unwrap();
+    assert_ne!(declaration["revision"], last_revision);
+    declaration["actions"]["templates"][0]["requires_freedom"] = serde_json::json!(false);
+    assert!(serde_json::from_value::<World>(forged).is_err());
 }

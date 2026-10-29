@@ -261,7 +261,9 @@ impl World {
                         .iter()
                         .find(|template| template.action_id == *action_id)
                         .ok_or(WorldError::InvalidBinding)?;
-                    if !service.allowed_action_kinds.contains(&template.kind) {
+                    if !service.allowed_action_kinds.contains(&template.kind)
+                        || !template.requires_freedom
+                    {
                         return Err(WorldError::InvalidConfiguration);
                     }
                 }
