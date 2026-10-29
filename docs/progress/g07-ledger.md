@@ -2,6 +2,37 @@
 
 ## Codex continuation — 2026-10-29
 
+### Exact-revision browser and independent review checkpoint
+
+At `2cea34779059dcbbb04825ead9cdb2d3d65da547`, coordinator reran **312**
+frontend tests, typecheck and scratch production build, all passing. Integrated
+server/CLI binaries pass actual Chromium `smoke:connected`, `smoke:fde15` and
+`smoke:live`: connected delivery tick 5, 3000 power/8000 wage conserved, 59
+autonomous decisions, production after resupply, one arrival, restored commander
+and ended temporary deputy service; general map navigation sends no mutations,
+reset to 101 people rotates identity, and CLI/server hashes agree. No page
+errors. Logs: `/tmp/fde-integrated-final-{connected,story,live,ui,types,build}.log`.
+The live script used a temporary link to the scratch build, restoring the
+tracked `dist` directory afterward; no generated bundle is changed.
+
+Coordinator also ran an actual listener-restart Chromium probe (scratch script
+`target/codex-tmp/reconnect-smoke.cjs`, log
+`/tmp/fde-integrated-final-reconnect.log`): real connection loss gates controls;
+replacement listener has a new instance; explicit authoritative resnapshot
+recovers controls; SSE reconnects; no mutation requests or page errors occur;
+both servers exit **0** on SIGTERM. This proves explicit recovery, not automatic
+clearing of a retained error without the user's resnapshot action.
+
+Fresh Codex `gpt-6-luna` review Task `task_71de025d4942`, Dispatch
+`ctx_3c87917d11a7`, started at that exact committed base in
+`luna-g07-final-review`. It found no new blocking semantic defect, resolves
+prior F1–F5, and independently passes **74** focused Rust tests. Its HOLD is
+the still-running full integrated verification and the required freeze approval,
+not an identified code defect. Report:
+`docs/handoffs/2026-10-29-worker-luna-g07-final-review.md`. Worker released after
+settlement. Strict workspace Clippy/fmt have passed in the full run; workspace,
+core-only, dependency audit and final release-240 evidence remain pending.
+
 ### Connected laboratory integrated; final verification pending
 
 Flash follow-up `ctx_c46868481046` supplied the required custom-weight and
