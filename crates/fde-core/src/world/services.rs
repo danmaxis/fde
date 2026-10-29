@@ -184,44 +184,71 @@ impl World {
             .map(|(actor, _)| *actor)
             .collect();
         for actor in affected {
-            let mut pending = self
-                .pending
-                .get(&actor)
-                .ok_or(WorldError::MissingPendingAction)?
-                .clone();
-            if pending.suspended || !pending.intent.requires_freedom {
-                return Err(WorldError::InvalidReservation);
-            }
-            let person = self
-                .people
-                .get_mut(&actor)
-                .ok_or(WorldError::MissingPerson(actor))?;
-            let activity = person
-                .activity
-                .as_ref()
-                .ok_or(WorldError::InvalidReservation)?;
-            if !activity.physical
-                || activity.kind != pending.intent.kind
-                || activity.started != pending.intent.intent_id.tick
-                || activity.remaining != pending.remaining
-            {
-                return Err(WorldError::InvalidReservation);
-            }
-            person
-                .suspend_activity_for_service(self.tick)
-                .map_err(WorldError::People)?;
-            for reservation in &pending.reservations {
-                self.economy
-                    .stage_release(*reservation, self.tick)
-                    .map_err(WorldError::Economy)?;
-            }
-            pending.reservations.clear();
-            pending.suspended = true;
-            pending.progressed_at = self.tick;
-            self.pending.insert(actor, pending);
-            self.suspend_service(actor)?;
+            self.suspend_service_activity(actor)?;
         }
         Ok(())
+    }
+
+    pub(super) fn suspend_services_for_owner_change(
+        &mut self,
+        owner: OrganizationId,
+    ) -> Result<(), WorldError> {
+        let affected: Vec<_> = self
+            .service_store
+            .claims
+            .iter()
+            .filter(|(_, claim)| {
+                claim.active
+                    && self
+                        .service_store
+                        .definition(claim.service_id)
+                        .is_some_and(|definition| definition.owner == owner)
+            })
+            .map(|(actor, _)| *actor)
+            .collect();
+        for actor in affected {
+            self.suspend_service_activity(actor)?;
+        }
+        Ok(())
+    }
+
+    fn suspend_service_activity(&mut self, actor: PersonId) -> Result<(), WorldError> {
+        let mut pending = self
+            .pending
+            .get(&actor)
+            .ok_or(WorldError::MissingPendingAction)?
+            .clone();
+        if pending.suspended {
+            return Err(WorldError::InvalidReservation);
+        }
+        let person = self
+            .people
+            .get_mut(&actor)
+            .ok_or(WorldError::MissingPerson(actor))?;
+        let activity = person
+            .activity
+            .as_ref()
+            .ok_or(WorldError::InvalidReservation)?;
+        if !activity.physical
+            || activity.kind != pending.intent.kind
+            || activity.started != pending.intent.intent_id.tick
+            || activity.remaining != pending.remaining
+        {
+            return Err(WorldError::InvalidReservation);
+        }
+        person
+            .suspend_activity_for_service(self.tick)
+            .map_err(WorldError::People)?;
+        for reservation in &pending.reservations {
+            self.economy
+                .stage_release(*reservation, self.tick)
+                .map_err(WorldError::Economy)?;
+        }
+        pending.reservations.clear();
+        pending.suspended = true;
+        pending.progressed_at = self.tick;
+        self.pending.insert(actor, pending);
+        self.suspend_service(actor)
     }
 
     /// Declare versioned services before simulation begins.
@@ -308,6 +335,8 @@ impl World {
                 actor_state.legal_status,
                 crate::people::LegalStatus::Detained { .. }
             )
+            || (!resume && actor_state.activity.is_some())
+            || (!resume && actor_state.suspended_activity.is_some())
             || (self.pending.contains_key(&actor) && !resume)
             || self.is_operating(actor)
             || self.has_native_travel_request(actor)

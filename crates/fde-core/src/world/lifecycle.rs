@@ -656,6 +656,11 @@ impl World {
             let moved_capacity = operating_sum(&source)?;
             let successor_capacity_before = operating_sum(&successor)?;
             let successor_capacity_after = successor_capacity_before.checked_add(moved_capacity).ok_or(WorldError::Overflow)?;
+            // Authorized asset novation suspends any service physically using
+            // the source's facility before ownership changes. This occurs on
+            // the transaction candidate, so later lifecycle failure rolls it
+            // back together with the ownership transfer.
+            w.suspend_services_for_owner_change(request.source)?;
             let max_issued_order_id = w.justice.orders.iter().map(|order| order.id).max().unwrap_or(0);
             let case_filing_lengths = w
                 .justice
