@@ -335,6 +335,8 @@ impl World {
                 actor_state.legal_status,
                 crate::people::LegalStatus::Detained { .. }
             )
+            || (!resume && actor_state.activity.is_some())
+            || (!resume && actor_state.suspended_activity.is_some())
             || (self.pending.contains_key(&actor) && !resume)
             || self.is_operating(actor)
             || self.has_native_travel_request(actor)
