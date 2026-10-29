@@ -74,6 +74,16 @@ fn daily_life_thousand_tick_characterization() {
                     .or_default() += 1;
             }
         }
+        if tick % 100 == 0 {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "progress_tick": tick,
+                    "minimum_needs_so_far": minima,
+                    "ledger_entries": runtime.world().economy().ledger.len(),
+                })
+            );
+        }
     }
     assert_eq!(runtime.world().people().len(), 30);
     let mut completed = BTreeMap::<String, usize>::new();
