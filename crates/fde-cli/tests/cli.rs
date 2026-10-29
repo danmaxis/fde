@@ -286,6 +286,14 @@ fn spatial_fde15_kind_persists_matching_logical_places_and_account_locations() {
         &success(&["replay", "--input-log", log.to_str().unwrap()]),
     );
 }
+
+#[test]
+fn daily_life_kind_can_run_with_a_connected_space() {
+    let output = success(&[
+        "run", "--laboratory-kind", "daily_life", "--spatial", "--population", "8", "--ticks", "1",
+    ]);
+    assert_eq!(output["tick"], 1);
+}
 fn path(label: &str) -> PathBuf {
     PathBuf::from(format!(
         "/tmp/opencode/fde-cli-{}-{}-{label}.json",
