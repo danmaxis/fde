@@ -560,6 +560,7 @@ impl World {
             self.interrupt_action_after_status(observation.subject, terminal)?;
             if observation.change != LifeChange::Released {
                 self.interrupt_travel_after_status(observation.subject, &observation.input_id)?;
+                self.interrupt_services_after_staff_status(observation.subject)?;
             }
             if observation.change != LifeChange::Released {
                 self.apply_office_availability(observation.subject, terminal)?;

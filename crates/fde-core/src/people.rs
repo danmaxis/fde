@@ -281,6 +281,7 @@ impl Activity {
 #[serde(rename_all = "snake_case")]
 pub enum ActivityInterruptionReason {
     Custody,
+    ServiceUnavailable,
     ResourceLost(ResourceId),
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -1574,6 +1575,26 @@ impl Individual {
         });
         self.note_event_tick(activity.started);
         self.activity = Some(activity);
+        Ok(())
+    }
+    /// Suspend a physical activity because its facility service lost eligible
+    /// staff. This keeps the original activity identity and records the cause
+    /// without changing the person's custody or life status.
+    pub fn suspend_activity_for_service(&mut self, at: Tick) -> Result<(), PeopleError> {
+        self.validate()?;
+        self.check_event_tick(at)?;
+        let activity = self
+            .activity
+            .as_ref()
+            .ok_or(PeopleError::InvalidTransition)?;
+        if !activity.physical || activity.reservation.is_some() {
+            return Err(PeopleError::InvalidTransition);
+        }
+        let mut staged = self.clone();
+        staged.interrupt(at, ActivityInterruptionReason::ServiceUnavailable, true);
+        staged.note_event_tick(at);
+        staged.validate()?;
+        *self = staged;
         Ok(())
     }
     fn interrupt(
