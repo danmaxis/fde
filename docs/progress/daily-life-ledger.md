@@ -32,9 +32,9 @@ operating horizon, rather than remove scheduled production to hide shortages.
 This target currently awaits DailyLife enum/core prerequisite; no GREEN yet.
 
 Runtime/UI branch from committed plan `10d884e`; core branch from committed
-test-first host requirements `d5d9ae2`. Main has three pending host source edits
-and formatting of the new tests; they reference DailyLife which is not merged
-yet, so main is temporarily not compile-ready. No source copying into worktrees.
+test-first host requirements `d5d9ae2`. Main has committed host entrypoint
+wiring (`2c142a3`); it references DailyLife which is not merged yet, so main is
+temporarily not compile-ready. No source copying into worktrees.
 All workers use separate disk targets/TMPDIR, one build job, incremental off,
 debug symbols off. `.task-target` caches in worker trees are not source and must
 not be committed. Root target remains `target/codex-coordinator`.
@@ -89,6 +89,16 @@ and explicit resume. Coordinator authorized one focused local source checkpoint
 commit to unblock runtime compilation; this does not accept known lifecycle or
 scaling gaps. Core task continues with review and full verification. No dirty
 source may be copied between worktrees. Core changes are not yet merged here.
+
+Coordinator review found runtime facility declarations lacked the core-required
+`metadata.facility_kind` and declared total service slots above role capacity.
+Runtime worker corrected both while retaining host `metadata.kind`; finite
+facility capacity is checked three times population for three service areas.
+Core checkpoint remains requested while the full core rebuild runs. Additional
+review requests cover service availability after facility ownership changes,
+ingress occupancy/staffing, history validation and updated final reporting.
+Root long-run report now includes opening/closing available stock by account
+and resource (`ad4e206`), rather than only action and ledger counts.
 
 - Server reset `kind: daily_life` RED: HTTP400 INVALID_JSON, expected200;
   command `cargo test -p fde-server --test host_controls daily_life_reset -j1`,
