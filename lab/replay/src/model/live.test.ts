@@ -260,6 +260,111 @@ describe('secure noncanonical request IDs', () => {
 })
 
 describe('live client controls and synchronization', () => {
+  it('keeps controls and draft actions available during a routine background resnapshot', async () => {
+    const read = deferred<Response>()
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(response(snapshot()))
+      .mockReturnValueOnce(read.promise).mockResolvedValueOnce(response(snapshot(1)))
+    const client = new LiveClient({ fetch: fetcher, requestId: () => 'during-poll' })
+    await client.refresh()
+    const background = client.refresh(false)
+    expect(client.canControl).toBe(true)
+    await client.act('pause')
+    expect(fetcher.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1)
+    read.resolve(response(snapshot()))
+    await background
+    expect(client.snapshot?.state_version).toBe(1)
+    expect(client.canControl).toBe(true)
+    client.dispose()
+  })
+
+  it('dispatches one mutation during a slow background GET and ignores its stale result', async () => {
+    const read = deferred<Response>()
+    const mutation = deferred<Response>()
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(response(snapshot()))
+      .mockReturnValueOnce(read.promise).mockReturnValueOnce(mutation.promise)
+    const client = new LiveClient({ fetch: fetcher, requestId: () => 'one-during-get' })
+    await client.refresh()
+    const background = client.refresh(false)
+    const action = client.act('pause')
+    expect(fetcher.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1)
+    mutation.resolve(response(snapshot(1)))
+    await action
+    read.resolve(response(snapshot()))
+    await background
+    expect(client.snapshot?.state_version).toBe(1)
+    expect(client.error).toBeNull()
+    expect(client.canControl).toBe(true)
+    client.dispose()
+  })
+
+  it('keeps foreground refreshes gated and still permits edits after safe background reads', async () => {
+    const foreground = deferred<Response>()
+    const fetcher = vi.fn<typeof fetch>().mockReturnValueOnce(foreground.promise)
+    const client = new LiveClient({ fetch: fetcher })
+    const loading = client.refresh()
+    expect(client.canControl).toBe(false)
+    foreground.resolve(response(snapshot()))
+    await loading
+    const background = deferred<Response>()
+    fetcher.mockReturnValueOnce(background.promise)
+    const polling = client.refresh(false)
+    expect(client.canControl).toBe(true)
+    client.dispose()
+    background.resolve(response(snapshot()))
+    await polling
+    expect(client.snapshot?.instance_id).toBe('epoch-a')
+  })
+
+  it('does not let a read started before reset revive the retired instance or its error', async () => {
+    const read = deferred<Response>()
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(response(snapshot()))
+      .mockReturnValueOnce(read.promise).mockResolvedValueOnce(response(snapshot(0, 'epoch-b')))
+    const client = new LiveClient({ fetch: fetcher, requestId: () => 'rotate-instance' })
+    await client.refresh()
+    const background = client.refresh(false)
+    await client.act('reset', { seed: 9 })
+    expect(client.snapshot?.instance_id).toBe('epoch-b')
+    read.resolve(response(snapshot(1)))
+    await background
+    expect(client.snapshot?.instance_id).toBe('epoch-b')
+    expect(client.error).toBeNull()
+    expect(client.connected).toBe(true)
+    expect(client.canControl).toBe(true)
+    client.dispose()
+  })
+
+  it('retains a strictly newer canonical snapshot from a GET that began before a mutation', async () => {
+    const read = deferred<Response>()
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(response(snapshot()))
+      .mockReturnValueOnce(read.promise).mockResolvedValueOnce(response(snapshot(1)))
+    const client = new LiveClient({ fetch: fetcher, requestId: () => 'newer-canonical' })
+    await client.refresh()
+    const background = client.refresh(false)
+    await client.act('pause')
+    read.resolve(response(snapshot(2)))
+    await background
+    expect(client.snapshot?.state_version).toBe(2)
+    expect(client.canControl).toBe(true)
+    client.dispose()
+  })
+
+  it('promotes an in-flight background read to a gated explicit resnapshot', async () => {
+    const read = deferred<Response>()
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(response(snapshot())).mockReturnValueOnce(read.promise)
+    const client = new LiveClient({ fetch: fetcher })
+    await client.refresh()
+    const background = client.refresh(false)
+    expect(client.canControl).toBe(true)
+    client.error = 'recoverable snapshot error'
+    const explicit = client.refresh()
+    expect(client.error).toBeNull()
+    expect(client.canControl).toBe(false)
+    read.resolve(response(snapshot()))
+    await Promise.all([background, explicit])
+    expect(client.canControl).toBe(true)
+    client.dispose()
+  })
+
   it('sends exact versioned paths/headers/bodies, disables pending controls and validates bounds', async () => {
     const pending = deferred<Response>()
     const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(response(snapshot())).mockReturnValueOnce(pending.promise)

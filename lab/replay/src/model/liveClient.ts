@@ -61,8 +61,11 @@ export class LiveClient {
   readonly browser = new BrowserProfile()
   private disposed = false
   private generation = 0
+  /** Invalidates reads that began before a successfully applied control response. */
+  private snapshotEpoch = 0
   private abort = new AbortController()
   private fetching: Promise<void> | null = null
+  private backgroundFetch = false
   private dirty = false
   private debounce: ReturnType<typeof setTimeout> | undefined
   private poll: ReturnType<typeof setInterval> | undefined
@@ -72,7 +75,8 @@ export class LiveClient {
   constructor(private readonly options: ClientOptions) {}
 
   get canControl(): boolean {
-    return !this.disposed && this.snapshot !== null && this.connected && !this.pending && !this.loading && this.error === null
+    return !this.disposed && this.snapshot !== null && this.connected && !this.pending &&
+      (!this.loading || this.backgroundFetch) && this.error === null
   }
 
   private changed(): void { if (!this.disposed) this.options.changed?.() }
@@ -143,12 +147,23 @@ export class LiveClient {
     this.connected = true
   }
 
-  async refresh(clearError = true): Promise<void> {
+  async refresh(clearError = true, background = !clearError): Promise<void> {
     if (this.disposed || this.pending) return
-    if (this.fetching) return this.fetching
+    if (this.fetching) {
+      // An explicit resnapshot/reconnect takes precedence over a routine read
+      // already in flight and keeps controls gated until that read settles.
+      if (!background && clearError) this.error = null
+      if (!background && this.backgroundFetch) {
+        this.backgroundFetch = false
+        this.changed()
+      }
+      return this.fetching
+    }
     if (clearError) this.error = null
     this.loading = true
+    this.backgroundFetch = background
     const generation = this.generation
+    const snapshotEpoch = this.snapshotEpoch
     this.changed()
     this.fetching = (async () => {
       try {
@@ -162,15 +177,19 @@ export class LiveClient {
         const decoding = this.browser.begin()
         const raw: unknown = await response.json()
         if (this.disposed || generation !== this.generation) return
+        // Still validate and consider a canonical response from an older GET:
+        // accept() rejects older versions and retired instances but can retain
+        // a genuinely newer same-instance snapshot.
         this.accept(raw)
         this.browser.finish('decode', decoding)
       } catch (error) {
-        if (this.disposed || generation !== this.generation) return
+        if (this.disposed || generation !== this.generation || snapshotEpoch !== this.snapshotEpoch) return
         this.connected = false
         this.error = error instanceof Error ? error.message : String(error)
       } finally {
         if (generation === this.generation) {
           this.loading = false
+          this.backgroundFetch = false
           this.fetching = null
           this.changed()
           if (this.dirty) this.invalidate()
@@ -263,6 +282,7 @@ export class LiveClient {
       if (endpoint === 'reset' && isRecord(raw) && raw.instance_id === current.instance_id) {
         throw new Error('Reset must establish a new instance')
       }
+      this.snapshotEpoch++
       this.accept(raw)
       if (endpoint === 'profiler/reset') this.browser.reset()
       if (endpoint === 'reset') this.commands = []
@@ -276,7 +296,7 @@ export class LiveClient {
       this.pending = false
       this.changed()
     }
-    if (conflict) await this.refresh(false)
+    if (conflict) await this.refresh(false, false)
     if (this.dirty) this.invalidate()
   }
 
