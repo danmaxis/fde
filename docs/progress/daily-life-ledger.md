@@ -17,6 +17,7 @@ Run `run_3de5a8e19710`, coordinator
 | daily-life-activity-ui | OpenCode Go DeepSeek v4.1 Flash | task_0696fdfffa7e / ctx_62df93eff95a | replay model/components/tests, optional new smoke/script entry |
 | daily-life-services-core | Codex gpt-6-luna | task_20034fd61115 / ctx_08af3ea11b67 | core world.rs/actions.rs/new services.rs/new tests, narrow operations occupancy hook |
 | daily-life-services-review | OpenCode Go DeepSeek v4.1 Flash | task_a36cff097f2a / ctx_ee74ef86f007 | read-only core review; WORKER_REPORT.md only |
+| daily-life-service-review-fixes | Codex gpt-6-luna | task_703b70c8a238 / ctx_a849051e4c22 | core service cancellation/config/relocation/quota/split review corrections |
 
 Core scope was explicitly extended to `world/rules.rs` for immutable service
 definitions/bindings in rule history and ingress validation. Dynamic legitimate
@@ -169,6 +170,60 @@ Cumulative action totals derive from full world.receipts, never recent events.
 All these require focused regressions, not assertion removal.
 
 ## Next
+
+### Integrated checkpoint and independent findings (21:49 UTC)
+
+Runtime checkpoint `a476798` merged with real merge `a41c136`; its focused
+kind/reset8, service availability1, finite openings1, profiler/save replay1,
+nonspatial FDE1510 and connected FDE157 tests passed. Coordinator independently
+passed CLI daily-life1 and server reset daily-life1, logs
+`/tmp/fde-daily-kind-{cli,server}-green.log`, after their previously recorded RED.
+Integrated formatting check passed. Coordinator full core-only at core
+`12b641d`: **911 passed, zero failures**, log
+`/tmp/fde-daily-core-coordinator-full.log`. Core follow-ups `4719b55`, `d602adb`,
+`12b641d` are all integrated. Worker report archived in
+`docs/handoffs/2026-10-29-worker-daily-life-services-core.md` (`53c999d`).
+Core worker settled succeeded; release returned **retained/user_takeover**, not
+released, so its terminal/worktree remain intact pending final cleanup decision.
+
+Runtime follow-up is still uncommitted: headless DailyLife(None) default logical
+space plus paid-work economics. New30-person/24-tick Work regression RED at250
+(actor1 no Work); GREEN with connected-profile job value5000. Five bounded
+daily-life tests now pass. Worker owns the one current240release run; it was
+confirmed actually running at21:47 (earlier launch announcement preceded launch).
+Afterward worker must add bounded connected Fde15 paid-work regression and commit
+focused changes, no further commit approval needed. Preserve nonspatial bytes.
+No coordinator240 duplicate is running. Explicit1000 characterization is pending.
+
+Server binary builds. First new-profile browser attempt did not exercise UI:
+the supplied `/usr/bin/chromium` path does not exist. Actual executable is
+`/home/ai-debian/.cache/ms-playwright/chromium-1223/chrome-linux64/chrome`.
+Log `/tmp/fde-daily-browser-first.log`. Re-run with correct executable after
+the economics follow-up is integrated; scratch UI `target/daily-life-ui` is ready.
+Original preview4173 remains the same instance at85.
+
+Flash review at exact core12b641d (review merge595be35) confirmed: no explicit
+exit from permanently suspended service; admitting nonphysical service templates
+then rejecting authoritative staff death/actor custody; rejection of authoritative
+recipient/staff relocation; resumes check but do not consume per-tick quota;
+misleading malformed-asset tamper regression. It also identified unexecuted split
+asymmetry. Coordinator ran its scratch repro read-only and confirmed the status,
+relocation and suspended-action outcomes. Findings are not acceptance. Root
+mistook a printed diff for an edit, then checked exact worktrees clean and
+explicitly corrected that warning; reviewer kept source read-only.
+
+Fresh review-fix worktree starts from committed `a41c136`, terminal
+`term_309b6888-2dec-4546-b375-765c8b068d03`, Luna task/dispatch in table. Assigned
+only core services/actions/movement/split/rules and service tests/report. Approved
+contract decisions: public transactional cancel_suspended_action(actor)->Result
+<bool,WorldError> (no pending false, active Busy, missing person error, explicit
+audit/released holds/no benefits); physical service templates require_freedom=true
+at bootstrap/ingress (service-free nonphysical actions unchanged); accepted
+relocation suspends dependent services only if actor/staff leave site; voluntary
+staff travel Busy; resumes consume checked admission quota including replay;
+authorized split suspends only facilities actually moved; strengthen causal
+ingress regression. RED/GREEN required. Focused commits authorized; no push.
+Flash reviewer asked to finish report now, no further broad probes needed.
 
 Process/ack inbox, review core prerequisite and merge after real tests, then
 allow runtime worker to consume that commit. Review/merge UI independently.
