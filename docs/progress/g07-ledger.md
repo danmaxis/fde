@@ -127,6 +127,34 @@ confirmed the effective agent/model for each worker. No push is authorized.
 - Fresh `luna-background-refresh` starts at `5615c71`, owning client refresh
   state/tests only, to close the polling/control-disable race without retries.
 
+### Background refresh accepted as a component
+
+- Luna client fix committed as `02b9767`, merged with `--no-ff` as `8bf6e56`.
+  Background reads preserve control availability; foreground validation and
+  pending mutations remain gated. Parsed older snapshots cannot roll back a
+  newer version or restore a retired instance; newer canonical data is retained.
+  Late failures from a read superseded by a successful mutation cannot overwrite
+  its connection/error state. Mutations are never retried automatically.
+- Worker RED **3 failed, 58 passed**; worker GREEN **64** focused tests and
+  **308** full frontend tests, typecheck/build passed. Report:
+  `docs/handoffs/2026-10-29-worker-luna-background-refresh.md`.
+- Coordinator reran full frontend **308 passed**, typecheck and scratch build.
+  Logs: `/tmp/fde-codex-refresh-{npm,typecheck,build}.log`.
+- Coordinator real Chromium/local listener regression deliberately held a
+  background snapshot GET. RED against the previous tuning UI build: editable
+  field was disabled (`false`, expected `true`). GREEN after integration:
+  field remained enabled, exactly one tuning POST, correct applied audit and
+  config effects, reset preserved decay **7** at new epoch revision 0; zero page
+  errors. Logs: `/tmp/fde-refresh-browser-{red,green}.log`.
+- `luna-connected-browser` starts from `8bf6e56`, owning host-command UI/model
+  consumers and a connected-scenario browser smoke; Rust/server ownership stays
+  with `luna-connected-laboratory`. Their exact admitted subset was coordinated
+  before implementation. F2/G07 acceptance remains open.
+- `/tmp` filled again during inherited verification. Preserved the inactive
+  legacy build cache by moving it onto disk at `target/inherited-bounded-core-review`
+  and leaving a symlink at its prior path. No source or credential data was
+  copied and no inherited cache was deleted; tmpfs recovered about 1.6 GiB.
+
 ## Implementation continuation — 2026-10-28
 
 G07 is still RUNNING. G17 and simul-tick are not accepted or implemented by
