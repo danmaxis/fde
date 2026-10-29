@@ -516,7 +516,7 @@ These are component results, not G07 acceptance.
   - real-browser `smoke:fde15` and `smoke:live` PASS against the rebuilt
     server.
 - **Independent G07 acceptance review (Codex, GPT-6.1-Sol) at `4e1a88b`:
-  HOLD.** Report: `docs/handoffs/2026-10-28-review-g07-acceptance.md`.
+  HOLD.** Report: `docs/handoffs/2026-10-28-g07-acceptance-review.md`.
   - Its own runs all passed: workspace 1,144 tests, core-only 891, the
     240-tick release test (119.16 s), the golden hash, frontend 291, and
     `smoke:fde15`.
