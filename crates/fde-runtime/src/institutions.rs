@@ -1,3 +1,5 @@
+/home/ai-debian/orca/workspaces/fde/luna-governance-inputs/crates/fde-runtime/src/institutions.rs:
+
 //! Host-resolved governance, succession and institutional lifecycle inputs and
 //! their scheduled application (plan §3.B step 8).
 //!
@@ -9,12 +11,15 @@
 //! the runtime schedules only what the host has already resolved and declared
 //! due. Each item fires exactly once in step 8, after due justice work and in
 //! stable input-ID order, as the same core call an immediate command would
-//! make. `Organization::succession*` is not exposed by `World`; office
+//! make. Internal groups and strategic conflicts use their existing composed
+//! World APIs; request and nested commitment ticks remain explicit host input.
+//! `Organization::succession*` is not exposed by `World`; office
 //! succession is reached through `World::record_departure`, the one succession
 //! path that is not already driven by a status observation.
+use fde_core::justice::OpenConflictRequest;
 use fde_core::world::{
-    DepartureInput, DowngradeGroup, LifecycleRequest, OrganizationSplitRequest, SplitHoldings,
-    World, WorldError,
+    DepartureInput, DowngradeGroup, InternalGroupFormationRequest, LifecycleRequest,
+    OrganizationSplitRequest, ResolveStrategicConflict, SplitHoldings, World, WorldError,
 };
 use fde_types::{OrganizationId, PersonId, Tick};
 use serde::{Deserialize, Serialize};
@@ -75,6 +80,15 @@ pub enum InstitutionCommand {
         holdings: SplitHoldings,
         charter: String,
     },
+    CreateInternalGroup {
+        request: InternalGroupFormationRequest,
+    },
+    OpenStrategicConflict {
+        request: OpenConflictRequest,
+    },
+    ResolveStrategicConflict {
+        request: ResolveStrategicConflict,
+    },
     /// A member leaves an organization; held offices go through succession,
     /// co-holder or temporary cover, or become vacant. The departure input ID,
     /// tick, source and proof come from the enclosing input.
@@ -92,6 +106,9 @@ impl InstitutionCommand {
             Self::Split { .. } => "split",
             Self::AttemptSplit { .. } => "attempt_split",
             Self::Form { .. } => "form",
+            Self::CreateInternalGroup { .. } => "create_internal_group",
+            Self::OpenStrategicConflict { .. } => "open_strategic_conflict",
+            Self::ResolveStrategicConflict { .. } => "resolve_strategic_conflict",
             Self::Depart { .. } => "depart",
         }
     }
@@ -108,6 +125,19 @@ impl InstitutionCommand {
             Self::Split { request, .. }
             | Self::AttemptSplit { request, .. }
             | Self::Form { request, .. } => vec![request.tick, request.authorization.tick],
+            Self::CreateInternalGroup { request } => {
+                vec![request.tick, request.authorization.tick]
+            }
+            Self::OpenStrategicConflict { request } => vec![request.tick],
+            Self::ResolveStrategicConflict { request } => {
+                let mut ticks = vec![request.tick];
+                for commitment in [&request.first, &request.second] {
+                    if let Some(operation) = &commitment.operation {
+                        ticks.push(operation.tick);
+                    }
+                }
+                ticks
+            }
             Self::Depart { .. } => vec![],
         }
     }
@@ -150,6 +180,16 @@ impl InstitutionCommand {
                 holdings.clone(),
                 charter.clone(),
             )?)?,
+            Self::CreateInternalGroup { request } => {
+                serde_json::to_value(world.create_internal_group(request.clone())?)?
+            }
+            Self::OpenStrategicConflict { request } => {
+                world.open_strategic_conflict(request.clone())?;
+                Value::Bool(true)
+            }
+            Self::ResolveStrategicConflict { request } => {
+                serde_json::to_value(world.resolve_strategic_conflict(request.clone())?)?
+            }
             Self::Depart {
                 subject,
                 organization,

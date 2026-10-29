@@ -1,3 +1,5 @@
+/home/ai-debian/orca/workspaces/fde/luna-governance-inputs/crates/fde-runtime/tests/institutions_schedule.rs:
+
 //! Scheduled governance, succession and institutional lifecycle (plan §3.B
 //! step 8). The host resolves authority, authorization and votes, then declares
 //! the tick a formation, split, merge, dissolution or departure (and with it
@@ -10,18 +12,23 @@
 use std::collections::BTreeMap;
 
 use fde_core::{
+    assets::{AssetDescription, AssetId, AssetLabelBinding, AssetRegistry},
     economy::{AccountId, AccountOwner, Economy},
     institutions::{
         AssignmentEndReason, AuthorizationRequest, Eligibility, GovernancePolicy, Institutions,
         LifecycleMode, Office, Organization,
     },
-    justice::{AuthorityGrant, CaseStage, Competency, Justice, LegalCase, LegalProfile},
+    justice::{
+        AuthorityGrant, CaseStage, Competency, ConflictType, Justice, LegalCase, LegalProfile,
+        OpenConflictRequest,
+    },
     people::{ActionTemplateConfig, DecisionConfig, Individual},
     resources::{Catalogue, ResourceDefinition},
     world::{
-        CurrentPosition, LifecyclePolicy, LifecycleRequest, OrganizationSplitRequest,
-        RelocationObservation, RouteAvailability, RouteObservation, SplitHoldings, SplitOutcome,
-        World,
+        AssetRole, ConflictCommitment, CurrentPosition, InternalGroupFormationRequest,
+        LifecyclePolicy, LifecycleRequest, OperationRequest, OperationTemplate, OperationalConfig,
+        OrganizationSplitRequest, RelocationObservation, ResolveStrategicConflict,
+        RouteAvailability, RouteObservation, SplitHoldings, SplitOutcome, World,
     },
 };
 use fde_runtime::{
@@ -68,17 +75,22 @@ struct Fx {
 /// A Dynamic source with five members and two offices, a Dynamic third
 /// organization, and funded accounts, at runtime tick 0.
 fn fixture(capacity: u64, policy_minimum: u64) -> Fx {
+    fixture_mode(capacity, policy_minimum, LifecycleMode::Dynamic)
+}
+
+fn fixture_mode(capacity: u64, policy_minimum: u64, mode: LifecycleMode) -> Fx {
     let mut src = Organization::new(
         SRC,
         "Source",
         GovernancePolicy::Decentralized { local_limit: 10 },
     )
     .unwrap();
-    src.set_lifecycle_mode(LifecycleMode::Dynamic);
+    src.set_lifecycle_mode(mode);
     for person in [LEADER, SEL, RET, RET2, EXTRA] {
         src.add_member(person, Tick::ZERO).unwrap();
     }
     src.capacities.push(("operating".into(), capacity));
+    src.assets.push("patrol-vehicle".into());
     src.define_office(Office::new(SEL_OFFICE, "Selected office", 1, vec![]))
         .unwrap();
     src.define_office(Office::new(RET_OFFICE, "Retained office", 1, vec![]))
@@ -126,19 +138,69 @@ fn fixture(capacity: u64, policy_minimum: u64) -> Fx {
     economy
         .initialize(a_third, CREDITS, q(13), "funds")
         .unwrap();
-    let mut world = World::new(
+    let mut justice = Justice::new(LegalProfile::default()).unwrap();
+    justice
+        .register_authority(AuthorityGrant {
+            organization: SRC,
+            competencies: vec![Competency::ResolveConflict, Competency::ExecuteOrder],
+            jurisdictions: vec!["district".into()],
+        })
+        .unwrap();
+    let mut assets = AssetRegistry::new();
+    let asset_id = AssetId::new("patrol-vehicle").unwrap();
+    assets
+        .declare_asset(
+            asset_id.clone(),
+            SRC,
+            None,
+            AssetDescription {
+                type_name: "vehicle".into(),
+                metadata: serde_json::json!({}),
+            },
+            Tick::ZERO,
+            "fixture vehicle",
+            0,
+        )
+        .unwrap();
+    assets
+        .bind_asset_label(
+            AssetLabelBinding::new(SRC, "patrol-vehicle", asset_id.clone()),
+            &std::collections::BTreeSet::from([SRC, THIRD]),
+            &economy,
+        )
+        .unwrap();
+    let mut world = World::new_with_assets(
         Tick::ZERO,
         people,
         economy,
         Institutions::new([src, third]).unwrap(),
-        Justice::new(LegalProfile::default()).unwrap(),
+        justice,
         ActionTemplateConfig {
             version: 1,
             templates: vec![],
         },
         DecisionConfig::default(),
+        assets,
     )
     .unwrap();
+    world
+        .configure_operations(OperationalConfig {
+            templates: vec![OperationTemplate {
+                id: 1,
+                name: "Patrol".into(),
+                competency: Competency::ExecuteOrder,
+                jurisdiction: "district".into(),
+                per_operation: vec![(CREDITS, q(5))],
+                personnel: 1,
+                vehicles: 1,
+                facilities: 0,
+                duration: 2,
+                required_capabilities: vec![],
+            }],
+            asset_roles: vec![(asset_id, AssetRole::Vehicle, 2)],
+            schedule_slots: vec![],
+        })
+        .unwrap();
     if policy_minimum > 0 {
         world
             .configure_lifecycle(LifecyclePolicy {
@@ -580,12 +642,37 @@ fn an_invalid_due_or_embedded_tick_is_rejected_without_a_cursor() {
         holdings: holdings(),
         charter: CHARTER.into(),
     };
+    let skew_commitment = input(
+        "skew-commitment",
+        1,
+        Some(3),
+        InstitutionCommand::ResolveStrategicConflict {
+            request: ResolveStrategicConflict {
+                conflict: "c".into(),
+                actor: SRC,
+                tick: Tick::new(3),
+                first: ConflictCommitment {
+                    operation: Some(OperationRequest {
+                        input_id: 91,
+                        template: 1,
+                        organization: SRC,
+                        count: 1,
+                        accounts: vec![],
+                        personnel: vec![],
+                        assets: vec![],
+                        tick: Tick::new(2),
+                    }),
+                },
+                second: ConflictCommitment { operation: None },
+            },
+        },
+    );
     let mut runtime = Runtime::new(fx.scenario).unwrap();
-    for item in [past, far, skew, skew_auth] {
+    for item in [past, far, skew, skew_auth, skew_commitment] {
         send(&mut runtime, &item.input_id.clone(), item);
     }
     runtime.step().unwrap();
-    for id in ["past", "far", "skew", "skew-auth"] {
+    for id in ["past", "far", "skew", "skew-auth", "skew-commitment"] {
         assert_eq!(
             outcome(&runtime, id),
             (CommandStatus::Rejected, ReasonCode::InvalidInput),
@@ -850,4 +937,312 @@ fn scheduled_institution_work_counts_inside_the_existing_scheduled_work_phase() 
         "no phase was added: {:?}",
         snapshot.phases.keys().collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn scheduled_attempt_split_records_denied_receipt_as_applied_command() {
+    let fx = fixture(10, 7);
+    let request = split_request(&fx, 2);
+    let scheduled = input(
+        "attempt-denied",
+        1,
+        Some(2),
+        InstitutionCommand::AttemptSplit {
+            request,
+            holdings: holdings(),
+            downgrade: None,
+        },
+    );
+    let mut runtime = Runtime::new(fx.scenario).unwrap();
+    send(&mut runtime, "attempt-denied", scheduled);
+    runtime.step().unwrap();
+    let result = runtime.step().unwrap();
+    assert_eq!(
+        outcome(&runtime, "attempt-denied"),
+        (CommandStatus::Applied, ReasonCode::Applied)
+    );
+    let event = named(&result.events, "institution_attempt_split_applied")[0];
+    assert!(event.inputs["result"]["outcome"].get("denied").is_some());
+    assert_eq!(runtime.world().split_receipts().len(), 1);
+    assert_eq!(
+        runtime.world().split_receipts()[0].outcome,
+        SplitOutcome::Denied(fde_core::world::SplitDenial::InsufficientCapacity)
+    );
+}
+
+#[test]
+fn scheduled_attempt_split_can_apply_a_real_split() {
+    let fx = fixture(10, 2);
+    let request = split_request(&fx, 2);
+    let mut runtime = Runtime::new(fx.scenario).unwrap();
+    send(
+        &mut runtime,
+        "attempt-applied",
+        input(
+            "attempt-applied",
+            1,
+            Some(2),
+            InstitutionCommand::AttemptSplit {
+                request,
+                holdings: holdings(),
+                downgrade: None,
+            },
+        ),
+    );
+    runtime.step().unwrap();
+    let result = runtime.step().unwrap();
+    assert_eq!(
+        outcome(&runtime, "attempt-applied"),
+        (CommandStatus::Applied, ReasonCode::Applied)
+    );
+    assert_eq!(
+        named(&result.events, "institution_attempt_split_applied").len(),
+        1
+    );
+    assert!(
+        runtime
+            .world()
+            .institutions()
+            .organizations
+            .contains_key(&TARGET)
+    );
+    assert_eq!(
+        runtime.world().split_receipts()[0].outcome,
+        SplitOutcome::Split
+    );
+}
+
+#[test]
+fn scheduled_attempt_split_can_downgrade_to_a_real_internal_group() {
+    let fx = fixture_mode(10, 2, LifecycleMode::InternalOnly);
+    let request = split_request(&fx, 2);
+    let mut runtime = Runtime::new(fx.scenario).unwrap();
+    send(
+        &mut runtime,
+        "attempt-downgraded",
+        input(
+            "attempt-downgraded",
+            1,
+            Some(2),
+            InstitutionCommand::AttemptSplit {
+                request,
+                holdings: holdings(),
+                downgrade: Some(fde_core::world::DowngradeGroup {
+                    id: 78,
+                    name: "Reform caucus".into(),
+                }),
+            },
+        ),
+    );
+    runtime.step().unwrap();
+    let result = runtime.step().unwrap();
+    assert_eq!(
+        outcome(&runtime, "attempt-downgraded"),
+        (CommandStatus::Applied, ReasonCode::Applied)
+    );
+    let event = named(&result.events, "institution_attempt_split_applied")[0];
+    assert_eq!(
+        event.inputs["result"]["outcome"]["downgraded"]["group_id"],
+        78
+    );
+    assert!(
+        runtime
+            .world()
+            .institutions()
+            .internal_groups
+            .contains_key(&78)
+    );
+    assert!(
+        runtime
+            .world()
+            .institutions()
+            .organizations
+            .contains_key(&SRC)
+    );
+    assert!(
+        !runtime
+            .world()
+            .institutions()
+            .organizations
+            .contains_key(&TARGET)
+    );
+}
+
+#[test]
+fn scheduled_internal_group_creation_commits_only_when_due() {
+    let fx = fixture(10, 2);
+    let request = InternalGroupFormationRequest {
+        parent: SRC,
+        id: 77,
+        name: "Reform caucus".into(),
+        leader: LEADER,
+        members: vec![LEADER, SEL],
+        authorization: authorization(3),
+        tick: Tick::new(3),
+    };
+    let mut runtime = Runtime::new(fx.scenario).unwrap();
+    let scheduled_input = input(
+        "group",
+        1,
+        Some(3),
+        InstitutionCommand::CreateInternalGroup { request },
+    );
+    send(&mut runtime, "group", scheduled_input.clone());
+    let scheduled = runtime.step().unwrap();
+    let cause = named(&scheduled.events, "command_applied")[0].id;
+    send(&mut runtime, "group-retry", scheduled_input);
+    runtime.step().unwrap();
+    assert_eq!(
+        outcome(&runtime, "group-retry"),
+        (CommandStatus::Applied, ReasonCode::Applied)
+    );
+    assert!(runtime.world().institutions().internal_groups.is_empty());
+    let mut loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+    let due = runtime.step().unwrap();
+    assert_eq!(due, loaded.step().unwrap());
+    let event = named(&due.events, "institution_create_internal_group_applied")[0];
+    assert!(event.caused_by.contains(&cause));
+    assert!(
+        runtime
+            .world()
+            .institutions()
+            .internal_groups
+            .contains_key(&77)
+    );
+    assert!(
+        named(
+            &runtime.step().unwrap().events,
+            "institution_create_internal_group_applied"
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn conflict_requests_are_typed_scheduled_commands() {
+    let fx = fixture(10, 2);
+    let open = OpenConflictRequest {
+        id: "conflict-1".into(),
+        first: SRC,
+        second: THIRD,
+        kind: ConflictType::Legal,
+        jurisdiction: "district".into(),
+        actor: SRC,
+        tick: Tick::new(3),
+    };
+    let resolve = ResolveStrategicConflict {
+        conflict: "conflict-1".into(),
+        actor: SRC,
+        tick: Tick::new(4),
+        first: ConflictCommitment {
+            operation: Some(OperationRequest {
+                input_id: 42,
+                template: 1,
+                organization: SRC,
+                count: 1,
+                accounts: vec![fx.a_sel],
+                personnel: vec![LEADER],
+                assets: vec![AssetId::new("patrol-vehicle").unwrap()],
+                tick: Tick::new(4),
+            }),
+        },
+        second: ConflictCommitment { operation: None },
+    };
+    let mut runtime = Runtime::new(fx.scenario).unwrap();
+    send(
+        &mut runtime,
+        "open",
+        input(
+            "open",
+            1,
+            Some(3),
+            InstitutionCommand::OpenStrategicConflict { request: open },
+        ),
+    );
+    send(
+        &mut runtime,
+        "resolve",
+        input(
+            "resolve",
+            1,
+            Some(4),
+            InstitutionCommand::ResolveStrategicConflict { request: resolve },
+        ),
+    );
+    let mut due_open = None;
+    let mut due_resolve = None;
+    for _ in 0..4 {
+        let result = runtime.step().unwrap();
+        if result.tick == Tick::new(3) {
+            due_open = Some(result);
+        } else if result.tick == Tick::new(4) {
+            due_resolve = Some(result);
+        }
+    }
+    assert_eq!(
+        named(
+            &due_open.unwrap().events,
+            "institution_open_strategic_conflict_applied"
+        )
+        .len(),
+        1
+    );
+    assert_eq!(
+        named(
+            &due_resolve.unwrap().events,
+            "institution_resolve_strategic_conflict_applied"
+        )
+        .len(),
+        1
+    );
+    assert_eq!(runtime.world().conflict_receipts().len(), 1);
+    let receipt = &runtime.world().conflict_receipts()[0];
+    assert_eq!(receipt.first_power, 1);
+    assert_eq!(runtime.world().operation_receipts().len(), 1);
+    assert_eq!(runtime.world().operation_receipts()[0].costs[0].2, q(5));
+    assert_eq!(
+        runtime
+            .world()
+            .economy()
+            .account(fx.a_sel)
+            .unwrap()
+            .balances[&CREDITS]
+            .available,
+        q(20)
+    );
+}
+
+#[test]
+fn a_rejected_scheduled_conflict_open_preserves_all_domain_stores() {
+    let fx = fixture(10, 2);
+    let request = OpenConflictRequest {
+        id: "unauthorized".into(),
+        first: SRC,
+        second: THIRD,
+        kind: ConflictType::Legal,
+        jurisdiction: "district".into(),
+        actor: THIRD,
+        tick: Tick::new(2),
+    };
+    let mut runtime = Runtime::new(fx.scenario).unwrap();
+    send(
+        &mut runtime,
+        "unauthorized-open",
+        input(
+            "unauthorized-open",
+            1,
+            Some(2),
+            InstitutionCommand::OpenStrategicConflict { request },
+        ),
+    );
+    runtime.step().unwrap();
+    let before = untimed(&runtime);
+    let due = runtime.step().unwrap();
+    assert_eq!(
+        named(&due.events, "institution_open_strategic_conflict_rejected").len(),
+        1
+    );
+    assert_eq!(untimed(&runtime), before);
+    assert!(runtime.world().conflict_receipts().is_empty());
 }
