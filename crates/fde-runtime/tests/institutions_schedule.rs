@@ -1,5 +1,3 @@
-/home/ai-debian/orca/workspaces/fde/luna-governance-inputs/crates/fde-runtime/tests/institutions_schedule.rs:
-
 //! Scheduled governance, succession and institutional lifecycle (plan §3.B
 //! step 8). The host resolves authority, authorization and votes, then declares
 //! the tick a formation, split, merge, dissolution or departure (and with it

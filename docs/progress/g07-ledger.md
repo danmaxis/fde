@@ -94,6 +94,39 @@ confirmed the effective agent/model for each worker. No push is authorized.
   host fixture must publish routes and support real travel/delivery, rather
   than only tests constructing routes absent from the running laboratory.
 
+### Governance completion checkpoint
+
+- Luna governance inputs committed as `c88f60d`, merged with `--no-ff` as
+  `5615c71`. Adds real internal-group formation and strategic-conflict
+  open/resolve scheduling, including nested operation-tick validation.
+  Split attempts have direct applied, denied and downgraded receipt tests.
+  A conflict test executes and pays for a real operation; rejection tests keep
+  domain stores unchanged. Worker RED was missing variants; GREEN **21 passed**.
+  Report: `docs/handoffs/2026-10-29-worker-luna-governance-inputs.md`.
+- Worker formatting was incomplete. Coordinator applied formatting via patches
+  but accidentally retained rustfmt's filename headers. Compilation failed
+  immediately with `expected item, found '/'`; removed the two header lines
+  and reran all affected checks. No worker behavior test was weakened.
+- Coordinator GREEN: `institutions_schedule` **21**, `operations_schedule`
+  **12**, `budget_preflight` **12**, `admission_batch` **4**; all passed.
+  Scoped runtime/all-target strict Clippy, whole-workspace fmt and diff pass.
+  Logs: `/tmp/fde-codex-governance-{green-retry,clippy,fmt}.log`.
+- Earlier integrated full-workspace strict Clippy also passed, 48.35 s,
+  `/tmp/fde-codex-clippy.log`.
+- Baseline worker's workspace retry at `3324b5b` completed: **1,156 passed,
+  0 failed, 2 ignored, 1 filtered**, 124 result summaries, 882.103 s including
+  compilation. Its 240-tick release test passed separately as recorded above.
+  Remaining baseline checks are finishing without repeating these passes.
+- F2 worker revised its design to avoid extending LaboratorySpace: explicit
+  built-in fixture sites plus the existing market/person fields. Coordinator
+  approved that compatible alternative, subject to host map validation and
+  refusing unsupported imported layouts. Also approved narrow HTTP admission
+  of Route, StartTravel, and Contract CreateRemote/DispatchPeriod, with strict
+  unknown-field/null tests. Other contract variants and scheduler-owned work
+  remain refused. Core receives no geometry or host authority policy.
+- Fresh `luna-background-refresh` starts at `5615c71`, owning client refresh
+  state/tests only, to close the polling/control-disable race without retries.
+
 ## Implementation continuation — 2026-10-28
 
 G07 is still RUNNING. G17 and simul-tick are not accepted or implemented by

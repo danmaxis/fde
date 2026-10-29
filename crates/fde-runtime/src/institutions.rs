@@ -1,5 +1,3 @@
-/home/ai-debian/orca/workspaces/fde/luna-governance-inputs/crates/fde-runtime/src/institutions.rs:
-
 //! Host-resolved governance, succession and institutional lifecycle inputs and
 //! their scheduled application (plan §3.B step 8).
 //!
