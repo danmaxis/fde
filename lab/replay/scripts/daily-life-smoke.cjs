@@ -86,6 +86,12 @@ async function main() {
         }
       }
     }
+    const cli = spawnSync(process.env.FDE_CLI || path.join(root, 'target/debug/fde-cli'), [
+      'run', '--spatial', '--population', '30', '--seed', '1517', '--ticks', '24',
+      '--laboratory-kind', kind,
+    ], { encoding: 'utf8', timeout: 120000, maxBuffer: 32 * 1024 * 1024 })
+    assert.equal(cli.status, 0, cli.stderr || String(cli.error || 'CLI failed'))
+    assert.equal(JSON.parse(cli.stdout).state_hash, stepped.state_hash, 'daily-life CLI/server canonical hash parity')
     const beforeNavigation = (await state()).state_hash
     const mutationCount = posts.length
     await activity.getByRole('button', { name: 'Next page', exact: true }).click()
@@ -97,7 +103,7 @@ async function main() {
     assert.deepEqual(errors, [])
     console.log(JSON.stringify({ status: 'PASS', kind, tick: 24, population: 30,
       completed: receipts.length, by_kind: byKind, activity_pagination: true,
-      navigation_mutations: posts.length - mutationCount, page_errors: errors }))
+      cli_hash_equal: true, navigation_mutations: posts.length - mutationCount, page_errors: errors }))
   } catch (error) {
     console.error(stderr)
     throw error
