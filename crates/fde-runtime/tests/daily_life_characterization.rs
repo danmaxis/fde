@@ -5,6 +5,25 @@ use fde_core::people::Need;
 use fde_runtime::{LaboratoryKind, LaboratoryOptions, LaboratorySpace, Runtime, Scenario};
 use fde_types::{LocationId, PersonId};
 
+fn available_stocks(runtime: &Runtime) -> BTreeMap<String, BTreeMap<String, i64>> {
+    runtime
+        .world()
+        .economy()
+        .accounts
+        .iter()
+        .map(|(account, state)| {
+            (
+                account.0.to_string(),
+                state
+                    .balances
+                    .iter()
+                    .map(|(resource, balance)| (resource.0.to_string(), balance.available.scaled()))
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
 #[test]
 #[ignore = "explicit 1000-tick daily-life depletion and operating-cost characterization"]
 fn daily_life_thousand_tick_characterization() {
@@ -32,6 +51,7 @@ fn daily_life_thousand_tick_characterization() {
     )
     .unwrap();
     let mut runtime = Runtime::new(scenario).unwrap();
+    let opening_available_scaled = available_stocks(&runtime);
     let mut minima: BTreeMap<String, u16> = BTreeMap::new();
     let mut blocked = BTreeMap::<String, usize>::new();
     for tick in 1..=1000 {
@@ -68,6 +88,8 @@ fn daily_life_thousand_tick_characterization() {
             "ticks": 1000, "population": 30, "minimum_needs": minima,
             "completed_actions": completed, "blocked_or_rejected": blocked,
             "ledger_entries": runtime.world().economy().ledger.len(),
+            "opening_available_scaled_by_account_resource": opening_available_scaled,
+            "closing_available_scaled_by_account_resource": available_stocks(&runtime),
         })
     );
 }
