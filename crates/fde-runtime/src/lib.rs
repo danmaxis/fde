@@ -29,10 +29,15 @@
 //! conservative and potentially expensive: replay all accepted input boundaries
 //! from the immutable scenario, then compare the entire typed canonical state
 //! and SHA256 hash. This is validation/continuation, not event-log playback.
+mod budget;
 mod history;
 mod justice;
 mod maintenance;
 mod scenario;
+pub use budget::{
+    BUDGET_ESTIMATOR_VERSION, BudgetError, BudgetInputs, PhaseBound, TickBudget,
+    estimate_tick_budget,
+};
 use history::History;
 pub use justice::{JusticeCommand, JusticeInput};
 pub use maintenance::MaintenanceSchedule;
@@ -205,7 +210,9 @@ impl RuntimeConfig {
         }
         self.needs
             .validate()
-            .map_err(|_| RuntimeError::InvalidConfig)
+            .map_err(|_| RuntimeError::InvalidConfig)?;
+        // Preflight: retention must hold at least one declared tick.
+        budget::check_retention(world, self)
     }
 }
 
@@ -217,6 +224,12 @@ pub enum RuntimeError {
     VersionConflict,
     CommandIdConflict,
     LimitExceeded,
+    /// The explicit event budget cannot hold one tick of the scenario's
+    /// versioned bound; it is refused, never enlarged.
+    BudgetTooSmall {
+        required: usize,
+        available: usize,
+    },
     Overflow,
     InvalidSnapshot,
     Serialization(String),
@@ -558,6 +571,13 @@ impl Runtime {
     }
     pub fn events(&self) -> &[CausalEvent] {
         self.canonical.events.as_slice()
+    }
+    /// Versioned upper bound for one tick of the current world and config.
+    pub fn tick_budget(&self) -> Result<TickBudget, RuntimeError> {
+        Ok(estimate_tick_budget(
+            &self.canonical.world,
+            &self.canonical.config,
+        )?)
     }
     pub fn input_log(&self) -> &[InputRecord] {
         &self.canonical.inputs

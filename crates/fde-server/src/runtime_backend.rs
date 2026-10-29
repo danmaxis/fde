@@ -345,6 +345,10 @@ fn runtime_error(error: RuntimeError) -> BackendError {
             "RUNTIME_LIMIT_EXCEEDED",
             "A configured runtime retention or execution limit was reached",
         ),
+        RuntimeError::BudgetTooSmall { .. } => (
+            "RUNTIME_BUDGET_TOO_SMALL",
+            "The requested event budget cannot hold one tick of this scenario",
+        ),
         RuntimeError::Overflow => (
             "RUNTIME_OVERFLOW",
             "Runtime checked arithmetic limit was reached",
