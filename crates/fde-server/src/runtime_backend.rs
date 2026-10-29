@@ -17,10 +17,6 @@ pub struct RuntimeBackend {
     runtime: Runtime,
     laboratory_map: Option<LabWorld>,
     imported_map: bool,
-    /// Needed to rebuild a runtime when a reset switches laboratory kind; the
-    /// runtime's own reset keeps the kind it was created with.
-    limits: ExecutionLimits,
-    profiler_enabled: bool,
 }
 
 /// Stable public scenario identity. The standard identities are unchanged.
@@ -36,7 +32,7 @@ fn scenario_id(kind: LaboratoryKind, spatial: bool) -> &'static str {
 impl RuntimeBackend {
     /// Laboratory-specific selection belongs to this host, never the core:
     /// use the first declared market in stable facility-ID order.
-    fn space_for_map(map: &LabWorld) -> LaboratorySpace {
+    pub fn space_for_map(map: &LabWorld) -> LaboratorySpace {
         let market = map
             .facilities
             .iter()
@@ -100,8 +96,6 @@ impl RuntimeBackend {
             runtime,
             laboratory_map,
             imported_map: false,
-            limits,
-            profiler_enabled: false,
         })
     }
 
@@ -115,31 +109,11 @@ impl RuntimeBackend {
             .map_err(runtime_error)
     }
 
-    /// The fixture of `kind` at the current population, with host limits and
-    /// the profiler switch preserved. Built completely before the live runtime
-    /// is replaced, so any rejection leaves the backend untouched. A kind switch
-    /// takes the new fixture's declared tuning, not the old one's.
-    fn rebuilt_runtime(
-        &self,
-        seed: u64,
-        count: usize,
-        kind: LaboratoryKind,
-    ) -> Result<Runtime, BackendError> {
-        // No space-capable constructor exists for the scarcity kinds, and FDE-15
-        // refuses a space outright; never drop host geometry silently.
-        if self.runtime.scenario().laboratory_space.is_some() {
-            return Err(runtime_error(RuntimeError::InvalidScenario));
-        }
-        let options = LaboratoryOptions { population: count };
-        let scenario = match kind {
-            LaboratoryKind::Standard => Scenario::laboratory_with_options(seed, options),
-            LaboratoryKind::FuelShortage => Scenario::fuel_shortage_laboratory(seed, options),
-            LaboratoryKind::Fde15 => Scenario::fde15_laboratory(seed, options),
-        }
-        .map_err(runtime_error)?;
-        let mut runtime = Runtime::new_with_limits(scenario, self.limits).map_err(runtime_error)?;
-        Self::configure_profiler(&mut runtime, self.profiler_enabled)?;
-        Ok(runtime)
+    /// Public classification of a typed runtime refusal for host startup paths
+    /// that build a scenario before a backend exists. Same classes the control
+    /// routes return, so a startup refusal and a reset refusal agree.
+    pub fn scenario_error(error: RuntimeError) -> BackendError {
+        runtime_error(error)
     }
 
     /// A reset must not remove a person an authored map still places.
@@ -199,6 +173,9 @@ impl LabBackend for RuntimeBackend {
             speed_ticks_per_second: runtime.speed(),
             scenario: json!({
                 "id":scenario_id(runtime.scenario().laboratory_kind, runtime.scenario().laboratory_space.is_some()), "title":"FDE Simulation Lab",
+                // Reset/save identity. It advances once per accepted reset,
+                // including a kind switch, and is not part of the state hash.
+                "epoch":runtime.epoch(),
                 "assumptions":runtime.scenario().assumptions,
                 "population":runtime.world().people().len(),
                 "map":self.laboratory_map,
@@ -244,71 +221,74 @@ impl LabBackend for RuntimeBackend {
                 kind,
             } => {
                 let count = population.unwrap_or(self.runtime.scenario().world.people().len());
-                let switch = kind.filter(|kind| *kind != self.runtime.scenario().laboratory_kind);
-                if let Some(kind) = switch {
-                    if !self.runtime.scenario().laboratory {
+                if !self.runtime.scenario().laboratory {
+                    // A custom scenario is never replaced by a built-in fixture.
+                    if population.is_some()
+                        || kind.is_some_and(|kind| kind != self.runtime.scenario().laboratory_kind)
+                    {
                         return Err(runtime_error(RuntimeError::InvalidScenario));
                     }
-                    self.runtime
-                        .validate_laboratory_population(count)
-                        .map_err(runtime_error)?;
-                    self.check_authored_people(count)?;
-                    let runtime = self.rebuilt_runtime(u64::from(seed), count, kind)?;
-                    let map = if self.imported_map {
+                    self.runtime.reset(u64::from(seed)).map_err(runtime_error)?;
+                    self.laboratory_map = if self.imported_map {
                         self.laboratory_map.clone()
                     } else {
-                        Some(LabWorld::generate(u64::from(seed), count).map_err(|_| {
-                            BackendError::new(
-                                "LAB_MAP_ERROR",
-                                "Laboratory geometry could not be constructed",
-                            )
-                        })?)
+                        None
                     };
-                    self.runtime = runtime;
-                    self.laboratory_map = map;
                     return Ok(());
                 }
-                if self.runtime.scenario().laboratory {
-                    self.runtime
-                        .validate_laboratory_population(count)
-                        .map_err(runtime_error)?;
-                } else if population.is_some() {
-                    return Err(runtime_error(RuntimeError::InvalidScenario));
-                }
-                // Prepare the addon before reset: failure cannot half-apply a control.
+                self.runtime
+                    .validate_laboratory_population(count)
+                    .map_err(runtime_error)?;
+                self.check_authored_people(count)?;
+                // Prepare the addon before the reset: failure cannot half-apply a
+                // control.
                 let map = if self.imported_map {
-                    if self.runtime.scenario().laboratory {
-                        self.check_authored_people(count)?;
-                    }
                     self.laboratory_map.clone()
-                } else if self.runtime.scenario().laboratory {
+                } else {
                     Some(LabWorld::generate(u64::from(seed), count).map_err(|_| {
                         BackendError::new(
                             "LAB_MAP_ERROR",
                             "Laboratory geometry could not be constructed",
                         )
                     })?)
-                } else {
-                    None
                 };
-                if self.runtime.scenario().laboratory_space.is_some() {
-                    let space = map.as_ref().map(Self::space_for_map).ok_or_else(|| {
+                // A spatial laboratory keeps its host space; a logical-only one
+                // stays logical-only. The runtime, not this host, decides whether
+                // the selected kind can carry that space (FDE-15 cannot), and it
+                // owns the epoch, the profiler window and the execution limits.
+                let space = if self.runtime.scenario().laboratory_space.is_some() {
+                    Some(Self::space_for_map(map.as_ref().ok_or_else(|| {
                         BackendError::new(
                             "LAB_MAP_ERROR",
                             "Spatial laboratory needs its declared map",
                         )
-                    })?;
-                    self.runtime
-                        .reset_laboratory_with_space(u64::from(seed), count, space)
-                        .map_err(runtime_error)?;
+                    })?))
                 } else {
-                    match population {
-                        Some(population) => {
+                    None
+                };
+                let target = kind.unwrap_or(self.runtime.scenario().laboratory_kind);
+                if target == self.runtime.scenario().laboratory_kind {
+                    // A same-kind reset keeps its exact previous behaviour.
+                    match (population, space) {
+                        (Some(population), Some(space)) => self
+                            .runtime
+                            .reset_laboratory_with_space(u64::from(seed), population, space),
+                        (Some(population), None) => {
                             self.runtime.reset_laboratory(u64::from(seed), population)
                         }
-                        None => self.runtime.reset(u64::from(seed)),
+                        (None, Some(space)) => {
+                            self.runtime
+                                .reset_laboratory_with_space(u64::from(seed), count, space)
+                        }
+                        (None, None) => self.runtime.reset(u64::from(seed)),
                     }
                     .map_err(runtime_error)?;
+                } else {
+                    // The runtime owns the kind swap so the epoch continues
+                    // instead of restarting in a fresh Runtime.
+                    self.runtime
+                        .reset_laboratory_kind(target, u64::from(seed), count, space)
+                        .map_err(runtime_error)?;
                 }
                 self.laboratory_map = map;
             }
@@ -325,7 +305,6 @@ impl LabBackend for RuntimeBackend {
             }
             Control::Profiler { enabled } => {
                 self.runtime.set_profiler_enabled(enabled);
-                self.profiler_enabled = enabled;
             }
             Control::ProfilerReset => self.runtime.reset_profiler(),
         }

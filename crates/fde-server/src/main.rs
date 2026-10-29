@@ -28,7 +28,8 @@ Usage: fde-server [--port PORT] [--seed SEED] [--population N] [--max-people N]
   --static-root           Explicit built UI/replay asset directory (Linux only)
   --tiled-map             Optional authored map geometry (16 MiB input budget)
   --laboratory-kind       standard|fuel_shortage|fde15 (default standard). The scarcity
-                          kinds take no --tiled-map; fde15 needs population >= 5
+                          kinds are spatial fixtures; fde15 needs population >= 5 and
+                          declares no host space, so it refuses --tiled-map
   --help                  Show this help without creating a runtime or opening a socket
 
 Default: API-only, bound ONLY to 127.0.0.1, initially paused.
@@ -203,12 +204,6 @@ fn parse_args() -> Result<Option<Args>, BackendError> {
             "Population exceeds the explicit host ceiling",
         ));
     }
-    if parsed.laboratory_kind != LaboratoryKind::Standard && parsed.tiled_map.is_some() {
-        return Err(failure(
-            "INVALID_ARGUMENT",
-            "Scarcity laboratory kinds take no authored map geometry",
-        ));
-    }
     Ok(Some(parsed))
 }
 
@@ -242,27 +237,6 @@ async fn run(args: Args) -> Result<(), BackendError> {
         config = config.with_static_root(root)?;
     }
     let (router, handle) = tokio::task::spawn_blocking(move || {
-        if args.laboratory_kind != LaboratoryKind::Standard {
-            // Scarcity fixtures declare no host space; the runtime reports an
-            // unsupported population (fde15 below five) as a rejected scenario.
-            let options = LaboratoryOptions {
-                population: args.population,
-            };
-            let seed = u64::from(args.seed);
-            let scenario = match args.laboratory_kind {
-                LaboratoryKind::FuelShortage => Scenario::fuel_shortage_laboratory(seed, options),
-                _ => Scenario::fde15_laboratory(seed, options),
-            }
-            .map_err(|_| failure("SCENARIO_ERROR", "Laboratory scenario construction failed"))?;
-            let backend = RuntimeBackend::new_with_limits(
-                scenario,
-                ExecutionLimits {
-                    max_people: args.max_people,
-                    max_automated_actors: None,
-                },
-            )?;
-            return build_app(backend, config);
-        }
         let tiled_map = args
             .tiled_map
             .map(|path| {
@@ -287,19 +261,30 @@ async fn run(args: Args) -> Result<(), BackendError> {
                 })
             })
             .transpose()?;
+        let authored = tiled_map.is_some();
         let map = match tiled_map {
             Some(map) => map,
             None => LabWorld::generate(u64::from(args.seed), args.population)
                 .map_err(|_| failure("LAB_MAP_ERROR", "Cannot generate laboratory geometry"))?,
         };
-        let scenario = RuntimeBackend::scenario_for_map(
+        // A kind that supports a host space always places people and the market
+        // in the geometry. FDE-15 declares no host space, so only an explicitly
+        // authored map is handed to it, and the runtime reports its own typed
+        // refusal instead of this host pre-checking the combination.
+        let space = if authored || args.laboratory_kind.supports_space() {
+            Some(RuntimeBackend::space_for_map(&map))
+        } else {
+            None
+        };
+        let scenario = Scenario::laboratory_of_kind(
+            args.laboratory_kind,
             u64::from(args.seed),
             LaboratoryOptions {
                 population: args.population,
             },
-            &map,
+            space,
         )
-        .map_err(|_| failure("SCENARIO_ERROR", "Laboratory scenario construction failed"))?;
+        .map_err(RuntimeBackend::scenario_error)?;
         let mut backend = RuntimeBackend::new_with_limits(
             scenario,
             ExecutionLimits {

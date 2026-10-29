@@ -58,15 +58,20 @@ grant wildcard CORS or bind a LAN/public wildcard by default.
 `reset` accepts an optional `kind`: `standard`, `fuel_shortage` or `fde15`.
 Absent keeps the current kind, so existing v1 bodies are unchanged. A different
 kind rebuilds that built-in fixture at `population` (default: the current one)
-and takes the new fixture's declared tuning. A combination the runtime cannot
-build (FDE-15 below its minimum population of 5, or any kind switch from a
-spatial laboratory, because the scarcity kinds have no host space) is
-`422 RUNTIME_INVALID_SCENARIO` with no mutation, no new instance ID and no
-revision change. An unknown `kind`, or `kind` on any other route, is
+and takes the new fixture's declared tuning. The runtime owns the switch: the
+host hands over its space, if any, and the runtime decides whether the kind can
+carry it. A combination the runtime cannot build (FDE-15 below its minimum
+population of 5, or FDE-15 with a space) is `422 RUNTIME_INVALID_SCENARIO` with
+no mutation, no new instance ID and no revision change. `fuel_shortage` switches
+inside the same space. An unknown `kind`, or `kind` on any other route, is
 `400 INVALID_JSON`/`INVALID_CONTROL`. `scenario.id` names the real kind:
 `laboratory` and `laboratory-spatial` (unchanged), `laboratory-fuel-shortage`
-and `laboratory-fde15`. `fde-server --laboratory-kind` selects the startup kind;
-the scarcity kinds take no `--tiled-map`.
+and `laboratory-fde15`. `scenario.epoch` is a read-only diagnostic: the runtime
+epoch, which advances once per accepted reset, including a kind switch. It is
+not canonical state and is excluded from the state hash. `fde-server
+--laboratory-kind` selects the startup kind. `fuel_shortage` accepts
+`--tiled-map`; FDE-15 with `--tiled-map` fails at startup with
+`RUNTIME_INVALID_SCENARIO`.
 
 ### Host commands: `POST /simulation/command`
 

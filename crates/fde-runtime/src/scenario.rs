@@ -122,7 +122,7 @@ impl LaboratoryKind {
     }
 
     /// Only kinds whose builder places people and the market in a host space.
-    fn supports_space(self) -> bool {
+    pub fn supports_space(self) -> bool {
         !matches!(self, Self::Fde15)
     }
 }
@@ -379,6 +379,19 @@ impl Scenario {
         space: LaboratorySpace,
     ) -> Result<Self, RuntimeError> {
         Self::build_laboratory(seed, options, Some(space), false)
+    }
+
+    /// Public constructor by kind, so a host can select a fixture without
+    /// duplicating the builder match. It reuses the reset/rebuild path, so a
+    /// space the kind cannot carry is the runtime's typed `InvalidScenario`
+    /// rather than a host pre-check; nothing is dropped silently.
+    pub fn laboratory_of_kind(
+        kind: LaboratoryKind,
+        seed: u64,
+        options: LaboratoryOptions,
+        space: Option<LaboratorySpace>,
+    ) -> Result<Self, RuntimeError> {
+        Self::rebuild(kind, seed, options, space)
     }
 
     /// Opt-in scarcity fixture. It declares a generator that consumes fuel, a

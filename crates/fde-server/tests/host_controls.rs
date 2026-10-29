@@ -594,6 +594,88 @@ async fn reset_with_kind_rebuilds_that_fixture_and_rotates_identity() {
 }
 
 #[tokio::test]
+async fn a_kind_switch_over_http_continues_the_runtime_epoch() {
+    let mut client =
+        Client::new(RuntimeBackend::new(Scenario::laboratory(SEED).unwrap()).unwrap()).await;
+    assert_eq!(client.snapshot["scenario"]["epoch"], 0);
+    let mut versions = vec![client.snapshot["state_version"].as_u64().unwrap()];
+    for (id, kind, scenario_id, seed) in [
+        ("to-fde15", "fde15", "laboratory-fde15", 9_u32),
+        ("to-fuel", "fuel_shortage", "laboratory-fuel-shortage", 10),
+        ("to-standard", "standard", "laboratory", 11),
+    ] {
+        let epoch = u64::try_from(versions.len()).unwrap();
+        let after = client
+            .post(
+                "reset",
+                id,
+                json!({"seed": seed, "kind": kind, "population": 8}),
+            )
+            .await;
+        assert_eq!(after["scenario"]["id"], scenario_id, "{kind}");
+        assert_eq!(
+            after["scenario"]["epoch"], epoch,
+            "{kind} continues the runtime epoch instead of restarting it"
+        );
+        let version = after["state_version"].as_u64().unwrap();
+        assert!(
+            version > *versions.last().unwrap(),
+            "transport state_version stays monotonic across a kind switch"
+        );
+        versions.push(version);
+    }
+    // A same-kind reset continues the same sequence, so a kind switch is not a
+    // special case at the transport boundary.
+    let after = client
+        .post("reset", "same-kind", json!({"seed": 12, "population": 8}))
+        .await;
+    assert_eq!(after["scenario"]["epoch"], 4);
+    assert!(after["state_version"].as_u64().unwrap() > *versions.last().unwrap());
+}
+
+#[tokio::test]
+async fn a_spatial_laboratory_switches_to_the_scarcity_fixture_in_the_same_space() {
+    let map = LabWorld::generate(SEED, 6).unwrap();
+    let mut client = Client::new(
+        RuntimeBackend::new(
+            RuntimeBackend::scenario_for_map(SEED, LaboratoryOptions { population: 6 }, &map)
+                .unwrap(),
+        )
+        .unwrap()
+        .with_lab_world(map)
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(client.snapshot["scenario"]["id"], "laboratory-spatial");
+    // The runtime supports a spatial fuel-shortage fixture, so the switch keeps
+    // the host's space instead of the host refusing it.
+    let after = client
+        .post(
+            "reset",
+            "spatial-fuel",
+            json!({"seed": 9, "kind": "fuel_shortage"}),
+        )
+        .await;
+    assert_eq!(after["scenario"]["id"], "laboratory-fuel-shortage");
+    assert_eq!(after["scenario"]["epoch"], 1);
+    assert_eq!(
+        after["scenario"]["map_authority"],
+        "synthetic-logical-locations"
+    );
+    assert_eq!(after["scenario"]["map"]["seed"], 9);
+    // And back to the standard laboratory in the same space.
+    let back = client
+        .post(
+            "reset",
+            "spatial-standard",
+            json!({"seed": 10, "kind": "standard"}),
+        )
+        .await;
+    assert_eq!(back["scenario"]["id"], "laboratory-spatial");
+    assert_eq!(back["scenario"]["epoch"], 2);
+}
+
+#[tokio::test]
 async fn invalid_kind_resets_are_typed_rejections_without_mutation() {
     let mut client =
         Client::new(RuntimeBackend::new(Scenario::laboratory(SEED).unwrap()).unwrap()).await;

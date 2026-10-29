@@ -628,6 +628,42 @@ impl Runtime {
         self.reset_scenario(scenario)
     }
 
+    /// Validated kind reset: rebuilds the named built-in fixture at `population`
+    /// through the same reset path as a same-kind reset, so the epoch advances
+    /// exactly once, the profiler window and configuration are carried over and
+    /// the execution limits are kept. A kind cannot silently replace a custom
+    /// scenario, and a space it cannot carry is the runtime's typed
+    /// `InvalidScenario`. The new fixture is built completely before the live
+    /// runtime is touched, so a rejection leaves the runtime byte-identical.
+    ///
+    /// The same kind keeps this scenario's declared tuning, like
+    /// `reset_laboratory`; another kind takes that fixture's own declared tuning,
+    /// because the old rules describe a different world.
+    pub fn reset_laboratory_kind(
+        &mut self,
+        kind: LaboratoryKind,
+        seed: u64,
+        population: usize,
+        space: Option<LaboratorySpace>,
+    ) -> Result<(), RuntimeError> {
+        if !self.original.laboratory {
+            return Err(RuntimeError::InvalidScenario);
+        }
+        self.validate_laboratory_population(population)?;
+        let scenario = if kind == self.original.laboratory_kind {
+            match space {
+                Some(space) => self
+                    .original
+                    .resize_with_space(seed, population, Some(space))?,
+                // A same-kind reset keeps the host space it already declares.
+                None => self.original.resize(seed, population)?,
+            }
+        } else {
+            Scenario::laboratory_of_kind(kind, seed, LaboratoryOptions { population }, space)?
+        };
+        self.reset_scenario(scenario)
+    }
+
     pub fn validate_laboratory_population(&self, population: usize) -> Result<(), RuntimeError> {
         if population == 0 {
             return Err(RuntimeError::InvalidScenario);

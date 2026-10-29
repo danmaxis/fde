@@ -488,6 +488,33 @@ These are component results, not G07 acceptance.
     - no live rejected command in the browser smoke;
     - post-resupply `production_completed` is not asserted in the browser;
     - `live-map-smoke.cjs` needs a pre-built `dist`.
+- `runtime-kind-reset` (opencode, DeepSeek V4.1 Flash):
+  - New `Runtime::reset_laboratory_kind(kind, seed, population, space)` on
+    the private `reset_scenario` path. The epoch advances once with checked
+    arithmetic; profiler configuration and samples and the execution limits
+    are kept; a rejection is byte-identical in `save_json`.
+  - New `Scenario::laboratory_of_kind(kind, seed, options, space)` reuses
+    `rebuild`, so the runtime, not the host, refuses FDE-15 with a space.
+  - Server: a kind switch uses the runtime reset (no fresh `Runtime`), and
+    same-kind resets keep their exact previous dispatch.
+  - Startup builds every kind through `laboratory_of_kind`: `fuel_shortage`
+    may now be spatial or authored, and FDE-15 with `--tiled-map` is
+    `RUNTIME_INVALID_SCENARIO`.
+  - New read-only `scenario.epoch` in the snapshot. It is not canonical and is
+    excluded from the hash.
+  - Tests: kind_reset 6, host_controls +2, runtime_backend +1.
+  - Worker RED: missing API (compile), a stubbed API failing 6 of 6, and
+    server tests failing on epoch Null, a 422 on a spatial switch, and the
+    `INVALID_ARGUMENT` host pre-check.
+  - The coordinator updated the protocol doc's kind paragraph: runtime-owned
+    switch, `scenario.epoch`, startup map rules. This retires the stale
+    "scarcity kinds have no host space" text.
+- Round 6 integrated verification at the merge commit:
+  - runtime 144 and other crates 1,000; the 240-tick release test passes in
+    108.76 s;
+  - strict Clippy, fmt and diff check pass; frontend 291 and typecheck pass;
+  - real-browser `smoke:fde15` and `smoke:live` PASS against the rebuilt
+    server.
 - Decision (user, 2026-10-28): the independent G07 acceptance review is
   assigned to Codex (GPT-6.1-Sol). It runs once the remaining G07 items land:
   map layers, inspectors, and E2E with the real server.

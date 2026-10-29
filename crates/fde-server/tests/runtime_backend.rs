@@ -499,6 +499,51 @@ fn binary_help_is_honest_and_invalid_args_fail_before_binding() {
     }
 }
 
+#[test]
+fn a_spatial_scarcity_startup_reaches_binding_and_fde15_reports_the_runtime_refusal() {
+    let binary = env!("CARGO_BIN_EXE_fde-server");
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let tiled = manifest.join("../../scenarios/laboratory/tiled-demo.tmj");
+    // Hold a port so construction succeeds and only the bind fails: reaching
+    // BIND_ERROR proves the host no longer pre-checks a scarcity kind carrying
+    // authored geometry.
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port_number = port.local_addr().unwrap().port().to_string();
+    let output = std::process::Command::new(binary)
+        .args([
+            "--laboratory-kind",
+            "fuel_shortage",
+            "--tiled-map",
+            tiled.to_str().unwrap(),
+            "--port",
+            &port_number,
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success());
+    assert!(stderr.contains("BIND_ERROR"), "{stderr}");
+    assert!(!stderr.contains("INVALID_ARGUMENT"), "{stderr}");
+    assert!(!stderr.contains("RUNTIME_INVALID_SCENARIO"), "{stderr}");
+    // FDE-15 declares no host space: that is the runtime's typed refusal, not a
+    // host argument error.
+    let output = std::process::Command::new(binary)
+        .args([
+            "--laboratory-kind",
+            "fde15",
+            "--tiled-map",
+            tiled.to_str().unwrap(),
+            "--port",
+            &port_number,
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success());
+    assert!(stderr.contains("RUNTIME_INVALID_SCENARIO"), "{stderr}");
+    assert!(!stderr.contains("INVALID_ARGUMENT"), "{stderr}");
+}
+
 #[tokio::test]
 async fn http_profiler_controls_both_collectors_without_canonical_mutation() {
     let (app, _) = build_app(
