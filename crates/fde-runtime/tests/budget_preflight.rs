@@ -3,7 +3,7 @@
 //! execution, at construction and at reset, and is never silently enlarged.
 use fde_runtime::{
     BUDGET_ESTIMATOR_VERSION, BudgetError, BudgetInputs, LaboratoryKind, LaboratoryOptions,
-    Runtime, RuntimeError, Scenario, TickBudget, estimate_tick_budget,
+    PhaseBound, Runtime, RuntimeError, Scenario, TickBudget, estimate_tick_budget,
 };
 
 const SEED: u64 = 42;
@@ -106,7 +106,7 @@ fn reset_to_a_population_that_no_longer_fits_leaves_the_runtime_byte_identical()
 
 #[test]
 fn estimator_is_deterministic_versioned_and_reports_every_phase() {
-    assert_eq!(BUDGET_ESTIMATOR_VERSION, 1);
+    assert_eq!(BUDGET_ESTIMATOR_VERSION, 2);
     let first = TickBudget::from_inputs(&inputs()).unwrap();
     let second = TickBudget::from_inputs(&inputs()).unwrap();
     assert_eq!(first, second);
@@ -122,6 +122,9 @@ fn estimator_is_deterministic_versioned_and_reports_every_phase() {
             "prior_activities",
             "prior_journeys",
             "justice",
+            "operation_scheduler",
+            "institution_scheduler",
+            "operation_institution_due",
             "validation_hash_diff",
         ]
     );
@@ -146,7 +149,51 @@ fn estimator_is_deterministic_versioned_and_reports_every_phase() {
     assert_eq!(named("prior_activities"), 30);
     assert_eq!(named("prior_journeys"), 30);
     assert_eq!(named("justice"), 10_000);
+    assert_eq!(named("operation_scheduler"), 0);
+    assert_eq!(named("institution_scheduler"), 0);
+    assert_eq!(named("operation_institution_due"), 256);
     assert_eq!(named("validation_hash_diff"), 0);
+}
+
+#[test]
+fn operation_and_institution_cursor_scans_and_due_bursts_are_bounded() {
+    let mut sample = inputs();
+    sample.max_pending = 7;
+    sample.max_commands = 11;
+    let budget = TickBudget::from_inputs(&sample).unwrap();
+    let bound = |name: &str| budget.phases.iter().find(|p| p.phase == name).unwrap();
+    assert_eq!(bound("operation_scheduler").work, 7);
+    assert_eq!(bound("institution_scheduler").work, 7);
+    assert_eq!(bound("operation_institution_due").events, 11);
+    assert_eq!(bound("operation_institution_due").work, 11);
+    let prior_work: u64 = budget.phases[..7]
+        .iter()
+        .chain(std::iter::once(budget.phases.last().unwrap()))
+        .map(|p| p.work)
+        .sum();
+    let prior_events: u64 = budget.phases[..7]
+        .iter()
+        .chain(std::iter::once(budget.phases.last().unwrap()))
+        .map(|p| p.events)
+        .sum();
+    assert_eq!(budget.work, prior_work + 7 + 7 + 11);
+    assert_eq!(budget.events, prior_events + 11);
+    // A large command retention cap cannot exceed the two cursor capacities.
+    sample.max_commands = 20;
+    let budget = TickBudget::from_inputs(&sample).unwrap();
+    assert_eq!(bound_value(&budget, "operation_institution_due").events, 14);
+    assert_eq!(bound_value(&budget, "operation_institution_due").work, 14);
+
+    sample.max_pending = 0;
+    sample.max_commands = 0;
+    let budget = TickBudget::from_inputs(&sample).unwrap();
+    assert_eq!(bound_value(&budget, "operation_scheduler").work, 0);
+    assert_eq!(bound_value(&budget, "institution_scheduler").work, 0);
+    assert_eq!(bound_value(&budget, "operation_institution_due").events, 0);
+}
+
+fn bound_value(budget: &TickBudget, name: &str) -> PhaseBound {
+    *budget.phases.iter().find(|p| p.phase == name).unwrap()
 }
 
 #[test]
@@ -156,6 +203,12 @@ fn estimator_overflow_is_a_typed_error() {
     assert_eq!(TickBudget::from_inputs(&huge), Err(BudgetError::Overflow));
     let mut huge = inputs();
     huge.contracts = usize::MAX;
+    assert_eq!(TickBudget::from_inputs(&huge), Err(BudgetError::Overflow));
+    let mut huge = inputs();
+    huge.max_pending = usize::MAX;
+    assert_eq!(TickBudget::from_inputs(&huge), Err(BudgetError::Overflow));
+    let mut huge = inputs();
+    huge.max_commands = usize::MAX;
     assert_eq!(TickBudget::from_inputs(&huge), Err(BudgetError::Overflow));
 }
 

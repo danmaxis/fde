@@ -13,7 +13,7 @@ use fde_core::world::World;
 use crate::{RuntimeConfig, RuntimeError};
 
 /// Version of the formulas in `TickBudget::from_inputs`.
-pub const BUDGET_ESTIMATOR_VERSION: u32 = 1;
+pub const BUDGET_ESTIMATOR_VERSION: u32 = 2;
 
 /// The v1 default retention heuristic of the built-in laboratories: 240 ticks
 /// of 8 events per person plus slack. It is serialized in the scenario config,
@@ -98,15 +98,23 @@ impl TickBudget {
     ///   (a settlement and at most one failure consequence);
     /// - needs: `people`; decisions: `2 * actors` (decision + admission);
     /// - prior_activities: `actors`; prior_journeys: `people`;
-    /// - justice: `max_commands`; validation_hash_diff: no events, visits
-    ///   `people`.
+    /// - justice: `max_commands`;
+    /// - operation_scheduler and institution_scheduler: each scans at most
+    ///   `max_pending` cursor entries; operation_institution_due processes at
+    ///   most `min(2 * max_pending, max_commands)` retained due commands.
+    ///   The global command limit is shared across both cursors, so a due
+    ///   burst emits at most one audit event per retained command;
+    /// - validation_hash_diff: no events, visits `people`.
     pub fn from_inputs(i: &BudgetInputs) -> Result<Self, BudgetError> {
         let n = |value: usize| u64::try_from(value).map_err(|_| BudgetError::Overflow);
         let add = |a: u64, b: u64| a.checked_add(b).ok_or(BudgetError::Overflow);
         let mul = |a: u64, b: u64| a.checked_mul(b).ok_or(BudgetError::Overflow);
         let (people, actors, pending) = (n(i.people)?, n(i.actors)?, n(i.max_pending)?);
+        let commands = n(i.max_commands)?;
         let arrivals = add(n(i.shipments)?, pending)?;
         let contracts = mul(2, add(n(i.contracts)?, pending)?)?;
+        let combined_pending = mul(2, pending)?;
+        let operation_institution_due = combined_pending.min(commands);
         let scheduled = add(
             add(arrivals, contracts)?,
             add(n(i.maintenance)?, n(i.production)?)?,
@@ -123,7 +131,14 @@ impl TickBudget {
             phase("decisions_and_admissions", mul(2, actors)?, actors),
             phase("prior_activities", actors, actors),
             phase("prior_journeys", people, people),
-            phase("justice", n(i.max_commands)?, n(i.max_commands)?),
+            phase("justice", commands, commands),
+            phase("operation_scheduler", 0, pending),
+            phase("institution_scheduler", 0, pending),
+            phase(
+                "operation_institution_due",
+                operation_institution_due,
+                operation_institution_due,
+            ),
             phase("validation_hash_diff", 0, people),
         ];
         let sum = |pick: fn(&PhaseBound) -> u64| {
