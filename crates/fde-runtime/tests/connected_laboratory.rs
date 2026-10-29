@@ -2,7 +2,7 @@
 //! routes, one real journey and one routed remote supply period whose economic
 //! effects are canonical and inspectable. Geometry stays in `fde-environment`;
 //! nothing here constructs a map or a tile.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use fde_core::economy::{AccountOwner, StockLocation};
 use fde_core::world::{
@@ -153,6 +153,31 @@ fn contract_evidence(runtime: &Runtime) -> (fde_core::economy::ContractId, Route
             expires_at: Tick::new(100_000),
         },
     )
+}
+
+#[test]
+fn connected_fde15_all_30_actors_settle_paid_work_within_24_ticks() {
+    let mut runtime = Runtime::new(spatial(30)).unwrap();
+    runtime.step_n(24).unwrap();
+    let work_receipts = runtime
+        .events()
+        .iter()
+        .filter(|event| event.kind == "action_settled")
+        .filter_map(|event| {
+            Some((
+                event.actor?,
+                event.inputs["outcome"]["intent_id"]["action_id"].as_u64()?,
+            ))
+        })
+        .filter(|(_, action_id)| *action_id == 3)
+        .map(|(actor, _)| actor)
+        .collect::<BTreeSet<_>>();
+    for id in 1..=30 {
+        assert!(
+            work_receipts.contains(&PersonId(id)),
+            "connected FDE15 actor {id} has no paid Work settlement within 24 ticks"
+        );
+    }
 }
 
 #[test]

@@ -1227,8 +1227,9 @@ impl Scenario {
         // The market cooperative is the employer: work pays from its account.
         let mut work = template(3, ActionKind::Work, NeedRelief::one(Need::Wellbeing, 8));
         if space.is_some() {
-            // A modest job value keeps paid work feasible between urgent needs.
-            work.economic_value = 250;
+            // Connected scenarios require paid work to compete with restorative
+            // services without changing core scoring or need decay.
+            work.economic_value = 5_000;
         }
         work.payouts.push(PaymentFlow {
             payer: FDE15_MARKET,
@@ -1660,6 +1661,30 @@ impl Scenario {
         options: LaboratoryOptions,
         space: Option<LaboratorySpace>,
     ) -> Result<Self, RuntimeError> {
+        if options.population < FDE15_MIN_POPULATION {
+            return Err(RuntimeError::InvalidScenario);
+        }
+        let space = match space {
+            Some(space) => Some(space),
+            None => {
+                let population =
+                    u64::try_from(options.population).map_err(|_| RuntimeError::InvalidScenario)?;
+                Some(LaboratorySpace {
+                    source: "scenario.daily_life.v1".into(),
+                    market: Some(FDE15_MARKET_SITE),
+                    locations: (1..=population)
+                        .map(|id| {
+                            let site = match id {
+                                1 | 2 => FDE15_GENERATOR_SITE,
+                                4 => FDE15_COURT_SITE,
+                                _ => FDE15_MARKET_SITE,
+                            };
+                            (PersonId(id), site)
+                        })
+                        .collect(),
+                })
+            }
+        };
         let scenario = Self::build_fde15_laboratory_kind(seed, options, space, true)?;
         Ok(scenario)
     }

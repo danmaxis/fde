@@ -1,3 +1,4 @@
+use fde_core::people::Need;
 use fde_core::world::{AssetRole, ServiceAvailability, ServiceUnavailableReason};
 use fde_runtime::{
     CausalEvent, LaboratoryKind, LaboratoryOptions, LaboratorySpace, Runtime, Scenario,
@@ -36,6 +37,58 @@ fn daily_life() -> Scenario {
         Some(daily_life_space(None)),
     )
     .unwrap()
+}
+
+#[test]
+fn daily_life_without_host_space_gets_canonical_local_services() {
+    let scenario = Scenario::laboratory_of_kind(
+        LaboratoryKind::DailyLife,
+        29_102,
+        LaboratoryOptions {
+            population: POPULATION,
+        },
+        None,
+    )
+    .unwrap();
+    let space = scenario
+        .laboratory_space
+        .as_ref()
+        .expect("headless DailyLife gets a deterministic logical space");
+    assert_eq!(space.source, "scenario.daily_life.v1");
+    assert_eq!(space.market, Some(LocationId(2)));
+    assert_eq!(space.locations[&PersonId(1)], LocationId(1));
+    assert_eq!(space.locations[&PersonId(2)], LocationId(1));
+    assert_eq!(space.locations[&PersonId(4)], LocationId(3));
+    let runtime = Runtime::new(scenario).unwrap();
+    for actor in (1..=POPULATION).map(|id| PersonId(u64::try_from(id).unwrap())) {
+        for action_id in 6..=8 {
+            assert!(
+                runtime
+                    .world()
+                    .assess_service(actor, action_id)
+                    .unwrap()
+                    .is_available()
+            );
+        }
+    }
+    for need in Need::ALL {
+        assert!(
+            runtime
+                .world()
+                .action_config()
+                .templates
+                .iter()
+                .any(|template| match need {
+                    Need::Satiety => template.relief.satiety,
+                    Need::Energy => template.relief.energy,
+                    Need::Safety => template.relief.safety,
+                    Need::Sociability => template.relief.sociability,
+                    Need::Comfort => template.relief.comfort,
+                    Need::Wellbeing => template.relief.wellbeing,
+                } > 0),
+            "DailyLife must have a real action for {need:?}"
+        );
+    }
 }
 
 #[test]
@@ -228,6 +281,21 @@ fn daily_life_supports_every_actor_and_keeps_all_needs_above_zero_for_240_ticks(
         assert!(
             actions.contains(&1) || actions.contains(&2),
             "actor {actor:?} needs at least one local food settlement"
+        );
+    }
+}
+
+#[test]
+fn every_daily_life_actor_settles_paid_work_within_24_ticks() {
+    let mut runtime = Runtime::new(daily_life()).unwrap();
+    runtime.step_n(24).unwrap();
+    let settled_actions = settled_actions_by_actor(runtime.events());
+    for actor in (1..=POPULATION).map(|id| PersonId(u64::try_from(id).unwrap())) {
+        assert!(
+            settled_actions
+                .get(&actor)
+                .is_some_and(|actions| actions.contains(&3)),
+            "actor {actor:?} has no paid Work settlement within 24 ticks"
         );
     }
 }
