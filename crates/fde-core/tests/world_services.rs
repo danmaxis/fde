@@ -565,6 +565,52 @@ fn ingress_rejects_forged_claim_start_and_event_action_provenance() {
 }
 
 #[test]
+fn bootstrap_rejects_shared_facility_concurrency_above_declared_capacity() {
+    let mut data = serde_json::to_value(fixture()).unwrap();
+    data["service_store"] = serde_json::json!({
+        "definitions": [],
+        "bindings": [],
+        "claims": {},
+        "tick_use": [],
+        "events": []
+    });
+    for snapshot in data["rules_history"].as_array_mut().unwrap() {
+        snapshot["service_definitions"] = serde_json::json!([]);
+        snapshot["service_bindings"] = serde_json::json!([]);
+    }
+    let world: World = serde_json::from_value(data).unwrap();
+    let mut first: ServiceDefinition = serde_json::from_value(
+        serde_json::to_value(&fixture()).unwrap()["service_store"]["definitions"][0].clone(),
+    )
+    .unwrap();
+    first.capacity.concurrent = 1;
+    let mut second = first.clone();
+    second.id = ServiceId(2);
+    second.staffing = ServiceStaffing {
+        minimum: 0,
+        eligible_staff: vec![],
+    };
+    let result = world.with_bootstrap_services(
+        vec![first, second],
+        vec![
+            ServiceBinding {
+                version: 1,
+                actor: PersonId(1),
+                action_id: 10,
+                service_id: ServiceId(1),
+            },
+            ServiceBinding {
+                version: 1,
+                actor: PersonId(3),
+                action_id: 10,
+                service_id: ServiceId(2),
+            },
+        ],
+    );
+    assert!(result.is_err());
+}
+
+#[test]
 fn suspension_releases_service_staff_and_resume_keeps_the_same_action() {
     let mut world = fixture();
     let started = world.start_action(PersonId(1), 10).unwrap();
