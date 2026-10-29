@@ -4,8 +4,8 @@ use crate::{BackendError, BackendSnapshot, Control, LabBackend};
 use fde_environment::laboratory::LabWorld;
 use fde_profiler::ProfilerConfig;
 use fde_runtime::{
-    Command, ExecutionLimits, LaboratoryKind, LaboratoryOptions, LaboratorySpace, Runtime,
-    RuntimeError, Scenario,
+    Command, CommandPayload, ExecutionLimits, LaboratoryKind, LaboratoryOptions, LaboratorySpace,
+    Runtime, RuntimeError, Scenario, tuning,
 };
 use serde_json::json;
 
@@ -185,6 +185,7 @@ impl LabBackend for RuntimeBackend {
             world: serde_json::to_value(runtime.world()).map_err(|_| serialization_error())?,
             events,
             profiler: runtime.profile_snapshot(),
+            tuning: tuning::describe(runtime),
         })
     }
     fn apply_control(&mut self, control: Control) -> Result<(), BackendError> {
@@ -213,6 +214,48 @@ impl LabBackend for RuntimeBackend {
                 // Accepted now, applied and audited by the runtime at the next
                 // step. Enqueue is atomic: a rejection mutates nothing.
                 let command = Command::new(&command_id, &self.runtime, *payload);
+                self.runtime.enqueue(command).map_err(runtime_error)?;
+            }
+            Control::Tuning {
+                command_id,
+                revision,
+                changes,
+            } => {
+                // The transport carries no tuning policy. The next revision is
+                // checked optimistically here and again by the runtime when the
+                // command is applied. Named changes are resolved by the runtime
+                // module, then the exact `NeedConfig::validate` the runtime
+                // uses admits or refuses the candidate before anything is
+                // enqueued.
+                let expected = self
+                    .runtime
+                    .needs_revision()
+                    .checked_add(1)
+                    .ok_or_else(|| runtime_error(RuntimeError::Overflow))?;
+                if revision != expected {
+                    return Err(BackendError::new(
+                        "TUNING_REVISION_CONFLICT",
+                        "Tuning revision changed; fetch a fresh snapshot",
+                    ));
+                }
+                let mut needs = self.runtime.config().needs.clone();
+                for (name, value) in &changes {
+                    tuning::apply_change(&mut needs, name, *value).map_err(tuning_error)?;
+                }
+                needs.validate().map_err(|_| {
+                    BackendError::new(
+                        "RUNTIME_INVALID_CONFIG",
+                        "Runtime configuration was rejected",
+                    )
+                })?;
+                let command = Command::new(
+                    &command_id,
+                    &self.runtime,
+                    CommandPayload::SetNeeds {
+                        revision,
+                        config: needs,
+                    },
+                );
                 self.runtime.enqueue(command).map_err(runtime_error)?;
             }
             Control::Reset {
@@ -323,6 +366,18 @@ fn serialization_error() -> BackendError {
         "RUNTIME_SERIALIZATION",
         "Runtime export could not be serialized",
     )
+}
+fn tuning_error(error: tuning::TuningError) -> BackendError {
+    let (code, message) = match error {
+        tuning::TuningError::UnknownParameter => {
+            ("TUNING_UNKNOWN_PARAMETER", "Unknown tuning parameter")
+        }
+        tuning::TuningError::OutOfRange => (
+            "TUNING_OUT_OF_RANGE",
+            "Tuning value is outside its advertised range",
+        ),
+    };
+    BackendError::new(code, message)
 }
 fn runtime_error(error: RuntimeError) -> BackendError {
     // Public classes only. In particular do not expose Debug/Display strings

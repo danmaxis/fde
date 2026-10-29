@@ -90,6 +90,9 @@ pub struct BackendSnapshot {
     pub world: Value,
     pub events: Vec<Value>,
     pub profiler: fde_profiler::ProfileSnapshot,
+    /// Read-only, versioned tuning description. Additive to the live snapshot;
+    /// the runtime derives it from the same validation it uses for `SetNeeds`.
+    pub tuning: fde_runtime::tuning::TuningMetadata,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,6 +116,15 @@ pub enum Control {
     Command {
         command_id: String,
         payload: Box<CommandPayload>,
+    },
+    /// One audited tuning revision. `changes` maps a runtime-advertised
+    /// parameter name to a value; the backend validates it against the same
+    /// `NeedConfig` rules and enqueues the runtime's own `SetNeeds`. The
+    /// transport decides no domain outcome.
+    Tuning {
+        command_id: String,
+        revision: u64,
+        changes: BTreeMap<String, i64>,
     },
     Speed {
         ticks_per_second: u32,
@@ -300,6 +312,7 @@ fn transport_control_of(control: &Control) -> TransportProfilerControl {
         | Control::Step { .. }
         | Control::Reset { .. }
         | Control::Command { .. }
+        | Control::Tuning { .. }
         | Control::Speed { .. } => TransportProfilerControl::None,
     }
 }
@@ -668,6 +681,12 @@ struct ControlRequest {
     /// typed conversion; see [`host_payload`].
     #[serde(default, deserialize_with = "present")]
     payload: Option<Value>,
+    /// Tuning route only. `present` refuses an explicit null like the other
+    /// optional members.
+    #[serde(default, deserialize_with = "present")]
+    revision: Option<u64>,
+    #[serde(default, deserialize_with = "present")]
+    changes: Option<BTreeMap<String, i64>>,
 }
 
 /// Removes null-valued object members so an omitted optional and an explicit
@@ -766,6 +785,8 @@ impl ControlRequest {
             || (self.population.is_some() && route != "reset")
             || (self.kind.is_some() && route != "reset")
             || (self.payload.is_some() && route != "command")
+            || (self.revision.is_some() && route != "tuning")
+            || (self.changes.is_some() && route != "tuning")
         {
             return None;
         }
@@ -788,6 +809,22 @@ impl ControlRequest {
                 command_id: self.request_id.clone(),
                 payload: Box::new(host_payload(self.payload.as_ref()?)?),
             }),
+            ("tuning", (false, false, false, false)) => {
+                let changes = self.changes.as_ref()?;
+                if changes.is_empty()
+                    || changes.len() > 64
+                    || changes
+                        .keys()
+                        .any(|name| name.is_empty() || name.len() > 128)
+                {
+                    return None;
+                }
+                Some(Control::Tuning {
+                    command_id: self.request_id.clone(),
+                    revision: self.revision?,
+                    changes: changes.clone(),
+                })
+            }
             ("start", (false, false, false, false)) => Some(Control::Start),
             ("pause", (false, false, false, false)) => Some(Control::Pause),
             ("profiler/reset", (false, false, false, false)) => Some(Control::ProfilerReset),
@@ -820,6 +857,7 @@ async fn dispatch(State(handle): State<LabHandle>, request: Request) -> Response
             "step",
             "reset",
             "command",
+            "tuning",
             "speed",
             "profiler",
             "profiler/reset",

@@ -11,6 +11,7 @@ import ScheduledWorkPanel from './ScheduledWorkPanel.vue'
 import InstitutionsPanel from './InstitutionsPanel.vue'
 import EconomyPanel from './EconomyPanel.vue'
 import HostControls from './HostControls.vue'
+import TuningPanel from './TuningPanel.vue'
 import { isLabKind, resolveHostCommands, type HostPayload } from '../model/hostCommands'
 import { CANONICAL_QUANTITY_SCALE } from '../model/quantity'
 import { focusSectionForEvent } from '../model/institutions'
@@ -49,6 +50,7 @@ const population = ref('30')
 const confirmReset = ref(false)
 const resetKind = ref('')
 const hostError = ref<string | null>(null)
+const tuningError = ref<string | null>(null)
 const localError = ref<string | null>(null)
 const eventFilter = ref('')
 const section = ref('people')
@@ -101,6 +103,16 @@ async function submitHost(payload: HostPayload): Promise<void> {
     await client.command(payload)
     hostError.value = client.error
   } catch (error) { localError.value = error instanceof Error ? error.message : String(error) }
+}
+
+async function submitTuning(changes: Record<string, number>): Promise<void> {
+  localError.value = null
+  tuningError.value = null
+  confirmReset.value = false
+  try {
+    await client.tune(changes)
+    tuningError.value = client.error
+  } catch (error) { tuningError.value = error instanceof Error ? error.message : String(error) }
 }
 
 function resnapshot(): void {
@@ -202,6 +214,13 @@ onUnmounted(() => {
           :commands="hostCommands"
           :error="hostError"
           @submit="submitHost"
+        />
+        <TuningPanel
+          :can-control="view.canControl"
+          :tuning="view.snapshot.tuning"
+          :commands="hostCommands"
+          :error="tuningError"
+          @submit="submitTuning"
         />
         <ScheduledWorkPanel
           :world="view.snapshot.world"

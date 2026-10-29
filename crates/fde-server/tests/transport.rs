@@ -26,6 +26,7 @@ impl LabBackend for Fake {
             profiler: fde_profiler::Profiler::new(Default::default())
                 .unwrap()
                 .snapshot(),
+            tuning: fde_runtime::tuning::TuningMetadata::default(),
         })
     }
     fn apply_control(&mut self, control: Control) -> Result<(), BackendError> {
@@ -39,7 +40,10 @@ impl LabBackend for Fake {
                 self.running = false;
             }
             Control::Speed { ticks_per_second } => self.speed = ticks_per_second,
-            Control::Profiler { .. } | Control::ProfilerReset | Control::Command { .. } => {}
+            Control::Profiler { .. }
+            | Control::ProfilerReset
+            | Control::Command { .. }
+            | Control::Tuning { .. } => {}
         }
         Ok(())
     }

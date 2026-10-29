@@ -1,7 +1,12 @@
 import { boundedInteger, BrowserProfile, isRecord, parseLiveSnapshot, safeCount, type LiveSnapshot } from './live'
-import { isLabKind, summarizeHostPayload, validateHostPayload, type HostCommandRecord, type HostPayload } from './hostCommands'
+import {
+  isLabKind, summarizeHostPayload, validateHostPayload,
+  type CommandKind, type HostCommandRecord, type HostPayload,
+} from './hostCommands'
+import { summarizeTuning, validTuningValue } from './tuning'
 
 export type Action = 'start' | 'pause' | 'step' | 'reset' | 'speed' | 'profiler' | 'profiler/reset'
+type Endpoint = Action | 'command' | 'tuning'
 /** Newest host commands kept for audit display; the runtime's events remain the record. */
 const COMMAND_MEMORY = 50
 export interface StreamLike {
@@ -199,10 +204,38 @@ export class LiveClient {
   async command(payload: HostPayload): Promise<void> {
     if (!this.canControl || !this.snapshot) throw new Error('Controls unavailable while pending, disconnected or in error')
     validateHostPayload(payload)
-    await this.send('command', { payload }, payload)
+    await this.send('command', { payload }, { kind: payload.kind, summary: summarizeHostPayload(payload) })
   }
 
-  private async send(action: Action | 'command', fields: Record<string, unknown>, payload?: HostPayload): Promise<void> {
+  /**
+   * Enqueue one audited tuning revision. The metadata is the runtime's own
+   * description; this only checks shape and advertised range before sending.
+   * Success is acceptance, not application: `tuning.revision` and the values
+   * change only when the runtime applies the command at the next step.
+   */
+  async tune(changes: Readonly<Record<string, number>>): Promise<void> {
+    if (!this.canControl || !this.snapshot) throw new Error('Controls unavailable while pending, disconnected or in error')
+    const tuning = this.snapshot.tuning
+    if (!tuning) throw new Error('Tuning metadata is unavailable')
+    const entries = Object.entries(changes)
+    if (entries.length === 0) throw new Error('Choose at least one tuning value')
+    for (const [name, value] of entries) {
+      const parameter = tuning.parameters.find((entry) => entry.name === name)
+      if (!parameter) throw new Error(`Unknown tuning parameter: ${name}`)
+      if (!validTuningValue(parameter, value)) {
+        throw new Error(`${name} must be an integer in ${parameter.min}–${parameter.max}`)
+      }
+    }
+    const revision = tuning.revision + 1
+    if (!safeCount(revision)) throw new Error('Tuning revision is exhausted')
+    await this.send('tuning', { revision, changes }, { kind: 'tuning', summary: summarizeTuning(changes) })
+  }
+
+  private async send(
+    endpoint: Endpoint,
+    fields: Record<string, unknown>,
+    record?: { readonly kind: CommandKind, readonly summary: string },
+  ): Promise<void> {
     const current = this.snapshot
     if (!current) throw new Error('Controls unavailable while pending, disconnected or in error')
     const generation = this.generation
@@ -211,7 +244,7 @@ export class LiveClient {
     let conflict = false
     try {
       const id = checkedRequestId(this.options.requestId ? this.options.requestId() : requestId())
-      const response = await this.options.fetch(`/api/v1/simulation/${action}`, {
+      const response = await this.options.fetch(`/api/v1/simulation/${endpoint}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-FDE-Lab': '1' },
         signal: this.abort.signal,
         body: JSON.stringify({ schema_version: 1,
@@ -227,15 +260,14 @@ export class LiveClient {
           ? `${String(raw.error.code)}: ${raw.error.message}` : `Control HTTP ${response.status}`
         throw new Error(detail)
       }
-      if (action === 'reset' && isRecord(raw) && raw.instance_id === current.instance_id) {
+      if (endpoint === 'reset' && isRecord(raw) && raw.instance_id === current.instance_id) {
         throw new Error('Reset must establish a new instance')
       }
       this.accept(raw)
-      if (action === 'profiler/reset') this.browser.reset()
-      if (action === 'reset') this.commands = []
-      if (payload) {
-        this.commands = [...this.commands, { requestId: id, kind: payload.kind, summary: summarizeHostPayload(payload) }]
-          .slice(-COMMAND_MEMORY)
+      if (endpoint === 'profiler/reset') this.browser.reset()
+      if (endpoint === 'reset') this.commands = []
+      if (record) {
+        this.commands = [...this.commands, { requestId: id, ...record }].slice(-COMMAND_MEMORY)
       }
     } catch (error) {
       if (this.disposed || generation !== this.generation) return

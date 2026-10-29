@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 
 import {
-  injectPayload, justicePayload, parseJusticeInput, statusPayload,
+  hostCommandStateLabel as stateLabel, injectPayload, justicePayload, parseJusticeInput, statusPayload,
   type HostCommandView, type HostPayload, type StatusChange,
 } from '../model/hostCommands'
 import { parseWholeUnits } from '../model/quantity'
@@ -58,14 +58,6 @@ function submitJustice(): void {
   localError.value = parsed.ok ? null : parsed.error
   if (parsed.ok) emit('submit', justicePayload(parsed.input))
 }
-
-const STATE_LABEL: Record<HostCommandView['state'], string> = {
-  accepted: 'Accepted — awaiting runtime audit',
-  applied: 'Applied by runtime',
-  rejected: 'Rejected by runtime',
-}
-const stateLabel = (command: HostCommandView) =>
-  command.tick === null ? STATE_LABEL[command.state] : `${STATE_LABEL[command.state]} at tick ${command.tick}`
 </script>
 
 <template>

@@ -33,10 +33,12 @@ mod history;
 mod justice;
 mod maintenance;
 mod scenario;
+pub mod tuning;
 use history::History;
 pub use justice::{JusticeCommand, JusticeInput};
 pub use maintenance::MaintenanceSchedule;
 pub use scenario::{LaboratoryKind, LaboratoryOptions, LaboratorySpace, Scenario};
+pub use tuning::{TuningError, TuningMetadata, TuningParameter};
 
 use std::collections::{BTreeMap, BTreeSet};
 

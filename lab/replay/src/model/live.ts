@@ -47,6 +47,26 @@ export interface LiveSnapshot {
   readonly events: readonly JsonRecord[]
   readonly profiler: ProfileSnapshot
   readonly transport_profiler?: ProfileSnapshot
+  /** Additive, versioned tuning description; absent means unavailable, not zero. */
+  readonly tuning?: TuningMetadata
+}
+
+/** One runtime-advertised tunable scalar. `min`/`max` are inclusive. */
+export interface TuningParameter {
+  readonly name: string
+  readonly group: string
+  readonly type: 'integer'
+  readonly unit: string
+  readonly min: number
+  readonly max: number
+  readonly value: number
+  readonly default: number
+}
+
+export interface TuningMetadata {
+  readonly schema_version: 1
+  readonly revision: number
+  readonly parameters: readonly TuningParameter[]
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -108,6 +128,25 @@ function safeJson(value: unknown, seen: WeakSet<object>, depth = 0): boolean {
   return valid
 }
 
+function isTuningParameter(value: unknown): value is TuningParameter {
+  if (!isRecord(value) || !nonempty(value.name) || !nonempty(value.group) || !nonempty(value.unit) ||
+    value.type !== 'integer' || !safeCount(value.min) || !safeCount(value.max) || value.min > value.max) return false
+  return boundedInteger(value.value, value.min, value.max) && boundedInteger(value.default, value.min, value.max)
+}
+
+/** Shape and advertised range only; the runtime stays authoritative. */
+function isTuningMetadata(value: unknown): value is TuningMetadata {
+  if (!isRecord(value) || value.schema_version !== 1 || !safeCount(value.revision) ||
+    !Array.isArray(value.parameters) || value.parameters.length > 1024) return false
+  if (!value.parameters.every(isTuningParameter)) return false
+  const names = new Set<string>()
+  for (const parameter of value.parameters) {
+    if (names.has(parameter.name)) return false
+    names.add(parameter.name)
+  }
+  return true
+}
+
 export function parseLiveSnapshot(raw: unknown):
   { readonly ok: true, readonly snapshot: LiveSnapshot } |
   { readonly ok: false, readonly error: string } {
@@ -129,6 +168,9 @@ export function parseLiveSnapshot(raw: unknown):
     if (!isProfile(raw.profiler)) throw new Error('Invalid or unsupported profiler snapshot')
     if ('transport_profiler' in raw && !isProfile(raw.transport_profiler)) {
       throw new Error('Invalid or unsupported transport profiler snapshot')
+    }
+    if ('tuning' in raw && !isTuningMetadata(raw.tuning)) {
+      throw new Error('Invalid or unsupported tuning metadata')
     }
     // World internals remain server-validated; this inspector does not claim to revalidate domain invariants.
     return { ok: true, snapshot: raw as unknown as LiveSnapshot }
