@@ -2,6 +2,31 @@
 
 ## Codex continuation — 2026-10-29
 
+### Connected laboratory integrated; final verification pending
+
+Flash follow-up `ctx_c46868481046` supplied the required custom-weight and
+canonical-order regression. Observed mutations failed with default weights
+versus configured need weight 17/resource weight 9, and rejected IDs
+`[12,11,10]` versus `[10,11,12]`. Both mutations were removed. Worker focused
+GREEN: core travel admission **1**, connected runtime **7**, server host
+controls **14** and backend **16**, strict scoped Clippy/fmt/diff. Final helper
+uses the ordinary empty-template decision path, preserving config validation;
+direct action/movement checks stay strict and all autonomous actors remain.
+
+Reviewed source committed as `4495c0e` and merged with `--no-ff`. Worker report:
+`docs/handoffs/2026-10-29-worker-luna-connected-laboratory.md`. The earlier full
+workspace/release results predate only the focused weights/order refactor;
+they do not replace final integrated verification, now running via
+`scripts/verify.sh` with a private disk target, one job and debug symbols off.
+Log: `/tmp/fde-integrated-final-rust.log`. Worker released after settlement.
+Live protocol now describes six admitted command kinds, the narrow contract
+subset, connected-map validation and the approved immediate/scheduled justice
+phases. No fixture golden was changed: the existing nonspatial FDE-15 builder
+remains available and connected behavior has explicit tests/browser smoke.
+
+G07 remains RUNNING; fresh acceptance review, final integrated Rust/browser
+evidence and explicit user approval of the eventual v1 freeze remain required.
+
 ### User-directed OpenCode replacement — 2026-10-29
 
 User requested a couple of previously assigned Luna worktrees use OpenCode Go
