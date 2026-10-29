@@ -119,3 +119,23 @@ export function formatScaledValue(value: ScaledValue, scale: number): string {
 export function scaledValueState(value: ScaledValue): 'known' | 'unknown' | 'invalid' {
   return value.kind
 }
+
+/**
+ * Parse whole-unit decimal text ("12.5") into an exact scaled integer using
+ * digit arithmetic only, never floating point. Anything that is not a plain
+ * nonnegative decimal with at most `log10(scale)` fraction digits, a scale that
+ * is not a power of ten, or a value that
+ * would exceed `Number.MAX_SAFE_INTEGER`, is `null`; nothing is rounded.
+ */
+export function parseWholeUnits(text: string, scale: number): number | null {
+  if (!Number.isSafeInteger(scale) || scale <= 0) return null
+  // Decimal digits map onto scaled units only for a power-of-ten scale.
+  if (!/^10*$/.test(String(scale))) return null
+  const match = /^(\d+)(?:\.(\d+))?$/.exec(text)
+  if (!match) return null
+  const places = String(scale).length - 1
+  const fraction = match[2] ?? ''
+  if (fraction.length > places) return null
+  const scaled = BigInt(match[1] as string) * BigInt(scale) + BigInt(fraction.padEnd(places, '0') || '0')
+  return scaled <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(scaled) : null
+}

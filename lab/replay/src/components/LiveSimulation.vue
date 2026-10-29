@@ -10,6 +10,8 @@ import { parseTileWorld } from '../model/tileWorld'
 import ScheduledWorkPanel from './ScheduledWorkPanel.vue'
 import InstitutionsPanel from './InstitutionsPanel.vue'
 import EconomyPanel from './EconomyPanel.vue'
+import HostControls from './HostControls.vue'
+import { isLabKind, resolveHostCommands, type HostPayload } from '../model/hostCommands'
 import { CANONICAL_QUANTITY_SCALE } from '../model/quantity'
 import { focusSectionForEvent } from '../model/institutions'
 import type { ScheduledWorkEventView } from '../model/projections'
@@ -24,7 +26,7 @@ const client = new LiveClient({
 function currentView() {
   return { snapshot: client.snapshot, error: client.error, connected: client.connected,
     streamConnected: client.streamConnected, pending: client.pending, loading: client.loading,
-    canControl: client.canControl }
+    canControl: client.canControl, commands: client.commands }
 }
 const view = shallowRef(currentView())
 function publish(): void {
@@ -45,6 +47,8 @@ const speed = ref('1')
 const seed = ref('42011')
 const population = ref('30')
 const confirmReset = ref(false)
+const resetKind = ref('')
+const hostError = ref<string | null>(null)
 const localError = ref<string | null>(null)
 const eventFilter = ref('')
 const section = ref('people')
@@ -54,6 +58,14 @@ const ticksValid = computed(() => boundedInteger(integerInput(ticks.value), 1, 1
 const speedValid = computed(() => boundedInteger(integerInput(speed.value), 1, 20))
 const seedValid = computed(() => boundedInteger(integerInput(seed.value), 0, 0xffff_ffff))
 const populationValid = computed(() => boundedInteger(integerInput(population.value), 1, Number.MAX_SAFE_INTEGER))
+const hostCommands = computed(() => resolveHostCommands(view.value.commands, view.value.snapshot?.events ?? []))
+const hostPeople = computed(() => {
+  const people = view.value.snapshot?.world.people
+  if (!isRecord(people)) return []
+  return Object.entries(people).filter(([id]) => /^\d+$/.test(id)).map(([id, person]) => ({
+    id: Number(id), label: `${id} · ${isRecord(person) && typeof person.name === 'string' ? person.name : 'person'}`,
+  }))
+})
 const sections = computed(() => Object.keys(view.value.snapshot?.world ?? {}))
 const inspected = computed(() => view.value.snapshot?.world[section.value])
 const inspectedPage = computed(() => pageCollection(inspected.value, page.value))
@@ -75,9 +87,20 @@ const events = computed(() => {
 
 async function act(action: Action, fields: Record<string, unknown> = {}): Promise<void> {
   localError.value = null
+  hostError.value = null
   confirmReset.value = false
   try { await client.act(action, fields) }
   catch (error) { localError.value = error instanceof Error ? error.message : String(error) }
+}
+
+async function submitHost(payload: HostPayload): Promise<void> {
+  localError.value = null
+  hostError.value = null
+  confirmReset.value = false
+  try {
+    await client.command(payload)
+    hostError.value = client.error
+  } catch (error) { localError.value = error instanceof Error ? error.message : String(error) }
 }
 
 function resnapshot(): void {
@@ -152,17 +175,34 @@ onUnmounted(() => {
           <button :disabled="!view.canControl || !speedValid" @click="act('speed', { ticks_per_second: integerInput(speed) })">Set speed</button>
           <label>Reset seed (0–4294967295) <input v-model="seed" type="number" min="0" max="4294967295" step="1" :disabled="!view.canControl"></label>
           <label>Reset population <input v-model="population" type="number" min="1" step="1" :disabled="!view.canControl"></label>
+          <label>Reset laboratory kind
+            <select v-model="resetKind" :disabled="!view.canControl">
+              <option value="">Keep current</option>
+              <option value="standard">standard</option>
+              <option value="fuel_shortage">fuel_shortage</option>
+              <option value="fde15">fde15</option>
+            </select>
+          </label>
           <button :disabled="!view.canControl || !seedValid || !populationValid" @click="confirmReset = true">Reset…</button>
         </div>
         <div v-if="confirmReset" class="confirmation" role="group" aria-label="Confirm destructive reset">
-          <p>Discard the current runtime and restart the laboratory with seed {{ seed }} and {{ population }} people? This is not a replay seek.</p>
-          <button :disabled="!view.canControl || !seedValid || !populationValid" @click="act('reset', { seed: integerInput(seed), population: integerInput(population) })">Confirm reset</button>
+          <p>Discard the current runtime and restart the laboratory{{ resetKind ? ` as ${resetKind}` : '' }} with seed {{ seed }} and {{ population }} people? This is not a replay seek.</p>
+          <button :disabled="!view.canControl || !seedValid || !populationValid" @click="act('reset', { seed: integerInput(seed), population: integerInput(population), ...(isLabKind(resetKind) ? { kind: resetKind } : {}) })">Confirm reset</button>
           <button @click="confirmReset = false">Cancel</button>
         </div>
       </section>
       <main id="live-main">
         <LabTileMap v-if="tileMap.map" :key="view.snapshot.instance_id" :map="tileMap.map" :world="view.snapshot.world" />
         <p v-else-if="tileMap.error" role="alert">Laboratory map unavailable: {{ tileMap.error }}</p>
+        <HostControls
+          :can-control="view.canControl"
+          :tick="view.snapshot.tick"
+          :quantity-scale="CANONICAL_QUANTITY_SCALE"
+          :people="hostPeople"
+          :commands="hostCommands"
+          :error="hostError"
+          @submit="submitHost"
+        />
         <ScheduledWorkPanel
           :world="view.snapshot.world"
           :events="view.snapshot.events"

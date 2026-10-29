@@ -86,3 +86,14 @@ smoke:live` in `lab/replay`. Set `FDE_CHROMIUM_EXECUTABLE` to reuse an existing
 browser, `FDE_SERVER` for another server build and `FDE_SCREENSHOT` for a local
 screenshot. It checks canvas creation, inert map navigation, an actual tick,
 population reset, identity rotation and absence of page errors.
+
+`npm run smoke:fde15` drives the FDE-15 story through the Host controls in
+Chromium against a real `fde-server --laboratory-kind fde15` on an ephemeral
+loopback port: reset through the kind selector, scarcity, custody order and
+execution, the case, an innocent finding, release and resupply, each queued as
+an audited request and stepped. It builds the current UI sources into a
+temporary directory (or uses `FDE_STATIC_ROOT`), asserts the outcome from the
+rendered Institutions and Economy panels (commander detained and "suspended,
+still titular", the deputy covering, no guilt from custody, then restoration,
+the deputy's ended service and the resupply ledger entries) and always stops the
+server. A control is re-clicked only while no request has been issued.

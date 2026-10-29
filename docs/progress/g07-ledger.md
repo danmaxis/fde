@@ -457,6 +457,37 @@ These are component results, not G07 acceptance.
       from the replay `AccountView`;
     - no virtualization of faction groups at 3,000 people;
     - no DOM click tests (the browser E2E is outstanding).
+- Parallel round 6 (from `0da9f52`). `ui-host-controls-e2e` (Claude Code,
+  Sonnet):
+  - New `hostCommands.ts` builds inject, status and justice payloads.
+    `liveClient` gains reset with a `kind` and `command`, with the envelope,
+    request ID, no-retry and 409 resnapshot unchanged.
+  - New `HostControls.vue`: resupply, custody/release/death, a raw justice
+    input, a laboratory-kind reset, and an accepted-commands list.
+  - Accepted versus applied/rejected is derived only from audit events.
+  - New `npm run smoke:fde15`: a real `fde-server --laboratory-kind fde15`
+    plus Chromium, driven through the UI controls. It asserts in the panels:
+    - detained, "suspended, still titular", and the deputy covering, never
+      "guilt established";
+    - then an innocent finding, the commander restored, and the deputy's
+      service ended in history;
+    - two resupply ledger rows; 13 of 13 commands applied; no page errors.
+  - Worker RED: missing modules. GREEN: 289, with five consecutive smoke PASS
+    runs.
+  - Coordinator review found that `parseWholeUnits` mis-scaled a scale that is
+    not a power of ten (`1.5` at scale 250 became 300). RED observed, then
+    fixed to refuse such a scale.
+  - Re-verification here: frontend 291 and typecheck pass; `smoke:fde15` PASS
+    twice; `smoke:live` PASS. Both smokes used `FDE_CHROMIUM_EXECUTABLE` set to
+    the cached headless shell 1223, because playwright-core expects build 1208.
+  - Gaps:
+    - **pre-existing UI race:** every control is disabled during background
+      resnapshots (2 s poll and SSE), so a click or fill can be dropped. The
+      smoke guards against it without ever repeating an issued request; a UI
+      fix is outstanding;
+    - no live rejected command in the browser smoke;
+    - post-resupply `production_completed` is not asserted in the browser;
+    - `live-map-smoke.cjs` needs a pre-built `dist`.
 - Decision (user, 2026-10-28): the independent G07 acceptance review is
   assigned to Codex (GPT-6.1-Sol). It runs once the remaining G07 items land:
   map layers, inspectors, and E2E with the real server.

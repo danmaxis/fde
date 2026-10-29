@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { formatQuantity, readBalance, readScaledQuantity } from './quantity'
+import { formatQuantity, parseWholeUnits, readBalance, readScaledQuantity } from './quantity'
 
 describe('formatQuantity', () => {
   it('formats scaled integers with exactly three decimals', () => {
@@ -86,5 +86,18 @@ describe('readBalance', () => {
     const balance = readBalance({ available: 1_000, reserved: 'many', in_transit: 0, inaccessible: 0 })
     expect(balance.total).toEqual({ kind: 'unknown' })
     expect(balance.available).toEqual({ kind: 'known', scaled: 1_000 })
+  })
+})
+
+describe('parseWholeUnits', () => {
+  it('parses whole-unit decimals exactly at the canonical scale', () => {
+    expect(parseWholeUnits('12.5', 1000)).toBe(12500)
+    expect(parseWholeUnits('0', 1000)).toBe(0)
+    expect(parseWholeUnits('1.2345', 1000)).toBeNull()
+  })
+
+  it('refuses a scale that is not a power of ten instead of mis-scaling', () => {
+    expect(parseWholeUnits('1.5', 250)).toBeNull()
+    expect(parseWholeUnits('2', 250)).toBeNull()
   })
 })
