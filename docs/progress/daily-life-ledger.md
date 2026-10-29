@@ -1,0 +1,88 @@
+# Daily-life side plan implementation
+
+Authoritative approved plan: `docs/plans/2026-10-29-daily-life-recovery.md`.
+Stage 1 runs before G07 freeze; Stage 2 autonomy/travel purse/recovery/building
+construction is explicitly after G17 and before simultaneous ticks. Nothing
+is frozen or pushed. Preserve existing running preview/session/static root.
+
+## Active round
+
+Orca executable `/home/ai-debian/.config/orca/cli/bin/orca`;
+Run `run_3de5a8e19710`, coordinator
+`term_3e6e76cc-3fd7-4336-9359-fe8cdfe8c1c1`.
+
+| Worktree | Agent/model | Task / Dispatch | Ownership |
+|---|---|---|---|
+| daily-life-runtime | Codex gpt-6-luna | task_ad7c43737586 / ctx_c224f5caa197 | runtime scenario/lib, new helper, scenario tests |
+| daily-life-activity-ui | OpenCode Go DeepSeek v4.1 Flash | task_0696fdfffa7e / ctx_62df93eff95a | replay model/components/tests, optional new smoke/script entry |
+| daily-life-services-core | Codex gpt-6-luna | task_20034fd61115 / ctx_08af3ea11b67 | core world.rs/actions.rs/new services.rs/new tests, narrow operations occupancy hook |
+
+Runtime/UI branch from committed plan `10d884e`; core branch from committed
+test-first host requirements `d5d9ae2`. Main has three pending host source edits
+and formatting of the new tests; they reference DailyLife which is not merged
+yet, so main is temporarily not compile-ready. No source copying into worktrees.
+All workers use separate disk targets/TMPDIR, one build job, incremental off,
+debug symbols off. `.task-target` caches in worker trees are not source and must
+not be committed. Root target remains `target/codex-coordinator`.
+
+## Coordinator test-first evidence
+
+- Server reset `kind: daily_life` RED: HTTP400 INVALID_JSON, expected200;
+  command `cargo test -p fde-server --test host_controls daily_life_reset -j1`,
+  log `/tmp/fde-daily-kind-server-red.log`.
+- CLI daily_life RED: unsupported kind and nonzero process;
+  `cargo test -p fde-cli --test cli daily_life_kind -j1`,
+  log `/tmp/fde-daily-kind-cli-red.log`.
+- Prepared parser/help/map/snapshot/reset wiring in CLI/server. Wire/CLI kind
+  `daily_life`, enum `DailyLife`, snapshot id `laboratory-daily-life`; generated
+  map shares the existing three FDE15 logical sites. CLI daily life always
+  supplies a connected space, even without `--spatial`. GREEN awaits runtime.
+
+## Approved service contract
+
+Public reexports through `fde_core::world`: ServiceId(u64), ServiceDefinition,
+ServiceBinding, ServiceCapacity, ServiceStaffing, ServiceAssessment,
+ServiceAvailability and ServiceUnavailableReason. Definition: version/id,
+facility AssetId, owner OrganizationId, site LocationId, allowed action IDs and
+kinds, capacity concurrent/per_tick, staffing minimum/eligible staff. Separate
+versioned actor/action→service binding preserves existing ActionBinding callers.
+World::with_bootstrap_services(definitions,bindings), assess_service(actor,action).
+
+Facility must exist with matching owner/site and OperationalConfig Facility
+role. Actual occupancy/staff and finite admission quotas are enforced at shared
+evaluation/start boundaries, with action interruption/resume/rollback/history.
+Self-service minimum0 must select no staff. Staff cannot also act/travel/operate
+or serve overlapping claims; operations and services exclude each other's
+occupied facility/personnel. Shared-facility total use is bounded. Suspension
+releases physical slot/staff but preserves pending assignment; resume reacquires.
+Immediate completion still spends the tick quota. Service claims/history need
+original IntentId provenance and tamper validation; empty state omitted for old
+goldens. Core stays pure deterministic synchronous. No core scoring change.
+
+Runtime must repair BOTH connected Fde15 and DailyLife; Standard/nonspatial
+FDE15 remain byte-compatible. Scarcity fuel/parts/host dispatch remain deliberate.
+Keep stable IDs (accounts1/2/3, people4.., escrow n+4, old travel wallets), append
+local site accounts. Redistribute aggregate opening food/credits, do not mint.
+Use canonical map asset IDs generator-directorate(site1), market-cooperative(2),
+district-court(3), explicit service capacity/facility metadata. Test paid work
+and food per site/actor rather than counting arbitrary rest as success. Ensure
+new free Wellbeing relief does not permanently dominate work valued at zero.
+
+## Early UI review comments delivered
+
+RouteSummary locations must say Location N, never Account N or account labels.
+Malformed receipts must not become complete known-zero/partial counts.
+Last blocked event is tick-labelled historical evidence; later recovery must
+not be shown as a current shortage. Keep absent event-window evidence unknown.
+Cumulative action totals derive from full world.receipts, never recent events.
+All these require focused regressions, not assertion removal.
+
+## Next
+
+Process/ack inbox, review core prerequisite and merge after real tests, then
+allow runtime worker to consume that commit. Review/merge UI independently.
+Finish host integration, actual daily/scarcity tests and 240/1000 characterization,
+frontend/browser plus full integration checks, fresh independent acceptance.
+Archive reports, release settled workers and guarded-remove worktrees/branches.
+Do not stop at component completion or start Stage 2 before G17. The preview
+remains the user's existing paused/running instance until explicitly replaced.
