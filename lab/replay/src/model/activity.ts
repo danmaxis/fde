@@ -165,7 +165,7 @@ export interface ActivityShortageView {
   } | null
 }
 
-export type RemoteDispatch = 'host' | 'dispatched' | 'none' | 'unknown'
+export type RemoteDispatch = 'host' | 'dispatched' | 'blocked' | 'none' | 'unknown'
 
 export interface RemoteContractView {
   readonly id: number
@@ -602,10 +602,14 @@ function readRemoteContracts(
     if (contract.pendingShipmentId !== null) {
       dispatch = 'dispatched'
       dispatchLabel = `Dispatched · shipment ${contract.pendingShipmentId} (${shipment?.status ?? 'status unknown'})`
-    } else if (contract.status === 'active' || contract.status === 'suspended' || contract.status === 'failed') {
+    } else if (contract.status === 'failed' || contract.status === 'suspended') {
+      dispatch = 'blocked'
+      outstanding = true
+      dispatchLabel = `Blocked (${contract.status}) — operator review is required before dispatch.`
+    } else if (contract.status === 'active') {
       dispatch = 'host'
       outstanding = true
-      dispatchLabel = 'HOST DISPATCH — outstanding remote period; the host dispatches it (automatic dispatch is not implemented before Stage 2).'
+      dispatchLabel = 'HOST DISPATCH — awaiting an operator; this scenario does not arrange deliveries automatically.'
     } else if (contract.status === 'cancelled' || contract.status === 'inactive') {
       dispatch = 'none'
       dispatchLabel = `No dispatch outstanding (contract ${contract.status})`

@@ -377,7 +377,23 @@ describe('needs, shortages, remote contracts and presentation', () => {
     expect(remote[0]?.outstanding).toBe(true)
     expect(remote[0]?.dispatch).toBe('host')
     expect(remote[0]?.dispatchLabel).toContain('HOST DISPATCH')
-    expect(remote[0]?.dispatchLabel).toContain('Stage 2')
+    expect(remote[0]?.dispatchLabel).toContain('does not arrange deliveries automatically')
+  })
+
+  it.each(['failed', 'suspended'])('does not advertise a %s remote contract as ready for dispatch', (status) => {
+    const world = worldOf(load('fde15Fixture.json'))
+    const economy = world.economy as Record<string, unknown>
+    const contracts = economy.contracts as Record<string, Record<string, unknown>>
+    const contract = contracts['1']!
+    contract.route = { locations: [1, 2], duration: 2, capacity: 5000, risk: 0, maximum_accepted_risk: 0 }
+    contract.active = true
+    contract.failed = status === 'failed'
+    contract.suspended = status === 'suspended'
+    contract.pending_shipment = null
+    const remote = readActivity(world, []).remoteContracts[0]!
+    expect(remote.status).toBe(status)
+    expect(remote.dispatch).toBe('blocked')
+    expect(remote.dispatchLabel).toContain('operator review')
   })
 
   it('reports malformed receipts as partial evidence instead of a complete known zero', () => {

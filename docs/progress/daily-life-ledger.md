@@ -50,6 +50,14 @@ receipts, tick-aged decisions and block/recovery evidence, location labels and
 partial-evidence warnings; no domain mutation logic. Coordinator review may
 polish technical UI copy before acceptance.
 
+Coordinator review added failed/suspended remote-contract regressions: RED
+**2 failed / 13 passed** (`host` dispatch shown instead of `blocked`), log
+`/tmp/fde-daily-contract-status-red.log`. Fixed those states to require operator
+review, and simplified the panel's implementation-heavy copy to describe actual
+completed actions and operator dispatch. Integrated frontend now **340 passed**,
+typecheck PASS; logs `/tmp/fde-daily-ui-integrated-{tests,types}.log`.
+This is component acceptance, not a Rust/daily-life/browser completion claim.
+
 - Server reset `kind: daily_life` RED: HTTP400 INVALID_JSON, expected200;
   command `cargo test -p fde-server --test host_controls daily_life_reset -j1`,
   log `/tmp/fde-daily-kind-server-red.log`.

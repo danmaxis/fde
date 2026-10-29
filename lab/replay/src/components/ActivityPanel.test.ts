@@ -63,9 +63,9 @@ describe('ActivityPanel rendering', () => {
     expect(html).toContain('99')
 
     // Completed totals are world.receipts, not the partial event window.
-    expect(html).toContain('Cumulative completed actions (world.receipts)')
+    expect(html).toContain('Completed actions across the whole run')
     expect(html).toContain('91 recorded completed settlement(s)')
-    expect(html).toContain('Completed (world.receipts): 10')
+    expect(html).toContain('Completed actions: 10')
     expect(html).toContain('Rest 4')
     expect(html).toContain('Work 2')
 
@@ -103,7 +103,7 @@ describe('ActivityPanel rendering', () => {
     const html = await render(fixture.world, [])
 
     expect(html).toContain('91 recorded completed settlement(s)')
-    expect(html).toContain('Completed (world.receipts): 10')
+    expect(html).toContain('Completed actions: 10')
     expect(html).toContain('Unknown — no decision event for this person in the returned window')
     expect(html).toContain('No events were returned')
     // An absent decision is unknown, never a fabricated zero or a rejection.
@@ -173,7 +173,7 @@ describe('ActivityPanel rendering', () => {
 
     expect(html).toContain('Remote contracts · host dispatch')
     expect(html).toContain('HOST DISPATCH')
-    expect(html).toContain('Stage 2')
+    expect(html).toContain('does not arrange deliveries automatically')
     // A route is a StockLocation path, never an account label.
     expect(html).toContain('Route 1 → 2 (Location 1 → Location 2)')
     expect(html).not.toContain('(Generator Directorate → Market Cooperative)')
@@ -200,9 +200,9 @@ describe('ActivityPanel rendering', () => {
     const world = clone(fixture.world)
     delete world.receipts
     const noReceipts = await render(world, fixture.events)
-    expect(noReceipts).toContain('Completed (world.receipts): unknown')
+    expect(noReceipts).toContain('Completed actions: unknown')
     expect(noReceipts).toContain('no readable receipts collection')
-    expect(noReceipts).not.toContain('Completed (world.receipts): 0')
+    expect(noReceipts).not.toContain('Completed actions: 0')
 
     const malformedWorld = clone(fixture.world)
     ;(malformedWorld.receipts as unknown[]).push({ transaction_id: 999, intent: { actor: 1 } })

@@ -50,12 +50,12 @@ function receiptTotalText(current: ActivityView): string {
 }
 
 function completedText(person: PersonActivityView, current: ActivityView): string {
-  if (person.completed.total === null) return 'Completed (world.receipts): unknown'
+  if (person.completed.total === null) return 'Completed actions: unknown'
   const kinds = person.completed.byKind.map((entry) => `${labelCase(entry.kind)} ${entry.count}`).join(' · ')
   const partial = current.receiptsKnown && !current.receiptsComplete
     ? ' (partial: malformed receipts excluded)'
     : ''
-  return `Completed (world.receipts): ${person.completed.total}${kinds.length > 0 ? ` · ${kinds}` : ''}${partial}`
+  return `Completed actions: ${person.completed.total}${kinds.length > 0 ? ` · ${kinds}` : ''}${partial}`
 }
 
 function decisionText(person: PersonActivityView): string {
@@ -81,11 +81,9 @@ function shortageReasons(shortage: ActivityShortageView | null): string {
     <div class="panel__head">
       <h2 id="activity-heading">Daily life — activities and needs</h2>
       <p class="hint">
-        Per-person activity, all six needs, cumulative settlements from
-        <span class="mono">world.receipts</span> and the latest recorded decision evidence.
-        Read-only: the browser projects the canonical snapshot and never decides, resumes, recovers or
-        dispatches an action. Busy and unavailable actors are distinct from failed actions. The returned
-        event window is partial; absence is unknown, never zero.
+        See what each person is doing, how their needs are changing, and what they have finished.
+        Completed-action counts cover the whole run. Decision explanations cover the recent history
+        returned by the server; a missing explanation does not mean nothing happened.
       </p>
       <p class="hint">
         Statuses: Pending settlement · Suspended · In transit journey · Completed this tick · Idle ·
@@ -96,7 +94,7 @@ function shortageReasons(shortage: ActivityShortageView | null): string {
     <p v-for="note in view.notes" :key="note" class="unknown-note" role="status">{{ note }}</p>
 
     <section class="group" aria-labelledby="activity-receipts-heading">
-      <h3 id="activity-receipts-heading">Cumulative completed actions (world.receipts)</h3>
+      <h3 id="activity-receipts-heading">Completed actions across the whole run</h3>
       <p class="hint">{{ receiptTotalText(view) }}</p>
       <ul v-if="view.receiptsKnown && view.actionKinds.length > 0" class="inline-list" role="list">
         <li v-for="entry in view.actionKinds" :key="entry.kind">
@@ -294,8 +292,7 @@ function shortageReasons(shortage: ActivityShortageView | null): string {
     <section class="group" aria-labelledby="activity-contracts-heading">
       <h3 id="activity-contracts-heading">Remote contracts · host dispatch</h3>
       <p class="hint">
-        Stage 1 keeps existing remote supply host-dispatched. The browser never sends a period or infers
-        a shipment; an undispatched outstanding period is labelled honestly until Stage 2.
+        These deliveries require operator dispatch. A shipment is shown only after dispatch is recorded.
       </p>
       <p v-if="!view.remoteContractsKnown" class="unknown-note">
         Contracts were not exported, so remote dispatch state is unknown.
