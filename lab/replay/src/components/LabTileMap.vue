@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { isRecord } from '../model/live'
+import { personDisplayName } from '../model/personNames'
 import { placedPeople, regionalPeople, terrains, type TileWorld } from '../model/tileWorld'
 
 const props = defineProps<{ map: TileWorld; world: Record<string, unknown> }>()
@@ -14,6 +15,7 @@ const knownPeople = computed(() => regionalPeople(props.map, props.world))
 const totalPeople = computed(() => isRecord(props.world.people) ? Object.keys(props.world.people).length : undefined)
 const validRegion = computed(() => Number.isSafeInteger(region.value) && region.value >= 1 && region.value <= props.map.cells.length)
 const selectedPerson = computed(() => selected.value && isRecord(props.world.people) ? props.world.people[selected.value] : undefined)
+const selectedName = computed(() => personDisplayName(selected.value ?? '', isRecord(selectedPerson.value) ? selectedPerson.value.name : undefined))
 let game: import('phaser').Game | undefined
 let repaint: (() => void) | undefined
 let disposed = false
@@ -116,7 +118,8 @@ onMounted(async () => {
     <p v-if="error" role="alert">Map renderer unavailable: {{ error }}</p>
     <div ref="container" class="lab-map-canvas" role="img" :aria-label="`${mode} tile map, region ${region}`"></div>
     <p>Terrain: plain · forest · mountain · river · rural · urban. Markers: I independent, D detained, X dead; membership colors retain separate status labels.</p>
-    <details v-if="selectedPerson"><summary>Person {{ selected }}</summary><pre>{{ JSON.stringify(selectedPerson, null, 2) }}</pre></details>
+    <p>Activities update at logical locations; map markers move when a journey is confirmed. Generated names are display labels; original names and IDs remain in the recorded state.</p>
+    <details v-if="selectedPerson"><summary>{{ selectedName }} · ID {{ selected }}</summary><pre>{{ JSON.stringify(selectedPerson, null, 2) }}</pre></details>
   </section>
 </template>
 

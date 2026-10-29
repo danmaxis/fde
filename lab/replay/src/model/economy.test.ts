@@ -108,7 +108,7 @@ describe('accounts, owners and grouping', () => {
     const person = account(view, 4)
     expect(person.ownerKind).toBe('person')
     expect(person.ownerId).toBe(1)
-    expect(person.ownerLabel).toBe('Person 1')
+    expect(person.ownerLabel).toBe('Ana Silva')
     expect(person.affiliation).toBe('affiliated')
     expect(person.organizationLabel).toBe('Generator Directorate')
   })

@@ -1,4 +1,5 @@
 import { boundedInteger, isRecord, safeCount } from './live'
+import { personDisplayName } from './personNames'
 
 export const terrains = ['plain', 'forest', 'mountain', 'river', 'rural', 'urban'] as const
 export type Terrain = typeof terrains[number]
@@ -60,7 +61,7 @@ export function regionalPeople(map: TileWorld, world: unknown) {
     const relations = isRecord(person.relations) ? person.relations : undefined
     const membership = relations?.membership
     return [{ id, region: position.known_at,
-      name: typeof person.name === 'string' ? person.name : id,
+      name: personDisplayName(id, person.name),
       dead: isRecord(person.life) && 'dead' in person.life,
       detained: isRecord(person.legal_status) && 'detained' in person.legal_status,
       membership: membership === null || safeCount(membership) ? membership : undefined,

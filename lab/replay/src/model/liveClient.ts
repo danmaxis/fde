@@ -52,6 +52,7 @@ function checkedRequestId(value: unknown): string {
 export class LiveClient {
   snapshot: LiveSnapshot | null = null
   error: string | null = null
+  notice: string | null = null
   pending = false
   /** Commands the server accepted, oldest first. Acceptance only; the audit events decide the outcome. */
   commands: readonly HostCommandRecord[] = []
@@ -71,6 +72,7 @@ export class LiveClient {
   private poll: ReturnType<typeof setInterval> | undefined
   private source: StreamLike | undefined
   private readonly retired = new Set<string>()
+  private versionConflict: { instance: string; version: number; error: string } | null = null
 
   constructor(private readonly options: ClientOptions) {}
 
@@ -145,6 +147,12 @@ export class LiveClient {
     this.snapshot = next
     this.browser.setEnabled(next.profiler.enabled)
     this.connected = true
+    const conflict = this.versionConflict
+    if (conflict && this.error === conflict.error &&
+      (next.instance_id !== conflict.instance || next.state_version > conflict.version)) {
+      this.error = null
+      this.versionConflict = null
+    }
   }
 
   async refresh(clearError = true, background = !clearError): Promise<void> {
@@ -159,7 +167,10 @@ export class LiveClient {
       }
       return this.fetching
     }
-    if (clearError) this.error = null
+    if (clearError) {
+      this.error = null
+      this.versionConflict = null
+    }
     this.loading = true
     this.backgroundFetch = background
     const generation = this.generation
@@ -259,6 +270,7 @@ export class LiveClient {
     if (!current) throw new Error('Controls unavailable while pending, disconnected or in error')
     const generation = this.generation
     this.pending = true
+    this.notice = null
     this.changed()
     let conflict = false
     try {
@@ -277,6 +289,10 @@ export class LiveClient {
         conflict = response.status === 409
         const detail = isRecord(raw) && isRecord(raw.error) && typeof raw.error.message === 'string'
           ? `${String(raw.error.code)}: ${raw.error.message}` : `Control HTTP ${response.status}`
+        if (response.status === 409 && isRecord(raw) && isRecord(raw.error) && raw.error.code === 'STATE_VERSION_CONFLICT') {
+          this.versionConflict = { instance: current.instance_id, version: current.state_version, error: detail }
+          this.notice = 'The control was not applied because the simulation advanced. Review the refreshed state and submit it again if needed.'
+        }
         throw new Error(detail)
       }
       if (endpoint === 'reset' && isRecord(raw) && raw.instance_id === current.instance_id) {

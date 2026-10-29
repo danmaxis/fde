@@ -14,6 +14,7 @@ import HostControls from './HostControls.vue'
 import TuningPanel from './TuningPanel.vue'
 import { isLabKind, resolveHostCommands, type HostPayload } from '../model/hostCommands'
 import { CANONICAL_QUANTITY_SCALE } from '../model/quantity'
+import { personDisplayName } from '../model/personNames'
 import { focusSectionForEvent } from '../model/institutions'
 import type { ScheduledWorkEventView } from '../model/projections'
 
@@ -25,7 +26,7 @@ const client = new LiveClient({
   changed: publish,
 })
 function currentView() {
-  return { snapshot: client.snapshot, error: client.error, connected: client.connected,
+  return { snapshot: client.snapshot, error: client.error, notice: client.notice, connected: client.connected,
     streamConnected: client.streamConnected, pending: client.pending, loading: client.loading,
     canControl: client.canControl, commands: client.commands }
 }
@@ -65,7 +66,7 @@ const hostPeople = computed(() => {
   const people = view.value.snapshot?.world.people
   if (!isRecord(people)) return []
   return Object.entries(people).filter(([id]) => /^\d+$/.test(id)).map(([id, person]) => ({
-    id: Number(id), label: `${id} · ${isRecord(person) && typeof person.name === 'string' ? person.name : 'person'}`,
+    id: Number(id), label: `${id} · ${personDisplayName(id, isRecord(person) ? person.name : undefined)}`,
   }))
 })
 const sections = computed(() => Object.keys(view.value.snapshot?.world ?? {}))
@@ -172,6 +173,7 @@ onUnmounted(() => {
       <p>{{ view.error ?? localError }}</p><p>Controls disabled on connection/protocol error. Mutations are never retried automatically.</p>
     </div>
     <button :disabled="view.loading || view.pending" @click="resnapshot">Reconnect / fetch authoritative snapshot</button>
+    <p v-if="view.notice" role="status">{{ view.notice }}</p>
     <template v-if="view.snapshot">
       <section aria-label="Live runtime controls">
         <p><strong>{{ view.snapshot.running ? 'Running' : 'Paused' }}</strong> · tick {{ view.snapshot.tick }} · version {{ view.snapshot.state_version }} · seed {{ view.snapshot.seed }} · {{ view.snapshot.speed_ticks_per_second }} ticks/s</p>

@@ -48,7 +48,7 @@ describe('EconomyPanel accounts', () => {
     expect(html).toContain('District Court')
     expect(html).toContain('Independent accounts · no membership')
     expect(html).toContain('Account 4')
-    expect(html).toContain('Person 1')
+    expect(html).toContain('Ana Silva')
   })
 
   it('renders every recorded balance bucket with the canonical quantity formatting', async () => {

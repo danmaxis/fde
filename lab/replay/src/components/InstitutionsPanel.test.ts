@@ -50,13 +50,13 @@ describe('InstitutionsPanel rendering', () => {
     expect(html).toContain('local limit 10')
     expect(html).toContain('food_supply')
     expect(html).toContain('legal_staff')
-    expect(html).toContain('Person 2')
+    expect(html).toContain('Bruno Costa')
   })
 
   it('renders independents as their own group, not as members of a faction', async () => {
     const html = await render()
     expect(html).toContain('Independents · no membership')
-    for (const name of ['Person 5', 'Person 6', 'Person 7', 'Person 8']) {
+    for (const name of ['Elisa Oliveira', 'Felipe Pereira', 'Gabriela Souza', 'Hugo Lima']) {
       expect(html).toContain(name)
     }
   })
@@ -65,8 +65,8 @@ describe('InstitutionsPanel rendering', () => {
     const html = await render()
     expect(html).toContain('Commander')
     expect(html).toContain('Judge')
-    expect(html).toContain('Active holder: Person 1')
-    expect(html).toContain('Active holder: Person 4')
+    expect(html).toContain('Active holder: Ana Silva')
+    expect(html).toContain('Active holder: Diego Santos')
     expect(html).toContain('Titular in post')
   })
 
@@ -93,7 +93,7 @@ describe('InstitutionsPanel rendering', () => {
 
     const html = await render(world, [])
     expect(html).toContain('Titular suspended — acting cover')
-    expect(html).toContain('Active holder: Person 2')
+    expect(html).toContain('Active holder: Bruno Costa')
     expect(html).toContain('suspended, still titular')
     expect(html).toContain('data-suspension="true"')
   })

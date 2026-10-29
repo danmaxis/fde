@@ -18,6 +18,7 @@ import {
   type ScaledValue,
 } from './quantity'
 import type { Frame, ReplayDocument, ReplayLabels } from './replay'
+import { personDisplayName } from './personNames'
 
 /**
  * Scenario account ids declared by the export's `labels.accounts`.
@@ -424,7 +425,7 @@ export function readPeople(frame: Frame, document: ReplayDocument): readonly Per
     const person = asRecord(rawPerson)
     if (personId === null || !person) continue
 
-    const name = labelFor(labels.people, personId, asString(person.name) ?? `Person ${personId}`)
+    const name = labelFor(labels.people, personId, personDisplayName(personId, person.name))
     const relations = asRecord(person.relations)
     const membership = relations ? asCount(relations.membership) : null
     const employment = relations ? asCount(relations.employment) : null

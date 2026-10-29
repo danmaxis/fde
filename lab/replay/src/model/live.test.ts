@@ -388,6 +388,43 @@ describe('live client controls and synchronization', () => {
     client.dispose()
   })
 
+  it.each(['pause', 'profiler'] as const)('recovers a running %s version conflict after a newer snapshot without retrying', async (action) => {
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(response({ ...snapshot(4), running: true }))
+      .mockResolvedValueOnce(response({ error: { code: 'STATE_VERSION_CONFLICT', message: 'State changed; fetch a fresh snapshot' } }, 409))
+      .mockResolvedValueOnce(response({ ...snapshot(5), running: true }))
+    const client = new LiveClient({ fetch: fetcher })
+    await client.refresh()
+    await client.act(action, action === 'profiler' ? { enabled: true } : {})
+    expect(client.snapshot?.state_version).toBe(5)
+    expect(client.error).toBeNull()
+    expect(client.canControl).toBe(true)
+    expect(client.notice).toContain('not applied')
+    expect(fetcher.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1)
+    client.dispose()
+  })
+
+  it('keeps a version conflict gated until a genuinely newer valid snapshot arrives', async () => {
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(response(snapshot(4)))
+      .mockResolvedValueOnce(response({ error: { code: 'STATE_VERSION_CONFLICT', message: 'State changed' } }, 409))
+      .mockResolvedValueOnce(response(snapshot(4)))
+      .mockResolvedValueOnce(response({ invalid: true }))
+      .mockResolvedValueOnce(response(snapshot(5)))
+    const client = new LiveClient({ fetch: fetcher })
+    await client.refresh()
+    await client.act('profiler', { enabled: true })
+    expect(client.canControl).toBe(false)
+    expect(client.error).toContain('STATE_VERSION_CONFLICT')
+    await client.refresh(false)
+    expect(client.canControl).toBe(false)
+    expect(client.error).not.toBeNull()
+    // A protocol error must not be erased by a later automatic read.
+    await client.refresh(false)
+    expect(client.canControl).toBe(false)
+    client.dispose()
+  })
+
   it('requires paused step, validates every action shape and never retries mutations', async () => {
     const raw = { ...snapshot(), running: true }
     const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(response(raw))

@@ -17,6 +17,7 @@ import {
   type ScheduledWorkEventView,
 } from './projections'
 import type { ReplayLabels } from './replay'
+import { personDisplayName } from './personNames'
 
 export type TriState = boolean | null
 export type LifeState = 'alive' | 'dead' | 'unknown'
@@ -78,8 +79,8 @@ type PersonNameResolver = (id: number | null) => string
 
 /**
  * Names come from the export labels when present, else the name the World
- * recorded, else the stable id. A live snapshot carries no labels, so the
- * recorded name must not be discarded.
+ * recorded (with stable display aliases for generated Person N placeholders),
+ * else the stable id. Custom recorded names must not be discarded.
  */
 function personNameResolver(
   labels: ReplayLabels,
@@ -89,7 +90,7 @@ function personNameResolver(
     if (id === null) return 'Person not recorded'
     const record = asRecord(people[String(id)])
     const recorded = record ? asString(record.name) : null
-    return labels.people[String(id)] ?? recorded ?? `Person ${id}`
+    return labels.people[String(id)] ?? personDisplayName(id, recorded)
   }
 }
 

@@ -8,6 +8,16 @@ const map = () => ({
   spawns: [{ person: 101, region: 1, x: 2, y: 3 }],
 })
 
+it('gives generated people stable readable names while preserving recorded custom names and IDs', () => {
+  const world = { people: { 1: { name: 'Person 1' }, 2: { name: 'Bruno recorded' } },
+    movement: { positions: { 1: { known_at: 1 }, 2: { known_at: 1 } } } }
+  const before = JSON.stringify(world)
+  expect(regionalPeople(parseTileWorld(map()), world)).toMatchObject([
+    { id: '1', name: 'Ana Silva' }, { id: '2', name: 'Bruno recorded' },
+  ])
+  expect(JSON.stringify(world)).toBe(before)
+})
+
 it('tracks confirmed regional moves without inventing local tiles or requiring a spawn', () => {
   const parsed = parseTileWorld(map())
   const world = { people: { 101: { name: 'Ada' }, 102: { name: 'Bo' }, 103: {}, 104: {}, 105: {} },

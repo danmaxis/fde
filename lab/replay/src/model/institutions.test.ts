@@ -140,7 +140,7 @@ describe('offices and assignments', () => {
     expect(commander.activeHolders.map((assignment) => assignment.personId)).toEqual([1])
 
     const titular = commander.titular[0]!
-    expect(titular.personLabel).toBe('Person 1')
+    expect(titular.personLabel).toBe('Ana Silva')
     expect(titular.start).toBe(0)
     expect(titular.end).toBeNull()
     expect(titular.suspended).toBe(false)
@@ -275,7 +275,7 @@ describe('offices and assignments', () => {
 describe("people's life and legal status", () => {
   it('reads the restored commander as free with the recorded innocent finding', () => {
     const person = view().people.find((entry) => entry.id === 1)!
-    expect(person.name).toBe('Person 1')
+    expect(person.name).toBe('Ana Silva')
     expect(person.affiliation).toBe('affiliated')
     expect(person.membershipId).toBe(1)
     expect(person.membershipLabel).toBe('Generator Directorate')
@@ -343,7 +343,7 @@ describe("people's life and legal status", () => {
     expect(projected.people.find((entry) => entry.id === 3)!.name).toBe('Market Steward')
     expect(projected.factions[1]!.members[0]!.personLabel).toBe('Market Steward')
     // The fixture's Supreme Court order target uses the same resolver.
-    expect(projected.people.find((entry) => entry.id === 1)!.name).toBe('Person 1')
+    expect(projected.people.find((entry) => entry.id === 1)!.name).toBe('Ana Silva')
   })
 })
 
@@ -359,7 +359,7 @@ describe('cases', () => {
     expect(legalCase.allegation).toBe('fde15-innocence')
     expect(legalCase.outcome).toBe('innocent')
     expect(legalCase.subjectId).toBe(1)
-    expect(legalCase.subjectLabel).toBe('Person 1')
+    expect(legalCase.subjectLabel).toBe('Ana Silva')
     expect(legalCase.jurisdiction).toBe('district')
     expect(legalCase.findings).toEqual([
       { caseId: 'fde15-innocence', finding: 'innocent', tick: 13, subjectId: 1 },
@@ -402,7 +402,7 @@ describe('cases', () => {
     expect(link.officeId).toBe(1)
     expect(link.officeName).toBe('Commander')
     expect(link.personId).toBe(1)
-    expect(link.personLabel).toBe('Person 1')
+    expect(link.personLabel).toBe('Ana Silva')
     expect(link.state).toBe('restored')
     expect(link.associatedAt).toBe(12)
     expect(link.restoration).toMatchObject({
@@ -437,7 +437,7 @@ describe('legal orders', () => {
     expect(order.issuerId).toBe(3)
     expect(order.issuerLabel).toBe('District Court')
     expect(order.targetId).toBe(1)
-    expect(order.targetLabel).toBe('Person 1')
+    expect(order.targetLabel).toBe('Ana Silva')
     expect(order.executorLabel).toBe('District Court')
     expect(order.jurisdiction).toBe('district')
     expect(order.issued).toBe(9)
