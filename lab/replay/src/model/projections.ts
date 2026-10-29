@@ -31,6 +31,14 @@ export const FUEL_RESOURCE_ID = 2
 export const CREDITS_RESOURCE_ID = 3
 export const WAGE_CAUSES = ['contract_wage_payment'] as const
 
+/** Labels an export without a `labels` block (a live snapshot) carries. */
+const EMPTY_LABELS: ReplayLabels = {
+  accounts: {},
+  resources: {},
+  people: {},
+  organizations: {},
+}
+
 export type CountValue =
   | { readonly kind: 'known'; readonly value: number }
   | { readonly kind: 'unknown' }
@@ -589,6 +597,26 @@ export type ContractStatus =
   | 'inactive'
   | 'unknown'
 
+/** One recorded hold (`goods_reservation` / `payment_reservation`) of a contract. */
+export interface ContractHoldView {
+  readonly purpose: 'goods' | 'payment'
+  /** Reservation id the contract records; null when the contract records no hold. */
+  readonly reservationId: number | null
+  /**
+   * True when the id resolves to a reservation in this snapshot, false when the
+   * snapshot exports a reservations map that does not contain it (released or
+   * absent), null when no id was recorded or the map itself is not exported.
+   */
+  readonly standing: boolean | null
+  readonly accountId: number | null
+  readonly accountLabel: string | null
+  readonly resourceId: number | null
+  readonly resourceLabel: string | null
+  readonly quantity: ScaledValue
+  /** Recorded reservation `purpose` string, verbatim. */
+  readonly purposeText: string | null
+}
+
 export interface ContractView {
   readonly id: number
   readonly customerLabel: string
@@ -607,10 +635,58 @@ export interface ContractView {
   readonly suspended: boolean | null
   readonly failed: boolean | null
   readonly cancelled: boolean | null
+  readonly resourceId: number | null
+  readonly resourceLabel: string
+  /** Holds currently standing, read from the serialized reservations. */
+  readonly holds: readonly ContractHoldView[]
+  /** True only when the snapshot exports a reservations map. */
+  readonly holdsKnown: boolean
+  readonly pendingShipmentId: number | null
 }
 
 function asFlag(value: unknown): boolean | null {
   return typeof value === 'boolean' ? value : null
+}
+
+const CONTRACT_HOLD_PURPOSES: ReadonlyArray<readonly ['goods' | 'payment', string]> = [
+  ['goods', 'goods_reservation'],
+  ['payment', 'payment_reservation'],
+]
+
+/**
+ * Read the holds a contract records. The reservation itself is the evidence: a
+ * hold with an id but no exported reservation is `standing: false`, never a
+ * silent zero, and an absent reservations map keeps every hold `unknown`.
+ */
+function contractHolds(
+  contract: Record<string, unknown>,
+  reservations: Record<string, unknown> | null,
+  labels: ReplayLabels,
+): ContractHoldView[] {
+  return CONTRACT_HOLD_PURPOSES.map(([purpose, field]) => {
+    const reservationId = asCount(contract[field])
+    const reservation =
+      reservationId === null ? null : asRecord(reservations?.[String(reservationId)])
+    const accountId = reservation ? asCount(reservation.account) : null
+    const resourceId = reservation ? asCount(reservation.resource) : null
+    return {
+      purpose,
+      reservationId,
+      standing: reservationId === null ? null : reservations === null ? null : reservation !== null,
+      accountId,
+      accountLabel:
+        accountId === null
+          ? null
+          : labelFor(labels.accounts, accountId, `Account ${accountId}`),
+      resourceId,
+      resourceLabel:
+        resourceId === null
+          ? null
+          : labelFor(labels.resources, resourceId, `Resource ${resourceId}`),
+      quantity: reservation ? readScaledQuantity(reservation.quantity) : UNKNOWN,
+      purposeText: reservation ? asString(reservation.purpose) : null,
+    }
+  })
 }
 
 /**
@@ -620,6 +696,7 @@ function asFlag(value: unknown): boolean | null {
 function contractViews(world: WorldView | null, labels: ReplayLabels): ContractView[] {
   if (!world?.economy) return []
   const contracts = asRecord(world.economy.contracts) ?? {}
+  const reservations = asRecord(world.economy.reservations)
 
   return Object.entries(contracts)
     .sort(byNumericKey)
@@ -646,6 +723,7 @@ function contractViews(world: WorldView | null, labels: ReplayLabels): ContractV
 
       const customerId = asCount(contract.customer)
       const providerId = asCount(contract.provider)
+      const resourceId = asCount(contract.resource)
       const lastPaidRaw = contract.last_paid_period
       const lastPaidPeriod = lastPaidRaw === null || lastPaidRaw === undefined ? null : asCount(lastPaidRaw)
 
@@ -668,6 +746,14 @@ function contractViews(world: WorldView | null, labels: ReplayLabels): ContractV
           suspended: asFlag(contract.suspended),
           failed: asFlag(contract.failed),
           cancelled: asFlag(contract.cancelled),
+          resourceId,
+          resourceLabel:
+            resourceId === null
+              ? 'Unknown resource'
+              : labelFor(labels.resources, resourceId, `Resource ${resourceId}`),
+          holds: contractHolds(contract, reservations, labels),
+          holdsKnown: reservations !== null,
+          pendingShipmentId: asCount(contract.pending_shipment),
         },
       ]
     })
@@ -678,6 +764,14 @@ export function readContractStatus(
   document: ReplayDocument,
 ): readonly ContractView[] {
   return contractViews(readWorld(frame), document.labels)
+}
+
+/** Snapshot reader shared by the economy panel; one implementation per shape. */
+export function readContracts(
+  worldSnapshot: unknown,
+  labels: ReplayLabels = EMPTY_LABELS,
+): readonly ContractView[] {
+  return contractViews(readWorldSnapshot(worldSnapshot), labels)
 }
 
 const SHIPMENT_STATUSES = [
@@ -702,13 +796,31 @@ export interface ShipmentView {
   readonly rawStatus: string
   readonly dispatchedAt: number | null
   readonly arrivalAt: number | null
+  /** Recorded route account ids; null when the wire records no route. */
+  readonly route: readonly number[] | null
+  readonly routeLabels: readonly string[]
+  readonly routeRisk: number | null
+  readonly maximumAcceptedRisk: number | null
+  readonly routeCapacity: ScaledValue
+  readonly contractId: number | null
+  readonly contractPeriod: number | null
+  readonly contractPeriodCount: number | null
 }
 
-export function readShipments(frame: Frame, document: ReplayDocument): readonly ShipmentView[] {
-  const world = readWorld(frame)
+function readRoute(raw: unknown): readonly number[] | null {
+  if (!Array.isArray(raw)) return null
+  const route: number[] = []
+  for (const entry of raw) {
+    const accountId = asCount(entry)
+    if (accountId === null) return null
+    route.push(accountId)
+  }
+  return route
+}
+
+function shipmentViews(world: WorldView | null, labels: ReplayLabels): ShipmentView[] {
   if (!world?.economy) return []
   const shipments = asRecord(world.economy.shipments) ?? {}
-  const labels = document.labels
 
   return Object.entries(shipments)
     .sort(byNumericKey)
@@ -724,6 +836,7 @@ export function readShipments(frame: Frame, document: ReplayDocument): readonly 
       const fromId = asCount(shipment.from)
       const toId = asCount(shipment.to)
       const resourceId = asCount(shipment.resource)
+      const route = readRoute(shipment.route)
 
       return [
         {
@@ -740,9 +853,32 @@ export function readShipments(frame: Frame, document: ReplayDocument): readonly 
           rawStatus,
           dispatchedAt: asCount(shipment.dispatched_at),
           arrivalAt: asCount(shipment.arrival_at),
+          route,
+          routeLabels:
+            route === null
+              ? []
+              : route.map((accountId) => labelFor(labels.accounts, accountId, `Account ${accountId}`)),
+          routeRisk: asCount(shipment.route_risk),
+          maximumAcceptedRisk: asCount(shipment.maximum_accepted_risk),
+          routeCapacity: readScaledQuantity(shipment.route_capacity),
+          contractId: asCount(shipment.contract),
+          contractPeriod: asCount(shipment.contract_period),
+          contractPeriodCount: asCount(shipment.contract_period_count),
         },
       ]
     })
+}
+
+export function readShipments(frame: Frame, document: ReplayDocument): readonly ShipmentView[] {
+  return shipmentViews(readWorld(frame), document.labels)
+}
+
+/** Snapshot reader shared by the economy panel; one implementation per shape. */
+export function readShipmentsFrom(
+  worldSnapshot: unknown,
+  labels: ReplayLabels = EMPTY_LABELS,
+): readonly ShipmentView[] {
+  return shipmentViews(readWorldSnapshot(worldSnapshot), labels)
 }
 
 // ---------------------------------------------------------------------------

@@ -433,6 +433,30 @@ These are component results, not G07 acceptance.
       monotonic across a kind switch;
     - a public constructor by kind with an optional space;
     - no real-TCP-listener test for the new route.
+- `ui-economy-inspector` (opencode, DeepSeek V4.1 Flash): read-only
+  `EconomyPanel` with a new `economy.ts`.
+  - Accounts are grouped by faction, independent or affiliation unknown, and
+    paginated 25 per page. Stock buckets show a recorded zero ("known zero")
+    distinctly from an absent bucket (unknown).
+  - Each account has a ledger paginated with `pageCollection`, newest first.
+  - Recipe capacity and per-tick journal usage. Stock is never derived from
+    features.
+  - The existing contract and shipment projections were extended, not
+    duplicated: contract holds come from reservation evidence (true, false or
+    unknown); shipments show route, risk and capacity.
+  - Ledger rows and contract events link to their recorded causal events
+    through `resolveCausalParent`.
+  - Worker RED: missing modules, then one real defect. `ledgerPage` keyed rows
+    by integer-like object keys, which JavaScript reorders ascending, so
+    "newest first" became "oldest first"; it now pages an array.
+  - GREEN: 272. Re-verification here: frontend 272, typecheck, and a build into
+    scratch all pass.
+  - Gaps:
+    - live snapshots carry no account labels;
+    - employment-only people are grouped as affiliation unknown, which differs
+      from the replay `AccountView`;
+    - no virtualization of faction groups at 3,000 people;
+    - no DOM click tests (the browser E2E is outstanding).
 - Decision (user, 2026-10-28): the independent G07 acceptance review is
   assigned to Codex (GPT-6.1-Sol). It runs once the remaining G07 items land:
   map layers, inspectors, and E2E with the real server.

@@ -9,6 +9,7 @@ import LabTileMap from './LabTileMap.vue'
 import { parseTileWorld } from '../model/tileWorld'
 import ScheduledWorkPanel from './ScheduledWorkPanel.vue'
 import InstitutionsPanel from './InstitutionsPanel.vue'
+import EconomyPanel from './EconomyPanel.vue'
 import { CANONICAL_QUANTITY_SCALE } from '../model/quantity'
 import { focusSectionForEvent } from '../model/institutions'
 import type { ScheduledWorkEventView } from '../model/projections'
@@ -171,6 +172,12 @@ onUnmounted(() => {
         <InstitutionsPanel
           :world="view.snapshot.world"
           :events="view.snapshot.events"
+          @select-event="focusScheduledEvent"
+        />
+        <EconomyPanel
+          :world="view.snapshot.world"
+          :events="view.snapshot.events"
+          :quantity-scale="CANONICAL_QUANTITY_SCALE"
           @select-event="focusScheduledEvent"
         />
         <section aria-labelledby="world-title">
