@@ -61,6 +61,39 @@ confirmed the effective agent/model for each worker. No push is authorized.
   scheduled inputs fire in step 8. Recorded in ADR-0005. The earlier pending
   checkpoint is superseded; byte-for-byte v1 freeze still requires approval.
 
+### Scheduler budget and live tuning verification
+
+- Luna scheduler-budget implementation committed as `cec4c72`, merged with
+  `--no-ff` as `a6590c8`. Estimator version 2 adds operation/institution cursor
+  work and a combined due-event bound `min(2 * max_pending, max_commands)`.
+  Default retention and the Standard hash remain unchanged. Worker report:
+  `docs/handoffs/2026-10-29-worker-luna-scheduler-budget.md`.
+  Worker RED **10 passed, 2 failed** (missing phases/version); GREEN **12 passed**.
+  Worker scoped Clippy was queued and canceled at coordinator direction; its
+  report correctly leaves that check pending for integration verification.
+- Coordinator re-verification after merge: budget_preflight **12 passed**,
+  admission_batch **4 passed** including golden. Log:
+  `/tmp/fde-codex-budget-green.log`.
+- Coordinator server suite on integrated F1/F3/reset fix: host_controls **11**,
+  runtime_backend **13**, transport **13**, tuning **8**, all passed. Log:
+  `/tmp/fde-codex-server-green-retry.log`.
+- Real Chromium + local listener tuning exercise **PASS**: exactly one tuning
+  POST, queued revision 0, applied revision 1 with the accepted-command causal
+  parent and config effects, UI applied audit label, reset identity rotation,
+  revision 0 and applied Energy decay **7** retained; zero page errors. Log:
+  `/tmp/fde-codex-tuning-smoke-retry.log`. Initial smoke assertion incorrectly
+  expected a repeated payload in the applied event; corrected to verify the
+  actual causal parent and config effect paths. No product change for that.
+- Build-cache correction: `/tmp` is a separate small tmpfs; an attempted
+  coordinator server build there failed with ENOSPC. The dedicated cache was
+  moved to `target/codex-coordinator`, with temp files in `target/codex-tmp`;
+  the same server checks then passed. No unrelated cache was deleted.
+- Fresh `luna-connected-laboratory` starts at `f54ae6e`. Optional spatial FDE-15
+  and omitted-when-empty `LaboratorySpace.account_locations` approved after its
+  contract request; shared caller edits remain coordinator-owned. The actual
+  host fixture must publish routes and support real travel/delivery, rather
+  than only tests constructing routes absent from the running laboratory.
+
 ## Implementation continuation — 2026-10-28
 
 G07 is still RUNNING. G17 and simul-tick are not accepted or implemented by
