@@ -39,6 +39,24 @@ All workers use separate disk targets/TMPDIR, one build job, incremental off,
 debug symbols off. `.task-target` caches in worker trees are not source and must
 not be committed. Root target remains `target/codex-coordinator`.
 
+Runtime original dispatch `ctx_c224f5caa197` stopped without worker_done: its
+transcript proves a mistyped terminal ID (`...12d16966` instead of
+`...12b16966`) caused stable_pane_required, then coordinator-only check --run
+caused consumer_fenced. Correct check had succeeded but its 1500-token output
+truncated the unacknowledged FIFO message batch. This was an orchestration
+mistake, not source/test failure. Coordinator inspected exact errors and the
+final stopped turn, used worker-stop, and retried the SAME Task/worktree with a
+fresh Codex Luna session. New dispatch `ctx_0f705829288c`, terminal
+`term_afd8ecce-94b3-4bf3-9116-930d7ac79614`; old work and evidence preserved.
+Self-contained continuation includes exact service API and all corrections.
+Core worker remains active; UI is settled/released/merged and worktree removed.
+
+Core scope additionally includes narrow `world/legal.rs` staff-status
+reconciliation and minimal `people.rs` ServiceUnavailable interruption reason
+and checked physical-activity suspension; do not falsify custody/resource-loss
+history. Staff death/detention must be accepted and interrupt dependent service
+without benefits from unavailable staff. Focused RED/GREEN required.
+
 ## Coordinator test-first evidence
 
 UI worker completed successfully and was released. Reviewed source committed
