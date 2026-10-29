@@ -2,6 +2,30 @@
 
 ## Codex continuation — 2026-10-29
 
+### User-directed OpenCode replacement — 2026-10-29
+
+User requested a couple of previously assigned Luna worktrees use OpenCode Go
+DeepSeek v4.1 Flash. Coordinator stopped the two active Luna dispatches with
+their dirty diffs preserved and launched fresh attempts of the same Tasks in
+the same worktrees (direct continuation, no source copying or reseeding):
+
+- `luna-connected-laboratory`: Task `task_837cd40dc72a`, replacement Dispatch
+  `ctx_44e540a3adb1`; prior Luna Dispatch `ctx_5d512f85b928` stopped.
+- `luna-connected-browser`: Task `task_0d60c5e2c412`, replacement Dispatch
+  `ctx_363d0f0e6849`; prior Luna Dispatch `ctx_2115f666efdd` stopped.
+
+Both launch receipts confirm effective agent `opencode` and effective model
+`opencode-go/deepseek-v4.1-flash`. New attempts received updated continuation
+briefs with approved contracts, assigned paths, test-first rules, no shared
+build target, pending scenario data and truthful reporting requirements.
+Neither inherited partial diff is accepted or merged at this checkpoint.
+
+Baseline verification is complete and archived at
+`docs/handoffs/2026-10-29-worker-luna-baseline-verification.md`: inherited
+workspace **1,156 passed**, release 240 ticks **1 passed**, core-only **891
+passed**; strict Clippy, fmt/diff and pure-core dependency audit passed.
+Initial SIGKILL and serialized retry are preserved as separate evidence.
+
 User requested continuation from Claude's committed handoff with Codex workers
 using `gpt-6-luna` in fresh task worktrees. Integration starts at `3324b5b`.
 Orca Run `run_de6fcfdf0715` owns the new supervised round; launch receipts
