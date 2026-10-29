@@ -13,9 +13,10 @@ Run `run_3de5a8e19710`, coordinator
 
 | Worktree | Agent/model | Task / Dispatch | Ownership |
 |---|---|---|---|
-| daily-life-runtime | Codex gpt-6-luna | task_ad7c43737586 / ctx_c224f5caa197 | runtime scenario/lib, new helper, scenario tests |
+| daily-life-runtime | Codex gpt-6-luna | task_ad7c43737586 / ctx_0f705829288c | runtime scenario/lib, new helper, scenario tests |
 | daily-life-activity-ui | OpenCode Go DeepSeek v4.1 Flash | task_0696fdfffa7e / ctx_62df93eff95a | replay model/components/tests, optional new smoke/script entry |
 | daily-life-services-core | Codex gpt-6-luna | task_20034fd61115 / ctx_08af3ea11b67 | core world.rs/actions.rs/new services.rs/new tests, narrow operations occupancy hook |
+| daily-life-services-review | OpenCode Go DeepSeek v4.1 Flash | task_a36cff097f2a / ctx_ee74ef86f007 | read-only core review; WORKER_REPORT.md only |
 
 Core scope was explicitly extended to `world/rules.rs` for immutable service
 definitions/bindings in rule history and ingress validation. Dynamic legitimate
@@ -88,7 +89,17 @@ Core focused source now reports12tests GREEN, including staff death/detention
 and explicit resume. Coordinator authorized one focused local source checkpoint
 commit to unblock runtime compilation; this does not accept known lifecycle or
 scaling gaps. Core task continues with review and full verification. No dirty
-source may be copied between worktrees. Core changes are not yet merged here.
+source may be copied between worktrees. Core checkpoint `434210a` now has
+14 focused tests, independently rerun by coordinator PASS (log
+`/tmp/fde-daily-core-coordinator-focused.log`). Real merges into runtime
+`79eb969` and main `20db67c` unblock scenario compilation; final acceptance is
+still held. Fresh Flash review starts at exact main `20db67c`.
+
+Core scope explicitly includes a narrow `world/lifecycle.rs` service-only hook:
+an authorized facility ownership novation suspends affected active services,
+preserving their pending intent and releasing reservations/staff/slots. No
+automatic reauthorization under the new owner, and completed historical service
+claims remain valid. Real lifecycle RED/GREEN and rollback/roundtrip required.
 
 Coordinator review found runtime facility declarations lacked the core-required
 `metadata.facility_kind` and declared total service slots above role capacity.
@@ -99,6 +110,13 @@ review requests cover service availability after facility ownership changes,
 ingress occupancy/staffing, history validation and updated final reporting.
 Root long-run report now includes opening/closing available stock by account
 and resource (`ad4e206`), rather than only action and ledger counts.
+
+Further runtime review found missing-site actors were offered service actions
+without bindings; worker now omits those actions and tests evaluation refusal.
+DailyLife(None) also needs an explicit default logical three-site space so the
+headless library profile remains functional; this new-profile change must not
+alter Standard or nonspatial Fde15. Focused RED/GREEN requested before runtime
+checkpoint and 240-tick run. Existing preview GET confirms same instance at85.
 
 - Server reset `kind: daily_life` RED: HTTP400 INVALID_JSON, expected200;
   command `cargo test -p fde-server --test host_controls daily_life_reset -j1`,
