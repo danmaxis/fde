@@ -64,3 +64,13 @@ merged its branch with a real merge commit. Acceptance is as reviewed design,
 with schema/phase/chain/recruitment choices still explicit, not implemented
 behavior. The agent was released and its completion delivery acknowledged.
 The remaining terminal is the unused default shell; guarded cleanup follows.
+
+Recovery worktree/branch cleanup completed. Travel review dispatch
+`ctx_cba2902647b3` settled succeeded at `72c451c` (following `949cf6b`);
+coordinator checked the departure-state table, private-transition proposal,
+local-wallet rebind gap and positive/negative journey test specifications.
+Report archived `docs/handoffs/2026-10-30-worker-stage2-travel-packet.md` and
+branch merged. The agent was released and delivery acknowledged. The remaining
+terminal is the unused default shell. Shared witness visibility and final
+runtime phase are explicitly unresolved in execution-map acceptance limits;
+acceptance is of the design packet, not of an executable contract.
