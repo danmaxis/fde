@@ -56,6 +56,9 @@ Shared decisions below take precedence over competing sketches in the packets.
    validated transaction. Bootstrap-only APIs are insufficient. A depot may
    have no service grant; it still needs an enforceable storage/market function.
    Construction requires organization funding and permits independent workers.
+   Site exclusivity concerns a stable host-approved build allocation, not an
+   entire `LocationId`: several facilities must be possible at one town/site.
+   Any packet's `site_claims[LocationId]` sketch must be refined before coding.
 8. **One chain catalogue.** The scenario owner reconciles timber/tools/materials,
    extraction access, fuel and parts recipes before fixtures are implemented.
    Material bootstrap is finite until an explicit extraction/recycling path is
@@ -105,3 +108,15 @@ unreachable, depleted-access, missing-labor and interrupted cases. Report the
 1,000-tick opening/closing ledger, costs and blocks honestly; finite acceptance
 does not imply indefinite sustainability. No simultaneous-tick work precedes
 this delivery.
+
+## Design acceptance limits
+
+Packet acceptance means the current APIs were investigated and test cases and
+gaps are concrete enough to guide contract work. It does not approve every
+Rust-shaped sketch as a finished API. In particular, the packets place planning
+at different points in the tick; the coordinator must choose one versioned
+pipeline in Wave 0. Cargo witnesses need a constructible Rust visibility design
+that still prevents unvalidated transitions. Production's existing aggregate
+labor cannot prove named-worker exclusivity by itself, and generic payroll
+payouts are insufficient proof of completed construction labor. Those shared
+interfaces need semantic RED/GREEN tests before independent implementation.
