@@ -1,5 +1,8 @@
 # Stage 2 design packet — bounded organization planner
 
+Read with the coordinator's [execution map](2026-10-30-stage2-execution-map.md),
+which owns final phase/version choices and shared-contract acceptance limits.
+
 Status: **DESIGN PACKET ONLY (2026-10-30, review corrections).** Stage 2 coding
 remains gated behind the pending v1 freeze and G17 acceptance. Base `84da46a`;
 corrected packet commit follows. No production code, contract, manifest or

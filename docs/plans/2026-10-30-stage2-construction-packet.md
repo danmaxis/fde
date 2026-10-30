@@ -1,5 +1,9 @@
 # Stage 2 construction packet (design only)
 
+Read with the coordinator's [execution map](2026-10-30-stage2-execution-map.md),
+which takes precedence over API sketches here. In particular, site exclusivity
+means a host-approved build allocation, not an entire town `LocationId`.
+
 Status: **design packet, not implemented.** Stage 2 coding is gated behind the
 pending v1 byte-for-byte freeze and G17
 ([recovery plan](2026-10-29-daily-life-recovery.md#stage-2--after-g17-before-simultaneous-ticks)).

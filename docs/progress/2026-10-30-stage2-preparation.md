@@ -74,3 +74,14 @@ branch merged. The agent was released and delivery acknowledged. The remaining
 terminal is the unused default shell. Shared witness visibility and final
 runtime phase are explicitly unresolved in execution-map acceptance limits;
 acceptance is of the design packet, not of an executable contract.
+
+Construction correction dispatch `ctx_5831435ef21b` settled succeeded at
+`23ea4b7`. Coordinator reviewed checked material/wage equations, same-site wage
+settlement, dynamic binding installation, fresh site evidence and office
+continuity; archived `docs/handoffs/2026-10-30-worker-deepseek-flash-ready.md`
+and merged the branch. Release correctly reported `retained/external_terminal`
+because this session existed before supervised dispatch. Completion was
+acknowledged. The repository's explicit post-merge worktree routine authorizes
+closing this round's terminals for cleanup; the two original Stage 1 user-owned
+worktrees remain excluded. All packets now link to the authoritative execution
+map, including its site-allocation and capability/pipeline acceptance limits.

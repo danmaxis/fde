@@ -1,5 +1,9 @@
 # Stage 2 design packet — recorded knowledge, outward/return travel, conserved purse
 
+Read with the coordinator's [execution map](2026-10-30-stage2-execution-map.md).
+Rust-shaped sketches are proposals: capability visibility and the final shared
+pipeline need resolution before coding, as that map records.
+
 Status: **design only, implementation blocked.** Base `84da46a`. Stage 2 coding stays gated
 after the pending v1 byte-for-byte freeze and G17. No production code, contract, manifest,
 `IMPLEMENTATION.md` or `AGENTS.md` change. CURRENT = exists today; PROPOSED = needs approval.
