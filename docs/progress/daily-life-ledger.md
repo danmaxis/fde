@@ -300,10 +300,41 @@ To meet the review's exact-revision gate, root also started final release daily
 suite (including240) at corrected source14fdb41, session71501, log
 `/tmp/fde-daily-final-release-240.log`. No further semantic source changes planned.
 
-Process/ack inbox, review core prerequisite and merge after real tests, then
-allow runtime worker to consume that commit. Review/merge UI independently.
-Finish host integration, actual daily/scarcity tests and 240/1000 characterization,
-frontend/browser plus full integration checks, fresh independent acceptance.
-Archive reports, release settled workers and guarded-remove worktrees/branches.
-Do not stop at component completion or start Stage 2 before G17. The preview
-remains the user's existing paused/running instance until explicitly replaced.
+### Latest verification follow-up
+
+The first full workspace run stopped at an existing headless-to-connected FDE15
+reset regression: `an_integrated_spatial_resize_keeps_its_places_or_refuses_a_foreign_space`
+returned InvalidConfig. Old config copying discarded the new generated service
+activity mappings. Test-first reproduction includes preserving a custom Work
+mapping and checking new mappings plus foreign-space atomicity. RED log
+`/tmp/fde-daily-spatial-reset-red.log`; corrected by `d74f072`, merging only
+missing generated mappings. All22laboratory-kind/kind-reset tests GREEN.
+Fullverify is now rerunning at d74f072, session23774, log
+`/tmp/fde-daily-final-verify-reset.log`; 1189tests passed so far, zero failures,
+with legacy240-tick determinism/conservation tests still running.
+
+Fresh focused reset review (task8e6cc28e34a9/dispatchctx_b925af54c8ae) accepted
+exactd74f072 with no blocker, source review only (no independent test claims).
+Report archived `docs/handoffs/2026-10-29-worker-daily-life-reset-review.md`.
+Agent released; unused shell verified, guarded removal follows this checkpoint.
+
+The explicit1000characterization finished PASS in2254.39s, 26,865settlements.
+Market account2 food/credits ended0. Generator-site/court-site supply accounts
+95/96 retained921,000/960,000food (scaled quantities), confirming stock stranded
+outside the market. Fuel/parts0, generated power63,000,190production and190
+maintenance resource blocks. Food available total3,060,000→1,881,000. Satiety
+minimum0by600; other minima unchanged. Preserve the full diagnostic artifact
+`docs/handoffs/2026-10-29-daily-life-1000-characterization.json` with binary hash,
+source provenance and opening/closing balances. It is a test diagnostic, not a save.
+Final release suite at14fdb41 also finished6PASS/150.50s; d74f072 only changes
+reset mapping normalization, not the no-reset horizon scenario.
+
+## Remaining acceptance work
+
+Finish fullverify23774, fix any remaining regression test-first, rerun actual
+final binary browser/hash smoke, finalize candidate report and G07 evidence.
+Both old4173 and updated4174 preview states must stay intact. Original core and
+runtime worktrees remain user-owned/retained; automatic cleanup did not close them.
+Other completed worktrees are archived/removed. No push or v1 freeze performed.
+The handoff explicitly requires asking before v1 byte-for-byte freeze; finish
+all evidence before asking. Stage2 starts afterG17, before simultaneous ticks.
