@@ -362,9 +362,17 @@ impl Scenario {
             space,
         )?;
         let generated_actors = rebuilt.config.actors.clone();
+        let generated_activity_mapping = rebuilt.config.activity_mapping.clone();
         let generated_budget = rebuilt.config.max_events;
         let original_default_budget = laboratory_default_events(options.population)?;
         rebuilt.config = self.config.clone();
+        for (kind, activity) in generated_activity_mapping {
+            rebuilt
+                .config
+                .activity_mapping
+                .entry(kind)
+                .or_insert(activity);
+        }
         rebuilt.actor_selection_explicit = self.explicit_actor_selection();
         rebuilt.config.actors = if rebuilt.actor_selection_explicit {
             self.config

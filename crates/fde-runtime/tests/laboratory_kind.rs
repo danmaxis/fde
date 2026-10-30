@@ -328,12 +328,34 @@ fn fde15_space(population: u64) -> LaboratorySpace {
 
 #[test]
 fn an_integrated_spatial_resize_keeps_its_places_or_refuses_a_foreign_space() {
-    let mut runtime = runtime_of(fde15(4, 8));
+    let mut scenario = fde15(4, 8);
+    scenario.config.activity_mapping.insert(
+        fde_core::people::ActionKind::Work,
+        fde_core::people::ActivityKind::Sheltered,
+    );
+    let mut runtime = runtime_of(scenario);
     runtime
         .reset_laboratory_with_space(5, 8, fde15_space(8))
         .unwrap();
     assert_eq!(runtime.scenario().laboratory_kind, LaboratoryKind::Fde15);
     assert_eq!(runtime.scenario().laboratory_space, Some(fde15_space(8)));
+    assert_eq!(
+        runtime.scenario().config.activity_mapping[&fde_core::people::ActionKind::Work],
+        fde_core::people::ActivityKind::Sheltered
+    );
+    for kind in [
+        fde_core::people::ActionKind::SeekSafety,
+        fde_core::people::ActionKind::Comfort,
+        fde_core::people::ActionKind::Wellbeing,
+    ] {
+        assert!(
+            runtime
+                .scenario()
+                .config
+                .activity_mapping
+                .contains_key(&kind)
+        );
+    }
     let before = runtime.save_json().unwrap();
     assert_eq!(
         runtime.reset_laboratory_with_space(6, 8, space(8)),
