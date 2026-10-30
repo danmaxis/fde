@@ -1,5 +1,36 @@
 # G07 runtime, live laboratory and profiler
 
+## Daily-life Stage 1 verified candidate — 2026-10-29
+
+This candidate supersedes the earlier2cea347 technical baseline below. At
+semantic source `d74f07290fb737a225011cddf65cd8cb03804978`, final
+`scripts/verify.sh` exited0: **1,268workspace +922core-only tests passed**, zero
+failures, format/strict Clippy/transitive core dependency audit PASS. The full
+run covers the corrected spatial reset and healthy240-tick daily-life scenario.
+Separate release daily suite at14fdb41:6PASS,150.50s. Reset-only follow-up d74f072
+has22focused tests and fresh independent source acceptance; the service slice
+has41independent focused tests and no remaining review blocker.
+
+Actual daily-life browser/CLI hash parity PASS at24ticks/30people:586settlements,
+127Work, all eight action kinds, no navigation mutations/page errors. Connected
+scarcity, succession/resupply story and live-map browser checks also PASS.
+The explicit1000-tick release characterization completed in2254.39s,26,865
+settlements: the market depleted while1,881,000scaled food remained outside it;
+satiety reached0beyond the accepted240horizon. This is recorded depletion, not
+indefinite sustainability or delivered autonomous recovery.
+
+Acceptance, changed files, exact RED/GREEN evidence, final stock diagnostics and
+scope decisions: `docs/handoffs/2026-10-29-daily-life-stage1-acceptance.md`.
+Raw diagnostic: `docs/handoffs/2026-10-29-daily-life-1000-characterization.json`.
+Detailed worker round/cleanup: `docs/progress/daily-life-ledger.md`.
+
+Updated daily-life preview4174 is coordinator-shell-owned and initiallypaused;
+the user's original4173 instance remains at85. Original core/runtime worker
+terminals were retained by Orca as user-owned; other round worktrees were
+released and guarded-removed. No push or freeze has been performed. The handoff
+explicitly requires approval before the first v1 byte-for-byte freeze; G17 and
+the approved Stage2 sequence follow that gate.
+
 ## Codex continuation — 2026-10-29
 
 ### Final integrated verification complete; preview served

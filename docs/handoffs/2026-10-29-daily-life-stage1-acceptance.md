@@ -1,7 +1,8 @@
 # Daily-life Stage 1 acceptance candidate
 
-Status: final workspace verification is still running. The explicit 1,000-tick
-characterization is complete. This is a candidate, not a v1 freeze or Stage 2 completion.
+Status: **Stage 1 implemented and verified.** Final workspace/core verification
+and the explicit 1,000-tick characterization completed successfully. V1 freeze
+approval and Stage 2 remain separate gates.
 
 Semantic source: `d74f07290fb737a225011cddf65cd8cb03804978`
 (core correction `9a42f47`, test lint polish `14fdb41`, runtime `8ba2e9b` plus
@@ -87,8 +88,8 @@ were corrected with equivalent assertions/borrowing.
 - Independent final review at14fdb41: **41passed** (27services,3composed split,
   11rules-history); no reproducible blocker. See
   [acceptance review](2026-10-29-worker-daily-life-final-acceptance.md).
-- Earlier broad core baseline at12b641d: **911passed**, zero failures; superseded
-  by the still-running final broad verification for acceptance purposes.
+- Final workspace: **1,268passed**, zero failures (128 summaries).
+- Final core-only: **922passed**, zero failures (81 summaries).
 - Viewer source at69b9233: **340passed**, typecheck and scratch build pass.
 - Daily-life real browser at24ticks/30people: **586settlements**, including
   **127Work**, all eight action kinds; CLI/server canonical hash equality;
@@ -98,7 +99,9 @@ were corrected with equivalent assertions/borrowing.
   restored and temporary deputy service ended. Live-map browser: CLI hash
   equality, canvas, resize101 and reset identity; no page errors.
 - Final format/strict Clippy/workspace/core-only/dependency-boundary verification:
-  **PENDING**, `/tmp/fde-daily-final-verify.log`.
+  **PASS, exit0**, `/tmp/fde-daily-final-verify-reset.log`, at semantic source
+  d74f072. The preceding run found the spatial-reset regression; its fix and
+  independent follow-up are recorded above.
 - Explicit release 1,000-tick characterization: **1passed**,26,865settlements,
   harness2254.39s; `/tmp/fde-daily-1000-characterization.log` and
   [full diagnostic artifact](2026-10-29-daily-life-1000-characterization.json).
@@ -151,6 +154,6 @@ claimed in this acceptance.
 
 Nothing is pushed or frozen. The
 [handoff](2026-10-28-coordinator-handoff-to-codex.md) explicitly requires:
-**"Ask the user before any v1 byte-for-byte freeze."** Complete the remaining
-verification and characterization, then request that approval against this
-reviewable candidate before proceeding through G17 into Stage 2.
+**"Ask the user before any v1 byte-for-byte freeze."** Verification and
+characterization are complete. Request that approval against this reviewable
+candidate before proceeding through G17 into Stage 2.
