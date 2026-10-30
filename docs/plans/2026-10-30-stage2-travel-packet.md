@@ -152,16 +152,25 @@ a `TariffSettlement` and writes delivery trust plus `Delivered` status, conflati
 personal carriage. Fallback if the coordinator refuses a new capability: a `travel_cargo` shipment
 with a zero-value tariff.
 
-### 3.4 `world/travel_policy.rs` — profile defaults, not invariants
+### 3.4 Destination policy — runtime-owned; core validates the ordered decision
 
+Per the coordinator's execution map, **runtime owns destination policy** (`fde-runtime/src/
+tuning.rs`) and core only validates already ordered canonical inputs and domain invariants.
 `TravelPolicy{version: v_next, urgency_threshold, recovery_target, destination_cooldown_ticks,
-emergency_threshold, emergency_override}` with **profile defaults** 30, 60 and 4; the emergency
-threshold is an open proposal (10 suggested, not approved). Validation:
+emergency_threshold, emergency_override}` is runtime profile configuration with **defaults** 30,
+60 and 4; the emergency threshold is an open proposal (10 suggested, not approved). Validation:
 `0 < emergency_threshold < urgency_threshold < recovery_target <= 100`,
-`1 <= destination_cooldown_ticks <= 64`. These are audited, replayable configuration, not domain
-invariants: a change is a versioned rules revision capturing a `RulesSnapshot` and replaying from
-the recorded profile, with the UI as consumer only. Emergency bypasses the cooldown only — never
-route availability, purse sufficiency, custody or capacity. Urgency selects travel; reaching the
+`1 <= destination_cooldown_ticks <= 64`. Cooldown arithmetic, destination scoring and the
+emergency override live in runtime and are audited, replayable configuration, not domain
+invariants: a change is a versioned profile revision replayed from the recorded configuration,
+with the UI as consumer only.
+
+Core receives the result as an ordered input, `DestinationDecision{input_id, actor, site,
+chosen_at, reason}`, and validates only invariants: actor alive and not detained, no pending
+action or active journey, `site` reachable through a recorded `Route` knowledge entry that is not
+stale, and a purse that can fund the leg. It never scores, never re-derives the policy numbers and
+never overrides the runtime's choice. Emergency bypasses the cooldown only — never route
+availability, purse sufficiency, custody or capacity. Urgency selects travel; reaching the
 recovery target ends it.
 
 ### 3.5 `world/actors.rs` — explicit post-travel wallet rebind (proposed, G7)
@@ -179,20 +188,33 @@ the existing wrong-site refusal: without a rebind, `evaluate_bound_actions` keep
 
 Shapes are **not** redefined here; this packet links to the coordinator's construction contract
 so the documents cannot drift. Constraints it depends on: organizations fund materials and paid
-labor through `BudgetCommitment`/`FundingObligation`; independent workers need no membership; paid
+labor through `BudgetCommitment`/`FundingObligation`; independent workers need no membership. Paid
 labor must not ride on a generic supply contract, because `SupplyContract.wage_per_period`
 (`economy.rs:420`) is customer→provider payment settled to an account, never an individual — so
 construction labor uses the bound `ActionKind::Work` payout path
-(`SettlementReceipt.payout_accounts`). Materials bootstrap distinguishes finite opening stock from
-renewable extraction, and a depleted or inaccessible source is an explicit blocked reason. Only a
-completed project may register a service or recipe, needing the coordinator's versioned
-registration path since `with_bootstrap_services` is tick-zero-only. Host supplies site approval
-evidence; core validates ordered canonical evidence and never terrain or tiles.
+(`SettlementReceipt.payout_accounts`). Keep the **payroll vs goods-price** distinction explicit:
+labor settlement is payroll to a worker wallet, while `wage_per_period` is the goods price of a
+supply contract and must never be reported or replayed as payroll.
+
+A worker holds **one named claim per tick** across actions, service staffing, operations and
+construction labor; construction admission must consult the same claim as
+`is_operating`/`is_claimed_service_staff`/`pending` rather than adding a parallel one. Materials
+bootstrap distinguishes finite opening stock from renewable extraction, and a depleted or
+inaccessible source is an explicit blocked reason; the **scenario owner reconciles the single
+finite-materials/renewable-access/fuel/parts chain catalogue**, so the alternatives sketched here
+remain proposals. A completed project must **install bindings and access, not a definition alone**:
+registration has to add the `ServiceDefinition`, the `ServiceBinding` rows and the
+`allowed_action_ids`/`allowed_action_kinds` access needed for a real `assess_service` to return
+`Available`, which needs the coordinator's versioned registration path because
+`with_bootstrap_services` is tick-zero-only. Host supplies site approval evidence; core validates
+ordered canonical evidence and never terrain or tiles.
 
 ### 3.7 Runtime cadence and tick-order reconciliation
 
 `RuntimeConfig.planning: Vec<PlanningSchedule{id, every, first_tick}>`, `every = 4` in the
-versioned `daily_life` profile. The recovery/planning phase sits inside the verified order:
+versioned `daily_life` profile. The **organization planner is runtime-owned** (same execution map
+as destination policy); core only validates the ordered inputs it emits. The recovery/planning
+phase sits inside the verified order:
 
 1. commands — status inputs first (custody/death → `retain_travel_cargo`), then travel commands
    (`start_travel_at` → `bind_travel_cargo`; `cancel_travel_cargo` → `ReleaseAt` only while
@@ -224,8 +246,12 @@ versioned `daily_life` profile. The recovery/planning phase sits inside the veri
 9. Native-observed actors keep host-owned position; core never invents an arrival, and native
    production is never counted twice.
 10. History is append-only across interruption, custody and death.
-11. Only completed construction grants services, stock or production.
-12. Policy numbers are configuration (§3.4); only invariants 1-11 are non-configurable.
+11. Only completed construction grants services, stock or production, and completion installs
+    bindings and access rather than a definition alone.
+12. One named claim per person per tick across actions, service staffing, operations and
+    construction labor; a second engagement is `Busy`, never a parallel claim.
+13. Policy numbers and destination scoring are runtime configuration (§3.4); only invariants 1-12
+    are non-configurable.
 
 ## 5. Deterministic ordered inputs in one tick
 
@@ -289,23 +315,34 @@ Real signatures throughout; `rebind_actor_account` is explicitly a **proposed** 
 10. **No omniscience** — `tests/world_travel_knowledge.rs`. A service at site 2 with no record for
     the actor selects no travel; a record with `expires_at = 5` read at tick 6 is stale and unused;
     another observer's record never leaks into this actor's view.
-11. **Policy is audited configuration** — `tests/world_travel_policy.rs`. Given profile defaults
-    (30/60/4); Then a need at 29 selects travel and 60 ends it; When a revision sets cooldown 6,
-    Then it is captured in a `RulesSnapshot` and replays identically; the emergency threshold is
-    validated but its value is a decision, not an assertion of approval.
+11. **Policy is runtime-owned audited configuration** — `crates/fde-runtime/tests/travel_policy.rs`
+    plus `crates/fde-core/tests/world_travel_decision.rs`. Given profile defaults (30/60/4); Then
+    runtime selects travel at need 29 and ends it at 60, and a revision setting cooldown 6 replays
+    identically from the recorded profile. On the core side, a `DestinationDecision` for a stale
+    route record or a detained actor is refused while the runtime's scoring is never re-derived;
+    the emergency threshold is validated but its value is a decision, not an assertion of approval.
 12. **Runtime cadence and hash equality** — `crates/fde-runtime/tests/travel_planning.rs`. Given
     `planning[0] = {every: 4, first_tick: 4}`; When `step_n(12)`; Then planning fires at 4, 8, 12
     in schedule-id order after journeys and before the next tick's needs, and two identical runs
     produce equal canonical JSON hashes.
+13. **Completion installs bindings and access; one claim per tick** —
+    `crates/fde-core/tests/world_construction_binding.rs`. Given a completed project whose
+    registration added only a `ServiceDefinition`; Then a bound actor still gets
+    `ServiceAvailability::Unavailable(MissingBinding)`; When the registration also installs the
+    `ServiceBinding` and access lists, Then `assess_service` returns `Available`; and a person
+    already holding an action, a service staff claim or an operation cannot also admit
+    construction labor in the same tick (`Busy`).
 
 ## 7. Dependencies, ownership, order
 
-- Core: `world/{knowledge,travel_cargo,travel_policy}.rs`, construction per §3.6, `world.rs`
-  field/wire/validate wiring, and the tests named above.
+- Core: `world/{knowledge,travel_cargo}.rs`, the ordered `DestinationDecision` input and its
+  invariant validation, construction per §3.6, `world.rs` field/wire/validate wiring, and the
+  tests named above.
+- Runtime (coordinator): destination policy, the organization planner, §3.7 placement,
+  `scenario.rs`, `tuning.rs`, `tests/{travel_policy,travel_planning}.rs`.
 - Economy (coordinator): private `apply_cargo_transition` + witness and
-  `tests/economy_travel_cargo.rs`. Runtime (coordinator, after core): §3.7 placement,
-  `scenario.rs`, `tuning.rs`, `tests/travel_planning.rs`.
-- Host/CLI/server (coordinator): opportunity and route observation injection; geometry, terrain,
+  `tests/economy_travel_cargo.rs`. Scenario owner: the single materials/renewable/fuel/parts
+  catalogue. Host/CLI/server: opportunity and route observation injection; geometry, terrain,
   occupancy and connectivity stay there. UI/viewer: consumer only, after the runtime contract.
 - Order: economy capability → cargo store → knowledge store → policy/decision → rebind helper and
   positive acceptance → runtime cadence → construction → UI.
@@ -317,7 +354,8 @@ Real signatures throughout; `rebind_actor_account` is explicitly a **proposed** 
 2. Approve `rebind_actor_account` as the explicit validated post-travel wallet selection that keeps
    the home wallet untouched (G7), and confirm it belongs in core rather than the host.
 3. Approve the versioned service-registration path for completed construction (§3.6).
-4. Confirm the four-tick cadence placement in §3.7 and that `every = 4` is profile data.
+4. Confirm `every = 4` as profile data for the runtime-owned planner (§3.7); the ownership split
+   itself is already decided.
 5. Decide the emergency threshold; 10 is a proposal, not an approved value.
 6. Decide native-observed purse timing: `Reserved` at request with release on route expiry
    (proposed) versus no purse until host confirmation.
