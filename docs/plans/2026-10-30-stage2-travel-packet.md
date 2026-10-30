@@ -3,284 +3,322 @@
 Status: **design only, implementation blocked.** Base `84da46a`. Stage 2 coding stays gated
 after the pending v1 byte-for-byte freeze and G17. No production code, contract, manifest,
 `IMPLEMENTATION.md` or `AGENTS.md` change. CURRENT = exists today; PROPOSED = needs approval.
+Revision 2 applies the coordinator review: a real departure boundary, a private capability
+instead of a purpose-string guard, positive destination-spending acceptance, real signatures,
+and policy defaults kept configurable.
 
 ## 1. CURRENT — verified surface (`84da46a`)
 
-Decisive semantics, with the exact symbols a future implementation must call:
-
-- **Travel admission** — `start_travel(actor, route_id)` `movement.rs:524`,
-  `start_travel_at(actor, route_id, account)` `:535`; `start_travel_inner` `:544` refuses
-  non-alive, `Detained`, active/suspended activity, pending action, active journey, native
-  request, operating or claimed staff (`Busy`). Origin must be `KnownAt`; route must be `Open`,
-  `route.from == origin`, `tick <= expires_at`; costs are `consume`d and fees `transfer`red from
-  the selected account.
-- **Native boundary** — `MovementAuthority::{FdeLogical, NativeObserved}` `:24`. A native actor
-  gets `PendingNativeConfirmation` + `native_requests` **before** any account, cost or journey
-  work (`:581-588`), so no purse exists for them today.
-- **Journey** — `TravelJourney` `:108`, `JourneyStatus::{InTransit, Paused, Arrived,
-  Interrupted}` `:100`; `progress_travel` `:691` pauses without losing `remaining` when the route
-  is unusable, resumes only after a tick advance, and on completion sets `Arrived` +
+- **Travel** — `start_travel`/`start_travel_at(actor, route_id, account)` `movement.rs:524/:535`;
+  `start_travel_inner` `:544` refuses non-alive, `Detained`, busy, native-request, operating and
+  claimed-staff actors, requires `KnownAt` origin and an `Open` route from that origin, and
+  **creates the journey and departs in one transaction**. `progress_travel` `:691` pauses without
+  losing `remaining`, resumes after a tick advance, and on completion sets `Arrived` +
   `KnownAt(to)`.
-- **Route input** — `apply_route_observation` `:308`, `RouteObservation` `:54`: identical resend
-  → `Ok(false)`, same `input_id` different payload → `ConflictingInput`, `observed_at == tick`,
-  `duration > 0`, `from != to`, unique `path` ≥ 2, positive costs/fees; a refresh can pause
-  active journeys (`:428`).
-- **Interruption** — `apply_relocation` `:448` interrupts the journey, sets `Unknown`, clears the
-  native request and interrupts dependent services; `apply_status` (`legal.rs:504`) on
-  death/detention releases pending reservations (`actions.rs:1220`) and interrupts travel
-  (`:788`). Neither path moves stock.
+- **Native boundary** — `MovementAuthority::{FdeLogical, NativeObserved}` `:24`; a native actor
+  gets `PendingNativeConfirmation` + `native_requests` before any account or journey work
+  (`:581-588`): no journey, no departure, no purse.
+- **Route input** — `apply_route_observation(RouteObservation)` `:308/:54`, idempotent by
+  `input_id`; a refresh can pause journeys (`:428`) and **never** moves stock.
+- **Interruption** — `apply_relocation(RelocationObservation{input_id, subject, observed_at,
+  position, source, proof})` `:448/:72`; `apply_status(StatusObservation{input_id, subject,
+  observed_at, change, source, proof})` `legal.rs:504/:25` with `LifeChange::{Detained, Released,
+  Dead}` `:17`. Both interrupt travel and release pending-action reservations
+  (`actions.rs:1220`); **neither moves stock**.
 - **Balances** — `Account{id, owner, location, balances}` `economy.rs:222`,
   `Balance{available, reserved, in_transit, inaccessible}` `:205`; `reserve` `:2106`, `release`
-  `:2164`, `settle_reservation` `:2197` move stock on **one** account.
-- **Cross-location gap** — `transfer` `:1937` and private `transfer_reserved` reject
-  `from.location != to.location` (`InvalidLocation`); account `location` is fixed at
-  `create_account_at` `:1576`. `dispatch`/`arrive` `:3387/:3584` are the only cross-location path
-  (`available → in_transit → available`), route/capacity/risk gated and endpoint-location checked
-  in `world/logistics.rs:968-995`. `set_inaccessible` `:2032` covers custody.
-- **Services** — `ServiceDefinition` (`services.rs:30`), `assess_service` `:344` returning
-  `MissingBinding, MissingFacility, FacilityUnavailable, ActorUnavailable, WrongSite,
-  UnsupportedAction, CapacityExhausted, StaffUnavailable`; `with_bootstrap_services` is
-  tick-zero-only and snapshots rules.
+  `:2164`, `set_inaccessible` `:2032`. `transfer` `:1937` and private `transfer_reserved` reject
+  `from.location != to.location`; location is fixed at `create_account_at` `:1576`;
+  `dispatch`/`arrive` `:3387/:3584` are the only cross-location path (`available → in_transit →
+  available`), endpoint-checked in `world/logistics.rs:968-995`.
 - **Actors** — `ActorBinding{person, account, capabilities, skills, location}` `actions.rs:21`;
-  `evaluate_bound_actions` marks every bound action `KnownUnavailable` when the wallet sits at
+  `bind_actor` `:255` is gated by `configuration_open` `:245` (`ConfigurationLocked` once any
+  receipt or pending action exists) — **no runtime wallet rebind exists**.
+  `evaluate_bound_actions` marks every bound action `KnownUnavailable` when the wallet is at
   another site and never moves it (`tests/world_travel_admission.rs`).
-- **People** — `NeedValue` 0..=100 `people.rs:38`, `NeedConfig` `:201`, `Belief`/`FactValue`
-  `:464`, `Relations.residence` `:119`, `LegalStatus::Detained`, `LifeState::Dead`.
-- **Observation contract** — `fde-environment-api` `Availability<T>{Known, Unknown, Unsupported,
-  TemporarilyUnavailable, Stale}` + `at(now)`, `Provenance` (`OBSERVATION_SCHEMA_VERSION = 1`),
-  `EnvironmentSnapshot.opportunities`. **No consumer in `fde-runtime`, `fde-server` or
-  `fde-cli`.**
-- **Production authority** — `resources.rs`: `ProductionAuthority::{Game,Fde}`,
-  `feature_grants_stock` → `NotTransferable`, `mint_synthetic_stock` only under `Fde`;
-  `NeedMapping::NativeObserved` and `MovementAuthority::NativeObserved` are the native/synthetic
-  boundaries.
-- **Host** — `ObservationResolver::resolve` with `WorldPolicy{source_priority,
-  protected_subjects, death_authority, property_priority}`, stable order by
-  `(source, source_sequence, message_id)`; precedence and protected subjects are host-owned.
-- **Runtime** — `RuntimeConfig` `lib.rs:105`; tick order commands (status first) → arrivals →
-  maintenance → production → local contract periods → needs → decisions; `ProductionSchedule`
-  `{first_tick, every}` + `due_at` is the cadence pattern. Travel is host-commanded only
-  (`:1700`); the runtime only calls `progress_travel` (`:1172`).
+- **Services / people / authority** — `assess_service` `services.rs:344` with `MissingBinding,
+  MissingFacility, FacilityUnavailable, ActorUnavailable, WrongSite, UnsupportedAction,
+  CapacityExhausted, StaffUnavailable`, `with_bootstrap_services` tick-zero-only; `NeedValue`
+  0..=100 `people.rs:38`, `Belief`/`FactValue` `:464`, `Relations.residence` `:119`;
+  `fde-environment-api` `Availability<T>{Known, Unknown, Unsupported, TemporarilyUnavailable,
+  Stale}` and `EnvironmentSnapshot.opportunities` have **no runtime/server/CLI consumer**;
+  `ProductionAuthority::{Game,Fde}` mints only under `Fde`; host `ObservationResolver` owns
+  precedence and tie-breaking.
+- **Runtime** — `RuntimeConfig` `lib.rs:105`; verified order: commands (status first) → contract
+  arrivals → maintenance → production → local contract periods → needs → decisions → prior
+  activities → journeys (`progress_travel` `:1149-1172`). Travel is host-commanded only (`:1700`).
 
 ## 2. Verified gaps (PROPOSED additions, not existing support)
 
-G1 no travel purse/cargo and no cross-location personal credit (transfer location guard);
-G2 no autonomous destination choice (travel only via the `start_travel` command);
-G3 no per-actor opportunity knowledge (`assess_service` is world-wide, zero snapshot consumers);
-G4 no construction/blueprint/project state; G5 no organizational planning cadence (only
-production/maintenance schedules); G6 no urgency/cooldown policy type (no such symbols in Rust).
+G1 no travel purse/cargo and no cross-location personal credit; G2 no autonomous destination
+choice; G3 no per-actor opportunity knowledge (`assess_service` is world-wide); G4 no
+construction/project state; G5 no organizational planning cadence; G6 no urgency/cooldown policy
+type; G7 no runtime wallet rebind (`bind_actor` locked once receipts exist).
 
 ## 3. PROPOSED contracts (additive, versioned, gated)
 
-Coordinator constraints applied here: shared IDs that cross core/runtime/host are `fde-types`
-additions requested from the coordinator (this packet names them but defines none); the schema
-version number is coordinator-reserved and assigned once for all Stage 2 packets, so every
-`version`/`schema_version` below is `v_next`, never a locally claimed literal; no new
-`LaboratoryKind` is introduced — Stage 2 runs on the existing versioned `daily_life` profile.
+Shared IDs crossing core/runtime/host are `fde-types` requests (named here, defined nowhere); the
+schema version is coordinator-reserved, so every `version`/`schema_version` is `v_next`; no new
+`LaboratoryKind` — Stage 2 runs on the versioned `daily_life` profile.
 
 ### 3.1 `world/knowledge.rs` — recorded opportunities (no omniscience)
 
-`OPPORTUNITY_SCHEMA_VERSION = v_next`; shared ids `OpportunityInputId`/`CargoId`/`BlueprintId`/
-`ProjectId` are `fde-types` requests, not core-local; `RecordedKind::{Service{service_id},
-Job{action_id}, Route{route_id}, Market{account}}`;
-`RecordedAvailability::{Known, Unknown, Unsupported, TemporarilyUnavailable}`;
-`OpportunityRecord{schema_version, input_id, observer, site, kind, availability, observed_at,
-expires_at, source, proof}`; `apply_opportunity_record -> Result<bool, WorldError>`;
-`known_opportunities(actor, site) -> Result<Vec<&OpportunityRecord>, WorldError>`.
+`OpportunityRecord{schema_version, input_id, observer, site, kind: RecordedKind::{Service,
+Job, Route, Market}, availability: RecordedAvailability::{Known, Unknown, Unsupported,
+TemporarilyUnavailable}, observed_at, expires_at, source, proof}`; `apply_opportunity_record ->
+Result<bool, WorldError>`; `known_opportunities(actor, site)`. Validated like a route input
+(`observed_at == tick`, `expires_at >= observed_at`, non-empty `input_id`/`source`/`proof`,
+existing ids), idempotent by `input_id`, ordered by `(kind_rank, id)`. Absence is `Unknown`, never
+a known zero; core never derives a record from world state, and staleness is computed at read time.
 
-Rules: `observed_at == tick`, `expires_at >= observed_at`, trimmed non-empty
-`input_id`/`source`/`proof`, existing `observer` and referenced ids, idempotent by `input_id`
-(identical → `Ok(false)`, different → `ConflictingInput`), output ordered by `(kind_rank, id)`.
-Absence is `Unknown`, never a known zero or `Unsupported`. Core never derives a record from world
-state; staleness is computed at read time and never silently refreshed.
+### 3.2 `world/travel_cargo.rs` — purse with a real departure boundary
 
-### 3.2 `world/travel_cargo.rs` — conserved purse, outward and return
+The blocking defect was one state serving as both "earmarked at origin" and "carried away". The
+purse has two physical phases, and only the first is releasable.
 
-`TRAVEL_CARGO_SCHEMA_VERSION = v_next`; `CargoLine{resource, quantity}` (>0);
-`TravelCargoRequest{schema_version, cargo_id, actor, journey_id, origin, destination,
-origin_account, destination_account, lines}`; `CargoState::{Reserved, Credited, Released}`;
-`reserve_travel_cargo`, `credit_travel_cargo_on_arrival(journey_id)`,
-`release_travel_cargo(cargo_id, cause)`, each returning a `CargoReceipt`.
+| State | Stock sits | Location asserted | Allowed exits |
+|---|---|---|---|
+| `Reserved` | `reserved` on the origin account | actor `KnownAt(origin)` | `InTransit`, `Released` |
+| `InTransit` | `in_transit` on the origin account, owner retained | none (departed) | `Credited`, `Recovered`, `Inaccessible` |
+| `Credited` | `available` on the destination account | `KnownAt(destination)` | terminal |
+| `Recovered` | `available` on a confirmed site account | `KnownAt(site)` | terminal |
+| `Inaccessible` | `inaccessible` on the origin account, owner retained | none | `Recovered` on host evidence |
+| `Released` | `available` on the origin account | `KnownAt(origin)` | terminal |
 
-- Departure, in the `start_travel_at` transaction: require `origin_account.owner ==
-  Person(actor) && location == origin`, `destination_account.owner == Person(actor) &&
-  location == destination`, distinct accounts, journey `from/to` match, lines strictly
-  increasing by resource with `quantity > 0`; then `Economy::reserve` with purpose
-  `travel_cargo:{v_next}:{cargo_id}:{resource}`. Stock stays `reserved` on the origin account;
-  the home wallet object never changes location.
-- Arrival: only when the journey is `Arrived`, `journey.to == destination`, position is
-  `KnownAt(destination)`, and inside the arrival transaction; needs the new operation in 3.3.
-  Exactly once per `cargo_id`; a repeat is a no-op.
-- Return leg: same contract with accounts swapped — the destination-site account becomes the
-  return origin, so the home wallet is never auto-selected.
-- Interruption, relocation, custody, death, explicit cancel → release each reservation back to
-  the origin `available` with cause and receipt. Stock is never credited to an unreached site.
+`Reserved` exists only for a native pending request or an explicit prepare input, while the actor
+is still at origin. For `FdeLogical` authority the reservation and departure are the same
+transaction, so the purse goes straight to `InTransit` and the unsafe window never exists.
 
-### 3.3 One new economy operation (coordinator-owned)
+```rust
+pub struct CargoLine { pub resource: ResourceId, pub quantity: Quantity } // > 0
+pub struct TravelCargoRequest { pub schema_version: u32, pub cargo_id: CargoId,
+    pub actor: PersonId, pub origin: LocationId, pub destination: LocationId,
+    pub origin_account: AccountId, pub destination_account: AccountId,
+    pub lines: Vec<CargoLine> }
+pub fn prepare_travel_cargo(&mut self, r: TravelCargoRequest) -> Result<CargoReceipt, WorldError>;
+pub fn bind_travel_cargo(&mut self, cargo_id: CargoId, journey_id: u64) -> Result<CargoReceipt, WorldError>;
+pub fn credit_travel_cargo_on_arrival(&mut self, journey_id: u64) -> Result<Vec<CargoReceipt>, WorldError>;
+pub fn cancel_travel_cargo(&mut self, cargo_id: CargoId) -> Result<CargoReceipt, WorldError>; // Reserved only
+pub fn recover_travel_cargo(&mut self, cargo_id: CargoId, input_id: &str) -> Result<CargoReceipt, WorldError>;
+pub fn retain_travel_cargo(&mut self, cargo_id: CargoId, cause: &str) -> Result<CargoReceipt, WorldError>;
+```
 
-`Economy::settle_reserved_to_location(reservation, to, t, cause)`: decrements `reserved` at the
-source, credits `available` at `to`, emits exactly one `LedgerMovement::Transfer` entry, and
-requires the caller to have already proven journey/arrival evidence. Rejected unless the
-reservation purpose carries the `travel_cargo:{v_next}:` prefix, `to.location` matches the
-journey destination, and `t >= arrival`. This is the only cross-location exception; a general
-relaxation of `transfer_reserved` is explicitly rejected.
+Rules: both accounts `Person(actor)`-owned with `location == Some(origin)`/`Some(destination)`,
+distinct, lines strictly increasing by resource with `quantity > 0`. `prepare` reserves each line
+(purpose `travel_cargo:{v_next}:{cargo_id}:{resource}` — a ledger annotation only, never a
+permission guard; §3.3). `bind` runs inside the `start_travel_at` transaction, requires the
+journey with `from == origin`, `to == destination`, `started_at == tick`, and moves each
+reservation to `in_transit` on the origin account. Only `cancel` (from `Reserved`, actor still at
+origin) returns stock to origin `available`. Interruption, relocation, custody and death call
+`retain`: stock stays `in_transit` (or `inaccessible` for custody), owned by the actor, and is
+**never** returned to origin `available`. Only a confirmed arrival credits a destination, and
+only a confirmed return or host recovery observation credits a site. Route `expires_at`
+invalidation releases `Reserved` only, never refunds `InTransit` cargo, and an unresolved native
+confirmation stays retained. The return leg is the same contract with accounts swapped; the home
+wallet is never auto-selected.
 
-Recorded alternative: reuse `Shipment` `dispatch`/`arrive` (already `available → in_transit →
-available`). Rejected as primary because it forces a `TariffSettlement` and writes delivery
-trust plus `Delivered` status, conflating commerce with personal carriage. Fallback, if the
-coordinator refuses a new economy operation: a `travel_cargo` shipment with a zero-value tariff
-and a dedicated purpose prefix. Decide before implementation.
+### 3.3 Economy capability (private, canonical proof, no caller assertion)
 
-### 3.4 `world/travel_policy.rs` — urgency, recovery, cooldown, emergency
+A purpose-string prefix is not a conservation boundary — any caller can write one. The operation
+is private to the crate and gated by an unforgeable witness only `world::travel_cargo` can build
+after World has validated the receipted journey and endpoints:
 
-`TravelPolicy{version, urgency_threshold /*30*/, recovery_target /*60*/,
-destination_cooldown_ticks /*4*/, emergency_threshold /*10*/, emergency_override /*true*/}`;
-`DestinationChoice{actor, site, chosen_at, reason}`;
-`may_change_destination(actor, now)` = cooldown elapsed or emergency.
+```rust
+// world/travel_cargo.rs — the only place the witness can exist
+pub(super) struct TravelCargoProof { cargo: CargoId, journey: Option<u64>, actor: PersonId,
+    origin_account: AccountId, destination_account: AccountId, transition_seq: u64 }
+impl TravelCargoProof { pub(super) fn new(/* validated fields only */) -> Self }
 
-Validation: `version == v_next`, `0 < emergency_threshold < urgency_threshold <
-recovery_target <= 100`, `1 <= destination_cooldown_ticks <= 64`. These approved values are
-frozen Stage 2 semantics; changing them is an audited rules revision capturing a `RulesSnapshot`,
-never a UI edit. Emergency bypasses the cooldown only — never route availability, purse
-sufficiency, custody or capacity. Urgency selects travel; reaching `>= 60` ends it.
+// economy.rs — accepts the witness, cannot build it
+pub(crate) enum CargoTransition { ToTransit, CreditAt, ToInaccessible, RecoverAt, ReleaseAt }
+pub(crate) fn apply_cargo_transition(&mut self, proof: &TravelCargoProof,
+    transition: CargoTransition, t: Tick) -> Result<(), EconomyError>
+```
 
-### 3.5 `world/construction.rs` — interface only (coordinator contract)
+`TravelCargoProof` is `pub(super)` with private fields and a `pub(super)` constructor, so only
+`world::travel_cargo` can create one and `economy` can merely accept it: no purpose string, no
+widening `&str` cause, no public `settle_*` entry point, and no way to pass an account that the
+proof does not already pin (`CreditAt`/`RecoverAt`/`ReleaseAt` take no account argument; the
+destination comes from the validated proof). World validates before constructing it: journey
+receipted and `Arrived` with `journey.to == destination`, position `KnownAt(destination)`, arrival
+tick equals `t`, both accounts `Person(actor)`-owned with the expected locations, cargo `InTransit`
+with matching `journey_id`. `RecoverAt` additionally requires a host `RelocationObservation` (or a
+confirmed return journey) whose `input_id` is recorded on the receipt. Each transition writes
+exactly one ledger entry, is idempotent by `(cargo, transition_seq)`, and conflicts are
+`ConflictingInput`. Existing `transfer`/`transfer_reserved` stay untouched.
 
-`Blueprint{version: v_next, id, kind: {Shelter, FoodProduction, MarketDepot, FuelExtraction,
-PartsWorkshop}, required_inputs: Vec<CargoLine>, labor_ticks, required_role,
-grants_service: Option<ServiceDefinition>, grants_recipe: Option<RecipeId>}`;
-`ConstructionProject{id, organization, site, blueprint, authorization: BudgetCommitmentId,
-reservations, started_at, due_at, state, history}` with `ProjectState::{Proposed, Authorized,
-Reserved, UnderConstruction, Completed, Interrupted, Cancelled}`.
+Recorded alternative: reuse `Shipment` `dispatch`/`arrive`, rejected as primary because it forces
+a `TariffSettlement` and writes delivery trust plus `Delivered` status, conflating commerce with
+personal carriage. Fallback if the coordinator refuses a new capability: a `travel_cargo` shipment
+with a zero-value tariff.
 
-- Organization-funded baseline: the authorizing organization funds materials and paid labor
-  through the existing `BudgetCommitment`/`FundingObligation` path. Independent workers need no
-  membership — participation is paid work, not employment.
-- Paid labor must not ride on a generic supply contract: `SupplyContract.wage_per_period`
-  (`economy.rs` :420) is customer→provider payment reserved and transferred on settlement, so it
-  pays an account, never an individual. Construction labor therefore uses the existing bound
-  `ActionKind::Work` path with `SettlementReceipt.payout_accounts`, or a dedicated labor contract
-  the coordinator owns.
-- Materials bootstrap must distinguish finite opening stock (declared, consumable, depletable)
-  from genuinely renewable extraction/input chains; a depleted or inaccessible source is an
-  explicit blocked reason, never silent zero and never a refill.
-- Only `Completed` registers a service or recipe; because `with_bootstrap_services` is
-  tick-zero-only, completion needs a separate versioned registration path (coordinator decision).
-  Host supplies `ProjectSiteEvidence{approved, site, source, proof, observed_at}`; core validates
-  ordered canonical evidence and never terrain or tiles. Recovery cargo reuses 3.2;
-  replenishment reuses `SupplyContract`/escrow/`dispatch`.
+### 3.4 `world/travel_policy.rs` — profile defaults, not invariants
 
-### 3.6 Runtime cadence
+`TravelPolicy{version: v_next, urgency_threshold, recovery_target, destination_cooldown_ticks,
+emergency_threshold, emergency_override}` with **profile defaults** 30, 60 and 4; the emergency
+threshold is an open proposal (10 suggested, not approved). Validation:
+`0 < emergency_threshold < urgency_threshold < recovery_target <= 100`,
+`1 <= destination_cooldown_ticks <= 64`. These are audited, replayable configuration, not domain
+invariants: a change is a versioned rules revision capturing a `RulesSnapshot` and replaying from
+the recorded profile, with the UI as consumer only. Emergency bypasses the cooldown only — never
+route availability, purse sufficiency, custody or capacity. Urgency selects travel; reaching the
+recovery target ends it.
+
+### 3.5 `world/actors.rs` — explicit post-travel wallet rebind (proposed, G7)
+
+`rebind_actor_account(actor, account) -> Result<ActorBinding, WorldError>` requires
+`account.owner == Person(actor)`, `account.location == Some(site)` for the actor's current
+`KnownAt(site)`, no pending action and no active journey, and the account not already bound to
+another actor. It rewrites only `ActorBinding.account`, appends a history entry, bumps
+`rules_revision` and captures a `RulesSnapshot`. The previous (home) account keeps its location and
+balances untouched, so no stock moves and no wallet relocates. This is the positive counterpart to
+the existing wrong-site refusal: without a rebind, `evaluate_bound_actions` keeps returning
+`KnownUnavailable` even after a confirmed arrival.
+
+### 3.6 Construction — interface summary only (coordinator-owned contract)
+
+Shapes are **not** redefined here; this packet links to the coordinator's construction contract
+so the documents cannot drift. Constraints it depends on: organizations fund materials and paid
+labor through `BudgetCommitment`/`FundingObligation`; independent workers need no membership; paid
+labor must not ride on a generic supply contract, because `SupplyContract.wage_per_period`
+(`economy.rs:420`) is customer→provider payment settled to an account, never an individual — so
+construction labor uses the bound `ActionKind::Work` payout path
+(`SettlementReceipt.payout_accounts`). Materials bootstrap distinguishes finite opening stock from
+renewable extraction, and a depleted or inaccessible source is an explicit blocked reason. Only a
+completed project may register a service or recipe, needing the coordinator's versioned
+registration path since `with_bootstrap_services` is tick-zero-only. Host supplies site approval
+evidence; core validates ordered canonical evidence and never terrain or tiles.
+
+### 3.7 Runtime cadence and tick-order reconciliation
 
 `RuntimeConfig.planning: Vec<PlanningSchedule{id, every, first_tick}>`, `every = 4` in the
-versioned `daily_life` profile (no new `LaboratoryKind`). Runs after scheduled work and before
-needs, in schedule-id order, phases: essential needs and existing obligations → replenishment →
-expansion; replenish below two operating periods plus transport lead time; events carry
-`rule_id: "runtime.planning.stage2"`.
+versioned `daily_life` profile. The recovery/planning phase sits inside the verified order:
 
-## 4. Invariants
+1. commands — status inputs first (custody/death → `retain_travel_cargo`), then travel commands
+   (`start_travel_at` → `bind_travel_cargo`; `cancel_travel_cargo` → `ReleaseAt` only while
+   `Reserved`);
+2. contract arrivals, maintenance, production, local contract periods (unchanged);
+3. needs → 4. decisions (including destination spending) → 5. prior activities;
+6. journeys — `progress_travel`, then arrival → `credit_travel_cargo_on_arrival` in the same
+   transaction; a pause changes no cargo state;
+7. planning jobs at the declared cadence, ascending `(schedule id, actor)`, phases: essential
+   needs and obligations → replenishment → expansion, replenishing below two operating periods
+   plus transport lead time, events under `rule_id: "runtime.planning.stage2"`.
+
+## 4. Invariants (structural, non-configurable)
 
 1. Per-resource conservation across all accounts' four buckets; nothing else participates. No
    `import_stock` or `mint_synthetic_stock` may fund travel.
-2. No teleport: no stock exists at an unreached location; position changes only via arrival or a
-   host relocation observation.
-3. Home wallet immutability: the bound `ActorBinding.account` never moves and is never
-   auto-selected when a purse is required.
-4. The purse is finite and explicit: selected at departure, bounded by `available`, never
-   inferred from "first account at origin".
-5. Wrong-site spending stays refused (`KnownUnavailable`).
+2. Departure is a real physical boundary: departed stock is never `available` at origin again
+   without a confirmed return or recovery observation.
+3. No teleport: no stock exists at an unreached location; position changes only via confirmed
+   arrival or a host relocation observation.
+4. Home wallet immutability: the bound `ActorBinding.account` never changes location, and the
+   purse is never inferred from "first account at origin".
+5. Wrong-site spending stays refused (`KnownUnavailable`) until an explicit rebind.
 6. Knowledge is declared, not derived; unknown, unsupported, temporarily unavailable, stale and
    known-zero stay distinct.
-7. Idempotency by `input_id`/`cargo_id`: identical resend no-ops, conflicting payload errors.
+7. Idempotency by `input_id`/`cargo_id`/`transition_seq`: identical resend no-ops, conflicting
+   payload errors.
 8. Determinism: `BTreeMap`/`Vec` only, ties on ascending stable ids, no wall time or floats.
-9. Native-observed actors keep host-owned position; core records the request and never invents
-   an arrival. Native production is never counted twice.
+9. Native-observed actors keep host-owned position; core never invents an arrival, and native
+   production is never counted twice.
 10. History is append-only across interruption, custody and death.
 11. Only completed construction grants services, stock or production.
-12. All of the above are non-configurable.
+12. Policy numbers are configuration (§3.4); only invariants 1-11 are non-configurable.
 
 ## 5. Deterministic ordered inputs in one tick
 
-1. Host status observations (death, detention, release) — first, authoritative.
-2. Route observations, ascending `input_id`.
-3. Opportunity records, ascending `(observer, site, kind_rank, input_id)`.
-4. Travel commands (start, resume, cancel), ascending `input_id`.
-5. Cargo reserve/release/credit, ascending `(cargo_id, resource)`; credit only inside the
-   arrival transaction.
-6. Planning jobs, ascending `(schedule id, actor)`.
-7. Needs advance, bound decisions in actor order, action progress.
-
-Destination scoring maximises expected recovery per cost; ties break on `(site, route_id)`
-ascending. Unreachable, unfunded, cooldown-locked, custody-blocked and route-blocked are distinct
-recorded reasons; none is "no candidate".
+Ordered as in §3.7. Tie-breaks: route observations and travel commands ascending `input_id`;
+opportunity records ascending `(observer, site, kind_rank, input_id)`; cargo transitions ascending
+`(cargo_id, transition_seq)`; planning jobs ascending `(schedule id, actor)`; needs, decisions and
+journeys ascending actor id. Destination scoring maximises expected recovery per cost with ties
+on `(site, route_id)` ascending. Unreachable, unfunded, cooldown-locked, custody-blocked and
+route-blocked are distinct recorded reasons; none is "no candidate".
 
 ## 6. Given/When/Then test specs (write first, observe RED)
 
-RED for a new API is the exact compiler diagnostic; for changed behavior it is the assertion.
+Real signatures throughout; `rebind_actor_account` is explicitly a **proposed** helper (G7).
 
-1. **Purse reserved, home wallet untouched** — `tests/world_travel_cargo.rs`. Given A at site 1,
-   home account 10 (food 50), purse 11 (food 40, credits 100); When `start_travel_at(A,"r1",11)`
-   plus `reserve_travel_cargo{origin 11, destination 12 at site 2, lines [(food,25)]}`; Then 11
-   is `available 15 / reserved 25`, 10 is byte-identical, 12 is zero, one `reserve` ledger entry.
-   RED: `E0599 no method named reserve_travel_cargo`.
-2. **No credit before arrival** — same file. When `progress_travel` returns `InTransit`; Then 12
-   `available == 0`, 11 `reserved == 25`, per-resource total unchanged from departure.
-3. **Credit exactly at confirmed arrival, once** — same file. When the journey reaches `eta` and
-   the runtime credits in the arrival transaction; Then 12 `available == 25`, 11 `reserved == 0`;
-   a second credit for the same `cargo_id` changes nothing and appends no entry.
-4. **Cross-location transfer still refused** — `tests/economy_travel_cargo.rs`. Given accounts at
-   sites 1 and 2; When `transfer(11,12,food,25,t)`; Then `Err(InvalidLocation)` — the boundary the
-   new operation narrows, which must still hold for every reservation not carrying the
-   `travel_cargo:` purpose prefix.
-5. **Blocked route pauses, interruption releases** — `world_travel_cargo.rs`. When the host
-   refreshes the route `Blocked` and the runtime progresses; Then `Paused` with `remaining`
-   unchanged and the reservation held; When `apply_relocation(A, KnownAt(1), input_id)`; Then
-   `Interrupted`, position `KnownAt(1)`, purse back to `available 40` with a `release` entry.
-6. **Custody and death preserve stock and history** — same file. When `LifeChange::Detained` is
-   applied; Then `Interrupted`, position `Unknown`, reservation released to origin, destination
-   untouched. When `LifeChange::Dead`; Then the reservation is released, the origin total is
-   conserved, `interruption_input` is retained and history stays append-only.
-7. **Duplicate and conflicting cargo input** — same file. Identical resend → no-op; same
-   `cargo_id` with a different quantity → `ConflictingInput` and no balance change.
-8. **Cooldown four ticks with emergency override** — `tests/world_travel_policy.rs`. Given
-   `chosen_at = 10`; changes at 11, 12, 13 refused with `Cooldown`, allowed at 14; any need
-   `<= 10` at 11 allows the change, but a blocked route still refuses.
-9. **Urgency 30 / recovery 60, honest blocked reasons** — same file. Need 29 with a reachable
-   known service → travel selected; unreachable route, unaffordable purse, or missing record →
-   `Unreachable`, `Unfunded`, `Unknown` respectively, never collapsed.
+1. **Pre-departure reservation is safely releasable** — `tests/world_travel_cargo.rs`. Given A at
+   site 1, purse 11 (food 40); When `prepare_travel_cargo{origin 1, destination 2, lines
+   [(food,25)]}` then `cancel_travel_cargo(cargo_id)`; Then 11 is `available 40 / reserved 0`,
+   one `release` entry, no journey. RED: `E0599 no method named
+   prepare_travel_cargo`.
+2. **Departed cargo is never refunded to origin, and custody/death preserve it** — same file.
+   Given `prepare` then `start_travel_at(A,"r1",11)` + `bind_travel_cargo`; Then 11 is
+   `available 15 / in_transit 25`; When `apply_status(StatusObservation{input_id:"s1", subject:A,
+   observed_at:tick, change:LifeChange::Detained, source:"host", proof:"p"})` +
+   `retain_travel_cargo`; Then the cargo is `Inaccessible`, 11 `available` stays 15,
+   `inaccessible` 25, origin `available` did not rise, the journey keeps `interruption_input`,
+   history is append-only, and `change: LifeChange::Dead` behaves identically with no credit.
+3. **Credit only on confirmed arrival, once; duplicates no-op** — same file. When
+   `progress_travel(A)` returns `Arrived{journey_id, at, location: 2}` and the runtime credits in
+   that transaction; Then 12 is `available 25`, 11 `in_transit 0`; a second call for the same
+   `cargo_id` changes nothing and appends no entry; the same `(cargo_id, transition_seq)` with a
+   different amount is `ConflictingInput`.
+4. **Blocked route pauses without touching cargo** — same file. When a refresh marks the corridor
+   `Blocked` and the runtime progresses; Then `Paused` with `remaining` unchanged, cargo still
+   `InTransit`, and no ledger entry.
+5. **Confirmed return credits home, interruption does not; recovery needs evidence** — same file.
+   Given a return leg from 12 arriving at site 1 with `KnownAt(1)`; Then 10 is credited the
+   returned amount. Given instead a relocation to `Unknown` plus `retain`; Then 12 stays
+   `in_transit` and 10 is unchanged; and `recover_travel_cargo` with an `input_id` lacking a
+   recorded `RelocationObservation` returns `Err(WorldError::InvalidReference)` with no balance
+   change.
+6. **Positive destination spending, full round trip** — `tests/travel_destination_spending.rs`.
+   Given home 10 (home wallet, credits 300), purse 11 at site 1 (credits 200, food 40), actor-owned
+   12 at site 2 (zero); When prepare+bind `[(credits,100)]`, `progress_travel` to `Arrived` at 2,
+   `rebind_actor_account(A, 12)` (proposed), one `ActionKind::Work` settlement paying 12, then a
+   return leg funded from 12 and `Arrived` at 1; Then 10 never changed location, every
+   `SettlementReceipt.account` is the wallet local to the actor, per-resource totals over
+   10/11/12 and counterparties equal opening, and a replay produces an equal canonical hash. RED:
+   `E0599 no method named rebind_actor_account`.
+7. **Wrong-site negative remains** — `tests/world_travel_cargo.rs`. Without the rebind, after
+   arrival at 2 with bound wallet 10 at site 1: every bound action is `KnownUnavailable`, no purse
+   is created at site 2, no purchase is attempted.
+8. **Capability cannot be asserted by a caller** — `tests/economy_travel_cargo.rs`. Given a
+   reservation whose purpose merely contains `travel_cargo:`; When any public economy API is
+   called with it; Then no cross-location credit occurs, `apply_cargo_transition` is unreachable
+   outside the crate (`E0603`), and `transfer(11,12,food,25,t)` still returns `Err(InvalidLocation)`.
+9. **Native expiry never refunds departed cargo** — `tests/world_travel_cargo.rs`. Given a native
+   `PendingNativeConfirmation` with a `Reserved` purse; When the route `expires_at` passes with no
+   confirmation; Then the `Reserved` purse is released to origin `available`. Given instead a
+   host-confirmed departure and an expired route; Then the cargo stays `InTransit`, is never
+   refunded, and the unresolved confirmation is retained rather than guessed.
 10. **No omniscience** — `tests/world_travel_knowledge.rs`. A service at site 2 with no record for
-    the actor selects no travel; a record with `expires_at = 5` read at tick 6 is stale and
-    unused; another observer's record never leaks into this actor's view.
-11. **Wrong-site spending after travel** — `world_travel_cargo.rs`. On arrival at site 2 with the
-    bound wallet still at site 1: every bound action is `KnownUnavailable`, no purse account is
-    created at site 2, no purchase attempted.
-12. **Replay and rollback** — same file. A save claiming `Credited` without ledger coverage fails
-    deserialization (`InvalidReceipt`); a departure whose second line exceeds `available` rolls
-    back leaving no reservation, ledger entry or receipt.
-13. **Runtime cadence and hash equality** — `crates/fde-runtime/tests/travel_planning.rs`. Given
+    the actor selects no travel; a record with `expires_at = 5` read at tick 6 is stale and unused;
+    another observer's record never leaks into this actor's view.
+11. **Policy is audited configuration** — `tests/world_travel_policy.rs`. Given profile defaults
+    (30/60/4); Then a need at 29 selects travel and 60 ends it; When a revision sets cooldown 6,
+    Then it is captured in a `RulesSnapshot` and replays identically; the emergency threshold is
+    validated but its value is a decision, not an assertion of approval.
+12. **Runtime cadence and hash equality** — `crates/fde-runtime/tests/travel_planning.rs`. Given
     `planning[0] = {every: 4, first_tick: 4}`; When `step_n(12)`; Then planning fires at 4, 8, 12
-    in schedule-id order with phases needs → replenishment → expansion, and two identical runs
+    in schedule-id order after journeys and before the next tick's needs, and two identical runs
     produce equal canonical JSON hashes.
 
 ## 7. Dependencies, ownership, order
 
-- Core: `world/{knowledge,travel_cargo,travel_policy,construction}.rs` plus `world.rs`
-  field/wire/validate wiring; tests as named above.
-- Economy (coordinator): `settle_reserved_to_location` + `tests/economy_travel_cargo.rs`.
-- Runtime (coordinator, after core): `lib.rs` step order, `scenario.rs` declarations, `tuning.rs`
-  policy, `tests/travel_planning.rs`.
+- Core: `world/{knowledge,travel_cargo,travel_policy}.rs`, construction per §3.6, `world.rs`
+  field/wire/validate wiring, and the tests named above.
+- Economy (coordinator): private `apply_cargo_transition` + witness and
+  `tests/economy_travel_cargo.rs`. Runtime (coordinator, after core): §3.7 placement,
+  `scenario.rs`, `tuning.rs`, `tests/travel_planning.rs`.
 - Host/CLI/server (coordinator): opportunity and route observation injection; geometry, terrain,
-  occupancy and connectivity authority stay there.
-- UI/viewer: consumer only, after the runtime contract is frozen.
-- Order: economy operation → cargo store → knowledge store → policy/decision → runtime cadence →
-  construction (after the coordinator interface decision) → UI.
+  occupancy and connectivity stay there. UI/viewer: consumer only, after the runtime contract.
+- Order: economy capability → cargo store → knowledge store → policy/decision → rebind helper and
+  positive acceptance → runtime cadence → construction → UI.
 
 ## 8. Decisions requested from the coordinator
 
-1. Approve or reject `settle_reserved_to_location` versus the `Shipment` fallback in 3.3.
-2. Approve a versioned service-registration path for completed construction.
-3. Confirm the four-tick cadence belongs in `RuntimeConfig` and `every = 4` is profile data.
-4. Confirm `emergency_threshold = 10` and that emergency bypasses only the cooldown.
-5. Decide whether native-observed travelers reserve at request time (proposed) or only after
-   host relocation confirmation; the proposed release deadline is the route `expires_at`.
-6. Stage 2 remains gated: no production code, contract change, freeze or push from this packet.
+1. Approve the private `apply_cargo_transition` capability with its unforgeable witness versus the
+   `Shipment` fallback (§3.3).
+2. Approve `rebind_actor_account` as the explicit validated post-travel wallet selection that keeps
+   the home wallet untouched (G7), and confirm it belongs in core rather than the host.
+3. Approve the versioned service-registration path for completed construction (§3.6).
+4. Confirm the four-tick cadence placement in §3.7 and that `every = 4` is profile data.
+5. Decide the emergency threshold; 10 is a proposal, not an approved value.
+6. Decide native-observed purse timing: `Reserved` at request with release on route expiry
+   (proposed) versus no purse until host confirmation.
+7. Stage 2 remains gated: no production code, contract change, freeze or push from this packet.
