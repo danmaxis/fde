@@ -1,10 +1,11 @@
 # Daily-life Stage 1 acceptance candidate
 
-Status: final workspace verification and the explicit 1,000-tick characterization
-are still running. This is a candidate, not a v1 freeze or Stage 2 completion.
+Status: final workspace verification is still running. The explicit 1,000-tick
+characterization is complete. This is a candidate, not a v1 freeze or Stage 2 completion.
 
-Semantic source: `14fdb41420e9ae32525dab14a01887e3b4865d63`
-(core correction `9a42f47`, runtime `8ba2e9b`, UI `69b9233`). Later changes
+Semantic source: `d74f07290fb737a225011cddf65cd8cb03804978`
+(core correction `9a42f47`, test lint polish `14fdb41`, runtime `8ba2e9b` plus
+reset correction `d74f072`, UI `69b9233`). Later changes
 add verification/report artifacts; the daily-life browser hash check is `7ba6841`.
 Approved scope: [daily-life recovery plan](../plans/2026-10-29-daily-life-recovery.md).
 
@@ -46,7 +47,7 @@ host-dispatched deliveries. Map navigation and pagination remain read-only.
   `world/{actions,legal,lifecycle,movement,operations,rules,services,split}.rs`;
   `tests/world_services.rs` and `tests/world_service_split.rs`.
 - Runtime: `crates/fde-runtime/src/scenario.rs`;
-  `tests/{connected_laboratory,daily_life,daily_life_characterization,kind_reset}.rs`.
+  `tests/{connected_laboratory,daily_life,daily_life_characterization,kind_reset,laboratory_kind}.rs`.
 - Host: `crates/fde-cli/src/main.rs`, CLI tests;
   `crates/fde-server/src/{main,runtime_backend}.rs`, host-control tests.
 - Viewer: `lab/replay/src/model/{activity,hostCommands,liveClient}.ts`, activity
@@ -68,6 +69,7 @@ host-dispatched deliveries. Map navigation and pagination remain read-only.
 | Nonphysical service declaration and funded active-service split | 0passed/2failed on pre-fix core; split returned InvalidReservation | Both composed regressions pass after d77ea9d |
 | Earlier nonphysical service rule revision | Forged historical configuration was accepted, 0passed/1failed | Historical rules apply the invariant; regression passes |
 | Same-tick cancellation | A second admission reused original intent identity | Same-tick guard and duplicate-admission ingress validation pass |
+| Nonspatial-to-connected reset | Existing spatial resize returned InvalidConfig after old config removed new mappings | Missing generated mappings merged without overwriting user tuning;22type/reset tests pass |
 
 Exact commands/logs and failed worker checkpoint disposition are in
 [runtime report](2026-10-29-worker-daily-life-runtime.md),
@@ -79,7 +81,7 @@ were corrected with equivalent assertions/borrowing.
 
 ## Verification
 
-- Corrected-revision release daily-life suite: **6passed**, including all30
+- Release daily-life suite at14fdb41: **6passed**, including all30
   actors' food and paid work and all six needs positive at every tick through240;
   test harness150.50s. `/tmp/fde-daily-final-release-240.log`.
 - Independent final review at14fdb41: **41passed** (27services,3composed split,
@@ -97,13 +99,18 @@ were corrected with equivalent assertions/borrowing.
   equality, canvas, resize101 and reset identity; no page errors.
 - Final format/strict Clippy/workspace/core-only/dependency-boundary verification:
   **PENDING**, `/tmp/fde-daily-final-verify.log`.
-- Explicit release 1,000-tick characterization: **PENDING**,
-  `/tmp/fde-daily-1000-characterization.log`.
+- Explicit release 1,000-tick characterization: **1passed**,26,865settlements,
+  harness2254.39s; `/tmp/fde-daily-1000-characterization.log` and
+  [full diagnostic artifact](2026-10-29-daily-life-1000-characterization.json).
+- Reset normalization atd74f072: **22passed** across laboratory-kind and
+  kind-reset tests; fresh [independent source review](2026-10-29-worker-daily-life-reset-review.md)
+  found no blocker and explicitly did not claim another test run.
 
 The long-run executable uses core12b641d and the same final runtime8ba2e9b.
 Later generic fixes concern cancellation, resume, staff, movement, split and
 invalid declarations; this profile uses immediate physical self-service and no
-such inputs. The characterization is attributed to that executable, rather than
+such inputs or reset. The later reset correction does not alter this run. The
+characterization is attributed to that executable, rather than
 misrepresented as a rerun of every later generic correction. Corrected-revision
 240-tick and broad verification are separate gates.
 
@@ -114,10 +121,28 @@ daily_life seed1517/population30, coordinator shell session51629. The original
 port4173 session at85 and its static root remain intact. Both retain their own
 state; neither is silently reset by verification.
 
-The 1,000-tick run has reached900. Its satiety minimum fell to26by500 and0by600;
-the other five minima remain Comfort37, Energy32, Safety38, Sociability34,
+The 1,000-tick run completed. Its satiety minimum fell to26by500 and0by600;
+the other five minima remained Comfort37, Energy32, Safety38, Sociability34,
 Wellbeing38. This is finite-horizon characterization, not indefinite sustainable
-operation. Final stock/funding and blocked outcomes will be recorded when it ends.
+operation.
+
+| Closing evidence | Result (quantities scaled by1,000) |
+|---|---|
+| Market account2 | Food0, available credits0 |
+| Local supply account95, generator site | Food921,000; available credits322,000 |
+| Local supply account96, court site | Food960,000; available credits662,000 |
+| All available food | Opening3,060,000; closing1,881,000 |
+| Generator | Fuel0, parts0, power63,000 |
+| Scheduled resource blocks | Production190; maintenance190 |
+| Paid-work settlements | 3,133 |
+| Food settlements | Eat60; PurchaseFood1,119 |
+
+The market depleted while food remained at other sites. This gives Stage 2 a
+concrete redistribution/replenishment case; no instant transfer or refill was
+introduced to hide it. Available-credit figures exclude reservations and are
+not a separate total-money conservation calculation. Full balances and executable
+SHA256 are in the diagnostic artifact. Canonical conservation remains validated
+by World/economy invariants and the tests above.
 
 Stage 2 remains after G17 and before simultaneous ticks: autonomous outward and
 return travel, conserved travel purse, organizational replenishment and funded
