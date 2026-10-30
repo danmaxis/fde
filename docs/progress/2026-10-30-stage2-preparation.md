@@ -31,3 +31,27 @@ quota exhaustion. Both preview processes and their static roots are preserved.
 Acceptance remains coordinator review of each packet and real API references,
 report archival, focused local merges, and guarded worktree cleanup. Production
 test evidence from Stage 1 is not evidence of implementation of these proposals.
+
+## Review checkpoint
+
+Go replacements `ctx_1ca26fed3498` (recovery) and `ctx_9d4eefe11544` (travel)
+matched the requested `opencode-go/deepseek-v4.1-flash` in their launch receipts
+and their terminals visibly confirmed that provider/model. The stopped
+Synthetic terminal was released. Initial packets settled succeeded, but were
+not accepted as production implementation or complete contracts.
+
+Direct review follow-ups reuse only the same task's session and worktree:
+construction `ctx_5831435ef21b`, recovery `ctx_928b0fe943e2`, travel
+`ctx_cba2902647b3`. Initial completion delivery `delivery_abab1e018751` was
+processed and acknowledged after assigning those next owners. Review found
+reserved-stock double counting, integer threshold truncation, fixed-ID planner
+starvation under caps, ambiguous wages, missing dynamic service bindings and
+mid-journey cargo refunds that could teleport stock. Corrections are required
+in the packets; no failing production test is claimed for a design defect.
+
+Coordinator synthesis is `docs/plans/2026-10-30-stage2-execution-map.md`.
+The required freeze approval was requested asynchronously while packet review
+continued. No response is implied by elapsed time or a generic continuation.
+Read-only preview checks returned the original instances: 4173 at tick 85,
+4174 at tick 25. The updated preview advanced since earlier evidence; this
+round performed no control mutation or restart.
