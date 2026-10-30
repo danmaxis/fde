@@ -55,3 +55,12 @@ continued. No response is implied by elapsed time or a generic continuation.
 Read-only preview checks returned the original instances: 4173 at tick 85,
 4174 at tick 25. The updated preview advanced since earlier evidence; this
 round performed no control mutation or restart.
+
+Recovery correction dispatch `ctx_928b0fe943e2` settled succeeded at packet
+commit `0b99f9d`. Coordinator checked the final threshold arithmetic, real
+remote-contract create/dispatch/arrival code and worked bucket totals, archived
+the report as `docs/handoffs/2026-10-30-worker-stage2-recovery-packet.md`, and
+merged its branch with a real merge commit. Acceptance is as reviewed design,
+with schema/phase/chain/recruitment choices still explicit, not implemented
+behavior. The agent was released and its completion delivery acknowledged.
+The remaining terminal is the unused default shell; guarded cleanup follows.
