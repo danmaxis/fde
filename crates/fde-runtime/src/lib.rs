@@ -30,6 +30,7 @@
 //! from the immutable scenario, then compare the entire typed canonical state
 //! and SHA256 hash. This is validation/continuation, not event-log playback.
 mod budget;
+pub mod cost;
 mod history;
 mod institutions;
 mod justice;
@@ -486,6 +487,18 @@ pub struct Runtime {
     speed: u32,
     profiler: Profiler,
     limits: ExecutionLimits,
+    /// Noncanonical operational state buffers. `spare_canonical` is the second
+    /// buffer: a step clones the committed state into it, works there and swaps
+    /// on success, so rollback keeps the committed state untouched while the
+    /// copy reuses the previous tick's allocations. `world_view` is the World
+    /// JSON of the committed state (the next tick's delta base and hash input),
+    /// and `event_json` is the value-ordered JSON of every retained event, so
+    /// neither the delta nor the hash re-serializes escaped history. None of
+    /// these ever enter canonical state, saves, hashes or input logs.
+    spare_canonical: Option<Canonical>,
+    world_view: Option<Value>,
+    event_json: Vec<u8>,
+    event_json_count: usize,
 }
 
 impl Runtime {
@@ -577,6 +590,10 @@ impl Runtime {
             speed: 1,
             profiler: Profiler::new(ProfilerConfig::default())
                 .map_err(|_| RuntimeError::InvalidConfig)?,
+            spare_canonical: None,
+            world_view: None,
+            event_json: Vec::new(),
+            event_json_count: 0,
         })
     }
 
@@ -807,7 +824,32 @@ impl Runtime {
             root_event,
         });
         self.canonical = candidate;
+        // The acceptance root is a retained event like any other: keep the
+        // noncanonical hash cache aligned so a later tick never re-renders it.
+        self.refresh_event_json()?;
         Ok(outcome)
+    }
+
+    /// Re-align the event JSON cache with the committed canonical history.
+    fn refresh_event_json(&mut self) -> Result<(), RuntimeError> {
+        let missing = self.canonical.events.as_slice()[self.event_json_count..].to_vec();
+        self.append_event_json(&missing)
+    }
+
+    /// Render `new_events` — exactly the events missing from the cache — into
+    /// the cached value-ordered JSON.
+    fn append_event_json(&mut self, new_events: &[CausalEvent]) -> Result<(), RuntimeError> {
+        let mut appended = Vec::new();
+        for event in new_events {
+            if !self.event_json.is_empty() || !appended.is_empty() {
+                appended.push(b',');
+            }
+            cost::record_event_view();
+            serde_json::to_writer(&mut appended, &serde_json::to_value(event)?)?;
+        }
+        self.event_json.extend_from_slice(&appended);
+        self.event_json_count = self.event_json_count.saturating_add(new_events.len());
+        Ok(())
     }
 
     pub fn pump_tick(&mut self) -> Result<Option<StepResult>, RuntimeError> {
@@ -837,6 +879,12 @@ impl Runtime {
             Ok(results) => Ok(results),
             Err(error) => {
                 self.canonical = before;
+                // Restored history can predate the noncanonical views: drop them
+                // so the next tick rebuilds its delta base and event JSON from
+                // the restored canonical state instead of a later candidate.
+                self.world_view = None;
+                self.event_json.clear();
+                self.event_json_count = 0;
                 Err(error)
             }
         }
@@ -844,9 +892,31 @@ impl Runtime {
 
     pub fn step(&mut self) -> Result<StepResult, RuntimeError> {
         let whole = self.profiler.start();
-        let mut candidate = self.canonical.clone();
+        // Two operational buffers: work on the spare, keep the committed state
+        // untouched for rollback, and swap only after the candidate validates.
+        cost::record_canonical_clone();
+        let mut candidate = match self.spare_canonical.take() {
+            Some(mut spare) => {
+                spare.clone_from(&self.canonical);
+                spare
+            }
+            None => self.canonical.clone(),
+        };
         let event_start = candidate.events.len();
-        let before = serde_json::to_value(&candidate.world)?;
+        if self.event_json_count > event_start {
+            // A restored or rewound history invalidates the cached prefix.
+            self.event_json.clear();
+            self.event_json_count = 0;
+        }
+        // The committed World view is the delta base and the hash input; reuse
+        // the one built at the end of the previous step instead of rebuilding.
+        let before = match self.world_view.take() {
+            Some(view) => view,
+            None => {
+                cost::record_world_view();
+                serde_json::to_value(&candidate.world)?
+            }
+        };
         let config_before = serde_json::to_value(&candidate.config)?;
         let next = candidate
             .world
@@ -1095,6 +1165,11 @@ impl Runtime {
 
         let start = self.profiler.start();
         let mut progressed = 0;
+        // Freeze the worklist before mutating: the same ordered actors, the same
+        // per-actor preconditions and the same cause cursor checks as repeated
+        // single-actor progress, but one core transaction instead of one per
+        // actor. Emitted events keep this exact order.
+        let mut work: Vec<(PersonId, u64)> = Vec::new();
         for actor in busy {
             let p = &candidate.world.people()[&actor];
             // Never auto-resume suspended actions. Core resumption reacquires
@@ -1108,22 +1183,27 @@ impl Runtime {
                 .action_causes
                 .get(&actor)
                 .ok_or(RuntimeError::InvalidSnapshot)?;
-            let before = serde_json::to_value(p)?;
-            let ledger_start = candidate.world.economy().ledger.len();
-            let accounts_before = serde_json::to_value(&candidate.world.economy().accounts)?;
-            let outcome = candidate.world.progress_action(actor)?;
+            work.push((actor, cause));
+        }
+        let actors_work: Vec<PersonId> = work.iter().map(|(actor, _)| *actor).collect();
+        if !actors_work.is_empty() {
+            cost::record_progress_transaction();
+        }
+        let records = candidate.world.progress_actions(&actors_work)?;
+        for ((actor, cause), record) in work.into_iter().zip(records) {
+            let outcome = record.outcome;
             progressed += 1;
             let mut effects = changes(
                 &format!("/people/{}", actor.0),
-                &before,
-                &serde_json::to_value(&candidate.world.people()[&actor])?,
+                &serde_json::to_value(&record.person_before)?,
+                &serde_json::to_value(&record.person_after)?,
             );
             effects.extend(changes(
                 "/economy/accounts",
-                &accounts_before,
-                &serde_json::to_value(&candidate.world.economy().accounts)?,
+                &serde_json::to_value(&record.accounts_before)?,
+                &serde_json::to_value(&record.accounts_after)?,
             ));
-            let facts = serde_json::json!({"outcome":outcome,"ledger":&candidate.world.economy().ledger[ledger_start..]});
+            let facts = serde_json::json!({"outcome":outcome,"ledger":record.ledger});
             emit(
                 &mut candidate,
                 EventSpec {
@@ -1228,13 +1308,21 @@ impl Runtime {
             .state_version
             .checked_add(1)
             .ok_or(RuntimeError::Overflow)?;
-        let mut delta = changes("", &before, &serde_json::to_value(&candidate.world)?);
+        // One World JSON view per tick serves both the delta and the hash.
+        cost::record_world_view();
+        let after_world = serde_json::to_value(&candidate.world)?;
+        let mut delta = changes("", &before, &after_world);
         delta.extend(changes(
             "/runtime/config",
             &config_before,
             &serde_json::to_value(&candidate.config)?,
         ));
-        let state_hash = hash(&self.original, &candidate)?;
+        let state_hash = hash(
+            &self.original,
+            &candidate,
+            &after_world,
+            Some((&self.event_json, self.event_json_count)),
+        )?;
         let result = StepResult {
             tick: next,
             state_version: candidate.state_version,
@@ -1251,7 +1339,13 @@ impl Runtime {
             start,
             result.events.len() as u64,
         );
-        self.canonical = candidate;
+        // Commit: publish the validated candidate, then refresh the
+        // noncanonical views from it. The previous canonical state becomes the
+        // reusable spare buffer, so the next tick reuses these allocations.
+        self.append_event_json(&candidate.events.as_slice()[event_start..])?;
+        let previous = std::mem::replace(&mut self.canonical, candidate);
+        self.spare_canonical = Some(previous);
+        self.world_view = Some(after_world);
         self.profiler
             .finish("whole_tick", next.get(), whole, actors.len() as u64);
         self.profiler.sample_process();
@@ -1293,7 +1387,9 @@ impl Runtime {
     }
 
     pub fn state_hash(&self) -> Result<String, RuntimeError> {
-        hash(&self.original, &self.canonical)
+        cost::record_world_view();
+        let world = serde_json::to_value(&self.canonical.world)?;
+        hash(&self.original, &self.canonical, &world, None)
     }
     pub fn save_json(&self) -> Result<String, RuntimeError> {
         Ok(serde_json::to_string(&Save {
@@ -2012,61 +2108,115 @@ fn command_reason(error: &RuntimeError) -> ReasonCode {
     }
 }
 
-fn hash(scenario: &Scenario, canonical: &Canonical) -> Result<String, RuntimeError> {
-    // serde_json::Value has ordered object maps with this workspace's features.
-    // Round-tripping to Value explicitly canonicalizes struct/map key ordering.
-    // Save/epoch identity is optimistic-input provenance, not domain state.
-    // It still remains validated in saves and in each accepted command.
-    #[derive(Serialize)]
-    struct HashView<'a> {
-        scenario: &'a Scenario,
-        schema_version: u32,
-        pipeline_version: u32,
-        seed_strategy_version: u32,
-        seed: u64,
-        state_version: u64,
-        needs_revision: u64,
-        world: &'a World,
-        config: &'a RuntimeConfig,
-        inputs: &'a [InputRecord],
-        pending: &'a [usize],
-        events: &'a History<CausalEvent>,
-        action_causes: &'a BTreeMap<PersonId, u64>,
-        #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-        travel_causes: &'a BTreeMap<PersonId, u64>,
-        #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-        shipment_causes: &'a BTreeMap<ShipmentId, u64>,
-        #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-        justice_pending: &'a BTreeMap<String, justice::PendingJustice>,
-        #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-        operation_pending: &'a BTreeMap<String, operations::PendingOperation>,
-        #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-        institution_pending: &'a BTreeMap<String, institutions::PendingInstitution>,
-        #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-        maintenance_jobs: &'a BTreeMap<String, maintenance::MaintenanceJob>,
+/// In-memory sink that feeds every written byte to the SHA-256 hasher.
+struct HashWriter(Sha256);
+
+impl std::io::Write for HashWriter {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        Digest::update(&mut self.0, buffer);
+        Ok(buffer.len())
     }
-    let value = serde_json::to_value(HashView {
-        scenario,
-        schema_version: canonical.schema_version,
-        pipeline_version: canonical.pipeline_version,
-        seed_strategy_version: canonical.seed_strategy_version,
-        seed: canonical.seed,
-        state_version: canonical.state_version,
-        needs_revision: canonical.needs_revision,
-        world: &canonical.world,
-        config: &canonical.config,
-        inputs: &canonical.inputs,
-        pending: &canonical.pending,
-        events: &canonical.events,
-        action_causes: &canonical.action_causes,
-        travel_causes: &canonical.travel_causes,
-        shipment_causes: &canonical.shipment_causes,
-        justice_pending: &canonical.justice_pending,
-        operation_pending: &canonical.operation_pending,
-        institution_pending: &canonical.institution_pending,
-        maintenance_jobs: &canonical.maintenance_jobs,
-    })?;
-    Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(&value)?)))
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl HashWriter {
+    fn put(&mut self, bytes: &[u8]) {
+        use std::io::Write;
+        self.write_all(bytes)
+            .expect("hashing an in-memory buffer cannot fail");
+    }
+}
+
+/// Canonical state digest.
+///
+/// The digest is the SHA-256 of the same byte stream the previous
+/// `serde_json::to_vec(serde_json::to_value(HashView))` produced: one JSON
+/// object whose keys are ordered like `serde_json`'s ordered map, with each
+/// value rendered in the same value-ordered form. Streaming into the hasher
+/// keeps that exact stream while deleting the intermediate `Value` tree for
+/// the already rendered `world` view and the per-tick serialization of escaped
+/// event history.
+fn hash(
+    scenario: &Scenario,
+    canonical: &Canonical,
+    world: &Value,
+    cached_events: Option<(&[u8], usize)>,
+) -> Result<String, RuntimeError> {
+    let mut out = HashWriter(Sha256::new());
+    out.put(b"{");
+    let mut empty = true;
+
+    macro_rules! field {
+        ($name:literal, $value:expr) => {{
+            if !empty {
+                out.put(b",");
+            }
+            empty = false;
+            out.put(concat!("\"", $name, "\":").as_bytes());
+            serde_json::to_writer(&mut out, &serde_json::to_value($value)?)?;
+        }};
+    }
+
+    field!("action_causes", &canonical.action_causes);
+    field!("config", &canonical.config);
+    // Events come from the value-ordered JSON cache. Only events appended since
+    // the cache was filled are rendered here.
+    if !empty {
+        out.put(b",");
+    }
+    empty = false;
+    out.put(b"\"events\":[");
+    let retained = canonical.events.len();
+    let mut rendered = 0;
+    if let Some((bytes, count)) = cached_events
+        && count > 0
+        && count <= retained
+        && !bytes.is_empty()
+    {
+        out.put(bytes);
+        rendered = count;
+    }
+    for (offset, event) in canonical.events.iter().skip(rendered).enumerate() {
+        if rendered + offset > 0 {
+            out.put(b",");
+        }
+        serde_json::to_writer(&mut out, &serde_json::to_value(event)?)?;
+    }
+    out.put(b"]");
+    field!("inputs", &canonical.inputs);
+    if !canonical.institution_pending.is_empty() {
+        field!("institution_pending", &canonical.institution_pending);
+    }
+    if !canonical.justice_pending.is_empty() {
+        field!("justice_pending", &canonical.justice_pending);
+    }
+    if !canonical.maintenance_jobs.is_empty() {
+        field!("maintenance_jobs", &canonical.maintenance_jobs);
+    }
+    field!("needs_revision", canonical.needs_revision);
+    if !canonical.operation_pending.is_empty() {
+        field!("operation_pending", &canonical.operation_pending);
+    }
+    field!("pending", &canonical.pending);
+    field!("pipeline_version", canonical.pipeline_version);
+    field!("scenario", scenario);
+    field!("schema_version", canonical.schema_version);
+    field!("seed", canonical.seed);
+    field!("seed_strategy_version", canonical.seed_strategy_version);
+    if !canonical.shipment_causes.is_empty() {
+        field!("shipment_causes", &canonical.shipment_causes);
+    }
+    field!("state_version", canonical.state_version);
+    if !canonical.travel_causes.is_empty() {
+        field!("travel_causes", &canonical.travel_causes);
+    }
+    field!("world", world);
+    debug_assert!(!empty);
+    out.put(b"}");
+    Ok(format!("{:x}", out.0.finalize()))
 }
 
 fn changes(path: &str, before: &Value, after: &Value) -> Vec<StateChange> {
