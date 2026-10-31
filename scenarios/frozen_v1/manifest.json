@@ -1,0 +1,53 @@
+{
+  "fixture_version": 1,
+  "generated_at_commit": "e77b9f9",
+  "notes": "FDE v1 freeze. Regenerate with scripts/check-v1-freeze.py; fixture bytes are recomputed, never stored.",
+  "cases": [
+    {
+      "scenario": {
+        "seed": 42011,
+        "population": 30,
+        "ticks": 24,
+        "kind": "standard"
+      },
+      "expected": {
+        "stdout_sha256": "0e642cd1a3a561b08d838e3742251e1fa5490287f893b4f621df6ad4cee9b150",
+        "snapshot_sha256": "df64ae2bf3f433b0e2449ed0123469db93bf3e6a4eec4c9e0d8a85ebead2b139",
+        "input_log_sha256": "fde6bd6de7ed264e9d4bbe6c8092c20eda455480a49dbf85259b30ac88b0da6f",
+        "state_hash": "700627c48b9b7a79355ef790175a5974ab3de382698c35f2c024e7102ace5bcf",
+        "events": 2160
+      }
+    },
+    {
+      "scenario": {
+        "seed": 42011,
+        "population": 30,
+        "ticks": 24,
+        "kind": "daily_life"
+      },
+      "expected": {
+        "stdout_sha256": "735eb875d4da9c07a74e6b2e6b6fd076827c3d6afb90a3615fd4efa1bbe7a034",
+        "snapshot_sha256": "d00bcc7dc09680298e4572ed6fc4824d6d055a41c4fdd83a28b158f5170e4648",
+        "input_log_sha256": "217357379043dd7d1b3a2d383fcb5a463ea1761396179f921108a0672b8e27bf",
+        "state_hash": "fb63c48080952348b782742e21282c20149576ea89049ac70e11b64e16ef443d",
+        "events": 2172
+      }
+    },
+    {
+      "scenario": {
+        "seed": 42011,
+        "population": 30,
+        "ticks": 24,
+        "kind": "standard",
+        "spatial": true
+      },
+      "expected": {
+        "stdout_sha256": "4fc1e101862c0a15cc9194d8494066d3161e940ddd80141b019540c214e49a62",
+        "snapshot_sha256": "f3ab060b52fa8927dab03c3dfdbd60b69ff57876a0c96e1cdc03ac96891f3b76",
+        "input_log_sha256": "aff0a6d9a3c4e78cdfbb11d49e0290f9da420c2765555e50578c0af3c6ae7f9e",
+        "state_hash": "31ee305401fe52ed0a1805d81bd6320d119748441ac984435e758cc226fd59bc",
+        "events": 2160
+      }
+    }
+  ]
+}
