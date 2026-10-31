@@ -1383,3 +1383,61 @@ per actor and clones the whole World plus a transactional `start_action` per
 selectable binding; `check_action_actor` scans all receipts; runtime `step`
 clones canonical state including the full event history. Cost grows with
 ledger/receipt/event history. Not yet corrected; changes touch accepted core.
+
+## OpenCode continuation — 2026-10-31 (coordinator: OpenCode synthetic/kimi-k3)
+
+Continuation of Codex coordinator session `01a1852e-4176-7f81-ac31-8aaf839f1655`
+at user request, with workers switched from Luna to `opencode-go/deepseek-v4.1-flash`
+(OpenCode Go). Orchestration run `run_104307055d2e`.
+
+### Tick-cost correction merged; 240 ticks complete in ~47-52 s
+
+Worker `ctx_9a54d077105f` (worktree `g07-tick-cost`) eliminated the recorded
+causes: batched pending-activity progress into one core transaction
+(`World::progress_actions`), derived contiguous binding ranges instead of scans,
+candidate validation immediately before publication (input state is always
+published-valid), in-place `set_tick`, two operational canonical buffers, and a
+streaming state hash fed from a value-ordered event JSON cache plus one World
+view per tick. Coordinator verification before merge: core+runtime debug suite
+111 test-binary results ok, 0 failed (independently re-run, matching the
+worker's log); release `two_hundred_forty_ticks` 46.72 s coordinator-run;
+clippy/fmt clean; **byte-equality independently re-verified** against the
+coordinator's own pre-change digests (standard24, daily_life24,
+standard24+spatial: stdout/save/input-log SHA-256 identical; separate-process
+resume/replay identical). Merged `fbb245b`; report
+`docs/handoffs/2026-10-31-worker-g07-tick-cost.md`. Deterministic cost counters
+(`fde-core::cost`, `fde-runtime::cost`) keep future regressions observable.
+
+### v1 freeze executed (user-approved)
+
+`scenarios/frozen_v1/manifest.json` pins stdout/save/input-log SHA-256,
+state_hash and event counts; fixture bytes are recomputed, never stored.
+`scripts/check-v1-freeze.py` PASS. Extended to **five cases** (all four
+`LaboratoryKind`s + `--spatial`) after closure review F5. Independent review
+re-derived every digest, including a pre-optimization-commit differential across
+7 configurations (byte-identical). Coverage limitation accepted and documented
+in the fixture README: command-driven optional cursors stay empty in every
+CLI-reproducible scenario (verified at 240 ticks fuel_shortage); those states
+are pinned by runtime integration suites instead.
+
+### Independent G07 closure review: FINDINGS, all resolved
+
+`ctx_dd4c6dac054b` (report `docs/handoffs/2026-10-31-review-g07-closure-review.md`):
+no functional defects; freeze, 240-tick acceptance and rollback preservation
+PASS. Dispositions:
+
+- F1/F2 (streaming-hash oracle gap + latent cache-invalidation) — **real defect
+  found and fixed** by the coordinator (`8565fe1`): after atomic-batch rollback
+  the cleared event cache made `StepResult.state_hash` diverge from the
+  full-render hash. RED test first (new `tests/state_hash_oracle.rs`), cache
+  rebuild on prefix-length mismatch; freeze harness re-verified unchanged.
+- F4 (freeze README payload docs) — corrected in `1bf8f5a`.
+- F5 (cursor coverage) — fixture extended to five cases; residual limitation
+  documented in the README (accepted).
+- F3 (`clone_from` does not reuse allocations), F6 (`progress_actions(&[])`
+  still opens a transaction), F7 (per-actor account-map clone before narrowing)
+  — performance/documentation notes, no functional impact; recorded here as
+  known follow-ups for the next cost round, not corrected now.
+
+G07 acceptance evidence is complete: integral verification runs once after the
+G17 fix merge (single run, recorded there).
