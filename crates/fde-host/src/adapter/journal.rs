@@ -17,7 +17,11 @@ use fde_types::Tick;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const EFFECT_JOURNAL_SCHEMA_VERSION: u16 = 1;
+/// Schema 2 adds the owning `adapter_id` to every entry so multi-adapter saves
+/// can resume each pending effect through its own adapter. Schema 1 is refused
+/// with a typed `UnsupportedSchema(1)`: the journal format is not frozen and an
+/// entry without an owner cannot be routed safely.
+pub const EFFECT_JOURNAL_SCHEMA_VERSION: u16 = 2;
 
 /// A host-computed mismatch between expected and observed native state.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -84,6 +88,8 @@ impl JournalStateV1 {
 pub struct JournalEntryV1 {
     /// Monotonic journal sequence, assigned once when the request is recorded.
     pub sequence: u64,
+    /// Adapter that owns this effect. Recovery routes the entry back to it.
+    pub adapter_id: String,
     pub intent: EffectIntentV1,
     pub intent_digest: String,
     /// Native pre-state observed by the host before planning; verification compares
@@ -183,6 +189,7 @@ impl EffectJournalV1 {
     /// same stable ID is a hard conflict and changes nothing.
     pub fn request(
         &mut self,
+        adapter_id: &str,
         intent: EffectIntentV1,
         baseline: BTreeMap<String, i64>,
         tick: Tick,
@@ -190,6 +197,9 @@ impl EffectJournalV1 {
         intent
             .validate()
             .map_err(|error| JournalError::Invalid(error.to_string()))?;
+        if adapter_id.trim().is_empty() {
+            return Err(JournalError::Invalid("journal entry has no adapter".into()));
+        }
         if !baseline.keys().all(|part| intent.parts.contains_key(part)) {
             return Err(JournalError::Invalid(
                 "baseline names a part outside the intent".into(),
@@ -214,6 +224,7 @@ impl EffectJournalV1 {
             effect_id,
             JournalEntryV1 {
                 sequence,
+                adapter_id: adapter_id.into(),
                 intent,
                 intent_digest: digest,
                 baseline,
@@ -583,6 +594,9 @@ impl EffectJournalV1 {
                     "journal key does not match the effect id".into(),
                 ));
             }
+            if entry.adapter_id.trim().is_empty() {
+                return Err(JournalError::Invalid("journal entry has no adapter".into()));
+            }
             entry
                 .intent
                 .validate()
@@ -611,8 +625,13 @@ impl EffectJournalV1 {
             }
             validate_state(effect_id, entry, now)?;
         }
-        let highest = sequences.keys().next_back().copied().unwrap_or(0);
-        if journal.next_sequence != highest + 1 {
+        // Every sequence is distinct and below `next_sequence`. The only way the
+        // count can fill `1..next_sequence` is for the sequences to form exactly
+        // `1..=highest`; a gap such as {1,3} leaves a hole the count exposes.
+        let expected_next = u64::try_from(sequences.len())
+            .ok()
+            .and_then(|count| count.checked_add(1));
+        if expected_next != Some(journal.next_sequence) {
             return Err(JournalError::Invalid(
                 "journal sequence is not contiguous".into(),
             ));
@@ -696,9 +715,11 @@ fn validate_state(effect_id: &str, entry: &JournalEntryV1, now: Tick) -> Result<
                     "a confirmed effect needs a full baseline".into(),
                 ));
             }
-            if !receipt.parts.keys().eq(entry.intent.parts.keys())
-                || receipt.plan_digest != verification.plan_digest
+            validate_receipt_against_intent(entry, receipt)?;
+            if receipt.plan_digest != verification.plan_digest
                 || verification.receipt_sequence != receipt.receipt_sequence
+                || verification.effect_id != entry.intent.effect_id
+                || !verification.counters.keys().eq(entry.intent.parts.keys())
                 || outcome.effect_id() != entry.intent.effect_id
                 || !outcome.is_applied()
                 || outcome.applied_parts() != receipt_applied(receipt)
@@ -713,6 +734,14 @@ fn validate_state(effect_id: &str, entry: &JournalEntryV1, now: Tick) -> Result<
             {
                 return Err(JournalError::Invalid(
                     "confirmed timestamps are out of order".into(),
+                ));
+            }
+            // Same host-side derivation the runtime uses: the expected counter is
+            // the recorded baseline plus the receipt delta. A forged persisted
+            // confirmation must not reload as valid.
+            if !verify_counters(entry, receipt, verification)?.is_empty() {
+                return Err(JournalError::Invalid(
+                    "persisted confirmation diverges from the recorded baseline".into(),
                 ));
             }
         }
@@ -744,14 +773,27 @@ fn validate_state(effect_id: &str, entry: &JournalEntryV1, now: Tick) -> Result<
                 ));
             }
         }
-        JournalStateV1::Rejected { reason, at, .. } => {
+        JournalStateV1::Rejected {
+            reason,
+            receipt,
+            at,
+        } => {
             if reason.trim().is_empty() || *at > now {
                 return Err(JournalError::Invalid("rejected state is invalid".into()));
+            }
+            if let Some(receipt) = receipt {
+                validate_receipt_against_intent(entry, receipt)?;
+                if receipt.recorded_at > now {
+                    return Err(JournalError::Invalid(
+                        "rejected receipt is in the future".into(),
+                    ));
+                }
             }
         }
         JournalStateV1::Deferred {
             reason,
             plan_digest,
+            receipt,
             ..
         } => {
             if reason.trim().is_empty()
@@ -761,9 +803,99 @@ fn validate_state(effect_id: &str, entry: &JournalEntryV1, now: Tick) -> Result<
             {
                 return Err(JournalError::Invalid("deferred state is invalid".into()));
             }
+            if let Some(receipt) = receipt {
+                validate_receipt_against_intent(entry, receipt)?;
+                if let Some(digest) = plan_digest
+                    && receipt.plan_digest != *digest
+                {
+                    return Err(JournalError::DigestMismatch {
+                        effect_id: effect_id.into(),
+                    });
+                }
+                if receipt.recorded_at > now {
+                    return Err(JournalError::Invalid(
+                        "deferred receipt is in the future".into(),
+                    ));
+                }
+            }
         }
     }
     Ok(())
+}
+
+/// Identity, coverage and amount checks shared by every journal state that may
+/// carry an adapter receipt. A receipt is never trusted just because it is
+/// persisted; it must still belong to the recorded intent.
+fn validate_receipt_against_intent(
+    entry: &JournalEntryV1,
+    receipt: &EffectReceiptV1,
+) -> Result<(), JournalError> {
+    if receipt.effect_id != entry.intent.effect_id
+        || receipt.idempotency_key != entry.intent.idempotency_key
+    {
+        return Err(JournalError::DigestMismatch {
+            effect_id: entry.intent.effect_id.clone(),
+        });
+    }
+    if receipt.receipt_sequence == 0 {
+        return Err(JournalError::Invalid(
+            "receipt sequence must be positive".into(),
+        ));
+    }
+    if !receipt.parts.keys().eq(entry.intent.parts.keys()) {
+        return Err(JournalError::Invalid(
+            "receipt does not cover the intent parts".into(),
+        ));
+    }
+    for (part, part_receipt) in &receipt.parts {
+        match part_receipt {
+            PartReceiptV1::Applied { amount } if *amount != entry.intent.parts[part].amount => {
+                return Err(JournalError::Invalid(
+                    "applied amount differs from the intent".into(),
+                ));
+            }
+            PartReceiptV1::Rejected { reason } | PartReceiptV1::Deferred { reason }
+                if reason.trim().is_empty() =>
+            {
+                return Err(JournalError::Invalid("receipt reason is empty".into()));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Re-derives the expected counter for every planned part from the recorded
+/// baseline plus the receipt, mirroring the runtime verifier. A missing planned
+/// part is an error, never a known zero.
+fn verify_counters(
+    entry: &JournalEntryV1,
+    receipt: &EffectReceiptV1,
+    verification: &EffectVerificationV1,
+) -> Result<BTreeMap<String, DivergenceV1>, JournalError> {
+    let mut divergent = BTreeMap::new();
+    for (part, part_receipt) in &receipt.parts {
+        let baseline =
+            entry.baseline.get(part).copied().ok_or_else(|| {
+                JournalError::Invalid("baseline is missing a planned part".into())
+            })?;
+        let delta = match part_receipt {
+            PartReceiptV1::Applied { amount } => *amount,
+            _ => 0,
+        };
+        let expected = baseline.checked_add(delta).ok_or(JournalError::Overflow)?;
+        let observed = verification
+            .counters
+            .get(part)
+            .map(|counter| counter.observed_scaled)
+            .ok_or_else(|| {
+                JournalError::Invalid("verification is missing a planned part".into())
+            })?;
+        if observed != expected {
+            divergent.insert(part.clone(), DivergenceV1 { expected, observed });
+        }
+    }
+    Ok(divergent)
 }
 
 fn receipt_applied(receipt: &EffectReceiptV1) -> BTreeMap<String, i64> {

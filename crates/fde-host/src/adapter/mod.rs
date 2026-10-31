@@ -9,8 +9,11 @@ pub mod journal;
 pub mod pipeline;
 pub mod protocol;
 pub mod registry;
+pub mod validation_log;
 
-pub use authority::{NativeAuthorityError, NativeAuthorityV1, NativeSourceStateV1, NativeSourceV1};
+pub use authority::{
+    NativeAuthorityError, NativeAuthorityV1, NativeCreditV1, NativeSourceStateV1, NativeSourceV1,
+};
 pub use journal::{
     DivergenceV1, EFFECT_JOURNAL_SCHEMA_VERSION, EffectJournalV1, JournalEntryV1, JournalError,
     JournalStateV1, RequestDisposition,
@@ -28,3 +31,6 @@ pub use protocol::{
     availability_gate, canonical_digest,
 };
 pub use registry::{AdapterRegistrationV1, AdapterRegistryV1, RegistrationError};
+pub use validation_log::{
+    VALIDATION_LOG_CAPACITY, ValidationErrorCodeV1, ValidationLogV1, ValidationRecordV1,
+};

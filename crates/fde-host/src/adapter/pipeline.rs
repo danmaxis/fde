@@ -9,19 +9,24 @@ use super::authority::{NativeAuthorityError, NativeAuthorityV1, NativeSourceV1};
 use super::journal::{DivergenceV1, EffectJournalV1, JournalError, JournalStateV1};
 use super::protocol::{
     AdapterEndpointV1, AdapterFaultV1, EffectIntentV1, EffectOutcomeV1, EffectReceiptV1,
-    EffectScopeV1, EffectVerificationV1, PartReceiptV1,
+    EffectScopeV1, EffectVerificationV1, PartReceiptV1, RequirementGateV1, availability_gate,
 };
 use super::registry::{AdapterRegistryV1, RegistrationError};
+use super::validation_log::{ValidationErrorCodeV1, ValidationLogV1};
 use crate::{
     EffectDisposition, EffectPolicy, EffectRequest, Observation, ObservationKey,
     ObservationResolver, ResolveError, ResolvedObservation, SaveIdentity, WorldPolicy,
 };
-use fde_environment_api::EnvironmentSnapshot;
+use fde_environment_api::{Availability, EnvironmentSnapshot};
 use fde_types::{Quantity, Tick};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const ADAPTER_PIPELINE_SCHEMA_VERSION: u16 = 1;
+/// Schema 2: native credits carry their confirmation tick (they can be absorbed
+/// by a fresh authoritative observation), the journal records the owning adapter,
+/// and requirement availability is persisted. Schema 1 pipelines are refused with
+/// a typed `UnsupportedSchema(1)`.
+pub const ADAPTER_PIPELINE_SCHEMA_VERSION: u16 = 2;
 
 /// Validated host policy bundle. Invariants are never configurable at runtime;
 /// an invalid bundle is refused when the pipeline is created or restored.
@@ -131,6 +136,8 @@ pub struct ResumeReportV1 {
     pub applied_effects: u32,
     /// Effects confirmed by this resume pass.
     pub confirmations: u32,
+    /// Pending effects whose owning adapter was not part of this pass.
+    pub skipped_effects: Vec<String>,
 }
 
 /// Canonical input set recorded before core execution. Already ordered and
@@ -156,9 +163,15 @@ pub struct AdapterPipelineV1 {
     resolver: ObservationResolver,
     facts: Vec<ResolvedObservation>,
     last_known: BTreeMap<ObservationKey, Observation>,
+    /// Explicit host-published availability for requirement keys. Unlike a flat
+    /// last-known value it can express all five states, so `Unsupported` and
+    /// `TemporarilyUnavailable` reach the production effect gate unchanged.
+    requirement_availability: BTreeMap<ObservationKey, Availability<Quantity>>,
     environment: EnvironmentSnapshot,
     authority: NativeAuthorityV1,
     journal: EffectJournalV1,
+    /// In-memory diagnostic log; it is not canonical state and is not persisted.
+    validation_log: ValidationLogV1,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -172,6 +185,8 @@ struct PipelineWireV1 {
     resolver: serde_json::Value,
     facts: Vec<ResolvedObservation>,
     last_known: BTreeMap<ObservationKey, Observation>,
+    #[serde(default)]
+    requirement_availability: BTreeMap<ObservationKey, Availability<Quantity>>,
     environment: EnvironmentSnapshot,
     authority: NativeAuthorityV1,
     journal: EffectJournalV1,
@@ -194,8 +209,10 @@ impl AdapterPipelineV1 {
             policy,
             facts: Vec::new(),
             last_known: BTreeMap::new(),
+            requirement_availability: BTreeMap::new(),
             environment: EnvironmentSnapshot::default(),
             authority: NativeAuthorityV1::new(),
+            validation_log: ValidationLogV1::default(),
         })
     }
 
@@ -223,6 +240,11 @@ impl AdapterPipelineV1 {
         &self.authority
     }
 
+    /// Deterministic in-memory record of host validation failures.
+    pub fn validation_log(&self) -> &ValidationLogV1 {
+        &self.validation_log
+    }
+
     /// Advances the integer tick. Never reads wall time. Expired canonical facts
     /// are dropped; expired environment values become `Stale`, not `Unknown`.
     pub fn advance_to(&mut self, tick: Tick) -> Result<(), PipelineError> {
@@ -248,9 +270,17 @@ impl AdapterPipelineV1 {
         &mut self,
         declaration: super::protocol::CapabilityDeclarationV1,
     ) -> Result<(), PipelineError> {
+        let adapter_id = declaration.identity.adapter_id.clone();
         self.registry
             .register(declaration, self.tick)
-            .map_err(PipelineError::Registration)
+            .map_err(|error| {
+                self.validation_log.record(
+                    registration_code(&error),
+                    Some(adapter_id),
+                    format!("{error:?}"),
+                );
+                PipelineError::Registration(error)
+            })
     }
 
     /// Batch observation ingress: atomic, ordered and delegated to the existing
@@ -299,6 +329,41 @@ impl AdapterPipelineV1 {
         self.authority = authority;
         self.environment = validated;
         Ok(())
+    }
+
+    /// Publishes the host-validated availability of a requirement key. This is
+    /// the production input that lets `submit_effect` distinguish supported,
+    /// stale, unknown, unsupported and temporarily unavailable requirements.
+    pub fn set_requirement_availability(
+        &mut self,
+        subject: &str,
+        property: &str,
+        availability: Availability<Quantity>,
+    ) -> Result<(), PipelineError> {
+        if subject.trim().is_empty() || property.trim().is_empty() {
+            return Err(PipelineError::Invalid(
+                "requirement key cannot be empty".into(),
+            ));
+        }
+        self.requirement_availability.insert(
+            ObservationKey {
+                subject: subject.into(),
+                property: property.into(),
+            },
+            availability,
+        );
+        Ok(())
+    }
+
+    pub fn requirement_availability(
+        &self,
+        subject: &str,
+        property: &str,
+    ) -> Option<&Availability<Quantity>> {
+        self.requirement_availability.get(&ObservationKey {
+            subject: subject.into(),
+            property: property.into(),
+        })
     }
 
     pub fn canonical_inputs(&self) -> CanonicalInputsV1 {
@@ -386,6 +451,25 @@ impl AdapterPipelineV1 {
             subject: requirement.subject.clone(),
             property: requirement.property.clone(),
         };
+        // Prefer the explicit host-published availability when present: it is the
+        // only input that can express `Unsupported` and `TemporarilyUnavailable`.
+        if let Some(availability) = self.requirement_availability.get(&key) {
+            return match availability_gate(&availability.clone().at(self.tick)) {
+                RequirementGateV1::Proceed { value } => {
+                    if value.scaled() < 0 {
+                        return Err(PipelineError::Invalid(
+                            "requirement value is not a nonnegative integer".into(),
+                        ));
+                    }
+                    Ok(None)
+                }
+                RequirementGateV1::Defer { reason } => Ok(Some(EffectGateV1::Defer {
+                    reason,
+                    retry_at: self.retry_tick()?,
+                })),
+                RequirementGateV1::Reject { reason } => Ok(Some(EffectGateV1::Reject { reason })),
+            };
+        }
         let Some(observation) = self.last_known.get(&key) else {
             return Ok(Some(EffectGateV1::Defer {
                 reason: "requirement observation is unknown".into(),
@@ -457,7 +541,7 @@ impl AdapterPipelineV1 {
         match self.gate_effect(&adapter_id, &intent)? {
             EffectGateV1::Reject { reason } => {
                 self.journal
-                    .request(intent.clone(), BTreeMap::new(), self.tick)
+                    .request(&adapter_id, intent.clone(), BTreeMap::new(), self.tick)
                     .map_err(PipelineError::Journal)?;
                 self.journal
                     .record_rejected(&intent.effect_id, reason.clone(), None, self.tick)
@@ -466,7 +550,7 @@ impl AdapterPipelineV1 {
             }
             EffectGateV1::Defer { reason, retry_at } => {
                 self.journal
-                    .request(intent.clone(), BTreeMap::new(), self.tick)
+                    .request(&adapter_id, intent.clone(), BTreeMap::new(), self.tick)
                     .map_err(PipelineError::Journal)?;
                 self.journal
                     .record_deferred(&intent.effect_id, reason.clone(), None, None, retry_at)
@@ -480,13 +564,13 @@ impl AdapterPipelineV1 {
             Ok(baseline) => baseline,
             Err(fault) => {
                 self.journal
-                    .request(intent.clone(), BTreeMap::new(), self.tick)
+                    .request(&adapter_id, intent.clone(), BTreeMap::new(), self.tick)
                     .map_err(PipelineError::Journal)?;
                 return self.record_fault(&intent.effect_id, None, fault);
             }
         };
         self.journal
-            .request(intent.clone(), baseline, self.tick)
+            .request(&adapter_id, intent.clone(), baseline, self.tick)
             .map_err(PipelineError::Journal)?;
         match adapter.plan(&intent) {
             Ok(plan) => {
@@ -526,7 +610,7 @@ impl AdapterPipelineV1 {
         let baseline = adapter.observe(&keys).map_err(PipelineError::Protocol)?;
         let plan = adapter.plan(&intent).map_err(PipelineError::Protocol)?;
         self.journal
-            .request(intent.clone(), baseline, self.tick)
+            .request(&adapter_id, intent.clone(), baseline, self.tick)
             .map_err(PipelineError::Journal)?;
         self.journal
             .record_planned(&intent.effect_id, plan.plan_digest, self.tick)
@@ -572,13 +656,40 @@ impl AdapterPipelineV1 {
         self.confirm_effect(adapter, effect_id)
     }
 
-    /// Resumes every pending effect in journal order. Never re-applies an effect
-    /// whose receipt is already persisted.
+    /// Resumes the pending effects owned by `adapter`, in journal order. Pending
+    /// effects of other adapters are skipped (and reported) instead of being
+    /// planned through the wrong endpoint. Never re-applies an effect whose
+    /// receipt is already persisted.
     pub fn resume<A: AdapterEndpointV1 + ?Sized>(
         &mut self,
         adapter: &mut A,
     ) -> Result<ResumeReportV1, PipelineError> {
         self.require_adapter(adapter)?;
+        let adapter_id = adapter.identity().adapter_id.clone();
+        let pending: Vec<String> = self
+            .journal
+            .pending(self.tick)
+            .into_iter()
+            .filter(|entry| entry.adapter_id == adapter_id)
+            .map(|entry| entry.intent.effect_id.clone())
+            .collect();
+        let mut report = ResumeReportV1::default();
+        for effect_id in pending {
+            self.resume_effect(adapter, &effect_id, &mut report)?;
+        }
+        report.skipped_effects = self.pending_effect_ids(Some(&adapter_id));
+        Ok(report)
+    }
+
+    /// Resumes every pending effect through the adapter that owns it. An effect
+    /// whose owner is not supplied is skipped, never routed to a foreign adapter.
+    pub fn resume_all(
+        &mut self,
+        adapters: &mut [&mut dyn AdapterEndpointV1],
+    ) -> Result<ResumeReportV1, PipelineError> {
+        for adapter in adapters.iter() {
+            self.require_adapter(*adapter)?;
+        }
         let pending: Vec<String> = self
             .journal
             .pending(self.tick)
@@ -587,26 +698,60 @@ impl AdapterPipelineV1 {
             .collect();
         let mut report = ResumeReportV1::default();
         for effect_id in pending {
-            let attempts_before = self
+            let Some(adapter_id) = self
                 .journal
                 .entry(&effect_id)
-                .map(|entry| entry.attempts)
-                .unwrap_or(0);
-            let resolution = self.drive_effect(adapter, &effect_id)?;
-            let attempts_after = self
-                .journal
-                .entry(&effect_id)
-                .map(|entry| entry.attempts)
-                .unwrap_or(0);
-            if attempts_after > attempts_before {
-                report.applied_effects += 1;
-            }
-            if matches!(resolution, EffectResolutionV1::Confirmed { .. }) {
-                report.confirmations += 1;
-            }
-            report.resolutions.push((effect_id, resolution));
+                .map(|entry| entry.adapter_id.clone())
+            else {
+                continue;
+            };
+            let Some(adapter) = adapters
+                .iter_mut()
+                .find(|adapter| adapter.identity().adapter_id == adapter_id)
+            else {
+                report.skipped_effects.push(effect_id);
+                continue;
+            };
+            self.resume_effect(*adapter, &effect_id, &mut report)?;
         }
         Ok(report)
+    }
+
+    fn resume_effect<A: AdapterEndpointV1 + ?Sized>(
+        &mut self,
+        adapter: &mut A,
+        effect_id: &str,
+        report: &mut ResumeReportV1,
+    ) -> Result<(), PipelineError> {
+        let attempts_before = self
+            .journal
+            .entry(effect_id)
+            .map(|entry| entry.attempts)
+            .unwrap_or(0);
+        let resolution = self.drive_effect(adapter, effect_id)?;
+        let attempts_after = self
+            .journal
+            .entry(effect_id)
+            .map(|entry| entry.attempts)
+            .unwrap_or(0);
+        if attempts_after > attempts_before {
+            report.applied_effects += 1;
+        }
+        if matches!(resolution, EffectResolutionV1::Confirmed { .. }) {
+            report.confirmations += 1;
+        }
+        report.resolutions.push((effect_id.into(), resolution));
+        Ok(())
+    }
+
+    /// Pending effect ids, optionally excluding one adapter's own work.
+    fn pending_effect_ids(&self, exclude_adapter: Option<&str>) -> Vec<String> {
+        self.journal
+            .pending(self.tick)
+            .into_iter()
+            .filter(|entry| exclude_adapter.is_none_or(|adapter_id| entry.adapter_id != adapter_id))
+            .map(|entry| entry.intent.effect_id.clone())
+            .collect()
     }
 
     /// Credits FDE-only production. Distinct native states produce distinct errors.
@@ -632,7 +777,12 @@ impl AdapterPipelineV1 {
             .journal
             .entry(effect_id)
             .ok_or(NativeAuthorityError::UnknownSource)?;
-        let JournalStateV1::Confirmed { outcome, .. } = &entry.state else {
+        let JournalStateV1::Confirmed {
+            outcome,
+            confirmed_at,
+            ..
+        } = &entry.state
+        else {
             return Err(NativeAuthorityError::UnknownSource);
         };
         if !entry.intent.native || entry.intent.native_stock.is_none() {
@@ -646,8 +796,13 @@ impl AdapterPipelineV1 {
         if confirmed_delta != delta_scaled {
             return Err(NativeAuthorityError::ConflictingCredit);
         }
-        self.authority
-            .credit_confirmed_effect(effect_id, organization, resource, delta_scaled)
+        self.authority.credit_confirmed_effect(
+            effect_id,
+            organization,
+            resource,
+            delta_scaled,
+            *confirmed_at,
+        )
     }
 
     fn drive_effect<A: AdapterEndpointV1 + ?Sized>(
@@ -845,6 +1000,11 @@ impl AdapterPipelineV1 {
                 } else {
                     EffectScopeV1::Virtual
                 };
+                // Compute the credit on a clone first so every authority error is
+                // still a clean pre-journal failure. The journal write is the
+                // commit point: the credit is only assigned afterwards, so a
+                // rejected `record_confirmed` cannot leave an unjournaled credit.
+                let mut credit = None;
                 if scope == EffectScopeV1::Native
                     && let Some(stock) = entry.intent.native_stock
                 {
@@ -860,13 +1020,17 @@ impl AdapterPipelineV1 {
                             stock.organization,
                             stock.resource,
                             delta,
+                            self.tick,
                         )
                         .map_err(PipelineError::Authority)?;
-                    self.authority = authority;
+                    credit = Some(authority);
                 }
                 self.journal
                     .record_confirmed(effect_id, verification, outcome.clone(), self.tick)
                     .map_err(PipelineError::Journal)?;
+                if let Some(authority) = credit {
+                    self.authority = authority;
+                }
                 Ok(EffectResolutionV1::Confirmed { scope, outcome })
             }
             EffectOutcomeV1::Rejected { reasons, .. } => {
@@ -907,7 +1071,9 @@ impl AdapterPipelineV1 {
     ) -> Result<BTreeMap<String, DivergenceV1>, PipelineError> {
         let mut divergent = BTreeMap::new();
         for (part, part_receipt) in &receipt.parts {
-            let baseline = entry.baseline.get(part).copied().unwrap_or(0);
+            let baseline = entry.baseline.get(part).copied().ok_or_else(|| {
+                PipelineError::Invalid("baseline is missing a planned part".into())
+            })?;
             let delta = match part_receipt {
                 PartReceiptV1::Applied { amount } => *amount,
                 _ => 0,
@@ -999,6 +1165,7 @@ impl AdapterPipelineV1 {
                 .map_err(|error| PipelineError::Invalid(error.to_string()))?,
             facts: self.facts.clone(),
             last_known: self.last_known.clone(),
+            requirement_availability: self.requirement_availability.clone(),
             environment: self.environment.clone(),
             authority: self.authority.clone(),
             journal: self.journal.clone(),
@@ -1081,10 +1248,38 @@ impl AdapterPipelineV1 {
             resolver,
             facts: wire.facts,
             last_known: wire.last_known,
+            requirement_availability: wire.requirement_availability,
             environment,
             authority,
             journal,
+            validation_log: ValidationLogV1::default(),
         })
+    }
+}
+
+fn registration_code(error: &RegistrationError) -> ValidationErrorCodeV1 {
+    match error {
+        RegistrationError::UnsupportedSchema(_) => ValidationErrorCodeV1::UnsupportedSchema,
+        RegistrationError::Invalid(_) => ValidationErrorCodeV1::InvalidProtocolData,
+        RegistrationError::Protocol(fault) => protocol_code(fault),
+        RegistrationError::SaveMismatch => ValidationErrorCodeV1::SaveMismatch,
+        RegistrationError::EpochMismatch => ValidationErrorCodeV1::EpochMismatch,
+        RegistrationError::FutureDeclaration => ValidationErrorCodeV1::FutureDeclaration,
+        RegistrationError::UnknownAdapter(_) => ValidationErrorCodeV1::UnknownAdapter,
+        RegistrationError::ConflictingRedeclaration(_) => {
+            ValidationErrorCodeV1::ConflictingRedeclaration
+        }
+    }
+}
+
+fn protocol_code(fault: &AdapterFaultV1) -> ValidationErrorCodeV1 {
+    match fault {
+        AdapterFaultV1::UnsupportedSchema(_) => ValidationErrorCodeV1::UnsupportedSchema,
+        AdapterFaultV1::UnsupportedApiVersion(_) => ValidationErrorCodeV1::UnsupportedApiVersion,
+        AdapterFaultV1::UnsupportedProtocolVersion(_) => {
+            ValidationErrorCodeV1::UnsupportedProtocolVersion
+        }
+        _ => ValidationErrorCodeV1::InvalidProtocolData,
     }
 }
 

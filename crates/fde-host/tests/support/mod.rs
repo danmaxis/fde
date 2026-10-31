@@ -57,7 +57,6 @@ pub fn declaration(
             .iter()
             .map(|(name, capability)| ((*name).into(), capability.clone()))
             .collect(),
-        native_authoritative: BTreeSet::new(),
     }
 }
 
@@ -109,6 +108,8 @@ pub struct TestAdapter {
     next_receipt_sequence: u64,
     fault: VecDeque<AdapterFaultV1>,
     verify_override: Option<BTreeMap<String, i64>>,
+    omitted_observations: BTreeSet<String>,
+    verify_tick: Option<Tick>,
     observations: VecDeque<Observation>,
     next_sequence: BTreeMap<String, u64>,
 }
@@ -127,6 +128,8 @@ impl TestAdapter {
             next_receipt_sequence: 1,
             fault: VecDeque::new(),
             verify_override: None,
+            omitted_observations: BTreeSet::new(),
+            verify_tick: None,
             observations: VecDeque::new(),
             next_sequence: BTreeMap::new(),
         }
@@ -134,11 +137,6 @@ impl TestAdapter {
 
     pub fn with_counter(mut self, key: &str, scaled: i64) -> Self {
         self.counters.insert(key.into(), scaled);
-        self
-    }
-
-    pub fn with_native_authority(mut self, effect: &str) -> Self {
-        self.declaration.native_authoritative.insert(effect.into());
         self
     }
 
@@ -174,6 +172,16 @@ impl TestAdapter {
     /// protocol, so the host-side verification must notice the divergence.
     pub fn override_next_verification(&mut self, counters: BTreeMap<String, i64>) {
         self.verify_override = Some(counters);
+    }
+
+    /// Simulates an adapter that omits a counter from its pre-state observation.
+    pub fn omit_observation(&mut self, key: &str) {
+        self.omitted_observations.insert(key.into());
+    }
+
+    /// Reports verification at a different tick than the application receipt.
+    pub fn override_verification_tick(&mut self, tick: Tick) {
+        self.verify_tick = Some(tick);
     }
 
     pub fn advance_to(&mut self, tick: Tick) {
@@ -250,6 +258,7 @@ impl AdapterEndpointV1 for TestAdapter {
     fn observe(&self, keys: &[String]) -> Result<BTreeMap<String, i64>, AdapterFaultV1> {
         Ok(keys
             .iter()
+            .filter(|key| !self.omitted_observations.contains(*key))
             .map(|key| (key.clone(), self.counter(key)))
             .collect())
     }
@@ -341,7 +350,7 @@ impl AdapterEndpointV1 for TestAdapter {
             effect_id: receipt.effect_id.clone(),
             plan_digest: receipt.plan_digest.clone(),
             receipt_sequence: receipt.receipt_sequence,
-            observed_at: self.tick,
+            observed_at: self.verify_tick.unwrap_or(self.tick),
             counters: counters
                 .into_iter()
                 .map(|(key, scaled)| {

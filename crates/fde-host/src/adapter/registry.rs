@@ -196,7 +196,6 @@ mod tests {
             },
             declared_at: Tick::new(1),
             capabilities: BTreeMap::from([("adjust_budget".into(), Capability::Supported)]),
-            native_authoritative: Default::default(),
         }
     }
 

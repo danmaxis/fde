@@ -6,7 +6,7 @@
 //! instead of being silently summed. Confirmed native effects are credited by
 //! stable `effect_id`, so a redelivered confirmation cannot double-count either.
 use fde_environment_api::{Availability, EnvironmentSnapshot};
-use fde_types::{OrganizationId, Quantity, ResourceId};
+use fde_types::{OrganizationId, Quantity, ResourceId, Tick};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -21,12 +21,22 @@ pub enum NativeSourceStateV1 {
     TemporarilyUnavailable,
 }
 
+/// A delta the host credited for a confirmed native effect, with the tick at
+/// which it was confirmed. A fresh authoritative observation at or after that
+/// tick already includes the delta, so the credit must not be added again.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeCreditV1 {
+    pub delta: i64,
+    pub confirmed_at: Tick,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NativeSourceV1 {
     pub state: NativeSourceStateV1,
     /// Deltas already credited, keyed by the stable effect id that confirmed them.
-    pub confirmed: BTreeMap<String, i64>,
+    pub confirmed: BTreeMap<String, NativeCreditV1>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -63,6 +73,11 @@ impl NativeAuthorityV1 {
 
     /// Absorbs the latest validated stock observations. Repeated identical
     /// observations replace state rather than accumulating production.
+    ///
+    /// A `Known` observation taken at or after the tick that confirmed a credit
+    /// already contains that delta, so the credit is retired instead of being
+    /// added a second time. An older observation cannot prove absorption and
+    /// leaves the credit in place.
     pub fn observe(&mut self, snapshot: &EnvironmentSnapshot) {
         let Some(stocks) = &snapshot.stock_observations else {
             return;
@@ -88,6 +103,12 @@ impl NativeAuthorityV1 {
                         confirmed: BTreeMap::new(),
                     });
                 entry.state = state;
+                if let Availability::Known { provenance, .. } = availability {
+                    let observed_at = provenance.observed_at;
+                    entry
+                        .confirmed
+                        .retain(|_, credit| credit.confirmed_at > observed_at);
+                }
             }
         }
     }
@@ -106,8 +127,8 @@ impl NativeAuthorityV1 {
             return None;
         };
         let mut scaled = quantity.scaled();
-        for delta in source.confirmed.values() {
-            scaled = scaled.checked_add(*delta)?;
+        for credit in source.confirmed.values() {
+            scaled = scaled.checked_add(credit.delta)?;
         }
         Quantity::from_scaled(scaled)
     }
@@ -115,7 +136,7 @@ impl NativeAuthorityV1 {
     pub fn confirmed_delta(&self, organization: OrganizationId, resource: ResourceId) -> i64 {
         self.sources
             .get(&key(organization, resource))
-            .map(|source| source.confirmed.values().copied().sum())
+            .map(|source| source.confirmed.values().map(|credit| credit.delta).sum())
             .unwrap_or(0)
     }
 
@@ -163,21 +184,23 @@ impl NativeAuthorityV1 {
             .and_then(|scaled| Quantity::from_scaled(*scaled))
     }
 
-    /// Credits a verified native delta exactly once per effect id.
+    /// Credits a verified native delta exactly once per effect id, recording the
+    /// confirmation tick so a later authoritative observation can absorb it.
     pub fn credit_confirmed_effect(
         &mut self,
         effect_id: &str,
         organization: OrganizationId,
         resource: ResourceId,
         delta_scaled: i64,
+        confirmed_at: Tick,
     ) -> Result<i64, NativeAuthorityError> {
         let source = self
             .sources
             .get_mut(&key(organization, resource))
             .ok_or(NativeAuthorityError::UnknownSource)?;
         if let Some(existing) = source.confirmed.get(effect_id) {
-            if *existing == delta_scaled {
-                return Ok(*existing);
+            if existing.delta == delta_scaled {
+                return Ok(existing.delta);
             }
             return Err(NativeAuthorityError::ConflictingCredit);
         }
@@ -192,9 +215,9 @@ impl NativeAuthorityV1 {
             });
         };
         let mut scaled = quantity.scaled();
-        for delta in source.confirmed.values() {
+        for credit in source.confirmed.values() {
             scaled = scaled
-                .checked_add(*delta)
+                .checked_add(credit.delta)
                 .ok_or(NativeAuthorityError::Overflow)?;
         }
         let next = scaled
@@ -203,7 +226,13 @@ impl NativeAuthorityV1 {
         if next < 0 {
             return Err(NativeAuthorityError::Overflow);
         }
-        source.confirmed.insert(effect_id.into(), delta_scaled);
+        source.confirmed.insert(
+            effect_id.into(),
+            NativeCreditV1 {
+                delta: delta_scaled,
+                confirmed_at,
+            },
+        );
         Ok(delta_scaled)
     }
 
