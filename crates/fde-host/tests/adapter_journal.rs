@@ -284,6 +284,73 @@ fn crash_before_the_applied_record_is_absorbed_by_adapter_idempotency() {
 }
 
 #[test]
+fn multi_adapter_resume_recovers_each_effect_through_its_own_adapter() {
+    let mut pipeline = fresh_pipeline();
+    let mut lab = TestAdapter::new(
+        identity("lab", &save()),
+        &[("adjust_budget", Capability::Supported)],
+    )
+    .with_counter("fuel", 100);
+    let mut workshop = TestAdapter::new(
+        identity("workshop", &save()),
+        &[("adjust_budget", Capability::Supported)],
+    )
+    .with_counter("fuel", 100);
+    pipeline.register_adapter(lab.declaration()).unwrap();
+    pipeline.register_adapter(workshop.declaration()).unwrap();
+    pipeline
+        .plan_and_request(
+            &mut lab,
+            intent(
+                "fx-lab",
+                "adjust_budget",
+                "store:lab",
+                &[("fuel", "l", -10)],
+            ),
+        )
+        .unwrap();
+    pipeline
+        .plan_and_request(
+            &mut workshop,
+            intent(
+                "fx-workshop",
+                "adjust_budget",
+                "store:workshop",
+                &[("fuel", "l", -20)],
+            ),
+        )
+        .unwrap();
+
+    let exported = pipeline.to_json().unwrap();
+    drop(pipeline);
+    let mut resumed = AdapterPipelineV1::from_json(&exported, Tick::new(4)).unwrap();
+
+    // Resuming the journal through one adapter must not abort on the other
+    // adapter's pending effect.
+    let lab_report = resumed
+        .resume(&mut lab)
+        .expect("a foreign pending effect must not abort this adapter's resume");
+    assert_eq!(lab_report.resolutions.len(), 1);
+    assert_eq!(lab_report.confirmations, 1);
+    assert_eq!(lab.counter("fuel"), 90);
+    assert_eq!(workshop.counter("fuel"), 100);
+    assert!(matches!(
+        resumed.journal().entry("fx-workshop").unwrap().state,
+        JournalStateV1::Requested { .. }
+    ));
+
+    // The multi-adapter entry point routes each remaining effect to its owner.
+    let mut adapters: [&mut dyn AdapterEndpointV1; 2] = [&mut lab, &mut workshop];
+    let report = resumed.resume_all(&mut adapters).unwrap();
+    assert_eq!(report.confirmations, 1);
+    assert_eq!(workshop.counter("fuel"), 80);
+    assert!(matches!(
+        resumed.journal().entry("fx-workshop").unwrap().state,
+        JournalStateV1::Confirmed { .. }
+    ));
+}
+
+#[test]
 fn divergent_or_forged_confirmation_is_recorded_without_reapplying() {
     let mut adapter = TestAdapter::new(
         identity("lab", &save()),
@@ -373,12 +440,19 @@ fn journal_ingress_rejects_forgery_duplicates_and_foreign_saves() {
     )
     .with_counter("fuel", 100);
     let mut pipeline = registered(&mut adapter);
-    pipeline
-        .submit_effect(
-            &mut adapter,
-            intent("fx-1", "adjust_budget", "store", &[("fuel", "l", -10)]),
-        )
-        .unwrap();
+    for (effect_id, amount) in [("fx-1", -10_i64), ("fx-2", -5)] {
+        pipeline
+            .submit_effect(
+                &mut adapter,
+                intent(
+                    effect_id,
+                    "adjust_budget",
+                    "store",
+                    &[("fuel", "l", amount)],
+                ),
+            )
+            .unwrap();
+    }
     let exported = pipeline.journal().to_json().unwrap();
 
     assert_eq!(
@@ -402,18 +476,217 @@ fn journal_ingress_rejects_forgery_duplicates_and_foreign_saves() {
         Err(JournalError::Invalid(_))
     ));
 
+    // A real duplicate: the second entry repeats the first entry's sequence.
     let mut duplicate_sequence: serde_json::Value = serde_json::from_str(&exported).unwrap();
-    duplicate_sequence["entries"]["fx-1"]["sequence"] = serde_json::Value::from(0);
-    assert!(matches!(
-        EffectJournalV1::from_json(&duplicate_sequence.to_string(), save(), Tick::new(4)),
-        Err(JournalError::Invalid(_))
-    ));
+    duplicate_sequence["entries"]["fx-2"]["sequence"] = serde_json::Value::from(1);
+    assert!(
+        matches!(
+            EffectJournalV1::from_json(&duplicate_sequence.to_string(), save(), Tick::new(4)),
+            Err(JournalError::Invalid(message)) if message.contains("duplicate journal sequence")
+        ),
+        "two entries may not share one journal sequence"
+    );
 
-    let mut bad_schema: serde_json::Value = serde_json::from_str(&exported).unwrap();
-    bad_schema["schema_version"] = serde_json::Value::from(2);
+    // Schema 1 predates the owning adapter id and is refused with a typed error.
+    let mut old_schema: serde_json::Value = serde_json::from_str(&exported).unwrap();
+    old_schema["schema_version"] = serde_json::Value::from(1);
     assert_eq!(
-        EffectJournalV1::from_json(&bad_schema.to_string(), save(), Tick::new(4)),
-        Err(JournalError::UnsupportedSchema(2))
+        EffectJournalV1::from_json(&old_schema.to_string(), save(), Tick::new(4)),
+        Err(JournalError::UnsupportedSchema(1))
+    );
+    let mut future_schema: serde_json::Value = serde_json::from_str(&exported).unwrap();
+    future_schema["schema_version"] = serde_json::Value::from(3);
+    assert_eq!(
+        EffectJournalV1::from_json(&future_schema.to_string(), save(), Tick::new(4)),
+        Err(JournalError::UnsupportedSchema(3))
+    );
+}
+
+#[test]
+fn journal_ingress_rederives_persisted_verification_and_receipts() {
+    let mut adapter = TestAdapter::new(
+        identity("lab", &save()),
+        &[("adjust_budget", Capability::Supported)],
+    )
+    .with_counter("patrol_slots", 10);
+    let mut pipeline = registered(&mut adapter);
+    pipeline
+        .submit_effect(
+            &mut adapter,
+            intent(
+                "fx-confirmed",
+                "adjust_budget",
+                "store",
+                &[("patrol_slots", "slots", -3)],
+            ),
+        )
+        .unwrap();
+    // The counter is now 7, so this request can only be deferred. The journal
+    // keeps the optional receipt for the attempted application.
+    let deferred = pipeline
+        .submit_effect(
+            &mut adapter,
+            intent(
+                "fx-deferred",
+                "adjust_budget",
+                "store",
+                &[("patrol_slots", "slots", -50)],
+            ),
+        )
+        .unwrap();
+    assert!(matches!(deferred, EffectResolutionV1::Deferred { .. }));
+    let exported = pipeline.journal().to_json().unwrap();
+    assert!(
+        EffectJournalV1::from_json(&exported, save(), Tick::new(4)).is_ok(),
+        "the untampered journal still reloads"
+    );
+
+    // The host computed baseline 10 + delta -3 == 7. A forged 999 must not reload
+    // as a valid confirmation.
+    let mut forged_counters: serde_json::Value = serde_json::from_str(&exported).unwrap();
+    forged_counters["entries"]["fx-confirmed"]["state"]["verification"]["counters"]["patrol_slots"]
+        ["observed_scaled"] = serde_json::Value::from(999);
+    assert!(
+        matches!(
+            EffectJournalV1::from_json(&forged_counters.to_string(), save(), Tick::new(4)),
+            Err(JournalError::Invalid(message)) if message.contains("diverg")
+        ),
+        "a persisted confirmation whose counters do not re-derive from the baseline is refused"
+    );
+
+    // The optional receipt on a deferred entry is validated too, not ignored.
+    let mut forged_receipt: serde_json::Value = serde_json::from_str(&exported).unwrap();
+    forged_receipt["entries"]["fx-deferred"]["state"]["receipt"]["idempotency_key"] =
+        serde_json::Value::from("foreign:key");
+    assert!(
+        EffectJournalV1::from_json(&forged_receipt.to_string(), save(), Tick::new(4)).is_err(),
+        "a deferred receipt that does not belong to the intent is refused"
+    );
+}
+
+#[test]
+fn journal_ingress_rejects_a_sequence_gap() {
+    let mut adapter = TestAdapter::new(
+        identity("lab", &save()),
+        &[("adjust_budget", Capability::Supported)],
+    )
+    .with_counter("fuel", 100);
+    let mut pipeline = registered(&mut adapter);
+    for (index, amount) in [-10_i64, -20].into_iter().enumerate() {
+        let request = intent(
+            &format!("fx-{index}"),
+            "adjust_budget",
+            "store",
+            &[("fuel", "l", amount)],
+        );
+        pipeline.submit_effect(&mut adapter, request).unwrap();
+    }
+    let exported = pipeline.journal().to_json().unwrap();
+
+    let mut gap: serde_json::Value = serde_json::from_str(&exported).unwrap();
+    gap["entries"]["fx-1"]["sequence"] = serde_json::Value::from(3);
+    gap["next_sequence"] = serde_json::Value::from(4);
+    assert!(
+        matches!(
+            EffectJournalV1::from_json(&gap.to_string(), save(), Tick::new(4)),
+            Err(JournalError::Invalid(message)) if message.contains("not contiguous")
+        ),
+        "a journal with sequences {{1,3}} must be refused, not silently accepted"
+    );
+}
+
+#[test]
+fn rejected_confirmation_never_leaves_an_unjournaled_native_credit() {
+    let mut pipeline = fresh_pipeline();
+    let organization = OrganizationId(1);
+    let resource = ResourceId(7);
+    pipeline
+        .accept_environment(EnvironmentSnapshot {
+            stock_observations: Some(BTreeMap::from([(
+                organization,
+                BTreeMap::from([(
+                    resource,
+                    Availability::Known {
+                        value: Quantity::from_scaled(10_000).unwrap(),
+                        provenance: provenance(0, 9),
+                    },
+                )]),
+            )])),
+            ..EnvironmentSnapshot::default()
+        })
+        .unwrap();
+    let mut adapter = TestAdapter::new(
+        identity("lab", &save()),
+        &[("produce_native", Capability::Supported)],
+    )
+    .with_counter("produced", 0);
+    pipeline.register_adapter(adapter.declaration()).unwrap();
+    // The receipt is applied at tick 0, but verification claims a later tick than
+    // the host tick. `record_confirmed` must reject that ordering.
+    adapter.override_verification_tick(Tick::new(9));
+    let mut request = intent(
+        "fx-native",
+        "produce_native",
+        "org:1",
+        &[("produced", "units", 2_000)],
+    );
+    request.native_stock = Some(NativeStockRefV1 {
+        organization,
+        resource,
+    });
+    assert!(matches!(
+        pipeline.submit_effect(&mut adapter, request),
+        Err(PipelineError::Journal(JournalError::Invalid(_)))
+    ));
+    assert_eq!(
+        pipeline.authority().confirmed_delta(organization, resource),
+        0,
+        "a rejected confirmation must not leave an unjournaled credit"
+    );
+    assert_eq!(
+        pipeline.authority().total(organization, resource),
+        Some(Quantity::from_scaled(10_000).unwrap())
+    );
+    assert_eq!(
+        pipeline.journal().entry("fx-native").unwrap().state.label(),
+        "applied",
+        "the journal stays applied and unconfirmed"
+    );
+}
+
+#[test]
+fn missing_baseline_part_is_invalid_not_a_known_zero() {
+    let mut adapter = TestAdapter::new(
+        identity("lab", &save()),
+        &[("adjust_budget", Capability::Supported)],
+    )
+    .with_counter("patrol_slots", 10);
+    adapter.omit_observation("patrol_slots");
+    let mut pipeline = registered(&mut adapter);
+    assert_eq!(
+        pipeline.submit_effect(
+            &mut adapter,
+            intent(
+                "fx-missing-baseline",
+                "adjust_budget",
+                "store",
+                &[("patrol_slots", "slots", -3)],
+            ),
+        ),
+        Err(PipelineError::Invalid(
+            "baseline is missing a planned part".into()
+        )),
+        "a missing baseline counter is unknown, never a known zero"
+    );
+    assert_eq!(
+        pipeline
+            .journal()
+            .entry("fx-missing-baseline")
+            .unwrap()
+            .state
+            .label(),
+        "applied",
+        "the effect remains applied and unconfirmed"
     );
 }
 
@@ -539,6 +812,83 @@ fn pt_05_native_production_is_never_counted_twice() {
         "redelivery must not credit the native delta twice"
     );
     assert_eq!(adapter.applications("fx-native"), 1);
+}
+
+#[test]
+fn confirmed_native_delta_is_absorbed_by_a_fresh_authoritative_observation() {
+    let mut pipeline = fresh_pipeline();
+    let organization = OrganizationId(1);
+    let resource = ResourceId(7);
+    let initial = EnvironmentSnapshot {
+        stock_observations: Some(BTreeMap::from([(
+            organization,
+            BTreeMap::from([(
+                resource,
+                Availability::Known {
+                    value: Quantity::from_scaled(10_000).unwrap(),
+                    provenance: provenance(0, 9),
+                },
+            )]),
+        )])),
+        ..EnvironmentSnapshot::default()
+    };
+    pipeline.accept_environment(initial).unwrap();
+
+    let mut adapter = TestAdapter::new(
+        identity("lab", &save()),
+        &[("produce_native", Capability::Supported)],
+    )
+    .with_counter("produced", 0);
+    pipeline.register_adapter(adapter.declaration()).unwrap();
+    let mut request = intent(
+        "fx-native",
+        "produce_native",
+        "org:1",
+        &[("produced", "units", 2_000)],
+    );
+    request.native_stock = Some(NativeStockRefV1 {
+        organization,
+        resource,
+    });
+    pipeline
+        .submit_effect(&mut adapter, request.clone())
+        .expect("the native production effect is confirmed");
+    assert_eq!(
+        pipeline.authority().total(organization, resource),
+        Some(Quantity::from_scaled(12_000).unwrap()),
+        "the game has not re-reported the stock yet, so the confirmed delta stands in"
+    );
+    assert_eq!(
+        pipeline.authority().confirmed_delta(organization, resource),
+        2_000
+    );
+
+    // The game now reports the post-effect stock itself. Its observation time is
+    // at or after the confirmation tick, so the credit is already included.
+    let refreshed = EnvironmentSnapshot {
+        stock_observations: Some(BTreeMap::from([(
+            organization,
+            BTreeMap::from([(
+                resource,
+                Availability::Known {
+                    value: Quantity::from_scaled(12_000).unwrap(),
+                    provenance: provenance(4, 20),
+                },
+            )]),
+        )])),
+        ..EnvironmentSnapshot::default()
+    };
+    pipeline.accept_environment(refreshed).unwrap();
+    assert_eq!(
+        pipeline.authority().total(organization, resource),
+        Some(Quantity::from_scaled(12_000).unwrap()),
+        "a fresh authoritative observation absorbs the confirmed delta instead of adding to it"
+    );
+    assert_eq!(
+        pipeline.authority().confirmed_delta(organization, resource),
+        0,
+        "the confirmed delta was retired once the game reported the stock"
+    );
 }
 
 #[test]

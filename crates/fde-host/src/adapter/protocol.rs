@@ -6,7 +6,7 @@
 use crate::{Capability, SaveIdentity};
 use fde_types::{OrganizationId, Quantity, ResourceId, Tick};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// Schema version of every struct in this module.
 pub const ADAPTER_PROTOCOL_SCHEMA_VERSION: u16 = 1;
@@ -93,8 +93,6 @@ pub struct CapabilityDeclarationV1 {
     pub identity: AdapterIdentityV1,
     pub declared_at: Tick,
     pub capabilities: BTreeMap<String, Capability>,
-    /// Effect or target names whose authoritative state belongs to the game.
-    pub native_authoritative: BTreeSet<String>,
 }
 
 impl CapabilityDeclarationV1 {
@@ -105,13 +103,6 @@ impl CapabilityDeclarationV1 {
         self.identity.validate()?;
         if self.capabilities.keys().any(|key| key.trim().is_empty()) {
             return Err(AdapterFaultV1::EmptyField("capability"));
-        }
-        if self
-            .native_authoritative
-            .iter()
-            .any(|name| name.trim().is_empty())
-        {
-            return Err(AdapterFaultV1::EmptyField("native_authoritative"));
         }
         Ok(())
     }
@@ -802,6 +793,31 @@ mod tests {
             availability_gate(&fde_environment_api::Availability::<Quantity>::Unsupported),
             RequirementGateV1::Reject { .. }
         ));
+    }
+
+    #[test]
+    fn capability_declaration_carries_no_unused_native_authority_field() {
+        let declaration = CapabilityDeclarationV1 {
+            schema_version: ADAPTER_PROTOCOL_SCHEMA_VERSION,
+            identity: AdapterIdentityV1 {
+                schema_version: ADAPTER_PROTOCOL_SCHEMA_VERSION,
+                adapter_id: "lab".into(),
+                api_version: ADAPTER_API_VERSION,
+                protocol_version: ADAPTER_PROTOCOL_VERSION,
+                content_version: 1,
+                save: AdapterSaveBindingV1 {
+                    save_id: "s".into(),
+                    epoch: "e".into(),
+                },
+            },
+            declared_at: Tick::ZERO,
+            capabilities: BTreeMap::from([("adjust_budget".into(), Capability::Supported)]),
+        };
+        let wire = serde_json::to_value(&declaration).unwrap();
+        assert!(
+            wire.get("native_authoritative").is_none(),
+            "the v1 declaration must not carry an unread native-authority claim"
+        );
     }
 
     #[test]

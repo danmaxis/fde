@@ -13,6 +13,7 @@ use fde_host::adapter::protocol::{
     AdapterFaultV1, EffectCauseV1, EffectScopeV1, RequirementGateV1, RequirementRefV1,
 };
 use fde_host::adapter::registry::RegistrationError;
+use fde_host::adapter::validation_log::ValidationErrorCodeV1;
 use fde_host::{Capability, Observation, ObservationKey, ObservationKind};
 use fde_types::{Quantity, Tick};
 use std::collections::{BTreeMap, BTreeSet};
@@ -23,7 +24,7 @@ fn fresh_pipeline() -> AdapterPipelineV1 {
 }
 
 #[test]
-fn pt_01_pipeline_requires_no_environment_provider_and_mints_nothing() {
+fn pipeline_requires_no_environment_provider_and_mints_nothing() {
     let pipeline = fresh_pipeline();
     let inputs = pipeline.canonical_inputs();
     assert!(inputs.facts.is_empty());
@@ -169,6 +170,117 @@ fn pt_04_partial_environment_states_are_gated_distinctly() {
         ),
         "expired known values become stale, never unknown and never zero"
     );
+
+    // The same five availability states must gate a real effect submission, not
+    // only a helper. `Unsupported` rejects and `TemporarilyUnavailable` defers on
+    // the production path.
+    let mut pipeline = fresh_pipeline();
+    let mut adapter = TestAdapter::new(
+        identity("lab", &save()),
+        &[("adjust_budget", Capability::Supported)],
+    )
+    .with_counter("fuel", 10);
+    pipeline.register_adapter(adapter.declaration()).unwrap();
+    let required = |effect_id: &str| {
+        let mut request = intent(
+            effect_id,
+            "adjust_budget",
+            "native_group:guard",
+            &[("fuel", "l", -1)],
+        );
+        request.requirement = Some(RequirementRefV1 {
+            subject: "store:fuel".into(),
+            property: "available".into(),
+        });
+        request
+    };
+
+    pipeline
+        .set_requirement_availability(
+            "store:fuel",
+            "available",
+            Availability::<Quantity>::Unsupported,
+        )
+        .unwrap();
+    assert!(
+        matches!(
+            pipeline
+                .submit_effect(&mut adapter, required("fx-unsupported"))
+                .unwrap(),
+            EffectResolutionV1::Rejected { .. }
+        ),
+        "an unsupported requirement rejects through submit_effect"
+    );
+
+    pipeline
+        .set_requirement_availability(
+            "store:fuel",
+            "available",
+            Availability::<Quantity>::TemporarilyUnavailable,
+        )
+        .unwrap();
+    assert!(
+        matches!(
+            pipeline
+                .submit_effect(&mut adapter, required("fx-unavailable"))
+                .unwrap(),
+            EffectResolutionV1::Deferred { .. }
+        ),
+        "a temporarily unavailable requirement defers through submit_effect"
+    );
+
+    pipeline
+        .set_requirement_availability("store:fuel", "available", Availability::Unknown)
+        .unwrap();
+    assert!(matches!(
+        pipeline
+            .submit_effect(&mut adapter, required("fx-unknown"))
+            .unwrap(),
+        EffectResolutionV1::Deferred { .. }
+    ));
+
+    pipeline
+        .set_requirement_availability(
+            "store:fuel",
+            "available",
+            Availability::Stale {
+                last: Quantity::ZERO,
+                provenance: provenance(1, 2),
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        pipeline
+            .submit_effect(&mut adapter, required("fx-stale"))
+            .unwrap(),
+        EffectResolutionV1::Deferred { .. }
+    ));
+
+    pipeline
+        .set_requirement_availability(
+            "store:fuel",
+            "available",
+            Availability::Known {
+                value: Quantity::ZERO,
+                provenance: provenance(0, 9),
+            },
+        )
+        .unwrap();
+    assert!(
+        matches!(
+            pipeline
+                .submit_effect(&mut adapter, required("fx-known-zero"))
+                .unwrap(),
+            EffectResolutionV1::Confirmed { .. }
+        ),
+        "a known zero is a real supported value"
+    );
+    assert_eq!(
+        adapter.apply_calls(),
+        1,
+        "only the known-zero requirement ever reached the adapter"
+    );
+    assert_eq!(adapter.counter("fuel"), 9);
 }
 
 #[test]
@@ -253,11 +365,21 @@ fn pt_09_foreign_save_inputs_fail_without_mutating_state() {
     let mut foreign_journal: serde_json::Value = serde_json::from_str(&exported).unwrap();
     foreign_journal["journal"]["save"]["epoch"] = serde_json::Value::from("epoch-00");
     assert!(AdapterPipelineV1::from_json(&foreign_journal.to_string(), Tick::new(4)).is_err());
+    let mut old_pipeline: serde_json::Value = serde_json::from_str(&exported).unwrap();
+    old_pipeline["schema_version"] = serde_json::Value::from(1);
+    assert_eq!(
+        AdapterPipelineV1::from_json(&old_pipeline.to_string(), Tick::new(4)),
+        Err(PipelineError::UnsupportedSchema(1)),
+        "schema 1 has no owning adapter or credit tick and is refused explicitly"
+    );
     assert!(AdapterPipelineV1::from_json(&exported, Tick::new(4)).is_ok());
 }
 
+/// Read-only inspection of canonical inputs is inert. This is NOT PT-10: PT-10
+/// asks about opening maps and using zoom/filters in the UI, which lives outside
+/// this gate and remains an explicitly unresolved evidence gap.
 #[test]
-fn pt_10_read_only_inspection_is_inert() {
+fn read_only_pipeline_inspection_is_inert() {
     let mut pipeline = fresh_pipeline();
     let adapter = TestAdapter::new(
         identity("lab", &save()),
@@ -385,6 +507,35 @@ fn pt_12_unknown_protocol_versions_are_validated_errors_not_panics() {
             .unwrap()
             .contains("\"registrations\":{}")
     );
+
+    // PT-12 requires a validated error *and* a log. Every rejected declaration
+    // leaves one ordered, typed record, and none of them touched canonical state.
+    let log = pipeline.validation_log();
+    assert_eq!(log.len(), 3);
+    assert_eq!(
+        log.records()
+            .iter()
+            .map(|record| record.code)
+            .collect::<Vec<_>>(),
+        vec![
+            ValidationErrorCodeV1::UnsupportedProtocolVersion,
+            ValidationErrorCodeV1::UnsupportedApiVersion,
+            ValidationErrorCodeV1::UnsupportedSchema,
+        ]
+    );
+    assert_eq!(
+        log.records()
+            .iter()
+            .map(|record| record.sequence)
+            .collect::<Vec<_>>(),
+        vec![1, 2, 3]
+    );
+    assert!(
+        log.records()
+            .iter()
+            .all(|record| record.subject.as_deref() == Some("lab"))
+    );
+    assert!(log.records()[0].detail.contains('2'));
 }
 
 #[test]
@@ -445,22 +596,53 @@ fn adapter_object_identity_must_match_its_registration() {
 
 #[test]
 fn host_precedence_and_tie_breaks_are_reused_for_canonical_inputs() {
-    let mut policy = PipelinePolicyV1::reference();
-    policy.world.source_priority = BTreeMap::from([("game".into(), 0), ("mod".into(), 1)]);
-    let mut pipeline = AdapterPipelineV1::new(save(), policy, Tick::new(4)).unwrap();
     let strong = observation("g", "game", 1, "npc:captain", "health", 10);
     let weak = observation("m", "mod", 1, "npc:captain", "health", 1);
-    pipeline
+
+    let mut game_first_policy = PipelinePolicyV1::reference();
+    game_first_policy.world.source_priority =
+        BTreeMap::from([("game".into(), 0), ("mod".into(), 1)]);
+    let mut game_first = AdapterPipelineV1::new(save(), game_first_policy, Tick::new(4)).unwrap();
+    game_first
         .accept_observations(&[weak.clone(), strong.clone()])
         .unwrap();
-    let forward = pipeline.canonical_inputs_json().unwrap();
-    assert!(forward.contains("\"source\":\"game\""));
+    let game_inputs = game_first.canonical_inputs();
+    assert_eq!(game_inputs.facts.len(), 1);
+    assert_eq!(game_inputs.facts[0].observation.source, "game");
+    assert_eq!(
+        game_inputs.facts[0].observation.value,
+        serde_json::json!(10)
+    );
 
-    let mut reversed_policy = PipelinePolicyV1::reference();
-    reversed_policy.world.source_priority = BTreeMap::from([("game".into(), 0), ("mod".into(), 1)]);
-    let mut reversed = AdapterPipelineV1::new(save(), reversed_policy, Tick::new(4)).unwrap();
-    reversed.accept_observations(&[strong, weak]).unwrap();
-    assert_eq!(reversed.canonical_inputs_json().unwrap(), forward);
+    // The same observations under the opposite world precedence must select the
+    // other source: precedence is genuinely reused, not hard-coded.
+    let mut mod_first_policy = PipelinePolicyV1::reference();
+    mod_first_policy.world.source_priority =
+        BTreeMap::from([("game".into(), 1), ("mod".into(), 0)]);
+    let mut mod_first = AdapterPipelineV1::new(save(), mod_first_policy, Tick::new(4)).unwrap();
+    mod_first
+        .accept_observations(&[strong.clone(), weak.clone()])
+        .unwrap();
+    let mod_inputs = mod_first.canonical_inputs();
+    assert_eq!(mod_inputs.facts.len(), 1);
+    assert_eq!(mod_inputs.facts[0].observation.source, "mod");
+    assert_eq!(mod_inputs.facts[0].observation.value, serde_json::json!(1));
+    assert_ne!(
+        mod_inputs.facts, game_inputs.facts,
+        "a different source_priority must change the winning source"
+    );
+
+    // Ingestion order never changes the winner within a policy.
+    let mut reordered =
+        AdapterPipelineV1::new(save(), game_first_policy_for_test(), Tick::new(4)).unwrap();
+    reordered.accept_observations(&[strong, weak]).unwrap();
+    assert_eq!(reordered.canonical_inputs().facts, game_inputs.facts);
+}
+
+fn game_first_policy_for_test() -> PipelinePolicyV1 {
+    let mut policy = PipelinePolicyV1::reference();
+    policy.world.source_priority = BTreeMap::from([("game".into(), 0), ("mod".into(), 1)]);
+    policy
 }
 
 #[test]

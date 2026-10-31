@@ -12,7 +12,7 @@ use fde_host::adapter::protocol::{
 };
 use fde_host::{Capability, Observation, ObservationKind, SaveIdentity};
 use fde_types::Tick;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 
 struct ObservationScriptV1<'a> {
     source: &'a str,
@@ -71,7 +71,6 @@ impl FakeAdapterV1 {
             identity: identity.clone(),
             declared_at: tick,
             capabilities,
-            native_authoritative: BTreeSet::new(),
         };
         Self {
             identity,
@@ -110,10 +109,6 @@ impl FakeAdapterV1 {
         self.declaration
             .capabilities
             .insert(effect.into(), capability);
-    }
-
-    pub fn mark_native_authoritative(&mut self, effect: &str) {
-        self.declaration.native_authoritative.insert(effect.into());
     }
 
     pub fn seed_counter(&mut self, key: &str, scaled: i64) {
