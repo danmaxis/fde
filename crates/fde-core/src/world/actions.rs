@@ -81,6 +81,20 @@ pub struct BoundActionResult {
     pub transition: Option<ActionTransition>,
 }
 
+/// Exact touched-state evidence from one progressed pending action. Only the
+/// accounts named by that action's own ledger entries are carried, so callers
+/// never serialize the whole economy to diff one actor's settlement.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProgressedAction {
+    pub actor: PersonId,
+    pub outcome: ActionOutcome,
+    pub person_before: Individual,
+    pub person_after: Individual,
+    pub accounts_before: BTreeMap<AccountId, Account>,
+    pub accounts_after: BTreeMap<AccountId, Account>,
+    pub ledger: Vec<LedgerEntry>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(super) struct PendingAction {
     pub(super) intent: CostedIntent,
@@ -296,11 +310,18 @@ impl World {
     }
 
     pub(super) fn template(&self, id: u64) -> Result<&ActionTemplate, WorldError> {
-        self.actions
-            .templates
-            .iter()
-            .find(|template| template.action_id == id)
-            .ok_or(WorldError::InvalidBinding)
+        // Templates are a small validated configuration set with unique
+        // action IDs; the row counter keeps that boundedness observable.
+        let mut examined = 0;
+        for template in &self.actions.templates {
+            examined += 1;
+            if template.action_id == id {
+                crate::cost::record_template_rows(examined);
+                return Ok(template);
+            }
+        }
+        crate::cost::record_template_rows(examined);
+        Err(WorldError::InvalidBinding)
     }
 
     fn binding(&self, actor: PersonId, action: u64) -> Result<&ActionBinding, WorldError> {
@@ -315,6 +336,16 @@ impl World {
 
     fn actor_binding(&self, actor: PersonId) -> Result<&ActorBinding, WorldError> {
         self.actors.get(&actor).ok_or(WorldError::InvalidBinding)
+    }
+
+    /// Derived range view over [`World::bindings`]. `validate_actions` requires
+    /// those bindings to be strictly ordered by `(actor, action_id)`, so one
+    /// actor's configured actions are contiguous and never need a full scan.
+    fn bindings_for(&self, actor: PersonId) -> &[ActionBinding] {
+        let start = self.bindings.partition_point(|b| b.actor < actor);
+        let end = self.bindings.partition_point(|b| b.actor <= actor);
+        crate::cost::record_binding_rows((end - start) as u64);
+        &self.bindings[start..end]
     }
 
     fn check_binding(&self, binding: &ActionBinding) -> Result<(), WorldError> {
@@ -648,6 +679,7 @@ impl World {
         let mut committed = BTreeSet::new();
         let mut last_settlement = BTreeMap::new();
         let mut previous = 0;
+        crate::cost::record_receipt_rows(self.receipts.len() as u64);
         for receipt in &self.receipts {
             last_settlement
                 .entry(receipt.intent.actor)
@@ -974,11 +1006,7 @@ impl World {
             .decide_from_templates(self.tick, &[], &DecisionContext::default(), &self.decisions)
             .map_err(WorldError::People)?;
         let mut best = None;
-        for binding in self
-            .bindings
-            .iter()
-            .filter(|binding| binding.actor == actor)
-        {
+        for binding in self.bindings_for(actor) {
             let decision = match self.bound_action_decision(actor, binding.action_id, account) {
                 Ok(decision) => decision,
                 // World validation already checked structural bindings; this
@@ -1064,9 +1092,8 @@ impl World {
         decision.selected = None;
         decision.scores.clear();
         decision.rejected = self
-            .bindings
+            .bindings_for(actor)
             .iter()
-            .filter(|binding| binding.actor == actor)
             .map(|binding| RejectedCandidate {
                 action_id: binding.action_id,
                 reason: RejectionReason::KnownUnavailable,
@@ -1152,65 +1179,129 @@ impl World {
     }
 
     pub fn progress_action(&mut self, actor: PersonId) -> Result<ActionOutcome, WorldError> {
+        self.transaction(|candidate| candidate.progress_action_inner(actor))
+    }
+
+    /// Progress an ordered worklist of pending actions in one transaction.
+    ///
+    /// Each actor still observes the writes of the previous actor, exactly like
+    /// repeated [`World::progress_action`] calls, but the batch shares one
+    /// candidate World and one closing validation. The runtime worklist is
+    /// frozen before decisions, so its actors never interact through selection;
+    /// batching therefore preserves both settlement order and rollback.
+    pub fn progress_actions(
+        &mut self,
+        actors: &[PersonId],
+    ) -> Result<Vec<ProgressedAction>, WorldError> {
+        if actors.windows(2).any(|pair| pair[0] >= pair[1]) {
+            return Err(WorldError::InvalidConfiguration);
+        }
         self.transaction(|candidate| {
-            let pending = candidate
-                .pending
-                .get(&actor)
-                .ok_or(WorldError::MissingPendingAction)?
-                .clone();
-            if pending.suspended {
-                return Err(WorldError::Busy);
+            let mut results = Vec::with_capacity(actors.len());
+            for &actor in actors {
+                let person_before = candidate.people.get(&actor).cloned();
+                let accounts_before_all = candidate.economy.accounts.clone();
+                let ledger_start = candidate.economy.ledger.len();
+                let outcome = candidate.progress_action_inner(actor)?;
+                let person_before = person_before.ok_or(WorldError::MissingPerson(actor))?;
+                let ledger = candidate.economy.ledger[ledger_start..].to_vec();
+                // Every account mutation during progress is a ledger movement;
+                // the entries name the exact accounts the caller must diff.
+                let touched: BTreeSet<AccountId> = ledger
+                    .iter()
+                    .flat_map(|entry| entry.from.into_iter().chain(entry.to))
+                    .collect();
+                let accounts_before = touched
+                    .iter()
+                    .filter_map(|id| accounts_before_all.get(id).cloned().map(|a| (*id, a)))
+                    .collect();
+                let accounts_after = touched
+                    .iter()
+                    .map(|id| {
+                        candidate
+                            .economy
+                            .account(*id)
+                            .cloned()
+                            .map(|account| (*id, account))
+                            .map_err(WorldError::Economy)
+                    })
+                    .collect::<Result<BTreeMap<_, _>, _>>()?;
+                results.push(ProgressedAction {
+                    actor,
+                    outcome,
+                    person_before,
+                    person_after: candidate
+                        .people
+                        .get(&actor)
+                        .cloned()
+                        .ok_or(WorldError::MissingPerson(actor))?,
+                    accounts_before,
+                    accounts_after,
+                    ledger,
+                });
             }
-            let account = candidate
-                .economy
-                .account(pending.account)
-                .map_err(WorldError::Economy)?;
-            match candidate.current_position(actor) {
-                Some(super::CurrentPosition::KnownAt(location))
-                    if account.location != Some(crate::economy::StockLocation(location.0)) =>
-                {
-                    return Err(WorldError::InvalidMovement);
-                }
-                Some(super::CurrentPosition::InTransit { .. }) => {
-                    return Err(WorldError::InvalidMovement);
-                }
-                Some(super::CurrentPosition::Unknown) if account.location.is_some() => {
-                    return Err(WorldError::InvalidMovement);
-                }
-                None => return Err(WorldError::MissingPerson(actor)),
-                _ => {}
-            }
-            let elapsed = candidate
-                .tick
-                .get()
-                .checked_sub(pending.progressed_at.get())
-                .ok_or(WorldError::RetrogradeTick)?;
-            if elapsed == 0 {
-                return Err(WorldError::Busy);
-            }
-            let ticks = elapsed.min(u64::from(pending.remaining)) as u32;
-            let progress = candidate
-                .people
-                .get_mut(&actor)
-                .ok_or(WorldError::MissingPerson(actor))?
-                .progress_activity(candidate.tick, ticks)
-                .map_err(WorldError::People)?;
-            if matches!(progress, ActivityProgress::Completed { .. }) {
-                candidate.complete_action(actor)
-            } else {
-                let state = candidate
-                    .pending
-                    .get_mut(&actor)
-                    .ok_or(WorldError::MissingPendingAction)?;
-                state.remaining -= ticks;
-                state.progressed_at = candidate.tick;
-                Ok(ActionOutcome {
-                    intent_id: pending.intent.intent_id,
-                    completed: false,
-                    transaction_id: None,
-                })
-            }
+            Ok(results)
         })
+    }
+
+    fn progress_action_inner(&mut self, actor: PersonId) -> Result<ActionOutcome, WorldError> {
+        let pending = self
+            .pending
+            .get(&actor)
+            .ok_or(WorldError::MissingPendingAction)?
+            .clone();
+        if pending.suspended {
+            return Err(WorldError::Busy);
+        }
+        let account = self
+            .economy
+            .account(pending.account)
+            .map_err(WorldError::Economy)?;
+        match self.current_position(actor) {
+            Some(super::CurrentPosition::KnownAt(location))
+                if account.location != Some(crate::economy::StockLocation(location.0)) =>
+            {
+                return Err(WorldError::InvalidMovement);
+            }
+            Some(super::CurrentPosition::InTransit { .. }) => {
+                return Err(WorldError::InvalidMovement);
+            }
+            Some(super::CurrentPosition::Unknown) if account.location.is_some() => {
+                return Err(WorldError::InvalidMovement);
+            }
+            None => return Err(WorldError::MissingPerson(actor)),
+            _ => {}
+        }
+        let elapsed = self
+            .tick
+            .get()
+            .checked_sub(pending.progressed_at.get())
+            .ok_or(WorldError::RetrogradeTick)?;
+        if elapsed == 0 {
+            return Err(WorldError::Busy);
+        }
+        let ticks = elapsed.min(u64::from(pending.remaining)) as u32;
+        let progress = self
+            .people
+            .get_mut(&actor)
+            .ok_or(WorldError::MissingPerson(actor))?
+            .progress_activity(self.tick, ticks)
+            .map_err(WorldError::People)?;
+        if matches!(progress, ActivityProgress::Completed { .. }) {
+            self.complete_action(actor)
+        } else {
+            let state = self
+                .pending
+                .get_mut(&actor)
+                .ok_or(WorldError::MissingPendingAction)?;
+            state.remaining -= ticks;
+            state.progressed_at = self.tick;
+            Ok(ActionOutcome {
+                intent_id: pending.intent.intent_id,
+                completed: false,
+                transaction_id: None,
+            })
+        }
     }
 
     /// Reconcile a status transition already applied to the person in this
