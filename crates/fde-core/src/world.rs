@@ -41,8 +41,8 @@ mod social;
 mod split;
 use actions::PendingAction;
 pub use actions::{
-    ActionBinding, ActionOutcome, ActionTransition, ActorBinding, BoundActionResult, Provision,
-    SettlementReceipt,
+    ActionBinding, ActionOutcome, ActionTransition, ActorBinding, BoundActionResult,
+    ProgressedAction, Provision, SettlementReceipt,
 };
 use capacity::CapacityStore;
 pub use capacity::{CapacityPoolInput, CapacityReceipt};
@@ -551,6 +551,7 @@ impl<'de> Deserialize<'de> for World {
                 .and_modify(|tick| *tick = (*tick).max(receipt.settled_at))
                 .or_insert(receipt.settled_at);
         }
+        crate::cost::record_index_rebuild();
         world.validate().map_err(serde::de::Error::custom)?;
         world.service_history_validated = true;
         Ok(world)
@@ -657,6 +658,7 @@ impl World {
     }
 
     pub fn validate(&self) -> Result<(), WorldError> {
+        crate::cost::record_validation();
         if self.schema_version != Self::SCHEMA_VERSION || self.rules_revision == 0 {
             return Err(WorldError::InvalidConfiguration);
         }
@@ -971,7 +973,13 @@ impl World {
         &mut self,
         apply: impl FnOnce(&mut Self) -> Result<R, WorldError>,
     ) -> Result<R, WorldError> {
-        self.validate()?;
+        // A World is always published in a validated state: constructors,
+        // deserialization and every transactional mutation validate the
+        // candidate before assignment. The input pass therefore only repeated
+        // the previous boundary's full scan, so the single full validation is
+        // kept on the candidate immediately before publication.
+        crate::cost::record_transaction();
+        crate::cost::record_world_clone();
         let mut candidate = self.clone();
         let result = apply(&mut candidate)?;
         candidate.refresh_resources()?;
@@ -982,14 +990,19 @@ impl World {
 
     /// Advance the canonical clock monotonically. Candidate validation precedes
     /// assignment so rejected operations cannot partially mutate the World.
+    ///
+    /// The clock is a scalar, so the rejected case restores it in place instead
+    /// of cloning the whole World and its history just to change one integer.
     pub fn set_tick(&mut self, tick: Tick) -> Result<(), WorldError> {
         if tick < self.tick {
             return Err(WorldError::RetrogradeTick);
         }
-        let mut candidate = self.clone();
-        candidate.tick = tick;
-        candidate.validate()?;
-        *self = candidate;
+        let previous = self.tick;
+        self.tick = tick;
+        if let Err(error) = self.validate() {
+            self.tick = previous;
+            return Err(error);
+        }
         Ok(())
     }
 }
