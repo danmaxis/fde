@@ -48,6 +48,36 @@
         "state_hash": "31ee305401fe52ed0a1805d81bd6320d119748441ac984435e758cc226fd59bc",
         "events": 2160
       }
+    },
+    {
+      "scenario": {
+        "seed": 42011,
+        "population": 30,
+        "ticks": 24,
+        "kind": "fuel_shortage"
+      },
+      "expected": {
+        "stdout_sha256": "73b1e9a3c5898b2b02a996c09daa800203aaa83ffea31c4ec50da805825247cf",
+        "snapshot_sha256": "adf04a225d939d22b684c8af1e6f9778914fd90aaf60b0ee2192a8d98009913b",
+        "input_log_sha256": "71a03d6458e6ec9167099ee681539e04585ed58a6916d38b4ebdbe6c142d7faa",
+        "state_hash": "77c202cf3dd0c76855501da35cb59a3b378de52494e4d3a9947a52989eb791ae",
+        "events": 2190
+      }
+    },
+    {
+      "scenario": {
+        "seed": 42011,
+        "population": 30,
+        "ticks": 24,
+        "kind": "fde15"
+      },
+      "expected": {
+        "stdout_sha256": "02901e03e3b85c07782c3fc1b4423c64399b3c7632efe560aa0ae8ad01b92909",
+        "snapshot_sha256": "8b1be18771f6cd7ca109483fde02c9fd8fb43d01a55b88b02194f65d64938efc",
+        "input_log_sha256": "7582d210403cb217a16e2b10ddde17e408b06eb301702066d464b327e0036c28",
+        "state_hash": "6dfce6539589c90371b844679ebd475c86831836769ab4463b4c030803b7361e",
+        "events": 2193
+      }
     }
   ]
 }
