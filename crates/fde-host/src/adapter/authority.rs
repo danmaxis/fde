@@ -5,6 +5,27 @@
 //! stock observations is authoritative, so FDE production against it is refused
 //! instead of being silently summed. Confirmed native effects are credited by
 //! stable `effect_id`, so a redelivered confirmation cannot double-count either.
+//!
+//! # Baseline semantics
+//!
+//! A pre-effect baseline is the authoritative quantity at the last moment before
+//! the effect may have mutated the game. A fresh `Known` report and an expired
+//! `Stale { last }` report both carry that quantity; only states with no quantity
+//! at all (`Absent`, `Unknown`, `Unsupported`, `TemporarilyUnavailable`) cannot
+//! serve as a baseline, and a native intent against such a source is refused
+//! before application rather than applied and reconciled later.
+//!
+//! # Deferral baseline trade-off (N-08)
+//!
+//! The baseline is captured once, at the first dispatch attempt, and is not
+//! refreshed on later attempts. A failed attempt that did **not** mutate the game
+//! therefore locks the baseline to the failed attempt: if the game reports an
+//! unrelated change before the retry applies, the retry can absorb a delta the
+//! game never received (the reported total stays at the game's old quantity until
+//! the next authoritative report, which self-heals it). Refreshing the baseline on
+//! every attempt is the worse error: when the failed attempt *did* mutate the game,
+//! the refreshed baseline already contains the delta and crediting it again would
+//! double count permanently. The one-shot baseline is the conservative choice.
 use fde_environment_api::{Availability, EnvironmentSnapshot};
 use fde_types::{OrganizationId, Quantity, ResourceId, Tick};
 use serde::{Deserialize, Serialize};
@@ -56,7 +77,10 @@ pub enum NativeAuthorityError {
     UnknownSource,
     UnsupportedSource,
     TemporarilyUnavailable,
-    StaleSource,
+    /// A native intent needs an authoritative pre-effect quantity and the host has
+    /// never observed one (or observed a state that carries no quantity). The host
+    /// must observe the stock before the effect may be applied.
+    NativeBaselineUnknown,
     ConflictingCredit,
     Overflow,
 }
@@ -135,15 +159,19 @@ impl NativeAuthorityV1 {
         }
     }
 
-    /// The authoritative quantity currently held for a source, if it is `Known`.
-    /// `None` is not zero.
-    pub fn known_quantity(
+    /// Quantity usable as a pre-effect baseline. A fresh `Known` report and an
+    /// expired `Stale { last }` report both carry the last authoritative quantity,
+    /// exactly as [`Self::observe`] treats `Stale.last` as the reported quantity.
+    /// States that carry no quantity at all return `None`; `None` is not zero and a
+    /// native intent against it must be refused before application.
+    pub fn baseline_quantity(
         &self,
         organization: OrganizationId,
         resource: ResourceId,
     ) -> Option<i64> {
         match self.state(organization, resource) {
             NativeSourceStateV1::Known { quantity } => Some(quantity.scaled()),
+            NativeSourceStateV1::Stale { last } => Some(last.scaled()),
             _ => None,
         }
     }
@@ -168,11 +196,19 @@ impl NativeAuthorityV1 {
         Quantity::from_scaled(scaled)
     }
 
-    pub fn confirmed_delta(&self, organization: OrganizationId, resource: ResourceId) -> i64 {
-        self.sources
-            .get(&key(organization, resource))
-            .map(|source| source.confirmed.values().map(|credit| credit.delta).sum())
-            .unwrap_or(0)
+    /// Cumulative delta already credited for a source, or `None` if the credited
+    /// deltas cannot be summed. A persisted credit list is untrusted input, so this
+    /// accessor is checked exactly like [`Self::total`] and never wraps or panics.
+    pub fn confirmed_delta(
+        &self,
+        organization: OrganizationId,
+        resource: ResourceId,
+    ) -> Option<i64> {
+        let source = self.sources.get(&key(organization, resource))?;
+        source
+            .confirmed
+            .values()
+            .try_fold(0_i64, |total, credit| total.checked_add(credit.delta))
     }
 
     /// Credits FDE-only production. A native-authoritative source is refused so
@@ -221,6 +257,11 @@ impl NativeAuthorityV1 {
 
     /// Credits a verified native delta exactly once per effect id, recording the
     /// confirmation tick so a later authoritative observation can absorb it.
+    ///
+    /// A `Stale { last }` source is creditable for the same reason it is usable as a
+    /// baseline: its last authoritative quantity is what `observe` reports, and the
+    /// credit is retired by the same consistency rule once a fresh `Known` report
+    /// includes it. States with no quantity cannot be credited at all.
     pub fn credit_confirmed_effect(
         &mut self,
         effect_id: &str,
@@ -239,17 +280,18 @@ impl NativeAuthorityV1 {
             }
             return Err(NativeAuthorityError::ConflictingCredit);
         }
-        let NativeSourceStateV1::Known { quantity } = source.state else {
-            return Err(match source.state {
-                NativeSourceStateV1::Stale { .. } => NativeAuthorityError::StaleSource,
-                NativeSourceStateV1::Unsupported => NativeAuthorityError::UnsupportedSource,
-                NativeSourceStateV1::TemporarilyUnavailable => {
-                    NativeAuthorityError::TemporarilyUnavailable
-                }
-                _ => NativeAuthorityError::UnknownSource,
-            });
+        let quantity = match source.state {
+            NativeSourceStateV1::Known { quantity } => quantity.scaled(),
+            NativeSourceStateV1::Stale { last } => last.scaled(),
+            NativeSourceStateV1::Unsupported => {
+                return Err(NativeAuthorityError::UnsupportedSource);
+            }
+            NativeSourceStateV1::TemporarilyUnavailable => {
+                return Err(NativeAuthorityError::TemporarilyUnavailable);
+            }
+            _ => return Err(NativeAuthorityError::UnknownSource),
         };
-        let mut scaled = quantity.scaled();
+        let mut scaled = quantity;
         for credit in source.confirmed.values() {
             scaled = scaled
                 .checked_add(credit.delta)
@@ -289,6 +331,14 @@ impl NativeAuthorityV1 {
             {
                 return Err(NativeAuthorityError::Overflow);
             }
+            // The credited deltas are untrusted persisted input. The runtime can
+            // never produce a sum it cannot represent, so a document that cannot be
+            // summed is refused here instead of wrapping (or panicking) on read.
+            source
+                .confirmed
+                .values()
+                .try_fold(0_i64, |total, credit| total.checked_add(credit.delta))
+                .ok_or(NativeAuthorityError::Overflow)?;
         }
         Ok(())
     }
@@ -329,6 +379,58 @@ mod tests {
                 Quantity::from_scaled(10_000).unwrap()
             ),
             Err(NativeAuthorityError::NativeSourceAuthority)
+        );
+    }
+
+    /// PG1/PG2: the runtime never lets per-source credits overflow, but a
+    /// persisted document can carry any pair. Reading it must not panic.
+    fn overflowing_authority() -> NativeAuthorityV1 {
+        NativeAuthorityV1 {
+            sources: BTreeMap::from([(
+                "1:7".into(),
+                NativeSourceV1 {
+                    state: NativeSourceStateV1::Known {
+                        quantity: Quantity::ZERO,
+                    },
+                    confirmed: BTreeMap::from([
+                        (
+                            "a".into(),
+                            NativeCreditV1 {
+                                delta: 1 << 62,
+                                confirmed_at: Tick::ZERO,
+                            },
+                        ),
+                        (
+                            "b".into(),
+                            NativeCreditV1 {
+                                delta: 1 << 62,
+                                confirmed_at: Tick::ZERO,
+                            },
+                        ),
+                    ]),
+                },
+            )]),
+            synthetic: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn confirmed_delta_reports_an_overflow_instead_of_wrapping() {
+        let authority = overflowing_authority();
+        assert_eq!(
+            authority.confirmed_delta(OrganizationId(1), ResourceId(7)),
+            None,
+            "confirmed_delta must report the overflow instead of panicking"
+        );
+        assert_eq!(
+            authority.total(OrganizationId(1), ResourceId(7)),
+            None,
+            "the reported total is unavailable, never a wrapped value"
+        );
+        assert_eq!(
+            authority.validate(),
+            Err(NativeAuthorityError::Overflow),
+            "an unrepresentable credit sum is refused at ingress"
         );
     }
 

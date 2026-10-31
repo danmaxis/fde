@@ -107,8 +107,11 @@ pub struct JournalEntryV1 {
     /// pre-effect moment (the first dispatch attempt, or the request when it was
     /// never dispatched). Confirmation compares the currently held quantity
     /// against this baseline and the receipt delta: equal to `baseline + delta`
-    /// means the game's own state already includes the effect. `None` when the
-    /// host had no `Known` pre-effect quantity.
+    /// means the game's own state already includes the effect. A fresh `Known`
+    /// report and an expired `Stale.last` report both qualify. `None` means no
+    /// authoritative quantity was ever available; a native intent against such a
+    /// stock is refused before application, so a `None` baseline on a native entry
+    /// is not a runtime state.
     pub native_authority_baseline: Option<i64>,
     pub attempts: u32,
     pub state: JournalStateV1,
@@ -340,6 +343,14 @@ impl EffectJournalV1 {
     /// that is the last moment before the effect may mutate the game, so a
     /// deferral that spans authoritative observations cannot compare the
     /// confirmation against a stale pre-request quantity.
+    ///
+    /// The baseline is deliberately *not* refreshed on later attempts. A failed
+    /// attempt that did not mutate the game therefore keeps the failed attempt's
+    /// baseline, so a retry that applies after an unrelated authoritative change
+    /// can absorb a delta the game never received; the next authoritative report
+    /// self-heals the total. Refreshing on every attempt would instead double count
+    /// when the failed attempt did mutate the game (the new baseline would already
+    /// contain the delta). See the authority contract for the full trade-off.
     pub fn record_attempt(
         &mut self,
         effect_id: &str,
