@@ -487,18 +487,26 @@ fn journal_ingress_rejects_forgery_duplicates_and_foreign_saves() {
         "two entries may not share one journal sequence"
     );
 
-    // Schema 1 predates the owning adapter id and is refused with a typed error.
+    // Schema 1 predates the owning adapter id, so a genuine v1 journal has entries
+    // without one. Mutating only `schema_version` would prove nothing: the body
+    // would still be v2-shaped and fail as malformed before the version is read.
     let mut old_schema: serde_json::Value = serde_json::from_str(&exported).unwrap();
     old_schema["schema_version"] = serde_json::Value::from(1);
+    let entries = old_schema["entries"].as_object_mut().unwrap();
+    assert_eq!(entries.len(), 2);
+    for entry in entries.values_mut() {
+        entry.as_object_mut().unwrap().remove("adapter_id");
+    }
     assert_eq!(
         EffectJournalV1::from_json(&old_schema.to_string(), save(), Tick::new(4)),
-        Err(JournalError::UnsupportedSchema(1))
+        Err(JournalError::UnsupportedSchema(1)),
+        "a genuine schema-1 journal is unsupported, not malformed"
     );
     let mut future_schema: serde_json::Value = serde_json::from_str(&exported).unwrap();
-    future_schema["schema_version"] = serde_json::Value::from(3);
+    future_schema["schema_version"] = serde_json::Value::from(4);
     assert_eq!(
         EffectJournalV1::from_json(&future_schema.to_string(), save(), Tick::new(4)),
-        Err(JournalError::UnsupportedSchema(3))
+        Err(JournalError::UnsupportedSchema(4))
     );
 }
 
@@ -888,6 +896,340 @@ fn confirmed_native_delta_is_absorbed_by_a_fresh_authoritative_observation() {
         pipeline.authority().confirmed_delta(organization, resource),
         0,
         "the confirmed delta was retired once the game reported the stock"
+    );
+}
+
+fn native_snapshot(
+    organization: OrganizationId,
+    resource: ResourceId,
+    scaled: i64,
+    observed_at: u64,
+    expires_at: u64,
+) -> EnvironmentSnapshot {
+    EnvironmentSnapshot {
+        stock_observations: Some(BTreeMap::from([(
+            organization,
+            BTreeMap::from([(
+                resource,
+                Availability::Known {
+                    value: Quantity::from_scaled(scaled).unwrap(),
+                    provenance: provenance(observed_at, expires_at),
+                },
+            )]),
+        )])),
+        ..EnvironmentSnapshot::default()
+    }
+}
+
+fn native_request(
+    organization: OrganizationId,
+    resource: ResourceId,
+    effect_id: &str,
+    delta: i64,
+) -> fde_host::adapter::protocol::EffectIntentV1 {
+    let mut request = intent(
+        effect_id,
+        "produce_native",
+        "org:1",
+        &[("produced", "units", delta)],
+    );
+    request.native_stock = Some(NativeStockRefV1 {
+        organization,
+        resource,
+    });
+    request
+}
+
+#[test]
+fn post_effect_observation_before_confirmation_is_absorbed_not_double_counted() {
+    // P2b: the game reports the post-effect stock before the host journals the
+    // confirmation. The confirmed delta is already included in that report.
+    let organization = OrganizationId(1);
+    let resource = ResourceId(7);
+    let mut pipeline =
+        AdapterPipelineV1::new(save(), PipelinePolicyV1::reference(), Tick::new(10)).unwrap();
+    pipeline
+        .accept_environment(native_snapshot(organization, resource, 10_000, 0, 100))
+        .unwrap();
+    let mut adapter = TestAdapter::new(
+        identity("lab", &save()),
+        &[("produce_native", Capability::Supported)],
+    )
+    .with_counter("produced", 0);
+    pipeline.register_adapter(adapter.declaration()).unwrap();
+
+    pipeline
+        .plan_and_request(
+            &mut adapter,
+            native_request(organization, resource, "fx-native", 2_000),
+        )
+        .unwrap();
+    pipeline.dispatch(&mut adapter, "fx-native").unwrap();
+    pipeline
+        .accept_environment(native_snapshot(organization, resource, 12_000, 10, 100))
+        .unwrap();
+
+    let resolution = pipeline.confirm(&adapter, "fx-native").unwrap();
+    assert!(matches!(resolution, EffectResolutionV1::Confirmed { .. }));
+    assert_eq!(
+        pipeline.authority().total(organization, resource),
+        Some(Quantity::from_scaled(12_000).unwrap()),
+        "the authoritative 12 000 already includes the confirmed +2 000"
+    );
+    assert_eq!(
+        pipeline.authority().confirmed_delta(organization, resource),
+        0,
+        "an already-absorbed effect is never credited a second time"
+    );
+}
+
+#[test]
+fn reaccepting_the_pre_effect_snapshot_does_not_retire_a_verified_credit() {
+    // P2c: re-accepting the pre-effect snapshot (even at the confirmation tick)
+    // must not retire a credit the game's stock never included.
+    let organization = OrganizationId(1);
+    let resource = ResourceId(7);
+    let mut pipeline =
+        AdapterPipelineV1::new(save(), PipelinePolicyV1::reference(), Tick::new(10)).unwrap();
+    pipeline
+        .accept_environment(native_snapshot(organization, resource, 10_000, 0, 100))
+        .unwrap();
+    let mut adapter = TestAdapter::new(
+        identity("lab", &save()),
+        &[("produce_native", Capability::Supported)],
+    )
+    .with_counter("produced", 0);
+    pipeline.register_adapter(adapter.declaration()).unwrap();
+    pipeline
+        .submit_effect(
+            &mut adapter,
+            native_request(organization, resource, "fx-native", 2_000),
+        )
+        .unwrap();
+    assert_eq!(
+        pipeline.authority().total(organization, resource),
+        Some(Quantity::from_scaled(12_000).unwrap())
+    );
+
+    pipeline
+        .accept_environment(native_snapshot(organization, resource, 10_000, 10, 100))
+        .unwrap();
+    assert_eq!(
+        pipeline.authority().total(organization, resource),
+        Some(Quantity::from_scaled(12_000).unwrap()),
+        "the game still reports the pre-effect stock, so the effect is not absorbed"
+    );
+    assert_eq!(
+        pipeline.authority().confirmed_delta(organization, resource),
+        2_000,
+        "an equal observation tick is not evidence of absorption"
+    );
+}
+
+#[test]
+fn crash_recovery_absorbs_a_post_effect_observation_before_resume_confirms() {
+    // P2d: the same converse order through crash recovery.
+    let organization = OrganizationId(1);
+    let resource = ResourceId(7);
+    let mut pipeline =
+        AdapterPipelineV1::new(save(), PipelinePolicyV1::reference(), Tick::new(10)).unwrap();
+    pipeline
+        .accept_environment(native_snapshot(organization, resource, 10_000, 0, 100))
+        .unwrap();
+    let mut adapter = TestAdapter::new(
+        identity("lab", &save()),
+        &[("produce_native", Capability::Supported)],
+    )
+    .with_counter("produced", 0);
+    pipeline.register_adapter(adapter.declaration()).unwrap();
+    pipeline
+        .plan_and_request(
+            &mut adapter,
+            native_request(organization, resource, "fx-native", 2_000),
+        )
+        .unwrap();
+    pipeline.dispatch(&mut adapter, "fx-native").unwrap();
+    pipeline
+        .accept_environment(native_snapshot(organization, resource, 12_000, 10, 100))
+        .unwrap();
+    let exported = pipeline.to_json().unwrap();
+    drop(pipeline);
+
+    let mut resumed = AdapterPipelineV1::from_json(&exported, Tick::new(10)).unwrap();
+    let report = resumed.resume(&mut adapter).unwrap();
+    assert_eq!(report.confirmations, 1);
+    assert_eq!(
+        resumed.authority().total(organization, resource),
+        Some(Quantity::from_scaled(12_000).unwrap()),
+        "recovery must not credit a delta the restored authoritative stock already includes"
+    );
+    assert_eq!(
+        resumed.authority().confirmed_delta(organization, resource),
+        0
+    );
+}
+
+#[test]
+fn pipeline_ingress_rejects_a_native_credit_without_a_matching_confirmation() {
+    let organization = OrganizationId(1);
+    let resource = ResourceId(7);
+    let mut pipeline = fresh_pipeline();
+    pipeline
+        .accept_environment(native_snapshot(organization, resource, 10_000, 0, 9))
+        .unwrap();
+    let mut adapter = TestAdapter::new(
+        identity("lab", &save()),
+        &[("produce_native", Capability::Supported)],
+    )
+    .with_counter("produced", 0);
+    pipeline.register_adapter(adapter.declaration()).unwrap();
+    pipeline
+        .submit_effect(
+            &mut adapter,
+            native_request(organization, resource, "fx-native", 2_000),
+        )
+        .unwrap();
+    let exported = pipeline.to_json().unwrap();
+    assert!(
+        AdapterPipelineV1::from_json(&exported, Tick::new(4)).is_ok(),
+        "the untampered pipeline still reloads"
+    );
+
+    let mut forged_effect: serde_json::Value = serde_json::from_str(&exported).unwrap();
+    forged_effect["authority"]["sources"]["1:7"]["confirmed"]["forged-effect"] =
+        serde_json::json!({"delta": 100_000, "confirmed_at": 4});
+    assert!(
+        matches!(
+            AdapterPipelineV1::from_json(&forged_effect.to_string(), Tick::new(4)),
+            Err(PipelineError::NativeCreditMismatch { .. })
+        ),
+        "a persisted native credit with no matching journal confirmation is refused"
+    );
+
+    let mut forged_delta: serde_json::Value = serde_json::from_str(&exported).unwrap();
+    forged_delta["authority"]["sources"]["1:7"]["confirmed"]["fx-native"]["delta"] =
+        serde_json::Value::from(1_000);
+    assert!(
+        matches!(
+            AdapterPipelineV1::from_json(&forged_delta.to_string(), Tick::new(4)),
+            Err(PipelineError::NativeCreditMismatch { .. })
+        ),
+        "a persisted credit must carry the journaled summed delta"
+    );
+
+    let mut future_credit: serde_json::Value = serde_json::from_str(&exported).unwrap();
+    future_credit["authority"]["sources"]["1:7"]["confirmed"]["fx-native"]["confirmed_at"] =
+        serde_json::Value::from(9);
+    assert!(
+        matches!(
+            AdapterPipelineV1::from_json(&future_credit.to_string(), Tick::new(4)),
+            Err(PipelineError::NativeCreditMismatch { .. })
+        ),
+        "a persisted credit confirmed after the restored tick is refused"
+    );
+}
+
+#[test]
+fn journal_ingress_checks_receipt_and_verification_schema_versions() {
+    let mut adapter = TestAdapter::new(
+        identity("lab", &save()),
+        &[("adjust_budget", Capability::Supported)],
+    )
+    .with_counter("patrol_slots", 10);
+    let mut pipeline = registered(&mut adapter);
+    pipeline
+        .submit_effect(
+            &mut adapter,
+            intent(
+                "fx-confirmed",
+                "adjust_budget",
+                "store",
+                &[("patrol_slots", "slots", -3)],
+            ),
+        )
+        .unwrap();
+    let exported = pipeline.journal().to_json().unwrap();
+    assert!(EffectJournalV1::from_json(&exported, save(), Tick::new(4)).is_ok());
+
+    let mut future_receipt: serde_json::Value = serde_json::from_str(&exported).unwrap();
+    future_receipt["entries"]["fx-confirmed"]["state"]["receipt"]["schema_version"] =
+        serde_json::Value::from(99);
+    assert!(
+        matches!(
+            EffectJournalV1::from_json(&future_receipt.to_string(), save(), Tick::new(4)),
+            Err(JournalError::Invalid(message)) if message.contains("receipt schema")
+        ),
+        "an unknown persisted receipt schema is refused"
+    );
+
+    let mut future_verification: serde_json::Value = serde_json::from_str(&exported).unwrap();
+    future_verification["entries"]["fx-confirmed"]["state"]["verification"]["schema_version"] =
+        serde_json::Value::from(99);
+    assert!(
+        matches!(
+            EffectJournalV1::from_json(&future_verification.to_string(), save(), Tick::new(4)),
+            Err(JournalError::Invalid(_))
+        ),
+        "an unknown persisted verification schema is refused"
+    );
+}
+
+#[test]
+fn a_deferred_native_effect_records_its_baseline_at_the_first_application() {
+    // A deferred effect is applied later; the pre-effect authoritative quantity is
+    // the one held at that first attempt, not the one held when it was requested.
+    let organization = OrganizationId(1);
+    let resource = ResourceId(7);
+    let mut pipeline = fresh_pipeline();
+    pipeline
+        .accept_environment(native_snapshot(organization, resource, 10_000, 0, 9))
+        .unwrap();
+    let mut adapter = TestAdapter::new(
+        identity("lab", &save()),
+        &[("produce_native", Capability::Supported)],
+    )
+    .with_counter("produced", 0);
+    pipeline.register_adapter(adapter.declaration()).unwrap();
+    pipeline
+        .set_requirement_availability("store:fuel", "available", Availability::<Quantity>::Unknown)
+        .unwrap();
+    let mut request = native_request(organization, resource, "fx-native", 2_000);
+    request.requirement = Some(RequirementRefV1 {
+        subject: "store:fuel".into(),
+        property: "available".into(),
+    });
+    assert!(matches!(
+        pipeline.submit_effect(&mut adapter, request).unwrap(),
+        EffectResolutionV1::Deferred { .. }
+    ));
+
+    // While the effect is deferred it has not been applied, so the game reporting
+    // 12 000 does not include this +2 000.
+    pipeline
+        .accept_environment(native_snapshot(organization, resource, 12_000, 4, 20))
+        .unwrap();
+    pipeline
+        .set_requirement_availability(
+            "store:fuel",
+            "available",
+            Availability::Known {
+                value: Quantity::ZERO,
+                provenance: provenance(4, 20),
+            },
+        )
+        .unwrap();
+    pipeline.advance_to(Tick::new(6)).unwrap();
+
+    let report = pipeline.resume(&mut adapter).unwrap();
+    assert_eq!(report.confirmations, 1);
+    assert_eq!(
+        pipeline.authority().total(organization, resource),
+        Some(Quantity::from_scaled(14_000).unwrap()),
+        "the applied +2 000 is not part of the 12 000 the game reported earlier"
+    );
+    assert_eq!(
+        pipeline.authority().confirmed_delta(organization, resource),
+        2_000
     );
 }
 

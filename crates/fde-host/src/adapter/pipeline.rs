@@ -22,11 +22,11 @@ use fde_types::{Quantity, Tick};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Schema 2: native credits carry their confirmation tick (they can be absorbed
-/// by a fresh authoritative observation), the journal records the owning adapter,
-/// and requirement availability is persisted. Schema 1 pipelines are refused with
-/// a typed `UnsupportedSchema(1)`.
-pub const ADAPTER_PIPELINE_SCHEMA_VERSION: u16 = 2;
+/// Schema 3: journal entries also record the authoritative pre-effect quantity,
+/// so confirmation can prove whether the game's state already includes an
+/// applied delta. Schema 1 pipelines are refused with a typed
+/// `UnsupportedSchema(1)` by probing the version before the typed body.
+pub const ADAPTER_PIPELINE_SCHEMA_VERSION: u16 = 3;
 
 /// Validated host policy bundle. Invariants are never configurable at runtime;
 /// an invalid bundle is refused when the pipeline is created or restored.
@@ -90,9 +90,15 @@ pub enum PipelineError {
     Protocol(AdapterFaultV1),
     Journal(JournalError),
     Authority(NativeAuthorityError),
+    /// A persisted native credit that the journal cannot back.
+    NativeCreditMismatch {
+        effect_id: String,
+    },
     IdentityMismatch,
     TickRegression,
-    PlanDivergence { effect_id: String },
+    PlanDivergence {
+        effect_id: String,
+    },
     Overflow,
 }
 
@@ -174,6 +180,12 @@ pub struct AdapterPipelineV1 {
     validation_log: ValidationLogV1,
 }
 
+/// Version-first probe: reads only the schema version before the typed body.
+#[derive(Deserialize)]
+struct SchemaVersionProbeV1 {
+    schema_version: u16,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PipelineWireV1 {
@@ -240,7 +252,11 @@ impl AdapterPipelineV1 {
         &self.authority
     }
 
-    /// Deterministic in-memory record of host validation failures.
+    /// Deterministic in-memory record of host validation failures: adapter
+    /// registration, observation/environment ingress, requirement availability,
+    /// journal ingress and pipeline restore. It is not canonical state and is not
+    /// persisted; a rejected restore surfaces it through
+    /// [`Self::from_json_with_log`].
     pub fn validation_log(&self) -> &ValidationLogV1 {
         &self.validation_log
     }
@@ -251,9 +267,17 @@ impl AdapterPipelineV1 {
         if tick < self.tick {
             return Err(PipelineError::TickRegression);
         }
-        let environment = std::mem::take(&mut self.environment)
-            .validated_at(tick)
-            .map_err(PipelineError::Environment)?;
+        let environment = match std::mem::take(&mut self.environment).validated_at(tick) {
+            Ok(environment) => environment,
+            Err(error) => {
+                self.validation_log.record(
+                    ValidationErrorCodeV1::InvalidEnvironment,
+                    None,
+                    format!("{error:?}"),
+                );
+                return Err(PipelineError::Environment(error));
+            }
+        };
         self.authority.observe(&environment);
         self.environment = environment;
         self.tick = tick;
@@ -289,10 +313,20 @@ impl AdapterPipelineV1 {
         &mut self,
         batch: &[Observation],
     ) -> Result<Vec<ResolvedObservation>, PipelineError> {
-        let winners = self
+        let winners = match self
             .resolver
             .resolve(batch, self.tick.get(), &self.policy.world)
-            .map_err(PipelineError::Resolve)?;
+        {
+            Ok(winners) => winners,
+            Err(error) => {
+                self.validation_log.record(
+                    ValidationErrorCodeV1::InvalidObservation,
+                    None,
+                    format!("{error:?}"),
+                );
+                return Err(PipelineError::Resolve(error));
+            }
+        };
         if winners.is_empty() {
             let now = self.tick.get();
             self.facts.retain(|fact| {
@@ -321,9 +355,17 @@ impl AdapterPipelineV1 {
         &mut self,
         snapshot: EnvironmentSnapshot,
     ) -> Result<(), PipelineError> {
-        let validated = snapshot
-            .validated_at(self.tick)
-            .map_err(PipelineError::Environment)?;
+        let validated = match snapshot.validated_at(self.tick) {
+            Ok(validated) => validated,
+            Err(error) => {
+                self.validation_log.record(
+                    ValidationErrorCodeV1::InvalidEnvironment,
+                    None,
+                    format!("{error:?}"),
+                );
+                return Err(PipelineError::Environment(error));
+            }
+        };
         let mut authority = self.authority.clone();
         authority.observe(&validated);
         self.authority = authority;
@@ -334,6 +376,10 @@ impl AdapterPipelineV1 {
     /// Publishes the host-validated availability of a requirement key. This is
     /// the production input that lets `submit_effect` distinguish supported,
     /// stale, unknown, unsupported and temporarily unavailable requirements.
+    ///
+    /// The same provenance contract `EnvironmentSnapshot` enforces applies here:
+    /// invalid provenance, a future observation and `expires_at < observed_at`
+    /// are refused instead of being stored.
     pub fn set_requirement_availability(
         &mut self,
         subject: &str,
@@ -341,10 +387,26 @@ impl AdapterPipelineV1 {
         availability: Availability<Quantity>,
     ) -> Result<(), PipelineError> {
         if subject.trim().is_empty() || property.trim().is_empty() {
+            self.validation_log.record(
+                ValidationErrorCodeV1::InvalidAvailability,
+                Some(subject.into()),
+                "requirement key cannot be empty",
+            );
             return Err(PipelineError::Invalid(
                 "requirement key cannot be empty".into(),
             ));
         }
+        let availability = match availability.validated_at(self.tick) {
+            Ok(availability) => availability,
+            Err(error) => {
+                self.validation_log.record(
+                    ValidationErrorCodeV1::InvalidAvailability,
+                    Some(subject.into()),
+                    format!("{error:?}"),
+                );
+                return Err(PipelineError::Environment(error));
+            }
+        };
         self.requirement_availability.insert(
             ObservationKey {
                 subject: subject.into(),
@@ -503,6 +565,18 @@ impl AdapterPipelineV1 {
             .ok_or(PipelineError::Overflow)
     }
 
+    /// Authoritative quantity the host holds for the intent's native stock before
+    /// any dispatch. It is journaled with the request so confirmation can decide
+    /// whether the game's later snapshot already includes the applied delta.
+    fn native_authority_baseline(&self, intent: &EffectIntentV1) -> Option<i64> {
+        let stock = intent.native_stock?;
+        if !intent.native {
+            return None;
+        }
+        self.authority
+            .known_quantity(stock.organization, stock.resource)
+    }
+
     fn require_adapter<A: AdapterEndpointV1 + ?Sized>(
         &self,
         adapter: &A,
@@ -538,10 +612,17 @@ impl AdapterPipelineV1 {
             return self.drive_effect(adapter, &intent.effect_id);
         }
         let adapter_id = adapter.identity().adapter_id.clone();
+        let native_authority_baseline = self.native_authority_baseline(&intent);
         match self.gate_effect(&adapter_id, &intent)? {
             EffectGateV1::Reject { reason } => {
                 self.journal
-                    .request(&adapter_id, intent.clone(), BTreeMap::new(), self.tick)
+                    .request(
+                        &adapter_id,
+                        intent.clone(),
+                        BTreeMap::new(),
+                        native_authority_baseline,
+                        self.tick,
+                    )
                     .map_err(PipelineError::Journal)?;
                 self.journal
                     .record_rejected(&intent.effect_id, reason.clone(), None, self.tick)
@@ -550,7 +631,13 @@ impl AdapterPipelineV1 {
             }
             EffectGateV1::Defer { reason, retry_at } => {
                 self.journal
-                    .request(&adapter_id, intent.clone(), BTreeMap::new(), self.tick)
+                    .request(
+                        &adapter_id,
+                        intent.clone(),
+                        BTreeMap::new(),
+                        native_authority_baseline,
+                        self.tick,
+                    )
                     .map_err(PipelineError::Journal)?;
                 self.journal
                     .record_deferred(&intent.effect_id, reason.clone(), None, None, retry_at)
@@ -564,13 +651,25 @@ impl AdapterPipelineV1 {
             Ok(baseline) => baseline,
             Err(fault) => {
                 self.journal
-                    .request(&adapter_id, intent.clone(), BTreeMap::new(), self.tick)
+                    .request(
+                        &adapter_id,
+                        intent.clone(),
+                        BTreeMap::new(),
+                        native_authority_baseline,
+                        self.tick,
+                    )
                     .map_err(PipelineError::Journal)?;
                 return self.record_fault(&intent.effect_id, None, fault);
             }
         };
         self.journal
-            .request(&adapter_id, intent.clone(), baseline, self.tick)
+            .request(
+                &adapter_id,
+                intent.clone(),
+                baseline,
+                native_authority_baseline,
+                self.tick,
+            )
             .map_err(PipelineError::Journal)?;
         match adapter.plan(&intent) {
             Ok(plan) => {
@@ -593,6 +692,7 @@ impl AdapterPipelineV1 {
         self.require_adapter(adapter)?;
         intent.validate().map_err(PipelineError::Protocol)?;
         let adapter_id = adapter.identity().adapter_id.clone();
+        let native_authority_baseline = self.native_authority_baseline(&intent);
         match self.gate_effect(&adapter_id, &intent)? {
             EffectGateV1::Allow { .. } => {}
             EffectGateV1::Reject { reason } => {
@@ -610,7 +710,13 @@ impl AdapterPipelineV1 {
         let baseline = adapter.observe(&keys).map_err(PipelineError::Protocol)?;
         let plan = adapter.plan(&intent).map_err(PipelineError::Protocol)?;
         self.journal
-            .request(&adapter_id, intent.clone(), baseline, self.tick)
+            .request(
+                &adapter_id,
+                intent.clone(),
+                baseline,
+                native_authority_baseline,
+                self.tick,
+            )
             .map_err(PipelineError::Journal)?;
         self.journal
             .record_planned(&intent.effect_id, plan.plan_digest, self.tick)
@@ -935,8 +1041,9 @@ impl AdapterPipelineV1 {
                 effect_id: effect_id.into(),
             });
         }
+        let native_authority_baseline = self.native_authority_baseline(&intent);
         self.journal
-            .record_attempt(effect_id)
+            .record_attempt(effect_id, native_authority_baseline)
             .map_err(PipelineError::Journal)?;
         match adapter.apply(&plan) {
             Ok(receipt) => {
@@ -1013,17 +1120,37 @@ impl AdapterPipelineV1 {
                         .values()
                         .try_fold(0_i64, |total, part| total.checked_add(*part))
                         .ok_or(PipelineError::Overflow)?;
-                    let mut authority = self.authority.clone();
-                    authority
-                        .credit_confirmed_effect(
-                            &entry.intent.effect_id,
-                            stock.organization,
-                            stock.resource,
-                            delta,
-                            self.tick,
-                        )
-                        .map_err(PipelineError::Authority)?;
-                    credit = Some(authority);
+                    // Reconcile by consistency with the authoritative state, never
+                    // by ticks: if the held quantity already equals baseline + delta
+                    // the game has absorbed the effect and a credit would count it
+                    // twice. If it still equals the baseline the effect is not
+                    // reflected yet, so the credit stands in. Any other quantity is
+                    // not evidence of either, so no credit is added.
+                    let held = self
+                        .authority
+                        .known_quantity(stock.organization, stock.resource);
+                    let should_credit = match (entry.native_authority_baseline, held) {
+                        (Some(baseline), Some(held)) => {
+                            let absorbed =
+                                baseline.checked_add(delta).ok_or(PipelineError::Overflow)?;
+                            held != absorbed && held == baseline
+                        }
+                        (Some(_), None) => false,
+                        (None, _) => true,
+                    };
+                    if should_credit {
+                        let mut authority = self.authority.clone();
+                        authority
+                            .credit_confirmed_effect(
+                                &entry.intent.effect_id,
+                                stock.organization,
+                                stock.resource,
+                                delta,
+                                self.tick,
+                            )
+                            .map_err(PipelineError::Authority)?;
+                        credit = Some(authority);
+                    }
                 }
                 self.journal
                     .record_confirmed(effect_id, verification, outcome.clone(), self.tick)
@@ -1176,11 +1303,33 @@ impl AdapterPipelineV1 {
     /// Restores the whole host-side pipeline state, revalidating every contract
     /// (save binding, registry declarations, journal digests, canonical facts).
     pub fn from_json(json: &str, now: Tick) -> Result<Self, PipelineError> {
+        Self::from_json_with_log(json, now).0
+    }
+
+    /// Same restore as [`Self::from_json`], also returning the validation log it
+    /// produced so a rejected document still leaves an auditable record.
+    pub fn from_json_with_log(
+        json: &str,
+        now: Tick,
+    ) -> (Result<Self, PipelineError>, ValidationLogV1) {
+        let result = Self::restore(json, now);
+        let mut log = ValidationLogV1::default();
+        if let Err(error) = &result {
+            log.record(restore_code(error), None, format!("{error:?}"));
+        }
+        (result, log)
+    }
+
+    fn restore(json: &str, now: Tick) -> Result<Self, PipelineError> {
+        // Probe the version before the typed body: a genuine older document must be
+        // refused as unsupported, never as malformed.
+        let probe: SchemaVersionProbeV1 = serde_json::from_str(json)
+            .map_err(|error| PipelineError::Invalid(error.to_string()))?;
+        if probe.schema_version != ADAPTER_PIPELINE_SCHEMA_VERSION {
+            return Err(PipelineError::UnsupportedSchema(probe.schema_version));
+        }
         let wire: PipelineWireV1 = serde_json::from_str(json)
             .map_err(|error| PipelineError::Invalid(error.to_string()))?;
-        if wire.schema_version != ADAPTER_PIPELINE_SCHEMA_VERSION {
-            return Err(PipelineError::UnsupportedSchema(wire.schema_version));
-        }
         wire.policy.validate()?;
         if wire.tick != now {
             return Err(PipelineError::Invalid(
@@ -1213,8 +1362,18 @@ impl AdapterPipelineV1 {
             .clone()
             .validated_at(wire.tick)
             .map_err(PipelineError::Environment)?;
+        let mut requirement_availability = BTreeMap::new();
+        for (key, availability) in wire.requirement_availability {
+            let availability = availability
+                .validated_at(wire.tick)
+                .map_err(PipelineError::Environment)?;
+            requirement_availability.insert(key, availability);
+        }
         let mut authority = wire.authority;
         authority.validate().map_err(PipelineError::Authority)?;
+        // Cross-check persisted credits against the journal *before* observing the
+        // environment: observing could retire a forged credit and hide it.
+        validate_native_credits(&authority, &journal, wire.tick)?;
         authority.observe(&environment);
 
         let batch: Vec<Observation> = wire
@@ -1248,13 +1407,79 @@ impl AdapterPipelineV1 {
             resolver,
             facts: wire.facts,
             last_known: wire.last_known,
-            requirement_availability: wire.requirement_availability,
+            requirement_availability,
             environment,
             authority,
             journal,
             validation_log: ValidationLogV1::default(),
         })
     }
+}
+
+/// Typed code for a rejected restore. Journal ingress keeps its own code so a
+/// rejected journal is distinguishable from a rejected pipeline document.
+fn restore_code(error: &PipelineError) -> ValidationErrorCodeV1 {
+    match error {
+        PipelineError::UnsupportedSchema(_) => ValidationErrorCodeV1::UnsupportedSchema,
+        PipelineError::Journal(_) => ValidationErrorCodeV1::InvalidJournalEntry,
+        _ => ValidationErrorCodeV1::InvalidPersistedState,
+    }
+}
+
+/// Cross-checks every persisted native credit against the journal. A credit is a
+/// host-side claim that a specific confirmed effect added `delta` to a specific
+/// native stock; without the matching `Confirmed` entry (same effect id, same
+/// summed delta, same stock, the journal's confirmation tick, not in the future)
+/// it would inflate `total` and must not reload.
+fn validate_native_credits(
+    authority: &NativeAuthorityV1,
+    journal: &EffectJournalV1,
+    now: Tick,
+) -> Result<(), PipelineError> {
+    for (source_key, source) in authority.sources() {
+        let (organization, resource) = source_key
+            .split_once(':')
+            .ok_or_else(|| PipelineError::Invalid("native source key is malformed".into()))?;
+        let organization = organization
+            .parse::<u64>()
+            .map_err(|_| PipelineError::Invalid("native source key is malformed".into()))?;
+        let resource = resource
+            .parse::<u64>()
+            .map_err(|_| PipelineError::Invalid("native source key is malformed".into()))?;
+        for (effect_id, credit) in &source.confirmed {
+            let mismatch = || PipelineError::NativeCreditMismatch {
+                effect_id: effect_id.clone(),
+            };
+            let entry = journal.entry(effect_id).ok_or_else(mismatch)?;
+            let JournalStateV1::Confirmed {
+                outcome,
+                confirmed_at,
+                ..
+            } = &entry.state
+            else {
+                return Err(mismatch());
+            };
+            let stock = entry.intent.native_stock.ok_or_else(mismatch)?;
+            if !entry.intent.native
+                || stock.organization.0 != organization
+                || stock.resource.0 != resource
+            {
+                return Err(mismatch());
+            }
+            let delta = outcome
+                .applied_parts()
+                .values()
+                .try_fold(0_i64, |total, part| total.checked_add(*part))
+                .ok_or_else(mismatch)?;
+            if delta != credit.delta
+                || credit.confirmed_at != *confirmed_at
+                || credit.confirmed_at > now
+            {
+                return Err(mismatch());
+            }
+        }
+    }
+    Ok(())
 }
 
 fn registration_code(error: &RegistrationError) -> ValidationErrorCodeV1 {

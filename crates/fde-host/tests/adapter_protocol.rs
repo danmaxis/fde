@@ -4,7 +4,7 @@ mod support;
 
 use fde_environment_api::{
     Availability, Capability as EnvironmentCapability, EnvironmentSnapshot, Fallback,
-    SubsystemRequirement, SubsystemStatus, preflight, provenance,
+    SubsystemRequirement, SubsystemStatus, ValidationError, preflight, provenance,
 };
 use fde_host::adapter::pipeline::{
     AdapterPipelineV1, EffectGateV1, EffectResolutionV1, PipelineError, PipelinePolicyV1,
@@ -365,12 +365,39 @@ fn pt_09_foreign_save_inputs_fail_without_mutating_state() {
     let mut foreign_journal: serde_json::Value = serde_json::from_str(&exported).unwrap();
     foreign_journal["journal"]["save"]["epoch"] = serde_json::Value::from("epoch-00");
     assert!(AdapterPipelineV1::from_json(&foreign_journal.to_string(), Tick::new(4)).is_err());
-    let mut old_pipeline: serde_json::Value = serde_json::from_str(&exported).unwrap();
+
+    // A genuine schema-1 pipeline embeds a schema-1 journal whose entries have no
+    // owning adapter id. Mutating only the version would leave a v2-shaped body
+    // that fails as malformed before the version could be checked.
+    let mut shaped = fresh_pipeline();
+    let mut shaped_adapter = TestAdapter::new(
+        identity("lab", &save()),
+        &[("adjust_budget", Capability::Supported)],
+    );
+    shaped
+        .register_adapter(shaped_adapter.declaration())
+        .unwrap();
+    shaped
+        .submit_effect(
+            &mut shaped_adapter,
+            intent("fx-v1", "adjust_budget", "store", &[("fuel", "l", -1)]),
+        )
+        .unwrap();
+    let mut old_pipeline: serde_json::Value =
+        serde_json::from_str(&shaped.to_json().unwrap()).unwrap();
     old_pipeline["schema_version"] = serde_json::Value::from(1);
+    old_pipeline["journal"]["schema_version"] = serde_json::Value::from(1);
+    for entry in old_pipeline["journal"]["entries"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+    {
+        entry.as_object_mut().unwrap().remove("adapter_id");
+    }
     assert_eq!(
         AdapterPipelineV1::from_json(&old_pipeline.to_string(), Tick::new(4)),
         Err(PipelineError::UnsupportedSchema(1)),
-        "schema 1 has no owning adapter or credit tick and is refused explicitly"
+        "a genuine schema-1 pipeline is unsupported, not malformed"
     );
     assert!(AdapterPipelineV1::from_json(&exported, Tick::new(4)).is_ok());
 }
@@ -832,6 +859,184 @@ fn virtual_effects_never_claim_a_native_mutation() {
             ..
         }
     ));
+}
+
+#[test]
+fn requirement_availability_is_validated_when_set_and_at_restore() {
+    let mut pipeline =
+        AdapterPipelineV1::new(save(), PipelinePolicyV1::reference(), Tick::new(10)).unwrap();
+    let value = Quantity::from_scaled(5).unwrap();
+
+    assert_eq!(
+        pipeline.set_requirement_availability(
+            "store:fuel",
+            "available",
+            Availability::Known {
+                value,
+                provenance: provenance(11, 20),
+            },
+        ),
+        Err(PipelineError::Environment(
+            ValidationError::FutureObservation
+        )),
+        "a requirement observation from the future is refused at set time"
+    );
+    assert_eq!(
+        pipeline.set_requirement_availability(
+            "store:fuel",
+            "available",
+            Availability::Known {
+                value,
+                provenance: provenance(9, 8),
+            },
+        ),
+        Err(PipelineError::Environment(
+            ValidationError::ExpiryBeforeObservation
+        ))
+    );
+    let mut overconfident = provenance(0, 20);
+    overconfident.confidence = 5000;
+    assert_eq!(
+        pipeline.set_requirement_availability(
+            "store:fuel",
+            "available",
+            Availability::Known {
+                value,
+                provenance: overconfident,
+            },
+        ),
+        Err(PipelineError::Environment(
+            ValidationError::ConfidenceOutOfRange
+        ))
+    );
+    assert!(
+        pipeline
+            .requirement_availability("store:fuel", "available")
+            .is_none(),
+        "a rejected availability is never stored"
+    );
+
+    pipeline
+        .set_requirement_availability(
+            "store:fuel",
+            "available",
+            Availability::Known {
+                value,
+                provenance: provenance(0, 20),
+            },
+        )
+        .unwrap();
+    let exported = pipeline.to_json().unwrap();
+    assert!(AdapterPipelineV1::from_json(&exported, Tick::new(10)).is_ok());
+
+    let key = serde_json::to_string(&("store:fuel", "available")).unwrap();
+    let mut future: serde_json::Value = serde_json::from_str(&exported).unwrap();
+    future["requirement_availability"][key.as_str()]["Known"]["provenance"]["observed_at"] =
+        serde_json::Value::from(11);
+    assert_eq!(
+        AdapterPipelineV1::from_json(&future.to_string(), Tick::new(10)),
+        Err(PipelineError::Environment(
+            ValidationError::FutureObservation
+        )),
+        "restore runs the same provenance and future-observation checks"
+    );
+
+    let mut extra: serde_json::Value = serde_json::from_str(&exported).unwrap();
+    extra["requirement_availability"][key.as_str()]["Known"]["unexpected"] =
+        serde_json::Value::from(true);
+    assert!(
+        AdapterPipelineV1::from_json(&extra.to_string(), Tick::new(10)).is_err(),
+        "an unknown field on a persisted availability is refused"
+    );
+}
+
+#[test]
+fn validation_log_records_ingress_and_restore_rejections() {
+    let mut pipeline = fresh_pipeline();
+    let foreign = Observation {
+        save: other_save(),
+        ..observation("g1", "game", 1, "npc:captain", "health", 10)
+    };
+    assert!(pipeline.accept_observations(&[foreign]).is_err());
+
+    let future_environment = EnvironmentSnapshot {
+        stock_observations: Some(BTreeMap::from([(
+            fde_types::OrganizationId(1),
+            BTreeMap::from([(
+                fde_types::ResourceId(1),
+                Availability::Known {
+                    value: Quantity::ZERO,
+                    provenance: provenance(5, 9),
+                },
+            )]),
+        )])),
+        ..EnvironmentSnapshot::default()
+    };
+    assert!(pipeline.accept_environment(future_environment).is_err());
+    assert!(
+        pipeline
+            .set_requirement_availability(
+                "store:fuel",
+                "available",
+                Availability::Known {
+                    value: Quantity::ZERO,
+                    provenance: provenance(9, 8),
+                },
+            )
+            .is_err()
+    );
+    assert_eq!(
+        pipeline
+            .validation_log()
+            .records()
+            .iter()
+            .map(|record| (record.sequence, record.code))
+            .collect::<Vec<_>>(),
+        vec![
+            (1, ValidationErrorCodeV1::InvalidObservation),
+            (2, ValidationErrorCodeV1::InvalidEnvironment),
+            (3, ValidationErrorCodeV1::InvalidAvailability),
+        ],
+        "live ingress rejections are recorded, ordered and typed"
+    );
+
+    let mut shifted: serde_json::Value =
+        serde_json::from_str(&fresh_pipeline().to_json().unwrap()).unwrap();
+    shifted["tick"] = serde_json::Value::from(5);
+    let (result, log) = AdapterPipelineV1::from_json_with_log(&shifted.to_string(), Tick::new(4));
+    assert!(result.is_err());
+    assert_eq!(log.len(), 1);
+    assert_eq!(
+        log.records()[0].code,
+        ValidationErrorCodeV1::InvalidPersistedState
+    );
+    assert_eq!(log.records()[0].sequence, 1);
+
+    // A journal rejected during restore is recorded with the journal code, not
+    // collapsed into a generic restore failure.
+    let mut adapter = TestAdapter::new(
+        identity("lab", &save()),
+        &[("adjust_budget", Capability::Supported)],
+    )
+    .with_counter("fuel", 100);
+    let mut source = fresh_pipeline();
+    source.register_adapter(adapter.declaration()).unwrap();
+    source
+        .submit_effect(
+            &mut adapter,
+            intent("fx-1", "adjust_budget", "store", &[("fuel", "l", -1)]),
+        )
+        .unwrap();
+    let mut document: serde_json::Value = serde_json::from_str(&source.to_json().unwrap()).unwrap();
+    document["journal"]["entries"]["fx-1"]["intent_digest"] =
+        serde_json::Value::from("fnv1a64:0000000000000000");
+    let (result, log) = AdapterPipelineV1::from_json_with_log(&document.to_string(), Tick::new(4));
+    assert!(result.is_err());
+    assert_eq!(log.len(), 1);
+    assert_eq!(
+        log.records()[0].code,
+        ValidationErrorCodeV1::InvalidJournalEntry
+    );
 }
 
 fn observation(

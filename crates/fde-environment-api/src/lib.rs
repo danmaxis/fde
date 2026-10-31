@@ -49,6 +49,7 @@ pub enum ValidationError {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum Availability<T> {
     Known { value: T, provenance: Provenance },
     Unknown,
@@ -79,6 +80,33 @@ impl<T> Availability<T> {
                 provenance,
             },
             other => other,
+        }
+    }
+
+    /// Validate the provenance of an observation and normalize expiry at `now`.
+    ///
+    /// This is the same contract `EnvironmentSnapshot::validated_at` applies:
+    /// invalid provenance and an observation from the future are refused; an
+    /// expired `Known` value becomes `Stale`, never `Unknown` and never zero.
+    pub fn validated_at(self, now: Tick) -> Result<Self, ValidationError> {
+        match self {
+            Self::Known { value, provenance } => {
+                provenance.validate()?;
+                if now < provenance.observed_at {
+                    return Err(ValidationError::FutureObservation);
+                }
+                Ok(Self::Known { value, provenance }.at(now))
+            }
+            Self::Stale { last, provenance } => {
+                provenance.validate()?;
+                if now < provenance.observed_at {
+                    return Err(ValidationError::FutureObservation);
+                }
+                // An explicitly stale value stays stale even if the provenance
+                // expiry has not passed for this tick.
+                Ok(Self::Stale { last, provenance })
+            }
+            other => Ok(other),
         }
     }
 }
@@ -249,16 +277,7 @@ impl EnvironmentSnapshot {
     /// intrinsic provenance fields, but cannot know whether an observation is future or expired.
     pub fn validated_at(mut self, now: Tick) -> Result<Self, ValidationError> {
         fn normalize<T>(a: &mut Availability<T>, now: Tick) -> Result<(), ValidationError> {
-            match a {
-                Availability::Known { provenance, .. } | Availability::Stale { provenance, .. } => {
-                    provenance.validate()?;
-                    if now < provenance.observed_at {
-                        return Err(ValidationError::FutureObservation);
-                    }
-                }
-                _ => {}
-            }
-            *a = std::mem::replace(a, Availability::Unknown).at(now);
+            *a = std::mem::replace(a, Availability::Unknown).validated_at(now)?;
             Ok(())
         }
         if let Some(rows) = &mut self.locations {

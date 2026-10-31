@@ -22,6 +22,16 @@ pub enum ValidationErrorCodeV1 {
     UnknownAdapter,
     ConflictingRedeclaration,
     InvalidProtocolData,
+    /// Observation ingress was refused by the resolver.
+    InvalidObservation,
+    /// Environment ingress was refused by availability validation.
+    InvalidEnvironment,
+    /// A host-published requirement availability was refused.
+    InvalidAvailability,
+    /// A journal document was refused at ingress.
+    InvalidJournalEntry,
+    /// A persisted pipeline document was refused at restore.
+    InvalidPersistedState,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
