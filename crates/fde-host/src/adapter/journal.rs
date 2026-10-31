@@ -9,19 +9,27 @@
 //! `effect_id`; the adapter contract makes that idempotent. A crash after step 2
 //! never re-dispatches: it only re-verifies.
 use super::protocol::{
-    AdapterFaultV1, EffectIntentV1, EffectOutcomeV1, EffectPlanV1, EffectReceiptV1,
-    EffectVerificationV1, PartReceiptV1,
+    ADAPTER_PROTOCOL_SCHEMA_VERSION, AdapterFaultV1, EffectIntentV1, EffectOutcomeV1, EffectPlanV1,
+    EffectReceiptV1, EffectVerificationV1, PartReceiptV1,
 };
 use crate::SaveIdentity;
 use fde_types::Tick;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Schema 2 adds the owning `adapter_id` to every entry so multi-adapter saves
-/// can resume each pending effect through its own adapter. Schema 1 is refused
-/// with a typed `UnsupportedSchema(1)`: the journal format is not frozen and an
-/// entry without an owner cannot be routed safely.
-pub const EFFECT_JOURNAL_SCHEMA_VERSION: u16 = 2;
+/// Schema 3 records the authoritative pre-effect quantity per entry so a
+/// confirmation can prove whether the game's stock already contains the applied
+/// delta. Schema 2 added the owning `adapter_id`; schema 1 had neither. Older and
+/// future schemas are refused with a typed `UnsupportedSchema`: the journal
+/// format is not frozen and an entry without an owner cannot be routed safely.
+pub const EFFECT_JOURNAL_SCHEMA_VERSION: u16 = 3;
+
+/// Version-first probe: reads only the schema version before the typed body, so a
+/// genuine older document is refused as unsupported rather than malformed.
+#[derive(Deserialize)]
+struct SchemaVersionProbeV1 {
+    schema_version: u16,
+}
 
 /// A host-computed mismatch between expected and observed native state.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -95,6 +103,13 @@ pub struct JournalEntryV1 {
     /// Native pre-state observed by the host before planning; verification compares
     /// against this value, never against an adapter-declared "matches" flag.
     pub baseline: BTreeMap<String, i64>,
+    /// Authoritative quantity the host held for `intent.native_stock` at the last
+    /// pre-effect moment (the first dispatch attempt, or the request when it was
+    /// never dispatched). Confirmation compares the currently held quantity
+    /// against this baseline and the receipt delta: equal to `baseline + delta`
+    /// means the game's own state already includes the effect. `None` when the
+    /// host had no `Known` pre-effect quantity.
+    pub native_authority_baseline: Option<i64>,
     pub attempts: u32,
     pub state: JournalStateV1,
 }
@@ -192,6 +207,7 @@ impl EffectJournalV1 {
         adapter_id: &str,
         intent: EffectIntentV1,
         baseline: BTreeMap<String, i64>,
+        native_authority_baseline: Option<i64>,
         tick: Tick,
     ) -> Result<RequestDisposition, JournalError> {
         intent
@@ -203,6 +219,14 @@ impl EffectJournalV1 {
         if !baseline.keys().all(|part| intent.parts.contains_key(part)) {
             return Err(JournalError::Invalid(
                 "baseline names a part outside the intent".into(),
+            ));
+        }
+        if let Some(baseline) = native_authority_baseline
+            && (baseline < 0 || !intent.native || intent.native_stock.is_none())
+        {
+            return Err(JournalError::Invalid(
+                "native authority baseline must be nonnegative and belong to a native stock intent"
+                    .into(),
             ));
         }
         let digest = intent.payload_digest();
@@ -228,6 +252,7 @@ impl EffectJournalV1 {
                 intent,
                 intent_digest: digest,
                 baseline,
+                native_authority_baseline,
                 attempts: 0,
                 state: JournalStateV1::Requested {
                     planned_at: tick,
@@ -310,7 +335,16 @@ impl EffectJournalV1 {
 
     /// Counts a dispatch attempt before native state may change. Persisted so a
     /// crash cannot hide that the adapter was already asked to apply the effect.
-    pub fn record_attempt(&mut self, effect_id: &str) -> Result<u32, JournalError> {
+    ///
+    /// The first attempt also refreshes the recorded native-authority baseline:
+    /// that is the last moment before the effect may mutate the game, so a
+    /// deferral that spans authoritative observations cannot compare the
+    /// confirmation against a stale pre-request quantity.
+    pub fn record_attempt(
+        &mut self,
+        effect_id: &str,
+        native_authority_baseline: Option<i64>,
+    ) -> Result<u32, JournalError> {
         let entry = self
             .entries
             .get_mut(effect_id)
@@ -321,6 +355,16 @@ impl EffectJournalV1 {
                 state: entry.state.label(),
                 operation: "attempt",
             });
+        }
+        if entry.attempts == 0
+            && let Some(baseline) = native_authority_baseline
+        {
+            if baseline < 0 {
+                return Err(JournalError::Invalid(
+                    "native authority baseline must be nonnegative".into(),
+                ));
+            }
+            entry.native_authority_baseline = Some(baseline);
         }
         entry.attempts = entry
             .attempts
@@ -569,16 +613,22 @@ impl EffectJournalV1 {
 
     /// Full ingress validation. Forged digests, duplicate sequences, foreign
     /// saves and inconsistent state transitions are refused without mutation.
+    ///
+    /// The schema version is probed before the typed body is parsed, so a genuine
+    /// older document (whose body no longer matches this schema) is refused as
+    /// `UnsupportedSchema`, never as malformed.
     pub fn from_json(
         json: &str,
         expected_save: SaveIdentity,
         now: Tick,
     ) -> Result<Self, JournalError> {
+        let probe: SchemaVersionProbeV1 =
+            serde_json::from_str(json).map_err(|error| JournalError::Invalid(error.to_string()))?;
+        if probe.schema_version != EFFECT_JOURNAL_SCHEMA_VERSION {
+            return Err(JournalError::UnsupportedSchema(probe.schema_version));
+        }
         let journal: Self =
             serde_json::from_str(json).map_err(|error| JournalError::Invalid(error.to_string()))?;
-        if journal.schema_version != EFFECT_JOURNAL_SCHEMA_VERSION {
-            return Err(JournalError::UnsupportedSchema(journal.schema_version));
-        }
         if journal.save != expected_save {
             return Err(JournalError::WrongSave);
         }
@@ -613,6 +663,14 @@ impl EffectJournalV1 {
             {
                 return Err(JournalError::Invalid(
                     "baseline names a part outside the intent".into(),
+                ));
+            }
+            if let Some(baseline) = entry.native_authority_baseline
+                && (baseline < 0 || !entry.intent.native || entry.intent.native_stock.is_none())
+            {
+                return Err(JournalError::Invalid(
+                    "native authority baseline must be nonnegative and belong to a native stock intent"
+                        .into(),
                 ));
             }
             if entry.sequence == 0 || entry.sequence >= journal.next_sequence {
@@ -716,6 +774,9 @@ fn validate_state(effect_id: &str, entry: &JournalEntryV1, now: Tick) -> Result<
                 ));
             }
             validate_receipt_against_intent(entry, receipt)?;
+            verification
+                .validate(receipt)
+                .map_err(|error| JournalError::Invalid(error.to_string()))?;
             if receipt.plan_digest != verification.plan_digest
                 || verification.receipt_sequence != receipt.receipt_sequence
                 || verification.effect_id != entry.intent.effect_id
@@ -830,6 +891,12 @@ fn validate_receipt_against_intent(
     entry: &JournalEntryV1,
     receipt: &EffectReceiptV1,
 ) -> Result<(), JournalError> {
+    if receipt.schema_version != ADAPTER_PROTOCOL_SCHEMA_VERSION {
+        return Err(JournalError::Invalid(format!(
+            "unsupported receipt schema version {}",
+            receipt.schema_version
+        )));
+    }
     if receipt.effect_id != entry.intent.effect_id
         || receipt.idempotency_key != entry.intent.idempotency_key
     {

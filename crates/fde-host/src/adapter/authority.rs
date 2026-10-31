@@ -21,9 +21,12 @@ pub enum NativeSourceStateV1 {
     TemporarilyUnavailable,
 }
 
-/// A delta the host credited for a confirmed native effect, with the tick at
-/// which it was confirmed. A fresh authoritative observation at or after that
-/// tick already includes the delta, so the credit must not be added again.
+/// A delta the host credited for a confirmed native effect.
+///
+/// `confirmed_at` is the tick at which the confirmation was journaled. It is
+/// audit metadata cross-checked against the journal at ingress and is never used
+/// to decide absorption: tick order cannot prove whether a snapshot contains a
+/// delta.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NativeCreditV1 {
@@ -74,10 +77,12 @@ impl NativeAuthorityV1 {
     /// Absorbs the latest validated stock observations. Repeated identical
     /// observations replace state rather than accumulating production.
     ///
-    /// A `Known` observation taken at or after the tick that confirmed a credit
-    /// already contains that delta, so the credit is retired instead of being
-    /// added a second time. An older observation cannot prove absorption and
-    /// leaves the credit in place.
+    /// A credit is retired only when the fresh `Known` quantity equals what the
+    /// authority currently reports for that source (its held quantity plus every
+    /// outstanding credit). That equality is the evidence that the game's own
+    /// snapshot already contains the credited deltas; ticks are not evidence in
+    /// either direction, so an old snapshot equal to the reported total retires
+    /// the credit and a new snapshot equal to the pre-effect stock does not.
     pub fn observe(&mut self, snapshot: &EnvironmentSnapshot) {
         let Some(stocks) = &snapshot.stock_observations else {
             return;
@@ -102,14 +107,44 @@ impl NativeAuthorityV1 {
                         state,
                         confirmed: BTreeMap::new(),
                     });
-                entry.state = state;
-                if let Availability::Known { provenance, .. } = availability {
-                    let observed_at = provenance.observed_at;
-                    entry
+                let previous_total = match entry.state {
+                    NativeSourceStateV1::Known { quantity } => entry
                         .confirmed
-                        .retain(|_, credit| credit.confirmed_at > observed_at);
+                        .values()
+                        .try_fold(quantity.scaled(), |total, credit| {
+                            total.checked_add(credit.delta)
+                        }),
+                    // A stale source keeps its last authoritative quantity, so the
+                    // same consistency check still applies when the game reports a
+                    // Known value again after an expiry gap.
+                    NativeSourceStateV1::Stale { last } => entry
+                        .confirmed
+                        .values()
+                        .try_fold(last.scaled(), |total, credit| {
+                            total.checked_add(credit.delta)
+                        }),
+                    _ => None,
+                };
+                entry.state = state;
+                if let Availability::Known { value, .. } = availability
+                    && previous_total == Some(value.scaled())
+                {
+                    entry.confirmed.clear();
                 }
             }
+        }
+    }
+
+    /// The authoritative quantity currently held for a source, if it is `Known`.
+    /// `None` is not zero.
+    pub fn known_quantity(
+        &self,
+        organization: OrganizationId,
+        resource: ResourceId,
+    ) -> Option<i64> {
+        match self.state(organization, resource) {
+            NativeSourceStateV1::Known { quantity } => Some(quantity.scaled()),
+            _ => None,
         }
     }
 
