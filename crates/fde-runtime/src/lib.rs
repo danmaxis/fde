@@ -903,10 +903,16 @@ impl Runtime {
             None => self.canonical.clone(),
         };
         let event_start = candidate.events.len();
-        if self.event_json_count > event_start {
-            // A restored or rewound history invalidates the cached prefix.
+        if self.event_json_count != event_start {
+            // A restored or rewound history (atomic-batch rollback, reset or a
+            // resumed runtime) invalidated the cached prefix. Rebuild it from
+            // the committed history before this step appends its events;
+            // otherwise the streaming hash would emit only the new tail and
+            // then duplicate it at the end.
             self.event_json.clear();
             self.event_json_count = 0;
+            let prefix = self.canonical.events.as_slice().to_vec();
+            self.append_event_json(&prefix)?;
         }
         // The committed World view is the delta base and the hash input; reuse
         // the one built at the end of the previous step instead of rebuilding.
