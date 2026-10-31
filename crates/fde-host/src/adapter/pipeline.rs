@@ -5,7 +5,9 @@
 //! Resolution, precedence, tie-breaking and canonical-input validation are reused
 //! from [`crate::ObservationResolver`] and `fde-environment-api`; this module only
 //! sequences them and records the auditable outcome.
-use super::authority::{NativeAuthorityError, NativeAuthorityV1, NativeSourceV1};
+use super::authority::{
+    NativeAuthorityError, NativeAuthorityV1, NativeSourceStateV1, NativeSourceV1,
+};
 use super::journal::{DivergenceV1, EffectJournalV1, JournalError, JournalStateV1};
 use super::protocol::{
     AdapterEndpointV1, AdapterFaultV1, EffectIntentV1, EffectOutcomeV1, EffectReceiptV1,
@@ -568,13 +570,43 @@ impl AdapterPipelineV1 {
     /// Authoritative quantity the host holds for the intent's native stock before
     /// any dispatch. It is journaled with the request so confirmation can decide
     /// whether the game's later snapshot already includes the applied delta.
-    fn native_authority_baseline(&self, intent: &EffectIntentV1) -> Option<i64> {
-        let stock = intent.native_stock?;
+    ///
+    /// A fresh `Known` report and an expired `Stale { last }` report both qualify:
+    /// `Stale.last` is the quantity `observe` reports, so the baseline half and the
+    /// confirmation half of the reconciliation use the same rule.
+    ///
+    /// A native intent whose stock has never been observed (or was observed in a
+    /// state that carries no quantity) has no baseline to reconcile against. It is
+    /// refused here, before any application, because applying first and failing to
+    /// credit afterwards either double counts permanently or leaves an applied
+    /// effect that can never be confirmed.
+    ///
+    /// # Deferral baseline trade-off (N-08)
+    ///
+    /// The baseline is refreshed only while the journal entry has `attempts == 0`
+    /// ([`super::journal::EffectJournalV1::record_attempt`]). A failed attempt that
+    /// did not mutate the game still locks the baseline to that attempt: if the game
+    /// reports an unrelated change before the retry applies, the retry can absorb a
+    /// delta the game never received, and the total self-heals on the next
+    /// authoritative report. Refreshing on every attempt would be worse: when the
+    /// failed attempt *did* mutate the game, the refreshed baseline already contains
+    /// the delta and crediting it again would double count permanently.
+    fn native_authority_baseline(
+        &self,
+        intent: &EffectIntentV1,
+    ) -> Result<Option<i64>, PipelineError> {
+        let Some(stock) = intent.native_stock else {
+            return Ok(None);
+        };
         if !intent.native {
-            return None;
+            return Ok(None);
         }
         self.authority
-            .known_quantity(stock.organization, stock.resource)
+            .baseline_quantity(stock.organization, stock.resource)
+            .map(Some)
+            .ok_or(PipelineError::Authority(
+                NativeAuthorityError::NativeBaselineUnknown,
+            ))
     }
 
     fn require_adapter<A: AdapterEndpointV1 + ?Sized>(
@@ -612,7 +644,7 @@ impl AdapterPipelineV1 {
             return self.drive_effect(adapter, &intent.effect_id);
         }
         let adapter_id = adapter.identity().adapter_id.clone();
-        let native_authority_baseline = self.native_authority_baseline(&intent);
+        let native_authority_baseline = self.native_authority_baseline(&intent)?;
         match self.gate_effect(&adapter_id, &intent)? {
             EffectGateV1::Reject { reason } => {
                 self.journal
@@ -692,7 +724,7 @@ impl AdapterPipelineV1 {
         self.require_adapter(adapter)?;
         intent.validate().map_err(PipelineError::Protocol)?;
         let adapter_id = adapter.identity().adapter_id.clone();
-        let native_authority_baseline = self.native_authority_baseline(&intent);
+        let native_authority_baseline = self.native_authority_baseline(&intent)?;
         match self.gate_effect(&adapter_id, &intent)? {
             EffectGateV1::Allow { .. } => {}
             EffectGateV1::Reject { reason } => {
@@ -871,46 +903,6 @@ impl AdapterPipelineV1 {
             .credit_fde_production(organization, resource, quantity)
     }
 
-    /// Credits a confirmed native delta exactly once for a stable effect id.
-    pub fn credit_confirmed_effect(
-        &mut self,
-        effect_id: &str,
-        organization: fde_types::OrganizationId,
-        resource: fde_types::ResourceId,
-        delta_scaled: i64,
-    ) -> Result<i64, NativeAuthorityError> {
-        let entry = self
-            .journal
-            .entry(effect_id)
-            .ok_or(NativeAuthorityError::UnknownSource)?;
-        let JournalStateV1::Confirmed {
-            outcome,
-            confirmed_at,
-            ..
-        } = &entry.state
-        else {
-            return Err(NativeAuthorityError::UnknownSource);
-        };
-        if !entry.intent.native || entry.intent.native_stock.is_none() {
-            return Err(NativeAuthorityError::NativeSourceAuthority);
-        }
-        let confirmed_delta = outcome
-            .applied_parts()
-            .values()
-            .try_fold(0_i64, |total, part| total.checked_add(*part))
-            .ok_or(NativeAuthorityError::Overflow)?;
-        if confirmed_delta != delta_scaled {
-            return Err(NativeAuthorityError::ConflictingCredit);
-        }
-        self.authority.credit_confirmed_effect(
-            effect_id,
-            organization,
-            resource,
-            delta_scaled,
-            *confirmed_at,
-        )
-    }
-
     fn drive_effect<A: AdapterEndpointV1 + ?Sized>(
         &mut self,
         adapter: &mut A,
@@ -1041,7 +1033,7 @@ impl AdapterPipelineV1 {
                 effect_id: effect_id.into(),
             });
         }
-        let native_authority_baseline = self.native_authority_baseline(&intent);
+        let native_authority_baseline = self.native_authority_baseline(&intent)?;
         self.journal
             .record_attempt(effect_id, native_authority_baseline)
             .map_err(PipelineError::Journal)?;
@@ -1125,18 +1117,21 @@ impl AdapterPipelineV1 {
                     // the game has absorbed the effect and a credit would count it
                     // twice. If it still equals the baseline the effect is not
                     // reflected yet, so the credit stands in. Any other quantity is
-                    // not evidence of either, so no credit is added.
+                    // not evidence of either, so no credit is added. A `Stale` state
+                    // counts on both sides: its last quantity is what `observe`
+                    // reports. Without any authoritative quantity there is no
+                    // evidence either way, so nothing is credited (a native request
+                    // without a baseline never reaches application at all).
                     let held = self
                         .authority
-                        .known_quantity(stock.organization, stock.resource);
+                        .baseline_quantity(stock.organization, stock.resource);
                     let should_credit = match (entry.native_authority_baseline, held) {
                         (Some(baseline), Some(held)) => {
                             let absorbed =
                                 baseline.checked_add(delta).ok_or(PipelineError::Overflow)?;
                             held != absorbed && held == baseline
                         }
-                        (Some(_), None) => false,
-                        (None, _) => true,
+                        (Some(_), None) | (None, _) => false,
                     };
                     if should_credit {
                         let mut authority = self.authority.clone();
@@ -1426,11 +1421,21 @@ fn restore_code(error: &PipelineError) -> ValidationErrorCodeV1 {
     }
 }
 
-/// Cross-checks every persisted native credit against the journal. A credit is a
-/// host-side claim that a specific confirmed effect added `delta` to a specific
-/// native stock; without the matching `Confirmed` entry (same effect id, same
-/// summed delta, same stock, the journal's confirmation tick, not in the future)
-/// it would inflate `total` and must not reload.
+/// Cross-checks every persisted native credit against the journal *and* against
+/// the confirm-time reconciliation rule. A credit is a host-side claim that a
+/// specific confirmed effect added `delta` to a specific native stock; it must
+/// reload only when the runtime could have produced it:
+///
+/// - the journal must carry the matching `Confirmed` entry (same effect id, same
+///   summed delta, same stock, the journal's confirmation tick, not in the future);
+/// - the entry must record a pre-effect baseline (a credit without one cannot be
+///   produced after native requests began requiring a baseline);
+/// - `baseline + delta` must not equal the persisted held quantity: that is the
+///   absorption case, where confirmation would have skipped the credit and a later
+///   observation would have retired it, so a journal match alone is not evidence.
+///
+/// The cumulative credit sum per source is bounded by
+/// [`NativeAuthorityV1::validate`], which runs before this check.
 fn validate_native_credits(
     authority: &NativeAuthorityV1,
     journal: &EffectJournalV1,
@@ -1446,6 +1451,13 @@ fn validate_native_credits(
         let resource = resource
             .parse::<u64>()
             .map_err(|_| PipelineError::Invalid("native source key is malformed".into()))?;
+        // The quantity the runtime compares a baseline against: `Known` and an
+        // expired `Stale.last` both count, exactly as in the confirm-time rule.
+        let held = match source.state {
+            NativeSourceStateV1::Known { quantity } => Some(quantity.scaled()),
+            NativeSourceStateV1::Stale { last } => Some(last.scaled()),
+            _ => None,
+        };
         for (effect_id, credit) in &source.confirmed {
             let mismatch = || PipelineError::NativeCreditMismatch {
                 effect_id: effect_id.clone(),
@@ -1466,6 +1478,7 @@ fn validate_native_credits(
             {
                 return Err(mismatch());
             }
+            let baseline = entry.native_authority_baseline.ok_or_else(mismatch)?;
             let delta = outcome
                 .applied_parts()
                 .values()
@@ -1475,6 +1488,10 @@ fn validate_native_credits(
                 || credit.confirmed_at != *confirmed_at
                 || credit.confirmed_at > now
             {
+                return Err(mismatch());
+            }
+            let absorbed = baseline.checked_add(credit.delta).ok_or_else(mismatch)?;
+            if held == Some(absorbed) {
                 return Err(mismatch());
             }
         }

@@ -8,7 +8,8 @@ use fde_host::adapter::pipeline::{
     AdapterPipelineV1, EffectResolutionV1, PipelineError, PipelinePolicyV1,
 };
 use fde_host::adapter::protocol::{
-    AdapterEndpointV1, AdapterFaultV1, EffectCauseV1, NativeStockRefV1, RequirementRefV1,
+    AdapterEndpointV1, AdapterFaultV1, EffectCauseV1, MAX_EFFECT_AMOUNT_SCALED, NativeStockRefV1,
+    RequirementRefV1,
 };
 use fde_host::{Capability, Observation, ObservationKind};
 use fde_types::{OrganizationId, Quantity, ResourceId, Tick};
@@ -648,7 +649,7 @@ fn rejected_confirmation_never_leaves_an_unjournaled_native_credit() {
     ));
     assert_eq!(
         pipeline.authority().confirmed_delta(organization, resource),
-        0,
+        Some(0),
         "a rejected confirmation must not leave an unjournaled credit"
     );
     assert_eq!(
@@ -820,6 +821,62 @@ fn pt_05_native_production_is_never_counted_twice() {
         "redelivery must not credit the native delta twice"
     );
     assert_eq!(adapter.applications("fx-native"), 1);
+
+    // The missing-baseline orders belong to the same invariant: until the host has
+    // observed the stock there is nothing to reconcile against, and a merely
+    // expired observation still carries its last authoritative quantity.
+    let mut unobserved =
+        AdapterPipelineV1::new(save(), PipelinePolicyV1::reference(), Tick::new(10)).unwrap();
+    let mut second_adapter = TestAdapter::new(
+        identity("lab-2", &save()),
+        &[("produce_native", Capability::Supported)],
+    )
+    .with_counter("produced", 0);
+    unobserved
+        .register_adapter(second_adapter.declaration())
+        .unwrap();
+    assert!(
+        matches!(
+            unobserved.submit_effect(
+                &mut second_adapter,
+                native_request(organization, resource, "fx-unobserved", 2_000),
+            ),
+            Err(PipelineError::Authority(
+                NativeAuthorityError::NativeBaselineUnknown
+            ))
+        ),
+        "a never-observed native stock cannot be applied and credited later"
+    );
+    assert_eq!(second_adapter.apply_calls(), 0);
+    assert_eq!(
+        unobserved.authority().total(organization, resource),
+        None,
+        "an unobserved native stock has no total to inflate"
+    );
+
+    let mut expired =
+        AdapterPipelineV1::new(save(), PipelinePolicyV1::reference(), Tick::new(10)).unwrap();
+    expired
+        .accept_environment(native_snapshot(organization, resource, 10_000, 0, 10))
+        .unwrap();
+    expired
+        .register_adapter(second_adapter.declaration())
+        .unwrap();
+    expired.advance_to(Tick::new(12)).unwrap();
+    expired
+        .submit_effect(
+            &mut second_adapter,
+            native_request(organization, resource, "fx-expired", 2_000),
+        )
+        .unwrap();
+    expired
+        .accept_environment(native_snapshot(organization, resource, 12_000, 12, 100))
+        .unwrap();
+    assert_eq!(
+        expired.authority().total(organization, resource),
+        Some(Quantity::from_scaled(12_000).unwrap()),
+        "an expired baseline reconciles exactly like a fresh one"
+    );
 }
 
 #[test]
@@ -868,7 +925,7 @@ fn confirmed_native_delta_is_absorbed_by_a_fresh_authoritative_observation() {
     );
     assert_eq!(
         pipeline.authority().confirmed_delta(organization, resource),
-        2_000
+        Some(2_000)
     );
 
     // The game now reports the post-effect stock itself. Its observation time is
@@ -894,7 +951,7 @@ fn confirmed_native_delta_is_absorbed_by_a_fresh_authoritative_observation() {
     );
     assert_eq!(
         pipeline.authority().confirmed_delta(organization, resource),
-        0,
+        Some(0),
         "the confirmed delta was retired once the game reported the stock"
     );
 }
@@ -978,7 +1035,7 @@ fn post_effect_observation_before_confirmation_is_absorbed_not_double_counted() 
     );
     assert_eq!(
         pipeline.authority().confirmed_delta(organization, resource),
-        0,
+        Some(0),
         "an already-absorbed effect is never credited a second time"
     );
 }
@@ -1021,7 +1078,7 @@ fn reaccepting_the_pre_effect_snapshot_does_not_retire_a_verified_credit() {
     );
     assert_eq!(
         pipeline.authority().confirmed_delta(organization, resource),
-        2_000,
+        Some(2_000),
         "an equal observation tick is not evidence of absorption"
     );
 }
@@ -1065,7 +1122,7 @@ fn crash_recovery_absorbs_a_post_effect_observation_before_resume_confirms() {
     );
     assert_eq!(
         resumed.authority().confirmed_delta(organization, resource),
-        0
+        Some(0)
     );
 }
 
@@ -1126,6 +1183,409 @@ fn pipeline_ingress_rejects_a_native_credit_without_a_matching_confirmation() {
             Err(PipelineError::NativeCreditMismatch { .. })
         ),
         "a persisted credit confirmed after the restored tick is refused"
+    );
+}
+
+#[test]
+fn an_expired_observation_is_a_usable_native_baseline() {
+    // P2i: the observation merely expired before the effect request. `Stale.last`
+    // is the quantity `observe` reports, so it must be the baseline too; otherwise
+    // the confirmation compares against nothing and credits a delta the game's own
+    // post-effect report already contains (permanently, 14 000 vs 12 000).
+    let organization = OrganizationId(1);
+    let resource = ResourceId(7);
+    let mut pipeline =
+        AdapterPipelineV1::new(save(), PipelinePolicyV1::reference(), Tick::new(10)).unwrap();
+    pipeline
+        .accept_environment(native_snapshot(organization, resource, 10_000, 0, 10))
+        .unwrap();
+    let mut adapter = TestAdapter::new(
+        identity("lab", &save()),
+        &[("produce_native", Capability::Supported)],
+    )
+    .with_counter("produced", 0);
+    pipeline.register_adapter(adapter.declaration()).unwrap();
+    pipeline.advance_to(Tick::new(12)).unwrap();
+    assert_eq!(
+        pipeline.authority().state(organization, resource),
+        NativeSourceStateV1::Stale {
+            last: Quantity::from_scaled(10_000).unwrap()
+        },
+        "the expired observation keeps its last authoritative quantity"
+    );
+
+    pipeline
+        .plan_and_request(
+            &mut adapter,
+            native_request(organization, resource, "fx-native", 2_000),
+        )
+        .unwrap();
+    pipeline.dispatch(&mut adapter, "fx-native").unwrap();
+    pipeline
+        .accept_environment(native_snapshot(organization, resource, 12_000, 12, 100))
+        .unwrap();
+
+    assert!(matches!(
+        pipeline.confirm(&adapter, "fx-native").unwrap(),
+        EffectResolutionV1::Confirmed { .. }
+    ));
+    assert_eq!(
+        pipeline.authority().total(organization, resource),
+        Some(Quantity::from_scaled(12_000).unwrap()),
+        "the authoritative 12 000 already includes the confirmed +2 000"
+    );
+    assert!(
+        pipeline.canonical_inputs().native_sources["1:7"]
+            .confirmed
+            .is_empty(),
+        "an absorbed delta is not credited a second time"
+    );
+}
+
+#[test]
+fn confirming_while_the_source_is_stale_keeps_the_credit_until_a_report_absorbs_it() {
+    // Same expired-observation order without a post-effect report before the
+    // confirmation: the credit stands in for a not-yet-visible delta instead of
+    // failing after the game was already mutated.
+    let organization = OrganizationId(1);
+    let resource = ResourceId(7);
+    let mut pipeline =
+        AdapterPipelineV1::new(save(), PipelinePolicyV1::reference(), Tick::new(10)).unwrap();
+    pipeline
+        .accept_environment(native_snapshot(organization, resource, 10_000, 0, 10))
+        .unwrap();
+    let mut adapter = TestAdapter::new(
+        identity("lab", &save()),
+        &[("produce_native", Capability::Supported)],
+    )
+    .with_counter("produced", 0);
+    pipeline.register_adapter(adapter.declaration()).unwrap();
+    pipeline.advance_to(Tick::new(12)).unwrap();
+    pipeline
+        .plan_and_request(
+            &mut adapter,
+            native_request(organization, resource, "fx-native", 2_000),
+        )
+        .unwrap();
+    pipeline.dispatch(&mut adapter, "fx-native").unwrap();
+
+    assert!(matches!(
+        pipeline.confirm(&adapter, "fx-native").unwrap(),
+        EffectResolutionV1::Confirmed { .. }
+    ));
+    assert_eq!(
+        pipeline.authority().total(organization, resource),
+        None,
+        "a stale source has no displayable total; it is not zero"
+    );
+    assert!(
+        !pipeline.canonical_inputs().native_sources["1:7"]
+            .confirmed
+            .is_empty(),
+        "the confirmed delta stands in while the game has not re-reported"
+    );
+
+    pipeline
+        .accept_environment(native_snapshot(organization, resource, 12_000, 12, 100))
+        .unwrap();
+    assert_eq!(
+        pipeline.authority().total(organization, resource),
+        Some(Quantity::from_scaled(12_000).unwrap()),
+        "the first fresh report absorbs the standing credit instead of adding to it"
+    );
+    assert!(
+        pipeline.canonical_inputs().native_sources["1:7"]
+            .confirmed
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_native_effect_without_an_authoritative_baseline_is_refused_before_application() {
+    // P2e: the host never observed the stock. Applying first and reconciling
+    // afterwards is what made the double count permanent; the intent must be
+    // refused before any application instead.
+    let organization = OrganizationId(1);
+    let resource = ResourceId(7);
+    let mut pipeline =
+        AdapterPipelineV1::new(save(), PipelinePolicyV1::reference(), Tick::new(10)).unwrap();
+    let mut adapter = TestAdapter::new(
+        identity("lab", &save()),
+        &[("produce_native", Capability::Supported)],
+    )
+    .with_counter("produced", 0);
+    pipeline.register_adapter(adapter.declaration()).unwrap();
+
+    let planned = pipeline.plan_and_request(
+        &mut adapter,
+        native_request(organization, resource, "fx-native", 2_000),
+    );
+    assert!(
+        matches!(
+            planned,
+            Err(PipelineError::Authority(
+                NativeAuthorityError::NativeBaselineUnknown
+            ))
+        ),
+        "an absent native baseline is a typed refusal, got {planned:?}"
+    );
+    assert!(pipeline.journal().entry("fx-native").is_none());
+    assert_eq!(adapter.apply_calls(), 0);
+
+    let submitted = pipeline.submit_effect(
+        &mut adapter,
+        native_request(organization, resource, "fx-submit", 2_000),
+    );
+    assert!(
+        matches!(
+            submitted,
+            Err(PipelineError::Authority(
+                NativeAuthorityError::NativeBaselineUnknown
+            ))
+        ),
+        "submit_effect refuses the same intent, got {submitted:?}"
+    );
+    assert!(pipeline.journal().entry("fx-submit").is_none());
+    assert_eq!(adapter.apply_calls(), 0);
+    assert_eq!(adapter.counter("produced"), 0);
+    assert_eq!(
+        pipeline.authority().state(organization, resource),
+        NativeSourceStateV1::Absent
+    );
+}
+
+#[test]
+fn a_native_effect_on_an_unobservable_source_is_refused_instead_of_stalling() {
+    // P2h: no `Known` quantity was ever captured, so the old confirm-time credit
+    // failed only after the game had been mutated and left the journal `Applied`.
+    let organization = OrganizationId(1);
+    for (resource, availability) in [
+        (ResourceId(2), Availability::Unknown),
+        (ResourceId(3), Availability::Unsupported),
+        (ResourceId(4), Availability::TemporarilyUnavailable),
+    ] {
+        let mut pipeline =
+            AdapterPipelineV1::new(save(), PipelinePolicyV1::reference(), Tick::new(10)).unwrap();
+        pipeline
+            .accept_environment(EnvironmentSnapshot {
+                stock_observations: Some(BTreeMap::from([(
+                    organization,
+                    BTreeMap::from([(resource, availability)]),
+                )])),
+                ..EnvironmentSnapshot::default()
+            })
+            .unwrap();
+        let mut adapter = TestAdapter::new(
+            identity("lab", &save()),
+            &[("produce_native", Capability::Supported)],
+        )
+        .with_counter("produced", 0);
+        pipeline.register_adapter(adapter.declaration()).unwrap();
+        let effect_id = format!("fx-{}", resource.0);
+        let result = pipeline.submit_effect(
+            &mut adapter,
+            native_request(organization, resource, &effect_id, 2_000),
+        );
+        assert!(
+            matches!(
+                result,
+                Err(PipelineError::Authority(
+                    NativeAuthorityError::NativeBaselineUnknown
+                ))
+            ),
+            "resource {} must be refused before application, got {result:?}",
+            resource.0
+        );
+        assert_eq!(adapter.apply_calls(), 0);
+        assert!(pipeline.journal().entry(&effect_id).is_none());
+        assert_eq!(adapter.counter("produced"), 0);
+    }
+}
+
+#[test]
+fn pipeline_ingress_rejects_a_journal_consistent_credit_for_an_absorbed_delta() {
+    // P10: the document carries `Known 12 000` plus a credit whose journal entry
+    // says baseline 10 000 + delta 2 000. The runtime can never produce that pair
+    // (confirm would have absorbed it), so a journal match is not enough.
+    let organization = OrganizationId(1);
+    let resource = ResourceId(7);
+    let mut pipeline =
+        AdapterPipelineV1::new(save(), PipelinePolicyV1::reference(), Tick::new(4)).unwrap();
+    pipeline
+        .accept_environment(native_snapshot(organization, resource, 10_000, 0, 100))
+        .unwrap();
+    let mut adapter = TestAdapter::new(
+        identity("lab", &save()),
+        &[("produce_native", Capability::Supported)],
+    )
+    .with_counter("produced", 0);
+    pipeline.register_adapter(adapter.declaration()).unwrap();
+    pipeline
+        .submit_effect(
+            &mut adapter,
+            native_request(organization, resource, "fx-native", 2_000),
+        )
+        .unwrap();
+    assert_eq!(
+        pipeline.authority().total(organization, resource),
+        Some(Quantity::from_scaled(12_000).unwrap())
+    );
+
+    // The game reports the post-effect stock itself, so the runtime absorbs the
+    // credit. The persisted document is therefore credit-free.
+    pipeline
+        .accept_environment(native_snapshot(organization, resource, 12_000, 4, 100))
+        .unwrap();
+    assert_eq!(
+        pipeline.authority().total(organization, resource),
+        Some(Quantity::from_scaled(12_000).unwrap())
+    );
+    assert!(
+        pipeline.canonical_inputs().native_sources["1:7"]
+            .confirmed
+            .is_empty()
+    );
+
+    let exported = pipeline.to_json().unwrap();
+    assert!(
+        AdapterPipelineV1::from_json(&exported, Tick::new(4)).is_ok(),
+        "the untampered pipeline still reloads"
+    );
+    let mut absorbed_credit: serde_json::Value = serde_json::from_str(&exported).unwrap();
+    assert_eq!(
+        absorbed_credit["journal"]["entries"]["fx-native"]["native_authority_baseline"],
+        serde_json::Value::from(10_000),
+        "the journal entry still records the pre-effect baseline"
+    );
+    let confirmed_at =
+        absorbed_credit["journal"]["entries"]["fx-native"]["state"]["confirmed_at"].clone();
+    absorbed_credit["authority"]["sources"]["1:7"]["confirmed"]["fx-native"] =
+        serde_json::json!({ "delta": 2_000, "confirmed_at": confirmed_at });
+    assert!(
+        matches!(
+            AdapterPipelineV1::from_json(&absorbed_credit.to_string(), Tick::new(4)),
+            Err(PipelineError::NativeCreditMismatch { .. })
+        ),
+        "baseline 10 000 + delta 2 000 equals the persisted 12 000, a pair the \
+         runtime would have absorbed"
+    );
+}
+
+#[test]
+fn pipeline_ingress_bounds_the_cumulative_native_credit_sum() {
+    // PG1/PG2: two maximum-size credits on one source overflow the reported
+    // total and used to panic `confirmed_delta()` in a debug build. The runtime
+    // cannot produce that pair, so ingress refuses it before it can be read.
+    let organization = OrganizationId(1);
+    let resource = ResourceId(7);
+    let mut pipeline =
+        AdapterPipelineV1::new(save(), PipelinePolicyV1::reference(), Tick::new(4)).unwrap();
+    pipeline
+        .accept_environment(native_snapshot(organization, resource, 0, 0, 100))
+        .unwrap();
+    let mut adapter = TestAdapter::new(
+        identity("lab", &save()),
+        &[("produce_native", Capability::Supported)],
+    )
+    .with_counter("produced", 0);
+    pipeline.register_adapter(adapter.declaration()).unwrap();
+    pipeline
+        .submit_effect(
+            &mut adapter,
+            native_request(organization, resource, "fx-one", MAX_EFFECT_AMOUNT_SCALED),
+        )
+        .unwrap();
+    assert_eq!(
+        pipeline.authority().total(organization, resource),
+        Some(Quantity::from_scaled(MAX_EFFECT_AMOUNT_SCALED).unwrap())
+    );
+    let exported = pipeline.to_json().unwrap();
+    assert!(
+        AdapterPipelineV1::from_json(&exported, Tick::new(4)).is_ok(),
+        "one maximum-size credit still reloads"
+    );
+
+    let mut overflowing: serde_json::Value = serde_json::from_str(&exported).unwrap();
+    let confirmed_at = overflowing["journal"]["entries"]["fx-one"]["state"]["confirmed_at"].clone();
+    let mut second = overflowing["journal"]["entries"]["fx-one"].clone();
+    second["sequence"] = serde_json::Value::from(2);
+    second["intent"]["effect_id"] = serde_json::Value::from("fx-two");
+    second["state"]["receipt"]["effect_id"] = serde_json::Value::from("fx-two");
+    second["state"]["verification"]["effect_id"] = serde_json::Value::from("fx-two");
+    second["state"]["outcome"]["effect_id"] = serde_json::Value::from("fx-two");
+    overflowing["journal"]["entries"]["fx-two"] = second;
+    overflowing["journal"]["next_sequence"] = serde_json::Value::from(3);
+    overflowing["authority"]["sources"]["1:7"]["confirmed"]["fx-two"] =
+        serde_json::json!({ "delta": MAX_EFFECT_AMOUNT_SCALED, "confirmed_at": confirmed_at });
+    assert!(
+        matches!(
+            AdapterPipelineV1::from_json(&overflowing.to_string(), Tick::new(4)),
+            Err(PipelineError::Authority(NativeAuthorityError::Overflow))
+        ),
+        "two maximum-size credits on one source cannot be summed and must not reload"
+    );
+}
+
+#[test]
+fn a_failed_attempt_keeps_its_baseline_and_the_next_report_self_heals() {
+    // N-08: the deferral baseline is the first attempt's, even when that attempt
+    // failed without mutating the game. A later authoritative change can therefore
+    // make the retry absorb a delta the game never received; the next authoritative
+    // report heals the total. Refreshing on every attempt would double count when
+    // the failed attempt did mutate.
+    let organization = OrganizationId(1);
+    let resource = ResourceId(7);
+    let mut pipeline =
+        AdapterPipelineV1::new(save(), PipelinePolicyV1::reference(), Tick::new(4)).unwrap();
+    pipeline
+        .accept_environment(native_snapshot(organization, resource, 10_000, 0, 100))
+        .unwrap();
+    let mut adapter = TestAdapter::new(
+        identity("lab", &save()),
+        &[("produce_native", Capability::Supported)],
+    )
+    .with_counter("produced", 0);
+    pipeline.register_adapter(adapter.declaration()).unwrap();
+    adapter.fail_next_apply(AdapterFaultV1::Unavailable("native bridge offline".into()));
+    let resolution = pipeline
+        .submit_effect(
+            &mut adapter,
+            native_request(organization, resource, "fx-native", 2_000),
+        )
+        .unwrap();
+    let retry_at = match resolution {
+        EffectResolutionV1::Deferred { retry_at, .. } => retry_at,
+        other => panic!("expected a deferral, got {other:?}"),
+    };
+    assert_eq!(adapter.counter("produced"), 0, "nothing was applied");
+
+    // The game reports an unrelated change before the retry applies.
+    pipeline
+        .accept_environment(native_snapshot(organization, resource, 12_000, 4, 100))
+        .unwrap();
+    pipeline.advance_to(retry_at).unwrap();
+    let report = pipeline.resume(&mut adapter).unwrap();
+    assert_eq!(report.confirmations, 1);
+    assert_eq!(adapter.counter("produced"), 2_000);
+    assert_eq!(
+        pipeline.authority().total(organization, resource),
+        Some(Quantity::from_scaled(12_000).unwrap()),
+        "the retained 10 000 baseline plus +2 000 equals the 12 000 the game \
+         already reported, so the delta is absorbed even though the game never got it"
+    );
+    assert!(
+        pipeline.canonical_inputs().native_sources["1:7"]
+            .confirmed
+            .is_empty()
+    );
+
+    // The next authoritative report of the authentic stock self-heals the total.
+    pipeline
+        .accept_environment(native_snapshot(organization, resource, 14_000, 6, 100))
+        .unwrap();
+    assert_eq!(
+        pipeline.authority().total(organization, resource),
+        Some(Quantity::from_scaled(14_000).unwrap())
     );
 }
 
@@ -1229,7 +1689,7 @@ fn a_deferred_native_effect_records_its_baseline_at_the_first_application() {
     );
     assert_eq!(
         pipeline.authority().confirmed_delta(organization, resource),
-        2_000
+        Some(2_000)
     );
 }
 
