@@ -1,5 +1,6 @@
 //! Deterministic host-side authority arbitration and validated scenario tuning.
 //! This crate records decisions; it never calls a live game or claims an effect was applied.
+pub mod adapter;
 pub mod naming;
 
 use serde::{Deserialize, Serialize};

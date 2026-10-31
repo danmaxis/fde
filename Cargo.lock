@@ -146,6 +146,7 @@ version = "0.1.0"
 dependencies = [
  "fde-core",
  "fde-environment-api",
+ "fde-host",
  "fde-types",
  "serde",
  "serde_json",
@@ -164,6 +165,7 @@ dependencies = [
 name = "fde-host"
 version = "0.1.0"
 dependencies = [
+ "fde-environment-api",
  "fde-types",
  "serde",
  "serde_json",
