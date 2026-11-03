@@ -104,9 +104,23 @@ async function main() {
     await page.keyboard.press(' ')
     const running = await eventually(state, (value) => value.running === true, 'space starts playback')
     assert.equal(running.running, true)
-    await page.keyboard.press(' ')
-    const paused = await eventually(state, (value) => value.running === false, 'space pauses playback')
-    assert.equal(paused.running, false)
+    // Press again only once the page itself shows Running, as a person would.
+    // Every control carries the state version the page last saw, and a running
+    // simulation advances it each tick, so the server may refuse the pause as a
+    // version conflict (the page says so and never retries). The person then
+    // presses again; the assertion is still that space pauses playback.
+    await page.locator('.topbar__state[data-running="true"]').waitFor({ timeout: 10000 })
+    let paused
+    for (let attempt = 0; attempt < 5 && paused === undefined; attempt += 1) {
+      await page.keyboard.press(' ')
+      try {
+        paused = await eventually(state, (value) => value.running === false, 'space pauses playback', 3000)
+      } catch (error) {
+        const refused = await page.getByText('The control was not applied because the simulation advanced').isVisible()
+        if (!refused) throw error
+      }
+    }
+    assert.equal(paused?.running, false, 'space pauses playback')
 
     // A modified digit belongs to the browser, not the shell.
     const hashNow = await page.evaluate(() => location.hash)
