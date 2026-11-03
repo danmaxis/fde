@@ -60,6 +60,10 @@ pub fn declaration(
     }
 }
 
+/// A neutral effect intent. It is **virtual** by default: N-2 makes `native: true`
+/// without a `native_stock` a protocol error, and most protocol tests exercise
+/// journal mechanics rather than native-stock authority. Native tests opt in with
+/// `native_request` or by setting `native`/`native_stock` explicitly.
 pub fn intent(
     effect_id: &str,
     effect: &str,
@@ -72,7 +76,7 @@ pub fn intent(
         idempotency_key: format!("{effect_id}:key"),
         effect: effect.into(),
         target: target.into(),
-        native: true,
+        native: false,
         requires_manual_balance: false,
         expected_native_version: "snapshot-1".into(),
         cause: None,
@@ -92,6 +96,22 @@ pub fn intent(
             })
             .collect(),
     }
+}
+
+/// A native intent against the conventionally observed test stock.
+pub fn native_action(
+    effect_id: &str,
+    effect: &str,
+    target: &str,
+    parts: &[(&str, &str, i64)],
+) -> EffectIntentV1 {
+    let mut request = intent(effect_id, effect, target, parts);
+    request.native = true;
+    request.native_stock = Some(fde_host::adapter::protocol::NativeStockRefV1 {
+        organization: fde_types::OrganizationId(1),
+        resource: fde_types::ResourceId(7),
+    });
+    request
 }
 
 /// Minimal in-memory adapter used to exercise the host protocol without the

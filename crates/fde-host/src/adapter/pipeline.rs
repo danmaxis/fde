@@ -573,13 +573,17 @@ impl AdapterPipelineV1 {
     ///
     /// A fresh `Known` report and an expired `Stale { last }` report both qualify:
     /// `Stale.last` is the quantity `observe` reports, so the baseline half and the
-    /// confirmation half of the reconciliation use the same rule.
+    /// confirmation half of the reconciliation use the same rule. Being usable as a
+    /// baseline is not the same as being creditable: a `Stale` baseline records
+    /// where the effect started, while confirmation refuses to credit against a
+    /// stale held quantity (see [`super::authority::NativeAuthorityV1::credit_confirmed_effect`]).
     ///
     /// A native intent whose stock has never been observed (or was observed in a
     /// state that carries no quantity) has no baseline to reconcile against. It is
     /// refused here, before any application, because applying first and failing to
     /// credit afterwards either double counts permanently or leaves an applied
-    /// effect that can never be confirmed.
+    /// effect that can never be confirmed. This refusal runs only where the gate
+    /// allowed the effect (F-3R): a `Reject`/`Defer` verdict is journaled first.
     ///
     /// # Deferral baseline trade-off (N-08)
     ///
@@ -587,10 +591,13 @@ impl AdapterPipelineV1 {
     /// ([`super::journal::EffectJournalV1::record_attempt`]). A failed attempt that
     /// did not mutate the game still locks the baseline to that attempt: if the game
     /// reports an unrelated change before the retry applies, the retry can absorb a
-    /// delta the game never received, and the total self-heals on the next
-    /// authoritative report. Refreshing on every attempt would be worse: when the
-    /// failed attempt *did* mutate the game, the refreshed baseline already contains
-    /// the delta and crediting it again would double count permanently.
+    /// delta the game never received, so the confirmed total under-counts the game
+    /// until the next authoritative report. That report is observed after the
+    /// confirmation, so it retires the credit and the total becomes authentic
+    /// again — a brief under-count, never a permanent over-count. Refreshing on
+    /// every attempt would be worse: when the failed attempt *did* mutate the game,
+    /// the refreshed baseline already contains the delta and crediting it again
+    /// would double count permanently.
     fn native_authority_baseline(
         &self,
         intent: &EffectIntentV1,
@@ -607,6 +614,19 @@ impl AdapterPipelineV1 {
             .ok_or(PipelineError::Authority(
                 NativeAuthorityError::NativeBaselineUnknown,
             ))
+    }
+
+    /// The best baseline value to persist for a request that will not be applied:
+    /// the held quantity when there is one, `None` otherwise. It never fails, so a
+    /// gate verdict is always journaled even when the stock has no baseline yet; the
+    /// first real dispatch attempt refreshes the value anyway.
+    fn recorded_native_baseline(&self, intent: &EffectIntentV1) -> Option<i64> {
+        let stock = intent.native_stock?;
+        if !intent.native {
+            return None;
+        }
+        self.authority
+            .baseline_quantity(stock.organization, stock.resource)
     }
 
     fn require_adapter<A: AdapterEndpointV1 + ?Sized>(
@@ -644,7 +664,11 @@ impl AdapterPipelineV1 {
             return self.drive_effect(adapter, &intent.effect_id);
         }
         let adapter_id = adapter.identity().adapter_id.clone();
-        let native_authority_baseline = self.native_authority_baseline(&intent)?;
+        // The gate decides first: a `Reject` or `Defer` is a journaled verdict, and
+        // a missing native baseline must not mask it (F-3R). The request still
+        // records the baseline value available now — infallibly, because it has no
+        // effect on a rejected/deferred outcome and the first dispatch attempt
+        // refreshes it anyway.
         match self.gate_effect(&adapter_id, &intent)? {
             EffectGateV1::Reject { reason } => {
                 self.journal
@@ -652,7 +676,7 @@ impl AdapterPipelineV1 {
                         &adapter_id,
                         intent.clone(),
                         BTreeMap::new(),
-                        native_authority_baseline,
+                        self.recorded_native_baseline(&intent),
                         self.tick,
                     )
                     .map_err(PipelineError::Journal)?;
@@ -667,7 +691,7 @@ impl AdapterPipelineV1 {
                         &adapter_id,
                         intent.clone(),
                         BTreeMap::new(),
-                        native_authority_baseline,
+                        self.recorded_native_baseline(&intent),
                         self.tick,
                     )
                     .map_err(PipelineError::Journal)?;
@@ -678,6 +702,7 @@ impl AdapterPipelineV1 {
             }
             EffectGateV1::Allow { .. } => {}
         }
+        let native_authority_baseline = self.native_authority_baseline(&intent)?;
         let keys: Vec<String> = intent.parts.keys().cloned().collect();
         let baseline = match adapter.observe(&keys) {
             Ok(baseline) => baseline,
@@ -724,20 +749,47 @@ impl AdapterPipelineV1 {
         self.require_adapter(adapter)?;
         intent.validate().map_err(PipelineError::Protocol)?;
         let adapter_id = adapter.identity().adapter_id.clone();
-        let native_authority_baseline = self.native_authority_baseline(&intent)?;
+        // Gate first, exactly as `submit_effect` does (F-3R): the gate verdict is
+        // journaled in both entry points and must not be masked by a missing
+        // baseline.
         match self.gate_effect(&adapter_id, &intent)? {
             EffectGateV1::Allow { .. } => {}
             EffectGateV1::Reject { reason } => {
+                self.journal
+                    .request(
+                        &adapter_id,
+                        intent.clone(),
+                        BTreeMap::new(),
+                        self.recorded_native_baseline(&intent),
+                        self.tick,
+                    )
+                    .map_err(PipelineError::Journal)?;
+                self.journal
+                    .record_rejected(&intent.effect_id, reason.clone(), None, self.tick)
+                    .map_err(PipelineError::Journal)?;
                 return Err(PipelineError::Invalid(format!(
                     "effect was rejected: {reason}"
                 )));
             }
-            EffectGateV1::Defer { reason, .. } => {
+            EffectGateV1::Defer { reason, retry_at } => {
+                self.journal
+                    .request(
+                        &adapter_id,
+                        intent.clone(),
+                        BTreeMap::new(),
+                        self.recorded_native_baseline(&intent),
+                        self.tick,
+                    )
+                    .map_err(PipelineError::Journal)?;
+                self.journal
+                    .record_deferred(&intent.effect_id, reason.clone(), None, None, retry_at)
+                    .map_err(PipelineError::Journal)?;
                 return Err(PipelineError::Invalid(format!(
                     "effect was deferred: {reason}"
                 )));
             }
         }
+        let native_authority_baseline = self.native_authority_baseline(&intent)?;
         let keys: Vec<String> = intent.parts.keys().cloned().collect();
         let baseline = adapter.observe(&keys).map_err(PipelineError::Protocol)?;
         let plan = adapter.plan(&intent).map_err(PipelineError::Protocol)?;
@@ -1117,21 +1169,26 @@ impl AdapterPipelineV1 {
                     // the game has absorbed the effect and a credit would count it
                     // twice. If it still equals the baseline the effect is not
                     // reflected yet, so the credit stands in. Any other quantity is
-                    // not evidence of either, so no credit is added. A `Stale` state
-                    // counts on both sides: its last quantity is what `observe`
-                    // reports. Without any authoritative quantity there is no
-                    // evidence either way, so nothing is credited (a native request
-                    // without a baseline never reaches application at all).
+                    // not evidence of either, so no credit is added. Only a fresh
+                    // `Known` quantity may be credited: a `Stale` one is the host's
+                    // admission that the pre-effect stock is unknown, so the next
+                    // authoritative report decides (a brief under-count, never a
+                    // permanent over-count). Without any authoritative quantity
+                    // there is no evidence either way, so nothing is credited (a
+                    // native request without a baseline never reaches application).
                     let held = self
                         .authority
                         .baseline_quantity(stock.organization, stock.resource);
+                    let creditable = self
+                        .authority
+                        .can_credit_now(stock.organization, stock.resource);
                     let should_credit = match (entry.native_authority_baseline, held) {
-                        (Some(baseline), Some(held)) => {
+                        (Some(baseline), Some(held)) if creditable => {
                             let absorbed =
                                 baseline.checked_add(delta).ok_or(PipelineError::Overflow)?;
                             held != absorbed && held == baseline
                         }
-                        (Some(_), None) | (None, _) => false,
+                        _ => false,
                     };
                     if should_credit {
                         let mut authority = self.authority.clone();
@@ -1366,9 +1423,10 @@ impl AdapterPipelineV1 {
         }
         let mut authority = wire.authority;
         authority.validate().map_err(PipelineError::Authority)?;
-        // Cross-check persisted credits against the journal *before* observing the
-        // environment: observing could retire a forged credit and hide it.
-        validate_native_credits(&authority, &journal, wire.tick)?;
+        // Cross-check persisted credits against the journal and the retirement rules
+        // *before* observing the environment: observing could retire a forged credit
+        // and hide it.
+        validate_native_credits(&authority, &journal, &environment, wire.tick)?;
         authority.observe(&environment);
 
         let batch: Vec<Observation> = wire
@@ -1422,7 +1480,7 @@ fn restore_code(error: &PipelineError) -> ValidationErrorCodeV1 {
 }
 
 /// Cross-checks every persisted native credit against the journal *and* against
-/// the confirm-time reconciliation rule. A credit is a host-side claim that a
+/// the confirm-time and retirement rules. A credit is a host-side claim that a
 /// specific confirmed effect added `delta` to a specific native stock; it must
 /// reload only when the runtime could have produced it:
 ///
@@ -1432,13 +1490,22 @@ fn restore_code(error: &PipelineError) -> ValidationErrorCodeV1 {
 ///   produced after native requests began requiring a baseline);
 /// - `baseline + delta` must not equal the persisted held quantity: that is the
 ///   absorption case, where confirmation would have skipped the credit and a later
-///   observation would have retired it, so a journal match alone is not evidence.
+///   observation would have retired it, so a journal match alone is not evidence;
+/// - the held report must not already have retired the credit: a `Known` report
+///   whose observation tick is strictly after `confirmed_at` retires it in
+///   [`NativeAuthorityV1::observe`], so the pair cannot survive a runtime at all.
+///
+/// The equality rule covers a `Stale { last }` held quantity too, because the
+/// runtime retires on a stale report equal to `held + credits` (F-2R). Every other
+/// check reads only fields the runtime already persists, so ingress needs no extra
+/// recorded tick and the pipeline/authority schemas do not change.
 ///
 /// The cumulative credit sum per source is bounded by
 /// [`NativeAuthorityV1::validate`], which runs before this check.
 fn validate_native_credits(
     authority: &NativeAuthorityV1,
     journal: &EffectJournalV1,
+    environment: &EnvironmentSnapshot,
     now: Tick,
 ) -> Result<(), PipelineError> {
     for (source_key, source) in authority.sources() {
@@ -1458,6 +1525,17 @@ fn validate_native_credits(
             NativeSourceStateV1::Stale { last } => Some(last.scaled()),
             _ => None,
         };
+        // The observation tick of the persisted report, when it is a fresh `Known`
+        // one. A `Stale` report carries no fresh evidence, so it cannot retire.
+        let held_observation_tick = environment
+            .stock_observations
+            .as_ref()
+            .and_then(|stocks| stocks.get(&fde_types::OrganizationId(organization)))
+            .and_then(|resources| resources.get(&fde_types::ResourceId(resource)))
+            .and_then(|availability| match availability {
+                Availability::Known { provenance, .. } => Some(provenance.observed_at),
+                _ => None,
+            });
         for (effect_id, credit) in &source.confirmed {
             let mismatch = || PipelineError::NativeCreditMismatch {
                 effect_id: effect_id.clone(),
@@ -1492,6 +1570,13 @@ fn validate_native_credits(
             }
             let absorbed = baseline.checked_add(credit.delta).ok_or_else(mismatch)?;
             if held == Some(absorbed) {
+                return Err(mismatch());
+            }
+            // A `Known` report observed strictly after the confirmation is proof
+            // that the game's snapshot postdates the effect, so `observe` retires the
+            // credit. A document that still carries it could only come from a stale
+            // write, never from the runtime.
+            if held_observation_tick.is_some_and(|observed_at| observed_at > credit.confirmed_at) {
                 return Err(mismatch());
             }
         }

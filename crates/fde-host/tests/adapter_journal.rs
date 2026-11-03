@@ -639,6 +639,7 @@ fn rejected_confirmation_never_leaves_an_unjournaled_native_credit() {
         "org:1",
         &[("produced", "units", 2_000)],
     );
+    request.native = true;
     request.native_stock = Some(NativeStockRefV1 {
         organization,
         resource,
@@ -803,6 +804,7 @@ fn pt_05_native_production_is_never_counted_twice() {
         "org:1",
         &[("produced", "units", 2_000)],
     );
+    request.native = true;
     request.native_stock = Some(NativeStockRefV1 {
         organization,
         resource,
@@ -879,6 +881,465 @@ fn pt_05_native_production_is_never_counted_twice() {
     );
 }
 
+/// The authority a `Known` report arrives through, with the observation tick the
+/// retirement rule reads (never the expiry).
+#[test]
+fn n_expiry_growth_a_deferral_spanning_an_expiry_ends_at_the_authentic_total() {
+    // A gate deferral spans an expiry while the game's own economy moved from
+    // 10 000 to 15 000 without being synced. The retry applies +2 000 (authentic
+    // 17 000) and confirms while the held state is `Stale`. A stale quantity is
+    // evidence that the pre-effect stock is unknown, so nothing may be credited;
+    // the fresh 17 000 report is authoritative.
+    let organization = OrganizationId(1);
+    let resource = ResourceId(7);
+    let mut pipeline =
+        AdapterPipelineV1::new(save(), PipelinePolicyV1::reference(), Tick::ZERO).unwrap();
+    pipeline
+        .accept_environment(native_snapshot(organization, resource, 10_000, 0, 10))
+        .unwrap();
+    let mut adapter = TestAdapter::new(
+        identity("lab", &save()),
+        &[("produce_native", Capability::Supported)],
+    )
+    .with_counter("produced", 0);
+    pipeline.register_adapter(adapter.declaration()).unwrap();
+    pipeline
+        .set_requirement_availability("store:fuel", "available", Availability::<Quantity>::Unknown)
+        .unwrap();
+    let mut request = native_request(organization, resource, "fx-native", 2_000);
+    request.requirement = Some(RequirementRefV1 {
+        subject: "store:fuel".into(),
+        property: "available".into(),
+    });
+    assert!(matches!(
+        pipeline.submit_effect(&mut adapter, request).unwrap(),
+        EffectResolutionV1::Deferred { .. }
+    ));
+    assert_eq!(
+        pipeline
+            .journal()
+            .entry("fx-native")
+            .unwrap()
+            .native_authority_baseline,
+        Some(10_000)
+    );
+
+    // The observation expires and the game moves to 15 000: only the expiry is
+    // reported, the growth is not.
+    pipeline.advance_to(Tick::new(12)).unwrap();
+    assert_eq!(
+        pipeline.authority().state(organization, resource),
+        NativeSourceStateV1::Stale {
+            last: Quantity::from_scaled(10_000).unwrap()
+        }
+    );
+    pipeline
+        .set_requirement_availability(
+            "store:fuel",
+            "available",
+            Availability::Known {
+                value: Quantity::ZERO,
+                provenance: provenance(12, 100),
+            },
+        )
+        .unwrap();
+    pipeline.advance_to(Tick::new(14)).unwrap();
+    let report = pipeline.resume(&mut adapter).unwrap();
+    assert_eq!(report.confirmations, 1);
+    assert_eq!(adapter.counter("produced"), 2_000);
+    assert_eq!(
+        pipeline.authority().confirmed_delta(organization, resource),
+        Some(0),
+        "a confirmation while the held state is stale must not store a native credit"
+    );
+
+    pipeline.advance_to(Tick::new(15)).unwrap();
+    pipeline
+        .accept_environment(native_snapshot(organization, resource, 17_000, 15, 100))
+        .unwrap();
+    assert_eq!(
+        pipeline.authority().total(organization, resource),
+        Some(Quantity::from_scaled(17_000).unwrap()),
+        "the authoritative 17 000 already includes the applied +2 000"
+    );
+}
+
+#[test]
+fn n_stale_growth_a_direct_confirm_while_stale_ends_at_the_authentic_total() {
+    // The same order without the gate: the effect is requested, applied and
+    // confirmed while the observation is expired and the game has grown to 15 000.
+    let organization = OrganizationId(1);
+    let resource = ResourceId(7);
+    let mut pipeline =
+        AdapterPipelineV1::new(save(), PipelinePolicyV1::reference(), Tick::ZERO).unwrap();
+    pipeline
+        .accept_environment(native_snapshot(organization, resource, 10_000, 0, 10))
+        .unwrap();
+    let mut adapter = TestAdapter::new(
+        identity("lab", &save()),
+        &[("produce_native", Capability::Supported)],
+    )
+    .with_counter("produced", 0);
+    pipeline.register_adapter(adapter.declaration()).unwrap();
+    pipeline.advance_to(Tick::new(12)).unwrap();
+    pipeline
+        .plan_and_request(
+            &mut adapter,
+            native_request(organization, resource, "fx-native", 2_000),
+        )
+        .unwrap();
+    pipeline.dispatch(&mut adapter, "fx-native").unwrap();
+    assert!(matches!(
+        pipeline.confirm(&adapter, "fx-native").unwrap(),
+        EffectResolutionV1::Confirmed { .. }
+    ));
+    assert_eq!(
+        pipeline.authority().confirmed_delta(organization, resource),
+        Some(0),
+        "no credit is stored while the held state is stale"
+    );
+    assert_eq!(
+        pipeline.authority().total(organization, resource),
+        None,
+        "a stale source has no displayable total"
+    );
+
+    pipeline.advance_to(Tick::new(15)).unwrap();
+    pipeline
+        .accept_environment(native_snapshot(organization, resource, 17_000, 15, 100))
+        .unwrap();
+    assert_eq!(
+        pipeline.authority().total(organization, resource),
+        Some(Quantity::from_scaled(17_000).unwrap())
+    );
+}
+
+#[test]
+fn n_known_growth_a_fresh_report_retires_the_standing_credit() {
+    // The fresh-`Known` control: the game moved to 15 000 before the effect and
+    // only reports afterwards, at a tick strictly after the confirmation. The
+    // credit is retired because that report is evidence that includes everything
+    // the game has produced.
+    let organization = OrganizationId(1);
+    let resource = ResourceId(7);
+    let mut pipeline =
+        AdapterPipelineV1::new(save(), PipelinePolicyV1::reference(), Tick::ZERO).unwrap();
+    pipeline
+        .accept_environment(native_snapshot(organization, resource, 10_000, 0, 100))
+        .unwrap();
+    let mut adapter = TestAdapter::new(
+        identity("lab", &save()),
+        &[("produce_native", Capability::Supported)],
+    )
+    .with_counter("produced", 0);
+    pipeline.register_adapter(adapter.declaration()).unwrap();
+    pipeline
+        .submit_effect(
+            &mut adapter,
+            native_request(organization, resource, "fx-native", 2_000),
+        )
+        .unwrap();
+    assert_eq!(
+        pipeline.authority().total(organization, resource),
+        Some(Quantity::from_scaled(12_000).unwrap())
+    );
+
+    pipeline.advance_to(Tick::new(4)).unwrap();
+    pipeline
+        .accept_environment(native_snapshot(organization, resource, 17_000, 4, 100))
+        .unwrap();
+    assert_eq!(
+        pipeline.authority().total(organization, resource),
+        Some(Quantity::from_scaled(17_000).unwrap()),
+        "a fresh post-confirmation report retires the credit instead of adding to it"
+    );
+    assert_eq!(
+        pipeline.authority().confirmed_delta(organization, resource),
+        Some(0)
+    );
+}
+
+#[test]
+fn n_fault_growth_the_no_sync_retry_ends_at_the_authentic_total() {
+    // N-08 without a report before the retry: the failed attempt locks the
+    // 10 000 baseline, the game moves to 12 000 unreported, and the retry applies
+    // +2 000 (authentic 14 000). The retained baseline makes the confirmation
+    // credit 2 000, which under-reported the game; the next authoritative report
+    // is strictly later than the confirmation, so it retires the credit.
+    let organization = OrganizationId(1);
+    let resource = ResourceId(7);
+    let mut pipeline =
+        AdapterPipelineV1::new(save(), PipelinePolicyV1::reference(), Tick::ZERO).unwrap();
+    pipeline
+        .accept_environment(native_snapshot(organization, resource, 10_000, 0, 100))
+        .unwrap();
+    let mut adapter = TestAdapter::new(
+        identity("lab", &save()),
+        &[("produce_native", Capability::Supported)],
+    )
+    .with_counter("produced", 0);
+    pipeline.register_adapter(adapter.declaration()).unwrap();
+    adapter.fail_next_apply(AdapterFaultV1::Unavailable("native bridge offline".into()));
+    let resolution = pipeline
+        .submit_effect(
+            &mut adapter,
+            native_request(organization, resource, "fx-native", 2_000),
+        )
+        .unwrap();
+    let retry_at = match resolution {
+        EffectResolutionV1::Deferred { retry_at, .. } => retry_at,
+        other => panic!("expected a deferral, got {other:?}"),
+    };
+    assert_eq!(adapter.counter("produced"), 0);
+    assert_eq!(
+        pipeline
+            .journal()
+            .entry("fx-native")
+            .unwrap()
+            .native_authority_baseline,
+        Some(10_000),
+        "the failed attempt locks its pre-effect baseline"
+    );
+
+    // The game moves to 12 000 and is not synced before the retry.
+    pipeline.advance_to(retry_at).unwrap();
+    let report = pipeline.resume(&mut adapter).unwrap();
+    assert_eq!(report.confirmations, 1);
+    assert_eq!(adapter.counter("produced"), 2_000);
+
+    pipeline.advance_to(Tick::new(6)).unwrap();
+    pipeline
+        .accept_environment(native_snapshot(organization, resource, 14_000, 6, 100))
+        .unwrap();
+    assert_eq!(
+        pipeline.authority().total(organization, resource),
+        Some(Quantity::from_scaled(14_000).unwrap()),
+        "the first report after the confirmation is authoritative"
+    );
+}
+
+#[test]
+fn n_ingress_a_runtime_stale_state_with_an_absorbed_credit_reloads() {
+    // F-2R: a `Stale{last}` report whose quantity equals held + credits retires
+    // the credit in `observe`, so the runtime never persists the pair ingress used
+    // to refuse.
+    let organization = OrganizationId(1);
+    let resource = ResourceId(7);
+    let mut pipeline =
+        AdapterPipelineV1::new(save(), PipelinePolicyV1::reference(), Tick::new(4)).unwrap();
+    pipeline
+        .accept_environment(native_snapshot(organization, resource, 10_000, 0, 100))
+        .unwrap();
+    let mut adapter = TestAdapter::new(
+        identity("lab", &save()),
+        &[("produce_native", Capability::Supported)],
+    )
+    .with_counter("produced", 0);
+    pipeline.register_adapter(adapter.declaration()).unwrap();
+    pipeline
+        .submit_effect(
+            &mut adapter,
+            native_request(organization, resource, "fx-native", 2_000),
+        )
+        .unwrap();
+    assert_eq!(
+        pipeline.authority().confirmed_delta(organization, resource),
+        Some(2_000)
+    );
+
+    pipeline
+        .accept_environment(EnvironmentSnapshot {
+            stock_observations: Some(BTreeMap::from([(
+                organization,
+                BTreeMap::from([(
+                    resource,
+                    Availability::Stale {
+                        last: Quantity::from_scaled(12_000).unwrap(),
+                        provenance: provenance(4, 100),
+                    },
+                )]),
+            )])),
+            ..EnvironmentSnapshot::default()
+        })
+        .unwrap();
+    assert_eq!(
+        pipeline.authority().state(organization, resource),
+        NativeSourceStateV1::Stale {
+            last: Quantity::from_scaled(12_000).unwrap()
+        }
+    );
+    assert_eq!(
+        pipeline.authority().confirmed_delta(organization, resource),
+        Some(0),
+        "a stale report equal to held + credits retires the credits"
+    );
+
+    let exported = pipeline.to_json().unwrap();
+    assert!(
+        AdapterPipelineV1::from_json(&exported, Tick::new(4)).is_ok(),
+        "the runtime-produced stale state must reload"
+    );
+}
+
+#[test]
+fn n_ingress_refuses_a_credit_a_later_known_report_would_have_retired() {
+    // F-1R.3: a credit whose `confirmed_at` is strictly before the held `Known`
+    // report's observation tick is a pair the runtime would already have retired,
+    // so it must not reload.
+    let organization = OrganizationId(1);
+    let resource = ResourceId(7);
+    let mut pipeline =
+        AdapterPipelineV1::new(save(), PipelinePolicyV1::reference(), Tick::new(4)).unwrap();
+    pipeline
+        .accept_environment(native_snapshot(organization, resource, 10_000, 0, 100))
+        .unwrap();
+    let mut adapter = TestAdapter::new(
+        identity("lab", &save()),
+        &[("produce_native", Capability::Supported)],
+    )
+    .with_counter("produced", 0);
+    pipeline.register_adapter(adapter.declaration()).unwrap();
+    pipeline
+        .submit_effect(
+            &mut adapter,
+            native_request(organization, resource, "fx-native", 2_000),
+        )
+        .unwrap();
+    let exported = pipeline.to_json().unwrap();
+    assert!(
+        AdapterPipelineV1::from_json(&exported, Tick::new(4)).is_ok(),
+        "the untampered pipeline still reloads"
+    );
+
+    // The document keeps the credit confirmed at 4 but claims the game reported the
+    // pre-effect quantity at a later tick, and is restored at that later tick.
+    let mut stale_credit: serde_json::Value = serde_json::from_str(&exported).unwrap();
+    stale_credit["tick"] = serde_json::Value::from(6);
+    stale_credit["environment"]["stock_observations"]["1"]["7"]["Known"]["provenance"]["observed_at"] =
+        serde_json::Value::from(5);
+    assert!(
+        matches!(
+            AdapterPipelineV1::from_json(&stale_credit.to_string(), Tick::new(6)),
+            Err(PipelineError::NativeCreditMismatch { ref effect_id }) if effect_id == "fx-native"
+        ),
+        "a credit confirmed before the held Known observation tick cannot reload"
+    );
+}
+
+#[test]
+fn n_gate_precedes_the_baseline_refusal_for_an_unsupported_capability() {
+    // F-3R: the capability gate decides first. Without a baseline the authority
+    // refusal must not mask the gate verdict or its journal record.
+    let organization = OrganizationId(1);
+    let resource = ResourceId(7);
+    let mut pipeline =
+        AdapterPipelineV1::new(save(), PipelinePolicyV1::reference(), Tick::new(4)).unwrap();
+    let mut adapter = TestAdapter::new(
+        identity("lab", &save()),
+        &[("create_native_faction", Capability::Unsupported)],
+    )
+    .with_counter("affiliates", 0);
+    pipeline.register_adapter(adapter.declaration()).unwrap();
+    let mut request = intent(
+        "fx-unsupported",
+        "create_native_faction",
+        "faction:guards",
+        &[("affiliates", "people", 3)],
+    );
+    request.native = true;
+    request.native_stock = Some(NativeStockRefV1 {
+        organization,
+        resource,
+    });
+    assert_eq!(
+        pipeline.submit_effect(&mut adapter, request).unwrap(),
+        EffectResolutionV1::Rejected {
+            reason: "capability is unsupported".into()
+        },
+        "the gate verdict wins over the missing baseline"
+    );
+    assert_eq!(pipeline.journal().len(), 1, "the rejection is journaled");
+    assert_eq!(adapter.apply_calls(), 0);
+    assert_eq!(
+        pipeline
+            .journal()
+            .entry("fx-unsupported")
+            .unwrap()
+            .state
+            .label(),
+        "rejected"
+    );
+}
+
+#[test]
+fn n_gate_precedes_the_baseline_refusal_for_a_requirement_deferral() {
+    let organization = OrganizationId(1);
+    let resource = ResourceId(7);
+    let mut pipeline =
+        AdapterPipelineV1::new(save(), PipelinePolicyV1::reference(), Tick::new(4)).unwrap();
+    let mut adapter = TestAdapter::new(
+        identity("lab", &save()),
+        &[("produce_native", Capability::Supported)],
+    )
+    .with_counter("produced", 0);
+    pipeline.register_adapter(adapter.declaration()).unwrap();
+    pipeline
+        .set_requirement_availability("store:fuel", "available", Availability::<Quantity>::Unknown)
+        .unwrap();
+    let mut request = native_request(organization, resource, "fx-native", 2_000);
+    request.requirement = Some(RequirementRefV1 {
+        subject: "store:fuel".into(),
+        property: "available".into(),
+    });
+    assert!(
+        matches!(
+            pipeline.submit_effect(&mut adapter, request).unwrap(),
+            EffectResolutionV1::Deferred { .. }
+        ),
+        "a requirement-gated native intent is deferred even without a baseline"
+    );
+    assert_eq!(pipeline.journal().len(), 1, "the deferral is journaled");
+    assert_eq!(
+        pipeline.journal().entry("fx-native").unwrap().state.label(),
+        "deferred"
+    );
+    assert_eq!(adapter.apply_calls(), 0);
+
+    // The deferred entry keeps its state: the missing baseline is refused at
+    // dispatch/resume, and a later observation recovers it.
+    pipeline
+        .set_requirement_availability(
+            "store:fuel",
+            "available",
+            Availability::Known {
+                value: Quantity::ZERO,
+                provenance: provenance(4, 100),
+            },
+        )
+        .unwrap();
+    pipeline.advance_to(Tick::new(6)).unwrap();
+    assert_eq!(
+        pipeline.resume(&mut adapter),
+        Err(PipelineError::Authority(
+            NativeAuthorityError::NativeBaselineUnknown
+        ))
+    );
+    let entry = pipeline.journal().entry("fx-native").unwrap();
+    assert_eq!(entry.state.label(), "requested");
+    assert_eq!(entry.attempts, 0);
+    assert_eq!(adapter.apply_calls(), 0);
+
+    pipeline
+        .accept_environment(native_snapshot(organization, resource, 10_000, 6, 100))
+        .unwrap();
+    let report = pipeline.resume(&mut adapter).unwrap();
+    assert_eq!(report.confirmations, 1);
+    assert_eq!(
+        pipeline.authority().total(organization, resource),
+        Some(Quantity::from_scaled(12_000).unwrap())
+    );
+}
+
 #[test]
 fn confirmed_native_delta_is_absorbed_by_a_fresh_authoritative_observation() {
     let mut pipeline = fresh_pipeline();
@@ -911,6 +1372,7 @@ fn confirmed_native_delta_is_absorbed_by_a_fresh_authoritative_observation() {
         "org:1",
         &[("produced", "units", 2_000)],
     );
+    request.native = true;
     request.native_stock = Some(NativeStockRefV1 {
         organization,
         resource,
@@ -990,6 +1452,7 @@ fn native_request(
         "org:1",
         &[("produced", "units", delta)],
     );
+    request.native = true;
     request.native_stock = Some(NativeStockRefV1 {
         organization,
         resource,
@@ -1243,10 +1706,18 @@ fn an_expired_observation_is_a_usable_native_baseline() {
 }
 
 #[test]
-fn confirming_while_the_source_is_stale_keeps_the_credit_until_a_report_absorbs_it() {
+fn confirming_while_the_source_is_stale_stores_no_credit() {
     // Same expired-observation order without a post-effect report before the
-    // confirmation: the credit stands in for a not-yet-visible delta instead of
-    // failing after the game was already mutated.
+    // confirmation. This test previously asserted that the credit stood in while
+    // the game had not re-reported. That assertion encoded the very double count
+    // the final review found (F-1R): if the game's own economy moved during the
+    // expiry gap, the credit was never retired and the total was permanently
+    // +delta. The coordinator's decision is that a stale held quantity is the
+    // host's admission the pre-effect stock is unknown: the effect is confirmed and
+    // journaled, no native credit is stored, and the next fresh `Known` report is
+    // authoritative. The old expectation is therefore contradicted by the decision
+    // rather than weakened; the divergent orders are pinned by the `n_*_growth`
+    // tests beside this one.
     let organization = OrganizationId(1);
     let resource = ResourceId(7);
     let mut pipeline =
@@ -1279,10 +1750,15 @@ fn confirming_while_the_source_is_stale_keeps_the_credit_until_a_report_absorbs_
         "a stale source has no displayable total; it is not zero"
     );
     assert!(
-        !pipeline.canonical_inputs().native_sources["1:7"]
+        pipeline.canonical_inputs().native_sources["1:7"]
             .confirmed
             .is_empty(),
-        "the confirmed delta stands in while the game has not re-reported"
+        "no native credit is stored while the held state is stale"
+    );
+    assert_eq!(
+        pipeline.journal().entry("fx-native").unwrap().state.label(),
+        "confirmed",
+        "the effect itself is still confirmed and journaled"
     );
 
     pipeline
@@ -1291,7 +1767,7 @@ fn confirming_while_the_source_is_stale_keeps_the_credit_until_a_report_absorbs_
     assert_eq!(
         pipeline.authority().total(organization, resource),
         Some(Quantity::from_scaled(12_000).unwrap()),
-        "the first fresh report absorbs the standing credit instead of adding to it"
+        "the first fresh report is authoritative instead of being added to a credit"
     );
     assert!(
         pipeline.canonical_inputs().native_sources["1:7"]
@@ -1528,11 +2004,14 @@ fn pipeline_ingress_bounds_the_cumulative_native_credit_sum() {
 
 #[test]
 fn a_failed_attempt_keeps_its_baseline_and_the_next_report_self_heals() {
-    // N-08: the deferral baseline is the first attempt's, even when that attempt
-    // failed without mutating the game. A later authoritative change can therefore
-    // make the retry absorb a delta the game never received; the next authoritative
-    // report heals the total. Refreshing on every attempt would double count when
-    // the failed attempt did mutate.
+    // N-08, reported-growth order: the deferral baseline is the first attempt's,
+    // even when that attempt failed without mutating the game. A later authoritative
+    // change *reported before the retry* therefore makes the retry absorb a delta the
+    // game never received, and the next authoritative report heals the total.
+    // Refreshing on every attempt would double count when the failed attempt did
+    // mutate. The no-sync twin of this order (the growth never reported before the
+    // retry) is pinned by `n_fault_growth_the_no_sync_retry_ends_at_the_authentic_total`
+    // and ends at the same authentic total through credit retirement, not absorption.
     let organization = OrganizationId(1);
     let resource = ResourceId(7);
     let mut pipeline =
