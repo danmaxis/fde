@@ -127,3 +127,19 @@ it requires a `lab/replay` test (component or browser smoke) that:
 
 It is a candidate for the live-UI UX round (`docs/plans/2026-11-03-live-ui-ux.md`) or a
 follow-up task.
+
+## PT-10 closed (2026-11-03)
+
+The known gap is closed by the live-UI round-2 merge `b923731`
+(`docs/plans/2026-11-03-live-ui-ux-round2.md`, result section).
+`lab/replay/scripts/map-inert-smoke.cjs` (`npm run smoke:map-inert`) runs against a real
+paused `fde-server` holding 12 recorded ticks. It drives:
+- map world/quadrant and region changes;
+- wheel zoom;
+- marker and tile selection, Escape, and the person selector;
+- event filters and the why view on a recorded event;
+- People sorting, all tabs, and a deep-link reload.
+
+It asserts that zero non-GET requests reach `/api/` and that tick, `state_version` and
+`state_hash` are unchanged. It passed in the worktree (three of three runs) and on
+`g07-integration` after the merge. G17 no longer carries a known gap.

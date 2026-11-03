@@ -88,3 +88,47 @@ These are the round-1 invariants:
 - Run `smoke:map-inert` and `smoke:shell` three times each to show they are not flaky.
 - Before and after screenshots of the Map tab at 1440×900 and 390×844, with a person
   selected and with a tile selected.
+
+## Round 2 result (2026-11-03)
+
+Merged `b923731`. Worker report: `docs/handoffs/2026-11-03-worker-ux-map-inspector.md`.
+Worker commits are `e4634d7`, `54ea9d2` and `ca6d449`. Unit tests went from 485 to 507,
+and the worker fixed two real defects found along the way:
+- the event tick filters threw on numeric input;
+- Phaser cached the canvas bounds, so clicks after a scroll hit the wrong tile.
+
+Coordinator review fixes:
+- `d793883`: the PT-10 smoke ran at tick 0, so its filters and why view acted on an empty
+  event list. It now advances the paused laboratory 12 ticks before the recorded window,
+  then requires a non-empty timeline and opens the why view on a real event (256 rows).
+  Zero non-GET requests and an unchanged tick, version and hash still hold.
+- `3a981b7` (need names): the person inspector drew its six need bars in compact mode,
+  which hides the visible label, so they read only "47 / 100". Each bar now shows its
+  need name. Written test-first: an SSR component test that was RED, then GREEN.
+
+Verification on `g07-integration` after the merge:
+- `npm test`: 33 files, 508 passed.
+- Build: clean.
+- `smoke:live`, `smoke:fde15`, `smoke:connected`, `smoke:daily-life`, `smoke:shell` and
+  `smoke:map-inert`: all exit 0.
+- In the worktree, `smoke:shell` and `smoke:map-inert` each passed three of three runs.
+- `crates/` is unchanged.
+
+**PT-10 is closed.** `smoke:map-inert` drives:
+- the world/quadrant switch and a region change;
+- wheel zoom;
+- marker and tile clicks, Escape, and the person selector;
+- the event filters and the why view;
+- People sorting, every tab, and a deep-link reload.
+
+It asserts that no non-GET request reaches `/api/` and that tick, `state_version` and
+`state_hash` are identical before and after.
+
+Open items:
+- no per-tile terrain or local movement coordinates in the map document or snapshot
+  (contract requests);
+- no pan;
+- canvas markers and tiles are not individually keyboard-focusable (the selector and the
+  tile field are the alternatives);
+- the round-1 open items still stand: pause refused while running, calendar, series,
+  presets, tick cursor coverage, Debug tab height and the replay viewer.
