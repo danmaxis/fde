@@ -7,17 +7,25 @@ import ProfilerPanel from './ProfilerPanel.vue'
 import { pageCollection } from '../model/pagination'
 import LabTileMap from './LabTileMap.vue'
 import { parseTileWorld } from '../model/tileWorld'
-import ActivityPanel from './ActivityPanel.vue'
 import ScheduledWorkPanel from './ScheduledWorkPanel.vue'
 import InstitutionsPanel from './InstitutionsPanel.vue'
-import EconomyPanel from './EconomyPanel.vue'
 import HostControls from './HostControls.vue'
-import TuningPanel from './TuningPanel.vue'
 import { LAB_KINDS, isLabKind, resolveHostCommands, type HostPayload } from '../model/hostCommands'
 import { CANONICAL_QUANTITY_SCALE } from '../model/quantity'
 import { personDisplayName } from '../model/personNames'
 import { focusSectionForEvent } from '../model/institutions'
 import type { ScheduledWorkEventView } from '../model/projections'
+import LiveTopBar from './LiveTopBar.vue'
+import LiveTabs from './LiveTabs.vue'
+import LiveRuntimeMenu from './LiveRuntimeMenu.vue'
+import OverviewTab from './OverviewTab.vue'
+import PeopleTab from './PeopleTab.vue'
+import EconomyTab from './EconomyTab.vue'
+import EventsTab from './EventsTab.vue'
+import MapTab from './MapTab.vue'
+import TuningTab from './TuningTab.vue'
+import { parseViewHash, resolveShortcut, viewHash, type LiveTab } from '../model/liveView'
+import { clampStep, parseStepText } from '../model/playback'
 
 const revision = ref(0)
 let mounted = true
@@ -50,6 +58,7 @@ const speed = ref('1')
 const seed = ref('42011')
 const population = ref('30')
 const confirmReset = ref(false)
+const resetMenuOpen = ref(false)
 const resetKind = ref('')
 const hostError = ref<string | null>(null)
 const tuningError = ref<string | null>(null)
@@ -89,12 +98,100 @@ const events = computed(() => {
   return (view.value.snapshot?.events ?? []).filter((event) => !filter || JSON.stringify(event).toLowerCase().includes(filter))
 })
 
+/** The Events tab reads the raw window; filters and the causal walk are its own. */
+const eventsView = computed(() => ({
+  events: view.value.snapshot?.events ?? [],
+  people: hostPeople.value,
+}))
+
+// ---------------------------------------------------------------------------
+// Navigation: the active tab and the shared selection live in the URL hash, so
+// a reload or a pasted link reopens the same view. The hash is the only source
+// of truth for the tab; the shell never invents a second copy.
+// ---------------------------------------------------------------------------
+const initialView = parseViewHash(window.location.hash)
+const tab = ref<LiveTab>(initialView.tab)
+const selectedPerson = ref<number | null>(initialView.person)
+const cursorTick = ref<number | null>(initialView.tick)
+
+function syncHash(): void {
+  const next = viewHash({ tab: tab.value, person: selectedPerson.value, tick: cursorTick.value })
+  if (window.location.hash !== next) window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}${next}`)
+}
+
+function selectTab(next: LiveTab): void {
+  if (tab.value === next) return
+  tab.value = next
+  syncHash()
+  // Tabs replace their panel, so focus follows the change to the new heading.
+  void nextTick(() => {
+    const heading = document.getElementById(`panel-${next}-heading`)
+    if (heading) heading.focus()
+  })
+}
+
+function onHashChange(): void {
+  const parsed = parseViewHash(window.location.hash)
+  tab.value = parsed.tab
+  selectedPerson.value = parsed.person
+  cursorTick.value = parsed.tick
+}
+
+watch([tab, selectedPerson, cursorTick], syncHash)
+watch(selectedPerson, (person) => { if (person !== null && tab.value !== 'map' && tab.value !== 'people') tab.value = 'people' })
+
+function onKeydown(event: KeyboardEvent): void {
+  const shortcut = resolveShortcut(event as unknown as Parameters<typeof resolveShortcut>[0])
+  if (shortcut === null) return
+  event.preventDefault()
+  if (shortcut.kind === 'tab') { selectTab(shortcut.tab); return }
+  if (!view.value.snapshot) return
+  if (shortcut.kind === 'toggle') {
+    void act(view.value.snapshot.running ? 'pause' : 'start')
+    return
+  }
+  if (shortcut.kind === 'step') void act('step', { ticks: shortcut.ticks })
+}
+
+const topBar = computed(() => {
+  const snapshot = view.value.snapshot
+  return {
+    scenarioTitle: snapshot?.scenario.title ?? 'FDE Live Simulation Lab',
+    running: snapshot?.running ?? false,
+    tick: snapshot?.tick ?? 0,
+    stateVersion: snapshot?.state_version ?? 0,
+    speed: snapshot?.speed_ticks_per_second ?? 1,
+    canControl: view.value.canControl,
+    pending: view.value.pending,
+    connected: view.value.connected,
+    streamConnected: view.value.streamConnected,
+    stale: Boolean(view.value.error),
+    day: null,
+    hour: null,
+    step: parseStepText(ticks.value) ?? clampStep(integerInput(ticks.value) || 1),
+  }
+})
+
 async function act(action: Action, fields: Record<string, unknown> = {}): Promise<void> {
   localError.value = null
   hostError.value = null
   confirmReset.value = false
   try { await client.act(action, fields) }
   catch (error) { localError.value = error instanceof Error ? error.message : String(error) }
+}
+
+async function togglePlayback(): Promise<void> {
+  if (!view.value.snapshot) return
+  await act(view.value.snapshot.running ? 'pause' : 'start')
+}
+
+async function setSpeed(value: number): Promise<void> {
+  speed.value = String(value)
+  await act('speed', { ticks_per_second: value })
+}
+
+async function stepTicks(count: number): Promise<void> {
+  await act('step', { ticks: clampStep(count) })
 }
 
 async function submitHost(payload: HostPayload): Promise<void> {
@@ -136,6 +233,16 @@ function focusScheduledEvent(selected: ScheduledWorkEventView): void {
   page.value = 0
 }
 
+/** Clicking an event selects the entities it involves and its tick, nowhere else. */
+function selectEventEntities(personIds: readonly number[]): void {
+  if (personIds.length === 0) return
+  selectedPerson.value = personIds[0] ?? null
+}
+
+function selectPersonFromMap(person: number | null): void {
+  selectedPerson.value = person
+}
+
 function exportDiagnostics(): void {
   if (!view.value.snapshot) return
   const snapshot = view.value.snapshot
@@ -153,9 +260,15 @@ function exportDiagnostics(): void {
   URL.revokeObjectURL(url)
 }
 
-onMounted(() => client.start())
+onMounted(() => {
+  window.addEventListener('keydown', onKeydown)
+  window.addEventListener('hashchange', onHashChange)
+  client.start()
+})
 onUnmounted(() => {
   mounted = false
+  window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('hashchange', onHashChange)
   client.dispose()
 })
 </script>
@@ -163,113 +276,147 @@ onUnmounted(() => {
 <template>
   <a class="skip-link" href="#live-main">Skip to live simulation</a>
   <div class="shell live">
-    <header>
-      <nav aria-label="Viewer mode"><strong class="badge">LIVE SIMULATION</strong> · <a href="?mode=replay">Read-only scripted replay</a></nav>
-      <h1>{{ view.snapshot?.scenario.title ?? 'FDE Live Simulation Lab' }}</h1>
-      <p>Rust owns simulation state. This browser inspects snapshots and submits explicit runtime controls; it never runs domain decisions.</p>
-      <p role="status">{{ view.connected ? (view.streamConnected ? 'Connected · SSE + snapshot polling' : 'Connected by snapshot · SSE unavailable/reconnecting; polling fallback') : 'Disconnected / awaiting a valid snapshot' }}
-        {{ view.loading ? ' · fetching snapshot' : '' }}{{ view.pending ? ' · control request pending' : '' }}</p>
-    </header>
+    <nav class="mode" aria-label="Viewer mode">
+      <strong class="badge">LIVE SIMULATION</strong> · <a href="?mode=replay">Read-only scripted replay</a>
+    </nav>
+    <LiveTopBar :view="topBar" @toggle="togglePlayback" @step="stepTicks"
+      @update:step="ticks = String($event)" @speed="setSpeed" />
     <div v-if="view.error || localError" class="error" role="alert">
       <p>{{ view.error ?? localError }}</p><p>Controls disabled on connection/protocol error. Mutations are never retried automatically.</p>
     </div>
-    <button :disabled="view.loading || view.pending" @click="resnapshot">Reconnect / fetch authoritative snapshot</button>
     <p v-if="view.notice" role="status">{{ view.notice }}</p>
+    <button class="reconnect" :disabled="view.loading || view.pending" @click="resnapshot">Reconnect / fetch authoritative snapshot</button>
+    <LiveTabs :tab="tab" @select="selectTab" />
+    <p class="mode__hint">
+      Rust owns simulation state. This browser inspects snapshots and submits explicit runtime controls; it never runs domain decisions.
+      The active tab and selection live in the URL hash.
+    </p>
     <template v-if="view.snapshot">
-      <section aria-label="Live runtime controls">
-        <p><strong>{{ view.snapshot.running ? 'Running' : 'Paused' }}</strong> · tick {{ view.snapshot.tick }} · version {{ view.snapshot.state_version }} · seed {{ view.snapshot.seed }} · {{ view.snapshot.speed_ticks_per_second }} ticks/s</p>
-        <p class="identity">Instance {{ view.snapshot.instance_id }} · state hash {{ view.snapshot.state_hash }}</p>
-        <p v-if="!view.connected || view.error">Retained snapshot — stale until resynchronized.</p>
-        <div class="controls">
-          <button :disabled="!view.canControl || view.snapshot.running" @click="act('start')">Start</button>
-          <button :disabled="!view.canControl || !view.snapshot.running" @click="act('pause')">Pause</button>
-          <button :disabled="!view.canControl || view.snapshot.running" @click="act('step', { ticks: 1 })">+1 tick</button>
-          <label>Ticks (1–100) <input v-model="ticks" type="number" min="1" max="100" step="1" :disabled="!view.canControl"></label>
-          <button :disabled="!view.canControl || view.snapshot.running || !ticksValid" @click="act('step', { ticks: integerInput(ticks) })">+N ticks</button>
-          <label>Speed (ticks/s, 1–20) <input v-model="speed" type="number" min="1" max="20" step="1" :disabled="!view.canControl"></label>
-          <button :disabled="!view.canControl || !speedValid" @click="act('speed', { ticks_per_second: integerInput(speed) })">Set speed</button>
-          <label>Reset seed (0–4294967295) <input v-model="seed" type="number" min="0" max="4294967295" step="1" :disabled="!view.canControl"></label>
-          <label>Reset population <input v-model="population" type="number" min="1" step="1" :disabled="!view.canControl"></label>
-          <label>Reset laboratory kind
-            <select v-model="resetKind" :disabled="!view.canControl">
-              <option value="">Keep current</option>
-              <option v-for="kind in LAB_KINDS" :key="kind" :value="kind">{{ kind }}</option>
-            </select>
-          </label>
-          <button :disabled="!view.canControl || !seedValid || !populationValid" @click="confirmReset = true">Reset…</button>
-        </div>
-        <div v-if="confirmReset" class="confirmation" role="group" aria-label="Confirm destructive reset">
-          <p>Discard the current runtime and restart the laboratory{{ resetKind ? ` as ${resetKind}` : '' }} with seed {{ seed }} and {{ population }} people? This is not a replay seek.</p>
-          <button :disabled="!view.canControl || !seedValid || !populationValid" @click="act('reset', { seed: integerInput(seed), population: integerInput(population), ...(isLabKind(resetKind) ? { kind: resetKind } : {}) })">Confirm reset</button>
-          <button @click="confirmReset = false">Cancel</button>
-        </div>
-      </section>
       <main id="live-main">
-        <LabTileMap v-if="tileMap.map" :key="view.snapshot.instance_id" :map="tileMap.map" :world="view.snapshot.world" />
-        <p v-else-if="tileMap.error" role="alert">Laboratory map unavailable: {{ tileMap.error }}</p>
-        <HostControls
-          :can-control="view.canControl"
-          :tick="view.snapshot.tick"
-          :quantity-scale="CANONICAL_QUANTITY_SCALE"
-          :people="hostPeople"
-          :commands="hostCommands"
-          :error="hostError"
-          @submit="submitHost"
-        />
-        <TuningPanel
-          :can-control="view.canControl"
-          :tuning="view.snapshot.tuning"
-          :commands="hostCommands"
-          :error="tuningError"
-          @submit="submitTuning"
-        />
-        <ActivityPanel
-          :world="view.snapshot.world"
-          :events="view.snapshot.events"
-          :quantity-scale="CANONICAL_QUANTITY_SCALE"
-        />
-        <ScheduledWorkPanel
-          :world="view.snapshot.world"
-          :events="view.snapshot.events"
-          :quantity-scale="CANONICAL_QUANTITY_SCALE"
-          @select-event="focusScheduledEvent"
-        />
-        <InstitutionsPanel
-          :world="view.snapshot.world"
-          :events="view.snapshot.events"
-          @select-event="focusScheduledEvent"
-        />
-        <EconomyPanel
-          :world="view.snapshot.world"
-          :events="view.snapshot.events"
-          :quantity-scale="CANONICAL_QUANTITY_SCALE"
-          @select-event="focusScheduledEvent"
-        />
-        <section aria-labelledby="world-title">
-          <h2 id="world-title">Authoritative World · read-only state inspector</h2>
-          <p>Raw serialized fields, integer quantities as recorded (not rescaled). Missing data is unknown, not zero. No inferred patrol potential or invented map.</p>
-          <label>World section <select v-model="section"><option v-for="name in sections" :key="name" :value="name">{{ name }}</option></select></label>
-          <p v-if="inspected === undefined">Unknown: this World does not include {{ section }}.</p>
-          <template v-else-if="inspectedPage">
-            <p>{{ inspectedPage.total }} recorded entries · page {{ inspectedPage.page + 1 }} / {{ inspectedPage.pages }}</p>
-            <button :disabled="inspectedPage.page === 0" @click="page = inspectedPage!.page - 1">Previous page</button>
-            <button :disabled="inspectedPage.page + 1 === inspectedPage.pages" @click="page = inspectedPage!.page + 1">Next page</button>
-            <p v-if="inspectedPage.total === 0">Recorded empty collection.</p>
-            <details v-for="[id, value] in inspectedPage.entries" :key="id"><summary>{{ id }}</summary><pre>{{ JSON.stringify(value, null, 2) }}</pre></details>
-          </template>
-          <pre v-else>{{ JSON.stringify(inspected, null, 2) }}</pre>
+        <section v-show="tab === 'overview'" id="panel-overview" role="tabpanel"
+          aria-labelledby="panel-overview-heading" class="panel-wrap" tabindex="-1">
+          <h1 id="panel-overview-heading" tabindex="-1">{{ view.snapshot.scenario.title }}</h1>
+          <OverviewTab :world="view.snapshot.world" :events="view.snapshot.events"
+            :quantity-scale="CANONICAL_QUANTITY_SCALE" :snapshot="view.snapshot"
+            :commands="hostCommands" :cursor-tick="cursorTick" @select-tick="cursorTick = $event" />
         </section>
-        <section aria-labelledby="events-title">
-          <h2 id="events-title">Recorded events / causal evidence</h2>
-          <p>Only server-provided records. Inputs, effects, causes and rules are shown exactly when present; no retrospective explanation is fabricated.</p>
-          <label>Filter recorded JSON (person, tick, rule or cause ID) <input v-model="eventFilter" type="search"></label>
-          <p>{{ events.length }} matching / {{ view.snapshot.events.length }} returned events. This view does not claim the server window is complete history.</p>
-          <details v-for="(event, index) in events" :key="index"><summary>Recorded event {{ index + 1 }}</summary><pre>{{ JSON.stringify(event, null, 2) }}</pre></details>
+
+        <section v-show="tab === 'map'" id="panel-map" role="tabpanel"
+          aria-labelledby="panel-map-heading" class="panel-wrap" tabindex="-1">
+          <h1 id="panel-map-heading" tabindex="-1">World map and inspector</h1>
+          <MapTab :map="tileMap.map" :map-error="tileMap.error" :world="view.snapshot.world"
+            :events="view.snapshot.events" :quantity-scale="CANONICAL_QUANTITY_SCALE"
+            :instance-id="view.snapshot.instance_id" :selected-person="selectedPerson"
+            :cursor-tick="cursorTick" @select-person="selectPersonFromMap" />
         </section>
-        <ProfilerPanel :profile="view.snapshot.profiler" :browser="client.browser" :revision="revision"
-          :transport-profile="view.snapshot.transport_profiler"
-          :disabled="!view.canControl" @toggle="act('profiler', { enabled: $event })"
-          @reset="act('profiler/reset')" @export="exportDiagnostics" />
+
+        <section v-show="tab === 'people'" id="panel-people" role="tabpanel"
+          aria-labelledby="panel-people-heading" class="panel-wrap" tabindex="-1">
+          <h1 id="panel-people-heading" tabindex="-1">People</h1>
+          <PeopleTab :world="view.snapshot.world" :events="view.snapshot.events"
+            :quantity-scale="CANONICAL_QUANTITY_SCALE" :selected-person="selectedPerson"
+            @select-person="selectedPerson = $event" />
+        </section>
+
+        <section v-show="tab === 'economy'" id="panel-economy" role="tabpanel"
+          aria-labelledby="panel-economy-heading" class="panel-wrap" tabindex="-1">
+          <h1 id="panel-economy-heading" tabindex="-1">Economy</h1>
+          <EconomyTab
+            :world="view.snapshot.world"
+            :events="view.snapshot.events"
+            :quantity-scale="CANONICAL_QUANTITY_SCALE"
+            @select-event="focusScheduledEvent"
+          />
+        </section>
+
+        <section v-show="tab === 'institutions'" id="panel-institutions" role="tabpanel"
+          aria-labelledby="panel-institutions-heading" class="panel-wrap" tabindex="-1">
+          <h1 id="panel-institutions-heading" tabindex="-1">Institutions</h1>
+          <InstitutionsPanel
+            :world="view.snapshot.world"
+            :events="view.snapshot.events"
+            @select-event="focusScheduledEvent"
+          />
+          <ScheduledWorkPanel
+            :world="view.snapshot.world"
+            :events="view.snapshot.events"
+            :quantity-scale="CANONICAL_QUANTITY_SCALE"
+            @select-event="focusScheduledEvent"
+          />
+        </section>
+
+        <section v-show="tab === 'events'" id="panel-events" role="tabpanel"
+          aria-labelledby="panel-events-heading" class="panel-wrap" tabindex="-1">
+          <h1 id="panel-events-heading" tabindex="-1">Events and causality</h1>
+          <EventsTab :model="eventsView" :cursor-tick="cursorTick"
+            @select-tick="cursorTick = $event" @select-entities="selectEventEntities" />
+        </section>
+
+        <section v-show="tab === 'debug'" id="panel-debug" role="tabpanel"
+          aria-labelledby="panel-debug-heading" class="panel-wrap" tabindex="-1">
+          <h1 id="panel-debug-heading" tabindex="-1">Debug</h1>
+          <p class="identity">
+            Instance <span class="mono">{{ view.snapshot.instance_id }}</span> ·
+            state hash <span class="mono">{{ view.snapshot.state_hash }}</span> ·
+            version {{ view.snapshot.state_version }} · seed {{ view.snapshot.seed }} ·
+            World schema {{ view.snapshot.world.schema_version }}
+          </p>
+          <p class="identity">
+            Event window: {{ view.snapshot.events.length }} returned record(s);
+            the server window is not complete history.
+          </p>
+
+          <LiveRuntimeMenu
+            :can-control="view.canControl"
+            :seed="seed" :population="population" :kind="resetKind"
+            :open="resetMenuOpen" :confirming="confirmReset"
+            @update:seed="seed = $event" @update:population="population = $event"
+            @update:kind="resetKind = $event" @update:open="resetMenuOpen = $event"
+            @update:confirming="confirmReset = $event"
+            @confirm="act('reset', { seed: integerInput(seed), population: integerInput(population), ...(isLabKind(resetKind) ? { kind: resetKind } : {}) })"
+          />
+
+          <TuningTab :can-control="view.canControl" :tuning="view.snapshot.tuning"
+            :commands="hostCommands" :error="tuningError" @submit="submitTuning" />
+
+          <HostControls
+            :can-control="view.canControl"
+            :tick="view.snapshot.tick"
+            :quantity-scale="CANONICAL_QUANTITY_SCALE"
+            :people="hostPeople"
+            :commands="hostCommands"
+            :error="hostError"
+            @submit="submitHost"
+          />
+
+          <section aria-labelledby="world-title">
+            <h2 id="world-title">Authoritative World · read-only state inspector</h2>
+            <p>Raw serialized fields, integer quantities as recorded (not rescaled). Missing data is unknown, not zero. No inferred patrol potential or invented map.</p>
+            <label>World section <select v-model="section"><option v-for="name in sections" :key="name" :value="name">{{ name }}</option></select></label>
+            <p v-if="inspected === undefined">Unknown: this World does not include {{ section }}.</p>
+            <template v-else-if="inspectedPage">
+              <p>{{ inspectedPage.total }} recorded entries · page {{ inspectedPage.page + 1 }} / {{ inspectedPage.pages }}</p>
+              <button :disabled="inspectedPage.page === 0" @click="page = inspectedPage!.page - 1">Previous page</button>
+              <button :disabled="inspectedPage.page + 1 === inspectedPage.pages" @click="page = inspectedPage!.page + 1">Next page</button>
+              <p v-if="inspectedPage.total === 0">Recorded empty collection.</p>
+              <details v-for="[id, value] in inspectedPage.entries" :key="id"><summary>{{ id }}</summary><pre>{{ JSON.stringify(value, null, 2) }}</pre></details>
+            </template>
+            <pre v-else>{{ JSON.stringify(inspected, null, 2) }}</pre>
+          </section>
+
+          <section aria-labelledby="raw-events-title">
+            <h2 id="raw-events-title">Raw recorded events</h2>
+            <p>Only server-provided records. Inputs, effects, causes and rules are shown exactly when present; no retrospective explanation is fabricated.</p>
+            <label>Filter recorded JSON (person, tick, rule or cause ID) <input v-model="eventFilter" type="search"></label>
+            <p>{{ events.length }} matching / {{ view.snapshot.events.length }} returned events. This view does not claim the server window is complete history.</p>
+            <details v-for="(event, index) in events" :key="index"><summary>Recorded event {{ index + 1 }}</summary><pre>{{ JSON.stringify(event, null, 2) }}</pre></details>
+          </section>
+
+          <ProfilerPanel :profile="view.snapshot.profiler" :browser="client.browser" :revision="revision"
+            :transport-profile="view.snapshot.transport_profiler"
+            :disabled="!view.canControl" @toggle="act('profiler', { enabled: $event })"
+            @reset="act('profiler/reset')" @export="exportDiagnostics" />
+        </section>
       </main>
     </template>
     <p v-else>No validated live state yet. The backend must provide /api/v1/simulation/state (schema 1, World schema 12) on this origin.</p>
@@ -278,14 +425,18 @@ onUnmounted(() => {
 
 <style scoped>
 .live { overflow-wrap: anywhere; }
-header, section, main { display: grid; gap: 0.8rem; }
-section { border: 1px solid var(--line); border-radius: var(--radius); padding: 1rem; }
-main { gap: 1.25rem; }
+.mode { display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: baseline; font-size: 0.82rem; }
+.mode__hint { font-size: 0.74rem; color: var(--ink-muted); }
 .badge { color: var(--teal-300); }
-.identity { font-family: var(--mono); font-size: 0.8rem; }
-.controls { display: flex; gap: 0.65rem; flex-wrap: wrap; align-items: end; }
-label { display: inline-flex; flex-direction: column; gap: 0.25rem; }
-.error, .confirmation { padding: 0.8rem; border: 1px solid var(--amber-400); color: var(--amber-300); }
+.identity { font-family: var(--mono); font-size: 0.8rem; color: var(--ink-soft); overflow-wrap: anywhere; }
+.panel-wrap { display: grid; gap: 1.1rem; min-width: 0; }
+/* Grid children default to min-width:auto; a wide child must scroll inside
+   itself rather than widen the page (no horizontal scroll from 390 px up). */
+.panel-wrap > * { min-width: 0; }
+.panel-wrap > h1 { font-size: 1rem; letter-spacing: 0.02em; }
+.panel-wrap > h1:focus-visible { box-shadow: var(--focus-ring); border-radius: var(--radius-sm); }
+.error { padding: 0.8rem; border: 1px solid var(--amber-400); color: var(--amber-300); }
+.reconnect { justify-self: start; }
 pre { max-height: 30rem; overflow: auto; font-size: 0.8rem; }
 details { border-top: 1px solid var(--line); padding-top: 0.5rem; }
 .live :deep(button), input, select { color: var(--ink); background: var(--navy-750); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 0.4rem 0.6rem; font: inherit; }
