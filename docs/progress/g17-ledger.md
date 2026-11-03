@@ -88,4 +88,6 @@ Accepted test changes:
 - Two laboratory tests changed from native to virtual scope. N-2 refuses
   `native: true` without a stock, and the laboratory publishes no stocks.
 
+Full workspace suite on `a9de899`: 1355 passed / 0 failed.
+
 Next: an independent re-review of round 4 before G17 acceptance. PT-10 is still open.
