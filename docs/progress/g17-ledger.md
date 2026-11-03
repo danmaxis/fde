@@ -1,6 +1,6 @@
 # G17 completion ledger
 
-**Status**: in progress — G17 is not accepted. Binding scope:
+**Status**: accepted 2026-11-03 with one known gap (PT-10, below). Binding scope:
 `docs/plans/2026-10-28-g07-g17-simul-tick.md` §3-C.
 
 ## Adapter slice merged (2026-10-31)
@@ -107,3 +107,23 @@ at `1707429`. Report: `2026-11-03-review-g17-round4-review.md` (VERDICT: PASS).
 
 G17 is not yet accepted: PT-10, the UI-evidence gap, remains open. Acceptance needs a
 user decision on its disposition.
+
+## G17 accepted with PT-10 as a known gap (2026-11-03)
+
+The user accepted G17 on 2026-11-03. The evidence:
+- the round-4 independent re-review: PASS (`2026-11-03-review-g17-round4-review.md`);
+- the focused suite: 123 passed / 0 failed;
+- the full workspace suite on `a9de899`: 1355 passed / 0 failed;
+- clippy `-D warnings` and fmt: clean.
+
+**Known gap PT-10 (doc 17 §PT-10, "UI inerte").** No test opens the laboratory maps, uses
+zoom or filters, and asserts that no institutional command is posted. `LabTileMap.vue`
+has no test file. PT-10 is UI evidence, outside the G17 crate set. No test claims it;
+the former adapter test was renamed to `read_only_pipeline_inspection_is_inert`. Closing
+it requires a `lab/replay` test (component or browser smoke) that:
+- drives map navigation (world/quadrant switch, region, wheel zoom) and filters;
+- asserts that no host or runtime mutation request is sent and the state version is
+  unchanged.
+
+It is a candidate for the live-UI UX round (`docs/plans/2026-11-03-live-ui-ux.md`) or a
+follow-up task.
