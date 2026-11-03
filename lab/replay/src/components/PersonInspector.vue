@@ -17,12 +17,12 @@ defineProps<{
 
 <template>
   <div v-if="view.kind === 'none'" class="inspector inspector--empty">
-    <p>Select a person on the map or a tile to inspect their recorded state.</p>
+    <p>Select a person on the map, in the People table, or through the inspector selector to inspect their recorded state.</p>
   </div>
   <div v-else-if="view.kind === 'missing'" class="inspector inspector--empty" role="status">
     <p>Unknown: this snapshot records no person {{ view.personId }}. Nothing is invented for it.</p>
   </div>
-  <div v-else class="inspector">
+  <div v-else class="inspector" role="region" aria-label="Person inspector">
     <header class="inspector__head">
       <h3>{{ view.name }}</h3>
       <p class="mono">#{{ view.personId }}

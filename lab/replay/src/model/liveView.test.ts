@@ -43,7 +43,24 @@ describe('view hash routing', () => {
   it('keeps a selected person and the shared tick cursor in the hash', () => {
     const hash = viewHash({ tab: 'people', person: 7, tick: 12 })
     expect(hash).toBe('#tab=people&person=7&tick=12')
-    expect(parseViewHash(hash)).toEqual({ tab: 'people', person: 7, tick: 12 })
+    expect(parseViewHash(hash)).toEqual({ tab: 'people', person: 7, tick: 12, tile: null })
+  })
+
+  it('round-trips a selected tile through the same hash', () => {
+    const region = viewHash({ tab: 'map', person: null, tick: null, tile: { region: 3, x: null, y: null } })
+    expect(region).toBe('#tab=map&tile=3')
+    expect(parseViewHash(region)).toEqual({ tab: 'map', person: null, tick: null, tile: { region: 3, x: null, y: null } })
+    const local = viewHash({ tab: 'map', person: null, tick: null, tile: { region: 3, x: 4, y: 5 } })
+    expect(local).toBe('#tab=map&tile=3.4.5')
+    expect(parseViewHash(local).tile).toEqual({ region: 3, x: 4, y: 5 })
+  })
+
+  it('keeps a single selection: a person wins over a stale tile in the same hash', () => {
+    const parsed = parseViewHash('#tab=map&person=2&tile=3.4.5')
+    expect(parsed.person).toBe(2)
+    expect(parsed.tile).toBeNull()
+    expect(parseViewHash('#tab=map&tile=nonsense').tile).toBeNull()
+    expect(parseViewHash('#tab=map&tile=0').tile).toBeNull()
   })
 
   it('drops malformed selection values instead of coercing them', () => {
