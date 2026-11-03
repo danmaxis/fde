@@ -23,6 +23,7 @@ const path = require('node:path')
 const { spawn, spawnSync } = require('node:child_process')
 const { setTimeout: delay } = require('node:timers/promises')
 const { chromium } = require('playwright-core')
+const { openTab } = require('./tab-nav.cjs')
 
 const SEED = 1517
 const POPULATION = 8
@@ -139,6 +140,12 @@ async function main() {
       if (response.request().method() === 'POST') responses.push(`${response.status()} ${response.url().replace(origin, '')}`)
     })
     await page.goto(`${origin}/?mode=live`)
+    // The live shell shows one tab at a time: the reset fields live in Debug's
+    // Runtime menu. Open both before the first field is filled.
+    await page.getByRole('tab', { name: 'Debug', exact: true }).click()
+    await page.locator('#panel-debug').waitFor({ state: 'visible' })
+    await page.getByRole('button', { name: /Runtime options/ }).click()
+    await page.getByLabel('Reset seed (0–4294967295)').waitFor({ state: 'visible' })
 
     const institutions = page.locator('section[aria-labelledby="institutions-heading"]')
     const economy = page.locator('section[aria-labelledby="economy-heading"]')
@@ -196,11 +203,14 @@ async function main() {
       Object.entries(expectedFacilities).every(([id, region]) =>
         facilities.some((facility) => facility.id === id && facility.region === region))
     if (!connected) pending('server does not publish the connected three-facility FDE-15 geometry')
+    // The map is the main element of the Map tab; institutions live on their own tab.
+    await openTab(page, 'Map')
     const positions = fresh.world.movement?.positions ?? {}
     if (positions['1']?.known_at !== 1 || positions['3']?.known_at !== 2 || positions['4']?.known_at !== 3) {
       pending('server does not publish spatial FDE-15 initial positions for the fixture cast')
     }
     await page.waitForSelector('canvas')
+    await openTab(page, 'Institutions')
     assert.match(await read(institutions), /Generator Directorate/)
     assert.match(await read(institutions), /Market Cooperative/)
     assert.match(await read(institutions), /District Court/)
@@ -208,6 +218,7 @@ async function main() {
     // Map navigation is presentation only: zero mutation requests, unchanged canonical hash.
     const hashBeforeNavigation = (await state()).state_hash
     const mutationsBeforeNavigation = posts.length
+    await openTab(page, 'Map')
     await page.getByRole('button', { name: 'Quadrant', exact: true }).click()
     await page.getByLabel('Map region').fill('2')
     await page.getByRole('button', { name: 'World map', exact: true }).click()
@@ -229,6 +240,8 @@ async function main() {
       await eventually(state, (value) => value.tick === tick + 1, `tick ${tick + 1}`)
       await ready()
     }
+    // Host command fields live on the Debug tab; open it once before using them.
+    await openTab(page, 'Debug')
     const queueRoute = async (json) => {
       const count = (await commandStates()).length
       await setField(page.getByLabel('Route observation (JSON)'), json)
@@ -420,6 +433,7 @@ async function main() {
 
     // Visible economic outcome in the read-only Economy panel (no inference from stock).
     const scaledText = (value) => `${Math.trunc(value / 1000)}.${String(value % 1000).padStart(3, '0')}`
+    await openTab(page, 'Economy')
     const economyText = await read(economy)
     const deliveryRow = economy.locator('[data-ledger-row]', { hasText: 'shipment_arrival' })
     assert.ok(await deliveryRow.count() >= 1, 'delivery ledger row is visible')
@@ -447,6 +461,7 @@ async function main() {
 
     // Queue one justice input through the raw box; wait until the UI shows it accepted.
     const queueJustice = async (id, command, observedAt) => {
+      await openTab(page, 'Debug')
       const count = (await commandStates()).length
       const input = { input_id: id, observed_at: observedAt ?? await nextTick(), source: 'host',
         proof: `confirmed:${id}`, command }
@@ -474,6 +489,7 @@ async function main() {
       action: 'custody', executor: 3, confirmation: 'confirmed' })
     await stepOne()
     await eventually(commandStates, (items) => items.at(-1)?.state === 'applied', 'custody executed')
+    await openTab(page, 'Institutions')
     const detainedText = await read(institutions)
     assert.ok(await institutions.locator('.chip[data-kind="detained"]').count() >= 1, 'the commander is shown detained')
     assert.match(detainedText, /In custody since tick/i)
@@ -511,6 +527,7 @@ async function main() {
 
     const resupplyTick = await nextTick()
     const preResupplyCount = (await commandStates()).length
+    await openTab(page, 'Debug')
     await setField(page.getByLabel('Status person'), '1', true)
     const released = await press(page.getByRole('button', { name: 'Queue release', exact: true }), '/command')
     assert.equal(JSON.parse(released.body).payload.observation.change, 'released')
@@ -518,6 +535,7 @@ async function main() {
       'release accepted')
     await ready()
     const resupply = async (resource, amount, cause) => {
+      await openTab(page, 'Debug')
       await setField(page.getByLabel('Resupply account (ID)'), String(generatorAccount.id))
       await setField(page.getByLabel('Resupply resource (ID)'), String(resource))
       await setField(page.getByLabel('Resupply amount (whole units)'), amount)
@@ -547,6 +565,7 @@ async function main() {
     }
     assert.ok(postResupplyProduction, 'production resumes after the host resupply and maintenance period')
 
+    await openTab(page, 'Institutions')
     const restored = await read(institutions)
     assert.doesNotMatch(restored, /suspended, still titular/, 'the commander is restored')
     assert.equal(await institutions.locator('.chip[data-kind="detained"]').count(), 0, 'nobody is shown in custody')
@@ -558,6 +577,8 @@ async function main() {
     assert.match(await read(ended.first()), /temporary: yes/i)
 
     assert.deepEqual(pageErrors, [])
+    // The audited command list lives on the Debug tab.
+    await openTab(page, 'Debug')
     const commandPosts = posts.filter((post) => post.url.endsWith('/command'))
     assert.equal(commandPosts.length, (await commandStates()).length, 'each queued command was sent exactly once')
     console.log(JSON.stringify({ status: 'PASS', scenario: fresh.scenario.id, map: { width: map.width, height: map.height,
