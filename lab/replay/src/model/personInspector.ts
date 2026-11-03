@@ -8,7 +8,7 @@
  * from the snapshot is unknown — never zero — and a need observed at an older
  * tick is marked stale instead of being presented as current.
  */
-import { isRecord } from './live'
+import { isRecord, safeCount } from './live'
 import { stateChipFor, type ChipState } from './stateChip'
 
 export const INSPECTED_NEEDS = [
@@ -131,7 +131,21 @@ function readActivityRow(person: Record<string, unknown>): InspectorRow {
   }
 }
 
-function readFactRows(person: Record<string, unknown>): InspectorRow[] {
+/**
+ * The regional position is the same recorded fact the map focuses from
+ * (`movement.positions[id].known_at`), never a local tile invented here.
+ */
+function readRegionalPosition(world: Record<string, unknown>, personId: number): number | null {
+  const movement = isRecord(world.movement) ? world.movement : null
+  const positions = movement !== null && isRecord(movement.positions) ? movement.positions : null
+  if (positions === null) return null
+  const position = positions[String(personId)]
+  return isRecord(position) && safeCount(position.known_at) && position.known_at >= 1
+    ? position.known_at
+    : null
+}
+
+function readFactRows(person: Record<string, unknown>, world: Record<string, unknown>, personId: number): InspectorRow[] {
   const relations = isRecord(person.relations) ? person.relations : {}
   const rows: InspectorRow[] = [
     readActivityRow(person),
@@ -160,6 +174,10 @@ function readFactRows(person: Record<string, unknown>): InspectorRow[] {
   rows.push(location === null
     ? { label: 'Position', value: 'not recorded at a logical location', state: 'unknown' }
     : { label: 'Position', value: `logical location ${location}`, state: 'known' })
+  const region = readRegionalPosition(world, personId)
+  rows.push(region === null
+    ? { label: 'Regional position', value: 'not recorded', state: 'unknown' }
+    : { label: 'Regional position', value: `region ${region}`, state: 'known' })
   return rows
 }
 
@@ -228,7 +246,7 @@ export function readPersonInspector(
   const membership = count(relations.membership)
   const location = count(isRecord(person.activity) ? person.activity.location : undefined)
   const groups: InspectorGroup[] = [
-    { key: 'fact', label: GROUP_LABELS.fact, hint: GROUP_HINTS.fact, rows: readFactRows(person) },
+    { key: 'fact', label: GROUP_LABELS.fact, hint: GROUP_HINTS.fact, rows: readFactRows(person, worldRecord, personId) },
     { key: 'perception', label: GROUP_LABELS.perception, hint: GROUP_HINTS.perception, rows: readPerceptionRows(person) },
     { key: 'intention', label: GROUP_LABELS.intention, hint: GROUP_HINTS.intention, rows: readIntentionRows(person) },
   ]

@@ -1,14 +1,29 @@
 <script setup lang="ts">
 /**
  * Map tab: the laboratory tile map is the main element and a side inspector
- * shows the selected person. Fact, perception and intention are labelled
- * separately (doc 09 §6) because the snapshot records them separately.
+ * shows the selected person or tile. Fact, perception and intention are
+ * labelled separately (doc 09 §6) because the snapshot records them separately.
+ *
+ * A map click emits a `SelectionIntent`; this panel and the shell only decide
+ * which projection to show. The map itself can never submit a command.
  */
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 import LabTileMap from './LabTileMap.vue'
 import PersonInspector from './PersonInspector.vue'
+import TileInspector from './TileInspector.vue'
 import { isRecord } from '../model/live'
+import {
+  focusRegionForPerson,
+  focusRegionForTile,
+  formatTile,
+  parseTile,
+  readTileInspector,
+  selectionIntentForPerson,
+  selectionIntentForTile,
+  type MapSelection,
+  type SelectionIntent,
+} from '../model/mapSelection'
 import { readPersonInspector } from '../model/personInspector'
 import type { TileWorld } from '../model/tileWorld'
 
@@ -20,22 +35,49 @@ const props = defineProps<{
   quantityScale: number
   instanceId: string
   selectedPerson: number | null
+  selectedTile: MapSelection['tile']
   cursorTick: number | null
 }>()
-const emit = defineEmits<{ 'select-person': [id: number | null] }>()
+const emit = defineEmits<{ intent: [SelectionIntent] }>()
 
+const selection = computed<MapSelection>(() => ({ person: props.selectedPerson, tile: props.selectedTile }))
 const inspector = computed(() => readPersonInspector(props.world, props.selectedPerson, props.events))
+const tileInspector = computed(() => readTileInspector(props.map, props.world, props.selectedTile))
+const focusRegion = computed(() => {
+  if (props.map === undefined) return null
+  return focusRegionForPerson(props.map, props.world, props.selectedPerson) ??
+    focusRegionForTile(props.map, props.selectedTile)
+})
 const people = computed(() => {
   const record = isRecord(props.world.people) ? props.world.people : {}
   return Object.keys(record).filter((key) => /^\d+$/.test(key)).map(Number).sort((left, right) => left - right)
 })
-const pick = ref('')
+const tileSpec = ref('')
+const tileSyntax = computed(() => parseTile(tileSpec.value))
+
+// Keep the coordinate control honest about the current tile selection.
+watch(() => props.selectedTile, (tile) => { tileSpec.value = tile === null ? '' : formatTile(tile) }, { immediate: true })
+
+function choosePerson(id: number | null): void {
+  emit('intent', selectionIntentForPerson(id))
+}
+
+function inspectTile(): void {
+  const tile = tileSyntax.value
+  if (tile === null) return
+  emit('intent', selectionIntentForTile(tile))
+}
+
+function clearSelection(): void {
+  emit('intent', { kind: 'clear' })
+}
 </script>
 
 <template>
   <div class="map-tab">
     <div class="map-tab__main">
-      <LabTileMap v-if="map" :key="instanceId" :map="map" :world="world" />
+      <LabTileMap v-if="map" :key="instanceId" :map="map" :world="world"
+        :selection="selection" :focus-region="focusRegion" @intent="emit('intent', $event)" />
       <p v-else-if="mapError" role="alert">Laboratory map unavailable: {{ mapError }}</p>
       <p v-else class="map-tab__none">
         This snapshot records no map. A map unavailable state is normal for a compatible
@@ -47,13 +89,26 @@ const pick = ref('')
       <h2 id="map-inspector-heading">Inspector</h2>
       <label>Inspect person
         <select :value="selectedPerson === null ? '' : String(selectedPerson)"
-          @change="emit('select-person', ($event.target as HTMLSelectElement).value === ''
+          @change="choosePerson(($event.target as HTMLSelectElement).value === ''
             ? null : Number(($event.target as HTMLSelectElement).value))">
           <option value="">Nothing selected</option>
           <option v-for="id in people" :key="id" :value="String(id)">Person {{ id }}</option>
         </select>
       </label>
-      <PersonInspector :view="inspector" :quantity-scale="quantityScale" :cursor-tick="cursorTick" />
+      <div class="map-tab__tile-control">
+        <label>Inspect tile (region or region.x.y)
+          <input v-model="tileSpec" type="text" placeholder="e.g. 3 or 3.4.5"
+            @keydown.enter="inspectTile">
+        </label>
+        <button type="button" :disabled="tileSyntax === null" @click="inspectTile">Inspect tile</button>
+        <button type="button" :disabled="selectedPerson === null && selectedTile === null"
+          @click="clearSelection">Clear selection</button>
+      </div>
+      <p v-if="tileSpec.trim() !== '' && tileSyntax === null" class="map-tab__error" role="status">
+        Use a region number, or region.x.y with both local coordinates.
+      </p>
+      <TileInspector v-if="selectedTile !== null" :view="tileInspector" />
+      <PersonInspector v-else :view="inspector" :quantity-scale="quantityScale" :cursor-tick="cursorTick" />
     </aside>
   </div>
 </template>
@@ -75,7 +130,10 @@ const pick = ref('')
 .map-tab__side h2 { font-size: 0.78rem; letter-spacing: 0.12em; text-transform: uppercase; color: var(--teal-300); }
 .map-tab__none { color: var(--state-unknown); border: 1px dashed var(--state-unknown-line);
   border-radius: var(--radius-sm); padding: 0.7rem; }
+.map-tab__tile-control { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: flex-end; }
+.map-tab__tile-control label { flex: 1 1 12rem; }
+.map-tab__error { font-size: 0.74rem; color: var(--amber-300); }
 label { display: inline-flex; flex-direction: column; gap: 0.25rem; font-size: 0.8rem; }
-select { font: inherit; color: var(--ink); background: var(--navy-750); border: 1px solid var(--line);
-  border-radius: var(--radius-sm); padding: 0.35rem 0.55rem; }
+select, input { font: inherit; color: var(--ink); background: var(--navy-750); border: 1px solid var(--line);
+  border-radius: var(--radius-sm); padding: 0.35rem 0.55rem; min-width: 0; }
 </style>

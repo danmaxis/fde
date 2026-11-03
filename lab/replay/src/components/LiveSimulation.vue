@@ -25,6 +25,15 @@ import EventsTab from './EventsTab.vue'
 import MapTab from './MapTab.vue'
 import TuningTab from './TuningTab.vue'
 import { parseViewHash, resolveShortcut, viewHash, type LiveTab } from '../model/liveView'
+import {
+  NO_SELECTION,
+  clearOnEscape,
+  selectPerson,
+  selectTile,
+  selectionIntentForPerson,
+  type MapSelection,
+  type SelectionIntent,
+} from '../model/mapSelection'
 import { clampStep, parseStepText } from '../model/playback'
 
 const revision = ref(0)
@@ -111,11 +120,13 @@ const eventsView = computed(() => ({
 // ---------------------------------------------------------------------------
 const initialView = parseViewHash(window.location.hash)
 const tab = ref<LiveTab>(initialView.tab)
-const selectedPerson = ref<number | null>(initialView.person)
+/** One shared selection: a person or a tile, never both, mirrored in the hash. */
+const selection = ref<MapSelection>({ person: initialView.person, tile: initialView.tile ?? null })
 const cursorTick = ref<number | null>(initialView.tick)
 
 function syncHash(): void {
-  const next = viewHash({ tab: tab.value, person: selectedPerson.value, tick: cursorTick.value })
+  const next = viewHash({ tab: tab.value, person: selection.value.person,
+    tick: cursorTick.value, tile: selection.value.tile })
   if (window.location.hash !== next) window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}${next}`)
 }
 
@@ -133,14 +144,26 @@ function selectTab(next: LiveTab): void {
 function onHashChange(): void {
   const parsed = parseViewHash(window.location.hash)
   tab.value = parsed.tab
-  selectedPerson.value = parsed.person
+  selection.value = { person: parsed.person, tile: parsed.tile ?? null }
   cursorTick.value = parsed.tick
 }
 
-watch([tab, selectedPerson, cursorTick], syncHash)
-watch(selectedPerson, (person) => { if (person !== null && tab.value !== 'map' && tab.value !== 'people') tab.value = 'people' })
+watch([tab, selection, cursorTick], syncHash)
+watch(() => selection.value.person, (person) => {
+  if (person !== null && tab.value !== 'map' && tab.value !== 'people') tab.value = 'people'
+})
+
+/** Apply one map/inspector intent. The intent carries no command payload. */
+function applySelection(intent: SelectionIntent): void {
+  if (intent.kind === 'clear') { selection.value = NO_SELECTION; return }
+  if (intent.kind === 'select-person') { selection.value = selectPerson(intent.person); return }
+  selection.value = selectTile(intent.tile)
+}
 
 function onKeydown(event: KeyboardEvent): void {
+  // Escape clears the shared selection; it never submits anything.
+  const cleared = clearOnEscape(event.key, selection.value)
+  if (cleared !== selection.value) { selection.value = cleared; return }
   const shortcut = resolveShortcut(event as unknown as Parameters<typeof resolveShortcut>[0])
   if (shortcut === null) return
   event.preventDefault()
@@ -236,11 +259,7 @@ function focusScheduledEvent(selected: ScheduledWorkEventView): void {
 /** Clicking an event selects the entities it involves and its tick, nowhere else. */
 function selectEventEntities(personIds: readonly number[]): void {
   if (personIds.length === 0) return
-  selectedPerson.value = personIds[0] ?? null
-}
-
-function selectPersonFromMap(person: number | null): void {
-  selectedPerson.value = person
+  applySelection(selectionIntentForPerson(personIds[0] ?? null))
 }
 
 function exportDiagnostics(): void {
@@ -306,16 +325,16 @@ onUnmounted(() => {
           <h1 id="panel-map-heading" tabindex="-1">World map and inspector</h1>
           <MapTab :map="tileMap.map" :map-error="tileMap.error" :world="view.snapshot.world"
             :events="view.snapshot.events" :quantity-scale="CANONICAL_QUANTITY_SCALE"
-            :instance-id="view.snapshot.instance_id" :selected-person="selectedPerson"
-            :cursor-tick="cursorTick" @select-person="selectPersonFromMap" />
+            :instance-id="view.snapshot.instance_id" :selected-person="selection.person"
+            :selected-tile="selection.tile" :cursor-tick="cursorTick" @intent="applySelection" />
         </section>
 
         <section v-show="tab === 'people'" id="panel-people" role="tabpanel"
           aria-labelledby="panel-people-heading" class="panel-wrap" tabindex="-1">
           <h1 id="panel-people-heading" tabindex="-1">People</h1>
           <PeopleTab :world="view.snapshot.world" :events="view.snapshot.events"
-            :quantity-scale="CANONICAL_QUANTITY_SCALE" :selected-person="selectedPerson"
-            @select-person="selectedPerson = $event" />
+            :quantity-scale="CANONICAL_QUANTITY_SCALE" :selected-person="selection.person"
+            @select-person="applySelection(selectionIntentForPerson($event))" />
         </section>
 
         <section v-show="tab === 'economy'" id="panel-economy" role="tabpanel"

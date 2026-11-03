@@ -39,12 +39,18 @@ const chain = computed(() => (selectedId.value === null
   ? null
   : walkCausalChain(props.model.events, selectedId.value)))
 
-const tickMinText = ref('')
-const tickMaxText = ref('')
+// `v-model` on <input type="number"> assigns a number, not a string: normalise
+// before trimming, or typing a tick range throws and the filter never applies.
+const tickMinText = ref<string | number>('')
+const tickMaxText = ref<string | number>('')
+
+function tickText(value: string | number): string {
+  return typeof value === 'number' ? String(value) : value
+}
 
 function applyTickRange(): void {
-  const min = tickMinText.value.trim() === '' ? null : Number(tickMinText.value)
-  const max = tickMaxText.value.trim() === '' ? null : Number(tickMaxText.value)
+  const min = tickText(tickMinText.value).trim() === '' ? null : Number(tickMinText.value)
+  const max = tickText(tickMaxText.value).trim() === '' ? null : Number(tickMaxText.value)
   filters.value = {
     ...filters.value,
     tickMin: Number.isSafeInteger(min) ? min : null,

@@ -5,6 +5,8 @@
  * never decides a domain fact.
  */
 
+import { formatTile, parseTile, type MapTile } from './mapSelection'
+
 export const LIVE_TABS = [
   'overview', 'map', 'people', 'economy', 'institutions', 'events', 'debug',
 ] as const
@@ -41,6 +43,8 @@ export interface LiveView {
   readonly person: number | null
   /** Shared tick cursor; null means no tick is selected. */
   readonly tick: number | null
+  /** Selected tile, or null/absent when nothing is selected. One selection at a time. */
+  readonly tile?: MapTile | null
 }
 
 function count(value: string | null): number | null {
@@ -58,10 +62,15 @@ export function parseViewHash(hash: string): LiveView {
   const text = hash.startsWith('#') ? hash.slice(1) : hash
   const params = new URLSearchParams(text)
   const tab = params.get('tab')
+  const person = count(params.get('person'))
+  const tile = parseTile(params.get('tile'))
   return {
     tab: isLiveTab(tab) ? tab : 'overview',
-    person: count(params.get('person')),
+    person,
     tick: count(params.get('tick')),
+    // The map renders one selection kind; a stale hash with both keeps the
+    // person, exactly as the shell's own selection state does.
+    tile: person === null ? tile : null,
   }
 }
 
@@ -71,6 +80,7 @@ export function viewHash(view: LiveView): string {
   params.set('tab', view.tab)
   if (view.person !== null) params.set('person', String(view.person))
   if (view.tick !== null) params.set('tick', String(view.tick))
+  if (view.tile !== null && view.tile !== undefined) params.set('tile', formatTile(view.tile))
   return `#${params.toString()}`
 }
 

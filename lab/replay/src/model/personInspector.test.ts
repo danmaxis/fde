@@ -122,6 +122,21 @@ describe('readPersonInspector', () => {
     expect(view.organizationName).toBeNull()
   })
 
+  it('shows the recorded regional position and says unknown when the snapshot has none', () => {
+    const rowOf = (view: ReturnType<typeof readPersonInspector>) => {
+      if (view.kind !== 'person') throw new Error('expected a person')
+      const fact = view.groups.find((group) => group.key === 'fact')
+      return fact?.rows.find((row) => row.label === 'Regional position')
+    }
+    const withRegion = { ...world, movement: { positions: { '4': { known_at: 2 } } } }
+    expect(rowOf(readPersonInspector(withRegion, 4, []))).toMatchObject({ value: 'region 2', state: 'known' })
+    for (const positions of [{}, { '4': 'unknown' }, { '4': { in_transit: { journey_id: 1 } } }, { '4': { known_at: 0 } }]) {
+      expect(rowOf(readPersonInspector({ ...world, movement: { positions } }, 4, [])))
+        .toMatchObject({ value: 'not recorded', state: 'unknown' })
+    }
+    expect(rowOf(readPersonInspector(world, 4, []))).toMatchObject({ value: 'not recorded', state: 'unknown' })
+  })
+
   it('marks fields the snapshot does not record as unknown', () => {
     const sparse = { tick: 3, people: { '1': { id: 1 } } }
     const view = readPersonInspector(sparse, 1, [])
