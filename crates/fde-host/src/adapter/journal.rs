@@ -105,13 +105,14 @@ pub struct JournalEntryV1 {
     pub baseline: BTreeMap<String, i64>,
     /// Authoritative quantity the host held for `intent.native_stock` at the last
     /// pre-effect moment (the first dispatch attempt, or the request when it was
-    /// never dispatched). Confirmation compares the currently held quantity
-    /// against this baseline and the receipt delta: equal to `baseline + delta`
-    /// means the game's own state already includes the effect. A fresh `Known`
-    /// report and an expired `Stale.last` report both qualify. `None` means no
-    /// authoritative quantity was ever available; a native intent against such a
-    /// stock is refused before application, so a `None` baseline on a native entry
-    /// is not a runtime state.
+    /// never dispatched). Confirmation compares the currently held quantity against
+    /// this baseline and the receipt delta: equal to `baseline + delta` means the
+    /// game's own state already includes the effect. A fresh `Known` report and an
+    /// expired `Stale.last` report both qualify. `None` means no authoritative
+    /// quantity was available when the request was recorded. It is not a runtime
+    /// outcome for an applied effect (the first dispatch attempt refreshes it and
+    /// refuses when there is still no quantity), but it *is* an ordinary value for
+    /// a native request that a gate rejected or deferred before any dispatch (F-3R).
     pub native_authority_baseline: Option<i64>,
     pub attempts: u32,
     pub state: JournalStateV1,
@@ -339,16 +340,21 @@ impl EffectJournalV1 {
     /// Counts a dispatch attempt before native state may change. Persisted so a
     /// crash cannot hide that the adapter was already asked to apply the effect.
     ///
-    /// The first attempt also refreshes the recorded native-authority baseline:
-    /// that is the last moment before the effect may mutate the game, so a
-    /// deferral that spans authoritative observations cannot compare the
-    /// confirmation against a stale pre-request quantity.
+    /// The first attempt also records the authoritative pre-effect baseline: that is
+    /// the last moment before the effect may mutate the game, so a deferral that
+    /// spans authoritative observations cannot compare the confirmation against a
+    /// stale pre-request quantity. A baseline that was already recorded when the
+    /// request was journaled (a gate-rejected or gate-deferred native request) is
+    /// replaced by the fresher one, because nothing has been applied yet.
     ///
     /// The baseline is deliberately *not* refreshed on later attempts. A failed
     /// attempt that did not mutate the game therefore keeps the failed attempt's
     /// baseline, so a retry that applies after an unrelated authoritative change
-    /// can absorb a delta the game never received; the next authoritative report
-    /// self-heals the total. Refreshing on every attempt would instead double count
+    /// can absorb a delta the game never received — the confirmed total then
+    /// under-counts the game until the next authoritative report. That report is
+    /// observed after the confirmation, so `NativeAuthorityV1::observe` retires the
+    /// credit and the total becomes authentic: a brief under-count, never a
+    /// permanent over-count. Refreshing on every attempt would instead double count
     /// when the failed attempt did mutate the game (the new baseline would already
     /// contain the delta). See the authority contract for the full trade-off.
     pub fn record_attempt(

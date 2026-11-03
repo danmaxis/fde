@@ -39,6 +39,10 @@ fn save() -> SaveIdentity {
     }
 }
 
+/// A neutral effect intent. Virtual by default: N-2 makes `native: true` without a
+/// `native_stock` a protocol error, and the laboratory and semantic-graph scenarios
+/// publish no stocks at all, so their effects are virtual/institutional there
+/// (doc 14 §6). The native-stock credit test opts in explicitly.
 fn intent(
     effect_id: &str,
     effect: &str,
@@ -51,7 +55,7 @@ fn intent(
         idempotency_key: format!("{effect_id}:key"),
         effect: effect.into(),
         target: target.into(),
-        native: true,
+        native: false,
         requires_manual_balance: false,
         expected_native_version: "snapshot-1".into(),
         cause: None,
@@ -192,12 +196,18 @@ fn pt_02_synthetic_laboratory_environment_is_optional_and_byte_deterministic() {
         .as_ref()
         .expect("the synthetic laboratory publishes locations");
     assert_eq!(locations.len(), 12);
-    assert!(first.canonical.environment.stock_observations.is_none());
+    assert_eq!(first.canonical.environment.stock_observations, None);
     assert_eq!(first.canonical.tick, Tick::new(2));
+    // N-2 makes `native: true` require a `native_stock`, and a patrol budget is not
+    // an economy stock: the synthetic laboratory publishes no stock authority at
+    // all, so this effect stays the institutional abstract consequence doc 14 §6
+    // describes (`native: false`, `EffectScopeV1::Virtual`). The native-scope path
+    // is pinned by `native_stock_credit_uses_the_confirmed_effect_once` and by the
+    // host crate's authority tests.
     assert_eq!(
         first.resolutions,
         vec![EffectResolutionV1::Confirmed {
-            scope: fde_host::adapter::protocol::EffectScopeV1::Native,
+            scope: fde_host::adapter::protocol::EffectScopeV1::Virtual,
             outcome: fde_host::adapter::protocol::EffectOutcomeV1::Applied {
                 effect_id: "fx-patrol-1".into(),
                 applied: BTreeMap::from([("patrol_slots".into(), -3)]),
@@ -374,6 +384,7 @@ fn native_stock_credit_uses_the_confirmed_effect_once() {
         "org:1",
         &[("produced", "units", 2_000)],
     );
+    request.native = true;
     request.native_stock = Some(fde_host::adapter::protocol::NativeStockRefV1 {
         organization,
         resource,

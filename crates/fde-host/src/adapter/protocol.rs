@@ -217,6 +217,14 @@ impl EffectIntentV1 {
         {
             return Err(AdapterFaultV1::EmptyField("cause"));
         }
+        // N-2: a native mutation is only meaningful against a named native stock.
+        // Without one the host has nothing to record as a pre-effect baseline and
+        // nothing to credit, so such an intent could be applied and silently never
+        // accounted for. Refuse it at the protocol level instead of relying on the
+        // pipeline to notice.
+        if self.native && self.native_stock.is_none() {
+            return Err(AdapterFaultV1::NativeStockRequired);
+        }
         Ok(())
     }
 
@@ -557,6 +565,8 @@ pub enum AdapterFaultV1 {
     EmptyField(&'static str),
     Invalid(String),
     AmountOutOfRange(String),
+    /// A native intent did not name the native stock it mutates (N-2).
+    NativeStockRequired,
     DigestMismatch(String),
     DuplicateConflict(String),
     UnknownEffect(String),
@@ -580,6 +590,12 @@ impl std::fmt::Display for AdapterFaultV1 {
             Self::EmptyField(field) => write!(formatter, "empty field {field}"),
             Self::Invalid(message) => write!(formatter, "invalid protocol data: {message}"),
             Self::AmountOutOfRange(part) => write!(formatter, "amount out of range for {part}"),
+            Self::NativeStockRequired => {
+                write!(
+                    formatter,
+                    "a native intent must name the native stock it mutates"
+                )
+            }
             Self::DigestMismatch(effect) => write!(formatter, "digest mismatch for {effect}"),
             Self::DuplicateConflict(effect) => write!(formatter, "conflicting duplicate {effect}"),
             Self::UnknownEffect(effect) => write!(formatter, "unknown effect {effect}"),
@@ -676,7 +692,10 @@ mod tests {
             expected_native_version: "snapshot-1".into(),
             cause: None,
             requirement: None,
-            native_stock: None,
+            native_stock: Some(NativeStockRefV1 {
+                organization: OrganizationId(1),
+                resource: ResourceId(7),
+            }),
             parts: BTreeMap::from([(
                 "fuel".into(),
                 EffectPartV1 {
@@ -719,6 +738,29 @@ mod tests {
             intent(i64::MIN).validate(),
             Err(AdapterFaultV1::AmountOutOfRange("fuel".into()))
         );
+    }
+
+    #[test]
+    fn n_2_a_native_intent_requires_a_native_stock() {
+        // N-2: "every native intent needs a baseline" is a protocol invariant, not
+        // only a pipeline convenience. A native intent with no stock can never be
+        // credited, so it is malformed at the protocol level.
+        let mut stockless = intent(-10);
+        stockless.native_stock = None;
+        assert_eq!(
+            stockless.validate(),
+            Err(AdapterFaultV1::NativeStockRequired),
+            "native: true with native_stock: None is refused"
+        );
+        let mut virtual_only = stockless;
+        virtual_only.native = false;
+        virtual_only.validate().unwrap();
+        let mut native_stocked = intent(-10);
+        native_stocked.native_stock = Some(NativeStockRefV1 {
+            organization: OrganizationId(1),
+            resource: ResourceId(7),
+        });
+        native_stocked.validate().unwrap();
     }
 
     #[test]

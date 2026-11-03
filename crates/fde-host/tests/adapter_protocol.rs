@@ -694,7 +694,7 @@ fn protected_native_targets_are_rejected_while_authoritative_death_survives() {
     let native = pipeline
         .submit_effect(
             &mut adapter,
-            intent(
+            native_action(
                 "fx-kill",
                 "kill_native",
                 "npc:captain",

@@ -15,17 +15,48 @@
 //! serve as a baseline, and a native intent against such a source is refused
 //! before application rather than applied and reconciled later.
 //!
+//! A baseline is evidence of where the effect started, not evidence that the game
+//! still holds it: a `Stale` baseline is an observation the host already knows is
+//! out of date. Confirmation therefore credits only against a fresh `Known`
+//! quantity (see [`NativeAuthorityV1::credit_confirmed_effect`]).
+//!
+//! # Credit retirement
+//!
+//! A credit stands in for FDE production the game has not re-reported yet. It is
+//! retired — never re-added — as soon as a later authoritative report is evidence
+//! that the game's own snapshot already contains it. Two rules apply, both in
+//! [`NativeAuthorityV1::observe`]:
+//!
+//! 1. **Equality.** A `Known` report equal to the held quantity plus the
+//!    outstanding credits, and a `Stale { last }` report whose `last` equals it,
+//!    retire every credit on the source: the game reported exactly what the host
+//!    believed, so the credits are already inside.
+//! 2. **Freshness.** A `Known` report observed strictly after a credit was
+//!    confirmed retires that credit. The game's economy may advance while the host
+//!    is not looking (doc 14 §8), so a report taken after the effect necessarily
+//!    includes whatever the game produced — including the credited delta. Ticks
+//!    are evidence in this one direction only: a snapshot observed at or before
+//!    `confirmed_at` is not proof of absorption, so a re-accepted pre-effect
+//!    snapshot keeps the credit standing.
+//!
 //! # Deferral baseline trade-off (N-08)
 //!
 //! The baseline is captured once, at the first dispatch attempt, and is not
 //! refreshed on later attempts. A failed attempt that did **not** mutate the game
 //! therefore locks the baseline to the failed attempt: if the game reports an
 //! unrelated change before the retry applies, the retry can absorb a delta the
-//! game never received (the reported total stays at the game's old quantity until
-//! the next authoritative report, which self-heals it). Refreshing the baseline on
-//! every attempt is the worse error: when the failed attempt *did* mutate the game,
-//! the refreshed baseline already contains the delta and crediting it again would
-//! double count permanently. The one-shot baseline is the conservative choice.
+//! game never received, so the reported total under-counts until the next
+//! authoritative report. Refreshing the baseline on every attempt is the worse
+//! error: when the failed attempt *did* mutate the game, the refreshed baseline
+//! already contains the delta and crediting it again would double count
+//! permanently. The one-shot baseline is the conservative choice: an over-count is
+//! never acceptable, a brief under-count that the next report corrects is.
+//!
+//! Both N-08 orders are pinned by tests. With the growth reported *before* the
+//! retry the confirmation sees `held == baseline + delta`, absorbs the delta and
+//! never credits it. With the growth reported *after* the retry the confirmation
+//! credits the delta and the next authoritative report (observed strictly after
+//! `confirmed_at`) retires it. Neither order leaves a permanent over-count.
 use fde_environment_api::{Availability, EnvironmentSnapshot};
 use fde_types::{OrganizationId, Quantity, ResourceId, Tick};
 use serde::{Deserialize, Serialize};
@@ -45,9 +76,12 @@ pub enum NativeSourceStateV1 {
 /// A delta the host credited for a confirmed native effect.
 ///
 /// `confirmed_at` is the tick at which the confirmation was journaled. It is
-/// audit metadata cross-checked against the journal at ingress and is never used
-/// to decide absorption: tick order cannot prove whether a snapshot contains a
-/// delta.
+/// audit metadata cross-checked against the journal at ingress, and it is also
+/// evidence for retirement in **one** direction: a `Known` report observed strictly
+/// after `confirmed_at` proves the game's snapshot was taken after the effect, so
+/// the credit is retired. The converse does not hold — a report observed at or
+/// before `confirmed_at` cannot prove whether the snapshot contains the delta, so
+/// it never retires a credit by tick alone.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NativeCreditV1 {
@@ -101,12 +135,25 @@ impl NativeAuthorityV1 {
     /// Absorbs the latest validated stock observations. Repeated identical
     /// observations replace state rather than accumulating production.
     ///
-    /// A credit is retired only when the fresh `Known` quantity equals what the
-    /// authority currently reports for that source (its held quantity plus every
-    /// outstanding credit). That equality is the evidence that the game's own
-    /// snapshot already contains the credited deltas; ticks are not evidence in
-    /// either direction, so an old snapshot equal to the reported total retires
-    /// the credit and a new snapshot equal to the pre-effect stock does not.
+    /// A credit is retired (never counted twice) as soon as a later authoritative
+    /// report proves the game's snapshot already contains it:
+    ///
+    /// - **Equality.** A `Known` report equal to what the authority currently
+    ///   reports for the source — its held quantity plus every outstanding credit —
+    ///   retires every credit. The same rule applies to a `Stale { last }` report
+    ///   whose `last` equals that total, which is the state a runtime reaches after
+    ///   a stale refresh and the only one ingress may see.
+    /// - **Freshness.** A `Known` report *observed* at a tick strictly after a
+    ///   credit's `confirmed_at` retires that credit: the snapshot was taken after
+    ///   the effect, so the game's own economy (which may advance unseen, doc 14
+    ///   §8) already had the chance to produce whatever the credit stood in for.
+    ///   Ticks are evidence in this direction only. A report observed at or before
+    ///   `confirmed_at` is not proof of absorption, so a re-accepted pre-effect
+    ///   snapshot keeps the credit standing; equality alone cannot cover a stock
+    ///   that moved between observations, and freshness cannot prove the converse.
+    ///
+    /// The observation tick comes from the report's `provenance`, never from its
+    /// expiry: expiry only says when the host stopped trusting the value.
     pub fn observe(&mut self, snapshot: &EnvironmentSnapshot) {
         let Some(stocks) = &snapshot.stock_observations else {
             return;
@@ -150,10 +197,26 @@ impl NativeAuthorityV1 {
                     _ => None,
                 };
                 entry.state = state;
-                if let Availability::Known { value, .. } = availability
-                    && previous_total == Some(value.scaled())
-                {
-                    entry.confirmed.clear();
+                match availability {
+                    Availability::Known { value, provenance } => {
+                        if previous_total == Some(value.scaled()) {
+                            entry.confirmed.clear();
+                        } else {
+                            // A report observed after the confirmation is itself
+                            // evidence that the effect is already inside.
+                            let observed_at = provenance.observed_at;
+                            entry
+                                .confirmed
+                                .retain(|_, credit| credit.confirmed_at >= observed_at);
+                        }
+                    }
+                    // A stale report proves nothing about ticks, but it can still be
+                    // the exact total the host believes; absorbing it there means the
+                    // runtime never persists a pair that ingress would refuse.
+                    Availability::Stale { last, .. } if previous_total == Some(last.scaled()) => {
+                        entry.confirmed.clear();
+                    }
+                    _ => {}
                 }
             }
         }
@@ -256,12 +319,18 @@ impl NativeAuthorityV1 {
     }
 
     /// Credits a verified native delta exactly once per effect id, recording the
-    /// confirmation tick so a later authoritative observation can absorb it.
+    /// confirmation tick so a later authoritative observation can retire it.
     ///
-    /// A `Stale { last }` source is creditable for the same reason it is usable as a
-    /// baseline: its last authoritative quantity is what `observe` reports, and the
-    /// credit is retired by the same consistency rule once a fresh `Known` report
-    /// includes it. States with no quantity cannot be credited at all.
+    /// Only a fresh `Known` source is creditable. A `Stale { last }` source is
+    /// usable as a *baseline* — the effect did start from that quantity — but it is
+    /// also the host's admission that the pre-effect stock is unknown, so a credit
+    /// against it would be an unverifiable guess layered on a game that may have
+    /// moved. Confirming while stale therefore stores no credit at all
+    /// ([`NativeAuthorityError::NativeSourceAuthority`]); the next fresh report is
+    /// authoritative and self-corrects either way. Under-counting briefly is
+    /// acceptable, over-counting permanently is not.
+    ///
+    /// States with no quantity cannot be credited at all.
     pub fn credit_confirmed_effect(
         &mut self,
         effect_id: &str,
@@ -282,7 +351,12 @@ impl NativeAuthorityV1 {
         }
         let quantity = match source.state {
             NativeSourceStateV1::Known { quantity } => quantity.scaled(),
-            NativeSourceStateV1::Stale { last } => last.scaled(),
+            // A stale quantity is the evidence that the pre-effect stock is
+            // unknown: crediting it would stand in for a delta the game might
+            // already report.
+            NativeSourceStateV1::Stale { .. } => {
+                return Err(NativeAuthorityError::NativeSourceAuthority);
+            }
             NativeSourceStateV1::Unsupported => {
                 return Err(NativeAuthorityError::UnsupportedSource);
             }
@@ -311,6 +385,17 @@ impl NativeAuthorityV1 {
             },
         );
         Ok(delta_scaled)
+    }
+
+    /// Whether [`Self::credit_confirmed_effect`] would grant a credit for this
+    /// source right now. The pipeline asks before confirming so a stale source is
+    /// journaled as confirmed but never credited, instead of failing after the
+    /// game was already mutated.
+    pub fn can_credit_now(&self, organization: OrganizationId, resource: ResourceId) -> bool {
+        matches!(
+            self.state(organization, resource),
+            NativeSourceStateV1::Known { .. }
+        )
     }
 
     pub fn validate(&self) -> Result<(), NativeAuthorityError> {
