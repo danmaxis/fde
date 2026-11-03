@@ -1,6 +1,6 @@
 # G17 completion ledger
 
-**Status**: accepted 2026-11-03 with one known gap (PT-10, below). Binding scope:
+**Status**: accepted 2026-11-03; the PT-10 known gap was closed the same day (see the end of this ledger). Binding scope:
 `docs/plans/2026-10-28-g07-g17-simul-tick.md` §3-C.
 
 ## Adapter slice merged (2026-10-31)
