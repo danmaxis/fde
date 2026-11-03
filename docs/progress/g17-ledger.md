@@ -91,3 +91,19 @@ Accepted test changes:
 Full workspace suite on `a9de899`: 1355 passed / 0 failed.
 
 Next: an independent re-review of round 4 before G17 acceptance. PT-10 is still open.
+
+## Round-4 independent re-review: PASS (2026-11-03)
+
+Reviewer: Antigravity `gemini-3.8-flash-high` (high effort), worktree `g17-round4-review`
+at `1707429`. Report: `2026-11-03-review-g17-round4-review.md` (VERDICT: PASS).
+
+- F-1R, F-2R, F-3R, N-1 and N-2 are closed.
+- Every probe in the earlier regression table still holds.
+- Eight attacks on the retirement rule found no reachable permanent over-count and no
+  under-count that fails to self-correct. The attacks covered same-tick reports,
+  multiple credits, interleaved adapters, crash/reload, stale-then-known reports, a
+  forged `observed_at`, ingress round-trips and journal terminality.
+- The coordinator re-ran the reviewer's probe crate and reproduced the key outputs.
+
+G17 is not yet accepted: PT-10, the UI-evidence gap, remains open. Acceptance needs a
+user decision on its disposition.
