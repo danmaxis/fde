@@ -40,7 +40,7 @@ defineProps<{
       <ul role="list" class="need-list">
         <li v-for="need in view.needs" :key="need.key">
           <Bar :label="need.label" :value="need.value" :max="need.max"
-            :text="need.value === null ? 'unknown' : `${need.value} / ${need.max}`" compact />
+            :text="need.value === null ? 'unknown' : `${need.value} / ${need.max}`" />
           <span v-if="need.stale && need.observedAt !== null" class="need__stale">
             observed tick {{ need.observedAt }} — stale
           </span>
