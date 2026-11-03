@@ -65,3 +65,27 @@ may under-count briefly and self-heals; it must never over-count. Worker
 `g17-review-fixes-4`) also closes F-2R (stale equality retires at runtime), F-3R (gate
 before baseline refusal), N-1 and N-2. PT-10 (UI evidence) remains separately recorded and
 unresolved.
+
+## Round 4 merged (2026-11-03)
+
+Fix `d1d0fa5`, merge `44d1052`. Report: `2026-11-03-worker-g17-review-fixes-4.md`. The
+coordinator re-ran the focused suite on the worktree and again after the merge: 123
+passed / 0 failed (114 → 123). Clippy `-D warnings` and fmt are clean.
+
+- **F-1R**: confirming while stale stores no credit. A `Known` report observed strictly
+  after `confirmed_at` retires the credit.
+- **F-2R**: a stale report equal to held + credits retires them.
+- **F-3R**: the gate verdict is journaled before the baseline refusal.
+- **N-1**: both N-08 orders pinned.
+- **N-2**: a native intent requires `native_stock`.
+- No schema bump: ingress reads the observation tick already persisted in the
+  environment provenance.
+
+Accepted test changes:
+- `confirming_while_the_source_is_stale_...` was renamed to `..._stores_no_credit`. Its
+  old assertion encoded the over-count the user decision removes; all other assertions
+  are kept.
+- Two laboratory tests changed from native to virtual scope. N-2 refuses
+  `native: true` without a stock, and the laboratory publishes no stocks.
+
+Next: an independent re-review of round 4 before G17 acceptance. PT-10 is still open.
