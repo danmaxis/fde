@@ -68,6 +68,8 @@ async function clickWorld(page, worldX, worldY) {
   return geo
 }
 
+const SETUP_TICKS = 12
+
 async function main() {
   const root = path.resolve(__dirname, '../../..')
   const port = await freePort()
@@ -87,8 +89,19 @@ async function main() {
   const apiRequests = []
   const actions = []
   try {
-    const before = await eventually(state, (value) => value.tick === 0, 'listener startup')
+    // Setup, outside the recorded window: advance the paused laboratory so the
+    // event timeline, filters and why view act on recorded events, not an empty list.
+    const initial = await eventually(state, (value) => value.tick === 0, 'listener startup')
+    const stepped = await fetch(`${origin}/api/v1/simulation/step`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-FDE-Lab': '1' },
+      body: JSON.stringify({ schema_version: 1, request_id: 'pt10-setup-step',
+        expected_instance_id: initial.instance_id, expected_state_version: initial.state_version, ticks: SETUP_TICKS }),
+    })
+    assert.equal(stepped.status, 200, `setup step must be accepted: ${await stepped.text()}`)
+    const before = await eventually(state, (value) => value.tick === SETUP_TICKS && value.running === false, 'setup ticks')
     assert.equal(before.running, false, 'PT-10 keeps the simulation paused for the whole run')
+    assert.ok(Array.isArray(before.events) && before.events.length > 0, 'the setup ticks must record events to filter')
     const spawn = before.scenario.map.spawns.find((entry) =>
       before.world.movement.positions[String(entry.person)]?.known_at === entry.region)
     assert.ok(spawn, 'the snapshot must record at least one confirmed regional position to click')
@@ -192,9 +205,7 @@ async function main() {
       'People sorting is presentation-only and responsive')
     actions.push('sort the People table by satiety')
 
-    // Event timeline filters and the why view. The paused tick-0 window records
-    // no events, which is a recorded empty list; filter controls still work and
-    // the why view states its empty case instead of inventing an event.
+    // Event timeline filters and the why view, on the events the setup ticks recorded.
     await openTab(page, 'Events')
     const timelineRows = await page.locator('.timeline__row').count()
     await page.getByLabel('Tick from').fill('0')
@@ -206,14 +217,11 @@ async function main() {
     await clear.click()
     actions.push(`apply and clear the event timeline tick filters (timeline rows: ${timelineRows})`)
     await page.getByRole('heading', { name: 'Why', exact: true }).waitFor({ state: 'visible' })
-    if (timelineRows > 0) {
+    assert.ok(timelineRows > 0, 'PT-10 exercises the why view on a recorded event')
+    {
       await page.locator('.timeline__row').first().click()
       await page.getByRole('heading', { name: 'What happened', exact: true }).waitFor({ state: 'visible' })
       actions.push('open the why view for the first recorded event')
-    } else {
-      assert.match(await page.locator('.why').innerText(), /Select an event/,
-        'the why view states that no event is selected')
-      actions.push('open the why view in its recorded-empty state')
     }
 
     // Every documented tab, one click each.
