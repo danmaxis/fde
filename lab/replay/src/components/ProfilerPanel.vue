@@ -93,20 +93,25 @@ const ms = (ns: number) => (ns / 1_000_000).toFixed(6)
     <h3>Browser-only local window · {{ browser.enabled ? 'enabled' : 'disabled; retained readings stale' }}</h3>
     <p>At most 256 samples across fetch/decode/render. Dropped {{ browser.dropped }} since reset.</p>
     <p>Fetch ends at response headers; decode includes body reading, JSON and validation. Render measures Vue nextTick DOM commit, not GPU frames or FPS.</p>
-    <table>
-      <caption>Browser diagnostics, separate from engine phases</caption>
-      <thead><tr><th>Phase</th><th>Calls</th><th>Mean ms</th></tr></thead>
-      <tbody><tr v-for="row in local" :key="row.phase"><th scope="row">{{ row.phase }}</th>
-        <td>{{ row.calls }}</td><td>{{ row.mean === null ? 'Not sampled' : row.mean.toFixed(3) }}</td></tr></tbody>
-    </table>
+    <div class="scroll">
+      <table>
+        <caption>Browser diagnostics, separate from engine phases</caption>
+        <thead><tr><th>Phase</th><th>Calls</th><th>Mean ms</th></tr></thead>
+        <tbody><tr v-for="row in local" :key="row.phase"><th scope="row">{{ row.phase }}</th>
+          <td>{{ row.calls }}</td><td>{{ row.mean === null ? 'Not sampled' : row.mean.toFixed(3) }}</td></tr></tbody>
+      </table>
+    </div>
     <p>Reset clears engine, server transport and local windows only after the server accepts the reset. Collection settings are retained; the server transport window is reported with the response delay described above.</p>
   </section>
 </template>
 
 <style scoped>
-.profiler { display: grid; gap: 0.75rem; }
+.profiler { display: grid; gap: 0.75rem; min-width: 0; }
+/* A grid item defaults to min-width:auto, so a wide table would otherwise
+   stretch the whole panel instead of scrolling inside its own box. */
+.profiler > * { min-width: 0; }
 .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
-.scroll { overflow-x: auto; }
+.scroll { overflow-x: auto; min-width: 0; }
 table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
 caption { text-align: left; color: var(--ink-muted); }
 th, td { text-align: left; padding: 0.4rem; border-bottom: 1px solid var(--line); }

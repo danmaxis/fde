@@ -6,6 +6,7 @@ const fs = require('node:fs')
 const { spawn, spawnSync } = require('node:child_process')
 const { setTimeout: delay } = require('node:timers/promises')
 const { chromium } = require('playwright-core')
+const { openTab } = require('./tab-nav.cjs')
 
 async function eventually(read, accept, label) {
   const deadline = Date.now() + 30000
@@ -65,8 +66,12 @@ async function main() {
     page.on('pageerror', (error) => errors.push(String(error)))
     page.on('request', (request) => { if (request.method() === 'POST') posts.push(request.url()) })
     await page.goto(`${origin}/?mode=live`)
+    // The activity panel lives on the People tab; the reset fields on Debug.
+    await openTab(page, 'People')
     const activity = page.getByTestId('activity-panel')
     await activity.waitFor()
+    await openTab(page, 'Debug')
+    await page.getByRole('button', { name: /Runtime options/ }).click()
     assert.equal(await page.getByLabel('Reset laboratory kind').locator('option[value="daily_life"]').count(), 1)
     await eventually(() => page.getByLabel('Ticks (1–100)', { exact: true }).isEnabled(), Boolean, 'controls ready')
     await page.getByLabel('Ticks (1–100)', { exact: true }).fill('24')
@@ -74,6 +79,7 @@ async function main() {
     const stepped = await eventually(state, (s) => s.tick === 24, '24 real ticks')
     const receipts = stepped.world.receipts
     assert.ok(receipts.length >= 30, 'the scenario must record actual completed actions')
+    await openTab(page, 'People')
     await eventually(() => activity.innerText(), (text) => text.includes(`${receipts.length} recorded completed settlement(s)`), 'full receipt count in browser')
     const byKind = {}
     for (const receipt of receipts) byKind[receipt.intent.kind] = (byKind[receipt.intent.kind] || 0) + 1
@@ -96,6 +102,7 @@ async function main() {
     const mutationCount = posts.length
     await activity.getByRole('button', { name: 'Next page', exact: true }).click()
     await eventually(() => activity.innerText(), (text) => text.includes('Page 2 / 3'), 'person pagination')
+    await openTab(page, 'Map')
     await page.getByRole('button', { name: 'Quadrant', exact: true }).click()
     await page.getByRole('button', { name: 'World map', exact: true }).click()
     assert.equal((await state()).state_hash, beforeNavigation)

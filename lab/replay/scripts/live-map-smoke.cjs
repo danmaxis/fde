@@ -5,6 +5,7 @@ const path = require('node:path')
 const { spawn, spawnSync } = require('node:child_process')
 const { setTimeout: delay } = require('node:timers/promises')
 const { chromium } = require('playwright-core')
+const { openTab } = require('./tab-nav.cjs')
 
 async function freePort() {
   const listener = net.createServer()
@@ -63,6 +64,8 @@ async function main() {
     page.on('pageerror', (error) => pageErrors.push(String(error)))
     page.on('request', (request) => { if (request.method() === 'POST') posts.push(request.url()) })
     await page.goto(`${origin}/?mode=live`)
+    // The live shell shows one tab at a time; the map lives on the Map tab.
+    await openTab(page, 'Map')
     await page.waitForSelector('canvas', { timeout: 10000 })
     await page.getByRole('button', { name: 'Quadrant', exact: true }).click()
     await page.getByLabel('Map region').fill('2')
@@ -82,6 +85,9 @@ async function main() {
       assert.equal(JSON.parse(cli.stdout).state_hash, stepped.state_hash, 'CLI/server canonical hash parity')
       cliHashEqual = true
     }
+    // Reset moved into the Debug tab's Runtime menu; open it before using the fields.
+    await openTab(page, 'Debug')
+    await page.getByRole('button', { name: /Runtime options/ }).click()
     await eventually(async () => page.getByLabel('Reset population').isEnabled(), Boolean, 'reset controls ready')
     await page.getByLabel('Reset population').fill('101')
     await page.getByLabel('Reset seed (0–4294967295)').fill('77')
@@ -93,6 +99,7 @@ async function main() {
     if (process.env.FDE_TILED_MAP) assert.equal(reset.scenario.map.source, 'tiled-json.v1')
     else assert.equal(reset.world.movement.positions['101']?.known_at, 1)
     await eventually(async () => page.getByLabel('Reset population').isEnabled(), Boolean, 'post-reset client convergence')
+    await openTab(page, 'Map')
     await page.waitForSelector('canvas')
     await page.waitForFunction(() => {
       const canvas = document.querySelector('canvas')

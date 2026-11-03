@@ -29,7 +29,127 @@
   --radius: 10px;
   --radius-sm: 6px;
   --focus-ring: 0 0 0 2px var(--navy-900), 0 0 0 4px var(--teal-400);
+
+  /* Chart tokens. One categorical palette, readable on both grounds; a series
+     is always paired with a label and a number, never colour alone. */
+  --series-1: #4fd1c5;
+  --series-2: #7aa2f7;
+  --series-3: #f7c05c;
+  --series-4: #c792ea;
+  --series-5: #6fca8f;
+  --series-6: #e08a8a;
+  --track-bg: #16253a;
+  --grid-line: #223550;
+
+  /* State tokens for the shared StateChip. Each state also carries a glyph and
+     words, so these never have to be distinguishable on colour alone. */
+  --state-zero: #9fb3c8;
+  --state-zero-line: #33506e;
+  --state-unknown: #ffd58a;
+  --state-unknown-line: #b8862f;
+  --state-blocked: #c792ea;
+  --state-blocked-line: #6e4a92;
+  --state-stale: #7aa2f7;
+  --state-stale-line: #3c5c9a;
+
+  /* Body ground glow, so the light theme is not a dark-page leftover. */
+  --ground-glow-1: #14263c;
+  --ground-glow-2: #102431;
+
+  /* Height of the sticky live bar, so subsequent sticky strips can offset. */
+  --topbar-height: 0px;
 }
+
+/* Light theme: same tokens, re-tuned for a pale ground. Selected by the OS
+   preference, with an explicit override attribute for the future theme switch. */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme='dark']) {
+    color-scheme: light;
+    --navy-900: #f4f7fb;
+    --navy-850: #ffffff;
+    --navy-800: #f7f9fc;
+    --navy-750: #eef2f8;
+    --navy-700: #e3e9f2;
+    --line: #c9d4e2;
+    --line-soft: #dde5ef;
+    --ink: #14202e;
+    --ink-soft: #3a4b5e;
+    --ink-muted: #61748a;
+    --teal-300: #17695f;
+    --teal-400: #12867a;
+    --teal-500: #0e6d63;
+    --teal-700: #0b544c;
+    --amber-300: #7a4d05;
+    --amber-400: #a26708;
+    --amber-600: #c98a1f;
+    --danger-300: #a3302c;
+    --danger-500: #c2403b;
+    --ok-400: #1e7a45;
+    --focus-ring: 0 0 0 2px #ffffff, 0 0 0 4px var(--teal-400);
+    --series-1: #12867a;
+    --series-2: #2f5fbf;
+    --series-3: #a26708;
+    --series-4: #7442a8;
+    --series-5: #1e7a45;
+    --series-6: #a3302c;
+    --track-bg: #e3e9f2;
+    --grid-line: #c9d4e2;
+    --state-zero: #4a5d72;
+    --state-zero-line: #93a6bb;
+    --state-unknown: #7a4d05;
+    --state-unknown-line: #c98a1f;
+    --state-blocked: #7442a8;
+    --state-blocked-line: #b28ad4;
+    --state-stale: #2f5fbf;
+    --state-stale-line: #8aa8dd;
+    --ground-glow-1: #e4edf9;
+    --ground-glow-2: #eaf1fb;
+  }
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+  --navy-900: #f4f7fb;
+  --navy-850: #ffffff;
+  --navy-800: #f7f9fc;
+  --navy-750: #eef2f8;
+  --navy-700: #e3e9f2;
+  --line: #c9d4e2;
+  --line-soft: #dde5ef;
+  --ink: #14202e;
+  --ink-soft: #3a4b5e;
+  --ink-muted: #61748a;
+  --teal-300: #17695f;
+  --teal-400: #12867a;
+  --teal-500: #0e6d63;
+  --teal-700: #0b544c;
+  --amber-300: #7a4d05;
+  --amber-400: #a26708;
+  --amber-600: #c98a1f;
+  --danger-300: #a3302c;
+  --danger-500: #c2403b;
+  --ok-400: #1e7a45;
+  --focus-ring: 0 0 0 2px #ffffff, 0 0 0 4px var(--teal-400);
+  --series-1: #12867a;
+  --series-2: #2f5fbf;
+  --series-3: #a26708;
+  --series-4: #7442a8;
+  --series-5: #1e7a45;
+  --series-6: #a3302c;
+  --track-bg: #e3e9f2;
+  --grid-line: #c9d4e2;
+  --state-zero: #4a5d72;
+  --state-zero-line: #93a6bb;
+  --state-unknown: #7a4d05;
+  --state-unknown-line: #c98a1f;
+  --state-blocked: #7442a8;
+  --state-blocked-line: #b28ad4;
+  --state-stale: #2f5fbf;
+  --state-stale-line: #8aa8dd;
+  --ground-glow-1: #e4edf9;
+  --ground-glow-2: #eaf1fb;
+}
+
 
 * {
   box-sizing: border-box;
@@ -44,8 +164,8 @@ body,
 
 body {
   background:
-    radial-gradient(1100px 600px at 12% -10%, #14263c 0%, transparent 60%),
-    radial-gradient(900px 500px at 100% 0%, #102431 0%, transparent 55%),
+    radial-gradient(1100px 600px at 12% -10%, var(--ground-glow-1) 0%, transparent 60%),
+    radial-gradient(900px 500px at 100% 0%, var(--ground-glow-2) 0%, transparent 55%),
     var(--navy-900);
   color: var(--ink);
   font-family: var(--sans);

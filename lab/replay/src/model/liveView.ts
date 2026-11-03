@@ -1,0 +1,120 @@
+/**
+ * Live shell navigation state: the documented tabs (doc 09 §3), the URL hash
+ * that carries the active tab plus the shared selection, and the keyboard
+ * shortcuts. Pure functions only; the component renders what these return and
+ * never decides a domain fact.
+ */
+
+export const LIVE_TABS = [
+  'overview', 'map', 'people', 'economy', 'institutions', 'events', 'debug',
+] as const
+export type LiveTab = (typeof LIVE_TABS)[number]
+
+export const LIVE_TAB_LABELS: Readonly<Record<LiveTab, string>> = {
+  overview: 'Overview',
+  map: 'Map',
+  people: 'People',
+  economy: 'Economy',
+  institutions: 'Institutions',
+  events: 'Events',
+  debug: 'Debug',
+}
+
+/** Shortcut digits map to the tabs in the order they are shown. */
+export const TAB_DIGITS: Readonly<Record<string, LiveTab>> = {
+  '1': 'overview',
+  '2': 'map',
+  '3': 'people',
+  '4': 'economy',
+  '5': 'institutions',
+  '6': 'events',
+  '7': 'debug',
+}
+
+export function isLiveTab(value: unknown): value is LiveTab {
+  return typeof value === 'string' && (LIVE_TABS as readonly string[]).includes(value)
+}
+
+export interface LiveView {
+  readonly tab: LiveTab
+  /** Person id selected in the inspector, or null when nothing is selected. */
+  readonly person: number | null
+  /** Shared tick cursor; null means no tick is selected. */
+  readonly tick: number | null
+}
+
+function count(value: string | null): number | null {
+  if (value === null || !/^\d+$/.test(value)) return null
+  const parsed = Number(value)
+  return Number.isSafeInteger(parsed) ? parsed : null
+}
+
+/**
+ * Read the live view from a location hash. Only the three known parameters are
+ * honoured; an unknown tab falls back to the overview rather than rendering a
+ * blank shell, and a malformed id is dropped instead of coerced.
+ */
+export function parseViewHash(hash: string): LiveView {
+  const text = hash.startsWith('#') ? hash.slice(1) : hash
+  const params = new URLSearchParams(text)
+  const tab = params.get('tab')
+  return {
+    tab: isLiveTab(tab) ? tab : 'overview',
+    person: count(params.get('person')),
+    tick: count(params.get('tick')),
+  }
+}
+
+/** Serialise the live view; absent selections are simply omitted. */
+export function viewHash(view: LiveView): string {
+  const params = new URLSearchParams()
+  params.set('tab', view.tab)
+  if (view.person !== null) params.set('person', String(view.person))
+  if (view.tick !== null) params.set('tick', String(view.tick))
+  return `#${params.toString()}`
+}
+
+export function tabForKey(key: string): LiveTab | null {
+  return TAB_DIGITS[key] ?? null
+}
+
+export interface ShortcutTarget {
+  readonly tagName?: string
+  readonly isContentEditable?: boolean
+}
+
+export interface ShortcutEvent {
+  readonly key: string
+  readonly target?: ShortcutTarget | null
+  readonly ctrlKey?: boolean
+  readonly metaKey?: boolean
+  readonly altKey?: boolean
+  readonly repeat?: boolean
+}
+
+export type Shortcut =
+  | { readonly kind: 'tab'; readonly tab: LiveTab }
+  | { readonly kind: 'toggle' }
+  | { readonly kind: 'step'; readonly ticks: number }
+
+const FIELD_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT'])
+
+/**
+ * Resolve one key event into a shell action. Typing in a field always wins, and
+ * a modified key belongs to the browser (`Ctrl+1` is a tab switch there).
+ */
+export function resolveShortcut(event: ShortcutEvent): Shortcut | null {
+  if (event.ctrlKey || event.metaKey || event.altKey) return null
+  const target = event.target
+  if (target) {
+    if (target.isContentEditable === true) return null
+    const tag = target.tagName?.toUpperCase()
+    if (tag !== undefined && FIELD_TAGS.has(tag)) return null
+  }
+  if (event.key === ' ') {
+    return event.repeat === true ? null : { kind: 'toggle' }
+  }
+  if (event.key === '.') return { kind: 'step', ticks: 1 }
+  const tab = tabForKey(event.key)
+  return tab === null ? null : { kind: 'tab', tab }
+}

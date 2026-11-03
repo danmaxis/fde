@@ -1,0 +1,280 @@
+<script setup lang="ts">
+/**
+ * Events tab: a filtered timeline plus a "why" view. Filters cover tick range,
+ * kind, organization, person and `rule_id`; clicking a row opens the recorded
+ * `caused_by` chain backwards and the recorded consequences forwards. Nothing is
+ * inferred from correlation, and a cause outside the returned window is listed
+ * rather than dropped.
+ */
+import { computed, ref } from 'vue'
+
+import StateChip from './StateChip.vue'
+import {
+  CAUSAL_MAX_DEPTH,
+  EMPTY_FILTERS,
+  readEventFilters,
+  readEventTimeline,
+  walkCausalChain,
+  type CausalNode,
+  type EventFilters,
+} from '../model/eventTimeline'
+
+const props = defineProps<{
+  model: {
+    events: readonly unknown[]
+    people: readonly { readonly id: number, readonly label: string }[]
+  }
+  cursorTick: number | null
+}>()
+const emit = defineEmits<{
+  'select-tick': [tick: number | null]
+  'select-entities': [people: readonly number[]]
+}>()
+
+const filters = ref<EventFilters>(EMPTY_FILTERS)
+const selectedId = ref<number | null>(null)
+const options = computed(() => readEventFilters(props.model.events))
+const timeline = computed(() => readEventTimeline(props.model.events, filters.value))
+const chain = computed(() => (selectedId.value === null
+  ? null
+  : walkCausalChain(props.model.events, selectedId.value)))
+
+const tickMinText = ref('')
+const tickMaxText = ref('')
+
+function applyTickRange(): void {
+  const min = tickMinText.value.trim() === '' ? null : Number(tickMinText.value)
+  const max = tickMaxText.value.trim() === '' ? null : Number(tickMaxText.value)
+  filters.value = {
+    ...filters.value,
+    tickMin: Number.isSafeInteger(min) ? min : null,
+    tickMax: Number.isSafeInteger(max) ? max : null,
+  }
+}
+
+function toggle<K extends 'kinds' | 'ruleIds'>(key: K, value: string): void {
+  const current = filters.value[key] as readonly string[]
+  const next = current.includes(value) ? current.filter((entry) => entry !== value) : [...current, value]
+  filters.value = { ...filters.value, [key]: next }
+}
+
+function toggleNumber(key: 'people' | 'organizations', value: number): void {
+  const current = filters.value[key]
+  const next = current.includes(value) ? current.filter((entry) => entry !== value) : [...current, value]
+  filters.value = { ...filters.value, [key]: next }
+}
+
+function reset(): void {
+  filters.value = EMPTY_FILTERS
+  tickMinText.value = ''
+  tickMaxText.value = ''
+}
+
+function select(rowId: number, tick: number | null): void {
+  selectedId.value = rowId
+  emit('select-tick', tick)
+  emit('select-entities', [])
+}
+
+function selectChainEntities(): void {
+  if (chain.value === null) return
+  emit('select-entities', chain.value.entities.people)
+}
+
+function flatten(nodes: readonly CausalNode[], depth = 0): { node: CausalNode, depth: number }[] {
+  return nodes.flatMap((node) => [{ node, depth }, ...flatten(node.causes, depth + 1)])
+}
+
+const causeRows = computed(() => (chain.value === null ? [] : flatten(chain.value.causes)))
+const consequenceRows = computed(() => (chain.value === null ? [] : flatten(chain.value.consequences)))
+const activeCount = computed(() => filters.value.kinds.length + filters.value.ruleIds.length +
+  filters.value.people.length + filters.value.organizations.length +
+  (filters.value.tickMin === null ? 0 : 1) + (filters.value.tickMax === null ? 0 : 1))
+</script>
+
+<template>
+  <div class="events">
+    <p class="events__hint">
+      {{ timeline.matching }} of {{ timeline.total }} returned events match. This is the recorded
+      window, not complete history; an empty result is a recorded none, not a claim that nothing
+      happened.
+    </p>
+
+    <section class="filters" aria-labelledby="event-filters-heading">
+      <h2 id="event-filters-heading">Filters</h2>
+      <div class="filters__row">
+        <label>Tick from
+          <input v-model="tickMinText" type="number" min="0" step="1"
+            :placeholder="options.tickMin === null ? 'unknown' : String(options.tickMin)" @change="applyTickRange">
+        </label>
+        <label>Tick to
+          <input v-model="tickMaxText" type="number" min="0" step="1"
+            :placeholder="options.tickMax === null ? 'unknown' : String(options.tickMax)" @change="applyTickRange">
+        </label>
+        <button type="button" :disabled="activeCount === 0" @click="reset">Clear filters</button>
+      </div>
+      <fieldset>
+        <legend>Type</legend>
+        <label v-for="kind in options.kinds" :key="kind" class="option">
+          <input type="checkbox" :checked="filters.kinds.includes(kind)" @change="toggle('kinds', kind)">
+          <span class="mono">{{ kind }}</span>
+        </label>
+      </fieldset>
+      <fieldset>
+        <legend>Rule</legend>
+        <label v-for="rule in options.ruleIds" :key="rule" class="option">
+          <input type="checkbox" :checked="filters.ruleIds.includes(rule)" @change="toggle('ruleIds', rule)">
+          <span class="mono">{{ rule }}</span>
+        </label>
+      </fieldset>
+      <fieldset>
+        <legend>Person</legend>
+        <p v-if="options.people.length === 0" class="filters__none">No event in the window records an actor.</p>
+        <label v-for="person in options.people" :key="person" class="option">
+          <input type="checkbox" :checked="filters.people.includes(person)" @change="toggleNumber('people', person)">
+          <span class="mono">#{{ person }}</span>
+        </label>
+      </fieldset>
+      <fieldset>
+        <legend>Organization</legend>
+        <p v-if="options.organizations.length === 0" class="filters__none">
+          No event in the window records an organization.
+        </p>
+        <label v-for="organization in options.organizations" :key="organization" class="option">
+          <input type="checkbox" :checked="filters.organizations.includes(organization)"
+            @change="toggleNumber('organizations', organization)">
+          <span class="mono">org {{ organization }}</span>
+        </label>
+      </fieldset>
+    </section>
+
+    <p v-if="!timeline.known" class="unknown-note" role="status">
+      The snapshot returned no readable event list; the timeline is unknown rather than empty.
+    </p>
+    <p v-else-if="timeline.rows.length === 0" class="unknown-note" role="status">
+      No event in the returned window matches these filters (recorded none).
+    </p>
+
+    <div class="events__body">
+      <ol class="timeline" aria-label="Event timeline">
+        <li v-for="row in timeline.rows" :key="row.id" :data-event="row.id"
+          :data-selected="row.id === selectedId" :data-cursor="row.tick === cursorTick">
+          <button type="button" class="timeline__row" @click="select(row.id, row.tick)">
+            <span class="timeline__tick mono">t{{ row.tick ?? '?' }}</span>
+            <span class="timeline__kind">{{ row.kind }}</span>
+            <span class="timeline__summary">{{ row.summary }}</span>
+            <span class="timeline__meta mono">
+              #{{ row.id }}
+              <template v-if="row.actor !== null"> · person {{ row.actor }}</template>
+              <template v-if="row.organization !== null"> · org {{ row.organization }}</template>
+              <template v-if="row.ruleId !== null"> · {{ row.ruleId }}</template>
+              <template v-if="row.causedBy.length > 0"> · after {{ row.causedBy.join(', ') }}</template>
+            </span>
+          </button>
+        </li>
+      </ol>
+
+      <aside class="why" aria-labelledby="why-heading">
+        <h2 id="why-heading">Why</h2>
+        <template v-if="chain === null">
+          <p class="why__empty">Select an event to walk its recorded causes and consequences.</p>
+        </template>
+        <template v-else-if="chain.focus === null">
+          <p class="unknown-note" role="status">{{ chain.notes[0] }}</p>
+        </template>
+        <template v-else>
+          <section class="why__focus" aria-labelledby="why-focus-heading">
+            <h3 id="why-focus-heading">What happened</h3>
+            <p><span class="mono">t{{ chain.focus.tick ?? '?' }} · #{{ chain.focus.id }}</span>
+              {{ chain.focus.kind }}</p>
+            <p v-if="chain.focus.ruleId" class="why__rule mono">rule {{ chain.focus.ruleId }}</p>
+          </section>
+
+          <section class="why__causes" aria-labelledby="why-causes-heading">
+            <h3 id="why-causes-heading">Where it came from (recorded causes)</h3>
+            <p v-if="chain.missingCauses.length > 0" class="unknown-note" role="status">
+              Outside the returned window:
+              <span class="mono">{{ chain.missingCauses.map((id) => `#${id}`).join(', ') }}</span>.
+              Listed, not reconstructed.
+            </p>
+            <ul v-if="causeRows.length > 0" role="tree" aria-label="Recorded causes">
+              <li v-for="entry in causeRows" :key="`${entry.node.event.id}-${entry.depth}`" role="treeitem"
+                :aria-level="entry.depth + 1" class="why__node" :data-cyclic="entry.node.cyclic"
+                :style="{ marginLeft: `${entry.depth}rem` }">
+                <span class="mono">↳ t{{ entry.node.event.tick ?? '?' }} #{{ entry.node.event.id }}</span>
+                {{ entry.node.event.kind }}
+                <StateChip v-if="entry.node.cyclic" state="unsupported" text="cycle" />
+              </li>
+            </ul>
+            <p v-else class="why__empty">
+              No recorded cause inside the window. That is not a claim that this event was uncaused.
+            </p>
+          </section>
+
+          <section class="why__consequences" aria-labelledby="why-consequences-heading">
+            <h3 id="why-consequences-heading">What it triggered (recorded consequences)</h3>
+            <ul v-if="consequenceRows.length > 0" role="tree" aria-label="Recorded consequences">
+              <li v-for="entry in consequenceRows" :key="`${entry.node.event.id}-${entry.depth}`" role="treeitem"
+                :aria-level="entry.depth + 1" class="why__node"
+                :style="{ marginLeft: `${entry.depth}rem` }">
+                <span class="mono">↳ t{{ entry.node.event.tick ?? '?' }} #{{ entry.node.event.id }}</span>
+                {{ entry.node.event.kind }}
+              </li>
+            </ul>
+            <p v-else class="why__empty">No later event in the window cites this one.</p>
+          </section>
+
+          <p v-for="note in chain.notes" :key="note" class="why__note">{{ note }}</p>
+          <button type="button" class="why__select" @click="selectChainEntities">
+            Select the entities this event involves
+          </button>
+        </template>
+      </aside>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.events { display: grid; gap: 0.7rem; min-width: 0; }
+.events__hint { font-size: 0.78rem; color: var(--ink-muted); }
+.unknown-note { font-size: 0.8rem; color: var(--state-unknown); border-left: 2px solid var(--state-unknown-line); padding-left: 0.5rem; }
+.filters { display: grid; gap: 0.5rem; padding: 0.6rem; border: 1px solid var(--line); border-radius: var(--radius); }
+h2 { font-size: 0.8rem; letter-spacing: 0.12em; text-transform: uppercase; color: var(--teal-300); }
+.filters__row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: end; }
+.filters fieldset { display: flex; flex-wrap: wrap; gap: 0.2rem 0.8rem; border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm); padding: 0.35rem 0.5rem; min-width: 0; }
+.filters legend { font-size: 0.7rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-muted); padding-inline: 0.25rem; }
+.option { display: inline-flex; gap: 0.25rem; align-items: center; font-size: 0.76rem; }
+.filters__none { font-size: 0.74rem; color: var(--ink-muted); }
+.events__body { display: grid; gap: 0.9rem; grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 1000px) {
+  .events__body { grid-template-columns: minmax(0, 1.35fr) minmax(19rem, 1fr); align-items: start; }
+}
+.timeline { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.2rem; max-height: 34rem; overflow: auto;
+  border: 1px solid var(--line); border-radius: var(--radius); }
+.timeline li { border-bottom: 1px solid var(--line-soft); }
+.timeline li[data-selected='true'] { background: var(--navy-800); box-shadow: inset 3px 0 0 var(--teal-400); }
+.timeline li[data-cursor='true'] { box-shadow: inset 3px 0 0 var(--state-stale); }
+.timeline__row { display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: 0.1rem 0.5rem; width: 100%;
+  text-align: left; background: none; border: 0; padding: 0.35rem 0.5rem; color: var(--ink);
+  font: inherit; font-size: 0.78rem; cursor: pointer; }
+.timeline__row:hover { background: var(--navy-800); }
+.timeline__tick { color: var(--teal-300); }
+.timeline__kind { font-weight: 600; }
+.timeline__summary { color: var(--ink-soft); grid-column: 3; }
+.timeline__meta { grid-column: 1 / -1; font-size: 0.68rem; color: var(--ink-muted); }
+.why { display: grid; gap: 0.6rem; min-width: 0; }
+.why__focus, .why__causes, .why__consequences { display: grid; gap: 0.3rem; }
+h3 { font-size: 0.76rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-soft); }
+.why__rule { font-size: 0.74rem; color: var(--ink-muted); }
+.why__node { list-style: none; font-size: 0.78rem; padding: 0.1rem 0; }
+.why__node .mono { color: var(--teal-300); margin-right: 0.3rem; }
+.why__empty, .why__note { font-size: 0.76rem; color: var(--ink-muted); }
+.why__select { justify-self: start; font-size: 0.78rem; }
+ol, ul { margin: 0; padding: 0; }
+button, input { font: inherit; color: var(--ink); background: var(--navy-750); border: 1px solid var(--line);
+  border-radius: var(--radius-sm); padding: 0.28rem 0.5rem; }
+button { cursor: pointer; }
+button:disabled { cursor: not-allowed; opacity: 0.5; }
+input[type='checkbox'] { accent-color: var(--teal-400); }
+</style>
