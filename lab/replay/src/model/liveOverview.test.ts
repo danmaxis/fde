@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { readOverviewTiles, readTickSeries } from './liveOverview'
+import { readOverviewTiles, readTickSeries, stockAvailabilityBar } from './liveOverview'
 
 /**
  * Overview key numbers come from the recorded World only. A missing collection
@@ -88,5 +88,20 @@ describe('readTickSeries', () => {
   it('never invents a tick outside the recorded window', () => {
     const series = readTickSeries(events, 'production_blocked')
     expect(series.points.every((point) => point.tick >= 2 && point.tick <= 3)).toBe(true)
+  })
+})
+
+describe('stockAvailabilityBar', () => {
+  it('scales each resource against its own total, never against another resource', () => {
+    const food = { kind: 'known', scaled: 2994 } as const
+    expect(stockAvailabilityBar({ available: food, total: food })).toEqual({ value: 2994, max: 2994 })
+    expect(stockAvailabilityBar({ available: { kind: 'known', scaled: 3287 }, total: { kind: 'known', scaled: 3300 } }))
+      .toEqual({ value: 3287, max: 3300 })
+  })
+
+  it('keeps an unknown stock unknown and a known zero total as an empty bar', () => {
+    expect(stockAvailabilityBar({ available: { kind: 'unknown' }, total: { kind: 'unknown' } })).toEqual({ value: null, max: null })
+    expect(stockAvailabilityBar({ available: { kind: 'known', scaled: 0 }, total: { kind: 'known', scaled: 0 } }))
+      .toEqual({ value: 0, max: 1 })
   })
 })

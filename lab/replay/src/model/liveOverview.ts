@@ -32,6 +32,16 @@ export interface StockTile {
   readonly known: boolean
 }
 
+/**
+ * Bar geometry for one resource: available stock against that resource's own
+ * total. Resources have different units, so one resource never sets the scale
+ * of another. An unknown stock stays unknown; a known zero total is an empty bar.
+ */
+export function stockAvailabilityBar(stock: Pick<StockTile, 'available' | 'total'>): { value: number | null, max: number | null } {
+  if (stock.available.kind !== 'known' || stock.total.kind !== 'known') return { value: null, max: null }
+  return { value: stock.available.scaled, max: Math.max(stock.total.scaled, 1) }
+}
+
 export interface OverviewTiles {
   readonly population: Tile
   readonly independents: Tile

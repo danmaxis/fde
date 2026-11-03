@@ -10,7 +10,7 @@ import Bar from './Bar.vue'
 import Sparkline from './Sparkline.vue'
 import StateChip from './StateChip.vue'
 import { formatQuantity } from '../model/quantity'
-import { readOverviewTiles, readTickSeries } from '../model/liveOverview'
+import { readOverviewTiles, readTickSeries, stockAvailabilityBar } from '../model/liveOverview'
 import { readNeedActivityHeatmap, readResourceFlows } from '../model/correlation'
 import type { LiveSnapshot } from '../model/live'
 import NeedActivityHeatmap from './NeedActivityHeatmap.vue'
@@ -99,8 +99,8 @@ function stockTotalText(value: { kind: string, scaled?: number }): string {
       </table>
       <div v-if="tiles.stocks.length > 0" class="stock-bars">
         <Bar v-for="stock in tiles.stocks" :key="stock.resourceId" :label="stock.resourceLabel"
-          :value="stock.total.kind === 'known' ? stock.total.scaled : null"
-          :max="Math.max(...tiles.stocks.map((entry) => entry.total.kind === 'known' ? entry.total.scaled : 0), 1)"
+          :value="stockAvailabilityBar(stock).value"
+          :max="stockAvailabilityBar(stock).max"
           :text="`${stockTotalText(stock.available)} available · ${stockTotalText(stock.total)} total`" />
       </div>
     </section>
