@@ -29,8 +29,8 @@ function digit(tab: LiveTab): string {
       </button>
     </div>
     <p v-if="keys === 'below'" class="tabs__hint">
-      Press 1–7 to switch tabs, space to play or pause, period to advance one tick.
-      Shortcuts are ignored while typing in a field.
+      Press 1–7 to switch tabs, space to play or pause, period to advance one tick,
+      brackets to move the tick cursor. Shortcuts are ignored while typing in a field.
     </p>
   </nav>
 </template>

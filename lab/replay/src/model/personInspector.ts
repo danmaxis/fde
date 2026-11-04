@@ -58,6 +58,8 @@ export type PersonInspectorView =
     readonly organizationName: string | null
     readonly location: number | null
     readonly factsKnown: boolean
+    /** The snapshot's own tick; need values belong to this tick, not the cursor. */
+    readonly snapshotTick: number | null
   }
 
 const GROUP_LABELS: Readonly<Record<InspectorGroup['key'], string>> = {
@@ -261,5 +263,6 @@ export function readPersonInspector(
     organizationName: organizationName(worldRecord, membership),
     location,
     factsKnown: isRecord(person.needs),
+    snapshotTick: worldTick,
   }
 }

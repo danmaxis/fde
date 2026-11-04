@@ -224,6 +224,18 @@ async function main() {
       actions.push('open the why view for the first recorded event')
     }
 
+    // Cursor actions are presentation-only too: `[` / `]` and the "Select tick"
+    // control change only the URL hash and must not reach /api/.
+    await openTab(page, 'Overview')
+    await page.locator('body').click({ position: { x: 5, y: 5 } })
+    await page.keyboard.press(']')
+    await eventually(() => page.evaluate(() => location.hash), (hash) => hash.includes('tick='), '] sets the cursor')
+    const firstCursorHash = await page.evaluate(() => location.hash)
+    await page.keyboard.press('[')
+    await eventually(() => page.evaluate(() => location.hash), (hash) => hash !== firstCursorHash, '[ moves to the previous tick')
+    await page.getByRole('button', { name: /^Select tick/ }).click()
+    actions.push('move the tick cursor with [ and ] and click Select tick')
+
     // Every documented tab, one click each.
     for (const tab of TABS) {
       await openTab(page, tab)

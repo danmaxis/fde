@@ -16,6 +16,8 @@
 import { computed, ref } from 'vue'
 
 import { labelCase, quantityText } from '../format'
+import { isAtCursor } from '../model/tickCursor'
+import CursorTick from './CursorTick.vue'
 import {
   accountPage,
   ledgerPage,
@@ -44,20 +46,29 @@ const props = withDefaults(
     quantityScale: number
     /** Runtime-recorded event window; the replay export carries none. */
     events?: readonly unknown[]
+    /** Shared presentation-only tick cursor; null means no tick is selected. */
+    cursorTick?: number | null
     labels?: ReplayLabels
   }>(),
   {
     events: () => [],
+    cursorTick: null,
     labels: () => ({ accounts: {}, resources: {}, people: {}, organizations: {} }),
   },
 )
 
 const emit = defineEmits<{
   (event: 'select-event', selected: ScheduledWorkEventView): void
+  (event: 'select-tick', tick: number | null): void
 }>()
 
 const view = computed(() => readEconomy(props.world, props.labels, props.events))
 const scale = computed(() => props.quantityScale)
+
+/** True only when the record's tick is recorded and equals the shared cursor. */
+function atCursor(tick: number | null): boolean {
+  return isAtCursor(tick, props.cursorTick)
+}
 
 /** Presentation windows only: every recorded account and ledger row stays reachable. */
 const ACCOUNT_PAGE_SIZE = 25
@@ -361,9 +372,11 @@ function followCausalParent(id: number): void {
                     :key="`ledger-${row.id}`"
                     class="ledger__item"
                     :data-ledger-row="row.id"
+                    :data-cursor="atCursor(row.tick)"
                   >
                     <p class="row__title">
-                      <span class="mono muted">tick {{ row.tick ?? '—' }}</span>
+                      <CursorTick :tick="row.tick" :cursor-tick="cursorTick"
+                        @select-tick="emit('select-tick', $event)" />
                       <span class="mono">#{{ row.id }}</span>
                       <span class="flag" :data-movement="row.movementKind">
                         {{ movementLabel[row.movementKind] }}
@@ -488,8 +501,10 @@ function followCausalParent(id: number): void {
               <li
                 v-for="usage in recipe.usage"
                 :key="`recipe-${recipe.id}-tick-${usage.tick ?? 'unknown'}`"
+                :data-cursor="atCursor(usage.tick)"
               >
-                <span class="mono">tick {{ usage.tick ?? 'unknown' }}</span>
+                <CursorTick :tick="usage.tick" :cursor-tick="cursorTick"
+                  @select-tick="emit('select-tick', $event)" />
                 <span class="muted">{{ usage.receipts }} receipt(s)</span>
                 <span class="mono">planned {{ quantityText(usage.planned, scale) }}</span>
                 <span class="mono">completed {{ quantityText(usage.completed, scale) }}</span>
@@ -701,9 +716,11 @@ function followCausalParent(id: number): void {
           :key="`contract-event-${contractEvent.index}`"
           class="row"
           :data-contract-event="contractEvent.index"
+          :data-cursor="atCursor(contractEvent.tick)"
         >
           <p class="row__title">
-            <span class="mono muted">tick {{ contractEvent.tick ?? '—' }}</span>
+            <CursorTick :tick="contractEvent.tick" :cursor-tick="cursorTick"
+              @select-tick="emit('select-tick', $event)" />
             <span>{{ contractEventLabel(contractEvent) }}</span>
             <span v-if="!contractEvent.kindKnown" class="flag flag--warn">unrecognised kind</span>
           </p>
@@ -856,6 +873,15 @@ h5 {
 .resource,
 .ledger__item {
   background: rgba(4, 10, 18, 0.45);
+}
+
+/* A row recorded at the shared cursor: outline plus the visible "at cursor"
+   text inside CursorTick, never colour alone. */
+.row[data-cursor='true'],
+.ledger__item[data-cursor='true'],
+.assignments li[data-cursor='true'] {
+  outline: 1px solid var(--teal-400);
+  outline-offset: 2px;
 }
 
 .resource__name {

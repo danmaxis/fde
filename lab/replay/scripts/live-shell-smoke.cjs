@@ -110,17 +110,13 @@ async function main() {
     // version conflict (the page says so and never retries). The person then
     // presses again; the assertion is still that space pauses playback.
     await page.locator('.topbar__state[data-running="true"]').waitFor({ timeout: 10000 })
-    let paused
-    for (let attempt = 0; attempt < 5 && paused === undefined; attempt += 1) {
-      await page.keyboard.press(' ')
-      try {
-        paused = await eventually(state, (value) => value.running === false, 'space pauses playback', 3000)
-      } catch (error) {
-        const refused = await page.getByText('The control was not applied because the simulation advanced').isVisible()
-        if (!refused) throw error
-      }
-    }
-    assert.equal(paused?.running, false, 'space pauses playback')
+    // The server now accepts a pause whose version is stale only by autonomous
+    // ticks (revision is between the last applied control and the current one),
+    // so the first press while Running must pause. No retry loop: a refusal here
+    // is a real defect.
+    await page.keyboard.press(' ')
+    const paused = await eventually(state, (value) => value.running === false, 'the first space press pauses playback', 5000)
+    assert.equal(paused.running, false, 'the first space press pauses playback')
 
     // A modified digit belongs to the browser, not the shell.
     const hashNow = await page.evaluate(() => location.hash)

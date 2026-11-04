@@ -17,9 +17,10 @@
 import { computed, ref } from 'vue'
 
 import { labelCase } from '../format'
+import { isAtCursor } from '../model/tickCursor'
+import CursorTick from './CursorTick.vue'
 import {
   readInstitutions,
-  type CaseView,
   type ExecutionState,
   type FactionView,
   type GuiltState,
@@ -43,19 +44,32 @@ const props = withDefaults(
     world: unknown
     /** Runtime-recorded event window; the replay export carries none. */
     events?: readonly unknown[]
+    /** Shared presentation-only tick cursor; null means no tick is selected. */
+    cursorTick?: number | null
     labels?: ReplayLabels
   }>(),
   {
     events: () => [],
+    cursorTick: null,
     labels: () => ({ accounts: {}, resources: {}, people: {}, organizations: {} }),
   },
 )
 
 const emit = defineEmits<{
   (event: 'select-event', selected: ScheduledWorkEventView): void
+  (event: 'select-tick', tick: number | null): void
 }>()
 
 const view = computed(() => readInstitutions(props.world, props.labels, props.events))
+
+/** True only when the record's tick is recorded and equals the shared cursor. */
+function atCursor(tick: number | null): boolean {
+  return isAtCursor(tick, props.cursorTick)
+}
+
+function anyAtCursor(ticks: readonly (number | null)[]): boolean {
+  return ticks.some((tick) => atCursor(tick))
+}
 
 const officeStatusLabel: Record<InstitutionOfficeStatus, string> = {
   filled: 'Titular in post',
@@ -127,12 +141,6 @@ function executionDetail(order: OrderView): string {
   }
   if (order.executionState === 'not_executed') return 'Not executed'
   return 'Execution not recorded (unknown)'
-}
-
-function caseFindingText(legalCase: CaseView): string {
-  return legalCase.findings
-    .map((finding) => `${finding.caseId}: ${finding.finding}`)
-    .join(', ')
 }
 
 function eventKey(event: ScheduledWorkEventView, index: number): string {
@@ -247,12 +255,15 @@ function followCausalParent(id: number): void {
                 v-for="member in faction.members"
                 :key="`member-${member.personId}`"
                 :data-current="member.current === true ? 'true' : member.current === false ? 'false' : 'unknown'"
+                :data-cursor="anyAtCursor([member.joined, member.left])"
               >
                 <span class="assign__person">{{ member.personLabel }}</span>
-                <span class="muted mono">joined {{ member.joined ?? 'unknown' }}</span>
+                <span class="muted mono">joined <CursorTick :tick="member.joined" :cursor-tick="cursorTick"
+                  @select-tick="emit('select-tick', $event)" /></span>
                 <span v-if="member.current === true" class="flag">current member</span>
                 <span v-else-if="member.current === false" class="flag flag--warn">
-                  left at tick {{ member.left ?? 'unknown' }}
+                  left at <CursorTick :tick="member.left" :cursor-tick="cursorTick"
+                    @select-tick="emit('select-tick', $event)" />
                 </span>
                 <span v-else class="flag">membership period unknown</span>
               </li>
@@ -303,6 +314,7 @@ function followCausalParent(id: number): void {
                 :key="`titular-${assignment.personId}`"
                 data-current="true"
                 :data-suspension="suspensionAttr(assignment.suspended)"
+                :data-cursor="anyAtCursor([assignment.start, assignment.end])"
               >
                 <span class="assign__role">Titular</span>
                 <span class="assign__person">{{ assignment.personLabel }}</span>
@@ -310,7 +322,8 @@ function followCausalParent(id: number): void {
                   suspended, still titular
                 </span>
                 <span v-if="assignment.suspended === null" class="flag">suspended: unknown</span>
-                <span class="muted mono">start {{ assignment.start ?? 'unknown' }}</span>
+                <span class="muted mono">start <CursorTick :tick="assignment.start" :cursor-tick="cursorTick"
+                  @select-tick="emit('select-tick', $event)" /></span>
               </li>
             </ul>
             <p v-else class="row__line muted">No current titular recorded.</p>
@@ -325,11 +338,13 @@ function followCausalParent(id: number): void {
                 :key="`acting-${assignment.personId}`"
                 data-current="true"
                 :data-suspension="suspensionAttr(assignment.suspended)"
+                :data-cursor="anyAtCursor([assignment.start, assignment.end])"
               >
                 <span class="assign__role">Acting</span>
                 <span class="assign__person">{{ assignment.personLabel }}</span>
                 <span class="flag">temporary service</span>
-                <span class="muted mono">start {{ assignment.start ?? 'unknown' }}</span>
+                <span class="muted mono">start <CursorTick :tick="assignment.start" :cursor-tick="cursorTick"
+                  @select-tick="emit('select-tick', $event)" /></span>
               </li>
             </ul>
 
@@ -340,11 +355,17 @@ function followCausalParent(id: number): void {
                 :key="`assignment-${assignment.personId}-${assignment.start}-${index}`"
                 :data-current="assignment.current ? 'true' : 'false'"
                 :data-suspension="suspensionAttr(assignment.suspended)"
+                :data-cursor="anyAtCursor([assignment.start, assignment.end])"
               >
                 <span class="assign__person">{{ assignment.personLabel }}</span>
-                <span class="muted mono">start {{ assignment.start ?? 'unknown' }}</span>
+                <span class="muted mono">start <CursorTick :tick="assignment.start" :cursor-tick="cursorTick"
+                  @select-tick="emit('select-tick', $event)" /></span>
                 <span class="muted mono">
-                  {{ assignment.current ? 'current' : `end ${assignment.end ?? 'unknown'}` }}
+                  <template v-if="assignment.current">current</template>
+                  <template v-else>
+                    end <CursorTick :tick="assignment.end" :cursor-tick="cursorTick"
+                      @select-tick="emit('select-tick', $event)" />
+                  </template>
                 </span>
                 <span class="muted">End reason: {{ endReasonText(assignment) }}</span>
                 <span class="flag">temporary: {{ triText(assignment.temporary) }}</span>
@@ -388,7 +409,8 @@ function followCausalParent(id: number): void {
         findings.
       </p>
       <ul v-if="view.people.length > 0" class="rows" role="list">
-        <li v-for="person in view.people" :key="`person-${person.id}`" class="row">
+        <li v-for="person in view.people" :key="`person-${person.id}`" class="row"
+          :data-cursor="anyAtCursor(person.findings.map((finding) => finding.tick))">
           <p class="row__title">
             <span>{{ person.name }}</span>
             <span class="muted">{{ affiliationText(person) }}</span>
@@ -405,7 +427,8 @@ function followCausalParent(id: number): void {
               :key="`${finding.caseId}-${finding.finding}`"
               class="mono"
             >
-              {{ finding.caseId }}: {{ finding.finding }} (tick {{ finding.tick ?? 'unknown' }})
+              {{ finding.caseId }}: {{ finding.finding }} (<CursorTick :tick="finding.tick"
+                :cursor-tick="cursorTick" @select-tick="emit('select-tick', $event)" />)
             </span>
           </p>
           <p v-else-if="person.findingsKnown" class="row__line muted">
@@ -420,7 +443,12 @@ function followCausalParent(id: number): void {
     <div class="group" aria-labelledby="institutions-cases-heading">
       <h3 id="institutions-cases-heading">Cases</h3>
       <ul v-if="view.cases.length > 0" class="rows" role="list">
-        <li v-for="legalCase in view.cases" :key="`case-${legalCase.id}`" class="row">
+        <li v-for="legalCase in view.cases" :key="`case-${legalCase.id}`" class="row"
+          :data-cursor="anyAtCursor([
+            ...legalCase.filings.map((filing) => filing.tick),
+            ...legalCase.evidence.map((evidence) => evidence.tick),
+            ...legalCase.findings.map((finding) => finding.tick),
+          ])">
           <p class="row__title">
             <span>Case <span class="mono">{{ legalCase.id }}</span></span>
             <span class="row__status" :data-status="legalCase.stage ?? 'unknown'">
@@ -463,7 +491,12 @@ function followCausalParent(id: number): void {
           </dl>
 
           <p v-if="legalCase.findings.length > 0" class="row__line">
-            Findings: <span class="mono">{{ caseFindingText(legalCase) }}</span>
+            Findings:
+            <span v-for="finding in legalCase.findings" :key="`${finding.caseId}-${finding.finding}`"
+              class="mono">
+              {{ finding.caseId }}: {{ finding.finding }} (<CursorTick :tick="finding.tick"
+                :cursor-tick="cursorTick" @select-tick="emit('select-tick', $event)" />)
+            </span>
           </p>
           <p v-else class="row__line muted">No finding recorded for this case.</p>
 
@@ -494,9 +527,11 @@ function followCausalParent(id: number): void {
           <details class="disclosure">
             <summary>Filings ({{ legalCase.filings.length }})</summary>
             <ul v-if="legalCase.filings.length > 0" class="assignments" role="list">
-              <li v-for="(filing, index) in legalCase.filings" :key="`filing-${index}`">
+              <li v-for="(filing, index) in legalCase.filings" :key="`filing-${index}`"
+                :data-cursor="atCursor(filing.tick)">
                 <span class="mono">{{ filing.stage ?? 'stage unknown' }}</span>
-                <span class="muted mono">tick {{ filing.tick ?? 'unknown' }}</span>
+                <span class="muted mono"><CursorTick :tick="filing.tick" :cursor-tick="cursorTick"
+                  @select-tick="emit('select-tick', $event)" /></span>
                 <span class="muted">{{ filing.note ?? 'note not recorded' }}</span>
               </li>
             </ul>
@@ -509,10 +544,13 @@ function followCausalParent(id: number): void {
           <details class="disclosure">
             <summary>Evidence ({{ legalCase.evidence.length }})</summary>
             <ul v-if="legalCase.evidence.length > 0" class="assignments" role="list">
-              <li v-for="(evidence, index) in legalCase.evidence" :key="`evidence-${index}`">
+              <li v-for="(evidence, index) in legalCase.evidence" :key="`evidence-${index}`"
+                :data-cursor="atCursor(evidence.tick)">
                 <span class="mono">{{ evidence.id ?? 'id not recorded' }}</span>
                 <span class="muted">{{ evidence.origin ?? 'origin unknown' }}</span>
                 <span class="flag">{{ evidence.polarity ?? 'polarity unknown' }}</span>
+                <span class="muted mono"><CursorTick :tick="evidence.tick" :cursor-tick="cursorTick"
+                  @select-tick="emit('select-tick', $event)" /></span>
                 <span class="muted mono">reliability {{ evidence.reliability ?? 'unknown' }}</span>
                 <span class="muted mono">admissible: {{ triText(evidence.admissible) }}</span>
                 <span class="muted mono">accessible: {{ triText(evidence.accessible) }}</span>
@@ -533,7 +571,8 @@ function followCausalParent(id: number): void {
     <div class="group" aria-labelledby="institutions-orders-heading">
       <h3 id="institutions-orders-heading">Legal orders</h3>
       <ul v-if="view.orders.length > 0" class="rows" role="list">
-        <li v-for="order in view.orders" :key="`order-${order.id}`" class="row">
+        <li v-for="order in view.orders" :key="`order-${order.id}`" class="row"
+          :data-cursor="anyAtCursor([order.issued, order.expiry, order.executedAt])">
           <p class="row__title">
             <span>Order <span class="mono">#{{ order.id }}</span></span>
             <span class="row__status" :data-status="order.executionState">
@@ -560,11 +599,16 @@ function followCausalParent(id: number): void {
             </div>
             <div>
               <dt>Issued</dt>
-              <dd class="mono">tick {{ order.issued ?? 'unknown' }}</dd>
+              <dd class="mono"><CursorTick :tick="order.issued" :cursor-tick="cursorTick"
+                @select-tick="emit('select-tick', $event)" /></dd>
             </div>
             <div>
               <dt>Expiry</dt>
-              <dd class="mono">{{ order.expiry === null ? 'none recorded' : `tick ${order.expiry}` }}</dd>
+              <dd class="mono">
+                <CursorTick v-if="order.expiry !== null" :tick="order.expiry" :cursor-tick="cursorTick"
+                  @select-tick="emit('select-tick', $event)" />
+                <span v-else>none recorded</span>
+              </dd>
             </div>
             <div>
               <dt>Executor</dt>
@@ -572,7 +616,13 @@ function followCausalParent(id: number): void {
             </div>
             <div>
               <dt>Execution</dt>
-              <dd class="mono">{{ executionDetail(order) }}</dd>
+              <dd class="mono">
+                <template v-if="order.executionState === 'executed' && order.executedAt !== null">
+                  <CursorTick :tick="order.executedAt" :cursor-tick="cursorTick" prefix="Executed at "
+                    @select-tick="emit('select-tick', $event)" />
+                </template>
+                <template v-else>{{ executionDetail(order) }}</template>
+              </dd>
             </div>
           </dl>
           <p v-if="order.executionInputIds.length > 0" class="row__line">
@@ -594,26 +644,30 @@ function followCausalParent(id: number): void {
         flow; causes are resolved against the complete supplied event window.
       </p>
       <ul v-if="view.events.length > 0" class="rows events" role="list">
-        <li v-for="(entry, index) in view.events" :key="eventKey(entry.event, index)">
-          <button
-            type="button"
-            class="row__toggle row__toggle--event"
-            :aria-expanded="selectedEventIndex === index"
-            :aria-controls="`institution-event-${eventKey(entry.event, index)}`"
-            :class="{ 'row__toggle--selected': selectedEventIndex === index }"
-            @click="selectEvent(index)"
-          >
-            <span class="row__title">
-              <span class="mono muted">tick {{ entry.event.tick ?? '—' }}</span>
-              <span>{{ labelCase(entry.event.rawKind) }}</span>
-              <span class="flag">{{ entry.scheduledJustice ? 'justice rule' : 'host command' }}</span>
-              <span v-if="!entry.event.knownKind" class="flag flag--warn">unrecognised kind</span>
-            </span>
-            <span class="row__line mono muted">
-              {{ entry.event.rawKind }} · {{ entry.event.ruleId }}
-            </span>
-            <span class="row__line">{{ entry.event.message ?? 'No message recorded.' }}</span>
-          </button>
+        <li v-for="(entry, index) in view.events" :key="eventKey(entry.event, index)"
+          :data-cursor="atCursor(entry.event.tick)">
+          <div class="row__head">
+            <CursorTick :tick="entry.event.tick" :cursor-tick="cursorTick"
+              @select-tick="emit('select-tick', $event)" />
+            <button
+              type="button"
+              class="row__toggle row__toggle--event"
+              :aria-expanded="selectedEventIndex === index"
+              :aria-controls="`institution-event-${eventKey(entry.event, index)}`"
+              :class="{ 'row__toggle--selected': selectedEventIndex === index }"
+              @click="selectEvent(index)"
+            >
+              <span class="row__title">
+                <span>{{ labelCase(entry.event.rawKind) }}</span>
+                <span class="flag">{{ entry.scheduledJustice ? 'justice rule' : 'host command' }}</span>
+                <span v-if="!entry.event.knownKind" class="flag flag--warn">unrecognised kind</span>
+              </span>
+              <span class="row__line mono muted">
+                {{ entry.event.rawKind }} · {{ entry.event.ruleId }}
+              </span>
+              <span class="row__line">{{ entry.event.message ?? 'No message recorded.' }}</span>
+            </button>
+          </div>
 
           <p v-if="entry.changedPaths.length > 0" class="causal">
             <span class="causal__label">Changed</span>
@@ -794,6 +848,28 @@ h4 {
 .office {
   background: rgba(4, 10, 18, 0.45);
   margin-top: 0.15rem;
+}
+
+/* A row or assignment recorded at the shared cursor; CursorTick also renders
+   the visible "at cursor" text, so this outline is never the only signal. */
+.row[data-cursor='true'],
+.assignments li[data-cursor='true'],
+.events > li[data-cursor='true'] {
+  outline: 1px solid var(--teal-400);
+  outline-offset: 2px;
+}
+
+/* The tick button is a sibling of the row toggle, never nested inside it. */
+.row__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.35rem;
+}
+
+.row__head .row__toggle {
+  flex: 1 1 12rem;
+  min-width: 0;
 }
 
 .row__toggle {

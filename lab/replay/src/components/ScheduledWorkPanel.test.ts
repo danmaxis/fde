@@ -71,3 +71,22 @@ describe('ScheduledWorkPanel rendering', () => {
     expect(html).toContain('event 62')
   })
 })
+
+describe('ScheduledWorkPanel tick cursor', () => {
+  it('marks the receipt and event recorded at the cursor, with tick buttons', async () => {
+    const fixture = loadFixture()
+    const app = createSSRApp({
+      render: () => h(ScheduledWorkPanel, {
+        world: fixture.world,
+        events: fixture.events,
+        quantityScale: 1_000,
+        cursorTick: 1,
+      }),
+    })
+    const html = await renderToString(app)
+    expect(html).toContain('at cursor')
+    expect(html).toContain('data-cursor="true"')
+    expect(html).toContain('>tick 1<')
+    expect(html).toMatch(/<button[^>]*class="tick-button"[^>]*>tick 1<\/button>/)
+  })
+})

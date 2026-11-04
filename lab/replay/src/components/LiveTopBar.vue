@@ -10,7 +10,11 @@ import { computed } from 'vue'
 import { connectionText, hourText, playLabel, type LiveTopBarView } from '../model/liveChrome'
 import { MAX_STEP, MIN_STEP, STEP_PRESETS, clampStep } from '../model/playback'
 
-const props = defineProps<{ view: LiveTopBarView }>()
+const props = defineProps<{
+  view: LiveTopBarView
+  /** Shared tick cursor; null means no tick is selected. */
+  cursorTick?: number | null
+}>()
 const emit = defineEmits<{
   toggle: []
   /** Submit the pending step count now. */
@@ -18,6 +22,8 @@ const emit = defineEmits<{
   /** Change the pending count without submitting anything. */
   'update:step': [ticks: number]
   speed: [ticksPerSecond: number]
+  /** Set or clear the presentation-only tick cursor. */
+  'select-tick': [tick: number | null]
 }>()
 
 const transport = computed(() => connectionText(props.view))
@@ -58,6 +64,15 @@ function setSpeed(event: Event): void {
           {{ view.running ? 'Running' : 'Paused' }}
         </span>
         <span class="topbar__label">v{{ view.stateVersion }}</span>
+      </p>
+      <p class="topbar__cursor" aria-live="polite">
+        <template v-if="cursorTick !== null && cursorTick !== undefined">
+          <span class="topbar__label">Cursor: tick {{ cursorTick }}</span>
+          <button type="button" class="topbar__cursor-clear" @click="emit('select-tick', null)">
+            Clear cursor
+          </button>
+        </template>
+        <span v-else class="topbar__label">No tick selected</span>
       </p>
       <p class="topbar__transport" :data-stale="view.stale" role="status">{{ transport }}</p>
       <p v-if="view.stale" class="topbar__stale">Retained snapshot — stale until resynchronized.</p>
@@ -162,6 +177,25 @@ function setSpeed(event: Event): void {
 .topbar__transport {
   font-size: 0.74rem;
   color: var(--ink-muted);
+}
+
+.topbar__cursor {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.74rem;
+}
+
+.topbar__cursor .topbar__label {
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 0.74rem;
+}
+
+.topbar__cursor-clear {
+  font-size: 0.72rem;
+  padding: 0.12rem 0.45rem;
 }
 
 .topbar__transport[data-stale='true'],

@@ -1,0 +1,164 @@
+import { readFileSync } from 'node:fs'
+
+import { describe, expect, it } from 'vitest'
+
+import {
+  countAtCursor,
+  cursorCountText,
+  isAtCursor,
+  moveCursor,
+  personEventsAtCursor,
+  recordedTicks,
+  tabCursorCounts,
+} from './tickCursor'
+
+/**
+ * The tick cursor is presentation-only: it lives in the URL hash and never
+ * becomes a host or runtime command. These tests pin the pure rules the shell
+ * and the panels share — matching, adjacency for `[` / `]`, unknown ticks and
+ * the per-tab counts. `fde15Fixture.json` is real runtime output and is never
+ * edited; the expected counts were derived from its recorded ticks directly.
+ */
+const events: readonly unknown[] = [
+  { id: 1, tick: 4, kind: 'recorded', actor: 7 },
+  { id: 2, tick: 1, kind: 'recorded', actor: null },
+  { id: 3, tick: 4, kind: 'recorded', actor: 7 },
+  { id: 4, tick: null, kind: 'recorded-unknown-tick', actor: 7 },
+  { id: 5, kind: 'recorded-unknown-tick', actor: 7 },
+]
+
+interface Fixture {
+  readonly tick: number
+  readonly world: Record<string, unknown>
+  readonly events: readonly unknown[]
+}
+
+function loadFixture(): Fixture {
+  const path = new URL('./fde15Fixture.json', import.meta.url)
+  return JSON.parse(readFileSync(path, 'utf8')) as Fixture
+}
+
+describe('recorded ticks and adjacency', () => {
+  it('lists only known ticks, sorted and deduplicated', () => {
+    expect(recordedTicks(events)).toEqual([1, 4])
+    expect(recordedTicks([])).toEqual([])
+    expect(recordedTicks(null)).toEqual([])
+  })
+
+  it('starts at the nearest recorded edge when no cursor is selected', () => {
+    expect(moveCursor(null, [1, 4], 'next')).toBe(1)
+    expect(moveCursor(null, [1, 4], 'previous')).toBe(4)
+  })
+
+  it('moves to the adjacent recorded tick in both directions', () => {
+    expect(moveCursor(1, [1, 4], 'next')).toBe(4)
+    expect(moveCursor(4, [1, 4], 'previous')).toBe(1)
+  })
+
+  it('stays put at an edge instead of wrapping around', () => {
+    expect(moveCursor(1, [1, 4], 'previous')).toBe(1)
+    expect(moveCursor(4, [1, 4], 'next')).toBe(4)
+  })
+
+  it('moves from an unrecorded cursor to the nearest recorded tick in that direction', () => {
+    expect(moveCursor(3, [1, 4], 'next')).toBe(4)
+    expect(moveCursor(3, [1, 4], 'previous')).toBe(1)
+    expect(moveCursor(0, [1, 4], 'previous')).toBe(0)
+    expect(moveCursor(5, [1, 4], 'next')).toBe(5)
+  })
+
+  it('does nothing when the window records no tick', () => {
+    expect(moveCursor(null, [], 'next')).toBeNull()
+    expect(moveCursor(3, [], 'previous')).toBe(3)
+  })
+})
+
+describe('unknown ticks are never zero', () => {
+  it('only matches a known tick exactly', () => {
+    expect(isAtCursor(4, 4)).toBe(true)
+    expect(isAtCursor(0, 0)).toBe(true)
+    expect(isAtCursor(null, 0)).toBe(false)
+    expect(isAtCursor(null, null)).toBe(false)
+    expect(isAtCursor(4, null)).toBe(false)
+    expect(isAtCursor(4, 5)).toBe(false)
+  })
+
+  it('never counts an unknown tick as tick zero or as the cursor', () => {
+    expect(countAtCursor([1, 4, 4, null], 4)).toBe(2)
+    expect(countAtCursor([1, 4, 4, null], 0)).toBe(0)
+    expect(countAtCursor([1, 4, 4, null], null)).toBe(0)
+  })
+
+  it('omits the count phrase when no tick is selected', () => {
+    expect(cursorCountText(0, null)).toBe('No tick selected')
+    expect(cursorCountText(1, 4)).toBe('1 record at tick 4')
+    expect(cursorCountText(0, 4)).toBe('0 records at tick 4')
+    expect(cursorCountText(2, 4)).toBe('2 records at tick 4')
+  })
+})
+
+describe('person events at the cursor', () => {
+  it('lists only events recorded at the cursor for that person', () => {
+    const view = personEventsAtCursor(events, 7, 4)
+    expect(view.events.map((event) => event.id)).toEqual([1, 3])
+    expect(view.windowKnown).toBe(true)
+    expect(view.inWindow).toBe(true)
+    expect(view.windowMin).toBe(1)
+    expect(view.windowMax).toBe(4)
+  })
+
+  it('reports a cursor outside the recorded window instead of inventing events', () => {
+    expect(personEventsAtCursor(events, 7, 0).inWindow).toBe(false)
+    expect(personEventsAtCursor(events, 7, 9).inWindow).toBe(false)
+    expect(personEventsAtCursor(events, 7, 9).events).toEqual([])
+    expect(personEventsAtCursor(events, 7, null).inWindow).toBe(false)
+    expect(personEventsAtCursor([], 7, 4).windowKnown).toBe(false)
+  })
+
+  it('keeps a tick with no event for that person a recorded none', () => {
+    const view = personEventsAtCursor(events, 7, 1)
+    expect(view.inWindow).toBe(true)
+    expect(view.events).toEqual([])
+  })
+})
+
+describe('per-tab cursor counts', () => {
+  it('counts every tab from the same recorded window and projections', () => {
+    const fixture = loadFixture()
+    expect(tabCursorCounts(fixture.world, fixture.events, 12)).toEqual({
+      overview: 33,
+      map: 23,
+      people: 23,
+      economy: 16,
+      institutions: 15,
+      events: 33,
+      debug: 33,
+    })
+  })
+
+  it('counts orders and assignment changes on the tick that recorded them', () => {
+    const fixture = loadFixture()
+    // 9 distinct recorded events (8 institution events plus one
+    // scheduled-work-only event; a justice event in both lists counts once)
+    // + one assignment change + one order executed at 11 = 11 records.
+    const at11 = tabCursorCounts(fixture.world, fixture.events, 11)
+    expect(at11.economy).toBe(14)
+    expect(at11.institutions).toBe(11)
+    // At 9 the same order was issued, next to 3 recorded events = 4 records.
+    const at9 = tabCursorCounts(fixture.world, fixture.events, 9)
+    expect(at9.institutions).toBe(4)
+  })
+
+  it('returns zero for every tab when no tick is selected', () => {
+    const fixture = loadFixture()
+    expect(tabCursorCounts(fixture.world, fixture.events, null)).toEqual({
+      overview: 0,
+      map: 0,
+      people: 0,
+      economy: 0,
+      institutions: 0,
+      events: 0,
+      debug: 0,
+    })
+  })
+})

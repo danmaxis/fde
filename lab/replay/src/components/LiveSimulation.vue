@@ -25,6 +25,7 @@ import EventsTab from './EventsTab.vue'
 import MapTab from './MapTab.vue'
 import TuningTab from './TuningTab.vue'
 import { parseViewHash, resolveShortcut, viewHash, type LiveTab } from '../model/liveView'
+import { cursorCountText, moveCursor, recordedTicks, tabCursorCounts } from '../model/tickCursor'
 import {
   NO_SELECTION,
   clearOnEscape,
@@ -123,6 +124,14 @@ const tab = ref<LiveTab>(initialView.tab)
 /** One shared selection: a person or a tile, never both, mirrored in the hash. */
 const selection = ref<MapSelection>({ person: initialView.person, tile: initialView.tile ?? null })
 const cursorTick = ref<number | null>(initialView.tick)
+/** Ticks with a recorded event in the snapshot's window; `[`/`]` use these. */
+const cursorTicks = computed(() => recordedTicks(view.value.snapshot?.events ?? []))
+/** Per-tab counts, so the cursor's reach is visible without scrolling. */
+const cursorCounts = computed(() => tabCursorCounts(
+  view.value.snapshot?.world ?? {},
+  view.value.snapshot?.events ?? [],
+  cursorTick.value,
+))
 
 function syncHash(): void {
   const next = viewHash({ tab: tab.value, person: selection.value.person,
@@ -168,6 +177,10 @@ function onKeydown(event: KeyboardEvent): void {
   if (shortcut === null) return
   event.preventDefault()
   if (shortcut.kind === 'tab') { selectTab(shortcut.tab); return }
+  if (shortcut.kind === 'cursor') {
+    cursorTick.value = moveCursor(cursorTick.value, cursorTicks.value, shortcut.direction)
+    return
+  }
   if (!view.value.snapshot) return
   if (shortcut.kind === 'toggle') {
     void act(view.value.snapshot.running ? 'pause' : 'start')
@@ -298,7 +311,8 @@ onUnmounted(() => {
     <nav class="mode" aria-label="Viewer mode">
       <strong class="badge">LIVE SIMULATION</strong> · <a href="?mode=replay">Read-only scripted replay</a>
     </nav>
-    <LiveTopBar :view="topBar" @toggle="togglePlayback" @step="stepTicks"
+    <LiveTopBar :view="topBar" :cursor-tick="cursorTick" @select-tick="cursorTick = $event"
+      @toggle="togglePlayback" @step="stepTicks"
       @update:step="ticks = String($event)" @speed="setSpeed" />
     <div v-if="view.error || localError" class="error" role="alert">
       <p>{{ view.error ?? localError }}</p><p>Controls disabled on connection/protocol error. Mutations are never retried automatically.</p>
@@ -315,6 +329,9 @@ onUnmounted(() => {
         <section v-show="tab === 'overview'" id="panel-overview" role="tabpanel"
           aria-labelledby="panel-overview-heading" class="panel-wrap" tabindex="-1">
           <h1 id="panel-overview-heading" tabindex="-1">{{ view.snapshot.scenario.title }}</h1>
+          <p v-if="cursorTick !== null" class="cursor-count" role="status">
+            {{ cursorCountText(cursorCounts.overview, cursorTick) }}
+          </p>
           <OverviewTab :world="view.snapshot.world" :events="view.snapshot.events"
             :quantity-scale="CANONICAL_QUANTITY_SCALE" :snapshot="view.snapshot"
             :commands="hostCommands" :cursor-tick="cursorTick" @select-tick="cursorTick = $event" />
@@ -323,6 +340,9 @@ onUnmounted(() => {
         <section v-show="tab === 'map'" id="panel-map" role="tabpanel"
           aria-labelledby="panel-map-heading" class="panel-wrap" tabindex="-1">
           <h1 id="panel-map-heading" tabindex="-1">World map and inspector</h1>
+          <p v-if="cursorTick !== null" class="cursor-count" role="status">
+            {{ cursorCountText(cursorCounts.map, cursorTick) }}
+          </p>
           <MapTab :map="tileMap.map" :map-error="tileMap.error" :world="view.snapshot.world"
             :events="view.snapshot.events" :quantity-scale="CANONICAL_QUANTITY_SCALE"
             :instance-id="view.snapshot.instance_id" :selected-person="selection.person"
@@ -332,6 +352,9 @@ onUnmounted(() => {
         <section v-show="tab === 'people'" id="panel-people" role="tabpanel"
           aria-labelledby="panel-people-heading" class="panel-wrap" tabindex="-1">
           <h1 id="panel-people-heading" tabindex="-1">People</h1>
+          <p v-if="cursorTick !== null" class="cursor-count" role="status">
+            {{ cursorCountText(cursorCounts.people, cursorTick) }}
+          </p>
           <PeopleTab :world="view.snapshot.world" :events="view.snapshot.events"
             :quantity-scale="CANONICAL_QUANTITY_SCALE" :selected-person="selection.person"
             @select-person="applySelection(selectionIntentForPerson($event))" />
@@ -340,10 +363,15 @@ onUnmounted(() => {
         <section v-show="tab === 'economy'" id="panel-economy" role="tabpanel"
           aria-labelledby="panel-economy-heading" class="panel-wrap" tabindex="-1">
           <h1 id="panel-economy-heading" tabindex="-1">Economy</h1>
+          <p v-if="cursorTick !== null" class="cursor-count" role="status">
+            {{ cursorCountText(cursorCounts.economy, cursorTick) }}
+          </p>
           <EconomyTab
             :world="view.snapshot.world"
             :events="view.snapshot.events"
             :quantity-scale="CANONICAL_QUANTITY_SCALE"
+            :cursor-tick="cursorTick"
+            @select-tick="cursorTick = $event"
             @select-event="focusScheduledEvent"
           />
         </section>
@@ -351,15 +379,22 @@ onUnmounted(() => {
         <section v-show="tab === 'institutions'" id="panel-institutions" role="tabpanel"
           aria-labelledby="panel-institutions-heading" class="panel-wrap" tabindex="-1">
           <h1 id="panel-institutions-heading" tabindex="-1">Institutions</h1>
+          <p v-if="cursorTick !== null" class="cursor-count" role="status">
+            {{ cursorCountText(cursorCounts.institutions, cursorTick) }}
+          </p>
           <InstitutionsPanel
             :world="view.snapshot.world"
             :events="view.snapshot.events"
+            :cursor-tick="cursorTick"
+            @select-tick="cursorTick = $event"
             @select-event="focusScheduledEvent"
           />
           <ScheduledWorkPanel
             :world="view.snapshot.world"
             :events="view.snapshot.events"
             :quantity-scale="CANONICAL_QUANTITY_SCALE"
+            :cursor-tick="cursorTick"
+            @select-tick="cursorTick = $event"
             @select-event="focusScheduledEvent"
           />
         </section>
@@ -367,6 +402,9 @@ onUnmounted(() => {
         <section v-show="tab === 'events'" id="panel-events" role="tabpanel"
           aria-labelledby="panel-events-heading" class="panel-wrap" tabindex="-1">
           <h1 id="panel-events-heading" tabindex="-1">Events and causality</h1>
+          <p v-if="cursorTick !== null" class="cursor-count" role="status">
+            {{ cursorCountText(cursorCounts.events, cursorTick) }}
+          </p>
           <EventsTab :model="eventsView" :cursor-tick="cursorTick"
             @select-tick="cursorTick = $event" @select-entities="selectEventEntities" />
         </section>
@@ -374,6 +412,9 @@ onUnmounted(() => {
         <section v-show="tab === 'debug'" id="panel-debug" role="tabpanel"
           aria-labelledby="panel-debug-heading" class="panel-wrap" tabindex="-1">
           <h1 id="panel-debug-heading" tabindex="-1">Debug</h1>
+          <p v-if="cursorTick !== null" class="cursor-count" role="status">
+            {{ cursorCountText(cursorCounts.debug, cursorTick) }}
+          </p>
           <p class="identity">
             Instance <span class="mono">{{ view.snapshot.instance_id }}</span> ·
             state hash <span class="mono">{{ view.snapshot.state_hash }}</span> ·
@@ -448,6 +489,12 @@ onUnmounted(() => {
 .mode__hint { font-size: 0.74rem; color: var(--ink-muted); }
 .badge { color: var(--teal-300); }
 .identity { font-family: var(--mono); font-size: 0.8rem; color: var(--ink-soft); overflow-wrap: anywhere; }
+.cursor-count {
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+  border-left: 2px solid var(--teal-400);
+  padding-left: 0.5rem;
+}
 .panel-wrap { display: grid; gap: 1.1rem; min-width: 0; }
 /* Grid children default to min-width:auto; a wide child must scroll inside
    itself rather than widen the page (no horizontal scroll from 390 px up). */

@@ -94,6 +94,24 @@ describe('keyboard shortcuts', () => {
     expect(resolveShortcut({ key: '0', target: body })).toBeNull()
   })
 
+  it('moves the tick cursor with the bracket keys, presentation only', () => {
+    // The shortcut names a cursor move, never a host or runtime command.
+    expect(resolveShortcut({ key: '[', target: body })).toEqual({ kind: 'cursor', direction: 'previous' })
+    expect(resolveShortcut({ key: ']', target: body })).toEqual({ kind: 'cursor', direction: 'next' })
+    const shortcut = resolveShortcut({ key: ']', target: body })
+    expect(Object.keys(shortcut ?? {})).toEqual(['kind', 'direction'])
+    expect(shortcut).not.toHaveProperty('action')
+    expect(shortcut).not.toHaveProperty('payload')
+    expect(shortcut).not.toHaveProperty('command')
+  })
+
+  it('ignores bracket keys while focus is in a field', () => {
+    for (const tagName of ['INPUT', 'TEXTAREA', 'SELECT']) {
+      expect(resolveShortcut({ key: '[', target: { tagName, isContentEditable: false } })).toBeNull()
+      expect(resolveShortcut({ key: ']', target: { tagName, isContentEditable: false } })).toBeNull()
+    }
+  })
+
   it('toggles playback on space and steps one tick on a period', () => {
     expect(resolveShortcut({ key: ' ', target: body })).toEqual({ kind: 'toggle' })
     expect(resolveShortcut({ key: '.', target: body })).toEqual({ kind: 'step', ticks: 1 })

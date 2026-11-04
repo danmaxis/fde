@@ -31,9 +31,10 @@ function clone<T>(value: T): T {
 async function render(
   world: unknown = loadFixture().world,
   events: readonly unknown[] = loadFixture().events,
+  cursorTick: number | null = null,
 ): Promise<string> {
   const app = createSSRApp({
-    render: () => h(InstitutionsPanel, { world, events }),
+    render: () => h(InstitutionsPanel, { world, events, cursorTick }),
   })
   return renderToString(app)
 }
@@ -194,5 +195,51 @@ describe('InstitutionsPanel rendering', () => {
     const html = await render(world, [])
     expect(html).toContain('records no institutions')
     expect(html).toContain('unknown, not empty')
+  })
+})
+
+describe('InstitutionsPanel tick cursor', () => {
+  it('marks filings and records recorded at the cursor, with tick buttons', async () => {
+    const html = await render(loadFixture().world, loadFixture().events, 12)
+    expect(html).toContain('at cursor')
+    expect(html).toContain('data-cursor="true"')
+    expect(html).toContain('>tick 12<')
+    expect(html).toMatch(/<button[^>]*class="tick-button"[^>]*>tick 12<\/button>/)
+  })
+
+  it('marks an order issued and executed at their recorded ticks', async () => {
+    const issued = await render(loadFixture().world, loadFixture().events, 9)
+    expect(issued).toContain('data-cursor="true"')
+    const executed = await render(loadFixture().world, loadFixture().events, 11)
+    expect(executed).toContain('data-cursor="true"')
+  })
+
+  it('never marks an unknown tick and keeps the label tick unknown', async () => {
+    const world = {
+      institutions: {
+        organizations: {
+          '1': {
+            id: 1,
+            name: 'Org',
+            governance: { policy: 'hierarchical' },
+            members: [{ person: 1, joined: null, left: null }],
+            offices: [],
+            capacities: [],
+          },
+        },
+      },
+      people: {
+        '1': { id: 1, name: 'Ana', life: 'alive', legal_status: 'free', relations: { membership: 1 } },
+      },
+      justice: {
+        cases: { c1: { id: 'c1', subject: 1, filings: [{ stage: 'reported', tick: null }] } },
+        effects: [],
+        orders: [],
+      },
+    }
+    const html = await render(world, [], 0)
+    expect(html).toContain('tick unknown')
+    expect(html).not.toContain('data-cursor="true"')
+    expect(html).not.toContain('at cursor')
   })
 })
