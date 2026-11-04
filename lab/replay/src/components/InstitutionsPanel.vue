@@ -646,26 +646,28 @@ function followCausalParent(id: number): void {
       <ul v-if="view.events.length > 0" class="rows events" role="list">
         <li v-for="(entry, index) in view.events" :key="eventKey(entry.event, index)"
           :data-cursor="atCursor(entry.event.tick)">
-          <button
-            type="button"
-            class="row__toggle row__toggle--event"
-            :aria-expanded="selectedEventIndex === index"
-            :aria-controls="`institution-event-${eventKey(entry.event, index)}`"
-            :class="{ 'row__toggle--selected': selectedEventIndex === index }"
-            @click="selectEvent(index)"
-          >
-            <span class="row__title">
-              <CursorTick :tick="entry.event.tick" :cursor-tick="cursorTick"
-                @select-tick="emit('select-tick', $event)" />
-              <span>{{ labelCase(entry.event.rawKind) }}</span>
-              <span class="flag">{{ entry.scheduledJustice ? 'justice rule' : 'host command' }}</span>
-              <span v-if="!entry.event.knownKind" class="flag flag--warn">unrecognised kind</span>
-            </span>
-            <span class="row__line mono muted">
-              {{ entry.event.rawKind }} · {{ entry.event.ruleId }}
-            </span>
-            <span class="row__line">{{ entry.event.message ?? 'No message recorded.' }}</span>
-          </button>
+          <div class="row__head">
+            <CursorTick :tick="entry.event.tick" :cursor-tick="cursorTick"
+              @select-tick="emit('select-tick', $event)" />
+            <button
+              type="button"
+              class="row__toggle row__toggle--event"
+              :aria-expanded="selectedEventIndex === index"
+              :aria-controls="`institution-event-${eventKey(entry.event, index)}`"
+              :class="{ 'row__toggle--selected': selectedEventIndex === index }"
+              @click="selectEvent(index)"
+            >
+              <span class="row__title">
+                <span>{{ labelCase(entry.event.rawKind) }}</span>
+                <span class="flag">{{ entry.scheduledJustice ? 'justice rule' : 'host command' }}</span>
+                <span v-if="!entry.event.knownKind" class="flag flag--warn">unrecognised kind</span>
+              </span>
+              <span class="row__line mono muted">
+                {{ entry.event.rawKind }} · {{ entry.event.ruleId }}
+              </span>
+              <span class="row__line">{{ entry.event.message ?? 'No message recorded.' }}</span>
+            </button>
+          </div>
 
           <p v-if="entry.changedPaths.length > 0" class="causal">
             <span class="causal__label">Changed</span>
@@ -855,6 +857,19 @@ h4 {
 .events > li[data-cursor='true'] {
   outline: 1px solid var(--teal-400);
   outline-offset: 2px;
+}
+
+/* The tick button is a sibling of the row toggle, never nested inside it. */
+.row__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.35rem;
+}
+
+.row__head .row__toggle {
+  flex: 1 1 12rem;
+  min-width: 0;
 }
 
 .row__toggle {

@@ -216,28 +216,30 @@ function reasonState(reason: BlockedReasonView): string {
       <ul v-if="view.receipts.length > 0" class="rows" role="list">
         <li v-for="(receipt, index) in view.receipts" :key="receiptKey(receipt, index)" class="row"
           :data-cursor="atCursor(receipt.tick)">
-          <button
-            type="button"
-            class="row__toggle"
-            :aria-expanded="openReceipt === index"
-            :aria-controls="`scheduled-receipt-${receiptKey(receipt, index)}`"
-            @click="toggleReceipt(index)"
-          >
-            <span class="row__title">
-              <span class="mono">#{{ receipt.sequence ?? '—' }}</span>
-              <CursorTick :tick="receipt.tick" :cursor-tick="cursorTick"
-                @select-tick="emit('select-tick', $event)" />
-              <span class="row__status" :data-status="receipt.outcome">
-                {{ outcomeLabel[receipt.outcome] }}
+          <div class="row__head">
+            <CursorTick :tick="receipt.tick" :cursor-tick="cursorTick"
+              @select-tick="emit('select-tick', $event)" />
+            <button
+              type="button"
+              class="row__toggle"
+              :aria-expanded="openReceipt === index"
+              :aria-controls="`scheduled-receipt-${receiptKey(receipt, index)}`"
+              @click="toggleReceipt(index)"
+            >
+              <span class="row__title">
+                <span class="mono">#{{ receipt.sequence ?? '—' }}</span>
+                <span class="row__status" :data-status="receipt.outcome">
+                  {{ outcomeLabel[receipt.outcome] }}
+                </span>
               </span>
-            </span>
-            <span class="row__line mono">{{ receipt.inputId ?? 'input id not recorded' }}</span>
-            <span class="row__line">
-              {{ receipt.recipeLabel }}
-              <span v-if="receipt.command !== null" class="muted">· {{ labelCase(receipt.command) }}</span>
-              <span class="muted">· {{ receipt.outputLabel }}</span>
-            </span>
-          </button>
+              <span class="row__line mono">{{ receipt.inputId ?? 'input id not recorded' }}</span>
+              <span class="row__line">
+                {{ receipt.recipeLabel }}
+                <span v-if="receipt.command !== null" class="muted">· {{ labelCase(receipt.command) }}</span>
+                <span class="muted">· {{ receipt.outputLabel }}</span>
+              </span>
+            </button>
+          </div>
 
           <ul v-if="receipt.blocked.length > 0" class="reasons" role="list">
             <li v-for="(reason, reasonIndex) in receipt.blocked" :key="`${reason.tag}-${reasonIndex}`">
@@ -344,37 +346,39 @@ function reasonState(reason: BlockedReasonView): string {
       <ul v-if="view.events.length > 0" class="rows events" role="list">
         <li v-for="(event, index) in view.events" :key="eventKey(event, index)"
           :data-cursor="atCursor(event.tick)">
-          <button
-            type="button"
-            class="row__toggle row__toggle--event"
-            :aria-expanded="selectedEventIndex === index"
-            :aria-controls="`scheduled-event-${eventKey(event, index)}`"
-            :class="{ 'row__toggle--selected': selectedEventIndex === index }"
-            @click="selectEvent(index)"
-          >
-            <span class="row__title">
-              <CursorTick :tick="event.tick" :cursor-tick="cursorTick"
-                @select-tick="emit('select-tick', $event)" />
-              <span>{{ labelCase(event.rawKind) }}</span>
-              <span
-                v-if="isMaintenance(event) && event.resultOutcome !== null"
-                class="row__status"
-                :data-status="event.resultOutcome"
-              >
-                {{ labelCase(event.resultOutcome) }}
+          <div class="row__head">
+            <CursorTick :tick="event.tick" :cursor-tick="cursorTick"
+              @select-tick="emit('select-tick', $event)" />
+            <button
+              type="button"
+              class="row__toggle row__toggle--event"
+              :aria-expanded="selectedEventIndex === index"
+              :aria-controls="`scheduled-event-${eventKey(event, index)}`"
+              :class="{ 'row__toggle--selected': selectedEventIndex === index }"
+              @click="selectEvent(index)"
+            >
+              <span class="row__title">
+                <span>{{ labelCase(event.rawKind) }}</span>
+                <span
+                  v-if="isMaintenance(event) && event.resultOutcome !== null"
+                  class="row__status"
+                  :data-status="event.resultOutcome"
+                >
+                  {{ labelCase(event.resultOutcome) }}
+                </span>
+                <span
+                  v-if="event.justiceOutcome !== null"
+                  class="row__status"
+                  :data-status="event.justiceOutcome"
+                >
+                  {{ labelCase(event.justiceOutcome) }}
+                </span>
+                <span v-if="!event.knownKind" class="flag flag--warn">unrecognised kind</span>
               </span>
-              <span
-                v-if="event.justiceOutcome !== null"
-                class="row__status"
-                :data-status="event.justiceOutcome"
-              >
-                {{ labelCase(event.justiceOutcome) }}
-              </span>
-              <span v-if="!event.knownKind" class="flag flag--warn">unrecognised kind</span>
-            </span>
-            <span class="row__line">{{ event.message ?? 'No message recorded.' }}</span>
-            <span class="row__line mono muted">{{ event.ruleId }}</span>
-          </button>
+              <span class="row__line">{{ event.message ?? 'No message recorded.' }}</span>
+              <span class="row__line mono muted">{{ event.ruleId }}</span>
+            </button>
+          </div>
 
           <dl v-if="isMaintenance(event)" class="facts event-facts">
             <div>
@@ -635,6 +639,19 @@ h3 {
 .events > li[data-cursor='true'] {
   outline: 1px solid var(--teal-400);
   outline-offset: 2px;
+}
+
+/* The tick button is a sibling of the row toggle, never nested inside it. */
+.row__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.35rem;
+}
+
+.row__head .row__toggle {
+  flex: 1 1 12rem;
+  min-width: 0;
 }
 
 .row__toggle {

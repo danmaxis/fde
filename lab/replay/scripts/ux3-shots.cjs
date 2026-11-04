@@ -79,6 +79,8 @@ async function main() {
       await delay(700)
       await page.getByText('Accounts, ledger, capacity and logistics', { exact: true }).click()
       await delay(300)
+      const nested = await page.evaluate(() => document.querySelectorAll('button button').length)
+      if (nested > 0) throw new Error(`Economy renders ${nested} nested button(s)`)
       const marked = page.locator('[data-cursor="true"]:visible').first()
       if (await marked.count() > 0) await marked.scrollIntoViewIfNeeded()
       await delay(200)
@@ -94,6 +96,8 @@ async function main() {
         for (const details of document.querySelectorAll('details.disclosure')) details.open = true
       })
       await delay(300)
+      const nestedInstitutions = await page.evaluate(() => document.querySelectorAll('button button').length)
+      if (nestedInstitutions > 0) throw new Error(`Institutions renders ${nestedInstitutions} nested button(s)`)
       const instMarked = page.locator('[data-cursor="true"]:visible').first()
       if (await instMarked.count() > 0) await instMarked.scrollIntoViewIfNeeded()
       await delay(200)
