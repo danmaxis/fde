@@ -266,6 +266,10 @@ struct Owner {
     initial_instance_id: String,
     instance_id: String,
     revision: u64,
+    /// Revision set by the last applied control (or reset). Autonomous pump
+    /// ticks advance `revision` without moving this marker, which is the only
+    /// reason a pause may accept a version below the current revision.
+    last_control_revision: u64,
     history: BTreeMap<String, Cached>,
     history_bytes: usize,
     max_snapshot_bytes: usize,
@@ -475,7 +479,11 @@ impl Owner {
                 "Server instance changed; fetch a fresh snapshot",
             );
         }
-        if request.expected_state_version != self.revision {
+        if request.expected_state_version != self.revision
+            && !(matches!(&control, Control::Pause)
+                && request.expected_state_version >= self.last_control_revision
+                && request.expected_state_version <= self.revision)
+        {
             return error(
                 StatusCode::CONFLICT,
                 "STATE_VERSION_CONFLICT",
@@ -518,6 +526,7 @@ impl Owner {
             self.instance_id = identity;
         }
         self.revision = next;
+        self.last_control_revision = next;
         let response = match self.export() {
             Ok(bytes) => bytes,
             Err(e) => {
@@ -618,6 +627,7 @@ pub fn build_app(
         initial_instance_id: config.instance_id.clone(),
         instance_id: config.instance_id.clone(),
         revision: 0,
+        last_control_revision: 0,
         history: BTreeMap::new(),
         history_bytes: 0,
         max_snapshot_bytes: config.max_snapshot_bytes,

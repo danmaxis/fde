@@ -53,6 +53,25 @@ grant wildcard CORS or bind a LAN/public wildcard by default.
 | `/simulation/profiler` | `enabled` | Toggle collection, not merely panel visibility |
 | `/simulation/profiler/reset` | none | Reset diagnostics only |
 
+### Pause and autonomous tick advances
+
+Every control requires the exact current `state_version`, with one exception:
+`pause`. A running simulation advances `state_version` on every cadence tick, so
+a pause built from the last snapshot is often stale by ticks alone. Pause is
+accepted when `expected_state_version` is **at least the revision set by the last
+applied control (or reset)** and **at most the current revision**. Only
+autonomous ticks may explain the gap; the browser still decides no domain fact,
+and pause never advances a tick, so canonical state, events, replay and the state
+hash are unaffected.
+
+Everything else stays a conflict: a version older than the last applied control
+(another control happened since), a version ahead of the server, a wrong
+`expected_instance_id`, request-ID reuse with different content, and any other
+control carrying a tick-stale version are still `409 STATE_VERSION_CONFLICT`
+(instance and request-ID conflicts keep their own codes). Request-ID
+deduplication still runs before the version check, so exact retries return their
+cached response.
+
 ### Laboratory kind (additive to v1)
 
 `reset` accepts an optional `kind`: `standard`, `fuel_shortage`, `fde15` or
