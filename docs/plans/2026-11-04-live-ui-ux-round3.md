@@ -103,3 +103,44 @@ payload.
   three times.
 - Screenshots at 1440×900 and 390×844 of Economy and Institutions with a cursor set, and
   of the top bar chip.
+
+## Round 3 result (2026-11-04)
+
+Merged `9f83291`. Worker report: `docs/handoffs/2026-11-04-worker-ux-pause-cursor.md`.
+Worker commits are `9ad32de` (server pause rule), `5457851` (cursor marking and counts)
+and `7f8422d` (tick buttons kept out of row toggles).
+
+- **Pause.** `Owner` tracks `last_control_revision`, which only accepted controls and
+  reset move. A pause is accepted when `last_control_revision ≤ expected_state_version ≤
+  revision`, and every other control keeps the exact check. The new
+  `crates/fde-server/tests/pause_rule.rs` covers the four plan cases, and
+  `step_retry_and_conflict_are_atomic` passes unchanged. `docs/g07-live-protocol.md`
+  documents the rule. `smoke:shell` dropped its 5-press retry, so the first press while
+  Running must pause.
+- **Cursor.** `src/model/tickCursor.ts` holds matching, `[` / `]` adjacency, per-tab
+  counts and person events at the cursor. The top bar shows the cursor chip with a Clear
+  button. Economy, Institutions and scheduled-work rows show tick buttons and a visible
+  "at cursor" label. The person inspector lists events at the cursor and says needs are
+  current values. `smoke:map-inert` now also drives `[`, `]` and Select tick, with zero
+  non-GET requests.
+
+Coordinator review found no defects. The removed test lines are render-helper signature
+changes only.
+
+Verification in the worktree:
+- `cargo test -p fde-server`: all suites ok, with 4 new pause tests.
+- Clippy with `-D warnings` and fmt: clean.
+- `npm test`: 34 files, 537 passed.
+- Typecheck and build: clean.
+- `smoke:live`, `smoke:fde15`, `smoke:connected` and `smoke:daily-life`: pass.
+- `smoke:shell` passed 3 of 3 coordinator runs and 5 of 5 worker runs.
+- `smoke:map-inert` passed 2 of 2 coordinator runs and 3 of 3 worker runs.
+
+Open items:
+- the cursor marks rows but does not filter them, and paging applies first;
+- `[` / `]` move only within the returned event window;
+- the Economy ledger panel keeps its older dark styling, with low-contrast muted text
+  (this predates the round);
+- the round-1 and round-2 data contracts still stand: calendar, series, presets, per-tile
+  terrain, local coordinates and per-person history;
+- Debug tab height and the replay viewer are still open.
