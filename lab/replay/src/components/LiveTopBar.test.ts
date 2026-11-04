@@ -28,9 +28,12 @@ const bar: LiveTopBarView = {
   step: 40,
 }
 
-async function renderBar(overrides: Partial<LiveTopBarView> = {}): Promise<string> {
+async function renderBar(
+  overrides: Partial<LiveTopBarView> = {},
+  cursorTick: number | null = null,
+): Promise<string> {
   const app = createSSRApp({
-    render: () => h(LiveTopBar, { view: { ...bar, ...overrides } }),
+    render: () => h(LiveTopBar, { view: { ...bar, ...overrides }, cursorTick }),
   })
   return renderToString(app)
 }
@@ -103,6 +106,15 @@ describe('LiveTopBar', () => {
   it('marks a retained snapshot as stale on the bar itself', async () => {
     expect(await renderBar({ stale: true })).toContain('Retained snapshot — stale')
   })
+
+  it('shows the shared tick cursor with a Clear control, or says none is selected', async () => {
+    const selected = await renderBar({}, 12)
+    expect(selected).toContain('Cursor: tick 12')
+    expect(selected).toContain('Clear cursor')
+    const none = await renderBar({}, null)
+    expect(none).toContain('No tick selected')
+    expect(none).not.toContain('Clear cursor')
+  })
 })
 
 describe('LiveTabs', () => {
@@ -130,6 +142,7 @@ describe('LiveTabs', () => {
     expect(html).toContain('Press 1–7 to switch tabs')
     expect(html).toContain('space to play or pause')
     expect(html).toContain('period to advance one tick')
+    expect(html).toContain('brackets to move the tick cursor')
   })
 
   it('drops the shortcut hint when the shell reports the pointer is the only input', async () => {

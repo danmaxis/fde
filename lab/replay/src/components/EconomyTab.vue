@@ -15,8 +15,12 @@ defineProps<{
   world: Record<string, unknown>
   events: readonly unknown[]
   quantityScale: number
+  cursorTick?: number | null
 }>()
-const emit = defineEmits<{ 'select-event': [event: ScheduledWorkEventView] }>()
+const emit = defineEmits<{
+  'select-event': [event: ScheduledWorkEventView]
+  'select-tick': [tick: number | null]
+}>()
 
 // Both groups start collapsed: the tab's job is to offer the detail, not to
 // render 20 000 px of it before the operator asks. Opening is one click, and
@@ -35,6 +39,8 @@ const open = ref({ economy: false, work: false })
         :world="world"
         :events="events"
         :quantity-scale="quantityScale"
+        :cursor-tick="cursorTick"
+        @select-tick="emit('select-tick', $event)"
         @select-event="emit('select-event', $event)"
       />
     </details>
@@ -48,6 +54,8 @@ const open = ref({ economy: false, work: false })
         :world="world"
         :events="events"
         :quantity-scale="quantityScale"
+        :cursor-tick="cursorTick"
+        @select-tick="emit('select-tick', $event)"
         @select-event="emit('select-event', $event)"
       />
     </details>

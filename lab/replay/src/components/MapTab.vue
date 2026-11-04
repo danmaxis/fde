@@ -108,7 +108,8 @@ function clearSelection(): void {
         Use a region number, or region.x.y with both local coordinates.
       </p>
       <TileInspector v-if="selectedTile !== null" :view="tileInspector" />
-      <PersonInspector v-else :view="inspector" :quantity-scale="quantityScale" :cursor-tick="cursorTick" />
+      <PersonInspector v-else :view="inspector" :quantity-scale="quantityScale" :cursor-tick="cursorTick"
+        :events="events" />
     </aside>
   </div>
 </template>

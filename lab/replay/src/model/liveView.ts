@@ -106,6 +106,7 @@ export type Shortcut =
   | { readonly kind: 'tab'; readonly tab: LiveTab }
   | { readonly kind: 'toggle' }
   | { readonly kind: 'step'; readonly ticks: number }
+  | { readonly kind: 'cursor'; readonly direction: 'previous' | 'next' }
 
 const FIELD_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT'])
 
@@ -125,6 +126,8 @@ export function resolveShortcut(event: ShortcutEvent): Shortcut | null {
     return event.repeat === true ? null : { kind: 'toggle' }
   }
   if (event.key === '.') return { kind: 'step', ticks: 1 }
+  if (event.key === '[') return { kind: 'cursor', direction: 'previous' }
+  if (event.key === ']') return { kind: 'cursor', direction: 'next' }
   const tab = tabForKey(event.key)
   return tab === null ? null : { kind: 'tab', tab }
 }

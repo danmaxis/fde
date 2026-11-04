@@ -12,6 +12,8 @@
 import { computed, ref } from 'vue'
 
 import { labelCase, quantityText } from '../format'
+import { isAtCursor } from '../model/tickCursor'
+import CursorTick from './CursorTick.vue'
 import {
   readScheduledWork,
   resolveCausalParent,
@@ -32,20 +34,29 @@ const props = withDefaults(
     quantityScale: number
     /** Runtime-recorded event window; the replay export carries none. */
     events?: readonly unknown[]
+    /** Shared presentation-only tick cursor; null means no tick is selected. */
+    cursorTick?: number | null
     labels?: ReplayLabels
   }>(),
   {
     events: () => [],
+    cursorTick: null,
     labels: () => ({ accounts: {}, resources: {}, people: {}, organizations: {} }),
   },
 )
 
 const emit = defineEmits<{
   (event: 'select-event', selected: ScheduledWorkEventView): void
+  (event: 'select-tick', tick: number | null): void
 }>()
 
 const view = computed(() => readScheduledWork(props.world, props.labels, props.events))
 const scale = computed(() => props.quantityScale)
+
+/** True only when the record's tick is recorded and equals the shared cursor. */
+function atCursor(tick: number | null): boolean {
+  return isAtCursor(tick, props.cursorTick)
+}
 
 const selectedEventIndex = ref<number | null>(null)
 const openReceipt = ref<number | null>(null)
@@ -203,7 +214,8 @@ function reasonState(reason: BlockedReasonView): string {
         {{ view.receipts.length }} recorded receipt(s) in this snapshot.
       </p>
       <ul v-if="view.receipts.length > 0" class="rows" role="list">
-        <li v-for="(receipt, index) in view.receipts" :key="receiptKey(receipt, index)" class="row">
+        <li v-for="(receipt, index) in view.receipts" :key="receiptKey(receipt, index)" class="row"
+          :data-cursor="atCursor(receipt.tick)">
           <button
             type="button"
             class="row__toggle"
@@ -213,7 +225,8 @@ function reasonState(reason: BlockedReasonView): string {
           >
             <span class="row__title">
               <span class="mono">#{{ receipt.sequence ?? '—' }}</span>
-              <span class="muted mono">tick {{ receipt.tick ?? '—' }}</span>
+              <CursorTick :tick="receipt.tick" :cursor-tick="cursorTick"
+                @select-tick="emit('select-tick', $event)" />
               <span class="row__status" :data-status="receipt.outcome">
                 {{ outcomeLabel[receipt.outcome] }}
               </span>
@@ -329,7 +342,8 @@ function reasonState(reason: BlockedReasonView): string {
         Select one to inspect its recorded cause and causal links; nothing is inferred.
       </p>
       <ul v-if="view.events.length > 0" class="rows events" role="list">
-        <li v-for="(event, index) in view.events" :key="eventKey(event, index)">
+        <li v-for="(event, index) in view.events" :key="eventKey(event, index)"
+          :data-cursor="atCursor(event.tick)">
           <button
             type="button"
             class="row__toggle row__toggle--event"
@@ -339,7 +353,8 @@ function reasonState(reason: BlockedReasonView): string {
             @click="selectEvent(index)"
           >
             <span class="row__title">
-              <span class="mono muted">tick {{ event.tick ?? '—' }}</span>
+              <CursorTick :tick="event.tick" :cursor-tick="cursorTick"
+                @select-tick="emit('select-tick', $event)" />
               <span>{{ labelCase(event.rawKind) }}</span>
               <span
                 v-if="isMaintenance(event) && event.resultOutcome !== null"
@@ -612,6 +627,14 @@ h3 {
   background: rgba(8, 15, 26, 0.45);
   border: 1px solid var(--line-soft);
   border-radius: var(--radius-sm);
+}
+
+/* A receipt or event recorded at the shared cursor; CursorTick also renders the
+   visible "at cursor" text, so this outline is never the only signal. */
+.row[data-cursor='true'],
+.events > li[data-cursor='true'] {
+  outline: 1px solid var(--teal-400);
+  outline-offset: 2px;
 }
 
 .row__toggle {

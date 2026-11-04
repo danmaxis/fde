@@ -33,11 +33,30 @@ async function render(
   world: unknown = load('fde15Fixture.json').world,
   events: readonly unknown[] = load('fde15Fixture.json').events,
   quantityScale = 1_000,
+  cursorTick: number | null = null,
 ): Promise<string> {
   const app = createSSRApp({
-    render: () => h(EconomyPanel, { world, events, quantityScale }),
+    render: () => h(EconomyPanel, { world, events, quantityScale, cursorTick }),
   })
   return renderToString(app)
+}
+
+const cursorWorld = {
+  economy: {
+    accounts: {
+      '1': { id: 1, owner: { kind: 'organization', id: 1 }, balances: {}, location: null },
+    },
+    ledger: [
+      { id: 7, tick: 3, movement: 'source', operation: 'production', cause: 'test', quantity: 1_000, resource: 1, from: null, to: 1 },
+      { id: 8, tick: null, movement: 'source', operation: 'production', cause: 'test', quantity: 1_000, resource: 1, from: null, to: 1 },
+    ],
+    catalogue: {},
+    contracts: {},
+    reservations: {},
+    shipments: [],
+    recipes: {},
+    contract_events: [],
+  },
 }
 
 describe('EconomyPanel accounts', () => {
@@ -269,5 +288,24 @@ describe('EconomyPanel unknown states', () => {
     const html = await render(world, fixture.events)
     expect(html).toContain('records no economy')
     expect(html).toContain('unknown, not empty')
+  })
+})
+
+describe('EconomyPanel tick cursor', () => {
+  it('marks the ledger row recorded at the cursor with visible text and an outline', async () => {
+    const html = await render(cursorWorld, [], 1_000, 3)
+    expect(html).toContain('data-ledger-row="7"')
+    expect(html).toContain('data-cursor="true"')
+    expect(html).toContain('at cursor')
+    // The tick label itself is a button that sets the shared cursor.
+    expect(html).toContain('>tick 3<')
+    expect(html).toMatch(/<button[^>]*class="tick-button"[^>]*>tick 3<\/button>/)
+  })
+
+  it('never marks a record whose tick is unknown, and labels it tick unknown', async () => {
+    const html = await render(cursorWorld, [], 1_000, 0)
+    expect(html).toContain('tick unknown')
+    expect(html).not.toContain('data-cursor="true"')
+    expect(html).not.toContain('at cursor')
   })
 })
