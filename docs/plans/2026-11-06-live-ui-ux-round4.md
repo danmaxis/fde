@@ -112,3 +112,50 @@ result section).
   - A: Economy, Institutions and Debug;
   - B: every replay tab.
 - A: the Debug tab height before and after.
+
+## Round 4 result (2026-11-06)
+
+Both parts merged into `g07-integration`:
+- **B, `ux-replay-shell`.** Merged `cc6ce91`; worker commits `6e1fec2`, `e4c415c` and
+  `001888c`. Report: `docs/handoffs/2026-11-06-worker-ux-replay-shell.md`.
+  - The replay viewer has a sticky top bar (tick, frame, slider, Previous, Next and
+    Replay) and five tabs.
+  - `#tab=<slug>&frame=<n>` lives in the URL hash, with `1`–`5` shortcuts.
+  - Theme tokens only. New `ReplayTabs.vue` and `ReplayTopBar.vue`; `LiveTabs` is
+    untouched.
+  - `smoke:replay` (static server) passed 7 of 7 worker runs.
+- **A, `ux-theme-debug`.** Merged `0410989`; worker commit `060f2db`. Report:
+  `docs/handoffs/2026-11-06-worker-ux-theme-debug.md`.
+  - Six opaque surface tokens, and map colours moved to `--map-*` tokens.
+  - A real contrast defect fixed: light `--ink-muted` measured 3.94:1 on sunken
+    surfaces and now measures at least 5.39:1, with the threshold unchanged.
+  - `theme.test.ts` adds the raw-colour guard and the WCAG AA token checks.
+  - Debug dumps collapse into `RawDump.vue` with counts, bytes and Copy. **The Debug
+    tab at tick 12 and 1440 px went from 13 069 px to 912 px.**
+  - "Only records at cursor" (`onlyAtCursor=1` in the hash) filters before pagination
+    on Economy, Institutions and Events, and reports how many unknown-tick records it
+    hides.
+  - The smokes gained `openGroup('Host commands')` steps and a cursor-filter step;
+    nothing was removed.
+
+Coordinator review found no defects. The removed test lines are render-helper
+signatures only.
+
+`e4d84d0`: the coordinator removed the part-B exclusion from the theme guard, so it now
+covers every component. A planted `rgba()` in `ReplayTabs.vue` made it fail, and it
+passed again once the file was restored.
+
+Verification on `g07-integration` at `e4d84d0`:
+- `npm test`: 42 files, 595 passed.
+- Typecheck and build: clean.
+- `smoke:live`, `smoke:fde15`, `smoke:connected`, `smoke:daily-life`, `smoke:shell`
+  and `smoke:map-inert`: all exit 0.
+- `smoke:replay`: 2 of 2 runs pass.
+- `crates/` is unchanged.
+
+Open items:
+- the data contracts from rounds 1–3 still stand: calendar, stock series, tuning
+  presets, per-tile terrain, local movement coordinates and per-person history;
+- map pan, and keyboard focus for individual markers and tiles;
+- `[` and `]` move only within the returned event window;
+- the replay viewer has no tick cursor or space/period shortcuts.
