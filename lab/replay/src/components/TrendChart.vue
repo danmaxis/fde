@@ -204,7 +204,7 @@ figcaption {
 .chart__empty {
   font-size: 0.8rem;
   color: var(--amber-300);
-  border: 1px dashed rgba(247, 192, 92, 0.35);
+  border: 1px dashed var(--amber-400);
   border-radius: var(--radius-sm);
   padding: 0.5rem 0.6rem;
 }

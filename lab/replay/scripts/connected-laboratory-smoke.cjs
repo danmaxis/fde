@@ -23,7 +23,7 @@ const path = require('node:path')
 const { spawn, spawnSync } = require('node:child_process')
 const { setTimeout: delay } = require('node:timers/promises')
 const { chromium } = require('playwright-core')
-const { openTab } = require('./tab-nav.cjs')
+const { openGroup, openTab } = require('./tab-nav.cjs')
 
 const SEED = 1517
 const POPULATION = 8
@@ -146,6 +146,8 @@ async function main() {
     await page.locator('#panel-debug').waitFor({ state: 'visible' })
     await page.getByRole('button', { name: /Runtime options/ }).click()
     await page.getByLabel('Reset seed (0–4294967295)').waitFor({ state: 'visible' })
+    // The host-command controls live behind their own Debug disclosure now.
+    await openGroup(page, 'Host commands')
 
     const institutions = page.locator('section[aria-labelledby="institutions-heading"]')
     const economy = page.locator('section[aria-labelledby="economy-heading"]')
@@ -242,6 +244,7 @@ async function main() {
     }
     // Host command fields live on the Debug tab; open it once before using them.
     await openTab(page, 'Debug')
+    await openGroup(page, 'Host commands')
     const queueRoute = async (json) => {
       const count = (await commandStates()).length
       await setField(page.getByLabel('Route observation (JSON)'), json)
@@ -462,6 +465,7 @@ async function main() {
     // Queue one justice input through the raw box; wait until the UI shows it accepted.
     const queueJustice = async (id, command, observedAt) => {
       await openTab(page, 'Debug')
+      await openGroup(page, 'Host commands')
       const count = (await commandStates()).length
       const input = { input_id: id, observed_at: observedAt ?? await nextTick(), source: 'host',
         proof: `confirmed:${id}`, command }
@@ -528,6 +532,7 @@ async function main() {
     const resupplyTick = await nextTick()
     const preResupplyCount = (await commandStates()).length
     await openTab(page, 'Debug')
+    await openGroup(page, 'Host commands')
     await setField(page.getByLabel('Status person'), '1', true)
     const released = await press(page.getByRole('button', { name: 'Queue release', exact: true }), '/command')
     assert.equal(JSON.parse(released.body).payload.observation.change, 'released')
@@ -536,6 +541,7 @@ async function main() {
     await ready()
     const resupply = async (resource, amount, cause) => {
       await openTab(page, 'Debug')
+      await openGroup(page, 'Host commands')
       await setField(page.getByLabel('Resupply account (ID)'), String(generatorAccount.id))
       await setField(page.getByLabel('Resupply resource (ID)'), String(resource))
       await setField(page.getByLabel('Resupply amount (whole units)'), amount)

@@ -71,6 +71,17 @@ describe('view hash routing', () => {
     expect(parseViewHash('#tab=events&tick=99999999999999999999').tick).toBeNull()
   })
 
+  it('round-trips the only-at-cursor filter through the same hash', () => {
+    const hash = viewHash({ tab: 'economy', person: null, tick: 12, onlyAtCursor: true })
+    expect(hash).toBe('#tab=economy&tick=12&onlyAtCursor=1')
+    expect(parseViewHash(hash).onlyAtCursor).toBe(true)
+    expect(parseViewHash(hash).tick).toBe(12)
+    // Off (or absent) stays out of the hash, so existing links are unchanged.
+    expect(viewHash({ tab: 'economy', person: null, tick: 12 })).toBe('#tab=economy&tick=12')
+    expect(parseViewHash('#tab=economy&onlyAtCursor=0').onlyAtCursor).toBeUndefined()
+    expect(parseViewHash('#tab=economy&onlyAtCursor=yes').onlyAtCursor).toBeUndefined()
+  })
+
   it('ignores unrelated hash parameters', () => {
     expect(parseViewHash('#tab=map&zoom=3&person=2').tab).toBe('map')
     expect(parseViewHash('#tab=map&zoom=3&person=2').person).toBe(2)

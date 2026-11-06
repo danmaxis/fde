@@ -130,10 +130,28 @@ async function main() {
     await page.keyboard.press('Enter')
     await page.waitForFunction(() => location.hash === '#tab=events')
 
+    // The "Only records at cursor" filter is hash state and cannot outlive the
+    // cursor: clearing the cursor turns it off and returns every record.
+    const postsBeforeFilter = posts.length
+    await page.goto(`${origin}/?mode=live#tab=economy&tick=12&onlyAtCursor=1`)
+    await page.waitForFunction(() => document.querySelector('[role=tablist]') !== null)
+    await delay(600)
+    const cursorFilter = page.locator('#panel-economy')
+      .getByLabel('Only records at cursor', { exact: true })
+    assert.equal(await cursorFilter.isChecked(), true, 'the hash restores the cursor filter')
+    await page.getByRole('button', { name: 'Clear cursor', exact: true }).click()
+    await eventually(() => page.evaluate(() => location.hash),
+      (value) => value.startsWith('#tab=economy') && !value.includes('onlyAtCursor'),
+      'clearing the cursor clears the filter')
+    assert.equal(await cursorFilter.isChecked(), false, 'clearing the cursor turns the filter off')
+    assert.equal(await cursorFilter.isDisabled(), true, 'the filter is unusable without a cursor')
+    assert.equal(posts.length, postsBeforeFilter, 'the filter never submits a command')
+
     assert.deepEqual(pageErrors, [])
     console.log(JSON.stringify({ status: 'PASS', tabs: TABS.length, deep_link: true,
       ignored_in_field: true, space_toggle: true, period_step: true,
-      modified_key_ignored: true, navigation_mutations: 0, page_errors: pageErrors }))
+      modified_key_ignored: true, cursor_filter: true, navigation_mutations: 0,
+      page_errors: pageErrors }))
   } finally {
     if (browser) await browser.close()
     if (server.exitCode === null) server.kill('SIGTERM')

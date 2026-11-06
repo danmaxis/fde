@@ -2,6 +2,8 @@
 import { computed } from 'vue'
 
 import { metricText, type BrowserProfile, type ProfileSnapshot } from '../model/live'
+import { dumpBytes } from '../model/rawDump'
+import RawDump from './RawDump.vue'
 
 const props = defineProps<{
   profile: ProfileSnapshot
@@ -24,6 +26,14 @@ const local = computed(() => {
       mean: samples.length ? samples.reduce((total, sample) => total + sample.milliseconds, 0) / samples.length : null }
   })
 })
+const engineDump = computed(() => JSON.stringify(
+  { diagnostics: props.profile.diagnostics, samples: props.profile.samples }, null, 2,
+))
+const engineBytes = computed(() => dumpBytes(engineDump.value))
+const transportDump = computed(() => JSON.stringify(
+  { diagnostics: props.transportProfile?.diagnostics, samples: props.transportProfile?.samples }, null, 2,
+))
+const transportBytes = computed(() => dumpBytes(transportDump.value))
 const ms = (ns: number) => (ns / 1_000_000).toFixed(6)
 </script>
 
@@ -61,9 +71,10 @@ const ms = (ns: number) => (ns / 1_000_000).toFixed(6)
     <p>CPU cumulative: {{ metricText(profile.process?.cpu_ticks, 'OS ticks') }}. No percent or seconds conversion.</p>
     <p>Resident memory: {{ metricText(profile.process?.rss_bytes, 'bytes') }}.</p>
     <p v-if="!profile.process_metrics">Process collection is not configured; any retained reading is not refreshed.</p>
-    <details><summary>Engine diagnostics and retained tick history</summary>
-      <pre>{{ JSON.stringify({ diagnostics: profile.diagnostics, samples: profile.samples }, null, 2) }}</pre>
-    </details>
+    <RawDump name="Engine diagnostics and retained tick history"
+      :records="profile.samples.length" :bytes="engineBytes" :text="engineDump" unit="sample">
+      <pre>{{ engineDump }}</pre>
+    </RawDump>
     <h3>Server snapshot / JSON encoding · separate transport diagnostics</h3>
     <p>Snapshot creation and JSON encoding only, not network delivery or browser fetch time. Durations are inclusive wall nanoseconds converted to milliseconds; work counts are serialized bytes.</p>
     <p>One-response-delayed, prior-completed window: this response's own encoding is not included until a later response.</p>
@@ -85,9 +96,12 @@ const ms = (ns: number) => (ns / 1_000_000).toFixed(6)
         </table>
       </div>
       <p v-if="!transportProfile.retained">No completed server transport samples recorded in this window.</p>
-      <details><summary>Server transport diagnostics and retained samples (work_items in serialized bytes)</summary>
-        <pre>{{ JSON.stringify({ diagnostics: transportProfile.diagnostics, samples: transportProfile.samples }, null, 2) }}</pre>
-      </details>
+      <RawDump name="Server transport diagnostics and retained samples"
+        :records="transportProfile.samples.length" :bytes="transportBytes" :text="transportDump"
+        unit="sample">
+        <p>Work items are serialized bytes.</p>
+        <pre>{{ transportDump }}</pre>
+      </RawDump>
     </template>
     <p v-else>Unavailable — this server snapshot does not provide transport_profiler. Server snapshot/encoding cost is unknown, not zero.</p>
     <h3>Browser-only local window · {{ browser.enabled ? 'enabled' : 'disabled; retained readings stale' }}</h3>

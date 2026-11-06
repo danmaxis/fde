@@ -4,6 +4,8 @@ import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } fr
 import { boundedInteger, isRecord } from '../model/live'
 import { LiveClient, type Action, type StreamLike } from '../model/liveClient'
 import ProfilerPanel from './ProfilerPanel.vue'
+import RawDump from './RawDump.vue'
+import { dumpBytes } from '../model/rawDump'
 import { pageCollection } from '../model/pagination'
 import LabTileMap from './LabTileMap.vue'
 import { parseTileWorld } from '../model/tileWorld'
@@ -18,6 +20,7 @@ import type { ScheduledWorkEventView } from '../model/projections'
 import LiveTopBar from './LiveTopBar.vue'
 import LiveTabs from './LiveTabs.vue'
 import LiveRuntimeMenu from './LiveRuntimeMenu.vue'
+import CursorFilterToggle from './CursorFilterToggle.vue'
 import OverviewTab from './OverviewTab.vue'
 import PeopleTab from './PeopleTab.vue'
 import EconomyTab from './EconomyTab.vue'
@@ -92,6 +95,16 @@ const hostPeople = computed(() => {
 const sections = computed(() => Object.keys(view.value.snapshot?.world ?? {}))
 const inspected = computed(() => view.value.snapshot?.world[section.value])
 const inspectedPage = computed(() => pageCollection(inspected.value, page.value))
+/**
+ * The Debug tab's collapsed dumps state their own size. The byte count is the
+ * UTF-8 length of the exact text the disclosure renders and copies, so it never
+ * drifts from what is on screen, and an absent section is empty (0 bytes), not
+ * an invented size.
+ */
+const worldDump = computed(() => (inspected.value === undefined ? '' : JSON.stringify(inspected.value, null, 2)))
+const worldDumpBytes = computed(() => dumpBytes(worldDump.value))
+const eventsDump = computed(() => JSON.stringify(view.value.snapshot?.events ?? [], null, 2))
+const eventsDumpBytes = computed(() => dumpBytes(eventsDump.value))
 const tileMap = computed(() => {
   const raw = view.value.snapshot?.scenario.map
   if (raw === undefined || raw === null) return { map: undefined, error: undefined }
@@ -124,6 +137,14 @@ const tab = ref<LiveTab>(initialView.tab)
 /** One shared selection: a person or a tile, never both, mirrored in the hash. */
 const selection = ref<MapSelection>({ person: initialView.person, tile: initialView.tile ?? null })
 const cursorTick = ref<number | null>(initialView.tick)
+/**
+ * "Only records at cursor" for Economy, Institutions and Events. It lives in the
+ * URL hash like the tab and the cursor, and it can only be on while a cursor is
+ * set: clearing the cursor turns it off, so a stale filter can never hide rows
+ * the operator cannot explain.
+ */
+const onlyAtCursor = ref(initialView.onlyAtCursor === true && initialView.tick !== null)
+watch(cursorTick, (tick) => { if (tick === null) onlyAtCursor.value = false })
 /** Ticks with a recorded event in the snapshot's window; `[`/`]` use these. */
 const cursorTicks = computed(() => recordedTicks(view.value.snapshot?.events ?? []))
 /** Per-tab counts, so the cursor's reach is visible without scrolling. */
@@ -135,7 +156,7 @@ const cursorCounts = computed(() => tabCursorCounts(
 
 function syncHash(): void {
   const next = viewHash({ tab: tab.value, person: selection.value.person,
-    tick: cursorTick.value, tile: selection.value.tile })
+    tick: cursorTick.value, tile: selection.value.tile, onlyAtCursor: onlyAtCursor.value })
   if (window.location.hash !== next) window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}${next}`)
 }
 
@@ -155,9 +176,10 @@ function onHashChange(): void {
   tab.value = parsed.tab
   selection.value = { person: parsed.person, tile: parsed.tile ?? null }
   cursorTick.value = parsed.tick
+  onlyAtCursor.value = parsed.onlyAtCursor === true
 }
 
-watch([tab, selection, cursorTick], syncHash)
+watch([tab, selection, cursorTick, onlyAtCursor], syncHash)
 watch(() => selection.value.person, (person) => {
   if (person !== null && tab.value !== 'map' && tab.value !== 'people') tab.value = 'people'
 })
@@ -295,6 +317,9 @@ function exportDiagnostics(): void {
 onMounted(() => {
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('hashchange', onHashChange)
+  // A hash can carry the filter without a cursor (an edited link); the filter is
+  // unusable then, so drop it instead of showing a state the UI cannot honour.
+  if (initialView.onlyAtCursor === true && cursorTick.value === null) syncHash()
   client.start()
 })
 onUnmounted(() => {
@@ -366,11 +391,13 @@ onUnmounted(() => {
           <p v-if="cursorTick !== null" class="cursor-count" role="status">
             {{ cursorCountText(cursorCounts.economy, cursorTick) }}
           </p>
+          <CursorFilterToggle v-model="onlyAtCursor" :cursor="cursorTick" />
           <EconomyTab
             :world="view.snapshot.world"
             :events="view.snapshot.events"
             :quantity-scale="CANONICAL_QUANTITY_SCALE"
             :cursor-tick="cursorTick"
+            :only-at-cursor="onlyAtCursor"
             @select-tick="cursorTick = $event"
             @select-event="focusScheduledEvent"
           />
@@ -382,10 +409,12 @@ onUnmounted(() => {
           <p v-if="cursorTick !== null" class="cursor-count" role="status">
             {{ cursorCountText(cursorCounts.institutions, cursorTick) }}
           </p>
+          <CursorFilterToggle v-model="onlyAtCursor" :cursor="cursorTick" />
           <InstitutionsPanel
             :world="view.snapshot.world"
             :events="view.snapshot.events"
             :cursor-tick="cursorTick"
+            :only-at-cursor="onlyAtCursor"
             @select-tick="cursorTick = $event"
             @select-event="focusScheduledEvent"
           />
@@ -394,6 +423,7 @@ onUnmounted(() => {
             :events="view.snapshot.events"
             :quantity-scale="CANONICAL_QUANTITY_SCALE"
             :cursor-tick="cursorTick"
+            :only-at-cursor="onlyAtCursor"
             @select-tick="cursorTick = $event"
             @select-event="focusScheduledEvent"
           />
@@ -405,7 +435,8 @@ onUnmounted(() => {
           <p v-if="cursorTick !== null" class="cursor-count" role="status">
             {{ cursorCountText(cursorCounts.events, cursorTick) }}
           </p>
-          <EventsTab :model="eventsView" :cursor-tick="cursorTick"
+          <CursorFilterToggle v-model="onlyAtCursor" :cursor="cursorTick" />
+          <EventsTab :model="eventsView" :cursor-tick="cursorTick" :only-at-cursor="onlyAtCursor"
             @select-tick="cursorTick = $event" @select-entities="selectEventEntities" />
         </section>
 
@@ -436,21 +467,33 @@ onUnmounted(() => {
             @confirm="act('reset', { seed: integerInput(seed), population: integerInput(population), ...(isLabKind(resetKind) ? { kind: resetKind } : {}) })"
           />
 
-          <TuningTab :can-control="view.canControl" :tuning="view.snapshot.tuning"
-            :commands="hostCommands" :error="tuningError" @submit="submitTuning" />
+          <details class="group">
+            <summary>
+              Scenario tuning · validated revisions
+              <span class="group__hint">Bounded steppers, presets and the audited revision diff</span>
+            </summary>
+            <TuningTab :can-control="view.canControl" :tuning="view.snapshot.tuning"
+              :commands="hostCommands" :error="tuningError" @submit="submitTuning" />
+          </details>
 
-          <HostControls
-            :can-control="view.canControl"
-            :tick="view.snapshot.tick"
-            :quantity-scale="CANONICAL_QUANTITY_SCALE"
-            :people="hostPeople"
-            :commands="hostCommands"
-            :error="hostError"
-            @submit="submitHost"
-          />
+          <details class="group">
+            <summary>
+              Host commands · audited requests
+              <span class="group__hint">Resupply, status, justice, routes, travel and contracts</span>
+            </summary>
+            <HostControls
+              :can-control="view.canControl"
+              :tick="view.snapshot.tick"
+              :quantity-scale="CANONICAL_QUANTITY_SCALE"
+              :people="hostPeople"
+              :commands="hostCommands"
+              :error="hostError"
+              @submit="submitHost"
+            />
+          </details>
 
-          <section aria-labelledby="world-title">
-            <h2 id="world-title">Authoritative World · read-only state inspector</h2>
+          <RawDump name="Authoritative World · read-only state inspector"
+            :records="inspectedPage?.total ?? null" :bytes="worldDumpBytes" :text="worldDump">
             <p>Raw serialized fields, integer quantities as recorded (not rescaled). Missing data is unknown, not zero. No inferred patrol potential or invented map.</p>
             <label>World section <select v-model="section"><option v-for="name in sections" :key="name" :value="name">{{ name }}</option></select></label>
             <p v-if="inspected === undefined">Unknown: this World does not include {{ section }}.</p>
@@ -461,21 +504,30 @@ onUnmounted(() => {
               <p v-if="inspectedPage.total === 0">Recorded empty collection.</p>
               <details v-for="[id, value] in inspectedPage.entries" :key="id"><summary>{{ id }}</summary><pre>{{ JSON.stringify(value, null, 2) }}</pre></details>
             </template>
-            <pre v-else>{{ JSON.stringify(inspected, null, 2) }}</pre>
-          </section>
+            <pre v-else>{{ worldDump }}</pre>
+          </RawDump>
 
-          <section aria-labelledby="raw-events-title">
-            <h2 id="raw-events-title">Raw recorded events</h2>
+          <RawDump name="Raw recorded events" :records="view.snapshot.events.length"
+            :bytes="eventsDumpBytes" :text="eventsDump">
             <p>Only server-provided records. Inputs, effects, causes and rules are shown exactly when present; no retrospective explanation is fabricated.</p>
             <label>Filter recorded JSON (person, tick, rule or cause ID) <input v-model="eventFilter" type="search"></label>
             <p>{{ events.length }} matching / {{ view.snapshot.events.length }} returned events. This view does not claim the server window is complete history.</p>
             <details v-for="(event, index) in events" :key="index"><summary>Recorded event {{ index + 1 }}</summary><pre>{{ JSON.stringify(event, null, 2) }}</pre></details>
-          </section>
+          </RawDump>
 
-          <ProfilerPanel :profile="view.snapshot.profiler" :browser="client.browser" :revision="revision"
-            :transport-profile="view.snapshot.transport_profiler"
-            :disabled="!view.canControl" @toggle="act('profiler', { enabled: $event })"
-            @reset="act('profiler/reset')" @export="exportDiagnostics" />
+          <details class="group">
+            <summary>
+              Optional profiler · noncanonical diagnostics
+              <span class="group__hint">
+                {{ view.snapshot.profiler.retained }} retained engine sample(s);
+                collection {{ view.snapshot.profiler.enabled ? 'enabled' : 'disabled' }}
+              </span>
+            </summary>
+            <ProfilerPanel :profile="view.snapshot.profiler" :browser="client.browser" :revision="revision"
+              :transport-profile="view.snapshot.transport_profiler"
+              :disabled="!view.canControl" @toggle="act('profiler', { enabled: $event })"
+              @reset="act('profiler/reset')" @export="exportDiagnostics" />
+          </details>
         </section>
       </main>
     </template>
@@ -504,7 +556,26 @@ onUnmounted(() => {
 .error { padding: 0.8rem; border: 1px solid var(--amber-400); color: var(--amber-300); }
 .reconnect { justify-self: start; }
 pre { max-height: 30rem; overflow: auto; font-size: 0.8rem; }
-details { border-top: 1px solid var(--line); padding-top: 0.5rem; }
+/* A Debug group and a raw dump are disclosures: collapsed by default, so the
+   tab offers its controls and dumps instead of rendering them all at once. */
+.group {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-panel);
+  padding: 0.45rem 0.65rem;
+  min-width: 0;
+}
+.group > summary {
+  cursor: pointer;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.35rem 0.7rem;
+  font-weight: 620;
+  list-style-position: inside;
+}
+.group__hint { font-weight: 400; font-size: 0.74rem; color: var(--ink-muted); }
+details:not(.group, .dump) { border-top: 1px solid var(--line); padding-top: 0.5rem; }
 .live :deep(button), input, select { color: var(--ink); background: var(--navy-750); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 0.4rem 0.6rem; font: inherit; }
 .live :deep(button) { cursor: pointer; }
 .live :deep(button:disabled), input:disabled { cursor: not-allowed; opacity: 0.5; }

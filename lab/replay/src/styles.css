@@ -52,6 +52,38 @@
   --state-stale: #7aa2f7;
   --state-stale-line: #3c5c9a;
 
+  /* Surfaces. Panels name the layer they sit on instead of hard-coding a
+     translucent wash that only reads on the dark ground. Every ink token is at
+     least 4.5:1 on each of these in both themes (src/components/theme.test.ts). */
+  --surface-page: #080f1a;
+  --surface-panel: #101c2d;
+  --surface-raised: #142235;
+  --surface-sunken: #0a1220;
+  --surface-inset: #060c15;
+  --surface-overlay: #1a2c43;
+
+  /* Map canvas palette. LabTileMap resolves these at mount: a Phaser canvas
+     cannot read CSS variables, so the same tokens are read in script. Terrain
+     stays the same categorical six in both themes; the ground, labels and
+     marker strokes follow the theme. */
+  --map-ground: #101c2d;
+  --map-tile-grid: #ffffff20;
+  --map-terrain-plain: #7c9b64;
+  --map-terrain-forest: #385e46;
+  --map-terrain-mountain: #898b92;
+  --map-terrain-river: #356d98;
+  --map-terrain-rural: #b7a46e;
+  --map-terrain-urban: #787984;
+  --map-facility: #ddd4ba;
+  --map-facility-stroke: #273345;
+  --map-label-ink: #ffffff;
+  --map-label-ground: #101c2d;
+  --map-marker-independent: #eeeeee;
+  --map-marker-unknown: #aaaaaa;
+  --map-marker-dead: #e2635f;
+  --map-marker-stroke: #101c2d;
+  --map-selection: #ffffff;
+
   /* Body ground glow, so the light theme is not a dark-page leftover. */
   --ground-glow-1: #14263c;
   --ground-glow-2: #102431;
@@ -74,7 +106,7 @@
     --line-soft: #dde5ef;
     --ink: #14202e;
     --ink-soft: #3a4b5e;
-    --ink-muted: #61748a;
+    --ink-muted: #4a5c72;
     --teal-300: #17695f;
     --teal-400: #12867a;
     --teal-500: #0e6d63;
@@ -102,6 +134,29 @@
     --state-blocked-line: #b28ad4;
     --state-stale: #2f5fbf;
     --state-stale-line: #8aa8dd;
+    --surface-page: #f4f7fb;
+    --surface-panel: #f7f9fc;
+    --surface-raised: #ffffff;
+    --surface-sunken: #e9eef6;
+    --surface-inset: #dde5ef;
+    --surface-overlay: #ffffff;
+    --map-ground: #f7f9fc;
+    --map-tile-grid: #14202e1a;
+    --map-terrain-plain: #7c9b64;
+    --map-terrain-forest: #385e46;
+    --map-terrain-mountain: #898b92;
+    --map-terrain-river: #356d98;
+    --map-terrain-rural: #b7a46e;
+    --map-terrain-urban: #787984;
+    --map-facility: #a3741f;
+    --map-facility-stroke: #4a5c72;
+    --map-label-ink: #14202e;
+    --map-label-ground: #f7f9fc;
+    --map-marker-independent: #5a6b80;
+    --map-marker-unknown: #8a9bb0;
+    --map-marker-dead: #c2403b;
+    --map-marker-stroke: #ffffff;
+    --map-selection: #14202e;
     --ground-glow-1: #e4edf9;
     --ground-glow-2: #eaf1fb;
   }
@@ -118,7 +173,7 @@
   --line-soft: #dde5ef;
   --ink: #14202e;
   --ink-soft: #3a4b5e;
-  --ink-muted: #61748a;
+  --ink-muted: #4a5c72;
   --teal-300: #17695f;
   --teal-400: #12867a;
   --teal-500: #0e6d63;
@@ -146,6 +201,29 @@
   --state-blocked-line: #b28ad4;
   --state-stale: #2f5fbf;
   --state-stale-line: #8aa8dd;
+  --surface-page: #f4f7fb;
+  --surface-panel: #f7f9fc;
+  --surface-raised: #ffffff;
+  --surface-sunken: #e9eef6;
+  --surface-inset: #dde5ef;
+  --surface-overlay: #ffffff;
+  --map-ground: #f7f9fc;
+  --map-tile-grid: #14202e1a;
+  --map-terrain-plain: #7c9b64;
+  --map-terrain-forest: #385e46;
+  --map-terrain-mountain: #898b92;
+  --map-terrain-river: #356d98;
+  --map-terrain-rural: #b7a46e;
+  --map-terrain-urban: #787984;
+  --map-facility: #a3741f;
+  --map-facility-stroke: #4a5c72;
+  --map-label-ink: #14202e;
+  --map-label-ground: #f7f9fc;
+  --map-marker-independent: #5a6b80;
+  --map-marker-unknown: #8a9bb0;
+  --map-marker-dead: #c2403b;
+  --map-marker-stroke: #ffffff;
+  --map-selection: #14202e;
   --ground-glow-1: #e4edf9;
   --ground-glow-2: #eaf1fb;
 }

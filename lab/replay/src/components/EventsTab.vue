@@ -9,6 +9,7 @@
 import { computed, ref } from 'vue'
 
 import StateChip from './StateChip.vue'
+import { filterAtCursor, hiddenUnknownText } from '../model/tickCursor'
 import {
   CAUSAL_MAX_DEPTH,
   EMPTY_FILTERS,
@@ -25,6 +26,8 @@ const props = defineProps<{
     people: readonly { readonly id: number, readonly label: string }[]
   }
   cursorTick: number | null
+  /** "Only records at cursor": hide timeline rows recorded at another tick. */
+  onlyAtCursor?: boolean
 }>()
 const emit = defineEmits<{
   'select-tick': [tick: number | null]
@@ -35,6 +38,16 @@ const filters = ref<EventFilters>(EMPTY_FILTERS)
 const selectedId = ref<number | null>(null)
 const options = computed(() => readEventFilters(props.model.events))
 const timeline = computed(() => readEventTimeline(props.model.events, filters.value))
+
+/**
+ * The cursor the timeline filters on, or null when the shared switch is off.
+ * It runs on the rows the user's own filters produced, so the two filters
+ * compose instead of one overwriting the other.
+ */
+const filterCursor = computed(() => (props.onlyAtCursor === true ? props.cursorTick : null))
+const filterActive = computed(() => filterCursor.value !== null)
+const cursorRows = computed(() =>
+  filterAtCursor(timeline.value.rows, (row) => row.tick, filterCursor.value))
 const chain = computed(() => (selectedId.value === null
   ? null
   : walkCausalChain(props.model.events, selectedId.value)))
@@ -105,6 +118,10 @@ const activeCount = computed(() => filters.value.kinds.length + filters.value.ru
       window, not complete history; an empty result is a recorded none, not a claim that nothing
       happened.
     </p>
+    <p v-if="filterActive" class="filter-note" role="status">
+      Showing events recorded at tick {{ cursorTick }}.
+      {{ hiddenUnknownText(cursorRows.hiddenUnknown) }}.
+    </p>
 
     <section class="filters" aria-labelledby="event-filters-heading">
       <h2 id="event-filters-heading">Filters</h2>
@@ -160,10 +177,14 @@ const activeCount = computed(() => filters.value.kinds.length + filters.value.ru
     <p v-else-if="timeline.rows.length === 0" class="unknown-note" role="status">
       No event in the returned window matches these filters (recorded none).
     </p>
+    <p v-else-if="filterActive && cursorRows.rows.length === 0" class="unknown-note" role="status">
+      No event is recorded at tick {{ cursorTick }}; the filter hides the other ticks.
+      {{ timeline.rows.length }} returned event(s) match the filters in total.
+    </p>
 
     <div class="events__body">
       <ol class="timeline" aria-label="Event timeline">
-        <li v-for="row in timeline.rows" :key="row.id" :data-event="row.id"
+        <li v-for="row in cursorRows.rows" :key="row.id" :data-event="row.id"
           :data-selected="row.id === selectedId" :data-cursor="row.tick === cursorTick">
           <button type="button" class="timeline__row" @click="select(row.id, row.tick)">
             <span class="timeline__tick mono">t{{ row.tick ?? '?' }}</span>
@@ -243,6 +264,9 @@ const activeCount = computed(() => filters.value.kinds.length + filters.value.ru
 <style scoped>
 .events { display: grid; gap: 0.7rem; min-width: 0; }
 .events__hint { font-size: 0.78rem; color: var(--ink-muted); }
+/* The "Only records at cursor" state is visible text, not a silent filter. */
+.filter-note { font-size: 0.76rem; color: var(--ink-soft); border-left: 2px solid var(--teal-400);
+  padding-left: 0.5rem; }
 .unknown-note { font-size: 0.8rem; color: var(--state-unknown); border-left: 2px solid var(--state-unknown-line); padding-left: 0.5rem; }
 .filters { display: grid; gap: 0.5rem; padding: 0.6rem; border: 1px solid var(--line); border-radius: var(--radius); }
 h2 { font-size: 0.8rem; letter-spacing: 0.12em; text-transform: uppercase; color: var(--teal-300); }

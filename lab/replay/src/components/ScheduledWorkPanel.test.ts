@@ -90,3 +90,48 @@ describe('ScheduledWorkPanel tick cursor', () => {
     expect(html).toMatch(/<button[^>]*class="tick-button"[^>]*>tick 1<\/button>/)
   })
 })
+
+describe('ScheduledWorkPanel only-at-cursor filter', () => {
+  const fixture = loadFixture()
+
+  async function renderFiltered(
+    events: readonly unknown[],
+    cursorTick: number | null,
+    onlyAtCursor: boolean,
+  ): Promise<string> {
+    const app = createSSRApp({
+      render: () => h(ScheduledWorkPanel, {
+        world: fixture.world,
+        events,
+        quantityScale: 1_000,
+        cursorTick,
+        onlyAtCursor,
+      }),
+    })
+    return renderToString(app)
+  }
+
+  it('hides receipts and events recorded at another tick', async () => {
+    const html = await renderFiltered(fixture.events, 1, true)
+    // Every rendered row is at the cursor, so no tick control says "not at cursor".
+    expect(html).toContain('data-cursor="true"')
+    expect(html).not.toContain('data-cursor="false"')
+    expect(html).toContain('Showing receipts and events recorded at tick 1')
+  })
+
+  it('keeps every recorded row while the filter is off', async () => {
+    const html = await renderFiltered(fixture.events, 1, false)
+    expect(html).toContain('data-cursor="false"')
+    expect(html).not.toContain('with unknown tick hidden')
+  })
+
+  it('reports records whose tick the snapshot does not record', async () => {
+    const events = [
+      ...fixture.events,
+      { id: 900, tick: null, kind: 'production_completed', rule_id: 'world.production.v1',
+        message: 'production with no recorded tick', inputs: {} },
+    ]
+    const html = await renderFiltered(events, 1, true)
+    expect(html).toContain('1 record with unknown tick hidden')
+  })
+})

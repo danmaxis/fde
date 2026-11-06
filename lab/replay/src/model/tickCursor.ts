@@ -249,3 +249,72 @@ export function tabCursorCounts(
 export function countKnownTicks(values: readonly unknown[], cursor: number | null): number {
   return countAtCursor(values.map((value) => knownTick(value)), cursor)
 }
+
+/**
+ * The result of "Only records at cursor" on one list: the rows that stay, and
+ * what the filter removed. `hiddenUnknown` counts rows whose tick the snapshot
+ * does not record (the tab reports them instead of hiding them silently);
+ * `hiddenElsewhere` counts rows recorded at another tick. Either way a null
+ * cursor means the filter is off and nothing is hidden.
+ */
+export interface CursorRecordFilter<T> {
+  readonly rows: readonly T[]
+  readonly active: boolean
+  readonly hiddenUnknown: number
+  readonly hiddenElsewhere: number
+}
+
+function inactive<T>(records: readonly T[]): CursorRecordFilter<T> {
+  return { rows: [...records], active: false, hiddenUnknown: 0, hiddenElsewhere: 0 }
+}
+
+/**
+ * Filter tick-stamped rows to the cursor. Callers apply this before pagination,
+ * so page one is the first page *of the filtered set*, not of the whole list.
+ */
+export function filterAtCursor<T>(
+  records: readonly T[],
+  tickOf: (record: T) => number | null,
+  cursor: number | null,
+): CursorRecordFilter<T> {
+  if (cursor === null) return inactive(records)
+  const rows: T[] = []
+  let hiddenUnknown = 0
+  let hiddenElsewhere = 0
+  for (const record of records) {
+    const tick = tickOf(record)
+    if (tick === null) hiddenUnknown += 1
+    else if (tick === cursor) rows.push(record)
+    else hiddenElsewhere += 1
+  }
+  return { rows, active: true, hiddenUnknown, hiddenElsewhere }
+}
+
+/**
+ * Filter records that carry several recorded ticks (an order has issued,
+ * expiry and execution ticks; an assignment has start and end). A record stays
+ * when any of its ticks is the cursor, and counts as unknown only when it
+ * records no tick at all.
+ */
+export function filterRecordsAtCursor<T>(
+  records: readonly T[],
+  ticksOf: (record: T) => readonly (number | null)[],
+  cursor: number | null,
+): CursorRecordFilter<T> {
+  if (cursor === null) return inactive(records)
+  const rows: T[] = []
+  let hiddenUnknown = 0
+  let hiddenElsewhere = 0
+  for (const record of records) {
+    const ticks = ticksOf(record)
+    if (ticks.some((tick) => isAtCursor(tick, cursor))) rows.push(record)
+    else if (ticks.every((tick) => tick === null)) hiddenUnknown += 1
+    else hiddenElsewhere += 1
+  }
+  return { rows, active: true, hiddenUnknown, hiddenElsewhere }
+}
+
+/** The visible sentence a filtered tab shows, e.g. `3 records with unknown tick hidden`. */
+export function hiddenUnknownText(count: number): string {
+  return `${count} record${count === 1 ? '' : 's'} with unknown tick hidden`
+}
