@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  REPLAY_SHORTCUTS,
   REPLAY_TABS,
   REPLAY_TAB_LABELS,
+  frameIndexAtDifferentTick,
   parseReplayHash,
   replayHash,
   replayTabForKey,
+  resolveReplayAction,
   resolveReplayShortcut,
 } from './replayShell'
 
@@ -76,5 +79,82 @@ describe('resolveReplayShortcut', () => {
     expect(resolveReplayShortcut({ key: ' ' })).toBeNull()
     expect(resolveReplayShortcut({ key: '.' })).toBeNull()
     expect(resolveReplayShortcut({ key: '[' })).toBeNull()
+  })
+})
+
+/**
+ * The playback shortcuts. recorded frames can repeat a tick, so `.` and `,`
+ * move one *frame* while `[` and `]` move to the next frame whose tick
+ * differs; the selected frame's tick is the replay cursor.
+ */
+describe('replay frame stepping by tick', () => {
+  const frames = [{ tick: 0 }, { tick: 0 }, { tick: 10 }, { tick: 10 }, { tick: 20 }]
+
+  it('moves to the next frame whose tick differs', () => {
+    expect(frameIndexAtDifferentTick(frames, 0, 'next')).toBe(2)
+    expect(frameIndexAtDifferentTick(frames, 1, 'next')).toBe(2)
+    expect(frameIndexAtDifferentTick(frames, 2, 'next')).toBe(4)
+  })
+
+  it('moves to the previous frame whose tick differs', () => {
+    expect(frameIndexAtDifferentTick(frames, 4, 'previous')).toBe(3)
+    expect(frameIndexAtDifferentTick(frames, 3, 'previous')).toBe(1)
+    expect(frameIndexAtDifferentTick(frames, 2, 'previous')).toBe(1)
+  })
+
+  it('stays on the frame when no other tick is reachable', () => {
+    expect(frameIndexAtDifferentTick(frames, 4, 'next')).toBe(4)
+    expect(frameIndexAtDifferentTick(frames, 0, 'previous')).toBe(0)
+    expect(frameIndexAtDifferentTick([{ tick: 7 }, { tick: 7 }], 0, 'next')).toBe(0)
+    expect(frameIndexAtDifferentTick([], 0, 'next')).toBe(0)
+    expect(frameIndexAtDifferentTick(frames, 9, 'next')).toBe(9)
+  })
+})
+
+describe('resolveReplayAction', () => {
+  const body = { tagName: 'BODY', isContentEditable: false }
+
+  it('plays and pauses recorded playback on space', () => {
+    expect(resolveReplayAction({ key: ' ', target: body })).toEqual({ kind: 'play' })
+    // A held space must not toggle a second time.
+    expect(resolveReplayAction({ key: ' ', target: body, repeat: true })).toBeNull()
+  })
+
+  it('steps one frame forward on period and back on comma', () => {
+    expect(resolveReplayAction({ key: '.', target: body })).toEqual({ kind: 'frame-step', delta: 1 })
+    expect(resolveReplayAction({ key: ',', target: body })).toEqual({ kind: 'frame-step', delta: -1 })
+  })
+
+  it('moves to a frame with a different tick on the brackets', () => {
+    expect(resolveReplayAction({ key: '[', target: body })).toEqual({ kind: 'tick-step', direction: 'previous' })
+    expect(resolveReplayAction({ key: ']', target: body })).toEqual({ kind: 'tick-step', direction: 'next' })
+  })
+
+  it('keeps the digits as tab switches', () => {
+    expect(resolveReplayAction({ key: '1', target: body })).toEqual({ kind: 'tab', tab: 'overview' })
+    expect(resolveReplayAction({ key: '6', target: body })).toBeNull()
+  })
+
+  it('ignores typing in a field and browser-modified keys', () => {
+    expect(resolveReplayAction({ key: ' ', target: { tagName: 'INPUT' } })).toBeNull()
+    expect(resolveReplayAction({ key: '.', target: { isContentEditable: true } })).toBeNull()
+    expect(resolveReplayAction({ key: ',', target: { tagName: 'TEXTAREA' } })).toBeNull()
+    expect(resolveReplayAction({ key: ']', target: body, ctrlKey: true })).toBeNull()
+    expect(resolveReplayAction({ key: '[', target: body, altKey: true })).toBeNull()
+    expect(resolveReplayAction({ key: ' ', target: body, metaKey: true })).toBeNull()
+  })
+
+  it('leaves keys it has no action for to the browser', () => {
+    expect(resolveReplayAction({ key: 'k', target: body })).toBeNull()
+    expect(resolveReplayAction({ key: 'Escape', target: body })).toBeNull()
+  })
+})
+
+describe('REPLAY_SHORTCUTS', () => {
+  it('lists every key the replay viewer implements', () => {
+    for (const key of ['Space', 'period', 'comma', 'brackets', '1–5', 'frame']) {
+      expect(REPLAY_SHORTCUTS).toContain(key)
+    }
+    expect(REPLAY_SHORTCUTS).not.toContain('1–7')
   })
 })
