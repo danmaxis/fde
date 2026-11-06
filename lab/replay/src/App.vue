@@ -25,9 +25,10 @@ import {
   stepFrameIndex,
 } from './model/projections'
 import {
+  frameIndexAtDifferentTick,
   parseReplayHash,
   replayHash,
-  resolveReplayShortcut,
+  resolveReplayAction,
   type ReplayTab,
 } from './model/replayShell'
 
@@ -46,6 +47,41 @@ const tab = ref<ReplayTab>(parseReplayHash(window.location.hash, 1).tab)
 const frameIndex = ref(0)
 const selectedAccountId = ref<number | null>(null)
 const selectedPersonId = ref<number | null>(null)
+/**
+ * Recorded playback is owned here, not inside the timeline, so the space
+ * shortcut and the Replay button drive exactly one timer. It only walks the
+ * frames the exporter wrote; nothing is fetched or simulated.
+ */
+const playing = ref(false)
+const PLAY_INTERVAL_MS = 1200
+let playTimer: ReturnType<typeof setInterval> | null = null
+
+function stopPlayback(): void {
+  playing.value = false
+  if (playTimer !== null) {
+    clearInterval(playTimer)
+    playTimer = null
+  }
+}
+
+function togglePlayback(): void {
+  if (playing.value) {
+    stopPlayback()
+    return
+  }
+  if (!document.value || !selection.value) return
+  // Restarting from the last frame is an explicit navigation action, not a
+  // simulated play: the frames are already recorded.
+  if (selection.value.isLast) frameIndex.value = 0
+  playing.value = true
+  playTimer = setInterval(() => {
+    if (!document.value || !selection.value || selection.value.isLast) {
+      stopPlayback()
+      return
+    }
+    frameIndex.value = stepFrameIndex(frameIndex.value, 1, document.value.frames.length)
+  }, PLAY_INTERVAL_MS)
+}
 
 async function load(): Promise<void> {
   state.value = { kind: 'loading' }
@@ -165,15 +201,26 @@ function onHashChange(): void {
 }
 
 function onKeydown(event: KeyboardEvent): void {
-  const next = resolveReplayShortcut(
-    event as unknown as Parameters<typeof resolveReplayShortcut>[0],
+  const action = resolveReplayAction(
+    event as unknown as Parameters<typeof resolveReplayAction>[0],
   )
-  if (next === null) return
+  if (action === null) return
   event.preventDefault()
-  selectTab(next)
+  if (action.kind === 'tab') { selectTab(action.tab); return }
+  if (action.kind === 'play') { togglePlayback(); return }
+  if (action.kind === 'frame-step') { stepFrame(action.delta); return }
+  // `[` and `]` move between frames whose ticks differ; the frame's tick is the
+  // replay cursor, and this is presentation only: no request, hash keeps `frame`.
+  if (action.kind === 'tick-step') {
+    if (!document.value) return
+    frameIndex.value = frameIndexAtDifferentTick(document.value.frames, frameIndex.value,
+      action.direction)
+  }
 }
 
 watch([tab, frameIndex], syncHash)
+watch(document, () => stopPlayback())
+watch(() => selection.value?.isLast, (isLast) => { if (isLast === true) stopPlayback() })
 
 onMounted(() => {
   if (liveMode) return
@@ -183,6 +230,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  stopPlayback()
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('hashchange', onHashChange)
 })
@@ -209,8 +257,10 @@ onBeforeUnmount(() => {
       <ReplayTopBar
         :document="document"
         :selection="selection"
+        :playing="playing"
         @select="selectFrameIndex"
         @step="stepFrame"
+        @toggle="togglePlayback"
       />
 
       <ReplayTabs :tab="tab" @select="selectTab" />

@@ -48,6 +48,8 @@ const props = withDefaults(
     cursorTick?: number | null
     /** "Only records at cursor": hide tick-stamped records recorded elsewhere. */
     onlyAtCursor?: boolean
+    /** The returned-window boundary notice, when the cursor predates the window. */
+    cursorNotice?: string | null
     labels?: ReplayLabels
   }>(),
   {
@@ -273,7 +275,10 @@ function followCausalParent(id: number): void {
     <p v-for="note in view.notes" :key="note" class="unknown-note" role="status">{{ note }}</p>
 
     <p v-if="filterActive" class="filter-note" role="status">
-      Showing records recorded at tick {{ cursorTick }}.
+      <template v-if="cursorNotice">
+        {{ cursorNotice }}. This filter can only show records the returned window still carries.
+      </template>
+      <template v-else>Showing records recorded at tick {{ cursorTick }}.</template>
       {{ hiddenUnknownText(hiddenUnknown) }}. Faction, office, person and case rows are current
       state and stay visible.
     </p>

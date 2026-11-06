@@ -38,4 +38,11 @@ describe('CursorFilterToggle', () => {
     const html = await render({ modelValue: false, cursor: 12 })
     expect(html).not.toMatch(/<input[^>]*checked/)
   })
+
+  it('reports the returned-window boundary instead of a filter hint it cannot honour', async () => {
+    const notice = 'Tick 3 is older than the returned event window (oldest 10)'
+    const html = await render({ modelValue: true, cursor: 3, cursorNotice: notice })
+    expect(html).toContain(notice)
+    expect(html).not.toContain('Tick 3 · records with an unknown tick')
+  })
 })

@@ -81,4 +81,12 @@ describe('PersonInspector at the cursor', () => {
     expect(html).toContain('Tick not selected')
     expect(html).not.toContain('Ana decided')
   })
+
+  it('names the oldest returned tick when the cursor predates the event window', async () => {
+    const html = await render(0, personEvents)
+    expect(html).toContain('is older than the returned event window (oldest 2)')
+    // The snapshot carries no older records, so this is unknown, not none.
+    expect(html).not.toContain('recorded none')
+    expect(html).not.toContain('No event involving this person is recorded')
+  })
 })

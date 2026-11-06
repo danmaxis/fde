@@ -1,22 +1,27 @@
 <script setup lang="ts">
 /**
- * Sticky replay top bar: the scenario, the recorded tick and frame, and the
- * playback controls. It mirrors the live shell's top bar and keeps the frame
- * number and tick visible while a long panel scrolls. Presentation only: every
- * control emits an intent the parent applies to the frame index.
+ * Sticky replay top bar: the scenario, the recorded tick and frame, the replay
+ * cursor, the playback controls and the shortcut hint. It mirrors the live
+ * shell's top bar and keeps the frame number and tick visible while a long
+ * panel scrolls. Presentation only: every control emits an intent the parent
+ * applies to the frame index.
  */
 import type { ReplayDocument } from '../model/replay'
 import type { FrameSelection } from '../model/projections'
+import { REPLAY_SHORTCUTS } from '../model/replayShell'
 import ReplayTimeline from './ReplayTimeline.vue'
 
 defineProps<{
   document: ReplayDocument
   selection: FrameSelection
+  /** True while the parent is advancing recorded frames on its timer. */
+  playing?: boolean
 }>()
 
 const emit = defineEmits<{
   (event: 'select', index: number): void
   (event: 'step', delta: number): void
+  (event: 'toggle'): void
 }>()
 </script>
 
@@ -33,17 +38,27 @@ const emit = defineEmits<{
         <span class="topbar__of mono">/ {{ selection.total }}</span>
         <span class="topbar__id mono">{{ selection.frame.id }}</span>
       </p>
+      <!-- The selected frame's recorded tick *is* the replay cursor; it is never
+           a separate value the viewer could disagree with. -->
+      <p class="topbar__cursor" aria-live="polite">
+        <span class="topbar__label" data-role="cursor">Cursor: tick {{ selection.frame.tick }}</span>
+      </p>
       <p class="topbar__transport">
         Read-only playback of recorded frames — no engine runs in the browser.
       </p>
     </div>
 
-    <ReplayTimeline
-      :document="document"
-      :selection="selection"
-      @select="emit('select', $event)"
-      @step="emit('step', $event)"
-    />
+    <div class="topbar__controls">
+      <ReplayTimeline
+        :document="document"
+        :selection="selection"
+        :playing="playing === true"
+        @select="emit('select', $event)"
+        @step="emit('step', $event)"
+        @toggle="emit('toggle')"
+      />
+      <p class="topbar__keys">{{ REPLAY_SHORTCUTS }}</p>
+    </div>
   </header>
 </template>
 
@@ -89,6 +104,12 @@ const emit = defineEmits<{
   color: var(--ink-muted);
 }
 
+.topbar__cursor .topbar__label {
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 0.74rem;
+}
+
 .topbar__of,
 .topbar__id {
   color: var(--ink-muted);
@@ -111,10 +132,29 @@ const emit = defineEmits<{
   color: var(--ink-muted);
 }
 
+.topbar__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.9rem;
+  min-width: 0;
+}
+
+/* The keys are named beside the controls they drive, not only in the tab hint. */
+.topbar__keys {
+  flex: 1 1 16rem;
+  min-width: 0;
+  font-size: 0.71rem;
+  color: var(--ink-muted);
+}
+
 @media (max-width: 700px) {
   .topbar {
     position: static;
     gap: 0.4rem;
+  }
+  .topbar__controls {
+    width: 100%;
   }
 }
 </style>

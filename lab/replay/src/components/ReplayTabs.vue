@@ -9,6 +9,7 @@
  * component rather than an edit: the live shell's contract stays untouched.
  */
 import {
+  REPLAY_SHORTCUTS,
   REPLAY_TABS,
   REPLAY_TAB_DIGITS,
   REPLAY_TAB_LABELS,
@@ -37,8 +38,9 @@ function digit(tab: ReplayTab): string {
       </button>
     </div>
     <p class="tabs__hint">
-      Press 1–5 to switch tabs. The active tab and frame live in the URL hash, so a
-      reload or a shared link reopens the same recorded view.
+      {{ REPLAY_SHORTCUTS }}
+      The active tab and frame live in the URL hash, so a reload or a shared link reopens the
+      same recorded view.
     </p>
   </nav>
 </template>

@@ -149,4 +149,27 @@ describe('keyboard shortcuts', () => {
     // A held number key may repeat harmlessly; the tab is already active.
     expect(resolveShortcut({ key: '2', target: body, repeat: true })).toEqual({ kind: 'tab', tab: 'map' })
   })
+
+  it('steps the cursor exactly one tick on shift+bracket', () => {
+    // Shift+[ / Shift+] step the presentation-only cursor, not the runtime.
+    expect(resolveShortcut({ key: '[', target: body, shiftKey: true })).toEqual({ kind: 'cursor-step', ticks: -1 })
+    expect(resolveShortcut({ key: ']', target: body, shiftKey: true })).toEqual({ kind: 'cursor-step', ticks: 1 })
+    const shortcut = resolveShortcut({ key: ']', target: body, shiftKey: true })
+    expect(Object.keys(shortcut ?? {})).toEqual(['kind', 'ticks'])
+    expect(shortcut).not.toHaveProperty('action')
+    expect(shortcut).not.toHaveProperty('payload')
+    expect(shortcut).not.toHaveProperty('command')
+  })
+
+  it('keeps the unshifted bracket a jump between recorded ticks', () => {
+    expect(resolveShortcut({ key: '[', target: body, shiftKey: false })).toEqual({ kind: 'cursor', direction: 'previous' })
+    expect(resolveShortcut({ key: ']', target: body, shiftKey: false })).toEqual({ kind: 'cursor', direction: 'next' })
+  })
+
+  it('ignores shift+bracket while typing or with a browser modifier', () => {
+    expect(resolveShortcut({ key: '[', target: { tagName: 'INPUT' }, shiftKey: true })).toBeNull()
+    expect(resolveShortcut({ key: ']', target: body, shiftKey: true, ctrlKey: true })).toBeNull()
+    expect(resolveShortcut({ key: ']', target: body, shiftKey: true, metaKey: true })).toBeNull()
+    expect(resolveShortcut({ key: ']', target: body, shiftKey: true, altKey: true })).toBeNull()
+  })
 })

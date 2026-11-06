@@ -28,6 +28,11 @@ const props = defineProps<{
   cursorTick: number | null
   /** "Only records at cursor": hide timeline rows recorded at another tick. */
   onlyAtCursor?: boolean
+  /**
+   * The returned-window boundary notice: the cursor predates the oldest event
+   * the snapshot returned, so a filtered empty list is unknown, not none.
+   */
+  cursorNotice?: string | null
 }>()
 const emit = defineEmits<{
   'select-tick': [tick: number | null]
@@ -119,8 +124,14 @@ const activeCount = computed(() => filters.value.kinds.length + filters.value.ru
       happened.
     </p>
     <p v-if="filterActive" class="filter-note" role="status">
-      Showing events recorded at tick {{ cursorTick }}.
-      {{ hiddenUnknownText(cursorRows.hiddenUnknown) }}.
+      <template v-if="cursorNotice">
+        {{ cursorNotice }}. This filter can only show records the returned window still carries.
+        {{ hiddenUnknownText(cursorRows.hiddenUnknown) }}.
+      </template>
+      <template v-else>
+        Showing events recorded at tick {{ cursorTick }}.
+        {{ hiddenUnknownText(cursorRows.hiddenUnknown) }}.
+      </template>
     </p>
 
     <section class="filters" aria-labelledby="event-filters-heading">
@@ -178,8 +189,14 @@ const activeCount = computed(() => filters.value.kinds.length + filters.value.ru
       No event in the returned window matches these filters (recorded none).
     </p>
     <p v-else-if="filterActive && cursorRows.rows.length === 0" class="unknown-note" role="status">
-      No event is recorded at tick {{ cursorTick }}; the filter hides the other ticks.
-      {{ timeline.rows.length }} returned event(s) match the filters in total.
+      <template v-if="cursorNotice">
+        {{ cursorNotice }}. No older record was returned, so an empty list at this tick is
+        unknown, not none.
+      </template>
+      <template v-else>
+        No event is recorded at tick {{ cursorTick }}; the filter hides the other ticks.
+        {{ timeline.rows.length }} returned event(s) match the filters in total.
+      </template>
     </p>
 
     <div class="events__body">

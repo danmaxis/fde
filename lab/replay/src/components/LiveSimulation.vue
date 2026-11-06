@@ -28,7 +28,14 @@ import EventsTab from './EventsTab.vue'
 import MapTab from './MapTab.vue'
 import TuningTab from './TuningTab.vue'
 import { parseViewHash, resolveShortcut, viewHash, type LiveTab } from '../model/liveView'
-import { cursorCountText, moveCursor, recordedTicks, tabCursorCounts } from '../model/tickCursor'
+import {
+  cursorCountText,
+  cursorWindowNotice,
+  moveCursor,
+  recordedTicks,
+  stepCursor,
+  tabCursorCounts,
+} from '../model/tickCursor'
 import {
   NO_SELECTION,
   clearOnEscape,
@@ -147,6 +154,12 @@ const onlyAtCursor = ref(initialView.onlyAtCursor === true && initialView.tick !
 watch(cursorTick, (tick) => { if (tick === null) onlyAtCursor.value = false })
 /** Ticks with a recorded event in the snapshot's window; `[`/`]` use these. */
 const cursorTicks = computed(() => recordedTicks(view.value.snapshot?.events ?? []))
+/**
+ * The oldest tick the returned event window still carries. A cursor before it
+ * has no records *here*: every count says so instead of reporting zero.
+ */
+const eventWindowMin = computed(() => cursorTicks.value[0] ?? null)
+const cursorNotice = computed(() => cursorWindowNotice(cursorTick.value, eventWindowMin.value))
 /** Per-tab counts, so the cursor's reach is visible without scrolling. */
 const cursorCounts = computed(() => tabCursorCounts(
   view.value.snapshot?.world ?? {},
@@ -201,6 +214,11 @@ function onKeydown(event: KeyboardEvent): void {
   if (shortcut.kind === 'tab') { selectTab(shortcut.tab); return }
   if (shortcut.kind === 'cursor') {
     cursorTick.value = moveCursor(cursorTick.value, cursorTicks.value, shortcut.direction)
+    return
+  }
+  if (shortcut.kind === 'cursor-step') {
+    // Presentation only: one tick at a time inside 0..current tick, no request.
+    cursorTick.value = stepCursor(cursorTick.value, shortcut.ticks, view.value.snapshot?.tick ?? null)
     return
   }
   if (!view.value.snapshot) return
@@ -336,9 +354,15 @@ onUnmounted(() => {
     <nav class="mode" aria-label="Viewer mode">
       <strong class="badge">LIVE SIMULATION</strong> · <a href="?mode=replay">Read-only scripted replay</a>
     </nav>
-    <LiveTopBar :view="topBar" :cursor-tick="cursorTick" @select-tick="cursorTick = $event"
+    <LiveTopBar :view="topBar" :cursor-tick="cursorTick" :cursor-notice="cursorNotice"
+      @select-tick="cursorTick = $event"
       @toggle="togglePlayback" @step="stepTicks"
       @update:step="ticks = String($event)" @speed="setSpeed" />
+    <p class="shortcut-hint">
+      <kbd>[</kbd> <kbd>]</kbd> jump between ticks with recorded events ·
+      <kbd>Shift</kbd>+<kbd>[</kbd> <kbd>Shift</kbd>+<kbd>]</kbd> step the cursor one tick
+      anywhere in 0–current tick · <kbd>.</kbd> steps one simulation tick.
+    </p>
     <div v-if="view.error || localError" class="error" role="alert">
       <p>{{ view.error ?? localError }}</p><p>Controls disabled on connection/protocol error. Mutations are never retried automatically.</p>
     </div>
@@ -355,7 +379,7 @@ onUnmounted(() => {
           aria-labelledby="panel-overview-heading" class="panel-wrap" tabindex="-1">
           <h1 id="panel-overview-heading" tabindex="-1">{{ view.snapshot.scenario.title }}</h1>
           <p v-if="cursorTick !== null" class="cursor-count" role="status">
-            {{ cursorCountText(cursorCounts.overview, cursorTick) }}
+            {{ cursorCountText(cursorCounts.overview, cursorTick, eventWindowMin) }}
           </p>
           <OverviewTab :world="view.snapshot.world" :events="view.snapshot.events"
             :quantity-scale="CANONICAL_QUANTITY_SCALE" :snapshot="view.snapshot"
@@ -366,7 +390,7 @@ onUnmounted(() => {
           aria-labelledby="panel-map-heading" class="panel-wrap" tabindex="-1">
           <h1 id="panel-map-heading" tabindex="-1">World map and inspector</h1>
           <p v-if="cursorTick !== null" class="cursor-count" role="status">
-            {{ cursorCountText(cursorCounts.map, cursorTick) }}
+            {{ cursorCountText(cursorCounts.map, cursorTick, eventWindowMin) }}
           </p>
           <MapTab :map="tileMap.map" :map-error="tileMap.error" :world="view.snapshot.world"
             :events="view.snapshot.events" :quantity-scale="CANONICAL_QUANTITY_SCALE"
@@ -378,7 +402,7 @@ onUnmounted(() => {
           aria-labelledby="panel-people-heading" class="panel-wrap" tabindex="-1">
           <h1 id="panel-people-heading" tabindex="-1">People</h1>
           <p v-if="cursorTick !== null" class="cursor-count" role="status">
-            {{ cursorCountText(cursorCounts.people, cursorTick) }}
+            {{ cursorCountText(cursorCounts.people, cursorTick, eventWindowMin) }}
           </p>
           <PeopleTab :world="view.snapshot.world" :events="view.snapshot.events"
             :quantity-scale="CANONICAL_QUANTITY_SCALE" :selected-person="selection.person"
@@ -389,14 +413,15 @@ onUnmounted(() => {
           aria-labelledby="panel-economy-heading" class="panel-wrap" tabindex="-1">
           <h1 id="panel-economy-heading" tabindex="-1">Economy</h1>
           <p v-if="cursorTick !== null" class="cursor-count" role="status">
-            {{ cursorCountText(cursorCounts.economy, cursorTick) }}
+            {{ cursorCountText(cursorCounts.economy, cursorTick, eventWindowMin) }}
           </p>
-          <CursorFilterToggle v-model="onlyAtCursor" :cursor="cursorTick" />
+          <CursorFilterToggle v-model="onlyAtCursor" :cursor="cursorTick" :cursor-notice="cursorNotice" />
           <EconomyTab
             :world="view.snapshot.world"
             :events="view.snapshot.events"
             :quantity-scale="CANONICAL_QUANTITY_SCALE"
             :cursor-tick="cursorTick"
+            :cursor-notice="cursorNotice"
             :only-at-cursor="onlyAtCursor"
             @select-tick="cursorTick = $event"
             @select-event="focusScheduledEvent"
@@ -407,13 +432,14 @@ onUnmounted(() => {
           aria-labelledby="panel-institutions-heading" class="panel-wrap" tabindex="-1">
           <h1 id="panel-institutions-heading" tabindex="-1">Institutions</h1>
           <p v-if="cursorTick !== null" class="cursor-count" role="status">
-            {{ cursorCountText(cursorCounts.institutions, cursorTick) }}
+            {{ cursorCountText(cursorCounts.institutions, cursorTick, eventWindowMin) }}
           </p>
-          <CursorFilterToggle v-model="onlyAtCursor" :cursor="cursorTick" />
+          <CursorFilterToggle v-model="onlyAtCursor" :cursor="cursorTick" :cursor-notice="cursorNotice" />
           <InstitutionsPanel
             :world="view.snapshot.world"
             :events="view.snapshot.events"
             :cursor-tick="cursorTick"
+            :cursor-notice="cursorNotice"
             :only-at-cursor="onlyAtCursor"
             @select-tick="cursorTick = $event"
             @select-event="focusScheduledEvent"
@@ -423,6 +449,7 @@ onUnmounted(() => {
             :events="view.snapshot.events"
             :quantity-scale="CANONICAL_QUANTITY_SCALE"
             :cursor-tick="cursorTick"
+            :cursor-notice="cursorNotice"
             :only-at-cursor="onlyAtCursor"
             @select-tick="cursorTick = $event"
             @select-event="focusScheduledEvent"
@@ -433,10 +460,11 @@ onUnmounted(() => {
           aria-labelledby="panel-events-heading" class="panel-wrap" tabindex="-1">
           <h1 id="panel-events-heading" tabindex="-1">Events and causality</h1>
           <p v-if="cursorTick !== null" class="cursor-count" role="status">
-            {{ cursorCountText(cursorCounts.events, cursorTick) }}
+            {{ cursorCountText(cursorCounts.events, cursorTick, eventWindowMin) }}
           </p>
-          <CursorFilterToggle v-model="onlyAtCursor" :cursor="cursorTick" />
-          <EventsTab :model="eventsView" :cursor-tick="cursorTick" :only-at-cursor="onlyAtCursor"
+          <CursorFilterToggle v-model="onlyAtCursor" :cursor="cursorTick" :cursor-notice="cursorNotice" />
+          <EventsTab :model="eventsView" :cursor-tick="cursorTick" :cursor-notice="cursorNotice"
+            :only-at-cursor="onlyAtCursor"
             @select-tick="cursorTick = $event" @select-entities="selectEventEntities" />
         </section>
 
@@ -444,7 +472,7 @@ onUnmounted(() => {
           aria-labelledby="panel-debug-heading" class="panel-wrap" tabindex="-1">
           <h1 id="panel-debug-heading" tabindex="-1">Debug</h1>
           <p v-if="cursorTick !== null" class="cursor-count" role="status">
-            {{ cursorCountText(cursorCounts.debug, cursorTick) }}
+            {{ cursorCountText(cursorCounts.debug, cursorTick, eventWindowMin) }}
           </p>
           <p class="identity">
             Instance <span class="mono">{{ view.snapshot.instance_id }}</span> ·
@@ -539,6 +567,16 @@ onUnmounted(() => {
 .live { overflow-wrap: anywhere; }
 .mode { display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: baseline; font-size: 0.82rem; }
 .mode__hint { font-size: 0.74rem; color: var(--ink-muted); }
+/* The cursor keys are keyboard-only, so the shell names them where the cursor
+   controls are: brackets jump, shift+brackets step one tick. */
+.shortcut-hint { font-size: 0.72rem; color: var(--ink-muted); }
+.shortcut-hint kbd {
+  font-family: var(--mono);
+  font-size: 0.68rem;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 0 0.2rem;
+}
 .badge { color: var(--teal-300); }
 .identity { font-family: var(--mono); font-size: 0.8rem; color: var(--ink-soft); overflow-wrap: anywhere; }
 .cursor-count {

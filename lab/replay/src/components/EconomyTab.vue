@@ -18,6 +18,8 @@ defineProps<{
   cursorTick?: number | null
   /** "Only records at cursor", shared by both panels on this tab. */
   onlyAtCursor?: boolean
+  /** The returned-window boundary notice, passed to both panels unchanged. */
+  cursorNotice?: string | null
 }>()
 const emit = defineEmits<{
   'select-event': [event: ScheduledWorkEventView]
@@ -42,6 +44,7 @@ const open = ref({ economy: false, work: false })
         :events="events"
         :quantity-scale="quantityScale"
         :cursor-tick="cursorTick"
+        :cursor-notice="cursorNotice ?? null"
         :only-at-cursor="onlyAtCursor ?? false"
         @select-tick="emit('select-tick', $event)"
         @select-event="emit('select-event', $event)"
@@ -58,6 +61,7 @@ const open = ref({ economy: false, work: false })
         :events="events"
         :quantity-scale="quantityScale"
         :cursor-tick="cursorTick"
+        :cursor-notice="cursorNotice ?? null"
         :only-at-cursor="onlyAtCursor ?? false"
         @select-tick="emit('select-tick', $event)"
         @select-event="emit('select-event', $event)"

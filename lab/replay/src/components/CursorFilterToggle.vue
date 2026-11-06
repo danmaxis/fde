@@ -11,13 +11,21 @@ import { computed } from 'vue'
 const props = defineProps<{
   modelValue: boolean
   cursor: number | null
+  /** The returned-window boundary notice, when the cursor predates the window. */
+  cursorNotice?: string | null
 }>()
 const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>()
 
 const checked = computed(() => props.cursor !== null && props.modelValue)
-const hint = computed(() => props.cursor === null
-  ? 'No tick cursor is set; choose a tick first. Clearing the cursor turns this filter off.'
-  : `Tick ${props.cursor} · records with an unknown tick are hidden and counted; current-state fields stay at the latest snapshot.`)
+const hint = computed(() => {
+  if (props.cursor === null) {
+    return 'No tick cursor is set; choose a tick first. Clearing the cursor turns this filter off.'
+  }
+  // A cursor the window cannot cover would hide every tick-stamped row, which
+  // reads as zero. Say the boundary instead of promising a filter it cannot honour.
+  if (props.cursorNotice) return props.cursorNotice
+  return `Tick ${props.cursor} · records with an unknown tick are hidden and counted; current-state fields stay at the latest snapshot.`
+})
 
 function change(event: Event): void {
   emit('update:modelValue', (event.target as HTMLInputElement).checked)

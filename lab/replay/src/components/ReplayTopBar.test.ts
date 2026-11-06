@@ -58,4 +58,16 @@ describe('ReplayTopBar', () => {
     expect(html).toContain('SCRIPTED REPLAY')
     expect(html).toContain('recorded frame')
   })
+
+  it('names the selected frame tick as the replay cursor', async () => {
+    const html = await render()
+    expect(html).toContain('Cursor: tick 10')
+  })
+
+  it('lists the playback shortcuts in the bar', async () => {
+    const html = await render()
+    for (const key of ['Space', 'period', 'comma', 'brackets']) {
+      expect(html, `shortcut hint names ${key}`).toContain(key)
+    }
+  })
 })

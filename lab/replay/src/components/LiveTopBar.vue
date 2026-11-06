@@ -14,6 +14,12 @@ const props = defineProps<{
   view: LiveTopBarView
   /** Shared tick cursor; null means no tick is selected. */
   cursorTick?: number | null
+  /**
+   * The same returned-window boundary notice the tab counts show. When the
+   * cursor predates the oldest returned event the chip shows this instead of a
+   * tick the snapshot cannot vouch for.
+   */
+  cursorNotice?: string | null
 }>()
 const emit = defineEmits<{
   toggle: []
@@ -67,7 +73,10 @@ function setSpeed(event: Event): void {
       </p>
       <p class="topbar__cursor" aria-live="polite">
         <template v-if="cursorTick !== null && cursorTick !== undefined">
-          <span class="topbar__label">Cursor: tick {{ cursorTick }}</span>
+          <span v-if="cursorNotice" class="topbar__label topbar__cursor-notice">
+            {{ cursorNotice }}
+          </span>
+          <span v-else class="topbar__label">Cursor: tick {{ cursorTick }}</span>
           <button type="button" class="topbar__cursor-clear" @click="emit('select-tick', null)">
             Clear cursor
           </button>
@@ -196,6 +205,12 @@ function setSpeed(event: Event): void {
 .topbar__cursor-clear {
   font-size: 0.72rem;
   padding: 0.12rem 0.45rem;
+}
+
+/* Unknown, not zero: the chip states the window boundary in the same token the
+   inspector uses for an unknown value. */
+.topbar__cursor-notice {
+  color: var(--state-unknown);
 }
 
 .topbar__transport[data-stale='true'],
