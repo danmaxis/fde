@@ -36,7 +36,7 @@ const VIEWPORTS = [
   { name: '390x844', width: 390, height: 844 },
 ]
 const SCHEMES = ['dark', 'light']
-const OUT = '/tmp/opencode/ux4-ux-replay-shell-shots'
+const OUT = '/tmp/opencode/ux5-ux-cursor-replay-shots'
 const DIST = path.resolve(__dirname, '../dist')
 
 const MIME = {
@@ -161,6 +161,13 @@ async function main() {
     assert.equal(await page.locator('[data-role=tick]').innerText(), String(replay.frames[deepFrame - 1].tick),
       'the tick readout is the recorded tick of that frame')
 
+    // The bar itself names the playback keys, not only the tab hint.
+    const barKeys = await page.locator('.topbar__keys').innerText()
+    for (const key of ['Space', 'period', 'comma', 'brackets']) {
+      assert.ok(barKeys.includes(key), `the replay top bar names ${key}: ${barKeys}`)
+    }
+    assert.ok(barKeys.includes('cursor'), 'the replay top bar names the frame tick as the cursor')
+
     // The sticky timeline moves frames, and Previous moves back.
     await page.getByRole('button', { name: 'Next', exact: true }).click()
     await page.waitForFunction((frame) => location.hash.endsWith(`&frame=${frame}`), deepFrame + 1)
@@ -170,6 +177,88 @@ async function main() {
     await page.getByRole('button', { name: 'Previous', exact: true }).click()
     await page.waitForFunction((frame) => location.hash.endsWith(`&frame=${frame}`), deepFrame)
     assert.equal(await page.locator('[data-role=frame]').innerText(), String(deepFrame), 'Previous moves back one frame')
+
+    // ---- Playback shortcuts: space, period, comma and the brackets ---------
+    // Every one of them moves recorded frames only: no request, no tick
+    // invented, and the hash keeps `frame` and the tab.
+    const ticks = replay.frames.map((frame) => frame.tick)
+    assert.ok(new Set(ticks).size > 1, 'the export repeats ticks, so the bracket step is meaningful')
+    // Mirror the model's rule exactly: the previous frame with a different tick,
+    // or the current frame when no other tick is reachable.
+    const expectedPrevious = (index) => {
+      for (let previous = index - 1; previous >= 0; previous -= 1) {
+        if (ticks[previous] !== ticks[index]) return previous
+      }
+      return index
+    }
+    const replayFetches = () => requests.filter((request) => request.path === '/replay.json').length
+    const fetchedBefore = replayFetches()
+    const frameNow = async () => Number(await page.locator('[data-role=frame]').innerText())
+    const tickNow = async () => Number(await page.locator('[data-role=tick]').innerText())
+    const cursorNow = async () => (await page.locator('[data-role=cursor]').innerText()).trim()
+
+    await page.locator('body').click({ position: { x: 5, y: 5 } })
+    await page.keyboard.press('.')
+    await page.waitForFunction((frame) => location.hash.endsWith(`&frame=${frame}`), deepFrame + 1)
+    assert.equal(await frameNow(), deepFrame + 1, 'period advances exactly one frame')
+    assert.equal(await tickNow(), replay.frames[deepFrame].tick, 'the tick readout follows the frame')
+    assert.equal(await cursorNow(), `Cursor: tick ${replay.frames[deepFrame].tick}`,
+      'the selected frame tick is the replay cursor')
+
+    await page.keyboard.press(',')
+    await page.waitForFunction((frame) => location.hash.endsWith(`&frame=${frame}`), deepFrame)
+    assert.equal(await frameNow(), deepFrame, 'comma steps back exactly one frame')
+
+    // Space starts recorded playback; the frame advances on its own timer.
+    await page.keyboard.press(' ')
+    await page.waitForFunction((frame) => location.hash.endsWith(`&frame=${frame}`), deepFrame + 1, { timeout: 10000 })
+    assert.equal(await page.getByRole('button', { name: 'Pause replay', exact: true })
+      .getAttribute('aria-pressed'), 'true', 'space starts recorded playback')
+    await page.keyboard.press(' ')
+    await page.getByRole('button', { name: 'Replay', exact: true }).waitFor({ timeout: 5000 })
+    const pausedFrame = await frameNow()
+    assert.equal(await page.getByRole('button', { name: 'Replay', exact: true })
+      .getAttribute('aria-pressed'), 'false', 'space pauses recorded playback')
+    await delay(1500)
+    assert.equal(await frameNow(), pausedFrame, 'a paused replay does not advance by itself')
+
+    // Brackets move to frames whose ticks differ, never a bare frame step. Start
+    // at the first recorded frame: the export repeats tick 0 there, so a plain
+    // one-frame move could not satisfy this by accident.
+    const moveSlider = async (value) => {
+      await page.locator('input[type=range]').evaluate((element, next) => {
+        element.value = String(next)
+        element.dispatchEvent(new Event('input', { bubbles: true }))
+        element.dispatchEvent(new Event('change', { bubbles: true }))
+      }, value)
+    }
+    await moveSlider(0)
+    await page.waitForFunction(() => location.hash.endsWith('&frame=1'))
+    assert.equal(await tickNow(), ticks[0], 'the first frame carries its recorded tick')
+    const firstDifferentTick = ticks.findIndex((tick) => tick !== ticks[0])
+    assert.ok(firstDifferentTick > 1, 'the first frames repeat a tick, so the bracket step must skip them')
+    await page.keyboard.press(']')
+    await page.waitForFunction((frame) => location.hash.endsWith(`&frame=${frame}`), firstDifferentTick + 1)
+    assert.equal(await frameNow(), firstDifferentTick + 1, '] skips every frame that repeats the current tick')
+    assert.equal(await tickNow(), ticks[firstDifferentTick], 'the bracket step lands on a different tick')
+    assert.equal(await cursorNow(), `Cursor: tick ${ticks[firstDifferentTick]}`,
+      'the replay cursor follows the bracket step')
+    const backTarget = expectedPrevious(firstDifferentTick)
+    assert.notEqual(backTarget, firstDifferentTick, 'an earlier frame records a different tick to step back to')
+    await page.keyboard.press('[')
+    await page.waitForFunction((frame) => location.hash.endsWith(`&frame=${frame}`), backTarget + 1)
+    assert.equal(await frameNow(), backTarget + 1, '[ moves to the previous frame with a different tick')
+    assert.equal(await cursorNow(), `Cursor: tick ${ticks[backTarget]}`,
+      'the replay cursor follows the bracket step back')
+    assert.equal(await page.getByRole('tab', { name: 'Inspector', exact: true })
+      .getAttribute('aria-selected'), 'true', 'the playback keys never switch tabs')
+    assert.equal(replayFetches(), fetchedBefore, 'the playback keys fetch nothing new')
+    // At the left edge there is no earlier tick: the bracket step stays put.
+    const edgeHash = await page.evaluate(() => location.hash)
+    await page.keyboard.press('[')
+    await delay(150)
+    assert.equal(await page.evaluate(() => location.hash), edgeHash,
+      'a bracket step with no earlier tick leaves the frame where it is')
 
     // The slider is the timeline's third way to move frames.
     await page.locator('input[type=range]').evaluate((element, value) => {
@@ -220,6 +309,10 @@ async function main() {
           await shotPage.screenshot({ path: file, fullPage: true })
           screenshots.push(file)
         }
+        // The replay top bar with the frame cursor and the shortcut keys.
+        const barFile = path.join(OUT, `replay-topbar-${viewport.name}-${scheme}.png`)
+        await shotPage.locator('header.topbar').screenshot({ path: barFile })
+        screenshots.push(barFile)
         assert.deepEqual(errors, [], `no page errors at ${viewport.name} in the ${scheme} scheme`)
         assert.deepEqual(consoleErrors, [], `no console errors at ${viewport.name} in the ${scheme} scheme`)
         await shotPage.close()
@@ -248,6 +341,9 @@ async function main() {
       tabs: TABS.map((entry) => entry.label),
       hash_round_trip: true,
       shortcuts: ['1', '2', '3', '4', '5'],
+      playback_shortcuts: [' ', '.', ',', '[', ']'],
+      playback_frames: { start: deepFrame, played: deepFrame + 1, paused: pausedFrame,
+        tick_step: backTarget + 1 },
       frames_moved: [deepFrame, deepFrame + 1, replay.frames.length],
       non_get_requests: nonGet.length,
       replay_requests: requests.filter((request) => request.path === '/replay.json').length,

@@ -6,11 +6,19 @@
  * Run: node scripts/live-shell-smoke.cjs
  */
 const assert = require('node:assert/strict')
+const fs = require('node:fs')
 const net = require('node:net')
 const path = require('node:path')
 const { spawn } = require('node:child_process')
 const { setTimeout: delay } = require('node:timers/promises')
 const { chromium } = require('playwright-core')
+
+const SHOTS = '/tmp/opencode/ux5-ux-cursor-replay-shots'
+const VIEWPORTS = [
+  { name: '1440x900', width: 1440, height: 900 },
+  { name: '390x844', width: 390, height: 844 },
+]
+const SCHEMES = ['light', 'dark']
 
 const TABS = [
   ['1', 'Overview', 'overview'],
@@ -147,11 +155,93 @@ async function main() {
     assert.equal(await cursorFilter.isDisabled(), true, 'the filter is unusable without a cursor')
     assert.equal(posts.length, postsBeforeFilter, 'the filter never submits a command')
 
+    // Shift+[ steps the cursor exactly one tick, past the oldest tick the
+    // returned event window still carries. The window is bounded, so that tick
+    // is unknown, not "0 records": the chip and the tab count must say so.
+    await page.locator('body').click({ position: { x: 5, y: 5 } })
+    await page.getByLabel('Ticks (1–100)', { exact: true }).fill('100')
+    await page.getByRole('button', { name: '+N ticks', exact: true }).click()
+    await eventually(state, (value) => value.tick >= 99, 'the first 100-tick step')
+    await page.getByRole('button', { name: '+N ticks', exact: true }).click()
+    const pumped = await eventually(state,
+      (value) => value.tick >= 199 && Array.isArray(value.events) && value.events.length > 0,
+      'the returned event window fills past tick zero')
+    const returnedTicks = pumped.events
+      .map((event) => event.tick)
+      .filter((tick) => typeof tick === 'number')
+    assert.ok(returnedTicks.length > 0, 'the returned window still records events')
+    const oldestReturned = Math.min(...returnedTicks)
+    assert.ok(oldestReturned > 0, 'the bounded window no longer starts at tick zero')
+    await eventually(() => page.locator('.topbar__tick strong').first().innerText(),
+      (text) => Number(text) >= 199, 'the page renders the pumped tick')
+
+    await page.locator('body').click({ position: { x: 5, y: 5 } })
+    await page.keyboard.press('1')
+    await page.waitForFunction(() => location.hash.startsWith('#tab=overview'))
+    await page.locator('body').click({ position: { x: 5, y: 5 } })
+    const postsBeforeCursor = posts.length
+    // `]` jumps to the oldest tick with a recorded event, then Shift+[ steps one
+    // tick below it. Both are presentation only: no command, no request.
+    await page.keyboard.press(']')
+    await page.waitForFunction(() => /(?:^|[&#])tick=\d+/.test(location.hash))
+    await page.keyboard.down('Shift')
+    await page.keyboard.press('[')
+    await page.keyboard.up('Shift')
+    const chip = await eventually(() => page.locator('.topbar__cursor').textContent(),
+      (text) => (text ?? '').includes('is older than the returned event window'),
+      'shift+[ steps the cursor past the oldest returned tick')
+    const notice = /is older than the returned event window \(oldest (\d+)\)/.exec(chip ?? '')
+    assert.ok(notice, `the top bar chip names the oldest returned tick: ${chip}`)
+    const noticeOldest = Number(notice[1])
+    const steppedHash = new URLSearchParams((await page.evaluate(() => location.hash)).slice(1))
+    assert.equal(steppedHash.get('tab'), 'overview', 'stepping the cursor keeps the active tab')
+    assert.equal(Number(steppedHash.get('tick')), noticeOldest - 1,
+      'shift+[ steps the cursor exactly one tick, never further')
+    const steppedCount = await page.locator('#panel-overview .cursor-count').textContent()
+    assert.ok((steppedCount ?? '').includes(
+      `is older than the returned event window (oldest ${noticeOldest})`),
+      `the tab count repeats the window boundary: ${steppedCount}`)
+    assert.ok(!(steppedCount ?? '').includes('0 records'),
+      'the count is never a zero the returned window cannot justify')
+    // Shift+] steps back to the oldest returned tick and the plain count returns.
+    await page.keyboard.down('Shift')
+    await page.keyboard.press(']')
+    await page.keyboard.up('Shift')
+    await eventually(() => page.locator('.topbar__cursor').textContent(),
+      (text) => (text ?? '').includes('Cursor: tick'), 'shift+] steps back into the window')
+    assert.equal(posts.length, postsBeforeCursor, 'cursor stepping must not submit a command')
+
+    // The two B screenshots: the top bar chip carrying the same window notice,
+    // at both sizes and both colour schemes. The hash sets the cursor, so each
+    // page reopens the same recorded state without pressing a key.
+    fs.mkdirSync(SHOTS, { recursive: true })
+    const shots = []
+    for (const scheme of SCHEMES) {
+      for (const viewport of VIEWPORTS) {
+        const shotPage = await browser.newPage({
+          viewport: { width: viewport.width, height: viewport.height }, colorScheme: scheme,
+        })
+        const shotErrors = []
+        shotPage.on('pageerror', (error) => shotErrors.push(String(error)))
+        await shotPage.goto(`${origin}/?mode=live#tab=overview&tick=${noticeOldest - 1}`)
+        await shotPage.waitForFunction(() => (document.querySelector('.topbar__cursor')
+          ?.textContent ?? '').includes('is older than the returned event window'), { timeout: 20000 })
+        await delay(350)
+        const file = path.join(SHOTS,
+          `live-topbar-notice-${viewport.width}x${viewport.height}-${scheme}.png`)
+        await shotPage.screenshot({ path: file })
+        shots.push(file)
+        assert.deepEqual(shotErrors, [], `no page errors in the ${scheme} shot at ${viewport.name}`)
+        await shotPage.close()
+      }
+    }
+
     assert.deepEqual(pageErrors, [])
     console.log(JSON.stringify({ status: 'PASS', tabs: TABS.length, deep_link: true,
       ignored_in_field: true, space_toggle: true, period_step: true,
-      modified_key_ignored: true, cursor_filter: true, navigation_mutations: 0,
-      page_errors: pageErrors }))
+      modified_key_ignored: true, cursor_filter: true, shift_bracket_step: true,
+      cursor_window_notice: noticeOldest, oldest_returned: oldestReturned,
+      navigation_mutations: 0, screenshots: shots, page_errors: pageErrors }))
   } finally {
     if (browser) await browser.close()
     if (server.exitCode === null) server.kill('SIGTERM')
