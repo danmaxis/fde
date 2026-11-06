@@ -46,13 +46,8 @@ import {
   type SelectionIntent,
 } from '../model/mapSelection'
 import { clampStep, parseStepText } from '../model/playback'
-import {
-  fetchTickEvents,
-  initialTickEvents,
-  mergeEvents,
-  type EventQuery,
-  type TickEvents,
-} from '../model/eventTimelineHistory'
+import { mergeEvents, type EventQuery } from '../model/eventTimelineHistory'
+import { CursorHistory } from '../model/tickCursorHistory'
 
 const revision = ref(0)
 let mounted = true
@@ -169,74 +164,27 @@ const eventWindowMin = computed(() => cursorTicks.value[0] ?? null)
 const windowNotice = computed(() => cursorWindowNotice(cursorTick.value, eventWindowMin.value))
 
 /**
- * The cursor tick's real records when the cursor predates the snapshot window.
- * The read is a GET and is cached per (instance, tick): recorded history never
- * changes, so arriving state versions do not refetch it.
+ * The cursor tick's real records when it predates the snapshot window. The read
+ * is a GET, cached per (instance, tick); `tickCursorHistory` owns the state, the
+ * boundary notice and the count phrase's window.
  */
-const cursorHistory = ref<TickEvents>(initialTickEvents())
-const historyRequest = ref(0)
 const readEvents = (query: EventQuery) => client.events(query)
 const readCauses = (id: number, depth?: number) => client.causes(id, depth)
-/** The snapshot window widened by the cursor tick's records, when they were read. */
-const mergedEvents = computed<readonly unknown[]>(() => {
-  const window = view.value.snapshot?.events ?? []
-  return cursorHistory.value.status === 'ready'
-    ? mergeEvents(cursorHistory.value.events, window) : window
+const cursorHistory = new CursorHistory({
+  fetcher: readEvents,
+  cursorTick,
+  windowNotice,
+  windowMinTick: eventWindowMin,
+  instanceId: computed(() => view.value.snapshot?.instance_id ?? null),
 })
+/** The snapshot window widened by the cursor tick's records, when they were read. */
+const mergedEvents = computed<readonly unknown[]>(() => mergeEvents(cursorHistory.events.value, view.value.snapshot?.events ?? []))
+const cursorNotice = computed(() => cursorHistory.notice.value)
+const countWindowMin = computed(() => cursorHistory.countWindowMin.value)
 /** Oldest id the snapshot's own window carries: the "load older" boundary. */
 const eventWindowFirst = computed(() => {
-  const events = view.value.snapshot?.events ?? []
-  const first = events[0]
+  const first = view.value.snapshot?.events[0]
   return isRecord(first) && safeCount(first.id) ? first.id : null
-})
-
-watch([windowNotice, cursorTick, () => view.value.snapshot?.instance_id], () => {
-  const tick = cursorTick.value
-  const instance = view.value.snapshot?.instance_id ?? null
-  if (tick === null || instance === null || windowNotice.value === null) {
-    historyRequest.value += 1
-    cursorHistory.value = initialTickEvents()
-    return
-  }
-  if (cursorHistory.value.tick === tick && cursorHistory.value.status !== 'loading') return
-  const request = ++historyRequest.value
-  cursorHistory.value = { ...initialTickEvents(), tick, status: 'loading' }
-  void fetchTickEvents(readEvents, tick).then((state) => {
-    if (request !== historyRequest.value || view.value.snapshot?.instance_id !== instance) return
-    cursorHistory.value = state
-  })
-}, { immediate: true })
-
-/**
- * The round-5 window notice is only kept when the read failed: once the tick's
- * records were read, an empty list is a known "recorded none".
- */
-const cursorNotice = computed(() => {
-  const notice = windowNotice.value
-  if (notice === null) return null
-  const history = cursorHistory.value
-  if (history.tick === cursorTick.value && history.status === 'ready') {
-    return history.truncated
-      ? `Tick ${cursorTick.value}: ${history.events.length} records are loaded; at least one more page is not.`
-      : null
-  }
-  if (history.tick === cursorTick.value && history.status === 'failed') {
-    return `${notice}. The history read failed (${history.error}); this tick is unknown, not empty.`
-  }
-  return notice
-})
-/**
- * The count phrase's window boundary. Once the cursor tick's records were read,
- * the cursor is inside the known range, so the phrase reports real counts
- * instead of repeating the round-5 "older than the window" notice.
- */
-const countWindowMin = computed(() => {
-  const history = cursorHistory.value
-  const cursor = cursorTick.value
-  if (cursor !== null && history.tick === cursor && history.status === 'ready') {
-    return eventWindowMin.value === null ? cursor : Math.min(eventWindowMin.value, cursor)
-  }
-  return eventWindowMin.value
 })
 /** Per-tab counts, so the cursor's reach is visible without scrolling. */
 const cursorCounts = computed(() => tabCursorCounts(
