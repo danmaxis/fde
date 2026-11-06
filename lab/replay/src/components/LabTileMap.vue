@@ -4,9 +4,15 @@
  *
  * The renderer is deliberately thin: it draws the recorded geometry and emits
  * a `SelectionIntent` when the visitor clicks a person or a tile. Pure model
- * functions (`tileAtWorldPoint`, `tileCenter`, `focusRegionForPerson`) decide
- * what a click means, so the browser never makes a domain decision and never
- * produces a host/runtime command.
+ * functions (`tileAtWorldPoint`, `tileCenter`, `focusRegionForPerson`,
+ * `moveTileFocus`, `clampCameraScroll`) decide what a click, a drag or a key
+ * means, so the browser never makes a domain decision and never produces a
+ * host/runtime command.
+ *
+ * Pan, zoom, the tile focus cursor and the camera that follows it are
+ * presentation state only: they are not in the URL hash and they send no
+ * request. The focused tile or person is announced from the same recorded
+ * facts the inspector shows; an unknown position stays unknown.
  */
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { isRecord } from '../model/live'
@@ -18,10 +24,30 @@ import {
   selectionIntentForTile,
   tileAtWorldPoint,
   tileCenter,
+  tileInMap,
   tileVisibleInView,
   type MapSelection,
   type SelectionIntent,
 } from '../model/mapSelection'
+import {
+  PAN_STEP,
+  centerCameraOn,
+  clampCameraScroll,
+  dragExceeded,
+  focusPoint,
+  initialTileFocus,
+  markerOrder,
+  moveTileFocus,
+  panCamera,
+  personAnnouncement,
+  resolveMapKey,
+  revealPoint,
+  stepMarker,
+  tileAnnouncement,
+  type ArrowMode,
+  type CameraState,
+  type MapFocus,
+} from '../model/mapKeyboard'
 import { placedPeople, regionalPeople, terrains, type TileWorld } from '../model/tileWorld'
 
 const props = defineProps<{
@@ -36,6 +62,12 @@ const container = ref<HTMLDivElement>()
 const mode = ref<'world' | 'quadrant'>('world')
 const region = ref(1)
 const error = ref<string | null>(null)
+/** Arrow keys pan the camera until the visible toggle (or Shift) says otherwise. */
+const arrowMode = ref<ArrowMode>('pan')
+/** Keyboard focus cursor: a tile or a person marker, never the shared selection. */
+const focus = ref<MapFocus | null>(null)
+/** The live region is also visible, so a sighted keyboard user gets the same fact. */
+const focusStatus = ref('')
 const people = computed(() => placedPeople(props.map, props.world))
 const knownPeople = computed(() => regionalPeople(props.map, props.world))
 const totalPeople = computed(() => isRecord(props.world.people) ? Object.keys(props.world.people).length : undefined)
@@ -71,6 +103,9 @@ const selectionText = computed(() => {
 })
 let game: import('phaser').Game | undefined
 let repaint: (() => void) | undefined
+let recenterView: (() => void) | undefined
+let panView: ((dx: number, dy: number) => void) | undefined
+let followView: (() => void) | undefined
 let detachScroll: (() => void) | undefined
 let disposed = false
 
@@ -112,7 +147,131 @@ function mapPalette() {
     markerDead: tokenColour('--map-marker-dead'),
     markerStroke: tokenColour('--map-marker-stroke'),
     selection: tokenColour('--map-selection'),
+    // Keyboard focus is presentation, not data: a theme token keeps it legible
+    // in both schemes and distinct from the white selection ring.
+    focus: tokenColour('--amber-300'),
   }
+}
+
+const FOCUS_DESCRIPTION = 'Map keyboard focus: use the arrow keys, n and p, then Enter or Space to select. Escape clears the focus cursor first, then the selection.'
+
+function announceFocus(): void {
+  const current = focus.value
+  if (current === null) {
+    focusStatus.value = ''
+    return
+  }
+  focusStatus.value = current.kind === 'tile'
+    ? tileAnnouncement(props.map, props.world, current.tile)
+    : personAnnouncement(props.world, current.person)
+}
+
+/** The tile the arrow keys should move from, when the focus is already local. */
+function focusedTile(): ReturnType<typeof moveTileFocus> | null {
+  const current = focus.value
+  if (current === null) return null
+  if (current.kind === 'tile') return current.tile
+  const marker = markerOrder(props.map, props.world, mode.value, region.value)
+    .find((candidate) => candidate.id === current.person)
+  if (marker === undefined || marker.x === null || marker.y === null) return null
+  return { region: marker.region, x: marker.x, y: marker.y }
+}
+
+/** Move focus to the next/previous person marker in the current view. */
+function movePersonFocus(direction: 'next' | 'previous'): void {
+  const markers = markerOrder(props.map, props.world, mode.value, region.value)
+  const current = focus.value?.kind === 'person' ? focus.value.person : null
+  const next = stepMarker(markers.map((marker) => marker.id), current, direction)
+  if (next === null) {
+    focusStatus.value = mode.value === 'world'
+      ? 'No person marker is recorded in this world view.'
+      : `No person marker is recorded in the region ${region.value} view.`
+    return
+  }
+  focus.value = { kind: 'person', person: next }
+  announceFocus()
+}
+
+/**
+ * Enter/Space on the focused item. In the world view a region activation opens
+ * its quadrant, exactly as a click does; in a quadrant it emits the same
+ * selection intent as a click. Nothing here submits a command.
+ */
+function activateFocus(): void {
+  const current = focus.value
+  if (current === null) {
+    focusStatus.value = 'No tile or person is focused. Use the arrow keys, or n and p, before pressing Enter.'
+    return
+  }
+  if (current.kind === 'person') {
+    emit('intent', selectionIntentForPerson(current.person))
+    return
+  }
+  if (!tileInMap(props.map, current.tile)) return
+  if (mode.value === 'world') {
+    region.value = current.tile.region
+    mode.value = 'quadrant'
+    const tile = initialTileFocus(props.map, 'quadrant', region.value)
+    focus.value = { kind: 'tile', tile }
+    announceFocus()
+    return
+  }
+  emit('intent', selectionIntentForTile(current.tile))
+}
+
+function onMapKeydown(event: KeyboardEvent): void {
+  // With no focus cursor, Escape belongs to the shell and clears the selection
+  // "as today". Once a cursor exists, the first Escape clears only the cursor.
+  if (event.key === 'Escape' && focus.value === null) return
+  const target = event.target instanceof HTMLElement
+    ? { tagName: event.target.tagName, isContentEditable: event.target.isContentEditable }
+    : null
+  const action = resolveMapKey({
+    key: event.key,
+    shiftKey: event.shiftKey,
+    ctrlKey: event.ctrlKey,
+    metaKey: event.metaKey,
+    altKey: event.altKey,
+    target,
+  }, { arrowMode: arrowMode.value })
+  if (action === null) return
+  event.preventDefault()
+  // Space would otherwise toggle the simulation, and arrows would scroll the page.
+  event.stopPropagation()
+  if (action.kind === 'pan') {
+    panView?.(action.dx * PAN_STEP, action.dy * PAN_STEP)
+    return
+  }
+  if (action.kind === 'clear-focus') {
+    focus.value = null
+    focusStatus.value = 'Focus cursor cleared. The selection is unchanged; press Escape again to clear it.'
+    return
+  }
+  if (action.kind === 'person') {
+    movePersonFocus(action.direction)
+    return
+  }
+  if (action.kind === 'activate') {
+    activateFocus()
+    return
+  }
+  focus.value = {
+    kind: 'tile',
+    tile: moveTileFocus(props.map, mode.value, region.value, focusedTile(), action.dx, action.dy),
+  }
+  announceFocus()
+}
+
+function toggleArrowMode(): void {
+  arrowMode.value = arrowMode.value === 'pan' ? 'cursor' : 'pan'
+  focusStatus.value = arrowMode.value === 'cursor'
+    ? 'Arrow keys now move the tile focus cursor. Shift+Arrow always moves the cursor.'
+    : 'Arrow keys now pan the camera. Shift+Arrow moves the tile focus cursor.'
+}
+
+function recentreMap(): void {
+  recenterView?.()
+  focusStatus.value = 'Camera recentred. Focus and selection are unchanged.'
 }
 
 // The shell's focus is a presentation request: switch to the recorded region
@@ -124,7 +283,19 @@ watch(() => props.focusRegion, (next) => {
   mode.value = 'quadrant'
 }, { immediate: true })
 watch(() => [props.map, props.world, props.selection, mode.value, region.value], () => repaint?.())
-onUnmounted(() => { disposed = true; detachScroll?.(); game?.destroy(true); repaint = undefined })
+watch(focus, () => { repaint?.(); followView?.() })
+// A region or view change can leave a focus cursor in another view: re-announce
+// what it now points at instead of keeping a stale sentence.
+watch([mode, region], () => { if (focus.value !== null) announceFocus() })
+onUnmounted(() => {
+  disposed = true
+  detachScroll?.()
+  game?.destroy(true)
+  repaint = undefined
+  recenterView = undefined
+  panView = undefined
+  followView = undefined
+})
 onMounted(async () => {
   try {
     const Phaser = (await import('phaser')).default
@@ -135,6 +306,8 @@ onMounted(async () => {
       private viewKey = ''
       private hits: { id: number; x: number; y: number }[] = []
       private geometryKey = ''
+      /** Pointer press that may become a pan; a short one stays a click. */
+      private drag: { x: number; y: number; scrollX: number; scrollY: number; panning: boolean } | null = null
       create() {
         const texture = this.textures.createCanvas('lab-terrain', 16 * colors.terrains.length, 16)
         if (!texture) throw new Error('Cannot create laboratory tile palette')
@@ -147,27 +320,42 @@ onMounted(async () => {
         })
         texture.refresh()
         repaint = () => this.paint()
-        this.input.on('pointerdown', (pointer: { worldX: number; worldY: number }) => {
-          // A person marker wins over the tile under it: selecting a person must
-          // not silently turn into a tile selection.
-          const hit = this.hits.find((person) =>
-            (person.x - pointer.worldX) ** 2 + (person.y - pointer.worldY) ** 2 <= (TILE_SIZE * 0.75) ** 2)
-          if (hit !== undefined) {
-            emit('intent', selectionIntentForPerson(hit.id))
-            return
+        recenterView = () => this.recenter()
+        panView = (dx, dy) => this.pan(dx, dy)
+        followView = () => this.follow()
+        this.input.on('pointerdown', (pointer: { x: number; y: number }) => {
+          // Selecting now would make every drag also select. Record the press;
+          // pointerup decides between a pan and a click.
+          const state = this.cameraState()
+          this.drag = {
+            x: pointer.x, y: pointer.y,
+            scrollX: state.scrollX, scrollY: state.scrollY,
+            panning: false,
           }
-          const tile = tileAtWorldPoint(props.map, mode.value, region.value, pointer.worldX, pointer.worldY)
-          if (tile === null) return
-          if (mode.value === 'world') {
-            // Doc 09 §4: a world-view region click opens that quadrant, as today.
-            region.value = tile.region
-            mode.value = 'quadrant'
-            return
-          }
-          emit('intent', selectionIntentForTile(tile))
+        })
+        this.input.on('pointermove', (pointer: { x: number; y: number; isDown: boolean }) => {
+          const drag = this.drag
+          if (drag === null || pointer.isDown !== true) return
+          if (!drag.panning && !dragExceeded({ x: drag.x, y: drag.y }, { x: pointer.x, y: pointer.y })) return
+          drag.panning = true
+          const zoom = this.cameras.main.zoom
+          // Drag right reveals the world to the left: the camera scrolls back.
+          const dx = -(pointer.x - drag.x) / zoom
+          const dy = -(pointer.y - drag.y) / zoom
+          const scroll = panCamera({ ...this.cameraState(), scrollX: drag.scrollX, scrollY: drag.scrollY }, dx, dy)
+          this.applyScroll(scroll)
+        })
+        this.input.on('pointerup', (pointer: { x: number; y: number; worldX: number; worldY: number }) => {
+          const drag = this.drag
+          this.drag = null
+          if (drag === null) return
+          if (drag.panning || dragExceeded({ x: drag.x, y: drag.y }, { x: pointer.x, y: pointer.y })) return
+          this.activatePoint(pointer.worldX, pointer.worldY)
         })
         this.input.on('wheel', (_pointer: unknown, _objects: unknown, _dx: number, dy: number) => {
-          this.cameras.main.setZoom(Phaser.Math.Clamp(this.cameras.main.zoom * (dy > 0 ? 0.9 : 1.1), 0.25, 5))
+          const camera = this.cameras.main
+          camera.setZoom(Phaser.Math.Clamp(camera.zoom * (dy > 0 ? 0.9 : 1.1), 0.25, 5))
+          this.applyScroll(clampCameraScroll(this.cameraState()))
         })
         // Phaser caches the canvas bounds and only refreshes them on its own
         // interval. After a page scroll the cached top is stale, so a click for
@@ -179,6 +367,68 @@ onMounted(async () => {
         this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => detachScroll?.())
         this.paint()
       }
+      /** Camera size and rendered world size for the current view. */
+      cameraState(): CameraState {
+        const width = mode.value === 'world' ? props.map.width : props.map.quadrant_size
+        const height = mode.value === 'world' ? props.map.height : props.map.quadrant_size
+        const camera = this.cameras.main
+        // Phaser's `scrollX` is not the visible world edge once zoomed: the
+        // world view is `scrollX + (width - width/zoom) / 2`. The pure camera
+        // model speaks in visible-world coordinates, so convert here.
+        return {
+          scrollX: camera.scrollX + (camera.width - camera.width / camera.zoom) / 2,
+          scrollY: camera.scrollY + (camera.height - camera.height / camera.zoom) / 2,
+          zoom: camera.zoom,
+          viewportWidth: camera.width, viewportHeight: camera.height,
+          worldWidth: width * TILE_SIZE, worldHeight: height * TILE_SIZE,
+        }
+      }
+      applyScroll(scroll: { scrollX: number; scrollY: number }): void {
+        const camera = this.cameras.main
+        camera.scrollX = scroll.scrollX - (camera.width - camera.width / camera.zoom) / 2
+        camera.scrollY = scroll.scrollY - (camera.height - camera.height / camera.zoom) / 2
+        this.publishGeometry()
+      }
+      /** Fit the whole view, then centre it inside the recorded bounds. */
+      fitView(width: number, height: number): void {
+        const camera = this.cameras.main
+        camera.setZoom(Math.min(640 / (width * TILE_SIZE), 480 / (height * TILE_SIZE)) * 0.94)
+        this.applyScroll(centerCameraOn(this.cameraState(), width * TILE_SIZE / 2, height * TILE_SIZE / 2))
+      }
+      /** Reset zoom and scroll to the fitted view; local, like every pan. */
+      recenter(): void {
+        const width = mode.value === 'world' ? props.map.width : props.map.quadrant_size
+        const height = mode.value === 'world' ? props.map.height : props.map.quadrant_size
+        this.fitView(width, height)
+        this.viewKey = `${mode.value}:${width}:${height}:${region.value}`
+      }
+      pan(dx: number, dy: number): void {
+        this.applyScroll(panCamera(this.cameraState(), dx, dy))
+      }
+      /** Scroll the minimum distance that brings the focus cursor into view. */
+      follow(): void {
+        const point = focusPoint(props.map, props.world, mode.value, region.value, focus.value)
+        if (point === null) return
+        this.applyScroll(revealPoint(this.cameraState(), point.x, point.y, TILE_SIZE * 2))
+      }
+      /** What a click on the canvas means: person marker first, then tile. */
+      activatePoint(worldX: number, worldY: number): void {
+        const hit = this.hits.find((person) =>
+          (person.x - worldX) ** 2 + (person.y - worldY) ** 2 <= (TILE_SIZE * 0.75) ** 2)
+        if (hit !== undefined) {
+          emit('intent', selectionIntentForPerson(hit.id))
+          return
+        }
+        const tile = tileAtWorldPoint(props.map, mode.value, region.value, worldX, worldY)
+        if (tile === null) return
+        if (mode.value === 'world') {
+          // Doc 09 §4: a world-view region click opens that quadrant, as today.
+          region.value = tile.region
+          mode.value = 'quadrant'
+          return
+        }
+        emit('intent', selectionIntentForTile(tile))
+      }
       /** Read-only geometry for browser tests; it cannot change state. */
       publishGeometry() {
         if (disposed || !container.value) return
@@ -189,6 +439,8 @@ onMounted(async () => {
           worldView: { x: view.x, y: view.y, width: view.width, height: view.height },
           camera: { width: camera.width, height: camera.height },
           game: { width: this.scale.width, height: this.scale.height },
+          zoom: camera.zoom,
+          focus: focus.value,
         })
         if (geometry === this.geometryKey) return
         this.geometryKey = geometry
@@ -210,8 +462,7 @@ onMounted(async () => {
         this.tilemap.createLayer(0, tileset, 0, 0)
         const key = `${mode.value}:${width}:${height}:${region.value}`
         if (key !== this.viewKey) {
-          this.cameras.main.setZoom(Math.min(640 / (width * TILE_SIZE), 480 / (height * TILE_SIZE)) * 0.94)
-          this.cameras.main.centerOn(width * TILE_SIZE / 2, height * TILE_SIZE / 2)
+          this.fitView(width, height)
           this.viewKey = key
         }
         for (const facility of props.map.facilities) {
@@ -239,6 +490,7 @@ onMounted(async () => {
           }
         }
         this.paintSelection()
+        this.paintFocus()
         this.publishGeometry()
       }
       /** A ring/outline, never colour alone, marks the shared selection. */
@@ -279,6 +531,37 @@ onMounted(async () => {
           this.add.rectangle(size / 2, size / 2, size - 2, size - 2).setStrokeStyle(2, colors.selection)
         }
       }
+      /**
+       * The keyboard focus cursor is a separate amber outline. It is drawn
+       * after the selection so both are visible, and never relies on colour
+       * alone: it is an outline around the focused tile or marker.
+       */
+      paintFocus() {
+        const current = focus.value
+        if (current === null) return
+        if (current.kind === 'tile') {
+          if (!tileVisibleInView(mode.value, region.value, current.tile)) return
+          const centre = tileCenter(props.map, mode.value, current.tile)
+          if (centre === null) return
+          const size = current.tile.x === null || current.tile.y === null
+            ? (mode.value === 'world' ? TILE_SIZE : props.map.quadrant_size * TILE_SIZE)
+            : TILE_SIZE
+          this.add.rectangle(centre.x, centre.y, size + 2, size + 2).setStrokeStyle(2, colors.focus)
+          return
+        }
+        const placement = this.hits.find((person) => person.id === current.person)
+        if (placement !== undefined) {
+          this.add.circle(placement.x, placement.y, 12).setStrokeStyle(2, colors.focus)
+          return
+        }
+        // Regional person without a recorded local placement: outline the region.
+        const marker = regionalPeople(props.map, props.world)
+          .find((person) => Number(person.id) === current.person)
+        if (marker !== undefined && mode.value === 'quadrant' && marker.region === region.value) {
+          const size = props.map.quadrant_size * TILE_SIZE
+          this.add.rectangle(size / 2, size / 2, size - 6, size - 6).setStrokeStyle(2, colors.focus)
+        }
+      }
     }
     game = new Phaser.Game({
       type: Phaser.CANVAS, width: 640, height: 480, parent: container.value,
@@ -299,20 +582,39 @@ onMounted(async () => {
       <button @click="mode = 'world'">World map</button>
       <button :disabled="!validRegion" @click="mode = 'quadrant'">Quadrant</button>
       <label>Map region <input v-model.number="region" type="number" min="1" :max="map.cells.length" step="1"></label>
+      <button type="button" :aria-pressed="arrowMode === 'cursor'" @click="toggleArrowMode">
+        Arrow keys: {{ arrowMode === 'pan' ? 'pan' : 'move tile cursor' }}
+      </button>
+      <button type="button" @click="recentreMap">Recentre</button>
       <span>{{ mode }} · region {{ region }} · wheel to zoom</span>
     </div>
     <p class="map-hint">Click a person marker to inspect them. In world view, click a region to open its quadrant; in a quadrant, click a tile to inspect it. Escape clears the selection.</p>
+    <p id="tile-map-keyboard-hint" class="map-hint">
+      Keyboard: focus the map, then arrow keys pan the camera; Shift+Arrow or the
+      arrow-mode button moves the tile focus cursor. n and p move between the
+      region’s person markers in ID order. Enter or Space selects what is focused;
+      Escape clears the focus cursor first, then the selection. A drag pans the
+      camera; a press shorter than a few pixels stays a click.
+    </p>
+    <p class="map-focus" aria-live="polite" aria-atomic="true" data-map-focus-status>{{ focusStatus }}</p>
     <p class="map-status" role="status">{{ selectionText }}</p>
     <p v-if="error" role="alert">Map renderer unavailable: {{ error }}</p>
-    <div ref="container" class="lab-map-canvas" role="img" :aria-label="`${mode} tile map, region ${region}`"></div>
-    <p>Terrain: plain · forest · mountain · river · rural · urban. Markers: I independent, D detained, X dead; membership colors retain separate status labels. In a quadrant only the selected person carries an ID label; the inspector lists everyone recorded at the region. A white ring marks the selected person and a white outline marks the selected tile; neither depends on color alone.</p>
+    <div ref="container" class="lab-map-canvas" role="img"
+      :aria-label="`${mode} tile map, region ${region}. ${FOCUS_DESCRIPTION}`"
+      tabindex="0" aria-describedby="tile-map-keyboard-hint"
+      aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Enter Space n p Escape"
+      @keydown="onMapKeydown"></div>
+    <p>Terrain: plain · forest · mountain · river · rural · urban. Markers: I independent, D detained, X dead; membership colors retain separate status labels. In a quadrant only the selected person carries an ID label; the inspector lists everyone recorded at the region. A white ring marks the selected person and a white outline marks the selected tile; an amber outline marks the keyboard focus cursor. None depends on color alone.</p>
     <p>Activities update at logical locations; map markers move when a journey is confirmed. Generated names are display labels; original names and IDs remain in the recorded state.</p>
   </section>
 </template>
 
 <style scoped>
-.lab-map-canvas { width: 100%; aspect-ratio: 4 / 3; background: var(--surface-panel); overflow: hidden; }
+.lab-map-canvas { width: 100%; aspect-ratio: 4 / 3; background: var(--surface-panel); overflow: hidden; touch-action: none; }
 .lab-map-canvas :deep(canvas) { display: block; }
-.map-hint, .map-status { font-size: 0.78rem; color: var(--ink-muted); }
+/* A visible focus ring on the map region itself, not on the internal canvas. */
+.lab-map-canvas:focus-visible { box-shadow: var(--focus-ring); outline: 2px solid var(--teal-400); outline-offset: 2px; }
+.map-hint, .map-status, .map-focus { font-size: 0.78rem; color: var(--ink-muted); }
 .map-status { color: var(--ink-soft); }
+.map-focus { color: var(--amber-300); }
 </style>
