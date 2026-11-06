@@ -199,7 +199,9 @@ async function main() {
           viewport: { width: viewport.width, height: viewport.height }, colorScheme: scheme,
         })
         const errors = []
+        const consoleErrors = []
         shotPage.on('pageerror', (error) => errors.push(String(error)))
+        shotPage.on('console', (message) => { if (message.type() === 'error') consoleErrors.push(message.text()) })
         await shotPage.goto(`${origin}/#tab=overview&frame=1`)
         await waitForShell(shotPage)
         for (const entry of TABS) {
@@ -219,6 +221,7 @@ async function main() {
           screenshots.push(file)
         }
         assert.deepEqual(errors, [], `no page errors at ${viewport.name} in the ${scheme} scheme`)
+        assert.deepEqual(consoleErrors, [], `no console errors at ${viewport.name} in the ${scheme} scheme`)
         await shotPage.close()
       }
     }
