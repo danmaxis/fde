@@ -245,3 +245,120 @@ export async function fetchTickEvents(
     after = result.value.nextAfter
   }
 }
+
+/**
+ * Older pages loaded on demand for the Events tab. `total` is the number of
+ * retained events older than the window at the first read; it is not re-derived
+ * as pages accumulate, so the label never grows or shrinks by itself.
+ */
+export interface OlderHistoryState {
+  readonly status: 'idle' | 'loading' | 'failed'
+  readonly events: readonly unknown[]
+  readonly total: number | null
+  readonly exhausted: boolean
+  readonly error: string | null
+}
+
+export function initialOlderHistory(): OlderHistoryState {
+  return { status: 'idle', events: [], total: null, exhausted: false, error: null }
+}
+
+/**
+ * Read the page of retained events immediately older than what is loaded. With
+ * no older page yet, `boundary` is the oldest id the snapshot window carries;
+ * afterwards the oldest loaded id bounds the next page, so consecutive reads
+ * leave no gap. `exhausted` means the server returned nothing older.
+ */
+export async function loadOlderEvents(
+  fetcher: EventFetcher,
+  state: OlderHistoryState,
+  boundary: number | null,
+  limit: number = EVENT_PAGE_DEFAULT,
+): Promise<OlderHistoryState> {
+  const before = oldestEventId(state.events) ?? boundary
+  if (before === null) {
+    return { ...initialOlderHistory(), status: 'failed', events: state.events, total: state.total,
+      exhausted: state.exhausted, error: 'The window records no event id to page before' }
+  }
+  const result = await fetcher({ before, limit })
+  if (!result.ok) {
+    return { ...state, status: 'failed', error: result.error }
+  }
+  return {
+    status: 'idle',
+    events: mergeEvents(state.events, result.value.events),
+    total: state.total ?? result.value.totalMatching,
+    exhausted: result.value.events.length < limit,
+    error: null,
+  }
+}
+
+/** One person's recorded events, as listed by the inspector (doc 09 §6). */
+export interface PersonHistoryState {
+  readonly personId: number | null
+  readonly status: 'idle' | 'loading' | 'failed'
+  readonly events: readonly unknown[]
+  /** All of that person's retained events, known from the first read. */
+  readonly total: number | null
+  readonly exhausted: boolean
+  readonly error: string | null
+}
+
+export function initialPersonHistory(personId: number | null = null): PersonHistoryState {
+  return { personId, status: 'idle', events: [], total: null, exhausted: false, error: null }
+}
+
+/**
+ * Read the newest page of one person's recorded events, then page backwards.
+ * `start` is the exclusive upper id bound for the first read (newest retained
+ * id + 1); an unknown start leaves the list unknown instead of guessing.
+ */
+export async function loadPersonHistory(
+  fetcher: EventFetcher,
+  personId: number,
+  start: number | null,
+  state: PersonHistoryState = initialPersonHistory(personId),
+  limit: number = 20,
+): Promise<PersonHistoryState> {
+  const current = state.personId === personId ? state : initialPersonHistory(personId)
+  const before = oldestEventId(current.events) ?? start
+  if (before === null) {
+    return { ...initialPersonHistory(personId), status: 'failed',
+      error: 'The snapshot records no event id to page before' }
+  }
+  const result = await fetcher({ actor: personId, before, limit })
+  if (!result.ok) {
+    return { ...current, status: 'failed', error: result.error }
+  }
+  return {
+    personId,
+    status: 'idle',
+    events: mergeEvents(current.events, result.value.events),
+    total: current.total ?? result.value.totalMatching,
+    exhausted: result.value.events.length < limit,
+    error: null,
+  }
+}
+
+/** The recorded chain a window walk could not reach (doc 09 §7). */
+export interface CausalExtraState {
+  readonly status: 'idle' | 'loading' | 'failed'
+  readonly events: readonly unknown[]
+  readonly truncated: boolean
+  readonly error: string | null
+}
+
+export function initialCausalExtra(): CausalExtraState {
+  return { status: 'idle', events: [], truncated: false, error: null }
+}
+
+export async function loadCausesFor(
+  fetcher: CausesFetcher,
+  id: number,
+): Promise<CausalExtraState> {
+  const result = await fetcher(id)
+  if (!result.ok) {
+    return { status: 'failed', events: [], truncated: false, error: result.error }
+  }
+  return { status: 'idle', events: result.value.events, truncated: result.value.truncated, error: null }
+}

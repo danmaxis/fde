@@ -5,12 +5,20 @@ import {
   EVENT_HISTORY_LIMIT,
   eventQueryString,
   fetchTickEvents,
+  initialCausalExtra,
+  initialOlderHistory,
+  initialPersonHistory,
   initialTickEvents,
+  loadCausesFor,
+  loadOlderEvents,
+  loadPersonHistory,
   mergeEvents,
   oldestEventId,
   parseCauses,
   parseEventPage,
+  type EventPage,
   type EventQuery,
+  type HistoryResult,
 } from './eventTimelineHistory'
 
 /**
@@ -194,5 +202,117 @@ describe('LiveClient history reads', () => {
     if (!broken.ok) expect(broken.error).toContain('network down')
     expect(client.error).toBeNull()
     client.dispose()
+  })
+})
+
+const okPage = (body: unknown): HistoryResult<EventPage> => {
+  const parsed = parseEventPage(body)
+  if (!parsed.ok) throw new Error(parsed.error)
+  return { ok: true, value: parsed.value }
+}
+
+describe('loadOlderEvents', () => {
+  const older = (ids: readonly number[], total = 40, nextAfter: number | null = null) => okPage({
+    ...page,
+    events: ids.map((id) => ({ id, tick: 2, kind: 'decision' })),
+    next_after: nextAfter,
+    total_matching: total,
+  })
+
+  it('starts at the window boundary and then pages before the oldest loaded id', async () => {
+    const fetcher = vi.fn(async (_query: EventQuery) => older([100, 101], 40, 101))
+    const first = await loadOlderEvents(fetcher, initialOlderHistory(), 104, 2)
+    expect(fetcher.mock.calls[0]?.[0]).toEqual({ before: 104, limit: 2 })
+    expect(first.status).toBe('idle')
+    expect(first.events.map((event) => (event as { id: number }).id)).toEqual([100, 101])
+    expect(first.total).toBe(40)
+    expect(first.exhausted).toBe(false)
+
+    const second = await loadOlderEvents(fetcher, first, 104, 2)
+    expect(fetcher.mock.calls[1]?.[0]).toEqual({ before: 100, limit: 2 })
+    expect(second.total).toBe(40)
+  })
+
+  it('reports exhaustion when the server returns nothing older', async () => {
+    const fetcher = vi.fn(async () => older([], 3))
+    const state = await loadOlderEvents(fetcher, initialOlderHistory(), 104)
+    expect(state.exhausted).toBe(true)
+    expect(state.events).toEqual([])
+  })
+
+  it('keeps a failed read visible instead of pretending nothing is older', async () => {
+    const fetcher = vi.fn(async () => ({ ok: false as const, error: 'History HTTP 400: INVALID_EVENT_QUERY' }))
+    const state = await loadOlderEvents(fetcher, initialOlderHistory(), 104)
+    expect(state.status).toBe('failed')
+    expect(state.error).toContain('INVALID_EVENT_QUERY')
+    expect(state.exhausted).toBe(false)
+  })
+
+  it('refuses to guess a boundary the window does not record', async () => {
+    const fetcher = vi.fn(async () => older([], 0))
+    const state = await loadOlderEvents(fetcher, initialOlderHistory(), null)
+    expect(fetcher).not.toHaveBeenCalled()
+    expect(state.status).toBe('failed')
+    expect(state.error).toContain('no event id')
+  })
+})
+
+describe('loadPersonHistory', () => {
+  const personPage = (ids: readonly number[], total = 30) => okPage({
+    ...page,
+    events: ids.map((id) => ({ id, tick: 2, kind: 'decision', actor: 3 })),
+    next_after: ids[ids.length - 1] ?? null,
+    total_matching: total,
+  })
+
+  it('reads the newest page first, then pages backwards by actor', async () => {
+    const fetcher = vi.fn(async (_query: EventQuery) => personPage([90, 91], 30))
+    const first = await loadPersonHistory(fetcher, 3, 106, initialPersonHistory(), 2)
+    expect(fetcher.mock.calls[0]?.[0]).toEqual({ actor: 3, before: 106, limit: 2 })
+    expect(first.personId).toBe(3)
+    expect(first.total).toBe(30)
+    expect(first.exhausted).toBe(false)
+
+    const second = await loadPersonHistory(fetcher, 3, 106, first, 2)
+    expect(fetcher.mock.calls[1]?.[0]).toEqual({ actor: 3, before: 90, limit: 2 })
+    expect(second.events.map((event) => (event as { id: number }).id)).toEqual([90, 91])
+  })
+
+  it('starts over when the selected person changes', async () => {
+    const fetcher = vi.fn(async (_query: EventQuery) => personPage([7], 1))
+    const previous = { ...initialPersonHistory(3), events: [{ id: 90 }], total: 30 }
+    const next = await loadPersonHistory(fetcher, 5, 106, previous, 2)
+    expect(fetcher.mock.calls[0]?.[0]).toEqual({ actor: 5, before: 106, limit: 2 })
+    expect(next.personId).toBe(5)
+    expect(next.events.map((event) => (event as { id: number }).id)).toEqual([7])
+    expect(next.total).toBe(1)
+  })
+
+  it('keeps a failed read a failure, not an empty person history', async () => {
+    const fetcher = vi.fn(async () => ({ ok: false as const, error: 'network down' }))
+    const state = await loadPersonHistory(fetcher, 3, 106)
+    expect(state.status).toBe('failed')
+    expect(state.error).toContain('network down')
+    expect(state.events).toEqual([])
+  })
+})
+
+describe('loadCausesFor', () => {
+  it('returns the recorded chain outside the window', async () => {
+    const parsed = parseCauses(chain)
+    if (!parsed.ok) throw new Error(parsed.error)
+    const fetcher = vi.fn(async () => ({ ok: true as const, value: parsed.value }))
+    const state = await loadCausesFor(fetcher, 105)
+    expect(state.status).toBe('idle')
+    expect(state.events.map((event) => (event as { id: number }).id)).toEqual([96, 104, 105])
+    expect(state.error).toBeNull()
+    expect(initialCausalExtra().events).toEqual([])
+  })
+
+  it('says the chain could not be read instead of dropping it', async () => {
+    const fetcher = vi.fn(async () => ({ ok: false as const, error: 'History HTTP 404: EVENT_NOT_FOUND' }))
+    const state = await loadCausesFor(fetcher, 999)
+    expect(state.status).toBe('failed')
+    expect(state.error).toContain('EVENT_NOT_FOUND')
   })
 })
