@@ -140,8 +140,7 @@ async function main() {
     await eventually(() => geometry(page), (geo) => geo.mode === 'quadrant' && geo.region === spawn.region, 'spawn region')
     actions.push(`change the map region to ${spawn.region}`)
 
-    // Wheel zoom in and out over the canvas. Pan is not implemented by this
-    // renderer, so there is no pan gesture to exercise.
+    // Wheel zoom in and out over the canvas.
     const canvas = page.locator('canvas')
     await canvas.scrollIntoViewIfNeeded()
     const box = await canvas.boundingBox()
@@ -155,6 +154,119 @@ async function main() {
     await page.mouse.wheel(0, 300)
     await eventually(() => geometry(page), (geo) => geo.worldView.width !== zoomed.worldView.width, 'wheel zoom out')
     actions.push('wheel zoom out over the canvas')
+
+    // Round 5: pan is presentation-only. Zoom in first so the world is larger
+    // than the viewport on both axes, then drag: the camera moves, the hash does not.
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    for (let step = 0; step < 5; step += 1) await page.mouse.wheel(0, -300)
+    await eventually(() => geometry(page),
+      (geo) => geo.worldView.width < zoomed.worldView.width * 0.9, 'wheel zoom in for pan')
+    const hashBeforePan = await page.evaluate(() => location.hash)
+    const beforeDrag = await geometry(page)
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(box.x + box.width / 2 + 90, box.y + box.height / 2 + 60, { steps: 8 })
+    await page.mouse.up()
+    const afterDrag = await eventually(() => geometry(page),
+      (geo) => geo.worldView.x !== beforeDrag.worldView.x || geo.worldView.y !== beforeDrag.worldView.y,
+      'drag pan')
+    assert.equal(await page.evaluate(() => location.hash), hashBeforePan,
+      'a drag pan must not change the URL hash')
+    assert.equal(await page.evaluate(() => /person=|tile=/.test(location.hash)), false,
+      'a drag that moves more than a few pixels is a pan, never a selection')
+    actions.push('drag the canvas to pan the camera')
+
+    // Arrow keys pan while the map region has focus, and still send nothing.
+    const canvasRegion = page.locator('.lab-map-canvas')
+    await canvasRegion.focus()
+    assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('lab-map-canvas')), true,
+      'the focusable map region must own keyboard focus')
+    await page.keyboard.press('ArrowRight')
+    const afterArrow = await eventually(() => geometry(page),
+      (geo) => geo.worldView.x !== afterDrag.worldView.x, 'arrow pan')
+    assert.equal(await page.evaluate(() => location.hash), hashBeforePan,
+      'arrow pan must not change the URL hash')
+    assert.notEqual(afterArrow.worldView.x, afterDrag.worldView.x)
+    const mapWorldSize = before.scenario.map.quadrant_size * 16
+    for (const [gesture, geo] of [['drag', afterDrag], ['arrow', afterArrow]]) {
+      assert.ok(geo.worldView.x >= -1 && geo.worldView.x + geo.worldView.width <= mapWorldSize + 1,
+        `pan must stay inside the map bounds (${gesture})`)
+    }
+    actions.push('pan with ArrowRight while the map has focus')
+
+    // Recentre resets zoom and scroll to the fitted view.
+    await page.getByRole('button', { name: 'Recentre', exact: true }).click()
+    const expectedZoom = Math.min(640 / (before.scenario.map.quadrant_size * 16),
+      480 / (before.scenario.map.quadrant_size * 16)) * 0.94
+    const recentred = await eventually(() => geometry(page),
+      (geo) => Math.abs(geo.zoom - expectedZoom) < 0.002, 'recentre resets the camera')
+    assert.ok(Math.abs(recentred.zoom - expectedZoom) < 0.002, 'Recentre restores the fitted zoom')
+    assert.equal(await page.evaluate(() => location.hash), hashBeforePan,
+      'Recentre must not change the URL hash')
+    actions.push('recentre the camera')
+
+    // Keyboard tile focus: the visible mode button turns arrows into cursor
+    // movement. Enter selects the focused tile exactly as a click does.
+    await canvasRegion.focus()
+    const arrowMode = page.getByRole('button', { name: 'Arrow keys: pan', exact: true })
+    await arrowMode.click()
+    assert.equal(await page.locator('button[aria-pressed="true"]', { hasText: 'Arrow keys' }).count(), 1,
+      'the arrow mode is a visible pressed toggle')
+    await canvasRegion.focus()
+    const focusStatus = page.locator('[data-map-focus-status]')
+    const keyboardPersonInspector = page.getByRole('region', { name: 'Person inspector' })
+    await page.keyboard.press('Shift+ArrowRight')
+    const firstFocus = await eventually(async () => focusStatus.innerText(),
+      (text) => text.startsWith('Tile focus:'), 'tile focus announcement')
+    assert.match(firstFocus, /^Tile focus: region \d+, x \d+, y \d+\./,
+      'Shift+Arrow moves the tile focus cursor from its starting centre')
+    await page.keyboard.press('ArrowDown')
+    await eventually(async () => focusStatus.innerText(),
+      (text) => text.startsWith('Tile focus:') && text !== firstFocus, 'second tile focus move')
+    const hashBeforeKeyboard = await page.evaluate(() => location.hash)
+    await page.keyboard.press('Enter')
+    const keyboardTileHash = await eventually(() => page.evaluate(() => location.hash),
+      (hash) => hash !== hashBeforeKeyboard && /(?:^|[#&])tile=/.test(hash), 'Enter selects the focused tile')
+    assert.match(await page.getByRole('region', { name: 'Tile inspector' }).innerText(),
+      /region \d+ · x \d+, y \d+/, 'the inspector opens the keyboard-selected tile')
+    actions.push(`focus a tile with the arrow keys and press Enter (${keyboardTileHash})`)
+
+    // n and p move through the region's markers in ID order; Enter selects.
+    await page.keyboard.press('n')
+    const markerFocus = await eventually(async () => focusStatus.innerText(),
+      (text) => text.startsWith('Person focus: #'), 'person marker announcement')
+    const firstMarker = Number(/^Person focus: #(\d+)/.exec(markerFocus)?.[1])
+    assert.ok(Number.isSafeInteger(firstMarker) && firstMarker >= 1, 'the announcement names the marker id')
+    await page.keyboard.press('Enter')
+    await eventually(() => page.evaluate(() => location.hash),
+      (hash) => hash.includes(`person=${firstMarker}`), 'Enter selects the focused marker')
+    await keyboardPersonInspector.waitFor({ state: 'visible', timeout: 5000 })
+    assert.match(await keyboardPersonInspector.innerText(), new RegExp(`#${firstMarker}\\b`),
+      'the person inspector opens the keyboard-selected marker')
+    actions.push(`press n to focus person ${firstMarker} and Enter to select`)
+
+    await page.keyboard.press('p')
+    const previousFocus = await eventually(async () => focusStatus.innerText(),
+      (text) => text.startsWith('Person focus: #'), 'previous marker announcement')
+    const previousMarker = Number(/^Person focus: #(\d+)/.exec(previousFocus)?.[1])
+    assert.ok(Number.isSafeInteger(previousMarker) && previousMarker >= 1, 'p names the previous marker id')
+    await page.keyboard.press('Enter')
+    await eventually(() => page.evaluate(() => location.hash),
+      (hash) => hash.includes(`person=${previousMarker}`), 'Enter selects the previous marker')
+    actions.push(`press p to focus person ${previousMarker} and Enter to select`)
+
+    // Escape clears the focus cursor first, the selection second, as before.
+    await page.keyboard.press('Escape')
+    await eventually(async () => focusStatus.innerText(),
+      (text) => text.includes('Focus cursor cleared'), 'first Escape clears the focus cursor')
+    assert.equal(await page.evaluate(() => location.hash).then((hash) => hash.includes(`person=${previousMarker}`)), true,
+      'the selection survives the first Escape')
+    assert.equal(await keyboardPersonInspector.isVisible(), true)
+    await page.keyboard.press('Escape')
+    await eventually(() => page.evaluate(() => location.hash), (hash) => !hash.includes('person='),
+      'second Escape clears the selection')
+    assert.equal(await keyboardPersonInspector.isVisible(), false)
+    actions.push('press Escape twice: focus cursor first, then the selection')
 
     // Click a person marker using the rendered camera geometry.
     await clickWorld(page, spawn.x * 16 + 8, spawn.y * 16 + 8)
@@ -270,7 +382,8 @@ async function main() {
       hash: await page.evaluate(() => location.hash),
       api_requests: apiRequests,
       non_get_api_requests: nonGet.length,
-      pan_supported: false,
+      pan_supported: true,
+      keyboard_map_focus: true,
       actions,
       page_errors: pageErrors,
     }))
