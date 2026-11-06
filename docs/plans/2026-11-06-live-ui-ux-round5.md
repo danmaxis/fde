@@ -108,3 +108,53 @@ only the line in each component that renders it. Each such edit is listed in the
 - Screenshots at 1440×900 and 390×844, in light and dark:
   - A: the map with the tile focus cursor and with a focused marker;
   - B: the top bar notice and the replay top bar.
+
+## Round 5 result (2026-11-06)
+
+Both parts merged into `g07-integration`.
+
+**A, `ux-map-keyboard`.** Merged with worker commits `a3e8b33`, `310a5c2` and `c83f2fa`.
+Report: `docs/handoffs/2026-11-06-worker-ux-map-keyboard.md`.
+- Drag and arrow pan, clamped inside the map bounds, with a 4 px drag-versus-click
+  threshold and a Recentre button.
+- A focusable canvas with an arrow-mode toggle and Shift+Arrow, a tile focus cursor with
+  Enter/Space, `n`/`p` for markers, `aria-live` announcements, and Escape that clears the
+  cursor first.
+- `src/model/mapKeyboard.ts` with 19 tests.
+- PT-10 `smoke:map-inert` gained pan and keyboard steps; it passed 3 of 3 worker runs
+  and 2 of 2 coordinator runs.
+
+**B, `ux-cursor-replay`.** Merged `7a640b1`, with worker commits `89f15c3`, `54e92ab` and
+`2d27c07`. Report: `docs/handoffs/2026-11-06-worker-ux-cursor-replay.md`.
+- Shift+`[` and Shift+`]` step the cursor one tick across `0..tick`.
+- The notice "Tick T is older than the returned event window (oldest O)" replaces
+  "0 records" in the tab counts, the chip, the filter hint and the person inspector.
+- The replay viewer gets space, `.`, `,`, `[` and `]`, with the frame tick as the cursor.
+
+**Coordinator review.**
+- `e0c0686`: part A reported that the person inspector read `legal_status` only as a
+  string, so a recorded detention showed as "not recorded". The inspector now uses the
+  institutions reader.
+  - Written test-first: the new `personInspector.test.ts` case was RED, then GREEN.
+  - A's `mapKeyboard.test.ts` announcement expectation had encoded the defect. It now
+    expects the recorded "In custody since tick 3". That is a correction, not a weaker
+    test.
+- The removed lines in B's smokes are console-output reformatting and a screenshot path.
+
+Verification on `g07-integration` at `7a640b1`:
+- `npm test`: 44 files, 645 passed.
+- Typecheck and build: clean.
+- All seven smokes exit 0, with `smoke:map-inert` run twice.
+- `crates/` is unchanged.
+
+Open items:
+- About 15 per-group "No … record at tick T" lines inside the panels keep their old
+  wording below the tab-level window notice.
+- The data contracts remain:
+  - event history beyond the window;
+  - a calendar;
+  - metric series;
+  - tuning presets;
+  - per-tile terrain;
+  - local coordinates;
+  - per-person history.
