@@ -354,7 +354,7 @@ onUnmounted(() => {
     <nav class="mode" aria-label="Viewer mode">
       <strong class="badge">LIVE SIMULATION</strong> · <a href="?mode=replay">Read-only scripted replay</a>
     </nav>
-    <LiveTopBar :view="topBar" :cursor-tick="cursorTick" :cursor-notice="cursorNotice"
+    <LiveTopBar :view="topBar" :scenario="view.snapshot?.scenario" :cursor-tick="cursorTick" :cursor-notice="cursorNotice"
       @select-tick="cursorTick = $event"
       @toggle="togglePlayback" @step="stepTicks"
       @update:step="ticks = String($event)" @speed="setSpeed" />

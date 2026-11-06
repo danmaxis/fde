@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
+import { tickClockText, type LabCalendar } from '../model/calendar'
 import { formatQuantity } from '../model/quantity'
 import type { TrendSeries } from '../model/projections'
 
@@ -10,6 +11,11 @@ const props = defineProps<{
   scale: number
   /** Optional id suffix so multiple charts get unique aria ids. */
   chartKey: string
+  /**
+   * Optional validated calendar. The replay document records ticks only, so a
+   * chart without one names the clock as not recorded instead of guessing.
+   */
+  calendar?: LabCalendar | null
 }>()
 
 const WIDTH = 260
@@ -92,6 +98,11 @@ const summary = computed(() => {
 })
 
 const descriptionId = computed(() => `chart-desc-${props.chartKey}`)
+
+/** One tooltip clock label; a missing calendar is stated, never fabricated. */
+function pointClock(tick: number): string {
+  return tickClockText(props.calendar ?? null, tick)
+}
 </script>
 
 <template>
@@ -127,7 +138,9 @@ const descriptionId = computed(() => `chart-desc-${props.chartKey}`)
         :cy="point.y"
         r="2"
         class="dot"
-      />
+      >
+        <title>frame {{ point.frameId }} at tick {{ point.tick }} · {{ pointClock(point.tick) }}: {{ formatQuantity(point.value, scale) }}</title>
+      </circle>
     </svg>
     <p v-else class="chart__empty">Unknown — the export records no readable value.</p>
 
@@ -135,7 +148,7 @@ const descriptionId = computed(() => `chart-desc-${props.chartKey}`)
       Values per recorded frame:
       <template v-for="(point, index) in series.points" :key="point.frameId">
         <span v-if="index > 0">; </span>
-        frame {{ point.frameId }} at tick {{ point.tick }}:
+        frame {{ point.frameId }} at tick {{ point.tick }} ({{ pointClock(point.tick) }}):
         {{ point.value === null ? 'unknown' : formatQuantity(point.value, scale) }}
       </template>
     </p>

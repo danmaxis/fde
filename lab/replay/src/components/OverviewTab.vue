@@ -9,6 +9,7 @@ import { computed } from 'vue'
 import Bar from './Bar.vue'
 import Sparkline from './Sparkline.vue'
 import StateChip from './StateChip.vue'
+import { CALENDAR_NOT_RECORDED, clockText, readClock } from '../model/calendar'
 import { formatQuantity } from '../model/quantity'
 import { readOverviewTiles, readTickSeries, stockAvailabilityBar } from '../model/liveOverview'
 import { readNeedActivityHeatmap, readResourceFlows } from '../model/correlation'
@@ -35,6 +36,9 @@ const flowWindow = computed(() => ({
 const flows = computed(() => readResourceFlows(props.world, flowWindow.value))
 const shortages = computed(() => readTickSeries(props.events, 'production_blocked'))
 const decisions = computed(() => readTickSeries(props.events, 'decision'))
+/** The snapshot's validated calendar, or null when the runtime recorded none. */
+const clock = computed(() => readClock(props.snapshot.scenario, props.snapshot.tick))
+const clockLabel = computed(() => (clock.value === null ? CALENDAR_NOT_RECORDED : clockText(clock.value)))
 
 const tileList = computed(() => [
   tiles.value.population,
@@ -110,6 +114,10 @@ function stockTotalText(value: { kind: string, scaled?: number }): string {
       <p class="hint">
         Counts of recorded events per tick in the returned window. The axis is the tick, never
         wall time, and a tick with no such event is a recorded zero inside the window.
+      </p>
+      <p class="hint" data-role="overview-clock">
+        Current tick {{ snapshot.tick }}: {{ clockLabel }}. Day and hour are derived from the
+        snapshot's calendar; without one they are not recorded, never assumed.
       </p>
       <div class="trends">
         <Sparkline title="Production blocks per tick" :points="shortages.points" unit="blocks" />

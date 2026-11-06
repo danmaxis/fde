@@ -168,8 +168,7 @@ describe('LiveTopBar accessible names', () => {
   })
 })
 
-describe('LiveTopBar cursor window notice', () => {
-  const notice = 'Tick 3 is older than the returned event window (oldest 10)'
+describe('LiveTopBar cursor window notice', () => {  const notice = 'Tick 3 is older than the returned event window (oldest 10)'
 
   async function renderCursor(
     cursorTick: number | null,
@@ -194,5 +193,52 @@ describe('LiveTopBar cursor window notice', () => {
     const chip = /<p class="topbar__cursor"[^>]*>([\s\S]*?)<\/p>/.exec(html)?.[1] ?? ''
     expect(chip).toContain('Cursor: tick 12')
     expect(chip).not.toContain('older than the returned event window')
+  })
+})
+
+describe('LiveTopBar calendar', () => {
+  const calendar = {
+    schema_version: 1,
+    ticks_per_hour: 1,
+    hours_per_day: 24,
+    epoch_day: 1,
+    epoch_hour: 0,
+  }
+
+  async function renderScenario(scenario: unknown, cursorTick: number | null = null): Promise<string> {
+    const app = createSSRApp({
+      render: () => h(LiveTopBar, { view: bar, scenario, cursorTick }),
+    })
+    return renderToString(app)
+  }
+
+  it('derives "Day D · HH:00" from the snapshot calendar and the current tick', async () => {
+    const html = await renderScenario({ id: 'laboratory', title: 'FDE Simulation Lab', calendar })
+    // bar.tick is 12: day 1, hour 12 under the MVP calendar.
+    expect(html).toContain('Day')
+    expect(html).toContain('>1<')
+    expect(html).toContain('12:00')
+    expect(html).toContain('Hour 12:00')
+    expect(html).not.toContain('calendar not recorded')
+  })
+
+  it('puts the same clock on the cursor chip for the selected tick', async () => {
+    const html = await renderScenario({ id: 'laboratory', title: 'FDE Simulation Lab', calendar }, 30)
+    const chip = /<p class="topbar__cursor"[^>]*>([\s\S]*?)<\/p>/.exec(html)?.[1] ?? ''
+    expect(chip).toContain('Cursor: tick 30')
+    expect(chip).toContain('Day 2 · 06:00')
+  })
+
+  it('says "calendar not recorded" instead of guessing a 24-hour day', async () => {
+    const html = await renderScenario({ id: 'laboratory', title: 'FDE Simulation Lab' })
+    expect(html).toContain('calendar not recorded')
+    expect(html).not.toContain('Day')
+    const invalid = await renderScenario({
+      id: 'laboratory',
+      title: 'FDE Simulation Lab',
+      calendar: { ...calendar, hours_per_day: 0 },
+    })
+    expect(invalid).toContain('calendar not recorded')
+    expect(invalid).not.toContain('Day')
   })
 })

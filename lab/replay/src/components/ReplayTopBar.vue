@@ -8,6 +8,7 @@
  */
 import type { ReplayDocument } from '../model/replay'
 import type { FrameSelection } from '../model/projections'
+import { CALENDAR_NOT_RECORDED } from '../model/calendar'
 import { REPLAY_SHORTCUTS } from '../model/replayShell'
 import ReplayTimeline from './ReplayTimeline.vue'
 
@@ -37,6 +38,9 @@ const emit = defineEmits<{
         <strong class="mono" data-role="frame">{{ selection.position }}</strong>
         <span class="topbar__of mono">/ {{ selection.total }}</span>
         <span class="topbar__id mono">{{ selection.frame.id }}</span>
+        <!-- The replay document records ticks only. It carries no calendar, so
+             the bar says so instead of assuming a 24-hour day. -->
+        <span class="topbar__label topbar__unknown" data-role="calendar">{{ CALENDAR_NOT_RECORDED }}</span>
       </p>
       <!-- The selected frame's recorded tick *is* the replay cursor; it is never
            a separate value the viewer could disagree with. -->
@@ -102,6 +106,14 @@ const emit = defineEmits<{
   letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--ink-muted);
+}
+
+/* A recorded tick without calendar metadata is unknown, not a 24-hour day. */
+.topbar__unknown {
+  color: var(--state-unknown);
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 0.72rem;
 }
 
 .topbar__cursor .topbar__label {

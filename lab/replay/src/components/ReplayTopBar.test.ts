@@ -70,4 +70,11 @@ describe('ReplayTopBar', () => {
       expect(html, `shortcut hint names ${key}`).toContain(key)
     }
   })
+
+  it('says the recorded ticks carry no calendar instead of guessing a day', async () => {
+    const html = await render()
+    expect(html).toContain('data-role="calendar"')
+    expect(html).toContain('calendar not recorded')
+    expect(html).not.toContain('Day ')
+  })
 })

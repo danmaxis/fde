@@ -7,11 +7,23 @@
  */
 import { computed } from 'vue'
 
-import { connectionText, hourText, playLabel, type LiveTopBarView } from '../model/liveChrome'
+import {
+  CALENDAR_NOT_RECORDED,
+  clockSuffix,
+  readClock,
+  timeText,
+  type ClockPosition,
+} from '../model/calendar'
+import { connectionText, playLabel, type LiveTopBarView } from '../model/liveChrome'
 import { MAX_STEP, MIN_STEP, STEP_PRESETS, clampStep } from '../model/playback'
 
 const props = defineProps<{
   view: LiveTopBarView
+  /**
+   * The snapshot's `scenario` projection. Only a calendar the calendar model
+   * validates is read; a missing one is "not recorded", never 24 hours.
+   */
+  scenario?: unknown
   /** Shared tick cursor; null means no tick is selected. */
   cursorTick?: number | null
   /**
@@ -34,6 +46,27 @@ const emit = defineEmits<{
 
 const transport = computed(() => connectionText(props.view))
 const stepValue = computed(() => clampStep(props.view.step))
+
+/**
+ * Day and hour for the current tick. A validated snapshot calendar wins; the
+ * `view.day`/`view.hour` pair stays as a presentation override for callers that
+ * already resolved the clock. With neither, the bar says "calendar not recorded"
+ * rather than guessing a day length.
+ */
+const clock = computed<ClockPosition | null>(() => {
+  const recorded = readClock(props.scenario, props.view.tick)
+  if (recorded !== null) return recorded
+  if (props.view.day !== null && props.view.hour !== null) {
+    return { day: props.view.day, hour: props.view.hour, tick_in_hour: 0 }
+  }
+  return null
+})
+
+/** The cursor chip carries the same clock for the selected tick, or the notice. */
+const cursorClock = computed(() =>
+  props.cursorTick === null || props.cursorTick === undefined
+    ? ''
+    : clockSuffix(props.scenario, props.cursorTick))
 /**
  * Presets are immediate step actions with a fixed size, so they read the way an
  * operator expects a "+10 ticks" button to read. The stepper stages a custom
@@ -60,12 +93,15 @@ function setSpeed(event: Event): void {
       <p class="topbar__tick">
         <span class="topbar__label">Tick</span>
         <strong class="mono">{{ view.tick }}</strong>
-        <template v-if="view.day !== null">
-          <span class="topbar__label">Day</span><strong class="mono">{{ view.day }}</strong>
+        <template v-if="clock">
+          <span class="topbar__label">Day</span><strong class="mono">{{ clock.day }}</strong>
+          <span class="topbar__sep" aria-hidden="true">·</span>
+          <strong class="mono" :title="`Hour ${timeText(clock)}`">{{ timeText(clock) }}</strong>
+          <span v-if="clock.tick_in_hour > 0" class="topbar__label">
+            +{{ clock.tick_in_hour }} tick{{ clock.tick_in_hour === 1 ? '' : 's' }} into the hour
+          </span>
         </template>
-        <template v-if="view.hour !== null">
-          <span class="topbar__label">Hour</span><strong class="mono">{{ hourText(view.hour) }}</strong>
-        </template>
+        <span v-else class="topbar__label topbar__unknown">{{ CALENDAR_NOT_RECORDED }}</span>
         <span class="topbar__state" :data-running="view.running">
           {{ view.running ? 'Running' : 'Paused' }}
         </span>
@@ -76,7 +112,7 @@ function setSpeed(event: Event): void {
           <span v-if="cursorNotice" class="topbar__label topbar__cursor-notice">
             {{ cursorNotice }}
           </span>
-          <span v-else class="topbar__label">Cursor: tick {{ cursorTick }}</span>
+          <span v-else class="topbar__label">Cursor: tick {{ cursorTick }}{{ cursorClock }}</span>
           <button type="button" class="topbar__cursor-clear" @click="emit('select-tick', null)">
             Clear cursor
           </button>
@@ -211,6 +247,18 @@ function setSpeed(event: Event): void {
    inspector uses for an unknown value. */
 .topbar__cursor-notice {
   color: var(--state-unknown);
+}
+
+/* Missing calendar metadata is unknown, not a fabricated 24-hour day. */
+.topbar__unknown {
+  color: var(--state-unknown);
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 0.74rem;
+}
+
+.topbar__sep {
+  color: var(--ink-muted);
 }
 
 .topbar__transport[data-stale='true'],
