@@ -1,0 +1,264 @@
+/**
+ * Replay-shell smoke: the built `dist` is served by a tiny static Node server,
+ * with no `fde-server` and no simulation API. It proves the replay viewer is a
+ * self-contained, read-only tab shell:
+ *
+ *   - every recorded-data tab renders (Overview, Accounts, Inspector, Scheduled
+ *     work, Evidence);
+ *   - the active tab and frame round-trip through the URL hash;
+ *   - the sticky timeline moves frames (and its tick readout follows);
+ *   - no request other than GET is made, and only static assets are fetched;
+ *   - there is no horizontal page scroll at 390 px;
+ *   - the console logs no errors.
+ *
+ * Screenshots of every tab are written at 1440×900 and 390×844 in both colour
+ * schemes (`colorScheme: 'dark' | 'light'`).
+ *
+ * Run: node scripts/replay-shell-smoke.cjs
+ * Env: FDE_CHROMIUM_EXECUTABLE (optional Playwright Chromium path)
+ */
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const http = require('node:http')
+const path = require('node:path')
+const { setTimeout: delay } = require('node:timers/promises')
+const { chromium } = require('playwright-core')
+
+const TABS = [
+  { digit: '1', label: 'Overview', slug: 'overview' },
+  { digit: '2', label: 'Accounts', slug: 'accounts' },
+  { digit: '3', label: 'Inspector', slug: 'inspector' },
+  { digit: '4', label: 'Scheduled work', slug: 'scheduled-work' },
+  { digit: '5', label: 'Evidence', slug: 'evidence' },
+]
+const VIEWPORTS = [
+  { name: '1440x900', width: 1440, height: 900 },
+  { name: '390x844', width: 390, height: 844 },
+]
+const SCHEMES = ['dark', 'light']
+const OUT = '/tmp/opencode/ux4-ux-replay-shell-shots'
+const DIST = path.resolve(__dirname, '../dist')
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+}
+
+/** Static file server for the built viewer. Records every request it sees. */
+function createStaticServer(requests) {
+  const server = http.createServer((request, response) => {
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1')
+    const pathname = decodeURIComponent(url.pathname)
+    requests.push({ method: request.method, path: pathname })
+
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      response.writeHead(405, { Allow: 'GET, HEAD', 'Content-Length': '0' })
+      response.end()
+      return
+    }
+
+    const relative = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '')
+    const target = path.resolve(DIST, relative)
+    if (!target.startsWith(`${DIST}${path.sep}`) || !fs.existsSync(target) || !fs.statSync(target).isFile()) {
+      response.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+      response.end('not found')
+      return
+    }
+    const body = fs.readFileSync(target)
+    response.writeHead(200, {
+      'Content-Type': MIME[path.extname(target)] ?? 'application/octet-stream',
+      'Content-Length': body.length,
+      'Cache-Control': 'no-store',
+    })
+    if (request.method === 'HEAD') response.end()
+    else response.end(body)
+  })
+  return server
+}
+
+function listen(server) {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => resolve(server.address().port))
+  })
+}
+
+async function waitForShell(page) {
+  await page.waitForFunction(() => document.querySelector('[role=tablist]') !== null, { timeout: 20000 })
+  await page.waitForFunction(() => document.querySelector('[data-role=frame]') !== null, { timeout: 20000 })
+}
+
+async function main() {
+  if (!fs.existsSync(path.join(DIST, 'index.html'))) throw new Error('run `npm run build` before the replay smoke')
+  if (!fs.existsSync(path.join(DIST, 'replay.json'))) throw new Error('dist/replay.json is missing; the viewer would report a load error')
+  const replay = JSON.parse(fs.readFileSync(path.join(DIST, 'replay.json'), 'utf8'))
+  assert.ok(Array.isArray(replay.frames) && replay.frames.length > 8, 'the exported replay must carry enough frames to move through')
+  fs.mkdirSync(OUT, { recursive: true })
+
+  const requests = []
+  const server = createStaticServer(requests)
+  const port = await listen(server)
+  const origin = `http://127.0.0.1:${port}`
+  const screenshots = []
+  let browser
+  try {
+    browser = await chromium.launch({ headless: true,
+      ...(process.env.FDE_CHROMIUM_EXECUTABLE ? { executablePath: process.env.FDE_CHROMIUM_EXECUTABLE } : {}) })
+
+    // ---- Functional contract, one desktop page ---------------------------
+    const page = await browser.newPage({
+      viewport: { width: 1440, height: 900 }, colorScheme: 'dark',
+    })
+    const pageErrors = []
+    const consoleErrors = []
+    page.on('pageerror', (error) => pageErrors.push(String(error)))
+    page.on('console', (message) => { if (message.type() === 'error') consoleErrors.push(message.text()) })
+
+    await page.goto(`${origin}/#tab=overview&frame=1`)
+    await waitForShell(page)
+
+    for (const entry of TABS) {
+      await page.getByRole('tab', { name: entry.label, exact: true }).click()
+      await page.locator(`#panel-${entry.slug}`).waitFor({ state: 'visible', timeout: 15000 })
+      assert.equal(
+        await page.getByRole('tab', { name: entry.label, exact: true }).getAttribute('aria-selected'),
+        'true',
+        `${entry.label} announces itself as the active tab`,
+      )
+      assert.equal(await page.locator(`#panel-${entry.slug}-heading`).isVisible(), true,
+        `${entry.label} renders its heading`)
+      assert.equal(await page.evaluate(() => location.hash), `#tab=${entry.slug}&frame=1`,
+        `${entry.label} writes the tab and frame into the hash`)
+    }
+
+    // The 1–5 shortcuts switch the replay tabs (and 6/7 stay live-only).
+    await page.locator('body').click({ position: { x: 5, y: 5 } })
+    await page.keyboard.press('2')
+    await page.waitForFunction(() => location.hash === '#tab=accounts&frame=1')
+    assert.equal(await page.locator('#panel-accounts').isVisible(), true, 'digit 2 opens Accounts')
+    for (const ignored of ['6', '7']) {
+      const before = await page.evaluate(() => location.hash)
+      await page.keyboard.press(ignored)
+      await delay(120)
+      assert.equal(await page.evaluate(() => location.hash), before, `digit ${ignored} is not a replay tab`)
+    }
+    await page.keyboard.press('5')
+    await page.waitForFunction(() => location.hash === '#tab=evidence&frame=1')
+
+    // A deep link restores the tab and the exact frame position.
+    const deepFrame = 7
+    await page.goto(`${origin}/#tab=inspector&frame=${deepFrame}`)
+    await waitForShell(page)
+    await page.locator('#panel-inspector').waitFor({ state: 'visible', timeout: 15000 })
+    assert.equal(await page.getByRole('tab', { name: 'Inspector', exact: true }).getAttribute('aria-selected'), 'true',
+      'a deep link opens its tab')
+    assert.equal(await page.locator('[data-role=frame]').innerText(), String(deepFrame), 'a deep link restores the frame')
+    assert.equal(await page.locator('[data-role=tick]').innerText(), String(replay.frames[deepFrame - 1].tick),
+      'the tick readout is the recorded tick of that frame')
+
+    // The sticky timeline moves frames, and Previous moves back.
+    await page.getByRole('button', { name: 'Next', exact: true }).click()
+    await page.waitForFunction((frame) => location.hash.endsWith(`&frame=${frame}`), deepFrame + 1)
+    assert.equal(await page.locator('[data-role=frame]').innerText(), String(deepFrame + 1), 'Next advances one frame')
+    assert.equal(await page.locator('[data-role=tick]').innerText(), String(replay.frames[deepFrame].tick),
+      'the tick readout follows the new frame')
+    await page.getByRole('button', { name: 'Previous', exact: true }).click()
+    await page.waitForFunction((frame) => location.hash.endsWith(`&frame=${frame}`), deepFrame)
+    assert.equal(await page.locator('[data-role=frame]').innerText(), String(deepFrame), 'Previous moves back one frame')
+
+    // The slider is the timeline's third way to move frames.
+    await page.locator('input[type=range]').evaluate((element, value) => {
+      element.value = String(value)
+      element.dispatchEvent(new Event('input', { bubbles: true }))
+      element.dispatchEvent(new Event('change', { bubbles: true }))
+    }, replay.frames.length - 1)
+    await page.waitForFunction((frame) => location.hash.endsWith(`&frame=${frame}`), replay.frames.length)
+    assert.equal(await page.locator('[data-role=frame]').innerText(), String(replay.frames.length),
+      'the slider reaches the last recorded frame')
+
+    // Reloading that hash round-trips the tab and frame exactly.
+    await page.reload()
+    await waitForShell(page)
+    assert.equal(await page.getByRole('tab', { name: 'Inspector', exact: true }).getAttribute('aria-selected'), 'true',
+      'reload keeps the tab from the hash')
+    assert.equal(await page.locator('[data-role=frame]').innerText(), String(replay.frames.length),
+      'reload keeps the frame from the hash')
+    assert.deepEqual(pageErrors, [], 'the replay shell logs no page errors')
+    assert.deepEqual(consoleErrors, [], 'the replay shell logs no console errors')
+    await page.close()
+
+    // ---- Screenshots: every tab, both viewports, both colour schemes ------
+    for (const scheme of SCHEMES) {
+      for (const viewport of VIEWPORTS) {
+        const shotPage = await browser.newPage({
+          viewport: { width: viewport.width, height: viewport.height }, colorScheme: scheme,
+        })
+        const errors = []
+        shotPage.on('pageerror', (error) => errors.push(String(error)))
+        await shotPage.goto(`${origin}/#tab=overview&frame=1`)
+        await waitForShell(shotPage)
+        for (const entry of TABS) {
+          await shotPage.getByRole('tab', { name: entry.label, exact: true }).click()
+          await shotPage.locator(`#panel-${entry.slug}`).waitFor({ state: 'visible', timeout: 15000 })
+          await delay(350)
+          const metrics = await shotPage.evaluate(() => ({
+            scrollWidth: document.body.scrollWidth,
+            innerWidth: window.innerWidth,
+          }))
+          if (viewport.width === 390) {
+            assert.ok(metrics.scrollWidth <= metrics.innerWidth,
+              `no horizontal scroll on ${entry.label} at 390 px (${metrics.scrollWidth} > ${metrics.innerWidth})`)
+          }
+          const file = path.join(OUT, `replay-${entry.slug}-${viewport.name}-${scheme}.png`)
+          await shotPage.screenshot({ path: file, fullPage: true })
+          screenshots.push(file)
+        }
+        assert.deepEqual(errors, [], `no page errors at ${viewport.name} in the ${scheme} scheme`)
+        await shotPage.close()
+      }
+    }
+
+    // ---- Read-only network contract --------------------------------------
+    const nonGet = requests.filter((request) => request.method !== 'GET')
+    assert.deepEqual(nonGet, [], 'no request other than GET may reach the static server')
+    assert.equal(requests.some((request) => request.path === '/replay.json'), true,
+      'the viewer fetches replay.json')
+    assert.equal(requests.some((request) => request.path.startsWith('/api/')), false,
+      'the replay viewer never calls a simulation API')
+    const unexpected = requests.filter((request) => !(
+      request.path === '/' ||
+      request.path === '/index.html' ||
+      request.path === '/replay.json' ||
+      request.path === '/favicon.ico' ||
+      request.path.startsWith('/assets/')
+    ))
+    assert.deepEqual(unexpected, [], 'every request is a static asset or the recorded replay')
+
+    console.log(JSON.stringify({
+      status: 'PASS',
+      check: 'replay shell',
+      tabs: TABS.map((entry) => entry.label),
+      hash_round_trip: true,
+      shortcuts: ['1', '2', '3', '4', '5'],
+      frames_moved: [deepFrame, deepFrame + 1, replay.frames.length],
+      non_get_requests: nonGet.length,
+      replay_requests: requests.filter((request) => request.path === '/replay.json').length,
+      api_requests: 0,
+      horizontal_overflow_390: false,
+      console_errors: [],
+      page_errors: [],
+      screenshots: screenshots.length,
+      out: OUT,
+    }))
+  } finally {
+    if (browser) await browser.close()
+    await new Promise((resolve) => server.close(resolve))
+  }
+}
+
+main().catch((error) => { console.error(error); process.exitCode = 1 })
