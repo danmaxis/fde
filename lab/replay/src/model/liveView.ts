@@ -107,6 +107,8 @@ export interface ShortcutEvent {
   readonly ctrlKey?: boolean
   readonly metaKey?: boolean
   readonly altKey?: boolean
+  /** Shift is not a browser-only modifier here: shift+bracket steps the cursor. */
+  readonly shiftKey?: boolean
   readonly repeat?: boolean
 }
 
@@ -115,27 +117,49 @@ export type Shortcut =
   | { readonly kind: 'toggle' }
   | { readonly kind: 'step'; readonly ticks: number }
   | { readonly kind: 'cursor'; readonly direction: 'previous' | 'next' }
+  /** Step the presentation-only cursor by exactly one tick. */
+  | { readonly kind: 'cursor-step'; readonly ticks: number }
 
 const FIELD_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT'])
+
+/**
+ * True when a key event belongs to a form field or to the browser (a modified
+ * key such as `Ctrl+1`), so no shell shortcut may act on it. Both the live and
+ * the replay shells guard with this, so they ignore typing the same way.
+ */
+export function shortcutBlocked(event: ShortcutEvent): boolean {
+  if (event.ctrlKey || event.metaKey || event.altKey) return true
+  const target = event.target
+  if (target) {
+    if (target.isContentEditable === true) return true
+    const tag = target.tagName?.toUpperCase()
+    if (tag !== undefined && FIELD_TAGS.has(tag)) return true
+  }
+  return false
+}
 
 /**
  * Resolve one key event into a shell action. Typing in a field always wins, and
  * a modified key belongs to the browser (`Ctrl+1` is a tab switch there).
  */
 export function resolveShortcut(event: ShortcutEvent): Shortcut | null {
-  if (event.ctrlKey || event.metaKey || event.altKey) return null
-  const target = event.target
-  if (target) {
-    if (target.isContentEditable === true) return null
-    const tag = target.tagName?.toUpperCase()
-    if (tag !== undefined && FIELD_TAGS.has(tag)) return null
-  }
+  if (shortcutBlocked(event)) return null
   if (event.key === ' ') {
     return event.repeat === true ? null : { kind: 'toggle' }
   }
   if (event.key === '.') return { kind: 'step', ticks: 1 }
-  if (event.key === '[') return { kind: 'cursor', direction: 'previous' }
-  if (event.key === ']') return { kind: 'cursor', direction: 'next' }
+  // Shift+bracket steps the presentation-only cursor one tick at a time; the
+  // unshifted bracket still jumps between ticks that recorded an event.
+  if (event.key === '[') {
+    return event.shiftKey === true
+      ? { kind: 'cursor-step', ticks: -1 }
+      : { kind: 'cursor', direction: 'previous' }
+  }
+  if (event.key === ']') {
+    return event.shiftKey === true
+      ? { kind: 'cursor-step', ticks: 1 }
+      : { kind: 'cursor', direction: 'next' }
+  }
   const tab = tabForKey(event.key)
   return tab === null ? null : { kind: 'tab', tab }
 }

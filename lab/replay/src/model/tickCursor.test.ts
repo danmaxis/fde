@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import {
   countAtCursor,
   cursorCountText,
+  cursorWindowNotice,
   filterAtCursor,
   filterRecordsAtCursor,
   hiddenUnknownText,
@@ -12,6 +13,7 @@ import {
   moveCursor,
   personEventsAtCursor,
   recordedTicks,
+  stepCursor,
   tabCursorCounts,
 } from './tickCursor'
 
@@ -97,6 +99,81 @@ describe('unknown ticks are never zero', () => {
     expect(cursorCountText(1, 4)).toBe('1 record at tick 4')
     expect(cursorCountText(0, 4)).toBe('0 records at tick 4')
     expect(cursorCountText(2, 4)).toBe('2 records at tick 4')
+  })
+})
+
+/**
+ * Shift+`[` / Shift+`]` step the cursor by exactly one tick instead of jumping
+ * to the next recorded tick. The step stays inside `0..current tick`, is
+ * presentation-only and never invents a tick the snapshot does not have.
+ */
+describe('stepping the cursor by one tick', () => {
+  it('steps exactly one tick in both directions', () => {
+    expect(stepCursor(4, 1, 12)).toBe(5)
+    expect(stepCursor(4, -1, 12)).toBe(3)
+  })
+
+  it('clamps to zero and to the current tick instead of leaving the range', () => {
+    expect(stepCursor(0, -1, 12)).toBe(0)
+    expect(stepCursor(12, 1, 12)).toBe(12)
+    expect(stepCursor(30, 1, 12)).toBe(12)
+    expect(stepCursor(30, -1, 12)).toBe(12)
+  })
+
+  it('starts from the edges of the range when no cursor is selected yet', () => {
+    expect(stepCursor(null, 1, 12)).toBe(0)
+    expect(stepCursor(null, -1, 12)).toBe(12)
+  })
+
+  it('never invents a tick when the snapshot reports no current tick', () => {
+    expect(stepCursor(3, 1, null)).toBe(3)
+    expect(stepCursor(null, 1, null)).toBeNull()
+    expect(stepCursor(3, 1, -1)).toBe(3)
+  })
+
+  it('ignores a zero or non-integer step', () => {
+    expect(stepCursor(4, 0, 12)).toBe(4)
+    expect(stepCursor(4, 1.5, 12)).toBe(4)
+    expect(stepCursor(4, Number.NaN, 12)).toBe(4)
+  })
+})
+
+/**
+ * The snapshot carries a bounded event window, so a cursor before the oldest
+ * returned event has no older records here. That is unknown, not zero records.
+ */
+describe('the returned-window boundary notice', () => {
+  it('names the oldest returned tick instead of reporting zero records', () => {
+    expect(cursorWindowNotice(3, 10)).toBe(
+      'Tick 3 is older than the returned event window (oldest 10)',
+    )
+    expect(cursorCountText(0, 3, 10)).toBe(
+      'Tick 3 is older than the returned event window (oldest 10)',
+    )
+  })
+
+  it('keeps the plain count when the cursor is inside or after the window', () => {
+    expect(cursorWindowNotice(10, 10)).toBeNull()
+    expect(cursorWindowNotice(12, 10)).toBeNull()
+    expect(cursorCountText(0, 12, 10)).toBe('0 records at tick 12')
+    expect(cursorCountText(4, 4, 1)).toBe('4 records at tick 4')
+  })
+
+  it('has no notice without a cursor or without a readable window', () => {
+    expect(cursorWindowNotice(null, 10)).toBeNull()
+    expect(cursorWindowNotice(3, null)).toBeNull()
+    expect(cursorWindowNotice(3, -1)).toBeNull()
+    expect(cursorCountText(0, null, 10)).toBe('No tick selected')
+  })
+
+  it('reports the boundary on the selected person as well', () => {
+    const older = personEventsAtCursor(events, 7, 0)
+    expect(older.olderThanWindow).toBe(true)
+    expect(older.inWindow).toBe(false)
+    expect(personEventsAtCursor(events, 7, 1).olderThanWindow).toBe(false)
+    expect(personEventsAtCursor(events, 7, 9).olderThanWindow).toBe(false)
+    expect(personEventsAtCursor([], 7, 0).olderThanWindow).toBe(false)
+    expect(personEventsAtCursor(events, 7, null).olderThanWindow).toBe(false)
   })
 })
 

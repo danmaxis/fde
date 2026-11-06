@@ -8,7 +8,7 @@ import Bar from './Bar.vue'
 import StateChip from './StateChip.vue'
 import type { PersonInspectorView } from '../model/personInspector'
 import type { RawEvent } from '../model/eventTimeline'
-import { personEventsAtCursor } from '../model/tickCursor'
+import { cursorWindowNotice, personEventsAtCursor } from '../model/tickCursor'
 import { computed } from 'vue'
 
 const props = defineProps<{
@@ -60,6 +60,13 @@ function eventMessage(event: RawEvent): string {
         <p class="unknown-note" role="status">
           The snapshot returned no readable event window, so this person's events at tick
           {{ cursorTick }} are unknown, not none.
+        </p>
+      </template>
+      <template v-else-if="cursorEvents && cursorEvents.olderThanWindow">
+        <p class="unknown-note" role="status">
+          {{ cursorWindowNotice(cursorTick, cursorEvents.windowMin) }}. The snapshot returned no
+          older records, so this is unknown, not an absence; the tick is outside the recorded
+          event window, and no per-person state is reconstructed for it.
         </p>
       </template>
       <template v-else-if="cursorEvents && !cursorEvents.inWindow">

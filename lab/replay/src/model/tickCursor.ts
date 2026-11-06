@@ -32,6 +32,8 @@ export interface PersonCursorEvents {
   readonly windowKnown: boolean
   /** False when the cursor is before the first or after the last recorded tick. */
   readonly inWindow: boolean
+  /** True when the cursor predates the oldest event the snapshot returned. */
+  readonly olderThanWindow: boolean
   readonly windowMin: number | null
   readonly windowMax: number | null
 }
@@ -83,6 +85,38 @@ export function isAtCursor(tick: number | null, cursor: number | null): boolean 
   return tick !== null && cursor !== null && tick === cursor
 }
 
+/**
+ * Move the presentation-only cursor by exactly one tick, inside `0..latest`.
+ * With no cursor selected, `forward` starts at 0 and `backward` at the current
+ * tick, the same convention `moveCursor` uses for the recorded edges. An
+ * unknown latest tick, a zero step or a non-integer step leaves the cursor
+ * alone: the shell never invents a tick the snapshot does not have.
+ */
+export function stepCursor(
+  current: number | null,
+  delta: number,
+  latest: number | null,
+): number | null {
+  if (latest === null || !Number.isSafeInteger(latest) || latest < 0) return current
+  if (!Number.isSafeInteger(delta) || delta === 0) return current
+  if (current === null) return delta > 0 ? 0 : latest
+  const next = current + delta
+  return Math.min(latest, Math.max(0, next))
+}
+
+/**
+ * The snapshot returns a bounded event window, so a cursor older than its
+ * oldest record has no records *here* — that is unknown, not zero. Returns the
+ * notice the count phrases and the top bar show, or null when the cursor is
+ * inside (or after) the window, or when no window is readable.
+ */
+export function cursorWindowNotice(cursor: number | null, windowMin: number | null): string | null {
+  if (cursor === null || windowMin === null) return null
+  if (!Number.isSafeInteger(windowMin) || windowMin < 0) return null
+  if (cursor >= windowMin) return null
+  return `Tick ${cursor} is older than the returned event window (oldest ${windowMin})`
+}
+
 /** Count record ticks equal to the cursor, ignoring unknown ticks. */
 export function countAtCursor(ticks: Iterable<number | null>, cursor: number | null): number {
   if (cursor === null) return 0
@@ -91,9 +125,19 @@ export function countAtCursor(ticks: Iterable<number | null>, cursor: number | n
   return count
 }
 
-/** The visible per-tab phrase; unknown/absent cursors say so instead of "0". */
-export function cursorCountText(count: number, cursor: number | null): string {
+/**
+ * The visible per-tab phrase; unknown/absent cursors say so instead of "0".
+ * When the cursor predates the oldest tick the window returned, the phrase
+ * reports that boundary rather than a zero the snapshot cannot justify.
+ */
+export function cursorCountText(
+  count: number,
+  cursor: number | null,
+  windowMin: number | null = null,
+): string {
   if (cursor === null) return 'No tick selected'
+  const notice = cursorWindowNotice(cursor, windowMin)
+  if (notice !== null) return notice
   return `${count} record${count === 1 ? '' : 's'} at tick ${cursor}`
 }
 
@@ -120,6 +164,7 @@ export function personEventsAtCursor(
     cursor,
     windowKnown,
     inWindow,
+    olderThanWindow: cursor !== null && windowKnown && cursor < windowMin,
     windowMin,
     windowMax,
   }

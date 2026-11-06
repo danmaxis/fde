@@ -167,3 +167,32 @@ describe('LiveTopBar accessible names', () => {
     expect(html).toContain('id="speed-range"')
   })
 })
+
+describe('LiveTopBar cursor window notice', () => {
+  const notice = 'Tick 3 is older than the returned event window (oldest 10)'
+
+  async function renderCursor(
+    cursorTick: number | null,
+    cursorNotice: string | null = null,
+  ): Promise<string> {
+    const app = createSSRApp({
+      render: () => h(LiveTopBar, { view: bar, cursorTick, cursorNotice }),
+    })
+    return renderToString(app)
+  }
+
+  it('shows the same window notice as the cursor chip', async () => {
+    const html = await renderCursor(3, notice)
+    // The notice must be the chip's text, not a fallthrough attribute.
+    const chip = /<p class="topbar__cursor"[^>]*>([\s\S]*?)<\/p>/.exec(html)?.[1] ?? ''
+    expect(chip).toContain(notice)
+    expect(chip).toContain('Clear cursor')
+  })
+
+  it('keeps the plain tick chip inside the window', async () => {
+    const html = await renderCursor(12)
+    const chip = /<p class="topbar__cursor"[^>]*>([\s\S]*?)<\/p>/.exec(html)?.[1] ?? ''
+    expect(chip).toContain('Cursor: tick 12')
+    expect(chip).not.toContain('older than the returned event window')
+  })
+})
