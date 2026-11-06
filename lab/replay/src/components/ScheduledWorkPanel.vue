@@ -12,7 +12,7 @@
 import { computed, ref } from 'vue'
 
 import { labelCase, quantityText } from '../format'
-import { isAtCursor } from '../model/tickCursor'
+import { filterAtCursor, hiddenUnknownText, isAtCursor } from '../model/tickCursor'
 import CursorTick from './CursorTick.vue'
 import {
   readScheduledWork,
@@ -36,11 +36,14 @@ const props = withDefaults(
     events?: readonly unknown[]
     /** Shared presentation-only tick cursor; null means no tick is selected. */
     cursorTick?: number | null
+    /** "Only records at cursor": hide tick-stamped rows recorded elsewhere. */
+    onlyAtCursor?: boolean
     labels?: ReplayLabels
   }>(),
   {
     events: () => [],
     cursorTick: null,
+    onlyAtCursor: false,
     labels: () => ({ accounts: {}, resources: {}, people: {}, organizations: {} }),
   },
 )
@@ -56,6 +59,25 @@ const scale = computed(() => props.quantityScale)
 /** True only when the record's tick is recorded and equals the shared cursor. */
 function atCursor(tick: number | null): boolean {
   return isAtCursor(tick, props.cursorTick)
+}
+
+/**
+ * The cursor the rows are filtered on, or null when the shared switch is off.
+ * Receipts and events are tick-stamped records; contracts are current state and
+ * stay visible at the latest snapshot.
+ */
+const filterCursor = computed(() => (props.onlyAtCursor ? props.cursorTick : null))
+const filterActive = computed(() => filterCursor.value !== null)
+const receiptFilter = computed(() =>
+  filterAtCursor(view.value.receipts, (receipt) => receipt.tick, filterCursor.value))
+const eventFilter = computed(() =>
+  filterAtCursor(view.value.events, (event) => event.tick, filterCursor.value))
+const hiddenUnknown = computed(() =>
+  receiptFilter.value.hiddenUnknown + eventFilter.value.hiddenUnknown)
+
+/** One predicate for the row loops, so the count and the rows cannot disagree. */
+function showsAtCursor(tick: number | null): boolean {
+  return !filterActive.value || isAtCursor(tick, filterCursor.value)
 }
 
 const selectedEventIndex = ref<number | null>(null)
@@ -208,13 +230,20 @@ function reasonState(reason: BlockedReasonView): string {
 
     <p v-for="note in view.notes" :key="note" class="unknown-note" role="status">{{ note }}</p>
 
+    <p v-if="filterActive" class="filter-note" role="status">
+      Showing receipts and events recorded at tick {{ cursorTick }}.
+      {{ hiddenUnknownText(hiddenUnknown) }}. Contracts are current state and stay visible.
+    </p>
+
     <div class="group" aria-labelledby="scheduled-receipts-heading">
       <h3 id="scheduled-receipts-heading">Production receipts</h3>
       <p class="hint">
         {{ view.receipts.length }} recorded receipt(s) in this snapshot.
       </p>
-      <ul v-if="view.receipts.length > 0" class="rows" role="list">
-        <li v-for="(receipt, index) in view.receipts" :key="receiptKey(receipt, index)" class="row"
+      <template v-if="view.receipts.length > 0">
+      <ul class="rows" role="list">
+        <template v-for="(receipt, index) in view.receipts" :key="receiptKey(receipt, index)">
+        <li v-if="showsAtCursor(receipt.tick)" class="row"
           :data-cursor="atCursor(receipt.tick)">
           <div class="row__head">
             <CursorTick :tick="receipt.tick" :cursor-tick="cursorTick"
@@ -273,7 +302,13 @@ function reasonState(reason: BlockedReasonView): string {
             <pre class="json mono">{{ JSON.stringify(receipt.raw, null, 2) }}</pre>
           </div>
         </li>
+        </template>
       </ul>
+      <p v-if="filterActive && receiptFilter.rows.length === 0" class="empty" role="status">
+        No production receipt is recorded at tick {{ cursorTick }}; the filter hides the other ticks.
+        {{ view.receipts.length }} recorded in total.
+      </p>
+      </template>
       <p v-else class="empty" role="status">
         No production receipts are recorded in this snapshot. Absence means unknown, not zero.
       </p>
@@ -343,8 +378,10 @@ function reasonState(reason: BlockedReasonView): string {
         <span class="mono">world.contracts.v1</span> or <span class="mono">world.justice.v1</span>.
         Select one to inspect its recorded cause and causal links; nothing is inferred.
       </p>
-      <ul v-if="view.events.length > 0" class="rows events" role="list">
-        <li v-for="(event, index) in view.events" :key="eventKey(event, index)"
+      <template v-if="view.events.length > 0">
+      <ul class="rows events" role="list">
+        <template v-for="(event, index) in view.events" :key="eventKey(event, index)">
+        <li v-if="showsAtCursor(event.tick)"
           :data-cursor="atCursor(event.tick)">
           <div class="row__head">
             <CursorTick :tick="event.tick" :cursor-tick="cursorTick"
@@ -537,7 +574,13 @@ function reasonState(reason: BlockedReasonView): string {
             <pre class="json mono">{{ JSON.stringify(event.raw, null, 2) }}</pre>
           </div>
         </li>
+        </template>
       </ul>
+      <p v-if="filterActive && eventFilter.rows.length === 0" class="empty" role="status">
+        No scheduled-work event is recorded at tick {{ cursorTick }}; the filter hides the other
+        ticks. {{ view.events.length }} recorded in total.
+      </p>
+      </template>
       <div v-if="externalSelection" class="json-block external" role="status">
         <p class="row__title">
           <span class="mono muted">tick {{ externalSelection.tick ?? '—' }}</span>
@@ -565,7 +608,7 @@ function reasonState(reason: BlockedReasonView): string {
   flex-direction: column;
   gap: 0.75rem;
   padding: 0.8rem 0.9rem;
-  background: rgba(16, 28, 45, 0.7);
+  background: var(--surface-panel);
   border: 1px solid var(--line);
   border-radius: var(--radius);
   min-width: 0;
@@ -628,7 +671,7 @@ h3 {
   flex-direction: column;
   gap: 0.25rem;
   padding: 0.45rem 0.55rem;
-  background: rgba(8, 15, 26, 0.45);
+  background: var(--surface-sunken);
   border: 1px solid var(--line-soft);
   border-radius: var(--radius-sm);
 }
@@ -707,20 +750,20 @@ h3 {
 .row__status[data-status='registered'],
 .row__status[data-status='applied'] {
   color: var(--ok-400);
-  border-color: rgba(111, 202, 143, 0.35);
+  border-color: var(--ok-400);
 }
 
 .row__status[data-status='suspended'],
 .row__status[data-status='blocked'] {
   color: var(--amber-300);
-  border-color: rgba(247, 192, 92, 0.4);
+  border-color: var(--amber-400);
 }
 
 .row__status[data-status='failed'],
 .row__status[data-status='cancelled'],
 .row__status[data-status='rejected'] {
   color: var(--danger-300);
-  border-color: rgba(226, 99, 95, 0.45);
+  border-color: var(--danger-500);
 }
 
 .reason {
@@ -736,12 +779,12 @@ h3 {
 /* State is always written out; colour is redundant emphasis, never the signal. */
 .reason[data-state='denied'] {
   color: var(--danger-300);
-  border-color: rgba(226, 99, 95, 0.45);
+  border-color: var(--danger-500);
 }
 
 .reason[data-state='temporarily_unavailable'] {
   color: var(--amber-300);
-  border-color: rgba(247, 192, 92, 0.4);
+  border-color: var(--amber-400);
 }
 
 .reason[data-state='unsupported'],
@@ -841,14 +884,14 @@ h3 {
 
 .flag--warn {
   color: var(--amber-300);
-  border-color: rgba(247, 192, 92, 0.4);
+  border-color: var(--amber-400);
 }
 
 .json-block {
   margin-top: 0.25rem;
   border: 1px solid var(--line-soft);
   border-radius: var(--radius-sm);
-  background: rgba(4, 10, 18, 0.75);
+  background: var(--surface-inset);
   padding: 0.4rem 0.5rem;
   display: flex;
   flex-direction: column;
@@ -868,5 +911,13 @@ h3 {
 .unknown-note {
   font-size: 0.76rem;
   color: var(--amber-300);
+}
+
+/* The "Only records at cursor" state is visible text, not a silent filter. */
+.filter-note {
+  font-size: 0.76rem;
+  color: var(--ink-soft);
+  border-left: 2px solid var(--teal-400);
+  padding-left: 0.5rem;
 }
 </style>

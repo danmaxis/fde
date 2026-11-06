@@ -333,9 +333,9 @@ function shortageReasons(shortage: ActivityShortageView | null): string {
 .panel { display: grid; gap: 1rem; }
 .panel__head, .group { display: grid; gap: 0.7rem; }
 .group { border-top: 1px solid var(--line); padding-top: 0.8rem; }
-.hint { margin: 0; color: var(--ink-muted, #8fa3b8); font-size: 0.85rem; }
+.hint { margin: 0; color: var(--ink-muted); font-size: 0.85rem; }
 .unknown-note { padding: 0.6rem; border: 1px dashed var(--amber-400); color: var(--amber-300); }
-.empty { color: var(--ink-muted, #8fa3b8); }
+.empty { color: var(--ink-muted); }
 .inline-list { display: flex; flex-wrap: wrap; gap: 0.4rem 1rem; padding: 0; list-style: none; }
 .pager { display: flex; gap: 0.6rem; flex-wrap: wrap; }
 .people, .contracts { display: grid; gap: 0.8rem; padding: 0; list-style: none; }
@@ -358,7 +358,7 @@ function shortageReasons(shortage: ActivityShortageView | null): string {
 .activity { margin: 0; }
 .needs { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0.35rem 1rem; margin: 0; }
 .needs div { display: flex; justify-content: space-between; gap: 0.5rem; border-bottom: 1px dotted var(--line); }
-.needs dt { color: var(--ink-muted, #8fa3b8); }
+.needs dt { color: var(--ink-muted); }
 .needs dd { margin: 0; }
 .completed { margin: 0; }
 .decision { display: grid; gap: 0.35rem; }
@@ -370,5 +370,5 @@ function shortageReasons(shortage: ActivityShortageView | null): string {
 .contract p { margin: 0; }
 .dispatch { color: var(--amber-300); font-weight: 600; }
 .mono { font-family: var(--mono); }
-.muted { color: var(--ink-muted, #8fa3b8); }
+.muted { color: var(--ink-muted); }
 </style>

@@ -74,6 +74,47 @@ let repaint: (() => void) | undefined
 let detachScroll: (() => void) | undefined
 let disposed = false
 
+/**
+ * Phaser paints on its own canvas, so it cannot use CSS variables directly.
+ * The map palette is read once from the theme tokens: the canvas then belongs to
+ * the same theme as the panels around it instead of staying a dark island. A
+ * missing token is an error rather than an invented colour, so the panel says
+ * the renderer is unavailable instead of painting a palette the theme lacks.
+ */
+function tokenText(name: string): string {
+  const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim()
+  if (value.length === 0) throw new Error(`Theme token ${name} is missing`)
+  return value
+}
+
+function tokenColour(name: string): number {
+  const text = tokenText(name).replace('#', '')
+  const six = text.length === 3 ? text.split('').map((digit) => digit + digit).join('') : text.slice(0, 6)
+  return Number.parseInt(six, 16)
+}
+
+const TERRAIN_TOKENS = [
+  '--map-terrain-plain', '--map-terrain-forest', '--map-terrain-mountain',
+  '--map-terrain-river', '--map-terrain-rural', '--map-terrain-urban',
+] as const
+
+function mapPalette() {
+  return {
+    ground: tokenText('--map-ground'),
+    grid: tokenText('--map-tile-grid'),
+    terrains: TERRAIN_TOKENS.map((name) => tokenColour(name)),
+    facility: tokenColour('--map-facility'),
+    facilityStroke: tokenColour('--map-facility-stroke'),
+    labelInk: tokenText('--map-label-ink'),
+    labelGround: tokenText('--map-label-ground'),
+    markerIndependent: tokenColour('--map-marker-independent'),
+    markerUnknown: tokenColour('--map-marker-unknown'),
+    markerDead: tokenColour('--map-marker-dead'),
+    markerStroke: tokenColour('--map-marker-stroke'),
+    selection: tokenColour('--map-selection'),
+  }
+}
+
 // The shell's focus is a presentation request: switch to the recorded region
 // when it changes, but never override a deliberate "World map" afterwards.
 watch(() => props.focusRegion, (next) => {
@@ -88,20 +129,20 @@ onMounted(async () => {
   try {
     const Phaser = (await import('phaser')).default
     if (disposed || !container.value) return
-    const colors = [0x7c9b64, 0x385e46, 0x898b92, 0x356d98, 0xb7a46e, 0x787984]
+    const colors = mapPalette()
     class MapScene extends Phaser.Scene {
       private tilemap?: import('phaser').Tilemaps.Tilemap
       private viewKey = ''
       private hits: { id: number; x: number; y: number }[] = []
       private geometryKey = ''
       create() {
-        const texture = this.textures.createCanvas('lab-terrain', 16 * colors.length, 16)
+        const texture = this.textures.createCanvas('lab-terrain', 16 * colors.terrains.length, 16)
         if (!texture) throw new Error('Cannot create laboratory tile palette')
         const context = texture.getContext()
-        colors.forEach((color, index) => {
+        colors.terrains.forEach((color, index) => {
           context.fillStyle = `#${color.toString(16).padStart(6, '0')}`
           context.fillRect(index * 16, 0, 16, 16)
-          context.strokeStyle = '#ffffff20'
+          context.strokeStyle = colors.grid
           context.strokeRect(index * 16 + 0.5, 0.5, 15, 15)
         })
         texture.refresh()
@@ -177,8 +218,8 @@ onMounted(async () => {
           if (mode.value === 'quadrant' && facility.region !== region.value) continue
           const x = mode.value === 'world' ? ((facility.region - 1) % props.map.width) * TILE_SIZE + TILE_SIZE / 2 : facility.x * TILE_SIZE + TILE_SIZE / 2
           const y = mode.value === 'world' ? Math.floor((facility.region - 1) / props.map.width) * TILE_SIZE + TILE_SIZE / 2 : facility.y * TILE_SIZE + TILE_SIZE / 2
-          this.add.rectangle(x, y, 12, 12, 0xddd4ba).setStrokeStyle(2, 0x273345)
-          if (mode.value === 'quadrant') this.add.text(x + 8, y - 8, facility.kind, { fontSize: '11px', color: '#ffffff', backgroundColor: '#152132' })
+          this.add.rectangle(x, y, 12, 12, colors.facility).setStrokeStyle(2, colors.facilityStroke)
+          if (mode.value === 'quadrant') this.add.text(x + 8, y - 8, facility.kind, { fontSize: '11px', color: colors.labelInk, backgroundColor: colors.labelGround })
         }
         for (const person of mode.value === 'world' ? knownPeople.value : people.value) {
           if (mode.value === 'quadrant' && person.region !== region.value) continue
@@ -186,15 +227,15 @@ onMounted(async () => {
           if (mode.value === 'quadrant' && (local.x === undefined || local.y === undefined)) continue
           const x = mode.value === 'world' ? ((person.region - 1) % props.map.width) * TILE_SIZE + TILE_SIZE / 2 : local.x! * TILE_SIZE + TILE_SIZE / 2
           const y = mode.value === 'world' ? Math.floor((person.region - 1) / props.map.width) * TILE_SIZE + TILE_SIZE / 2 : local.y! * TILE_SIZE + TILE_SIZE / 2
-          const color = person.membership === null ? 0xeeeeee : typeof person.membership === 'number' ? colors[person.membership % colors.length]! : 0xaaaaaa
-          this.add.circle(x, y, 4, color).setStrokeStyle(person.detained ? 2 : 1, person.dead ? 0xe2635f : 0x101c2d)
+          const color = person.membership === null ? colors.markerIndependent : typeof person.membership === 'number' ? colors.terrains[person.membership % colors.terrains.length]! : colors.markerUnknown
+          this.add.circle(x, y, 4, color).setStrokeStyle(person.detained ? 2 : 1, person.dead ? colors.markerDead : colors.markerStroke)
           this.hits.push({ id: Number(person.id), x, y })
           // Thirty labels on adjacent tiles overlap into an unreadable band, so
           // the quadrant labels only the selected person; the inspector keeps
           // every recorded ID available as text.
           if (mode.value === 'quadrant' && Number(person.id) === props.selection.person) {
             this.add.text(x + 8, y - 8, `${person.dead ? 'X' : person.detained ? 'D' : person.membership === null ? 'I' : ''}${person.id}`,
-              { fontSize: '10px', color: '#ffffff', backgroundColor: '#101c2d' })
+              { fontSize: '10px', color: colors.labelInk, backgroundColor: colors.labelGround })
           }
         }
         this.paintSelection()
@@ -211,37 +252,37 @@ onMounted(async () => {
             if (mode.value === 'quadrant' && tile.region === region.value) {
               const size = props.map.quadrant_size * TILE_SIZE
               this.add.rectangle(size / 2, size / 2, size - 2, size - 2)
-                .setStrokeStyle(3, 0xffffff)
+                .setStrokeStyle(3, colors.selection)
             }
             return
           }
           const size = tile.x === null || tile.y === null
             ? (mode.value === 'world' ? TILE_SIZE : props.map.quadrant_size * TILE_SIZE)
             : TILE_SIZE
-          this.add.rectangle(centre.x, centre.y, size - 1, size - 1).setStrokeStyle(3, 0xffffff)
-          this.add.rectangle(centre.x, centre.y, size - 5, size - 5).setStrokeStyle(1, 0x101c2d)
+          this.add.rectangle(centre.x, centre.y, size - 1, size - 1).setStrokeStyle(3, colors.selection)
+          this.add.rectangle(centre.x, centre.y, size - 5, size - 5).setStrokeStyle(1, colors.markerStroke)
           return
         }
         const personId = props.selection.person
         if (personId === null) return
         const placement = this.hits.find((person) => person.id === personId)
         if (placement !== undefined) {
-          this.add.circle(placement.x, placement.y, 9).setStrokeStyle(3, 0xffffff)
-          this.add.circle(placement.x, placement.y, 6).setStrokeStyle(1, 0x101c2d)
-          this.add.triangle(placement.x, placement.y - 13, 0, 6, 6, 0, 12, 6, 0xffffff)
+          this.add.circle(placement.x, placement.y, 9).setStrokeStyle(3, colors.selection)
+          this.add.circle(placement.x, placement.y, 6).setStrokeStyle(1, colors.markerStroke)
+          this.add.triangle(placement.x, placement.y - 13, 0, 6, 6, 0, 12, 6, colors.selection)
           return
         }
         // Known at this region, but no local placement: mark the region rather
         // than invent a local tile for the person.
         if (mode.value === 'quadrant' && selectedPersonRegion.value === region.value) {
           const size = props.map.quadrant_size * TILE_SIZE
-          this.add.rectangle(size / 2, size / 2, size - 2, size - 2).setStrokeStyle(2, 0xffffff)
+          this.add.rectangle(size / 2, size / 2, size - 2, size - 2).setStrokeStyle(2, colors.selection)
         }
       }
     }
     game = new Phaser.Game({
       type: Phaser.CANVAS, width: 640, height: 480, parent: container.value,
-      backgroundColor: '#101c2d', pixelArt: true, banner: false,
+      backgroundColor: colors.ground, pixelArt: true, banner: false,
       scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH },
       fps: { target: 30 }, scene: MapScene,
     })
@@ -270,7 +311,7 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.lab-map-canvas { width: 100%; aspect-ratio: 4 / 3; background: #101c2d; overflow: hidden; }
+.lab-map-canvas { width: 100%; aspect-ratio: 4 / 3; background: var(--surface-panel); overflow: hidden; }
 .lab-map-canvas :deep(canvas) { display: block; }
 .map-hint, .map-status { font-size: 0.78rem; color: var(--ink-muted); }
 .map-status { color: var(--ink-soft); }

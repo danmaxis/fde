@@ -5,6 +5,9 @@ import { describe, expect, it } from 'vitest'
 import {
   countAtCursor,
   cursorCountText,
+  filterAtCursor,
+  filterRecordsAtCursor,
+  hiddenUnknownText,
   isAtCursor,
   moveCursor,
   personEventsAtCursor,
@@ -160,5 +163,66 @@ describe('per-tab cursor counts', () => {
       events: 0,
       debug: 0,
     })
+  })
+})
+
+
+/**
+ * The "Only records at cursor" filter. It runs on the recorded rows *before*
+ * pagination, and an unknown tick is hidden and reported, never silently
+ * counted as tick zero.
+ */
+describe('filtering records at the cursor', () => {
+  const ledger = [
+    { id: 1, tick: 12 },
+    { id: 2, tick: 11 },
+    { id: 3, tick: null },
+    { id: 4, tick: 12 },
+    { id: 5, tick: null },
+  ]
+  const tickOf = (row: { tick: number | null }) => row.tick
+
+  it('keeps every record when no cursor is set, and says the filter is off', () => {
+    const result = filterAtCursor(ledger, tickOf, null)
+    expect(result.rows.map((row) => row.id)).toEqual([1, 2, 3, 4, 5])
+    expect(result.active).toBe(false)
+    expect(result.hiddenUnknown).toBe(0)
+    expect(result.hiddenElsewhere).toBe(0)
+  })
+
+  it('keeps only records recorded at the cursor and reports hidden unknown ticks', () => {
+    const result = filterAtCursor(ledger, tickOf, 12)
+    expect(result.rows.map((row) => row.id)).toEqual([1, 4])
+    expect(result.active).toBe(true)
+    expect(result.hiddenUnknown).toBe(2)
+    expect(result.hiddenElsewhere).toBe(1)
+  })
+
+  it('never treats an unknown tick as tick zero', () => {
+    const withZero = [{ id: 1, tick: 0 }, { id: 2, tick: null }]
+    const result = filterAtCursor(withZero, tickOf, 0)
+    expect(result.rows.map((row) => row.id)).toEqual([1])
+    expect(result.hiddenUnknown).toBe(1)
+  })
+
+  it('matches a record that carries the cursor on any of its ticks', () => {
+    const orders = [
+      { id: 1, ticks: [9, null, null] },
+      { id: 2, ticks: [null, 12] },
+      { id: 3, ticks: [null, null] },
+      { id: 4, ticks: [8, 9] },
+    ]
+    const ticksOf = (order: { ticks: (number | null)[] }) => order.ticks
+    const result = filterRecordsAtCursor(orders, ticksOf, 9)
+    expect(result.rows.map((order) => order.id)).toEqual([1, 4])
+    // Only a record with no recorded tick at all counts as unknown.
+    expect(result.hiddenUnknown).toBe(1)
+    expect(result.hiddenElsewhere).toBe(1)
+  })
+
+  it('words the hidden count honestly, with a correct plural', () => {
+    expect(hiddenUnknownText(3)).toBe('3 records with unknown tick hidden')
+    expect(hiddenUnknownText(1)).toBe('1 record with unknown tick hidden')
+    expect(hiddenUnknownText(0)).toBe('0 records with unknown tick hidden')
   })
 })

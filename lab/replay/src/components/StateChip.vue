@@ -37,7 +37,7 @@ const description = computed(() =>
   border-radius: 999px;
   font-size: 0.74rem;
   line-height: 1.5;
-  background: var(--navy-800);
+  background: var(--surface-panel);
   color: var(--ink-soft);
   white-space: nowrap;
 }

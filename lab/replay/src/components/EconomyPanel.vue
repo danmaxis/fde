@@ -16,7 +16,7 @@
 import { computed, ref } from 'vue'
 
 import { labelCase, quantityText } from '../format'
-import { isAtCursor } from '../model/tickCursor'
+import { filterAtCursor, hiddenUnknownText, isAtCursor } from '../model/tickCursor'
 import CursorTick from './CursorTick.vue'
 import {
   accountPage,
@@ -48,11 +48,14 @@ const props = withDefaults(
     events?: readonly unknown[]
     /** Shared presentation-only tick cursor; null means no tick is selected. */
     cursorTick?: number | null
+    /** "Only records at cursor": filter tick-stamped rows before pagination. */
+    onlyAtCursor?: boolean
     labels?: ReplayLabels
   }>(),
   {
     events: () => [],
     cursorTick: null,
+    onlyAtCursor: false,
     labels: () => ({ accounts: {}, resources: {}, people: {}, organizations: {} }),
   },
 )
@@ -69,6 +72,42 @@ const scale = computed(() => props.quantityScale)
 function atCursor(tick: number | null): boolean {
   return isAtCursor(tick, props.cursorTick)
 }
+
+/**
+ * The cursor the panels filter on: null unless the shared switch is on, so a
+ * cleared cursor can never leave a filter half-applied.
+ */
+const filterCursor = computed(() => (props.onlyAtCursor ? props.cursorTick : null))
+
+/**
+ * Tick-stamped lists are filtered *before* they are paged, so page one is the
+ * first page of the rows recorded at the cursor. Current-state fields (accounts,
+ * stock buckets, capacities) carry no tick and stay at the latest snapshot.
+ */
+function ledgerFilter(account: EconomyAccountView) {
+  return filterAtCursor(account.ledger, (row) => row.tick, filterCursor.value)
+}
+
+function usageFilter(recipe: RecipeCapacityView) {
+  return filterAtCursor(recipe.usage, (usage) => usage.tick, filterCursor.value)
+}
+
+const contractEventsFilter = computed(() =>
+  filterAtCursor(view.value.contractEvents, (event) => event.tick, filterCursor.value))
+
+const filterActive = computed(() => filterCursor.value !== null)
+
+/** One visible sentence for the whole panel, so the count is never per-list noise. */
+const hiddenUnknown = computed(() => {
+  if (!filterActive.value) return 0
+  let total = 0
+  for (const group of view.value.groups) {
+    for (const account of group.accounts) total += ledgerFilter(account).hiddenUnknown
+  }
+  for (const recipe of view.value.recipes) total += usageFilter(recipe).hiddenUnknown
+  total += contractEventsFilter.value.hiddenUnknown
+  return total
+})
 
 /** Presentation windows only: every recorded account and ledger row stays reachable. */
 const ACCOUNT_PAGE_SIZE = 25
@@ -142,7 +181,10 @@ function moveAccountPage(group: EconomyAccountGroup, delta: number): void {
 }
 
 function ledgerPageFor(account: EconomyAccountView) {
-  return ledgerPage(account, ledgerPages.value[String(account.id)] ?? 0, LEDGER_PAGE_SIZE)
+  const filter = ledgerFilter(account)
+  const paged = ledgerPage({ ...account, ledger: filter.rows },
+    ledgerPages.value[String(account.id)] ?? 0, LEDGER_PAGE_SIZE)
+  return { ...paged, filter }
 }
 
 function movePage(account: EconomyAccountView, delta: number): void {
@@ -218,6 +260,11 @@ function followCausalParent(id: number): void {
     </div>
 
     <p v-for="note in view.notes" :key="note" class="unknown-note" role="status">{{ note }}</p>
+
+    <p v-if="filterActive" class="filter-note" role="status">
+      Showing records recorded at tick {{ cursorTick }}.
+      {{ hiddenUnknownText(hiddenUnknown) }}.
+    </p>
 
     <div class="group" aria-labelledby="economy-accounts-heading">
       <h3 id="economy-accounts-heading">Accounts · owner, location and stock buckets</h3>
@@ -346,6 +393,7 @@ function followCausalParent(id: number): void {
                 No ledger entry recorded for this account (none recorded).
               </p>
               <template v-else>
+                <template v-if="ledgerPageFor(account).rows.length > 0">
                 <p class="row__line muted">
                   {{ ledgerPageFor(account).total }} recorded entries · page
                   {{ ledgerPageFor(account).page + 1 }} / {{ ledgerPageFor(account).pages }}
@@ -366,7 +414,12 @@ function followCausalParent(id: number): void {
                     Next page
                   </button>
                 </div>
-                <ul class="ledger" role="list">
+                </template>
+                <p v-if="ledgerPageFor(account).rows.length === 0" class="row__line muted">
+                  No ledger entry is recorded at tick {{ cursorTick }}; the filter hides the other
+                  ticks. {{ account.ledger.length }} recorded in total.
+                </p>
+                <ul v-else class="ledger" role="list">
                   <li
                     v-for="row in ledgerPageFor(account).rows"
                     :key="`ledger-${row.id}`"
@@ -497,9 +550,13 @@ function followCausalParent(id: number): void {
             <p v-else-if="recipe.usage.length === 0" class="row__line muted">
               No production receipt recorded for this recipe (none recorded).
             </p>
+            <p v-else-if="filterActive && usageFilter(recipe).rows.length === 0" class="row__line muted">
+              No recorded usage at tick {{ cursorTick }}; the filter hides the other ticks.
+              {{ recipe.usage.length }} recorded in total.
+            </p>
             <ul v-else class="assignments" role="list">
               <li
-                v-for="usage in recipe.usage"
+                v-for="usage in usageFilter(recipe).rows"
                 :key="`recipe-${recipe.id}-tick-${usage.tick ?? 'unknown'}`"
                 :data-cursor="atCursor(usage.tick)"
               >
@@ -710,9 +767,13 @@ function followCausalParent(id: number): void {
       <p v-else-if="view.contractEvents.length === 0" class="row__line muted">
         No contract event is recorded in this snapshot (none recorded).
       </p>
+      <p v-else-if="filterActive && contractEventsFilter.rows.length === 0" class="row__line muted">
+        No contract event is recorded at tick {{ cursorTick }}; the filter hides the other ticks.
+        {{ view.contractEvents.length }} recorded in total.
+      </p>
       <ul v-else class="rows" role="list">
         <li
-          v-for="contractEvent in view.contractEvents"
+          v-for="contractEvent in contractEventsFilter.rows"
           :key="`contract-event-${contractEvent.index}`"
           class="row"
           :data-contract-event="contractEvent.index"
@@ -782,7 +843,7 @@ function followCausalParent(id: number): void {
   flex-direction: column;
   gap: 0.75rem;
   padding: 0.8rem 0.9rem;
-  background: rgba(16, 28, 45, 0.7);
+  background: var(--surface-panel);
   border: 1px solid var(--line);
   border-radius: var(--radius);
   min-width: 0;
@@ -865,14 +926,14 @@ h5 {
   flex-direction: column;
   gap: 0.25rem;
   padding: 0.45rem 0.55rem;
-  background: rgba(8, 15, 26, 0.45);
+  background: var(--surface-sunken);
   border: 1px solid var(--line-soft);
   border-radius: var(--radius-sm);
 }
 
 .resource,
 .ledger__item {
-  background: rgba(4, 10, 18, 0.45);
+  background: var(--surface-inset);
 }
 
 /* A row recorded at the shared cursor: outline plus the visible "at cursor"
@@ -950,19 +1011,19 @@ h5 {
 .row__status[data-status='active'],
 .flag--ok {
   color: var(--ok-400);
-  border-color: rgba(111, 202, 143, 0.35);
+  border-color: var(--ok-400);
 }
 
 .row__status[data-status='suspended'],
 .flag--warn {
   color: var(--amber-300);
-  border-color: rgba(247, 192, 92, 0.4);
+  border-color: var(--amber-400);
 }
 
 .row__status[data-status='failed'],
 .row__status[data-status='cancelled'] {
   color: var(--danger-300);
-  border-color: rgba(226, 99, 95, 0.45);
+  border-color: var(--danger-500);
 }
 
 .flag[data-affiliation='unknown'],
@@ -1067,7 +1128,7 @@ h5 {
   margin-top: 0.25rem;
   border: 1px solid var(--line-soft);
   border-radius: var(--radius-sm);
-  background: rgba(4, 10, 18, 0.75);
+  background: var(--surface-inset);
   padding: 0.4rem 0.5rem;
   display: flex;
   flex-direction: column;
@@ -1087,5 +1148,13 @@ h5 {
 .unknown-note {
   font-size: 0.76rem;
   color: var(--amber-300);
+}
+
+/* The "Only records at cursor" state is visible text, not a silent filter. */
+.filter-note {
+  font-size: 0.76rem;
+  color: var(--ink-soft);
+  border-left: 2px solid var(--teal-400);
+  padding-left: 0.5rem;
 }
 </style>

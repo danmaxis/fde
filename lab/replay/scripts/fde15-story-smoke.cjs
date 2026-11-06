@@ -13,7 +13,7 @@ const path = require('node:path')
 const { spawn, spawnSync } = require('node:child_process')
 const { setTimeout: delay } = require('node:timers/promises')
 const { chromium } = require('playwright-core')
-const { openTab } = require('./tab-nav.cjs')
+const { openGroup, openTab } = require('./tab-nav.cjs')
 
 const SEED = 1517
 const POPULATION = 8
@@ -98,6 +98,8 @@ async function main() {
     await page.locator('#panel-debug').waitFor({ state: 'visible' })
     await page.getByRole('button', { name: /Runtime options/ }).click()
     await page.getByLabel('Reset seed (0–4294967295)').waitFor({ state: 'visible' })
+    // The host-command controls live behind their own Debug disclosure now.
+    await openGroup(page, 'Host commands')
 
     const institutions = page.locator('section[aria-labelledby="institutions-heading"]')
     const economy = page.locator('section[aria-labelledby="economy-heading"]')

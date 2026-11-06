@@ -34,9 +34,10 @@ async function render(
   events: readonly unknown[] = load('fde15Fixture.json').events,
   quantityScale = 1_000,
   cursorTick: number | null = null,
+  onlyAtCursor = false,
 ): Promise<string> {
   const app = createSSRApp({
-    render: () => h(EconomyPanel, { world, events, quantityScale, cursorTick }),
+    render: () => h(EconomyPanel, { world, events, quantityScale, cursorTick, onlyAtCursor }),
   })
   return renderToString(app)
 }
@@ -288,6 +289,27 @@ describe('EconomyPanel unknown states', () => {
     const html = await render(world, fixture.events)
     expect(html).toContain('records no economy')
     expect(html).toContain('unknown, not empty')
+  })
+})
+
+describe('EconomyPanel only-at-cursor filter', () => {
+  it('keeps only ledger rows recorded at the cursor, before pagination', async () => {
+    const html = await render(cursorWorld, [], 1_000, 3, true)
+    expect(html).toContain('data-ledger-row="7"')
+    // The unknown-tick row is hidden by the filter, not silently marked as tick 0.
+    expect(html).not.toContain('data-ledger-row="8"')
+  })
+
+  it('says how many records with an unknown tick the filter hid', async () => {
+    const html = await render(cursorWorld, [], 1_000, 3, true)
+    expect(html).toContain('1 record with unknown tick hidden')
+  })
+
+  it('renders every recorded row while the filter is off', async () => {
+    const html = await render(cursorWorld, [], 1_000, 3, false)
+    expect(html).toContain('data-ledger-row="7"')
+    expect(html).toContain('data-ledger-row="8"')
+    expect(html).not.toContain('with unknown tick hidden')
   })
 })
 

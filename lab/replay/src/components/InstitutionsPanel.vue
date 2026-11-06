@@ -17,7 +17,7 @@
 import { computed, ref } from 'vue'
 
 import { labelCase } from '../format'
-import { isAtCursor } from '../model/tickCursor'
+import { filterRecordsAtCursor, hiddenUnknownText, isAtCursor } from '../model/tickCursor'
 import CursorTick from './CursorTick.vue'
 import {
   readInstitutions,
@@ -46,11 +46,14 @@ const props = withDefaults(
     events?: readonly unknown[]
     /** Shared presentation-only tick cursor; null means no tick is selected. */
     cursorTick?: number | null
+    /** "Only records at cursor": hide tick-stamped records recorded elsewhere. */
+    onlyAtCursor?: boolean
     labels?: ReplayLabels
   }>(),
   {
     events: () => [],
     cursorTick: null,
+    onlyAtCursor: false,
     labels: () => ({ accounts: {}, resources: {}, people: {}, organizations: {} }),
   },
 )
@@ -70,6 +73,63 @@ function atCursor(tick: number | null): boolean {
 function anyAtCursor(ticks: readonly (number | null)[]): boolean {
   return ticks.some((tick) => atCursor(tick))
 }
+
+/**
+ * The cursor the record lists filter on, or null when the shared switch is off.
+ * Only tick-stamped records are filtered: a faction, office, person or case row
+ * is a current-state summary and stays visible (its list of records may be
+ * empty at the cursor, which the row says in words).
+ */
+const filterCursor = computed(() => (props.onlyAtCursor ? props.cursorTick : null))
+const filterActive = computed(() => filterCursor.value !== null)
+
+/** True when a record tick (or any of a record's ticks) is the cursor. */
+function shows(tick: number | null): boolean {
+  return filterCursor.value === null || isAtCursor(tick, filterCursor.value)
+}
+
+function anyShown(ticks: readonly (number | null)[]): boolean {
+  return filterCursor.value === null || ticks.some((tick) => isAtCursor(tick, filterCursor.value))
+}
+
+function memberTicks(faction: FactionView): (number | null)[] {
+  return faction.members.flatMap((member) => [member.joined, member.left])
+}
+
+function assignmentTicks(assignments: readonly InstitutionAssignment[]): (number | null)[] {
+  return assignments.flatMap((assignment) => [assignment.start, assignment.end])
+}
+
+/** One flat list of every tick-stamped record, so the hidden count is exact. */
+const recordTickGroups = computed<readonly (readonly (number | null)[])[]>(() => {
+  const groups: (number | null)[][] = []
+  for (const faction of view.value.factions) {
+    for (const member of faction.members) groups.push([member.joined, member.left])
+    for (const office of faction.offices) {
+      for (const assignment of office.currentTitular) groups.push([assignment.start, assignment.end])
+      for (const assignment of office.currentActing) groups.push([assignment.start, assignment.end])
+      for (const assignment of office.recordedAssignments) groups.push([assignment.start, assignment.end])
+    }
+  }
+  for (const person of view.value.people) {
+    for (const finding of person.findings) groups.push([finding.tick])
+  }
+  for (const legalCase of view.value.cases) {
+    for (const filing of legalCase.filings) groups.push([filing.tick])
+    for (const evidence of legalCase.evidence) groups.push([evidence.tick])
+    for (const finding of legalCase.findings) groups.push([finding.tick])
+  }
+  for (const order of view.value.orders) groups.push([order.issued, order.expiry, order.executedAt])
+  for (const entry of view.value.events) groups.push([entry.event.tick])
+  return groups
+})
+
+/** Records with no recorded tick at all: hidden by the filter and reported. */
+const hiddenUnknown = computed(() => {
+  if (!filterActive.value) return 0
+  return filterRecordsAtCursor(recordTickGroups.value, (ticks) => ticks, filterCursor.value)
+    .hiddenUnknown
+})
 
 const officeStatusLabel: Record<InstitutionOfficeStatus, string> = {
   filled: 'Titular in post',
@@ -212,6 +272,12 @@ function followCausalParent(id: number): void {
 
     <p v-for="note in view.notes" :key="note" class="unknown-note" role="status">{{ note }}</p>
 
+    <p v-if="filterActive" class="filter-note" role="status">
+      Showing records recorded at tick {{ cursorTick }}.
+      {{ hiddenUnknownText(hiddenUnknown) }}. Faction, office, person and case rows are current
+      state and stay visible.
+    </p>
+
     <div class="group" aria-labelledby="institutions-factions-heading">
       <h3 id="institutions-factions-heading">Factions</h3>
       <ul v-if="view.factions.length > 0" class="factions" role="list">
@@ -251,9 +317,9 @@ function followCausalParent(id: number): void {
           <div class="block">
             <h4>Members</h4>
             <ul v-if="faction.members.length > 0" class="assignments" role="list">
+              <template v-for="member in faction.members" :key="`member-${member.personId}`">
               <li
-                v-for="member in faction.members"
-                :key="`member-${member.personId}`"
+                v-if="anyShown([member.joined, member.left])"
                 :data-current="member.current === true ? 'true' : member.current === false ? 'false' : 'unknown'"
                 :data-cursor="anyAtCursor([member.joined, member.left])"
               >
@@ -267,9 +333,14 @@ function followCausalParent(id: number): void {
                 </span>
                 <span v-else class="flag">membership period unknown</span>
               </li>
+              </template>
             </ul>
-            <p v-else-if="faction.membersKnown" class="row__line muted">No member recorded.</p>
-            <p v-else class="unknown-note">Members not recorded (unknown, not empty).</p>
+            <p v-if="filterActive && faction.members.length > 0 && !anyShown(memberTicks(faction))"
+              class="row__line muted">
+              No membership record at tick {{ cursorTick }}; the filter hides the other ticks.
+            </p>
+            <p v-else-if="faction.members.length === 0 && faction.membersKnown" class="row__line muted">No member recorded.</p>
+            <p v-else-if="faction.members.length === 0" class="unknown-note">Members not recorded (unknown, not empty).</p>
           </div>
 
           <div class="block">
@@ -309,9 +380,9 @@ function followCausalParent(id: number): void {
 
             <h4>Titular</h4>
             <ul v-if="office.currentTitular.length > 0" class="assignments" role="list">
+              <template v-for="assignment in office.currentTitular" :key="`titular-${assignment.personId}`">
               <li
-                v-for="assignment in office.currentTitular"
-                :key="`titular-${assignment.personId}`"
+                v-if="anyShown([assignment.start, assignment.end])"
                 data-current="true"
                 :data-suspension="suspensionAttr(assignment.suspended)"
                 :data-cursor="anyAtCursor([assignment.start, assignment.end])"
@@ -325,17 +396,22 @@ function followCausalParent(id: number): void {
                 <span class="muted mono">start <CursorTick :tick="assignment.start" :cursor-tick="cursorTick"
                   @select-tick="emit('select-tick', $event)" /></span>
               </li>
+              </template>
             </ul>
-            <p v-else class="row__line muted">No current titular recorded.</p>
+            <p v-if="filterActive && office.currentTitular.length > 0 && !anyShown(assignmentTicks(office.currentTitular))"
+              class="row__line muted">
+              No titular record at tick {{ cursorTick }}; the filter hides the other ticks.
+            </p>
+            <p v-else-if="office.currentTitular.length === 0" class="row__line muted">No current titular recorded.</p>
 
             <h4>Temporary holders</h4>
             <p v-if="office.currentActing.length === 0" class="row__line muted">
               No current acting holder recorded.
             </p>
             <ul v-else class="assignments" role="list">
+              <template v-for="assignment in office.currentActing" :key="`acting-${assignment.personId}`">
               <li
-                v-for="assignment in office.currentActing"
-                :key="`acting-${assignment.personId}`"
+                v-if="anyShown([assignment.start, assignment.end])"
                 data-current="true"
                 :data-suspension="suspensionAttr(assignment.suspended)"
                 :data-cursor="anyAtCursor([assignment.start, assignment.end])"
@@ -346,13 +422,19 @@ function followCausalParent(id: number): void {
                 <span class="muted mono">start <CursorTick :tick="assignment.start" :cursor-tick="cursorTick"
                   @select-tick="emit('select-tick', $event)" /></span>
               </li>
+              </template>
             </ul>
+            <p v-if="filterActive && office.currentActing.length > 0 && !anyShown(assignmentTicks(office.currentActing))"
+              class="row__line muted">
+              No temporary-holder record at tick {{ cursorTick }}; the filter hides the other ticks.
+            </p>
 
             <h4>Assignment record</h4>
             <ul v-if="office.recordedAssignments.length > 0" class="assignments" role="list">
+              <template v-for="(assignment, index) in office.recordedAssignments"
+                :key="`assignment-${assignment.personId}-${assignment.start}-${index}`">
               <li
-                v-for="(assignment, index) in office.recordedAssignments"
-                :key="`assignment-${assignment.personId}-${assignment.start}-${index}`"
+                v-if="anyShown([assignment.start, assignment.end])"
                 :data-current="assignment.current ? 'true' : 'false'"
                 :data-suspension="suspensionAttr(assignment.suspended)"
                 :data-cursor="anyAtCursor([assignment.start, assignment.end])"
@@ -372,8 +454,13 @@ function followCausalParent(id: number): void {
                 <span class="flag">suspended: {{ triText(assignment.suspended) }}</span>
                 <span v-if="!assignment.current" class="flag flag--warn">ended</span>
               </li>
+              </template>
             </ul>
-            <p v-else class="row__line muted">No assignment recorded for this office.</p>
+            <p v-if="filterActive && office.recordedAssignments.length > 0 && !anyShown(assignmentTicks(office.recordedAssignments))"
+              class="row__line muted">
+              No assignment record at tick {{ cursorTick }}; the filter hides the other ticks.
+            </p>
+            <p v-else-if="office.recordedAssignments.length === 0" class="row__line muted">No assignment recorded for this office.</p>
           </div>
 
           <p v-if="!faction.officesKnown" class="unknown-note">
@@ -420,21 +507,25 @@ function followCausalParent(id: number): void {
             <span class="chip" :data-kind="person.legal.kind">{{ person.legal.label }}</span>
             <span class="chip" :data-kind="`guilt-${person.guilt}`">{{ guiltLabel(person.guilt) }}</span>
           </p>
-          <p v-if="person.findings.length > 0" class="row__line">
+          <p v-if="person.findings.length > 0 && anyShown(person.findings.map((finding) => finding.tick))"
+            class="row__line">
             Findings:
-            <span
-              v-for="finding in person.findings"
-              :key="`${finding.caseId}-${finding.finding}`"
-              class="mono"
-            >
+            <template v-for="finding in person.findings" :key="`${finding.caseId}-${finding.finding}`">
+            <span v-if="shows(finding.tick)" class="mono">
               {{ finding.caseId }}: {{ finding.finding }} (<CursorTick :tick="finding.tick"
                 :cursor-tick="cursorTick" @select-tick="emit('select-tick', $event)" />)
             </span>
+            </template>
           </p>
-          <p v-else-if="person.findingsKnown" class="row__line muted">
+          <p v-else-if="person.findings.length > 0 && filterActive" class="row__line muted">
+            No finding recorded at tick {{ cursorTick }}; the filter hides the other ticks.
+          </p>
+          <p v-else-if="person.findings.length === 0 && person.findingsKnown" class="row__line muted">
             No case finding recorded for this person.
           </p>
-          <p v-else class="unknown-note">Case findings not recorded (unknown).</p>
+          <p v-else-if="person.findings.length === 0" class="unknown-note">
+            Case findings not recorded (unknown).
+          </p>
         </li>
       </ul>
       <p v-else class="empty" role="status">No person is recorded in this snapshot.</p>
@@ -490,15 +581,22 @@ function followCausalParent(id: number): void {
             </div>
           </dl>
 
-          <p v-if="legalCase.findings.length > 0" class="row__line">
+          <p v-if="legalCase.findings.length > 0 && anyShown(legalCase.findings.map((finding) => finding.tick))"
+            class="row__line">
             Findings:
-            <span v-for="finding in legalCase.findings" :key="`${finding.caseId}-${finding.finding}`"
-              class="mono">
+            <template v-for="finding in legalCase.findings" :key="`${finding.caseId}-${finding.finding}`">
+            <span v-if="shows(finding.tick)" class="mono">
               {{ finding.caseId }}: {{ finding.finding }} (<CursorTick :tick="finding.tick"
                 :cursor-tick="cursorTick" @select-tick="emit('select-tick', $event)" />)
             </span>
+            </template>
           </p>
-          <p v-else class="row__line muted">No finding recorded for this case.</p>
+          <p v-else-if="legalCase.findings.length > 0 && filterActive" class="row__line muted">
+            No finding recorded at tick {{ cursorTick }}; the filter hides the other ticks.
+          </p>
+          <p v-else-if="legalCase.findings.length === 0" class="row__line muted">
+            No finding recorded for this case.
+          </p>
 
           <div class="block">
             <h4>Associated offices</h4>
@@ -527,25 +625,30 @@ function followCausalParent(id: number): void {
           <details class="disclosure">
             <summary>Filings ({{ legalCase.filings.length }})</summary>
             <ul v-if="legalCase.filings.length > 0" class="assignments" role="list">
-              <li v-for="(filing, index) in legalCase.filings" :key="`filing-${index}`"
-                :data-cursor="atCursor(filing.tick)">
+              <template v-for="(filing, index) in legalCase.filings" :key="`filing-${index}`">
+              <li v-if="shows(filing.tick)" :data-cursor="atCursor(filing.tick)">
                 <span class="mono">{{ filing.stage ?? 'stage unknown' }}</span>
                 <span class="muted mono"><CursorTick :tick="filing.tick" :cursor-tick="cursorTick"
                   @select-tick="emit('select-tick', $event)" /></span>
                 <span class="muted">{{ filing.note ?? 'note not recorded' }}</span>
               </li>
+              </template>
             </ul>
-            <p v-else-if="!legalCase.filingsKnown" class="unknown-note">
+            <p v-if="filterActive && legalCase.filings.length > 0 && !anyShown(legalCase.filings.map((filing) => filing.tick))"
+              class="row__line muted">
+              No filing recorded at tick {{ cursorTick }}; the filter hides the other ticks.
+            </p>
+            <p v-else-if="legalCase.filings.length === 0 && !legalCase.filingsKnown" class="unknown-note">
               Filings not recorded (unknown).
             </p>
-            <p v-else class="row__line muted">No filing recorded.</p>
+            <p v-else-if="legalCase.filings.length === 0" class="row__line muted">No filing recorded.</p>
           </details>
 
           <details class="disclosure">
             <summary>Evidence ({{ legalCase.evidence.length }})</summary>
             <ul v-if="legalCase.evidence.length > 0" class="assignments" role="list">
-              <li v-for="(evidence, index) in legalCase.evidence" :key="`evidence-${index}`"
-                :data-cursor="atCursor(evidence.tick)">
+              <template v-for="(evidence, index) in legalCase.evidence" :key="`evidence-${index}`">
+              <li v-if="shows(evidence.tick)" :data-cursor="atCursor(evidence.tick)">
                 <span class="mono">{{ evidence.id ?? 'id not recorded' }}</span>
                 <span class="muted">{{ evidence.origin ?? 'origin unknown' }}</span>
                 <span class="flag">{{ evidence.polarity ?? 'polarity unknown' }}</span>
@@ -555,11 +658,16 @@ function followCausalParent(id: number): void {
                 <span class="muted mono">admissible: {{ triText(evidence.admissible) }}</span>
                 <span class="muted mono">accessible: {{ triText(evidence.accessible) }}</span>
               </li>
+              </template>
             </ul>
-            <p v-else-if="!legalCase.evidenceKnown" class="unknown-note">
+            <p v-if="filterActive && legalCase.evidence.length > 0 && !anyShown(legalCase.evidence.map((evidence) => evidence.tick))"
+              class="row__line muted">
+              No evidence recorded at tick {{ cursorTick }}; the filter hides the other ticks.
+            </p>
+            <p v-else-if="legalCase.evidence.length === 0 && !legalCase.evidenceKnown" class="unknown-note">
               Evidence not recorded (unknown).
             </p>
-            <p v-else class="row__line muted">No evidence recorded.</p>
+            <p v-else-if="legalCase.evidence.length === 0" class="row__line muted">No evidence recorded.</p>
           </details>
         </li>
       </ul>
@@ -571,7 +679,8 @@ function followCausalParent(id: number): void {
     <div class="group" aria-labelledby="institutions-orders-heading">
       <h3 id="institutions-orders-heading">Legal orders</h3>
       <ul v-if="view.orders.length > 0" class="rows" role="list">
-        <li v-for="order in view.orders" :key="`order-${order.id}`" class="row"
+        <template v-for="order in view.orders" :key="`order-${order.id}`">
+        <li v-if="anyShown([order.issued, order.expiry, order.executedAt])" class="row"
           :data-cursor="anyAtCursor([order.issued, order.expiry, order.executedAt])">
           <p class="row__title">
             <span>Order <span class="mono">#{{ order.id }}</span></span>
@@ -630,8 +739,13 @@ function followCausalParent(id: number): void {
             <span class="mono muted">{{ order.executionInputIds.join(', ') }}</span>
           </p>
         </li>
+        </template>
       </ul>
-      <p v-else class="empty" role="status">
+      <p v-if="filterActive && view.orders.length > 0 && !anyShown(view.orders.flatMap((order) => [order.issued, order.expiry, order.executedAt]))"
+        class="empty" role="status">
+        No legal order is recorded at tick {{ cursorTick }}; the filter hides the other ticks.
+      </p>
+      <p v-else-if="view.orders.length === 0" class="empty" role="status">
         No legal order is recorded in this snapshot. Absence means unknown, not zero.
       </p>
     </div>
@@ -644,7 +758,8 @@ function followCausalParent(id: number): void {
         flow; causes are resolved against the complete supplied event window.
       </p>
       <ul v-if="view.events.length > 0" class="rows events" role="list">
-        <li v-for="(entry, index) in view.events" :key="eventKey(entry.event, index)"
+        <template v-for="(entry, index) in view.events" :key="eventKey(entry.event, index)">
+        <li v-if="shows(entry.event.tick)"
           :data-cursor="atCursor(entry.event.tick)">
           <div class="row__head">
             <CursorTick :tick="entry.event.tick" :cursor-tick="cursorTick"
@@ -727,8 +842,13 @@ function followCausalParent(id: number): void {
             <pre class="json mono">{{ JSON.stringify(entry.event.raw, null, 2) }}</pre>
           </div>
         </li>
+        </template>
       </ul>
-      <p v-else class="empty" role="status">
+      <p v-if="filterActive && view.events.length > 0 && !anyShown(view.events.map((entry) => entry.event.tick))"
+        class="empty" role="status">
+        No institution event is recorded at tick {{ cursorTick }}; the filter hides the other ticks.
+      </p>
+      <p v-else-if="view.events.length === 0" class="empty" role="status">
         No institution event is recorded in this snapshot. The view does not claim this is the
         complete runtime history.
       </p>
@@ -756,7 +876,7 @@ function followCausalParent(id: number): void {
   flex-direction: column;
   gap: 0.75rem;
   padding: 0.8rem 0.9rem;
-  background: rgba(16, 28, 45, 0.7);
+  background: var(--surface-panel);
   border: 1px solid var(--line);
   border-radius: var(--radius);
   min-width: 0;
@@ -840,13 +960,13 @@ h4 {
   flex-direction: column;
   gap: 0.25rem;
   padding: 0.45rem 0.55rem;
-  background: rgba(8, 15, 26, 0.45);
+  background: var(--surface-sunken);
   border: 1px solid var(--line-soft);
   border-radius: var(--radius-sm);
 }
 
 .office {
-  background: rgba(4, 10, 18, 0.45);
+  background: var(--surface-inset);
   margin-top: 0.15rem;
 }
 
@@ -988,14 +1108,14 @@ h4 {
 .chip[data-kind='free'],
 .chip[data-kind='guilt-not_established'] {
   color: var(--ok-400);
-  border-color: rgba(111, 202, 143, 0.35);
+  border-color: var(--ok-400);
 }
 
 .row__status[data-status='detained'],
 .chip[data-kind='detained'],
 .row__status[data-status='not_executed'] {
   color: var(--amber-300);
-  border-color: rgba(247, 192, 92, 0.4);
+  border-color: var(--amber-400);
 }
 
 .chip[data-kind='dead'],
@@ -1003,7 +1123,7 @@ h4 {
 .chip[data-kind='guilt-established'],
 .row__status[data-status='titular_suspended_uncovered'] {
   color: var(--danger-300);
-  border-color: rgba(226, 99, 95, 0.45);
+  border-color: var(--danger-500);
 }
 
 .chip[data-kind='unknown'],
@@ -1014,7 +1134,7 @@ h4 {
 
 .flag--warn {
   color: var(--amber-300);
-  border-color: rgba(247, 192, 92, 0.4);
+  border-color: var(--amber-400);
 }
 
 .facts {
@@ -1101,7 +1221,7 @@ h4 {
   margin-top: 0.25rem;
   border: 1px solid var(--line-soft);
   border-radius: var(--radius-sm);
-  background: rgba(4, 10, 18, 0.75);
+  background: var(--surface-inset);
   padding: 0.4rem 0.5rem;
   display: flex;
   flex-direction: column;
@@ -1121,5 +1241,13 @@ h4 {
 .unknown-note {
   font-size: 0.76rem;
   color: var(--amber-300);
+}
+
+/* The "Only records at cursor" state is visible text, not a silent filter. */
+.filter-note {
+  font-size: 0.76rem;
+  color: var(--ink-soft);
+  border-left: 2px solid var(--teal-400);
+  padding-left: 0.5rem;
 }
 </style>

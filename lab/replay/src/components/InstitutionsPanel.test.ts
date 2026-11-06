@@ -32,11 +32,16 @@ async function render(
   world: unknown = loadFixture().world,
   events: readonly unknown[] = loadFixture().events,
   cursorTick: number | null = null,
+  onlyAtCursor = false,
 ): Promise<string> {
   const app = createSSRApp({
-    render: () => h(InstitutionsPanel, { world, events, cursorTick }),
+    render: () => h(InstitutionsPanel, { world, events, cursorTick, onlyAtCursor }),
   })
   return renderToString(app)
+}
+
+function tickButtons(html: string): number {
+  return (html.match(/class="tick-button"/g) ?? []).length
 }
 
 describe('InstitutionsPanel rendering', () => {
@@ -241,5 +246,33 @@ describe('InstitutionsPanel tick cursor', () => {
     expect(html).toContain('tick unknown')
     expect(html).not.toContain('data-cursor="true"')
     expect(html).not.toContain('at cursor')
+  })
+})
+
+describe('InstitutionsPanel only-at-cursor filter', () => {
+  const fixture = loadFixture()
+  const CURSOR = 9
+
+  it('keeps the records at the cursor and hides the other ticks', async () => {
+    const off = await render(fixture.world, fixture.events, CURSOR, false)
+    const on = await render(fixture.world, fixture.events, CURSOR, true)
+    expect(on).toContain(`Showing records recorded at tick ${CURSOR}`)
+    // Every remaining tick-stamped record is the cursor tick: tick buttons only
+    // exist on records, so the rendered count strictly drops when the filter
+    // hides the other ticks.
+    expect(tickButtons(on)).toBeGreaterThan(0)
+    expect(tickButtons(on)).toBeLessThan(tickButtons(off))
+    expect(on).not.toContain('>tick 1<')
+  })
+
+  it('says how many records with an unknown tick the filter hid', async () => {
+    const on = await render(fixture.world, fixture.events, CURSOR, true)
+    expect(on).toMatch(/\d+ records? with unknown tick hidden/)
+  })
+
+  it('keeps every record while the filter is off', async () => {
+    const off = await render(fixture.world, fixture.events, CURSOR, false)
+    expect(off).not.toContain('with unknown tick hidden')
+    expect(tickButtons(off)).toBeGreaterThan(tickButtons(await render(fixture.world, fixture.events, CURSOR, true)))
   })
 })

@@ -197,7 +197,7 @@ label { display: inline-flex; flex-direction: column; gap: 0.25rem; }
    the column and stays usable at every width. */
 textarea { width: 100%; min-width: 0; max-width: 40rem; font-family: var(--mono); font-size: 0.8rem; color: var(--ink); background: var(--navy-750); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 0.4rem 0.6rem; }
 .host__error { padding: 0.8rem; border: 1px solid var(--amber-400); color: var(--amber-300); }
-.host__hint { flex-basis: 100%; margin: 0; color: var(--ink-muted, #8fa3b8); font-size: 0.85rem; }
+.host__hint { flex-basis: 100%; margin: 0; color: var(--ink-muted); font-size: 0.85rem; }
 .host__list { display: grid; gap: 0.4rem; padding-left: 1.2rem; }
 .host__list li[data-state='applied'] { color: var(--teal-300); }
 .host__list li[data-state='rejected'] { color: var(--amber-300); }

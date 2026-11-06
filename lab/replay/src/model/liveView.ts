@@ -45,6 +45,11 @@ export interface LiveView {
   readonly tick: number | null
   /** Selected tile, or null/absent when nothing is selected. One selection at a time. */
   readonly tile?: MapTile | null
+  /**
+   * "Only records at cursor" for the tick-stamped panels. Absent means off, so
+   * a hash written before this round keeps its exact meaning.
+   */
+  readonly onlyAtCursor?: boolean
 }
 
 function count(value: string | null): number | null {
@@ -64,7 +69,7 @@ export function parseViewHash(hash: string): LiveView {
   const tab = params.get('tab')
   const person = count(params.get('person'))
   const tile = parseTile(params.get('tile'))
-  return {
+  const view: LiveView = {
     tab: isLiveTab(tab) ? tab : 'overview',
     person,
     tick: count(params.get('tick')),
@@ -72,6 +77,8 @@ export function parseViewHash(hash: string): LiveView {
     // person, exactly as the shell's own selection state does.
     tile: person === null ? tile : null,
   }
+  // Only the literal `1` turns the filter on; any other value is ignored.
+  return params.get('onlyAtCursor') === '1' ? { ...view, onlyAtCursor: true } : view
 }
 
 /** Serialise the live view; absent selections are simply omitted. */
@@ -81,6 +88,7 @@ export function viewHash(view: LiveView): string {
   if (view.person !== null) params.set('person', String(view.person))
   if (view.tick !== null) params.set('tick', String(view.tick))
   if (view.tile !== null && view.tile !== undefined) params.set('tile', formatTile(view.tile))
+  if (view.onlyAtCursor === true) params.set('onlyAtCursor', '1')
   return `#${params.toString()}`
 }
 
