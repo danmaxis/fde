@@ -126,6 +126,7 @@ async function main() {
   let page
   const pageErrors = []
   const posts = []
+  const gets = []
   const responses = []
   try {
     await eventually(state, (value) => value.tick === 0, 'listener startup')
@@ -135,6 +136,9 @@ async function main() {
     page.on('pageerror', (error) => pageErrors.push(String(error)))
     page.on('request', (request) => {
       if (request.method() === 'POST') posts.push({ url: request.url().replace(origin, ''), body: request.postData() })
+      else if (request.method() === 'GET' && request.url().includes('/api/v1/events')) {
+        gets.push(request.url().replace(origin, ''))
+      }
     })
     page.on('response', (response) => {
       if (response.request().method() === 'POST') responses.push(`${response.status()} ${response.url().replace(origin, '')}`)
@@ -582,6 +586,40 @@ async function main() {
     assert.ok(await ended.count() >= 1, 'the deputy temporary service is ended and kept in history')
     assert.match(await read(ended.first()), /temporary: yes/i)
 
+    // D1: event history is read back through GET only and never mutates state.
+    const historyBefore = await state()
+    const mutationsBeforeHistory = posts.length
+    await openTab(page, 'Events')
+    const olderButton = page.locator('button[data-history="older"]')
+    await olderButton.waitFor({ state: 'visible' })
+    await olderButton.click({ force: true })
+    const olderNote = await eventually(async () => page.locator('.older__note').innerText(),
+      (text) => /older records? loaded|retains no older record/.test(text), 'older events read')
+    const olderRows = await page.locator('.timeline__row').count()
+    const historyTotals = (await state()).scenario.event_window
+    if (historyTotals.omitted > 0) {
+      assert.match(olderNote, /older records? loaded/i,
+        'omitted history is really loaded, not reported as absent')
+      assert.ok(olderRows > historyTotals.limit, 'the timeline holds more rows than the snapshot window')
+    }
+    const historyActor = historyBefore.events.find((event) => typeof event.actor === 'number')?.actor
+    if (Number.isSafeInteger(historyActor)) {
+      await openTab(page, 'Map')
+      await page.getByLabel('Inspect person').selectOption(String(historyActor))
+      const inspectorHistory = page.locator('section[aria-labelledby="inspector-history-heading"]')
+      await inspectorHistory.waitFor({ state: 'visible', timeout: 10000 })
+      await eventually(async () => inspectorHistory.innerText(),
+        (text) => /recorded events? name this person/.test(text), 'person history read')
+      assert.match(await inspectorHistory.innerText(), /recorded events? name this person/)
+    }
+    assert.ok(gets.some((url) => url.includes('before=')), 'older pages use the before cursor')
+    assert.ok(gets.some((url) => url.includes('actor=')), 'the inspector history uses the actor filter')
+    assert.equal(posts.length, mutationsBeforeHistory, 'reading history must not submit a mutation')
+    const historyAfter = await state()
+    assert.equal(historyAfter.state_hash, historyBefore.state_hash, 'reading history must not change the hash')
+    assert.equal(historyAfter.state_version, historyBefore.state_version,
+      'reading history must not change the state version')
+
     assert.deepEqual(pageErrors, [])
     // The audited command list lives on the Debug tab.
     await openTab(page, 'Debug')
@@ -595,7 +633,7 @@ async function main() {
       rejected_commands: deliberateRejection,
       autonomous_decisions: decisions.length,
       post_resupply_production: true, final_tick: (await state()).tick,
-      map_navigation_mutations: 0, page_errors: pageErrors }))
+      map_navigation_mutations: 0, history_gets: gets.length, page_errors: pageErrors }))
   } catch (error) {
     if (error instanceof PendingError) throw error
     if (page) {

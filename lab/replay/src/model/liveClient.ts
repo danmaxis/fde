@@ -4,6 +4,15 @@ import {
   type CommandKind, type HostCommandRecord, type HostPayload,
 } from './hostCommands'
 import { summarizeTuning, validTuningValue } from './tuning'
+import {
+  eventQueryString,
+  parseCauses,
+  parseEventPage,
+  type CausesChain,
+  type EventPage,
+  type EventQuery,
+  type HistoryResult,
+} from './eventTimelineHistory'
 
 export type Action = 'start' | 'pause' | 'step' | 'reset' | 'speed' | 'profiler' | 'profiler/reset'
 type Endpoint = Action | 'command' | 'tuning'
@@ -260,6 +269,54 @@ export class LiveClient {
     const revision = tuning.revision + 1
     if (!safeCount(revision)) throw new Error('Tuning revision is exhausted')
     await this.send('tuning', { revision, changes }, { kind: 'tuning', summary: summarizeTuning(changes) })
+  }
+
+  /**
+   * Read one page of the runtime's retained causal history. This is a GET and
+   * never a control: it does not gate controls, is never retried, and a failure
+   * is returned to the caller instead of replacing the snapshot error.
+   */
+  async events(query: EventQuery = {}): Promise<HistoryResult<EventPage>> {
+    return this.history(`/api/v1/events${eventQueryString(query)}`, parseEventPage)
+  }
+
+  /**
+   * Read one recorded causal neighbourhood. `depth` bounds how many recorded
+   * links are followed in each direction; the server owns the bound.
+   */
+  async causes(id: number, depth?: number): Promise<HistoryResult<CausesChain>> {
+    if (!safeCount(id)) return { ok: false, error: 'Event id must be a nonnegative safe integer' }
+    let suffix = ''
+    if (depth !== undefined) {
+      if (!boundedInteger(depth, 1, 32)) return { ok: false, error: 'Depth must be an integer in 1–32' }
+      suffix = `?depth=${depth}`
+    }
+    return this.history(`/api/v1/events/${id}/causes${suffix}`, parseCauses)
+  }
+
+  private async history<T>(
+    url: string,
+    parse: (raw: unknown) => HistoryResult<T>,
+  ): Promise<HistoryResult<T>> {
+    if (this.disposed) return { ok: false, error: 'Client disposed' }
+    try {
+      const response = await this.options.fetch(url, {
+        headers: { accept: 'application/json' }, signal: this.abort.signal, cache: 'no-store',
+      })
+      if (!response.ok) {
+        let detail = ''
+        try {
+          const body: unknown = await response.json()
+          if (isRecord(body) && isRecord(body.error) && typeof body.error.code === 'string') {
+            detail = `: ${body.error.code}`
+          }
+        } catch { /* the status is still the honest answer */ }
+        return { ok: false, error: `History HTTP ${response.status}${detail}` }
+      }
+      return parse(await response.json())
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+    }
   }
 
   private async send(

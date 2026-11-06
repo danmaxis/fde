@@ -9,6 +9,7 @@ import StateChip from './StateChip.vue'
 import type { PersonInspectorView } from '../model/personInspector'
 import type { RawEvent } from '../model/eventTimeline'
 import { cursorWindowNotice, personEventsAtCursor } from '../model/tickCursor'
+import type { PersonHistoryState } from '../model/eventTimelineHistory'
 import { computed } from 'vue'
 
 const props = defineProps<{
@@ -16,6 +17,15 @@ const props = defineProps<{
   quantityScale: number
   cursorTick: number | null
   events?: readonly unknown[]
+  /**
+   * This person's recorded events from the retained history (doc 09 §6). Absent
+   * when the view has no history reader: nothing is invented then.
+   */
+  history?: PersonHistoryState
+}>()
+const emit = defineEmits<{
+  'load-history': []
+  'load-older': []
 }>()
 
 /** Presentation-only lookup in the snapshot's recorded window. */
@@ -27,6 +37,20 @@ function eventMessage(event: RawEvent): string {
   const message = event.raw.message
   return typeof message === 'string' && message.trim().length > 0 ? message : 'No message recorded.'
 }
+
+/** The history section is only offered for a real person, never for unknown. */
+const history = computed(() => (props.view.kind === 'person' ? props.history ?? null : null))
+const historyRows = computed(() => (history.value === null
+  ? []
+  : history.value.events.map((event) => {
+    const raw = event as Record<string, unknown>
+    const tick = typeof raw.tick === 'number' ? raw.tick : null
+    const kind = typeof raw.kind === 'string' ? raw.kind : 'kind not recorded'
+    const id = typeof raw.id === 'number' ? raw.id : null
+    const message = typeof raw.message === 'string' && raw.message.trim().length > 0
+      ? raw.message : 'No message recorded.'
+    return { id, tick, kind, message }
+  })))
 </script>
 
 <template>
@@ -90,6 +114,44 @@ function eventMessage(event: RawEvent): string {
       </ul>
     </section>
 
+    <section v-if="history !== null" class="inspector__history" aria-labelledby="inspector-history-heading">
+      <h4 id="inspector-history-heading">Recorded history</h4>
+      <p class="inspector__hint">
+        This person's events from the server's retained causal log, newest first read backwards.
+        <template v-if="history.total !== null"> {{ history.total }} recorded event{{ history.total === 1 ? '' : 's' }} name this person.</template>
+      </p>
+      <p v-if="history.status === 'loading'" class="inspector__hint" role="status">
+        Reading this person's recorded history…
+      </p>
+      <p v-else-if="history.status === 'failed'" class="unknown-note" role="status">
+        This person's recorded history could not be read ({{ history.error }}). It is unknown,
+        not empty.
+      </p>
+      <ul v-else-if="historyRows.length > 0" role="list" class="inspector__event-list">
+        <li v-for="(row, index) in historyRows" :key="`${row.id ?? 'no-id'}-${index}`">
+          <span class="mono muted">tick {{ row.tick ?? '?' }} · #{{ row.id ?? '?' }}</span>
+          <span>{{ row.kind }}</span>
+          <span class="inspector__hint">{{ row.message }}</span>
+        </li>
+      </ul>
+      <p v-else-if="history.total === 0" class="inspector__hint" role="status">
+        No recorded event in the retained history names this person (recorded none).
+      </p>
+      <div class="inspector__history-actions">
+        <button v-if="history.total === null" type="button" data-history="load"
+          :disabled="history.status === 'loading'" @click="emit('load-history')">
+          Load recorded history
+        </button>
+        <button v-else type="button" data-history="older"
+          :disabled="history.status === 'loading' || history.exhausted" @click="emit('load-older')">
+          Load older events
+        </button>
+        <span v-if="history.exhausted && history.total !== null" class="inspector__hint">
+          The oldest retained record for this person is shown.
+        </span>
+      </div>
+    </section>
+
     <section class="inspector__needs" aria-labelledby="inspector-needs-heading">
       <h4 id="inspector-needs-heading">Needs (0–100)</h4>
       <ul role="list" class="need-list">
@@ -132,6 +194,8 @@ function eventMessage(event: RawEvent): string {
 h4 { font-size: 0.72rem; letter-spacing: 0.1em; text-transform: uppercase; color: var(--teal-300); }
 .inspector__hint { font-size: 0.72rem; color: var(--ink-muted); }
 .inspector__cursor-events { display: grid; gap: 0.35rem; border-top: 1px solid var(--line-soft); padding-top: 0.5rem; }
+.inspector__history { display: grid; gap: 0.35rem; border-top: 1px solid var(--line-soft); padding-top: 0.5rem; }
+.inspector__history-actions { display: flex; flex-wrap: wrap; gap: 0.4rem 0.6rem; align-items: center; }
 .inspector__event-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.2rem; }
 .inspector__event-list li { display: flex; flex-wrap: wrap; gap: 0.2rem 0.45rem; font-size: 0.76rem; }
 .unknown-note { font-size: 0.78rem; color: var(--state-unknown); border-left: 2px solid var(--state-unknown-line); padding-left: 0.5rem; }

@@ -109,6 +109,72 @@ control carrying a tick-stale version are still `409 STATE_VERSION_CONFLICT`
 deduplication still runs before the version check, so exact retries return their
 cached response.
 
+### Event history
+
+The runtime retains every causal event it has emitted (bounded by
+`RuntimeConfig::max_events`); the snapshot's `events` member is only the newest
+256-record presentation window, and `scenario.event_window` states how many
+records it omitted. These two read-only routes answer from the retained log, so
+a tick older than that window is answered with real records instead of "outside
+the returned window". Neither route applies a control, advances the tick or the
+state version, appends an event, or changes the state hash; both require the
+same Host/Origin policy as `GET /simulation/state` and take no body.
+
+`GET /events` returns one page, ascending by event id:
+
+| Parameter | Behavior |
+|---|---|
+| `from_tick`, `to_tick` | Inclusive tick bounds. Absent means unbounded; an unknown tick is never zero. `from_tick` above `to_tick` is `400`. |
+| `actor` | Person id. Only events whose recorded `actor` is that person. |
+| `rule` | Exact `rule_id`. 1–200 printable characters (percent-encoded; `+` is a space, so send a literal `+` as `%2B`). |
+| `after` | Exclusive event-id cursor: records with `id > after`. |
+| `before` | Exclusive event-id cursor: records with `id < before`. With only `before`, the page is the **newest** `limit` records below the boundary, still ascending, so "load older" is adjacent to what is already loaded. |
+| `limit` | Integer 1–256, default 100. |
+
+```json
+{"schema_version":1,"instance_id":"…","state_version":9,"tick":14,
+ "events":[{"id":104,"tick":6,"kind":"needs_advanced","actor":3,"caused_by":[96],
+            "rule_id":"people.needs.v1","inputs":{},"effects":[],"reason_code":"applied",
+            "message":"Advanced core-managed needs once"}],
+ "next_after":104,"total_matching":360}
+```
+
+`events` are the runtime's own causal-event records in their existing wire form.
+`next_after` is the forward cursor for the next page, or `null` when no retained
+event newer than the page matches the filters; it is not supplied for backward
+paging, where the caller already has the oldest returned id to bound the next
+`before`. `total_matching` counts the retained records that match the tick,
+actor and rule filters inside the `after`/`before` bounds, regardless of
+`limit`. An empty page is a known empty list (`200`, `events: []`), not an error
+and never an invented record.
+
+`GET /events/{id}/causes` returns the recorded causal neighbourhood of one
+event, with an optional `depth` (1–32, default 12) bounding how many recorded
+links are followed in each direction:
+
+```json
+{"schema_version":1,"instance_id":"…","state_version":9,"tick":14,
+ "focus":{"id":104,"tick":6,"caused_by":[96],"…":"…"},
+ "causes":[96,98],"consequences":[108,121],"events":["…"],"depth":12,
+ "truncated":false}
+```
+
+`causes` and `consequences` are ascending event-id lists; `events` carries the
+focus plus both directions as full records, ascending by id, so a client can
+walk the chain without a second request. `causes` follows recorded `caused_by`
+links backwards, `consequences` follows the recorded citations forwards; a link
+is never inferred from correlation. `truncated` is `true` when a record at the
+depth bound has further recorded links that were not followed.
+
+Errors: an invalid, duplicate or unknown query parameter is
+`400 INVALID_EVENT_QUERY` (including an out-of-range `limit` or `depth` and a
+non-integer id), an id the retained log does not record is
+`404 EVENT_NOT_FOUND`, and a backend that retains no queryable log is
+`501 EVENT_HISTORY_UNAVAILABLE`. None of them mutates state. History the
+runtime no longer holds — it refuses a tick that would exceed `max_events`
+rather than evicting — is therefore a known absence of that record, not a
+silently complete history.
+
 ### Laboratory kind (additive to v1)
 
 `reset` accepts an optional `kind`: `standard`, `fuel_shortage`, `fde15` or

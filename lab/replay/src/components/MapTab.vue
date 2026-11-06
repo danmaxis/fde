@@ -7,7 +7,7 @@
  * A map click emits a `SelectionIntent`; this panel and the shell only decide
  * which projection to show. The map itself can never submit a command.
  */
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 
 import LabTileMap from './LabTileMap.vue'
 import PersonInspector from './PersonInspector.vue'
@@ -25,6 +25,13 @@ import {
   type SelectionIntent,
 } from '../model/mapSelection'
 import { readPersonInspector } from '../model/personInspector'
+import {
+  initialPersonHistory,
+  loadPersonHistory,
+  newestEventId,
+  type EventFetcher,
+  type PersonHistoryState,
+} from '../model/eventTimelineHistory'
 import type { TileWorld } from '../model/tileWorld'
 
 const props = defineProps<{
@@ -37,6 +44,8 @@ const props = defineProps<{
   selectedPerson: number | null
   selectedTile: MapSelection['tile']
   cursorTick: number | null
+  /** Read-only pager for the person's retained history; absent disables it. */
+  loadEvents?: EventFetcher
 }>()
 const emit = defineEmits<{ intent: [SelectionIntent] }>()
 
@@ -54,6 +63,41 @@ const people = computed(() => {
 })
 const tileSpec = ref('')
 const tileSyntax = computed(() => parseTile(tileSpec.value))
+
+/**
+ * The selected person's recorded history (doc 09 §6). It is read with GET only,
+ * newest page first, and a reset (new event-id space) clears it instead of
+ * mixing two instances' records.
+ */
+const personHistory = ref<PersonHistoryState>(initialPersonHistory())
+const historyStart = computed(() => {
+  const newest = newestEventId(props.events)
+  return newest === null ? null : newest + 1
+})
+
+async function loadHistory(): Promise<void> {
+  const fetcher = props.loadEvents
+  const person = props.selectedPerson
+  if (fetcher === undefined || person === null) return
+  if (personHistory.value.status === 'loading') return
+  personHistory.value = { ...personHistory.value, personId: person, status: 'loading', error: null }
+  const next = await loadPersonHistory(fetcher, person, historyStart.value, personHistory.value)
+  if (props.selectedPerson !== person) return
+  personHistory.value = next
+}
+
+// A new selection starts a new read; the previous person's rows never carry over.
+watch(() => props.selectedPerson, (person) => {
+  personHistory.value = initialPersonHistory(person)
+  if (person !== null) void loadHistory()
+})
+watch(() => props.instanceId, () => {
+  personHistory.value = initialPersonHistory(props.selectedPerson)
+  if (props.selectedPerson !== null) void loadHistory()
+})
+// A deep link can open the inspector with a person already selected; that is a
+// real read too, so it is loaded once the panel is mounted (never during SSR).
+onMounted(() => { if (props.selectedPerson !== null) void loadHistory() })
 
 // Keep the coordinate control honest about the current tile selection.
 watch(() => props.selectedTile, (tile) => { tileSpec.value = tile === null ? '' : formatTile(tile) }, { immediate: true })
@@ -109,7 +153,8 @@ function clearSelection(): void {
       </p>
       <TileInspector v-if="selectedTile !== null" :view="tileInspector" />
       <PersonInspector v-else :view="inspector" :quantity-scale="quantityScale" :cursor-tick="cursorTick"
-        :events="events" />
+        :events="events" :history="personHistory"
+        @load-history="loadHistory" @load-older="loadHistory" />
     </aside>
   </div>
 </template>
