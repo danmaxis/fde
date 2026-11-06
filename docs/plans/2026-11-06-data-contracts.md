@@ -152,3 +152,60 @@ their edits apart:
 - The existing state-hash and replay golden tests must pass unchanged.
 - `npm test`, `npm run typecheck` and `npm run build`.
 - All seven smokes. `smoke:map-inert` and the smoke each worker extends run three times.
+
+## Wave 1 result (2026-11-06)
+
+Both items merged into `g07-integration`.
+
+**D2, calendar.** Merged `8dc8109`, with worker commits `837ff2a`..`520b290`. Report:
+`docs/handoffs/2026-11-06-worker-data-calendar.md`.
+- `crates/fde-server/src/calendar.rs` adds `LabCalendar` (the MVP values, validated,
+  with checked arithmetic). The snapshot's `scenario` carries `calendar` and `clock`.
+  Tests assert that the state hash and version do not change.
+- The UI shows "Day D · HH:00" in the top bar, the cursor chip, `TrendChart` and the
+  Overview. The replay viewer says "calendar not recorded".
+
+**D1, event history.** Merged `ad48acd`, with worker commits `54d7b7a`..`a6b678a`. Report:
+`docs/handoffs/2026-11-06-worker-data-events-history.md`.
+- `GET /api/v1/events` takes `from_tick`, `to_tick`, `actor`, `rule`, `after`, `before`
+  and `limit` (≤ 256). `GET /api/v1/events/{id}/causes` has a depth limit of at most 32.
+- `LabBackend::event_log` is a trait default that returns `None`, so a backend without a
+  log answers `501 EVENT_HISTORY_UNAVAILABLE`.
+- The UI:
+  - reads cursor ticks older than the window (`CursorHistory`);
+  - adds person history paged by actor;
+  - adds "Load older events";
+  - completes why-view chains through `causes`.
+- The only merge conflict was the two `mod` lines in `lib.rs`.
+
+**Coordinator fixes.**
+- `5233860`: D1 reported that `smoke:shell`, a D2 file, asserted the round-5 notice,
+  which now appears only while a history read is pending or after it failed. The check
+  passed only by catching the moment before the fetch finished. The smoke now:
+  - refuses `GET /api/v1/events` through Playwright routing;
+  - asserts the notice, including "The history read failed", and asserts no zero;
+  - then allows the read and asserts the stepped tick's real count, using only GET
+    reads.
+
+  The notice screenshots are renamed `live-topbar-notice-failed-read-*`.
+- `c7fd10f`: Events rows show "t6 · Day 1 · 06:00" when a calendar is recorded. This was
+  the D2 bullet blocked by file ownership. It was written test-first: the new
+  `EventsTab.calendar.test.ts` was RED, then GREEN. `smoke:map-inert` parsed the row
+  label by stripping the "t" and failed on the new suffix; it now reads the leading
+  `t<tick>`, and the assertion is unchanged.
+
+Verification on `g07-integration` at `c7fd10f`:
+- `cargo test -p fde-server`: 71 passed.
+- `cargo test --workspace`: 1374 passed, 0 failed.
+- Clippy with `-D warnings` and fmt: clean.
+- `npm test`: 52 files, 708 passed.
+- Typecheck and build: clean.
+- Smokes:
+  - `live`, `fde15`, `connected`, `daily-life` and `replay`: pass;
+  - `shell`: 3 of 3;
+  - `map-inert`: 3 of 3, with `non_get_api_requests: 0`.
+- State-hash and replay golden tests: unchanged.
+
+Open item: live trend sparklines (`Sparkline.vue`) have no per-point tooltip, so the clock
+appears only in `TrendChart` and the Overview section. That is better handled together
+with D3.
