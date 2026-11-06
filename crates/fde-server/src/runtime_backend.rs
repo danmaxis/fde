@@ -463,6 +463,14 @@ impl LabBackend for RuntimeBackend {
             .map(|result| result.is_some())
             .map_err(runtime_error)
     }
+    /// Read-only export of the runtime's retained causal log (D1). The runtime
+    /// keeps every event; the snapshot window is only the newest 256.
+    fn event_log(&self) -> Option<crate::EventLog<'_>> {
+        Some(crate::EventLog {
+            tick: self.runtime.world().tick().get(),
+            events: self.runtime.events(),
+        })
+    }
 }
 
 fn serialization_error() -> BackendError {
