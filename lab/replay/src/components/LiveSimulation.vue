@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { readCalendar } from '../model/calendar'
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 
 import { boundedInteger, isRecord, safeCount } from '../model/live'
@@ -493,6 +494,7 @@ onUnmounted(() => {
           <EventsTab :model="eventsView" :cursor-tick="cursorTick" :cursor-notice="cursorNotice"
             :only-at-cursor="onlyAtCursor" :history-base-id="eventWindowFirst"
             :instance-id="view.snapshot.instance_id" :load-events="readEvents" :load-causes="readCauses"
+            :calendar="readCalendar(view.snapshot.scenario)"
             @select-tick="cursorTick = $event" @select-entities="selectEventEntities" />
         </section>
 

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { calendarClock, clockText, type LabCalendar } from '../model/calendar'
 /**
  * Events tab: a filtered timeline plus a "why" view. Filters cover tick range,
  * kind, organization, person and `rule_id`; clicking a row opens the recorded
@@ -50,6 +51,8 @@ const props = defineProps<{
   cursorNotice?: string | null
   /** Oldest event id the snapshot window carries: the "before" boundary. */
   historyBaseId?: number | null
+  /** The snapshot's validated calendar, or null/absent when none is recorded. */
+  calendar?: LabCalendar | null
   /** Server instance the loaded pages belong to; a reset clears them. */
   instanceId?: string | null
   /** Read-only pager for the retained log. Absent means paging is unavailable. */
@@ -57,6 +60,13 @@ const props = defineProps<{
   /** Read-only causal neighbourhood for a chain that leaves the window. */
   loadCauses?: CausesFetcher
 }>()
+
+/** "Day D · HH:00" for a row's tick, or null when no calendar is recorded. */
+function rowClock(tick: number | null | undefined): string | null {
+  if (props.calendar === undefined || props.calendar === null) return null
+  const clock = calendarClock(props.calendar, tick)
+  return clock === null ? null : clockText(clock)
+}
 const emit = defineEmits<{
   'select-tick': [tick: number | null]
   'select-entities': [people: readonly number[]]
@@ -294,7 +304,7 @@ const activeCount = computed(() => filters.value.kinds.length + filters.value.ru
         <li v-for="row in cursorRows.rows" :key="row.id" :data-event="row.id"
           :data-selected="row.id === selectedId" :data-cursor="row.tick === cursorTick">
           <button type="button" class="timeline__row" @click="select(row.id, row.tick)">
-            <span class="timeline__tick mono">t{{ row.tick ?? '?' }}</span>
+            <span class="timeline__tick mono">t{{ row.tick ?? '?' }}<template v-if="rowClock(row.tick)"> · {{ rowClock(row.tick) }}</template></span>
             <span class="timeline__kind">{{ row.kind }}</span>
             <span class="timeline__summary">{{ row.summary }}</span>
             <span class="timeline__meta mono">

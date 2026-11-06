@@ -363,7 +363,8 @@ async function main() {
 
     // D1: a cursor older than the snapshot window reads that tick's real records
     // instead of repeating the round-5 "older than the returned window" notice.
-    const oldestLoadedTick = Number((await page.locator('.timeline__tick').first().innerText()).replace('t', ''))
+    // The row label is "t<tick>", followed by " · Day D · HH:00" when a calendar is recorded.
+    const oldestLoadedTick = Number(/^t(\d+)/.exec((await page.locator('.timeline__tick').first().innerText()).trim())?.[1])
     assert.ok(Number.isSafeInteger(oldestLoadedTick), 'the older page names a recorded tick')
     await page.evaluate((tick) => { window.location.hash = `#tab=events&tick=${tick}` }, oldestLoadedTick)
     const historyCount = page.locator('#panel-events .cursor-count')
