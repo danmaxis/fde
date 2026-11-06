@@ -15,37 +15,15 @@ import { describe, expect, it } from 'vitest'
  *    least WCAG AA (4.5:1) on every surface token, in both themes, and every
  *    state-chip text token is AA on the chip ground. Tokens are parsed from
  *    `src/styles.css`, so the assertions describe the shipped stylesheet.
- *
- * Part B of round 4 (`ux-replay-shell`) edits its own components in parallel;
- * they are named explicitly below and the coordinator removes that list once
- * both branches are merged.
+
  */
 
 const STYLES = file('../styles.css')
 
-/** `ux-replay-shell` files for this round: excluded only until the merge. */
-const ROUND_4_PART_B_STYLE_FILES = new Set([
-  'AppHeader.vue',
-  'LoadError.vue',
-  'ReplayTimeline.vue',
-  'OverviewPanel.vue',
-  'AccountsPanel.vue',
-  'InspectorPanel.vue',
-  'EvidencePanel.vue',
-])
-
-/**
- * Part B also adds `Replay*.vue` components that do not exist on this branch
- * yet; the prefix keeps the guard from failing on them after the merge.
- */
-function belongsToPartB(name: string): boolean {
-  return ROUND_4_PART_B_STYLE_FILES.has(name) || name.startsWith('Replay')
-}
-
-/** The component files this branch owns for the theme guard. */
+/** Every component file; the theme guard has no exclusions. */
 function ownedComponents(): string[] {
   return readdirSync(new URL('.', import.meta.url))
-    .filter((name) => name.endsWith('.vue') && !belongsToPartB(name))
+    .filter((name) => name.endsWith('.vue'))
     .sort()
 }
 
