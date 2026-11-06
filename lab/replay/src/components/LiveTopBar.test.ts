@@ -168,7 +168,8 @@ describe('LiveTopBar accessible names', () => {
   })
 })
 
-describe('LiveTopBar cursor window notice', () => {  const notice = 'Tick 3 is older than the returned event window (oldest 10)'
+describe('LiveTopBar cursor window notice', () => {
+  const notice = 'Tick 3 is older than the returned event window (oldest 10)'
 
   async function renderCursor(
     cursorTick: number | null,
