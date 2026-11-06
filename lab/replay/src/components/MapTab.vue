@@ -7,7 +7,7 @@
  * A map click emits a `SelectionIntent`; this panel and the shell only decide
  * which projection to show. The map itself can never submit a command.
  */
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 
 import LabTileMap from './LabTileMap.vue'
 import PersonInspector from './PersonInspector.vue'
@@ -95,6 +95,9 @@ watch(() => props.instanceId, () => {
   personHistory.value = initialPersonHistory(props.selectedPerson)
   if (props.selectedPerson !== null) void loadHistory()
 })
+// A deep link can open the inspector with a person already selected; that is a
+// real read too, so it is loaded once the panel is mounted (never during SSR).
+onMounted(() => { if (props.selectedPerson !== null) void loadHistory() })
 
 // Keep the coordinate control honest about the current tile selection.
 watch(() => props.selectedTile, (tile) => { tileSpec.value = tile === null ? '' : formatTile(tile) }, { immediate: true })

@@ -114,7 +114,8 @@ async function main() {
     page.on('pageerror', (error) => pageErrors.push(String(error)))
     page.on('request', (request) => {
       if (!request.url().includes('/api/')) return
-      apiRequests.push({ method: request.method(), path: new URL(request.url()).pathname })
+      const url = new URL(request.url())
+      apiRequests.push({ method: request.method(), path: url.pathname, query: url.search })
     })
 
     await page.goto(`${origin}/?mode=live`)
@@ -348,6 +349,56 @@ async function main() {
     await page.getByRole('button', { name: /^Select tick/ }).click()
     actions.push('move the tick cursor with [ and ] and click Select tick')
 
+    // D1: reading older history is a GET. "Load older events" must reach the
+    // retained log and render real records without a mutation request.
+    await openTab(page, 'Events')
+    const loadOlder = page.locator('button[data-history="older"]')
+    await loadOlder.waitFor({ state: 'visible' })
+    assert.equal(await loadOlder.isEnabled(), true, 'the shell wires the read-only history pager')
+    await loadOlder.click()
+    const olderNote = await eventually(async () => page.locator('.older__note').innerText(),
+      (text) => /older records? loaded|retains no older record/.test(text), 'older events read')
+    assert.match(olderNote, /older records? loaded|retains no older record/)
+    actions.push(`load older events from the retained log (${olderNote.trim()})`)
+
+    // D1: a cursor older than the snapshot window reads that tick's real records
+    // instead of repeating the round-5 "older than the returned window" notice.
+    const oldestLoadedTick = Number((await page.locator('.timeline__tick').first().innerText()).replace('t', ''))
+    assert.ok(Number.isSafeInteger(oldestLoadedTick), 'the older page names a recorded tick')
+    await page.evaluate((tick) => { window.location.hash = `#tab=events&tick=${tick}` }, oldestLoadedTick)
+    const historyCount = page.locator('#panel-events .cursor-count')
+    const countText = await eventually(async () => historyCount.innerText(),
+      (text) => !/older than the returned event window/.test(text) && /record/.test(text),
+      'the older tick is answered with real records')
+    assert.match(countText, new RegExp(`tick ${oldestLoadedTick}`), 'the count names the cursor tick')
+    assert.doesNotMatch(countText, /older than the returned event window/)
+    actions.push(`set the cursor to tick ${oldestLoadedTick} and read its records`)
+
+    // D1: the person inspector lists that person's recorded history (actor=).
+    await openTab(page, 'Map')
+    const historyPerson = Number(before.events.find((event) => typeof event.actor === 'number')?.actor)
+    assert.ok(Number.isSafeInteger(historyPerson) && historyPerson >= 1,
+      'the setup ticks record an actor-bearing event')
+    await page.getByLabel('Inspect person').selectOption(String(historyPerson))
+    await eventually(() => page.evaluate(() => location.hash),
+      (hash) => hash.includes(`person=${historyPerson}`), 'history person selected')
+    const inspectorHistory = page.locator('section[aria-labelledby="inspector-history-heading"]')
+    await inspectorHistory.waitFor({ state: 'visible', timeout: 10000 })
+    await eventually(async () => inspectorHistory.innerText(),
+      (text) => /recorded event/.test(text) && !/could not be read|Reading this person/.test(text),
+      'person history read')
+    assert.match(await inspectorHistory.innerText(), /recorded events? name this person/)
+    actions.push(`read the recorded history of person ${historyPerson} in the inspector`)
+
+    // Leave the shell exactly as the pre-D1 steps left it: no person, no cursor.
+    await page.keyboard.press('Escape')
+    await eventually(() => page.evaluate(() => location.hash), (hash) => !hash.includes('person='),
+      'Escape clears the history person')
+    await page.evaluate(() => { window.location.hash = '#tab=events' })
+    await eventually(() => page.evaluate(() => location.hash), (hash) => !hash.includes('tick='),
+      'the cursor is cleared after reading older history')
+
+
     // Every documented tab, one click each.
     for (const tab of TABS) {
       await openTab(page, tab)
@@ -365,6 +416,11 @@ async function main() {
     // Assertions from the plan.
     const nonGet = apiRequests.filter((request) => request.method !== 'GET')
     assert.deepEqual(nonGet, [], 'PT-10: no request other than GET may reach /api/')
+    const history = apiRequests.filter((request) => request.path === '/api/v1/events')
+    assert.ok(history.some((request) => request.query.includes('before=')), 'older pages use the before cursor')
+    assert.ok(history.some((request) => request.query.includes('from_tick=') && request.query.includes('to_tick=')),
+      'the cursor tick is read by tick range')
+    assert.ok(history.some((request) => request.query.includes('actor=')), 'the person history is read by actor')
     const after = await state()
     assert.equal(after.running, false, 'the simulation stayed paused throughout')
     assert.equal(after.tick, before.tick, 'PT-10: tick is unchanged')
@@ -382,6 +438,8 @@ async function main() {
       hash: await page.evaluate(() => location.hash),
       api_requests: apiRequests,
       non_get_api_requests: nonGet.length,
+      history_requests: apiRequests.filter((request) => request.path === '/api/v1/events').length,
+      history_cursor_read: countText.trim(),
       pan_supported: true,
       keyboard_map_focus: true,
       actions,
