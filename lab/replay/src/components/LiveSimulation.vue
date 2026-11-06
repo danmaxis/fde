@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 
-import { boundedInteger, isRecord } from '../model/live'
+import { boundedInteger, isRecord, safeCount } from '../model/live'
 import { LiveClient, type Action, type StreamLike } from '../model/liveClient'
 import ProfilerPanel from './ProfilerPanel.vue'
 import RawDump from './RawDump.vue'
@@ -46,6 +46,13 @@ import {
   type SelectionIntent,
 } from '../model/mapSelection'
 import { clampStep, parseStepText } from '../model/playback'
+import {
+  fetchTickEvents,
+  initialTickEvents,
+  mergeEvents,
+  type EventQuery,
+  type TickEvents,
+} from '../model/eventTimelineHistory'
 
 const revision = ref(0)
 let mounted = true
@@ -130,7 +137,7 @@ const events = computed(() => {
 
 /** The Events tab reads the raw window; filters and the causal walk are its own. */
 const eventsView = computed(() => ({
-  events: view.value.snapshot?.events ?? [],
+  events: mergedEvents.value,
   people: hostPeople.value,
 }))
 
@@ -159,11 +166,82 @@ const cursorTicks = computed(() => recordedTicks(view.value.snapshot?.events ?? 
  * has no records *here*: every count says so instead of reporting zero.
  */
 const eventWindowMin = computed(() => cursorTicks.value[0] ?? null)
-const cursorNotice = computed(() => cursorWindowNotice(cursorTick.value, eventWindowMin.value))
+const windowNotice = computed(() => cursorWindowNotice(cursorTick.value, eventWindowMin.value))
+
+/**
+ * The cursor tick's real records when the cursor predates the snapshot window.
+ * The read is a GET and is cached per (instance, tick): recorded history never
+ * changes, so arriving state versions do not refetch it.
+ */
+const cursorHistory = ref<TickEvents>(initialTickEvents())
+const historyRequest = ref(0)
+const readEvents = (query: EventQuery) => client.events(query)
+const readCauses = (id: number, depth?: number) => client.causes(id, depth)
+/** The snapshot window widened by the cursor tick's records, when they were read. */
+const mergedEvents = computed<readonly unknown[]>(() => {
+  const window = view.value.snapshot?.events ?? []
+  return cursorHistory.value.status === 'ready'
+    ? mergeEvents(cursorHistory.value.events, window) : window
+})
+/** Oldest id the snapshot's own window carries: the "load older" boundary. */
+const eventWindowFirst = computed(() => {
+  const events = view.value.snapshot?.events ?? []
+  const first = events[0]
+  return isRecord(first) && safeCount(first.id) ? first.id : null
+})
+
+watch([windowNotice, cursorTick, () => view.value.snapshot?.instance_id], () => {
+  const tick = cursorTick.value
+  const instance = view.value.snapshot?.instance_id ?? null
+  if (tick === null || instance === null || windowNotice.value === null) {
+    historyRequest.value += 1
+    cursorHistory.value = initialTickEvents()
+    return
+  }
+  if (cursorHistory.value.tick === tick && cursorHistory.value.status !== 'loading') return
+  const request = ++historyRequest.value
+  cursorHistory.value = { ...initialTickEvents(), tick, status: 'loading' }
+  void fetchTickEvents(readEvents, tick).then((state) => {
+    if (request !== historyRequest.value || view.value.snapshot?.instance_id !== instance) return
+    cursorHistory.value = state
+  })
+}, { immediate: true })
+
+/**
+ * The round-5 window notice is only kept when the read failed: once the tick's
+ * records were read, an empty list is a known "recorded none".
+ */
+const cursorNotice = computed(() => {
+  const notice = windowNotice.value
+  if (notice === null) return null
+  const history = cursorHistory.value
+  if (history.tick === cursorTick.value && history.status === 'ready') {
+    return history.truncated
+      ? `Tick ${cursorTick.value}: ${history.events.length} records are loaded; at least one more page is not.`
+      : null
+  }
+  if (history.tick === cursorTick.value && history.status === 'failed') {
+    return `${notice}. The history read failed (${history.error}); this tick is unknown, not empty.`
+  }
+  return notice
+})
+/**
+ * The count phrase's window boundary. Once the cursor tick's records were read,
+ * the cursor is inside the known range, so the phrase reports real counts
+ * instead of repeating the round-5 "older than the window" notice.
+ */
+const countWindowMin = computed(() => {
+  const history = cursorHistory.value
+  const cursor = cursorTick.value
+  if (cursor !== null && history.tick === cursor && history.status === 'ready') {
+    return eventWindowMin.value === null ? cursor : Math.min(eventWindowMin.value, cursor)
+  }
+  return eventWindowMin.value
+})
 /** Per-tab counts, so the cursor's reach is visible without scrolling. */
 const cursorCounts = computed(() => tabCursorCounts(
   view.value.snapshot?.world ?? {},
-  view.value.snapshot?.events ?? [],
+  mergedEvents.value,
   cursorTick.value,
 ))
 
@@ -379,7 +457,7 @@ onUnmounted(() => {
           aria-labelledby="panel-overview-heading" class="panel-wrap" tabindex="-1">
           <h1 id="panel-overview-heading" tabindex="-1">{{ view.snapshot.scenario.title }}</h1>
           <p v-if="cursorTick !== null" class="cursor-count" role="status">
-            {{ cursorCountText(cursorCounts.overview, cursorTick, eventWindowMin) }}
+            {{ cursorCountText(cursorCounts.overview, cursorTick, countWindowMin) }}
           </p>
           <OverviewTab :world="view.snapshot.world" :events="view.snapshot.events"
             :quantity-scale="CANONICAL_QUANTITY_SCALE" :snapshot="view.snapshot"
@@ -390,19 +468,20 @@ onUnmounted(() => {
           aria-labelledby="panel-map-heading" class="panel-wrap" tabindex="-1">
           <h1 id="panel-map-heading" tabindex="-1">World map and inspector</h1>
           <p v-if="cursorTick !== null" class="cursor-count" role="status">
-            {{ cursorCountText(cursorCounts.map, cursorTick, eventWindowMin) }}
+            {{ cursorCountText(cursorCounts.map, cursorTick, countWindowMin) }}
           </p>
           <MapTab :map="tileMap.map" :map-error="tileMap.error" :world="view.snapshot.world"
-            :events="view.snapshot.events" :quantity-scale="CANONICAL_QUANTITY_SCALE"
+            :events="mergedEvents" :quantity-scale="CANONICAL_QUANTITY_SCALE"
             :instance-id="view.snapshot.instance_id" :selected-person="selection.person"
-            :selected-tile="selection.tile" :cursor-tick="cursorTick" @intent="applySelection" />
+            :selected-tile="selection.tile" :cursor-tick="cursorTick" :load-events="readEvents"
+            @intent="applySelection" />
         </section>
 
         <section v-show="tab === 'people'" id="panel-people" role="tabpanel"
           aria-labelledby="panel-people-heading" class="panel-wrap" tabindex="-1">
           <h1 id="panel-people-heading" tabindex="-1">People</h1>
           <p v-if="cursorTick !== null" class="cursor-count" role="status">
-            {{ cursorCountText(cursorCounts.people, cursorTick, eventWindowMin) }}
+            {{ cursorCountText(cursorCounts.people, cursorTick, countWindowMin) }}
           </p>
           <PeopleTab :world="view.snapshot.world" :events="view.snapshot.events"
             :quantity-scale="CANONICAL_QUANTITY_SCALE" :selected-person="selection.person"
@@ -413,12 +492,12 @@ onUnmounted(() => {
           aria-labelledby="panel-economy-heading" class="panel-wrap" tabindex="-1">
           <h1 id="panel-economy-heading" tabindex="-1">Economy</h1>
           <p v-if="cursorTick !== null" class="cursor-count" role="status">
-            {{ cursorCountText(cursorCounts.economy, cursorTick, eventWindowMin) }}
+            {{ cursorCountText(cursorCounts.economy, cursorTick, countWindowMin) }}
           </p>
           <CursorFilterToggle v-model="onlyAtCursor" :cursor="cursorTick" :cursor-notice="cursorNotice" />
           <EconomyTab
             :world="view.snapshot.world"
-            :events="view.snapshot.events"
+            :events="mergedEvents"
             :quantity-scale="CANONICAL_QUANTITY_SCALE"
             :cursor-tick="cursorTick"
             :cursor-notice="cursorNotice"
@@ -432,12 +511,12 @@ onUnmounted(() => {
           aria-labelledby="panel-institutions-heading" class="panel-wrap" tabindex="-1">
           <h1 id="panel-institutions-heading" tabindex="-1">Institutions</h1>
           <p v-if="cursorTick !== null" class="cursor-count" role="status">
-            {{ cursorCountText(cursorCounts.institutions, cursorTick, eventWindowMin) }}
+            {{ cursorCountText(cursorCounts.institutions, cursorTick, countWindowMin) }}
           </p>
           <CursorFilterToggle v-model="onlyAtCursor" :cursor="cursorTick" :cursor-notice="cursorNotice" />
           <InstitutionsPanel
             :world="view.snapshot.world"
-            :events="view.snapshot.events"
+            :events="mergedEvents"
             :cursor-tick="cursorTick"
             :cursor-notice="cursorNotice"
             :only-at-cursor="onlyAtCursor"
@@ -446,7 +525,7 @@ onUnmounted(() => {
           />
           <ScheduledWorkPanel
             :world="view.snapshot.world"
-            :events="view.snapshot.events"
+            :events="mergedEvents"
             :quantity-scale="CANONICAL_QUANTITY_SCALE"
             :cursor-tick="cursorTick"
             :cursor-notice="cursorNotice"
@@ -460,11 +539,12 @@ onUnmounted(() => {
           aria-labelledby="panel-events-heading" class="panel-wrap" tabindex="-1">
           <h1 id="panel-events-heading" tabindex="-1">Events and causality</h1>
           <p v-if="cursorTick !== null" class="cursor-count" role="status">
-            {{ cursorCountText(cursorCounts.events, cursorTick, eventWindowMin) }}
+            {{ cursorCountText(cursorCounts.events, cursorTick, countWindowMin) }}
           </p>
           <CursorFilterToggle v-model="onlyAtCursor" :cursor="cursorTick" :cursor-notice="cursorNotice" />
           <EventsTab :model="eventsView" :cursor-tick="cursorTick" :cursor-notice="cursorNotice"
-            :only-at-cursor="onlyAtCursor"
+            :only-at-cursor="onlyAtCursor" :history-base-id="eventWindowFirst"
+            :instance-id="view.snapshot.instance_id" :load-events="readEvents" :load-causes="readCauses"
             @select-tick="cursorTick = $event" @select-entities="selectEventEntities" />
         </section>
 
@@ -472,7 +552,7 @@ onUnmounted(() => {
           aria-labelledby="panel-debug-heading" class="panel-wrap" tabindex="-1">
           <h1 id="panel-debug-heading" tabindex="-1">Debug</h1>
           <p v-if="cursorTick !== null" class="cursor-count" role="status">
-            {{ cursorCountText(cursorCounts.debug, cursorTick, eventWindowMin) }}
+            {{ cursorCountText(cursorCounts.debug, cursorTick, countWindowMin) }}
           </p>
           <p class="identity">
             Instance <span class="mono">{{ view.snapshot.instance_id }}</span> ·

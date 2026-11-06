@@ -5,8 +5,13 @@
  * `caused_by` chain backwards and the recorded consequences forwards. Nothing is
  * inferred from correlation, and a cause outside the returned window is listed
  * rather than dropped.
+ *
+ * The snapshot only returns a bounded window, so "Load older events" reads the
+ * runtime's retained log through `GET /api/v1/events`, and a chain that leaves
+ * the window is completed through `GET /api/v1/events/{id}/causes`. Both are
+ * reads: a failure is shown as a failure, never as an empty history.
  */
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 import StateChip from './StateChip.vue'
 import { filterAtCursor, hiddenUnknownText } from '../model/tickCursor'
@@ -19,6 +24,16 @@ import {
   type CausalNode,
   type EventFilters,
 } from '../model/eventTimeline'
+import {
+  initialCausalExtra,
+  initialOlderHistory,
+  loadCausesFor,
+  loadOlderEvents,
+  mergeEvents,
+  type CausesFetcher,
+  type EventFetcher,
+  type OlderHistoryState,
+} from '../model/eventTimelineHistory'
 
 const props = defineProps<{
   model: {
@@ -33,6 +48,14 @@ const props = defineProps<{
    * the snapshot returned, so a filtered empty list is unknown, not none.
    */
   cursorNotice?: string | null
+  /** Oldest event id the snapshot window carries: the "before" boundary. */
+  historyBaseId?: number | null
+  /** Server instance the loaded pages belong to; a reset clears them. */
+  instanceId?: string | null
+  /** Read-only pager for the retained log. Absent means paging is unavailable. */
+  loadEvents?: EventFetcher
+  /** Read-only causal neighbourhood for a chain that leaves the window. */
+  loadCauses?: CausesFetcher
 }>()
 const emit = defineEmits<{
   'select-tick': [tick: number | null]
@@ -41,8 +64,13 @@ const emit = defineEmits<{
 
 const filters = ref<EventFilters>(EMPTY_FILTERS)
 const selectedId = ref<number | null>(null)
-const options = computed(() => readEventFilters(props.model.events))
-const timeline = computed(() => readEventTimeline(props.model.events, filters.value))
+/** Older pages read from the retained log, oldest-first, deduplicated by id. */
+const older = ref<OlderHistoryState>(initialOlderHistory())
+const causalExtra = ref(initialCausalExtra())
+/** Every recorded event this tab can see: the window plus pages it loaded. */
+const pool = computed(() => mergeEvents(older.value.events, props.model.events, causalExtra.value.events))
+const options = computed(() => readEventFilters(pool.value))
+const timeline = computed(() => readEventTimeline(pool.value, filters.value))
 
 /**
  * The cursor the timeline filters on, or null when the shared switch is off.
@@ -55,7 +83,43 @@ const cursorRows = computed(() =>
   filterAtCursor(timeline.value.rows, (row) => row.tick, filterCursor.value))
 const chain = computed(() => (selectedId.value === null
   ? null
-  : walkCausalChain(props.model.events, selectedId.value)))
+  : walkCausalChain(pool.value, selectedId.value)))
+
+/** True while the tab holds records the snapshot window did not return. */
+const loadedOlder = computed(() => older.value.events.length)
+const canLoadOlder = computed(() => props.loadEvents !== undefined &&
+  older.value.status !== 'loading' && !older.value.exhausted)
+
+async function loadOlder(): Promise<void> {
+  const fetcher = props.loadEvents
+  if (fetcher === undefined || !canLoadOlder.value) return
+  const boundary = props.historyBaseId ?? null
+  older.value = { ...older.value, status: 'loading', error: null }
+  older.value = await loadOlderEvents(fetcher, older.value, boundary)
+}
+
+/**
+ * A chain that cites an id the tab does not hold is completed from the server's
+ * recorded neighbourhood. The walk stays recorded-only: ids the server cannot
+ * return remain listed as outside the window.
+ */
+watch(selectedId, async (id) => {
+  causalExtra.value = initialCausalExtra()
+  if (id === null || props.loadCauses === undefined) return
+  const visible = walkCausalChain(pool.value, id)
+  if (visible.focus === null || visible.missingCauses.length === 0) return
+  causalExtra.value = { ...initialCausalExtra(), status: 'loading' }
+  const loaded = await loadCausesFor(props.loadCauses, id)
+  if (selectedId.value !== id) return
+  causalExtra.value = loaded
+})
+
+/** A reset restarts event ids, so pages and the selected chain no longer apply. */
+watch(() => props.instanceId, () => {
+  older.value = initialOlderHistory()
+  causalExtra.value = initialCausalExtra()
+  selectedId.value = null
+})
 
 // `v-model` on <input type="number"> assigns a number, not a string: normalise
 // before trimming, or typing a tick range throws and the filter never applies.
@@ -119,10 +183,36 @@ const activeCount = computed(() => filters.value.kinds.length + filters.value.ru
 <template>
   <div class="events">
     <p class="events__hint">
-      {{ timeline.matching }} of {{ timeline.total }} returned events match. This is the recorded
-      window, not complete history; an empty result is a recorded none, not a claim that nothing
-      happened.
+      {{ timeline.matching }} of {{ timeline.total }} loaded events match. This is the recorded
+      window plus any older pages loaded, not complete history; an empty result is a recorded
+      none, not a claim that nothing happened.
     </p>
+    <section class="older" aria-labelledby="older-heading">
+      <h2 id="older-heading">Older history</h2>
+      <div class="older__row">
+        <button type="button" data-history="older" :disabled="!canLoadOlder" @click="loadOlder">
+          {{ older.status === 'loading' ? 'Loading older events…' : 'Load older events' }}
+        </button>
+        <p class="older__note">
+          <template v-if="loadedOlder > 0">
+            {{ loadedOlder }} older record{{ loadedOlder === 1 ? '' : 's' }} loaded.
+          </template>
+          <template v-if="older.total !== null">
+            {{ older.total }} retained record{{ older.total === 1 ? '' : 's' }} precede the window.
+          </template>
+          <template v-if="older.exhausted">
+            The runtime retains no older record; the beginning of its history is reached.
+          </template>
+          <template v-if="!loadEvents">
+            History paging is unavailable in this view.
+          </template>
+        </p>
+      </div>
+      <p v-if="older.error" class="unknown-note" role="status">
+        The older history could not be read ({{ older.error }}). The window above is unchanged;
+        this is a known failure, not an empty past.
+      </p>
+    </section>
     <p v-if="filterActive" class="filter-note" role="status">
       <template v-if="cursorNotice">
         {{ cursorNotice }}. This filter can only show records the returned window still carries.
@@ -268,6 +358,17 @@ const activeCount = computed(() => filters.value.kinds.length + filters.value.ru
             <p v-else class="why__empty">No later event in the window cites this one.</p>
           </section>
 
+          <p v-if="causalExtra.status === 'loading'" class="why__note" role="status">
+            Reading the recorded chain outside the window…
+          </p>
+          <p v-else-if="causalExtra.status === 'failed'" class="unknown-note" role="status">
+            The recorded chain outside the window could not be read ({{ causalExtra.error }}).
+            Anything still listed as outside the window is unknown, not uncaused.
+          </p>
+          <p v-else-if="causalExtra.events.length > 0" class="why__note">
+            {{ causalExtra.events.length }} recorded neighbour{{ causalExtra.events.length === 1 ? '' : 's' }}
+            of this event were read from the retained history.
+          </p>
           <p v-for="note in chain.notes" :key="note" class="why__note">{{ note }}</p>
           <button type="button" class="why__select" @click="selectChainEntities">
             Select the entities this event involves
@@ -281,6 +382,9 @@ const activeCount = computed(() => filters.value.kinds.length + filters.value.ru
 <style scoped>
 .events { display: grid; gap: 0.7rem; min-width: 0; }
 .events__hint { font-size: 0.78rem; color: var(--ink-muted); }
+.older { display: grid; gap: 0.35rem; }
+.older__row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+.older__note { font-size: 0.74rem; color: var(--ink-muted); }
 /* The "Only records at cursor" state is visible text, not a silent filter. */
 .filter-note { font-size: 0.76rem; color: var(--ink-soft); border-left: 2px solid var(--teal-400);
   padding-left: 0.5rem; }
