@@ -206,7 +206,7 @@ h2 {
   flex-direction: column;
   gap: 0.45rem;
   padding: 0.8rem 0.9rem;
-  background: rgba(16, 28, 45, 0.72);
+  background: var(--navy-800);
   border: 1px solid var(--line);
   border-radius: var(--radius);
   min-width: 0;
@@ -357,20 +357,20 @@ h3 {
 
 .legal__state[data-state='detained'] {
   color: var(--amber-300);
-  border-color: rgba(247, 192, 92, 0.45);
-  background: rgba(247, 192, 92, 0.08);
+  border-color: color-mix(in srgb, var(--amber-400) 45%, transparent);
+  background: color-mix(in srgb, var(--amber-400) 8%, var(--navy-800));
 }
 
 .legal__state[data-state='convicted'] {
   color: var(--danger-300);
-  border-color: rgba(226, 99, 95, 0.5);
-  background: rgba(226, 99, 95, 0.1);
+  border-color: color-mix(in srgb, var(--danger-500) 50%, transparent);
+  background: color-mix(in srgb, var(--danger-500) 10%, var(--navy-800));
 }
 
 .legal__state[data-state='free'],
 .legal__state[data-state='acquitted'] {
   color: var(--ok-400);
-  border-color: rgba(111, 202, 143, 0.35);
+  border-color: color-mix(in srgb, var(--ok-400) 35%, transparent);
 }
 
 .legal__state[data-state='unknown'] {

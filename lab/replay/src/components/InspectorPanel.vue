@@ -343,7 +343,7 @@ function affiliationText(person: PersonView): string {
   flex-direction: column;
   gap: 0.55rem;
   padding: 0.8rem 0.9rem;
-  background: rgba(16, 28, 45, 0.7);
+  background: var(--navy-800);
   border: 1px solid var(--line);
   border-radius: var(--radius);
   min-width: 0;
@@ -395,7 +395,7 @@ h2 {
   font: inherit;
   font-size: 0.82rem;
   padding: 0.4rem 0.55rem;
-  background: rgba(8, 15, 26, 0.55);
+  background: var(--navy-750);
   border: 1px solid var(--line-soft);
   border-left: 3px solid var(--line);
   border-radius: var(--radius-sm);
@@ -409,7 +409,7 @@ h2 {
 
 .person--selected {
   border-color: var(--teal-400);
-  background: rgba(47, 179, 168, 0.12);
+  background: color-mix(in srgb, var(--teal-500) 12%, var(--navy-800));
   color: var(--ink);
 }
 
@@ -442,18 +442,18 @@ h2 {
 
 .chip[data-kind='alive'] {
   color: var(--ok-400);
-  border-color: rgba(111, 202, 143, 0.3);
+  border-color: color-mix(in srgb, var(--ok-400) 30%, transparent);
 }
 
 .chip[data-kind='dead'],
 .chip[data-kind='convicted'] {
   color: var(--danger-300);
-  border-color: rgba(226, 99, 95, 0.45);
+  border-color: color-mix(in srgb, var(--danger-500) 45%, transparent);
 }
 
 .chip[data-kind='detained'] {
   color: var(--amber-300);
-  border-color: rgba(247, 192, 92, 0.4);
+  border-color: color-mix(in srgb, var(--amber-400) 40%, transparent);
 }
 
 .detail {
@@ -545,8 +545,8 @@ h4 {
 .needs__fill[data-unknown='true'] {
   background: repeating-linear-gradient(
     45deg,
-    rgba(130, 150, 171, 0.35) 0,
-    rgba(130, 150, 171, 0.35) 3px,
+    color-mix(in srgb, var(--ink-muted) 35%, transparent) 0,
+    color-mix(in srgb, var(--ink-muted) 35%, transparent) 3px,
     transparent 3px,
     transparent 6px
   );
@@ -563,7 +563,7 @@ h4 {
   flex-direction: column;
   gap: 0.25rem;
   padding: 0.45rem 0.55rem;
-  background: rgba(8, 15, 26, 0.45);
+  background: var(--navy-750);
   border: 1px solid var(--line-soft);
   border-radius: var(--radius-sm);
 }
@@ -616,20 +616,20 @@ h4 {
 .row__status[data-status='active'],
 .row__status[data-status='delivered'] {
   color: var(--ok-400);
-  border-color: rgba(111, 202, 143, 0.35);
+  border-color: color-mix(in srgb, var(--ok-400) 35%, transparent);
 }
 
 .row__status[data-status='suspended'],
 .row__status[data-status='in_transit'],
 .row__status[data-status='blocked'] {
   color: var(--amber-300);
-  border-color: rgba(247, 192, 92, 0.4);
+  border-color: color-mix(in srgb, var(--amber-400) 40%, transparent);
 }
 
 .row__status[data-status='failed'],
 .row__status[data-status='lost'] {
   color: var(--danger-300);
-  border-color: rgba(226, 99, 95, 0.45);
+  border-color: color-mix(in srgb, var(--danger-500) 45%, transparent);
 }
 
 .assignments {
@@ -675,12 +675,12 @@ h4 {
 
 .flag--warn {
   color: var(--amber-300);
-  border-color: rgba(247, 192, 92, 0.4);
+  border-color: color-mix(in srgb, var(--amber-400) 40%, transparent);
 }
 
 .flag--custody {
   color: var(--danger-300);
-  border-color: rgba(226, 99, 95, 0.4);
+  border-color: color-mix(in srgb, var(--danger-500) 40%, transparent);
 }
 
 .assign--none {

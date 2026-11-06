@@ -108,7 +108,7 @@ h2 {
 .empty {
   font-size: 0.82rem;
   color: var(--amber-300);
-  border: 1px dashed rgba(247, 192, 92, 0.35);
+  border: 1px dashed color-mix(in srgb, var(--amber-400) 35%, transparent);
   border-radius: var(--radius-sm);
   padding: 0.6rem 0.8rem;
 }
@@ -131,7 +131,7 @@ h2 {
   text-align: left;
   font: inherit;
   padding: 0.7rem 0.8rem;
-  background: rgba(16, 28, 45, 0.72);
+  background: var(--navy-800);
   border: 1px solid var(--line);
   border-radius: var(--radius);
   color: var(--ink-soft);
@@ -144,7 +144,7 @@ h2 {
 
 .card--selected {
   border-color: var(--teal-400);
-  background: rgba(47, 179, 168, 0.1);
+  background: color-mix(in srgb, var(--teal-500) 10%, var(--navy-800));
 }
 
 .card__top {
@@ -185,12 +185,12 @@ h2 {
 
 .tag[data-affiliation='independent'] {
   color: var(--amber-300);
-  border-color: rgba(247, 192, 92, 0.4);
+  border-color: color-mix(in srgb, var(--amber-400) 40%, transparent);
 }
 
 .tag[data-affiliation='affiliated'] {
   color: var(--teal-300);
-  border-color: rgba(79, 209, 197, 0.4);
+  border-color: color-mix(in srgb, var(--teal-400) 40%, transparent);
 }
 
 .card__empty {

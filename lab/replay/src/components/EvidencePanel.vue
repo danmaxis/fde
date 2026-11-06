@@ -178,7 +178,7 @@ function downloadFrame(): void {
   flex-direction: column;
   gap: 0.55rem;
   padding: 0.8rem 0.9rem;
-  background: rgba(16, 28, 45, 0.7);
+  background: var(--navy-800);
   border: 1px solid var(--line);
   border-radius: var(--radius);
   min-width: 0;
@@ -276,7 +276,7 @@ h3 {
   display: grid;
   gap: 0.1rem 0.5rem;
   padding: 0.4rem 0.55rem;
-  background: rgba(8, 15, 26, 0.5);
+  background: var(--navy-750);
   border: 1px solid var(--line-soft);
   border-radius: var(--radius-sm);
   color: var(--ink-soft);
@@ -328,7 +328,7 @@ h3 {
 }
 
 .receipt--missing {
-  border-color: rgba(226, 99, 95, 0.4);
+  border-color: color-mix(in srgb, var(--danger-500) 40%, transparent);
 }
 
 .receipt__store {
@@ -368,7 +368,7 @@ h3 {
   margin-top: 0.25rem;
   border: 1px solid var(--line-soft);
   border-radius: var(--radius-sm);
-  background: rgba(4, 10, 18, 0.75);
+  background: var(--navy-900);
   padding: 0.4rem 0.5rem;
 }
 

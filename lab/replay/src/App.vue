@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, shallowRef } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 
 import AccountsPanel from './components/AccountsPanel.vue'
 import AppHeader from './components/AppHeader.vue'
@@ -8,7 +8,8 @@ import InspectorPanel from './components/InspectorPanel.vue'
 import LoadError from './components/LoadError.vue'
 import LiveSimulation from './components/LiveSimulation.vue'
 import OverviewPanel from './components/OverviewPanel.vue'
-import ReplayTimeline from './components/ReplayTimeline.vue'
+import ReplayTabs from './components/ReplayTabs.vue'
+import ReplayTopBar from './components/ReplayTopBar.vue'
 import ScheduledWorkPanel from './components/ScheduledWorkPanel.vue'
 import { parseReplayDocument, type ReplayDocument } from './model/replay'
 import {
@@ -23,6 +24,12 @@ import {
   selectFrame,
   stepFrameIndex,
 } from './model/projections'
+import {
+  parseReplayHash,
+  replayHash,
+  resolveReplayShortcut,
+  type ReplayTab,
+} from './model/replayShell'
 
 /** Replay remains the default; live mode never fetches this recorded document. */
 const REPLAY_URL = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/replay.json`
@@ -34,6 +41,8 @@ type LoadState =
   | { readonly kind: 'error'; readonly errors: readonly string[] }
 
 const state = shallowRef<LoadState>({ kind: 'loading' })
+/** The hash is the source of truth for the tab and the frame position. */
+const tab = ref<ReplayTab>(parseReplayHash(window.location.hash, 1).tab)
 const frameIndex = ref(0)
 const selectedAccountId = ref<number | null>(null)
 const selectedPersonId = ref<number | null>(null)
@@ -55,7 +64,11 @@ async function load(): Promise<void> {
       state.value = { kind: 'error', errors: parsed.errors }
       return
     }
-    frameIndex.value = 0
+    // A deep link may name a tab and a frame; the frame is clamped to what the
+    // export actually recorded, never invented to satisfy the hash.
+    const restored = parseReplayHash(window.location.hash, parsed.document.frames.length)
+    tab.value = restored.tab
+    frameIndex.value = restored.frame - 1
     selectedAccountId.value = null
     selectedPersonId.value = null
     state.value = { kind: 'ready', document: parsed.document }
@@ -67,8 +80,6 @@ async function load(): Promise<void> {
     }
   }
 }
-
-onMounted(() => { if (!liveMode) void load() })
 
 const document = computed<ReplayDocument | null>(() =>
   state.value.kind === 'ready' ? state.value.document : null,
@@ -121,6 +132,60 @@ function stepFrame(delta: number): void {
   if (!document.value) return
   frameIndex.value = stepFrameIndex(frameIndex.value, delta, document.value.frames.length)
 }
+
+function syncHash(): void {
+  const total = document.value?.frames.length ?? 1
+  const next = replayHash({
+    tab: tab.value,
+    frame: Math.min(total, Math.max(1, frameIndex.value + 1)),
+  })
+  if (window.location.hash !== next) {
+    window.history.replaceState(
+      null,
+      '',
+      `${window.location.pathname}${window.location.search}${next}`,
+    )
+  }
+}
+
+function selectTab(next: ReplayTab): void {
+  if (tab.value === next) return
+  tab.value = next
+  // Tabs replace their panel, so focus follows the change to the new heading.
+  void nextTick(() => {
+    const heading = window.document.getElementById(`panel-${next}-heading`)
+    if (heading) heading.focus()
+  })
+}
+
+function onHashChange(): void {
+  const parsed = parseReplayHash(window.location.hash, document.value?.frames.length ?? 1)
+  tab.value = parsed.tab
+  frameIndex.value = parsed.frame - 1
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  const next = resolveReplayShortcut(
+    event as unknown as Parameters<typeof resolveReplayShortcut>[0],
+  )
+  if (next === null) return
+  event.preventDefault()
+  selectTab(next)
+}
+
+watch([tab, frameIndex], syncHash)
+
+onMounted(() => {
+  if (liveMode) return
+  window.addEventListener('keydown', onKeydown)
+  window.addEventListener('hashchange', onHashChange)
+  void load()
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('hashchange', onHashChange)
+})
 </script>
 
 <template>
@@ -128,7 +193,7 @@ function stepFrame(delta: number): void {
   <template v-else>
   <a class="skip-link" href="#main">Skip to replay content</a>
 
-  <div class="shell">
+  <div class="shell replay">
     <nav aria-label="Viewer mode">Read-only scripted replay · <a href="?mode=live">Open live simulation (requires backend)</a></nav>
     <template v-if="state.kind === 'loading'">
       <p class="loading" role="status">Loading recorded replay …</p>
@@ -139,48 +204,104 @@ function stepFrame(delta: number): void {
     </template>
 
     <template v-else-if="document && selection && overview && trends">
-      <AppHeader :document="document" :selection="selection" />
+      <AppHeader :document="document" />
 
-      <ReplayTimeline
+      <ReplayTopBar
         :document="document"
         :selection="selection"
         @select="selectFrameIndex"
         @step="stepFrame"
       />
 
-      <main id="main" class="main">
-        <OverviewPanel
-          :document="document"
-          :selection="selection"
-          :overview="overview"
-          :trends="trends"
-        />
+      <ReplayTabs :tab="tab" @select="selectTab" />
 
-        <AccountsPanel
-          :document="document"
-          :accounts="accounts"
-          :selected-account-id="selectedAccountId"
-          @select-account="selectedAccountId = $event"
-        />
+      <main id="main">
+        <section
+          v-show="tab === 'overview'"
+          id="panel-overview"
+          role="tabpanel"
+          aria-labelledby="panel-overview-heading"
+          class="panel-wrap"
+          tabindex="-1"
+        >
+          <h1 id="panel-overview-heading" tabindex="-1">Overview</h1>
+          <OverviewPanel
+            :document="document"
+            :selection="selection"
+            :overview="overview"
+            :trends="trends"
+          />
+        </section>
 
-        <InspectorPanel
-          :document="document"
-          :people="people"
-          :offices="offices"
-          :contracts="contracts"
-          :shipments="shipments"
-          :selected-person-id="selectedPersonId"
-          :selected-account-id="selectedAccountId"
-          @select-person="selectedPersonId = $event"
-        />
+        <section
+          v-show="tab === 'accounts'"
+          id="panel-accounts"
+          role="tabpanel"
+          aria-labelledby="panel-accounts-heading"
+          class="panel-wrap"
+          tabindex="-1"
+        >
+          <h1 id="panel-accounts-heading" tabindex="-1">Accounts</h1>
+          <AccountsPanel
+            :document="document"
+            :accounts="accounts"
+            :selected-account-id="selectedAccountId"
+            @select-account="selectedAccountId = $event"
+          />
+        </section>
 
-        <ScheduledWorkPanel
-          :world="selection.frame.world"
-          :labels="document.labels"
-          :quantity-scale="document.quantityScale"
-        />
+        <section
+          v-show="tab === 'inspector'"
+          id="panel-inspector"
+          role="tabpanel"
+          aria-labelledby="panel-inspector-heading"
+          class="panel-wrap"
+          tabindex="-1"
+        >
+          <h1 id="panel-inspector-heading" tabindex="-1">Inspector</h1>
+          <InspectorPanel
+            :document="document"
+            :people="people"
+            :offices="offices"
+            :contracts="contracts"
+            :shipments="shipments"
+            :selected-person-id="selectedPersonId"
+            :selected-account-id="selectedAccountId"
+            @select-person="selectedPersonId = $event"
+          />
+        </section>
 
-        <EvidencePanel :document="document" :frame="selection.frame" :evidence="evidence" />
+        <section
+          v-show="tab === 'scheduled-work'"
+          id="panel-scheduled-work"
+          role="tabpanel"
+          aria-labelledby="panel-scheduled-work-heading"
+          class="panel-wrap"
+          tabindex="-1"
+        >
+          <h1 id="panel-scheduled-work-heading" tabindex="-1">Scheduled work</h1>
+          <p class="panel-lead">
+            Production receipts and local contracts recorded in this World snapshot. The
+            scripted export carries no runtime event window, so no event rows are shown here.
+          </p>
+          <ScheduledWorkPanel
+            :world="selection.frame.world"
+            :labels="document.labels"
+            :quantity-scale="document.quantityScale"
+          />
+        </section>
+
+        <section
+          v-show="tab === 'evidence'"
+          id="panel-evidence"
+          role="tabpanel"
+          aria-labelledby="panel-evidence-heading"
+          class="panel-wrap"
+          tabindex="-1"
+        >
+          <h1 id="panel-evidence-heading" tabindex="-1">Evidence</h1>
+          <EvidencePanel :document="document" :frame="selection.frame" :evidence="evidence" />
+        </section>
       </main>
 
       <footer class="footer">
@@ -208,10 +329,36 @@ function stepFrame(delta: number): void {
   color: var(--ink-muted);
 }
 
-.main {
-  display: flex;
-  flex-direction: column;
-  gap: 1.25rem;
+.replay {
+  overflow-wrap: anywhere;
+}
+
+.panel-wrap {
+  display: grid;
+  gap: 1.1rem;
+  min-width: 0;
+}
+
+/* Grid children default to min-width:auto; a wide child must scroll inside
+   itself rather than widen the page (no horizontal scroll at 390 px). */
+.panel-wrap > * {
+  min-width: 0;
+}
+
+.panel-wrap > h1 {
+  font-size: 1rem;
+  letter-spacing: 0.02em;
+}
+
+.panel-wrap > h1:focus-visible {
+  box-shadow: var(--focus-ring);
+  border-radius: var(--radius-sm);
+}
+
+.panel-lead {
+  font-size: 0.8rem;
+  color: var(--ink-muted);
+  max-width: 70ch;
 }
 
 .footer {
