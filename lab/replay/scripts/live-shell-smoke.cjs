@@ -181,15 +181,25 @@ async function main() {
     await page.locator('body').click({ position: { x: 5, y: 5 } })
     const postsBeforeCursor = posts.length
     // `]` jumps to the oldest tick with a recorded event, then Shift+[ steps one
-    // tick below it. Both are presentation only: no command, no request.
+    // tick below it. Both are presentation only: no command, no request but GETs.
+    // That tick predates the returned window, so the page reads it through
+    // GET /api/v1/events. First the read is made to fail: the tick is then
+    // unknown, and the chip and the tab count must keep the window notice and
+    // never show a zero. Then the read is allowed and the real count replaces it.
+    const historyRoute = '**/api/v1/events?**'
+    await page.route(historyRoute, (route) => route.fulfill({
+      status: 503, contentType: 'application/json',
+      body: JSON.stringify({ error: { code: 'SMOKE_HISTORY_DOWN', message: 'history read refused by the smoke' } }),
+    }))
     await page.keyboard.press(']')
     await page.waitForFunction(() => /(?:^|[&#])tick=\d+/.test(location.hash))
     await page.keyboard.down('Shift')
     await page.keyboard.press('[')
     await page.keyboard.up('Shift')
     const chip = await eventually(() => page.locator('.topbar__cursor').textContent(),
-      (text) => (text ?? '').includes('is older than the returned event window'),
-      'shift+[ steps the cursor past the oldest returned tick')
+      (text) => (text ?? '').includes('is older than the returned event window') &&
+        (text ?? '').includes('The history read failed'),
+      'shift+[ past the window with a failed history read keeps the notice')
     const notice = /is older than the returned event window \(oldest (\d+)\)/.exec(chip ?? '')
     assert.ok(notice, `the top bar chip names the oldest returned tick: ${chip}`)
     const noticeOldest = Number(notice[1])
@@ -202,13 +212,34 @@ async function main() {
       `is older than the returned event window (oldest ${noticeOldest})`),
       `the tab count repeats the window boundary: ${steppedCount}`)
     assert.ok(!(steppedCount ?? '').includes('0 records'),
-      'the count is never a zero the returned window cannot justify')
+      'the count is never a zero a failed read cannot justify')
+    await page.unroute(historyRoute)
     // Shift+] steps back to the oldest returned tick and the plain count returns.
     await page.keyboard.down('Shift')
     await page.keyboard.press(']')
     await page.keyboard.up('Shift')
     await eventually(() => page.locator('.topbar__cursor').textContent(),
-      (text) => (text ?? '').includes('Cursor: tick'), 'shift+] steps back into the window')
+      (text) => (text ?? '').includes('Cursor: tick') && !(text ?? '').includes('older than'),
+      'shift+] steps back into the window')
+    // With the history route available, the same older tick is read and its
+    // real count replaces the notice.
+    const historyReads = []
+    const onHistory = (request) => {
+      const url = new URL(request.url())
+      if (url.pathname === '/api/v1/events') historyReads.push({ method: request.method(), tick: url.searchParams.get('from_tick') })
+    }
+    page.on('request', onHistory)
+    await page.keyboard.down('Shift')
+    await page.keyboard.press('[')
+    await page.keyboard.up('Shift')
+    const readCount = await eventually(() => page.locator('#panel-overview .cursor-count').textContent(),
+      (text) => /\d+ records? at tick/.test(text ?? '') && !(text ?? '').includes('older than'),
+      'the older tick is read and shows its real count')
+    assert.match(readCount ?? '', new RegExp(`records? at tick ${noticeOldest - 1}\\b`),
+      `the count names the stepped tick: ${readCount}`)
+    page.off('request', onHistory)
+    assert.ok(historyReads.length > 0, 'the older tick was read through GET /api/v1/events')
+    assert.ok(historyReads.every((read) => read.method === 'GET'), 'history reads are GET only')
     assert.equal(posts.length, postsBeforeCursor, 'cursor stepping must not submit a command')
 
     // The snapshot's validated calendar puts day and hour beside the tick, and
@@ -236,12 +267,17 @@ async function main() {
         })
         const shotErrors = []
         shotPage.on('pageerror', (error) => shotErrors.push(String(error)))
+        // The notice is shown only for a failed read, so each shot page refuses it.
+        await shotPage.route(historyRoute, (route) => route.fulfill({
+          status: 503, contentType: 'application/json',
+          body: JSON.stringify({ error: { code: 'SMOKE_HISTORY_DOWN', message: 'history read refused by the smoke' } }),
+        }))
         await shotPage.goto(`${origin}/?mode=live#tab=overview&tick=${noticeOldest - 1}`)
         await shotPage.waitForFunction(() => (document.querySelector('.topbar__cursor')
-          ?.textContent ?? '').includes('is older than the returned event window'), { timeout: 20000 })
+          ?.textContent ?? '').includes('The history read failed'), { timeout: 20000 })
         await delay(350)
         const file = path.join(SHOTS,
-          `live-topbar-notice-${viewport.width}x${viewport.height}-${scheme}.png`)
+          `live-topbar-notice-failed-read-${viewport.width}x${viewport.height}-${scheme}.png`)
         await shotPage.screenshot({ path: file })
         shots.push(file)
         assert.deepEqual(shotErrors, [], `no page errors in the ${scheme} shot at ${viewport.name}`)
