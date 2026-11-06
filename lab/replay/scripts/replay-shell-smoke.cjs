@@ -36,7 +36,7 @@ const VIEWPORTS = [
   { name: '390x844', width: 390, height: 844 },
 ]
 const SCHEMES = ['dark', 'light']
-const OUT = '/tmp/opencode/ux5-ux-cursor-replay-shots'
+const OUT = '/tmp/opencode/data-calendar-shots'
 const DIST = path.resolve(__dirname, '../dist')
 
 const MIME = {
@@ -167,6 +167,13 @@ async function main() {
       assert.ok(barKeys.includes(key), `the replay top bar names ${key}: ${barKeys}`)
     }
     assert.ok(barKeys.includes('cursor'), 'the replay top bar names the frame tick as the cursor')
+
+    // A replay document records ticks only: the bar says the calendar is not
+    // recorded instead of assuming a 24-hour day.
+    assert.equal((await page.locator('[data-role=calendar]').innerText()).trim(), 'calendar not recorded',
+      'the replay top bar says the calendar is not recorded')
+    const replayBar = await page.locator('header.topbar').innerText()
+    assert.ok(!replayBar.includes('Day '), `the replay top bar never invents a day: ${replayBar}`)
 
     // The sticky timeline moves frames, and Previous moves back.
     await page.getByRole('button', { name: 'Next', exact: true }).click()
@@ -340,6 +347,7 @@ async function main() {
       check: 'replay shell',
       tabs: TABS.map((entry) => entry.label),
       hash_round_trip: true,
+      calendar: 'not recorded',
       shortcuts: ['1', '2', '3', '4', '5'],
       playback_shortcuts: [' ', '.', ',', '[', ']'],
       playback_frames: { start: deepFrame, played: deepFrame + 1, paused: pausedFrame,

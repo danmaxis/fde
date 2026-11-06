@@ -13,7 +13,7 @@ const { spawn } = require('node:child_process')
 const { setTimeout: delay } = require('node:timers/promises')
 const { chromium } = require('playwright-core')
 
-const SHOTS = '/tmp/opencode/ux5-ux-cursor-replay-shots'
+const SHOTS = '/tmp/opencode/data-calendar-shots'
 const VIEWPORTS = [
   { name: '1440x900', width: 1440, height: 900 },
   { name: '390x844', width: 390, height: 844 },
@@ -211,6 +211,19 @@ async function main() {
       (text) => (text ?? '').includes('Cursor: tick'), 'shift+] steps back into the window')
     assert.equal(posts.length, postsBeforeCursor, 'cursor stepping must not submit a command')
 
+    // The snapshot's validated calendar puts day and hour beside the tick, and
+    // the cursor chip carries the same clock for the selected tick. Both are
+    // presentation only: no request and no command.
+    const tickLine = await eventually(() => page.locator('.topbar__tick').innerText(),
+      (text) => /Day\s*\d+/i.test(text) && /\d{2}:00/.test(text),
+      'the live top bar derives day and hour from the snapshot calendar')
+    assert.ok(!tickLine.includes('calendar not recorded'),
+      `the live snapshot records a calendar: ${tickLine}`)
+    const cursorLine = await page.locator('.topbar__cursor').innerText()
+    assert.match(cursorLine, /Cursor: tick \d+ · Day \d+ · \d{2}:00/,
+      `the cursor chip carries the day and hour: ${cursorLine}`)
+    assert.equal(posts.length, postsBeforeCursor, 'the calendar never submits a command')
+
     // The two B screenshots: the top bar chip carrying the same window notice,
     // at both sizes and both colour schemes. The hash sets the cursor, so each
     // page reopens the same recorded state without pressing a key.
@@ -236,12 +249,42 @@ async function main() {
       }
     }
 
+    // Calendar screenshots: the live top bar with day and hour, plus the cursor
+    // chip for the oldest returned tick, at both sizes and both colour schemes.
+    for (const scheme of SCHEMES) {
+      for (const viewport of VIEWPORTS) {
+        const shotPage = await browser.newPage({
+          viewport: { width: viewport.width, height: viewport.height }, colorScheme: scheme,
+        })
+        const shotErrors = []
+        shotPage.on('pageerror', (error) => shotErrors.push(String(error)))
+        await shotPage.goto(`${origin}/?mode=live#tab=overview&tick=${noticeOldest}`)
+        await shotPage.waitForFunction(() => {
+          const tick = document.querySelector('.topbar__tick')?.textContent ?? ''
+          const chip = document.querySelector('.topbar__cursor')?.textContent ?? ''
+          return tick.includes('Day') && /\d{2}:00/.test(tick) &&
+            chip.includes('Cursor: tick') && chip.includes('Day') && /\d{2}:00/.test(chip)
+        }, { timeout: 20000 })
+        await delay(350)
+        const barFile = path.join(SHOTS,
+          `live-topbar-calendar-${viewport.width}x${viewport.height}-${scheme}.png`)
+        await shotPage.locator('header.topbar').screenshot({ path: barFile })
+        const chipFile = path.join(SHOTS,
+          `live-cursor-chip-${viewport.width}x${viewport.height}-${scheme}.png`)
+        await shotPage.locator('.topbar__cursor').screenshot({ path: chipFile })
+        shots.push(barFile, chipFile)
+        assert.deepEqual(shotErrors, [],
+          `no page errors in the ${scheme} calendar shot at ${viewport.name}`)
+        await shotPage.close()
+      }
+    }
+
     assert.deepEqual(pageErrors, [])
     console.log(JSON.stringify({ status: 'PASS', tabs: TABS.length, deep_link: true,
       ignored_in_field: true, space_toggle: true, period_step: true,
       modified_key_ignored: true, cursor_filter: true, shift_bracket_step: true,
       cursor_window_notice: noticeOldest, oldest_returned: oldestReturned,
-      navigation_mutations: 0, screenshots: shots, page_errors: pageErrors }))
+      calendar_day_hour: true, navigation_mutations: 0, screenshots: shots, page_errors: pageErrors }))
   } finally {
     if (browser) await browser.close()
     if (server.exitCode === null) server.kill('SIGTERM')
