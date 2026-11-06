@@ -237,7 +237,7 @@ describe('aria-live announcements', () => {
   it('announces a focused person from the inspector fact rows, unknown included', () => {
     expect(personAnnouncement(world(), 7)).toBe(
       'Person focus: #7 Bo Detained · Membership: organization 2 · Life: Alive · Health: Healthy · ' +
-      'Legal status: not recorded · Employment: none recorded · Regional position: region 2.')
+      'Legal status: In custody since tick 3 · Employment: none recorded · Regional position: region 2.')
     expect(personAnnouncement({ people: { 3: { name: 'Ada' } }, movement: {} }, 3))
       .toContain('Regional position: not recorded')
     expect(personAnnouncement(world(), 999))

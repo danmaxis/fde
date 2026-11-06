@@ -400,7 +400,7 @@ function readLife(raw: unknown): LifeState {
   return 'unknown'
 }
 
-function readLegalStatus(raw: unknown): LegalStatusView {
+export function readLegalStatus(raw: unknown): LegalStatusView {
   const status = asRecord(raw)
   if (status === null) {
     if (raw === 'free') return { kind: 'free', sinceTick: null, label: 'Free', raw }

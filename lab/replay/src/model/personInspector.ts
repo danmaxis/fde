@@ -8,6 +8,7 @@
  * from the snapshot is unknown — never zero — and a need observed at an older
  * tick is marked stale instead of being presented as current.
  */
+import { readLegalStatus } from './institutions'
 import { isRecord, safeCount } from './live'
 import { stateChipFor, type ChipState } from './stateChip'
 
@@ -160,10 +161,14 @@ function readFactRows(person: Record<string, unknown>, world: Record<string, unk
   rows.push(health === null
     ? { label: 'Health', value: 'not recorded', state: 'unknown' }
     : { label: 'Health', value: labelCase(health), state: 'known' })
-  const legal = text(person.legal_status)
+  // Same reader as the institutions view, so a structured status (detained,
+  // convicted, acquitted) is shown as recorded rather than as missing.
+  const legal = person.legal_status === undefined || person.legal_status === null
+    ? null
+    : readLegalStatus(person.legal_status)
   rows.push(legal === null
     ? { label: 'Legal status', value: 'not recorded', state: 'unknown' }
-    : { label: 'Legal status', value: labelCase(legal), state: 'known' })
+    : { label: 'Legal status', value: legal.label, state: legal.kind === 'unknown' ? 'unknown' : 'known' })
   const employment = isRecord(relations.employment) ? relations.employment : null
   rows.push(employment === null
     ? { label: 'Employment', value: 'none recorded', state: 'zero' }

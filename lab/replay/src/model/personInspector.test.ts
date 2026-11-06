@@ -144,4 +144,16 @@ describe('readPersonInspector', () => {
     const fact = view.groups.find((group) => group.key === 'fact')
     expect(fact?.rows.some((row) => row.state === 'unknown')).toBe(true)
   })
+  it('reads a structured legal status as the recorded fact, never as not recorded', () => {
+    const legalRow = (status: unknown) => {
+      const person = { ...world.people['4'], legal_status: status }
+      const view = readPersonInspector({ ...world, people: { '4': person } }, 4, [])
+      if (view.kind !== 'person') throw new Error('expected a recorded person')
+      return view.groups.find((group) => group.key === 'fact')?.rows.find((row) => row.label === 'Legal status')
+    }
+    expect(legalRow({ detained: { since: 6 } })).toEqual({ label: 'Legal status', value: 'In custody since tick 6', state: 'known' })
+    expect(legalRow({ detained: {} })).toEqual({ label: 'Legal status', value: 'In custody (since tick unknown)', state: 'known' })
+    expect(legalRow('free')).toEqual({ label: 'Legal status', value: 'Free', state: 'known' })
+    expect(legalRow(undefined)).toEqual({ label: 'Legal status', value: 'not recorded', state: 'unknown' })
+  })
 })
