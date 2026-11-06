@@ -42,8 +42,8 @@ const emit = defineEmits<{ (event: 'retry'): void }>()
   flex-direction: column;
   gap: 0.75rem;
   padding: 1.25rem 1.35rem;
-  background: rgba(16, 28, 45, 0.8);
-  border: 1px solid rgba(226, 99, 95, 0.35);
+  background: var(--navy-800);
+  border: 1px solid color-mix(in srgb, var(--danger-500) 35%, transparent);
   border-left: 3px solid var(--danger-500);
   border-radius: var(--radius);
 }
@@ -84,7 +84,7 @@ code {
   font: inherit;
   font-size: 0.82rem;
   font-weight: 600;
-  color: #04211f;
+  color: var(--navy-900);
   background: var(--teal-400);
   border: 1px solid var(--teal-400);
   border-radius: var(--radius-sm);

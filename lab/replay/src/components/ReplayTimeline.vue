@@ -1,4 +1,10 @@
 <script setup lang="ts">
+/**
+ * Playback controls for the replay shell, rendered inside the sticky top bar so
+ * the slider and the play/step buttons stay reachable while scrolling. The
+ * controls never leave the recorded frame order: "Replay" only advances through
+ * frames the exporter wrote.
+ */
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
 import type { ReplayDocument } from '../model/replay'
@@ -66,16 +72,6 @@ const rangeValue = computed({
   set: (value: number) => emit('select', value),
 })
 
-const steps = computed(() =>
-  props.document.frames.map((frame, index) => ({
-    index,
-    id: frame.id,
-    tick: frame.tick,
-    title: frame.title.length > 0 ? frame.title : frame.description,
-    position: index + 1,
-  })),
-)
-
 /** Ticks can repeat, so the tick is shown with the step position. */
 function stepLabel(tick: number, position: number): string {
   return `Tick ${tick}, step ${position}`
@@ -83,122 +79,65 @@ function stepLabel(tick: number, position: number): string {
 </script>
 
 <template>
-  <section class="timeline" aria-labelledby="timeline-heading">
-    <div class="timeline__head">
-      <h2 id="timeline-heading">Timeline</h2>
-      <p class="hint">Recorded step order — ticks may repeat; each frame keeps its own id.</p>
-    </div>
+  <div class="timeline">
+    <button
+      type="button"
+      class="btn"
+      :disabled="selection.isFirst"
+      @click="emit('step', -1)"
+    >
+      <span aria-hidden="true">‹</span> Previous
+    </button>
 
-    <div class="controls">
-      <button
-        type="button"
-        class="btn"
-        :disabled="selection.isFirst"
-        @click="emit('step', -1)"
-      >
-        <span aria-hidden="true">‹</span> Previous
-      </button>
+    <label class="range">
+      <span class="visually-hidden">Frame position</span>
+      <input
+        v-model.number="rangeValue"
+        type="range"
+        min="0"
+        :max="document.frames.length - 1"
+        step="1"
+        :aria-valuetext="stepLabel(selection.frame.tick, selection.position)"
+      />
+    </label>
 
-      <label class="range">
-        <span class="visually-hidden">Frame position</span>
-        <input
-          v-model.number="rangeValue"
-          type="range"
-          min="0"
-          :max="document.frames.length - 1"
-          step="1"
-          :aria-valuetext="stepLabel(selection.frame.tick, selection.position)"
-        />
-      </label>
+    <button
+      type="button"
+      class="btn"
+      :disabled="selection.isLast"
+      @click="emit('step', 1)"
+    >
+      Next <span aria-hidden="true">›</span>
+    </button>
 
-      <button
-        type="button"
-        class="btn"
-        :disabled="selection.isLast"
-        @click="emit('step', 1)"
-      >
-        Next <span aria-hidden="true">›</span>
-      </button>
-
-      <button
-        type="button"
-        class="btn btn--accent"
-        :aria-pressed="playing"
-        @click="toggleReplay"
-      >
-        <span aria-hidden="true">{{ playing ? '❚❚' : '▶' }}</span>
-        {{ playing ? 'Pause replay' : 'Replay' }}
-      </button>
-    </div>
-
-    <p class="play-note" role="note">
-      “Replay” only advances through the recorded frames. Nothing is simulated and no tick is
-      ever computed in the browser.
-    </p>
-
-    <ol class="steps" aria-label="Recorded frames">
-      <li v-for="step in steps" :key="step.id">
-        <button
-          type="button"
-          class="step"
-          :class="{ 'step--current': step.index === selection.position - 1 }"
-          :aria-current="step.index === selection.position - 1 ? 'step' : undefined"
-          @click="emit('select', step.index)"
-        >
-          <span class="step__pos mono">{{ step.position }}</span>
-          <span class="step__tick mono">{{ stepLabel(step.tick, step.position) }}</span>
-          <span class="step__title">{{ step.title }}</span>
-        </button>
-      </li>
-    </ol>
-  </section>
+    <button
+      type="button"
+      class="btn btn--accent"
+      :aria-pressed="playing"
+      @click="toggleReplay"
+    >
+      <span aria-hidden="true">{{ playing ? '❚❚' : '▶' }}</span>
+      {{ playing ? 'Pause replay' : 'Replay' }}
+    </button>
+  </div>
 </template>
 
 <style scoped>
 .timeline {
   display: flex;
-  flex-direction: column;
-  gap: 0.7rem;
-  padding: 0.9rem 1rem;
-  background: linear-gradient(180deg, rgba(26, 44, 67, 0.65), rgba(16, 28, 45, 0.85));
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-}
-
-.timeline__head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0.25rem 0.75rem;
-}
-
-h2 {
-  font-size: 0.78rem;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-  color: var(--teal-300);
-}
-
-.hint,
-.play-note {
-  font-size: 0.76rem;
-  color: var(--ink-muted);
-}
-
-.controls {
-  display: flex;
   align-items: center;
-  gap: 0.5rem;
-  flex-wrap: wrap;
+  gap: 0.45rem;
+  flex-wrap: nowrap;
+  min-width: 0;
 }
 
 .btn {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
-  padding: 0.42rem 0.75rem;
+  padding: 0.38rem 0.7rem;
   font: inherit;
-  font-size: 0.82rem;
+  font-size: 0.8rem;
   font-weight: 600;
   color: var(--ink);
   background: var(--navy-750);
@@ -209,7 +148,7 @@ h2 {
 
 .btn:hover:not(:disabled) {
   border-color: var(--teal-500);
-  color: #fff;
+  color: var(--ink);
 }
 
 .btn:disabled {
@@ -218,20 +157,20 @@ h2 {
 }
 
 .btn--accent {
-  color: #04211f;
+  color: var(--navy-900);
   background: var(--teal-400);
   border-color: var(--teal-400);
 }
 
 .btn--accent:hover:not(:disabled) {
   background: var(--teal-300);
-  color: #04211f;
+  color: var(--navy-900);
 }
 
 .range {
-  flex: 1 1 12rem;
+  flex: 1 1 8rem;
   display: flex;
-  min-width: 6rem;
+  min-width: 4rem;
 }
 
 input[type='range'] {
@@ -240,70 +179,10 @@ input[type='range'] {
   cursor: pointer;
 }
 
-.steps {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: 0.35rem;
-  grid-template-columns: repeat(auto-fill, minmax(min(13.5rem, 100%), 1fr));
-  max-height: 12.5rem;
-  overflow-y: auto;
-}
-
-.step {
-  width: 100%;
-  display: grid;
-  grid-template-columns: auto 1fr;
-  grid-template-areas:
-    'pos tick'
-    'title title';
-  gap: 0.1rem 0.45rem;
-  text-align: left;
-  font: inherit;
-  padding: 0.4rem 0.55rem;
-  background: rgba(8, 15, 26, 0.55);
-  border: 1px solid var(--line-soft);
-  border-radius: var(--radius-sm);
-  color: var(--ink-soft);
-  cursor: pointer;
-}
-
-.step:hover {
-  border-color: var(--teal-700);
-  color: var(--ink);
-}
-
-.step--current {
-  border-color: var(--teal-400);
-  background: rgba(47, 179, 168, 0.14);
-  color: var(--ink);
-}
-
-.step__pos {
-  grid-area: pos;
-  font-size: 0.68rem;
-  color: var(--ink-muted);
-}
-
-.step--current .step__pos {
-  color: var(--teal-300);
-}
-
-.step__tick {
-  grid-area: tick;
-  font-size: 0.7rem;
-  color: var(--ink-muted);
-}
-
-.step__title {
-  grid-area: title;
-  font-size: 0.8rem;
-  line-height: 1.3;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+@media (max-width: 700px) {
+  .timeline {
+    flex-wrap: wrap;
+    width: 100%;
+  }
 }
 </style>

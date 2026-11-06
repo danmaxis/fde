@@ -1,14 +1,7 @@
 <script setup lang="ts">
 import type { ReplayDocument } from '../model/replay'
-import type { FrameSelection } from '../model/projections'
 
-const props = defineProps<{
-  document: ReplayDocument
-  selection: FrameSelection
-}>()
-
-
-const scenario = props.document.source.scenario
+defineProps<{ document: ReplayDocument }>()
 </script>
 
 <template>
@@ -25,25 +18,9 @@ const scenario = props.document.source.scenario
       </div>
     </div>
 
-    <div class="positioner">
-      <dl class="position">
-        <div>
-          <dt>Tick</dt>
-          <dd class="mono">{{ selection.frame.tick }}</dd>
-        </div>
-        <div>
-          <dt>Frame</dt>
-          <dd class="mono">{{ selection.position }} <span class="dim">/ {{ selection.total }}</span></dd>
-        </div>
-        <div>
-          <dt>Frame id</dt>
-          <dd class="mono small">{{ selection.frame.id }}</dd>
-        </div>
-      </dl>
-      <p class="scenario mono" :title="document.source.note">
-        {{ scenario }}
-      </p>
-    </div>
+    <p class="scenario mono" :title="document.source.note">
+      {{ document.source.scenario }}
+    </p>
   </header>
 
   <p class="replay-notice" role="note">
@@ -58,10 +35,10 @@ const scenario = props.document.source.scenario
 .app-header {
   display: flex;
   flex-wrap: wrap;
-  gap: 1rem 1.5rem;
+  gap: 0.75rem 1.5rem;
   align-items: flex-end;
   justify-content: space-between;
-  padding-bottom: 0.9rem;
+  padding-bottom: 0.75rem;
   border-bottom: 1px solid var(--line);
 }
 
@@ -113,66 +90,14 @@ h1 {
 }
 
 .badge--scripted {
-  color: #04211f;
+  color: var(--navy-900);
   background: var(--teal-400);
 }
 
 .badge--readonly {
   color: var(--amber-300);
-  background: rgba(247, 192, 92, 0.1);
-  border-color: rgba(247, 192, 92, 0.45);
-}
-
-.positioner {
-  display: flex;
-  flex-direction: column;
-  gap: 0.35rem;
-  align-items: flex-start;
-}
-
-@media (min-width: 760px) {
-  .positioner {
-    align-items: flex-end;
-    text-align: right;
-  }
-}
-
-.position {
-  display: flex;
-  gap: 1.1rem;
-  margin: 0;
-  flex-wrap: wrap;
-}
-
-.position div {
-  display: flex;
-  flex-direction: column;
-  gap: 0.1rem;
-}
-
-.position dt {
-  font-size: 0.66rem;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--ink-muted);
-}
-
-.position dd {
-  margin: 0;
-  font-size: 1.15rem;
-  font-weight: 600;
-  color: var(--ink);
-}
-
-.position dd.small {
-  font-size: 0.8rem;
-  color: var(--ink-soft);
-}
-
-.dim {
-  color: var(--ink-muted);
-  font-weight: 400;
-  font-size: 0.85rem;
+  background: color-mix(in srgb, var(--amber-400) 10%, transparent);
+  border-color: color-mix(in srgb, var(--amber-400) 45%, transparent);
 }
 
 .scenario {
@@ -186,9 +111,9 @@ h1 {
   gap: 0.55rem;
   align-items: flex-start;
   padding: 0.6rem 0.8rem;
-  border: 1px solid rgba(79, 209, 197, 0.25);
+  border: 1px solid color-mix(in srgb, var(--teal-400) 25%, transparent);
   border-left: 3px solid var(--teal-500);
-  background: rgba(20, 34, 53, 0.55);
+  background: var(--navy-800);
   border-radius: var(--radius-sm);
   color: var(--ink-soft);
   font-size: 0.83rem;
