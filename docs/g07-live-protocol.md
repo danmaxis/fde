@@ -35,6 +35,43 @@ its sample work count is serialized bytes. Each response includes the retained
 window preceding its own encoding, so it never claims to measure itself before
 it has completed. Older snapshots without this field mean unavailable, not zero.
 
+### Calendar (additive to v1)
+
+`scenario.calendar` is a validated, versioned laboratory calendar, and
+`scenario.clock` is the day/hour it derives from the snapshot's integer `tick`.
+Neither is stored in canonical state: both are presentation metadata, excluded
+from the state hash, the event log and the JSON replay document. Reading them
+never changes `tick`, `state_version`, `state_hash`, `events` or `world`.
+
+```json
+{"scenario":{
+  "calendar":{"schema_version":1,"ticks_per_hour":1,"hours_per_day":24,
+              "epoch_day":1,"epoch_hour":0},
+  "clock":{"day":1,"hour":0,"tick_in_hour":0}}}
+```
+
+| Member | Meaning |
+|---|---|
+| `schema_version` | Calendar description version. Only `1` is accepted. |
+| `ticks_per_hour` | Canonical ticks in one simulated hour. Must be `>= 1`; zero is refused. |
+| `hours_per_day` | Simulated hours in one day. Must be `>= 1`; zero is refused. |
+| `epoch_day` | Day number at tick zero. Must be `>= 1`. |
+| `epoch_hour` | Hour of the day at tick zero, in `0..hours_per_day`. |
+| `clock.day`, `clock.hour` | Day and hour for the current tick, one-based day. |
+| `clock.tick_in_hour` | Integer tick index inside the hour; it is not a minute. |
+
+The MVP values follow doc 07 §1: one tick is one simulated hour, 24 hours per
+day, starting at day 1, hour 0. Tick 24 is therefore day 2 hour 0. A `tick`
+inside the hour (`ticks_per_hour > 1`) is reported as `tick_in_hour`, never
+converted into invented minutes; the hour field keeps the whole-hour time
+`HH:00`. The server validates with checked arithmetic and refuses an unsupported
+schema, a zero divisor, an out-of-range epoch and any day outside the safe
+integer range (`9,007,199,254,740,991`).
+
+An absent `scenario.calendar` means the calendar is not recorded — for example
+in a scripted replay document. A client must then show the tick only and say
+"calendar not recorded"; it must never assume 24 hours.
+
 ## Controls
 
 Every POST body includes `schema_version: 1`, `request_id`,

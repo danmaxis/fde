@@ -241,6 +241,22 @@ fn is_connected_fde15_map(map: &LabWorld) -> bool {
 impl LabBackend for RuntimeBackend {
     fn snapshot(&self) -> Result<BackendSnapshot, BackendError> {
         let runtime = &self.runtime;
+        // Presentation-only calendar: validated once here, derived from the
+        // canonical tick. It is never stored in canonical state and never
+        // enters the state hash, the event log or a replay document.
+        let calendar = crate::calendar::LabCalendar::default();
+        calendar.validate().map_err(|_| {
+            BackendError::new(
+                "INVALID_CALENDAR",
+                "Laboratory calendar configuration was rejected",
+            )
+        })?;
+        let clock = calendar.clock(runtime.world().tick().get()).map_err(|_| {
+            BackendError::new(
+                "INVALID_CALENDAR",
+                "The current tick cannot be expressed by the laboratory calendar",
+            )
+        })?;
         let events = runtime.events();
         let omitted = events.len().saturating_sub(MAX_RECENT_EVENTS);
         let events = events[omitted..]
@@ -259,6 +275,10 @@ impl LabBackend for RuntimeBackend {
                 // Reset/save identity. It advances once per accepted reset,
                 // including a kind switch, and is not part of the state hash.
                 "epoch":runtime.epoch(),
+                // Validated, versioned presentation calendar and the clock for
+                // this tick. Excluded from canonical state and the state hash.
+                "calendar":calendar,
+                "clock":clock,
                 "assumptions":runtime.scenario().assumptions,
                 "population":runtime.world().people().len(),
                 "map":self.laboratory_map,

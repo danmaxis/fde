@@ -20,6 +20,7 @@
 //! Static assets are opt-in, read-only, at most 8 MiB/file; current descriptor
 //! confinement requires Linux `/proc/self/fd`. API-only mode is portable.
 
+mod calendar;
 mod runtime_backend;
 mod security;
 mod static_files;
