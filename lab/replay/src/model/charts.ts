@@ -38,15 +38,39 @@ export function barGeometry(value: number | null | undefined, max: number | null
 export interface SparkPoint {
   readonly tick: number
   readonly value: number | null
+  /**
+   * False when the tick lies outside the server's retained range. It is drawn
+   * as a marked gap and named "not retained", never as a recorded zero.
+   * Absent means the caller did not say; the value alone decides.
+   */
+  readonly retained?: boolean
+}
+
+/** One plotted value with its tick, so a chart can label every point. */
+export interface SparkPointGeometry {
+  readonly x: number
+  readonly y: number
+  readonly tick: number
+  readonly value: number
+  readonly retained: boolean
+}
+
+/** A tick with no plotted value: unknown, or outside retention. */
+export interface SparkGap {
+  readonly x: number
+  readonly tick: number
+  readonly retained: boolean
 }
 
 export interface SparkSegment {
-  readonly points: readonly { readonly x: number, readonly y: number }[]
+  readonly points: readonly SparkPointGeometry[]
   readonly path: string
 }
 
 export interface SparkGeometry {
   readonly segments: readonly SparkSegment[]
+  readonly points: readonly SparkPointGeometry[]
+  readonly gaps: readonly SparkGap[]
   readonly knownCount: number
   readonly min: number
   readonly max: number
@@ -67,33 +91,45 @@ const PAD = 6
  */
 export function sparklinePoints(points: readonly SparkPoint[]): SparkGeometry {
   const values = points.flatMap((point) => (point.value === null ? [] : [point.value]))
+  const stepX = points.length > 1 ? (WIDTH - PAD * 2) / (points.length - 1) : 0
+  const xAt = (index: number): number => Number((PAD + stepX * index).toFixed(2))
   if (values.length === 0) {
-    return { segments: [], knownCount: 0, min: 0, max: 0, flat: false, width: WIDTH, height: HEIGHT }
+    return {
+      segments: [], points: [], gaps: points.map((point, index) => ({
+        x: xAt(index), tick: point.tick, retained: point.retained !== false,
+      })),
+      knownCount: 0, min: 0, max: 0, flat: false, width: WIDTH, height: HEIGHT,
+    }
   }
   const max = Math.max(...values)
   const min = Math.min(...values, 0)
   const span = max - min === 0 ? 1 : max - min
-  const stepX = points.length > 1 ? (WIDTH - PAD * 2) / (points.length - 1) : 0
 
   const segments: SparkSegment[] = []
-  let current: { x: number, y: number }[] = []
+  const plotted: SparkPointGeometry[] = []
+  const gaps: SparkGap[] = []
+  let current: SparkPointGeometry[] = []
   points.forEach((point, index) => {
+    const retained = point.retained !== false
     if (point.value === null) {
       if (current.length > 1) segments.push(toSegment(current))
       current = []
+      gaps.push({ x: xAt(index), tick: point.tick, retained })
       return
     }
-    const x = PAD + stepX * index
-    const y = HEIGHT - PAD - ((point.value - min) / span) * (HEIGHT - PAD * 2)
-    current.push({ x: Number(x.toFixed(2)), y: Number(y.toFixed(2)) })
+    const x = xAt(index)
+    const y = Number((HEIGHT - PAD - ((point.value - min) / span) * (HEIGHT - PAD * 2)).toFixed(2))
+    const geometry = { x, y, tick: point.tick, value: point.value, retained }
+    plotted.push(geometry)
+    current.push(geometry)
   })
   if (current.length > 1) segments.push(toSegment(current))
   else if (current.length === 1) segments.push(toSegment(current))
 
-  return { segments, knownCount: values.length, min, max, flat: max === min, width: WIDTH, height: HEIGHT }
+  return { segments, points: plotted, gaps, knownCount: values.length, min, max, flat: max === min, width: WIDTH, height: HEIGHT }
 }
 
-function toSegment(points: { x: number, y: number }[]): SparkSegment {
+function toSegment(points: SparkPointGeometry[]): SparkSegment {
   return {
     points,
     path: points.map((point, index) => `${index === 0 ? 'M' : 'L'}${point.x} ${point.y}`).join(' '),

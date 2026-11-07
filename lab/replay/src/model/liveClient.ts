@@ -13,6 +13,7 @@ import {
   type EventQuery,
   type HistoryResult,
 } from './eventTimelineHistory'
+import { metricsQueryString, parseMetricPage, type MetricPage, type MetricQuery } from './metrics'
 
 export type Action = 'start' | 'pause' | 'step' | 'reset' | 'speed' | 'profiler' | 'profiler/reset'
 type Endpoint = Action | 'command' | 'tuning'
@@ -294,9 +295,25 @@ export class LiveClient {
     return this.history(`/api/v1/events/${id}/causes${suffix}`, parseCauses)
   }
 
+  /**
+   * Read the server's retained per-tick metric window. This is a GET and never a
+   * control: it does not gate controls, is never retried, and a failure is
+   * returned to the caller instead of replacing the snapshot error.
+   */
+  async metrics(query: MetricQuery = {}): Promise<HistoryResult<MetricPage>> {
+    let suffix: string
+    try {
+      suffix = metricsQueryString(query)
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+    }
+    return this.history(`/api/v1/metrics${suffix}`, parseMetricPage, 'Metrics')
+  }
+
   private async history<T>(
     url: string,
     parse: (raw: unknown) => HistoryResult<T>,
+    what: string = 'History',
   ): Promise<HistoryResult<T>> {
     if (this.disposed) return { ok: false, error: 'Client disposed' }
     try {
@@ -311,7 +328,7 @@ export class LiveClient {
             detail = `: ${body.error.code}`
           }
         } catch { /* the status is still the honest answer */ }
-        return { ok: false, error: `History HTTP ${response.status}${detail}` }
+        return { ok: false, error: `${what} HTTP ${response.status}${detail}` }
       }
       return parse(await response.json())
     } catch (error) {
