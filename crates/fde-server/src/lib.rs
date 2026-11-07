@@ -22,10 +22,12 @@
 
 mod calendar;
 mod events_api;
+mod metrics;
 mod runtime_backend;
 mod security;
 mod static_files;
 pub use fde_runtime::{CommandPayload, LaboratoryKind};
+pub use metrics::{MAX_METRIC_SAMPLES, MetricRing, MetricSample};
 pub use runtime_backend::{MAX_RECENT_EVENTS, RuntimeBackend};
 
 use axum::{
@@ -146,6 +148,17 @@ pub struct EventLog<'a> {
     pub events: &'a [fde_runtime::CausalEvent],
 }
 
+/// Read-only view of the backend's bounded per-tick metric ring, oldest first.
+/// It is a transport-neutral export like [`EventLog`]: the samples are integer
+/// aggregates computed from the committed World after each tick, and `tick` is
+/// the current simulation tick. An empty ring means no tick is retained, never
+/// that every aggregate is zero.
+#[derive(Clone, Copy, Debug)]
+pub struct MetricLog<'a> {
+    pub tick: u64,
+    pub samples: &'a std::collections::VecDeque<MetricSample>,
+}
+
 /// Single owner, called only on blocking threads while holding the owner lock.
 /// Controls and each individual pump must be atomic on error. `pump` advances
 /// exactly one tick iff running and returns whether it advanced. Snapshot must
@@ -159,6 +172,12 @@ pub trait LabBackend: Send {
     /// no queryable log exists, so the history routes answer "unavailable"
     /// instead of inventing records for a backend that keeps none.
     fn event_log(&self) -> Option<EventLog<'_>> {
+        None
+    }
+    /// Read-only per-tick metric export for `GET /metrics`. The default reports
+    /// that the backend retains no series, so the route answers "unavailable"
+    /// instead of inventing samples for a backend that samples nothing.
+    fn metric_log(&self) -> Option<MetricLog<'_>> {
         None
     }
 }
@@ -662,6 +681,7 @@ pub fn build_app(
         .route("/api/v1/simulation/state", get(state))
         .route("/api/v1/events", get(events_api::events))
         .route("/api/v1/events/{id}/causes", get(events_api::causes))
+        .route("/api/v1/metrics", get(metrics::metrics))
         .route("/api/v1/stream", get(stream))
         .fallback(dispatch)
         .layer(axum::middleware::from_fn_with_state(
