@@ -9,12 +9,15 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
-use fde_environment::laboratory::LabWorld;
-use fde_runtime::{LaboratoryKind, LaboratoryOptions, Scenario};
+use fde_environment::laboratory::{LabWorld, Terrain};
+use fde_environment::local_map::LocationId;
+use fde_environment::local_positions::PersonId;
+use fde_runtime::{LaboratoryKind, LaboratoryOptions, LaboratorySpace, Scenario};
 use fde_server::{
     BackendError, BackendSnapshot, Control, LabBackend, RuntimeBackend, ServerConfig, build_app,
 };
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use tower::ServiceExt;
 
 const INSTANCE: &str = "local-positions-test";
@@ -420,4 +423,68 @@ async fn a_backend_without_local_geometry_reports_unavailable() {
     let (status, body) = get(&app, "/api/v1/lab/regions/1/positions").await;
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
     assert_eq!(body["error"]["code"], "LOCAL_MAP_UNAVAILABLE");
+}
+
+/// A standard laboratory with a host space but an imported map that records no
+/// spawns: the only way the residence record can decide between home and rest.
+async fn residence_app() -> (axum::Router, fde_server::LabHandle) {
+    let space = LaboratorySpace {
+        source: "host".into(),
+        market: None,
+        locations: BTreeMap::from([(PersonId(1), LocationId(1)), (PersonId(2), LocationId(2))]),
+    };
+    let scenario = Scenario::laboratory_of_kind(
+        LaboratoryKind::Standard,
+        42011,
+        LaboratoryOptions { population: 2 },
+        Some(space),
+    )
+    .unwrap();
+    let backend = RuntimeBackend::new(scenario)
+        .unwrap()
+        .with_lab_world(LabWorld {
+            schema_version: 1,
+            source: "tiled-json.v1".into(),
+            seed: None,
+            width: 2,
+            height: 1,
+            quadrant_size: 8,
+            cells: vec![Terrain::Plain, Terrain::Plain],
+            facilities: vec![],
+            spawns: vec![],
+        })
+        .unwrap();
+    build_app(backend, ServerConfig::new(8080, INSTANCE, None).unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn a_recorded_residence_anchors_home_without_a_map_spawn() {
+    let (app, handle) = residence_app().await;
+    let mut version = start(&app).await;
+    for _ in 0..2 {
+        assert!(handle.pump_once().await.unwrap());
+        version += 1;
+    }
+    pause(&app, version).await;
+
+    let mut homes = 0;
+    for region in [1_u64, 2] {
+        let (status, page) = get(&app, &format!("/api/v1/lab/regions/{region}/positions")).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let people = page["people"].as_array().expect("the tick is retained");
+        assert_eq!(people.len(), 1, "region {region} holds its resident");
+        let anchor = people[0]["anchor"].as_str().unwrap();
+        // The imported map declares no spawn. The residence record makes the
+        // person home in their own region; without it the old rule answers
+        // `rest` because no spawn tile is declared here.
+        assert!(
+            anchor == "home" || anchor == "gathering",
+            "region {region} anchors {anchor}"
+        );
+        homes += usize::from(anchor == "home");
+    }
+    assert!(
+        homes > 0,
+        "the residence record makes at least one owner home, not a visitor's rest"
+    );
 }

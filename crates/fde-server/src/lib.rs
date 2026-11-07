@@ -23,6 +23,7 @@
 mod calendar;
 mod events_api;
 mod local_api;
+mod local_map_cache;
 mod metrics;
 mod runtime_backend;
 mod security;
