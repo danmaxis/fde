@@ -1,7 +1,7 @@
 /**
- * Replay-shell navigation state: the five tabs that show recorded data only,
+ * Replay-shell navigation state: the six tabs that show recorded data only,
  * the URL hash that carries the active tab plus the 1-based frame position, and
- * the `1`–`5` shortcuts. Pure functions only; the components render what these
+ * the `1`–`6` shortcuts. Pure functions only; the components render what these
  * return and never decide a domain fact.
  *
  * The live shell keeps its own seven-tab contract in `liveView.ts`; the replay
@@ -11,7 +11,7 @@
 import { resolveShortcut, shortcutBlocked, type ShortcutEvent } from './liveView'
 
 export const REPLAY_TABS = [
-  'overview', 'accounts', 'inspector', 'scheduled-work', 'evidence',
+  'overview', 'accounts', 'inspector', 'scheduled-work', 'evidence', 'map',
 ] as const
 export type ReplayTab = (typeof REPLAY_TABS)[number]
 
@@ -21,6 +21,7 @@ export const REPLAY_TAB_LABELS: Readonly<Record<ReplayTab, string>> = {
   inspector: 'Inspector',
   'scheduled-work': 'Scheduled work',
   evidence: 'Evidence',
+  map: 'Map',
 }
 
 /** Shortcut digits map to the tabs in the order they are shown. */
@@ -30,6 +31,7 @@ export const REPLAY_TAB_DIGITS: Readonly<Record<string, ReplayTab>> = {
   '3': 'inspector',
   '4': 'scheduled-work',
   '5': 'evidence',
+  '6': 'map',
 }
 
 export function isReplayTab(value: unknown): value is ReplayTab {
@@ -96,7 +98,7 @@ export function resolveReplayShortcut(event: ShortcutEvent): ReplayTab | null {
  * fetches or mutates: the viewer is read-only playback of recorded frames.
  */
 export const REPLAY_SHORTCUTS =
-  'Press 1–5 to switch tabs. Space plays or pauses recorded playback, period steps one frame forward, comma steps one frame back, and brackets move to the next or previous frame at a different tick. The selected frame tick is the cursor.'
+  'Press 1–6 to switch tabs. Space plays or pauses recorded playback, period steps one frame forward, comma steps one frame back, and brackets move to the next or previous frame at a different tick. The selected frame tick is the cursor.'
 
 export type ReplayAction =
   | { readonly kind: 'tab'; readonly tab: ReplayTab }

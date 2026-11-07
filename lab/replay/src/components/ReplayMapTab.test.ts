@@ -45,7 +45,7 @@ async function render(overrides: Record<string, unknown> = {}): Promise<string> 
   return renderToString(createSSRApp({
     render: () => h(ReplayMapTab, {
       document,
-      frame: document.frames[0],
+      frame: document.frames[0]!,
       selectedPerson: null,
       selectedTile: null,
       ...overrides,
