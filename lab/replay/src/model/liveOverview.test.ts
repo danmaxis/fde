@@ -62,6 +62,38 @@ describe('readOverviewTiles', () => {
     expect(tiles.leaderlessInstitutions.state).toBe('unknown')
     expect(tiles.stocks).toHaveLength(0)
   })
+
+  it('reads the recorded case stages, not only the legacy closed names', () => {
+    const tiles = readOverviewTiles({
+      ...world,
+      justice: { cases: {
+        'c1': { id: 'c1', stage: 'archived', outcome: 'innocent' },
+        'c2': { id: 'c2', stage: 'finalized', outcome: 'guilty' },
+        'c3': { id: 'c3', stage: 'hearing', outcome: null },
+      } },
+    }, [])
+    // Archived and finalized are finished; a case still at a hearing is active.
+    expect(tiles.activeCrises).toMatchObject({ value: 1, state: 'known' })
+  })
+
+  it('reads the recorded titular and acting office assignments', () => {
+    const tiles = readOverviewTiles({
+      ...world,
+      institutions: { organizations: {
+        // A titular holder whose assignment is still in force.
+        '1': { id: 1, name: 'Coop', dissolved: false, offices: [
+          { id: 1, titular: [{ person: 1, start: 0, end: null, temporary: false, suspended: false }], acting: [] },
+        ] },
+        // A titular assignment that ended, with no acting holder.
+        '2': { id: 2, name: 'Court', dissolved: false, offices: [
+          { id: 2, titular: [{ person: 2, start: 0, end: 3, temporary: false, suspended: false }], acting: [] },
+        ] },
+        // A dissolved organization is never leaderless.
+        '3': { id: 3, name: 'Guild', dissolved: true, offices: [{ id: 3, titular: [], acting: [] }] },
+      } },
+    }, [])
+    expect(tiles.leaderlessInstitutions).toMatchObject({ value: 1, state: 'known' })
+  })
 })
 
 describe('readTickSeries', () => {
