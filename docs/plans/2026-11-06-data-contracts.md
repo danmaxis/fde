@@ -303,3 +303,65 @@ The user chose:
   resolves conflicts.
 
 Both workers keep state hashes, replay golden tests and existing assertions unchanged.
+
+## Wave 2 result (2026-11-06)
+
+Both tasks are merged into `g07-integration`, along with UX round 6 (per-group cursor
+lines; see `2026-11-06-live-ui-ux-round6.md`).
+
+### D3 (`data-metrics`)
+
+- **Runtime observer:** `pump_tick_observed` and `step_n_atomic_observed` feed a
+  read-only observer of the committed post-tick `World`. A rolled-back batch hands it
+  nothing. Hash, events, input log and `World` are byte-identical with and without the
+  observer (`crates/fde-runtime/tests/observer.rs`).
+- **Server:**
+  - a `MetricRing` of 4096 integer aggregates, cleared on reset and on import;
+  - `GET /api/v1/metrics?from_tick&to_tick&series=`, with `retained` as an explicit
+    range and `400 INVALID_METRIC_QUERY` or `501 METRICS_UNAVAILABLE` errors;
+  - documented in `docs/g07-live-protocol.md`.
+- **UI:** the Overview trends read the server series.
+  - Sparkline points show the tick plus "Day D · HH:00", and have a text alternative.
+  - Ticks outside retention read "not retained".
+  - Stale reads are dropped.
+- **Extra fix (reviewed):** the Overview tiles now read the real snake_case case stages
+  (`archived` and `finalized` are terminal) and the office's `titular` and `acting`
+  assignments.
+- **Coordinator fix `66a70bd` (test-first; RED was a missing method):**
+  - The worker's `step_n_atomic` cloned the `World` on every tick, even with no
+    observer. The server also buffered up to `max_step_n` `World` copies just to
+    aggregate them.
+  - The new `step_n_atomic_sampled(count, |&World| -> T)` buffers only the per-tick
+    value and drops it on rollback. The server now uses it.
+  - The plain path allocates nothing extra. `step_n_atomic_observed` is kept and is
+    built on top of it.
+- **Report:** `docs/handoffs/2026-11-06-worker-data-metrics.md`.
+
+### D4 (`data-presets`)
+
+- **Catalogue:** `TuningMetadata.presets` is validated by `validate_presets`. The rules
+  are unique, versioned ids; advertised names only; inclusive ranges; and a valid
+  `NeedConfig`. Invariants such as `needs.version` are refused.
+- **Shipped presets:**
+  - `defaults` (built-in): all 42 parameters, derived from `NeedConfig::default`;
+  - `slow-needs` (laboratory draft): base decay 0;
+  - `demanding-work` (laboratory draft): working activity decay of satiety 2,
+    energy 2, sociability 1 and wellbeing 1;
+  - `fast-needs` (laboratory draft): base decay 2.
+- **UI:** preset cards show an origin chip and version. Picking one only drafts the
+  pending `revision + 1` diff. The existing audited confirm queues it, so there is no
+  new mutation path.
+- **Smoke:** `smoke:connected` picks a draft with zero POSTs.
+- **Report:** `docs/handoffs/2026-11-06-worker-data-presets.md`.
+- **Gap:** the default activity decay stays zero because the specification gives no
+  numbers. The draft values await user review.
+
+### Verification on `g07-integration` (after `973e6c2`)
+
+- **Rust:** `cargo test --workspace` gave 1395 passed and 0 failed. Clippy
+  `-D warnings` and fmt are clean.
+- **UI:** `npm test` gave 58 files, 750 passed. Typecheck and build are clean.
+- **Smokes:**
+  - `live`, `fde15`, `connected`, `daily-life` and `replay`: exit 0;
+  - `map-inert`: 2/2;
+  - `shell`: 3/3.
