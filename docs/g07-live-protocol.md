@@ -175,6 +175,58 @@ runtime no longer holds — it refuses a tick that would exceed `max_events`
 rather than evicting — is therefore a known absence of that record, not a
 silently complete history.
 
+### Metric series (D3)
+
+The runtime keeps one presentation-only sample per committed tick in the host's
+bounded ring (`MAX_METRIC_SAMPLES = 4,096`, oldest dropped first). A sample is
+computed from the canonical `World` after the tick commits, by a read-only
+observer that cannot mutate, and it is never part of canonical state, the state
+hash, the event log or a JSON replay document. Sampling adds no tick, no event
+and no state version change; reading the ring changes nothing. An atomic step
+batch that rolls back hands the ring no sample, and a reset clears it.
+
+`GET /metrics` returns one window, ascending by tick:
+
+```json
+{"schema_version":1,"instance_id":"…","state_version":9,"tick":14,
+ "retained":{"from_tick":1,"to_tick":14},
+ "samples":[{"tick":1,"population":30,"independents":4,"active_crises":0,
+             "leaderless_institutions":2,
+             "stocks":{"1":{"available":5250,"total":6250}},
+             "needs":{"satiety":{"sum":2100,"count":30}}}]}
+```
+
+| Parameter | Behavior |
+|---|---|
+| `from_tick`, `to_tick` | Inclusive tick bounds. Absent means unbounded on that side; an unknown tick is never zero. `from_tick` above `to_tick` is `400`. |
+| `series` | Optional comma-separated list of aggregate members: `population`, `independents`, `active_crises`, `leaderless_institutions`, `stocks`, `needs`, or one recorded resource as `stock.<id>`. Absent means every member; an unknown, empty or repeated member is `400`. |
+
+Each sample carries `tick` and only the requested members, so an absent member
+means "not requested or not recorded", never a recorded zero. The aggregates are
+integers computed only from canonical `World` records:
+
+| Member | Meaning |
+|---|---|
+| `population` | Recorded people. |
+| `independents` | Recorded people with no recorded organization membership. |
+| `active_crises` | Recorded legal cases whose stage is not the finished stage `archived` or `finalized`. |
+| `leaderless_institutions` | Live organizations with offices and no titular or acting assignment still in force. A suspended holder still holds. |
+| `stocks` | Per recorded resource, `available` and `total` (available + reserved + in transit + inaccessible) summed over every account, in canonical scaled units. |
+| `needs` | Per recorded need, the integer `sum` of the recorded values and `count` of people recording it. The client divides; no float is recorded. |
+
+`retained` is the range the ring holds at this moment, regardless of the
+request: `from_tick` is its oldest retained tick and `to_tick` its newest, and
+both are `null` when nothing is retained. A request outside retention is `200`
+with an empty `samples` list and that explicit range — never a back-filled zero.
+The series therefore starts at the first tick committed after startup or reset;
+tick zero itself is not sampled.
+
+Errors: an invalid, duplicate or unknown query parameter is
+`400 INVALID_METRIC_QUERY`; a backend that retains no series is
+`501 METRICS_UNAVAILABLE`. Neither mutates state. A record the `World` does not
+hold is omitted; an aggregate that cannot be represented as a safe integer is
+`null`.
+
 ### Laboratory kind (additive to v1)
 
 `reset` accepts an optional `kind`: `standard`, `fuel_shortage`, `fde15` or
