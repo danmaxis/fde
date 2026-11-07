@@ -95,6 +95,14 @@ async function waitForShell(page) {
   await page.waitForFunction(() => document.querySelector('[data-role=frame]') !== null, { timeout: 20000 })
 }
 
+/** Read-only geometry published by the map canvas for the smoke to assert. */
+async function labGeometry(page) {
+  const canvas = page.locator('.lab-map-canvas')
+  await page.waitForFunction(() =>
+    document.querySelector('.lab-map-canvas')?.hasAttribute('data-map-geometry'))
+  return JSON.parse(await canvas.getAttribute('data-map-geometry'))
+}
+
 async function main() {
   if (!fs.existsSync(path.join(DIST, 'index.html'))) throw new Error('run `npm run build` before the replay smoke')
   if (!fs.existsSync(path.join(DIST, 'replay.json'))) throw new Error('dist/replay.json is missing; the viewer would report a load error')
@@ -108,6 +116,7 @@ async function main() {
   const port = await listen(server)
   const origin = `http://127.0.0.1:${port}`
   const screenshots = []
+  let labReplaySummary = null
   let browser
   try {
     browser = await chromium.launch({ headless: true,
@@ -354,6 +363,85 @@ async function main() {
     ))
     assert.deepEqual(unexpected, [], 'every request is a static asset or the recorded replay')
 
+    // ---- Laboratory replay: ?replay=lab ----------------------------------
+    // A separate static server keeps the default-document request log above
+    // untouched: this pass proves the laboratory document loads, draws the map
+    // it records, and is read with GET only.
+    if (!fs.existsSync(path.join(DIST, 'replay-lab.json'))) {
+      throw new Error('dist/replay-lab.json is missing; the viewer would report a load error')
+    }
+    const labReplay = JSON.parse(fs.readFileSync(path.join(DIST, 'replay-lab.json'), 'utf8'))
+    assert.ok(Array.isArray(labReplay.frames) && labReplay.frames.length > 0,
+      'the laboratory replay carries recorded frames')
+    assert.ok(labReplay.map !== null && typeof labReplay.map === 'object',
+      'the laboratory replay records its map')
+    const labRequests = []
+    const labServer = createStaticServer(labRequests)
+    const labPort = await listen(labServer)
+    const labOrigin = `http://127.0.0.1:${labPort}`
+    try {
+      const labPage = await browser.newPage({
+        viewport: { width: 1440, height: 900 }, colorScheme: 'dark',
+      })
+      const labErrors = []
+      labPage.on('pageerror', (error) => labErrors.push(String(error)))
+      await labPage.goto(`${labOrigin}/?replay=lab#tab=map&frame=1`)
+      await waitForShell(labPage)
+      // The replay must have loaded the laboratory document, not replay.json.
+      const footer = await labPage.locator('footer.footer').innerText()
+      assert.ok(footer.includes('laboratory-daily-life'),
+        `the laboratory replay names its exported scenario: ${footer}`)
+
+      await labPage.getByRole('tab', { name: 'Map', exact: true }).click()
+      await labPage.locator('#panel-map').waitFor({ state: 'visible', timeout: 15000 })
+      // The recorded map is drawn: the canvas publishes its geometry and the
+      // absent-map notice is not shown.
+      await labPage.waitForFunction(() =>
+        document.querySelector('.lab-map-canvas')?.hasAttribute('data-map-geometry'))
+      assert.equal(await labPage.locator('[data-replay-map-status]').count(), 0,
+        'the Map tab does not claim the laboratory replay records no map')
+      const worldGeometry = await labGeometry(labPage)
+      assert.equal(worldGeometry.mode, 'world', 'the Map tab draws the recorded world map')
+      assert.ok(worldGeometry.game.width > 0 && worldGeometry.game.height > 0,
+        'the recorded map has drawn geometry')
+
+      // The quadrant keeps the uniform region paint and says why: a replay
+      // records no local terrain, so none is invented.
+      await labPage.getByRole('button', { name: 'Quadrant', exact: true }).click()
+      await labPage.waitForFunction(() => {
+        const raw = document.querySelector('.lab-map-canvas')?.getAttribute('data-map-geometry')
+        return raw ? JSON.parse(raw).mode === 'quadrant' : false
+      })
+      const quadrantGeometry = await labGeometry(labPage)
+      assert.equal(quadrantGeometry.mode, 'quadrant')
+      assert.equal(quadrantGeometry.local.distinct_terrains, 0,
+        'the replay paints no invented local terrain')
+      assert.equal((await labPage.locator('[data-local-map-status]').innerText()).trim(),
+        'local terrain not recorded in this replay',
+        'the quadrant says the replay records no local terrain')
+      assert.deepEqual(labErrors, [], 'the laboratory replay logs no page error')
+
+      const labNonGet = labRequests.filter((request) => request.method !== 'GET')
+      assert.deepEqual(labNonGet, [], 'no request other than GET may reach the static server')
+      assert.ok(labRequests.some((request) => request.path === '/replay-lab.json'),
+        'the viewer fetches replay-lab.json for ?replay=lab')
+      assert.equal(labRequests.some((request) => request.path === '/replay.json'), false,
+        '?replay=lab does not also fetch replay.json')
+      assert.equal(labRequests.some((request) => request.path.startsWith('/api/')), false,
+        'the laboratory replay viewer never calls a simulation API')
+      labReplaySummary = {
+        file: 'replay-lab.json',
+        frames: labReplay.frames.length,
+        map_drawn: true,
+        local_terrain_note: true,
+        non_get_requests: labNonGet.length,
+        requests: labRequests.length,
+      }
+      await labPage.close()
+    } finally {
+      await new Promise((resolve) => labServer.close(resolve))
+    }
+
     console.log(JSON.stringify({
       status: 'PASS',
       check: 'replay shell',
@@ -371,6 +459,7 @@ async function main() {
       horizontal_overflow_390: false,
       console_errors: [],
       page_errors: [],
+      lab_replay: labReplaySummary,
       screenshots: screenshots.length,
       out: OUT,
     }))

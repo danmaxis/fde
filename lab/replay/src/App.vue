@@ -14,6 +14,7 @@ import ReplayTopBar from './components/ReplayTopBar.vue'
 import ScheduledWorkPanel from './components/ScheduledWorkPanel.vue'
 import type { MapSelection, SelectionIntent } from './model/mapSelection'
 import { parseReplayDocument, type ReplayDocument } from './model/replay'
+import { resolveReplaySource } from './model/replaySource'
 import {
   buildTrends,
   readAccounts,
@@ -34,8 +35,12 @@ import {
   type ReplayTab,
 } from './model/replayShell'
 
-/** Replay remains the default; live mode never fetches this recorded document. */
-const REPLAY_URL = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/replay.json`
+/**
+ * Replay remains the default; live mode never fetches a recorded document.
+ * `?replay=lab` selects the recorded laboratory run, and any other value is a
+ * load error that names the parameter rather than a silent fallback.
+ */
+const REPLAY_BASE = import.meta.env.BASE_URL.replace(/\/$/, '')
 const liveMode = new URLSearchParams(window.location.search).get('mode') === 'live'
 
 type LoadState =
@@ -93,12 +98,18 @@ function togglePlayback(): void {
 
 async function load(): Promise<void> {
   state.value = { kind: 'loading' }
+  const source = resolveReplaySource(window.location.search)
+  if (!source.ok) {
+    state.value = { kind: 'error', errors: [source.error] }
+    return
+  }
+  const replayUrl = `${REPLAY_BASE}/${source.file}`
   try {
-    const response = await fetch(REPLAY_URL, { headers: { accept: 'application/json' } })
+    const response = await fetch(replayUrl, { headers: { accept: 'application/json' } })
     if (!response.ok) {
       state.value = {
         kind: 'error',
-        errors: [`GET ${REPLAY_URL} returned HTTP ${response.status} ${response.statusText}`.trim()],
+        errors: [`GET ${replayUrl} returned HTTP ${response.status} ${response.statusText}`.trim()],
       }
       return
     }
@@ -121,7 +132,7 @@ async function load(): Promise<void> {
     const detail = error instanceof Error ? error.message : String(error)
     state.value = {
       kind: 'error',
-      errors: [`Could not fetch or decode ${REPLAY_URL}: ${detail}`],
+      errors: [`Could not fetch or decode ${replayUrl}: ${detail}`],
     }
   }
 }
