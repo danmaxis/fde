@@ -221,7 +221,10 @@ async function refreshMetrics(): Promise<void> {
   if (!mounted || generation !== metricGeneration) return
   metricRead.value = state
 }
-watch(() => [view.value.snapshot?.instance_id, view.value.snapshot?.tick], () => { void refreshMetrics() })
+watch(
+  [() => view.value.snapshot?.instance_id, () => view.value.snapshot?.tick],
+  () => { void refreshMetrics() },
+)
 
 function syncHash(): void {
   const next = viewHash({ tab: tab.value, person: selection.value.person,
