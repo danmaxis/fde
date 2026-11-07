@@ -291,6 +291,10 @@ async fn the_metrics_route_refuses_a_malformed_query_with_a_stable_code() {
         "/api/v1/metrics?from_tick=",
         "/api/v1/metrics?from_tick=-1",
         "/api/v1/metrics?from_tick=1&from_tick=2",
+        "/api/v1/metrics?series=invented",
+        "/api/v1/metrics?series=",
+        "/api/v1/metrics?series=population,population",
+        "/api/v1/metrics?series=stock.many",
         "/api/v1/metrics?tick=1",
     ] {
         let (status, body) = get(&app, uri).await;

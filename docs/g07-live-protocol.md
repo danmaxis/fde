@@ -199,7 +199,7 @@ batch that rolls back hands the ring no sample, and a reset clears it.
 | Parameter | Behavior |
 |---|---|
 | `from_tick`, `to_tick` | Inclusive tick bounds. Absent means unbounded on that side; an unknown tick is never zero. `from_tick` above `to_tick` is `400`. |
-| `series` | Optional comma-separated list of aggregate members: `population`, `independents`, `active_crises`, `leaderless_institutions`, `stocks`, `needs`, or one recorded resource as `stock.<id>`. Absent means every member; an unknown, empty or repeated member is `400`. |
+| `series` | Optional comma-separated list of aggregate members: `population`, `independents`, `active_crises`, `leaderless_institutions`, `stocks`, `needs`, or one resource id as `stock.<id>`. Absent means every member; an unknown, empty or repeated member is `400`. A requested resource the `World` records no balance for simply has no entry. |
 
 Each sample carries `tick` and only the requested members, so an absent member
 means "not requested or not recorded", never a recorded zero. The aggregates are

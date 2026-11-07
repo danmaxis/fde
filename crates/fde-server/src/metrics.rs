@@ -280,7 +280,9 @@ impl MetricQuery {
                     for token in value.split(',') {
                         let series =
                             Series::parse(token).ok_or(QueryError("unknown metric series"))?;
-                        requested.insert(series);
+                        if !requested.insert(series) {
+                            return Err(QueryError("duplicate metric series"));
+                        }
                     }
                     query.series = Some(requested);
                 }
