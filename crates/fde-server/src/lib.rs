@@ -22,6 +22,7 @@
 
 mod calendar;
 mod events_api;
+mod local_api;
 mod metrics;
 mod runtime_backend;
 mod security;
@@ -159,6 +160,17 @@ pub struct MetricLog<'a> {
     pub samples: &'a std::collections::VecDeque<MetricSample>,
 }
 
+/// Read-only view of the backend's derived local map for one region. It is a
+/// transport-neutral export like [`EventLog`]: the grid is a pure function of
+/// the backend's validated world map and epoch, never canonical state.
+#[derive(Clone, Debug)]
+pub struct LocalMapExport {
+    /// Runtime epoch the map was derived for. It advances once per reset and is
+    /// not part of the state hash.
+    pub epoch: u64,
+    pub local_map: fde_environment::local_map::LocalMap,
+}
+
 /// Single owner, called only on blocking threads while holding the owner lock.
 /// Controls and each individual pump must be atomic on error. `pump` advances
 /// exactly one tick iff running and returns whether it advanced. Snapshot must
@@ -179,6 +191,15 @@ pub trait LabBackend: Send {
     /// instead of inventing samples for a backend that samples nothing.
     fn metric_log(&self) -> Option<MetricLog<'_>> {
         None
+    }
+    /// Read-only derived local map for one region (D5a). The default reports
+    /// that the backend has no local geometry, so the route answers `501`
+    /// instead of inventing a uniform grid. A backend that has a map answers
+    /// `None` only when that capability is absent; an unknown region is its own
+    /// typed error so the route can answer `404`.
+    fn local_map(&self, region: u64) -> Result<Option<LocalMapExport>, BackendError> {
+        let _ = region;
+        Ok(None)
     }
 }
 
@@ -682,6 +703,7 @@ pub fn build_app(
         .route("/api/v1/events", get(events_api::events))
         .route("/api/v1/events/{id}/causes", get(events_api::causes))
         .route("/api/v1/metrics", get(metrics::metrics))
+        .route("/api/v1/lab/regions/{id}/local", get(local_api::local))
         .route("/api/v1/stream", get(stream))
         .fallback(dispatch)
         .layer(axum::middleware::from_fn_with_state(
