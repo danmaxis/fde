@@ -237,6 +237,45 @@ async function main() {
     const nonGet = mapReadRequests.filter((request) => request.method !== 'GET')
     assert.deepEqual(nonGet, [], 'the path-drawing map reads positions and local grids with GET only')
     assert.equal(posts.length, beforePositionStep, 'position reads add no page mutation')
+
+    // Several walkers at once: step single ticks until some region records at
+    // least two paths of two or more tiles, then prove the quadrant paints every
+    // one of them. A run with no such frame fails instead of passing vacuously.
+    let crowd = null
+    for (let attempt = 0; attempt < 24 && crowd === null; attempt += 1) {
+      const before = await state()
+      const crowdStep = await fetch(`${origin}/api/v1/simulation/step`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-FDE-Lab': '1' },
+        body: JSON.stringify({ schema_version: 1, request_id: `paths-step-${attempt}`,
+          expected_instance_id: before.instance_id,
+          expected_state_version: before.state_version, ticks: 1 }),
+      })
+      assert.equal(crowdStep.status, 200, `paths step: ${await crowdStep.text()}`)
+      const now = await eventually(state, (snapshot) => snapshot.tick === before.tick + 1, 'paths tick')
+      const regions = [...new Set(Object.values(now.world.movement.positions)
+        .map((position) => position && typeof position === 'object' ? position.known_at : undefined)
+        .filter((region) => Number.isSafeInteger(region)))].sort((a, b) => a - b)
+      for (const region of regions) {
+        const response = await fetch(`${origin}/api/v1/lab/regions/${region}/positions?tick=${now.tick}`)
+        assert.equal(response.status, 200, `positions for region ${region}`)
+        const crowdPage = await response.json()
+        if (!Array.isArray(crowdPage.people)) continue
+        const walkers = crowdPage.people.filter((person) => person.path.length >= 2).length
+        if (walkers >= 2) { crowd = { region, tick: now.tick, walkers }; break }
+      }
+    }
+    assert.ok(crowd, 'some region records at least two walking paths within 24 ticks')
+    await page.getByLabel('Map region').fill(String(crowd.region))
+    await page.getByRole('button', { name: 'Quadrant', exact: true }).click()
+    const crowdView = await eventually(() => geometry(page),
+      (geo) => geo.mode === 'quadrant' && geo.region === crowd.region &&
+        geo.positions?.status === 'loaded' && geo.positions.tick === crowd.tick,
+      'positions at the crowded tick')
+    const crowdPaths = crowdView.positions.people.filter((person) => person.path.length >= 2).length
+    assert.ok(crowdPaths >= 2, 'the crowded tick draws at least two paths')
+    assert.equal(crowdView.paths.drawn, crowdPaths, 'every walking path is painted at once')
+    assert.equal(posts.length, beforePositionStep, 'drawing several paths adds no page mutation')
     actions.push(`step 2 ticks and follow person ${moving.mover.person} from ` +
       `(${startTile.join(',')}) to (${endTile.join(',')}) in region ${moving.region}`)
 
@@ -247,7 +286,7 @@ async function main() {
       metric_reads: metricReads.length, overview_retention: true, spark_tooltip: true,
       local_positions: { region: moving.region, person: moving.mover.person,
         from: startTile, to: endTile, path_length: walk.length },
-      paths: afterView.paths,
+      paths: afterView.paths, crowd: { ...crowd, drawn: crowdView.paths.drawn },
       map_reads: mapReadRequests.length, non_get: nonGet.length,
       position_reads: positionReads.length, position_reads_get_only: true,
       actions,
