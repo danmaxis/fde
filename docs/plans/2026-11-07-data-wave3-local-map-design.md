@@ -1,8 +1,8 @@
 # Data wave 3 design note: local tiles and visible local positions (D5)
 
-**Status:** draft, for user review (2026-11-07). The user asked for it with "yes, draft
-the wave 3 design note". No implementation starts until the user decides the questions
-in §7.
+**Status:** approved (2026-11-07). The user asked for it with "yes, draft
+the wave 3 design note" and decided §7 (see "User decisions" at the end). D5a starts first.
+
 
 **Authority**:
 - `FDE_Documentacao_v0.2/docs/02_mundo_territorios_mapas.md`:
@@ -245,3 +245,12 @@ dependency, because A* is a small `BinaryHeap` over at most 1024 nodes.
      activity history, so it is larger.
 4. **The traversal cost table** in §3: accept the draft values (1/2/4, with
    ford/bridge 3 and water impassable) or give your own.
+
+## User decisions (2026-11-07)
+
+1. **Terrain:** A, the seeded generator `generated-local.v1`.
+2. **Positions:** A, the Rust addon behind the read-only route.
+3. **Movement:** A, activity anchors and A* walks between consecutive ticks, with edge
+   exit and entry for in-transit people.
+4. **Costs:** the draft table is accepted: plain, rural and urban 1; forest 2;
+   mountain 4; ford or bridge 3; river water not walkable.
