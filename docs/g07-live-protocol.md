@@ -350,7 +350,7 @@ replay document, and reading it applies no control.
 
 ```json
 {"schema_version":1,"instance_id":"…","epoch":0,"region":1,"tick":24,
- "retained":{"from":1,"to":24},
+ "retained":{"from":1,"to":24},"source":"ring","reason":null,
  "people":[{"person":2,"x":8,"y":8,"anchor":"place:generator",
             "path":[[5,4],[5,5],[6,5],[7,5],[8,5],[8,6],[8,7],[8,8]]}],
  "occupancy":[{"x":8,"y":8,"count":1}],
@@ -359,12 +359,14 @@ replay document, and reading it applies no control.
 
 | Member | Meaning |
 |---|---|
-| `tick` | The requested tick, echoed even when it is outside the ring. |
-| `retained` | Oldest and newest tick the server still holds, or `{from:null,to:null}`. |
-| `people` | People whose canonical region is this region at this tick, with their anchor and the path from the previous tick's anchor. `null` when the tick is outside the ring. |
-| `occupancy` | People per tile after deterministic spreading; `null` with a non-retained tick. |
-| `unknown` | Canonically `Unknown` people, independent of the requested region. `null` when not retained. |
-| `in_transit_unknown` | In-transit people whose journey is not recorded. `null` when not retained. |
+| `tick` | The requested tick, echoed even when it is outside the answerable range. |
+| `retained` | First and newest answerable tick, or `{from:null,to:null}` when nothing is retained. |
+| `source` | `"ring"` for a tick still in the 64-tick ring, `"history"` for an older tick derived from the compact anchor history, or `null` with a `reason`. |
+| `reason` | `null` when the answer has positions; otherwise `"not_retained"` for a tick older than the answerable range (including the oldest history tick, which has no T−1 sample) or `"future_tick"` for a tick newer than the newest committed one. |
+| `people` | People whose canonical region is this region at this tick, with their anchor and the path from the previous tick's anchor. `null` when the tick is not answerable. |
+| `occupancy` | People per tile after deterministic spreading; `null` with a non-answerable tick. |
+| `unknown` | Canonically `Unknown` people, independent of the requested region. `null` when not answerable. |
+| `in_transit_unknown` | In-transit people whose journey is not recorded. `null` when not answerable. |
 
 Anchor rule (a pure function of the person's canonical state, the region's
 `LocalMap` and the declared spawn):
@@ -389,22 +391,37 @@ host-declared space is the authority for that start region.
 When several people share a preferred tile, they are spread over the nearest
 free walkable tiles in stable person-id order, with BFS rings tied by `(y, x)`.
 The per-tick anchor ring retains the newest 64 ticks (about a minute at the
-default pacing) and is cleared on reset and on map import. The path for tick T
-is A* over walkable tiles from the T−1 anchor to the T anchor in the same
-region, weighted by `traversal_cost` and tied by `(f, g, y, x)`. A person who
-changed region gets no path; their end tile is the edge. A path is presentation
-only and is never used for a decision.
+default pacing). A second, compact anchor history retains the newest 4096
+committed ticks of the same samples; per person it keeps only the tracked state,
+region, final spread tile and anchor name, never a path, and anchor names are
+interned once per history rather than materialized per person per tick. Both are
+derived from the same per-tick sample and are cleared together on reset and on
+map import, and an authored world replacing the geometry clears them too.
+
+The path for tick T is A* over walkable tiles from the T−1 anchor to the T
+anchor in the same region, weighted by `traversal_cost` and tied by
+`(f, g, y, x)`. A person who changed region gets no path; their end tile is the
+edge. A path is presentation only and is never used for a decision. A tick in
+the ring is answered from it, with the path recorded when it was committed. For
+a tick older than the ring, the page is derived from the two compact history
+samples T and T−1: the stored tiles are already final (spreading happened when
+the tick was committed) and each path is A* from the T−1 tile to the T tile
+under exactly the ring's rule. The oldest history tick has no T−1 sample and is
+not answerable, so `retained.from` is that tick's successor once the history is
+longer than the ring. The history never replays, resumes, loads a save or steps
+the runtime.
 
 Errors: `400 INVALID_REGION_ID` for a malformed id, `404 REGION_NOT_FOUND` for
 an unknown region, `501 LOCAL_MAP_UNAVAILABLE` when the backend has no local
 geometry, and `400 INVALID_POSITION_QUERY` for a tick that is not exactly one
 nonnegative safe integer (including duplicates and unknown query members). A
-retained tick outside the ring answers `200` with `people: null` and the
-retained range, never an empty list. The quadrant tweens a marker along `path`
-while running and shows the end tile when paused or stepped; a replay keeps the
-stable spawn placement and says `local positions not recorded in this replay`.
-A cursor outside the ring shows `local positions not retained for tick T`. The
-inspector shows the local position and anchor, `position unknown`, or
+tick outside the answerable range answers `200` with `people: null`, the
+answerable range and its `reason`, never an empty list. The quadrant tweens a
+marker along `path` while running and shows the end tile when paused or stepped;
+a history page draws exactly like a ring page; a replay keeps the stable spawn
+placement and says `local positions not recorded in this replay`. A cursor
+outside the answerable range shows `local positions not retained for tick T`.
+The inspector shows the local position and anchor, `position unknown`, or
 `in transit, local position unknown`.
 
 ### Laboratory kind (additive to v1)

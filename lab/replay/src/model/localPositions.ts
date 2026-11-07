@@ -36,10 +36,19 @@ export interface LocalRetention {
   readonly to: number | null
 }
 
+/** Where an answer came from: the 64-tick ring or the compact history. */
+export type LocalPositionsSource = 'ring' | 'history'
+/** Why a tick has no positions. */
+export type LocalPositionsRefusal = 'not_retained' | 'future_tick'
+
 /** One tick's answer. `null` members are the explicit "not retained" state. */
 export interface LocalPositions {
   readonly tick: number
   readonly retained: LocalRetention
+  /** Absent for an older server that sends neither member. */
+  readonly source?: LocalPositionsSource | null
+  /** Absent for an older server that sends neither member. */
+  readonly reason?: LocalPositionsRefusal | null
   readonly people: readonly LocalPersonPosition[] | null
   readonly occupancy: readonly LocalOccupancy[] | null
   readonly unknown: readonly number[] | null
@@ -91,6 +100,25 @@ function readRetention(value: unknown): LocalRetention {
   if ((from === null) !== (to === null)) fail('The retained range is only partly recorded')
   if (from !== null && to !== null && from > to) fail('The retained range ends before it starts')
   return { from, to }
+}
+
+/**
+ * The optional source member. `undefined` is an older server that predates it;
+ * `null` is a refusal. Any other value is a parse error, never a guess.
+ */
+function readSource(value: unknown): LocalPositionsSource | null | undefined {
+  if (value === undefined) return undefined
+  if (value === null) return null
+  if (value === 'ring' || value === 'history') return value
+  fail('The local positions response records an unknown source')
+}
+
+/** The optional refusal reason, validated with the same strictness. */
+function readReason(value: unknown): LocalPositionsRefusal | null | undefined {
+  if (value === undefined) return undefined
+  if (value === null) return null
+  if (value === 'not_retained' || value === 'future_tick') return value
+  fail('The local positions response records an unknown refusal reason')
 }
 
 function readPeople(value: unknown, quadrant: number): readonly LocalPersonPosition[] | null {
@@ -216,6 +244,11 @@ export function parseLocalPositions(
     if (!safeCount(value.tick)) fail('The local positions response records no readable tick')
 
     const retained = readRetention(value.retained)
+    const source = readSource(value.source)
+    const reason = readReason(value.reason)
+    if ((source === undefined) !== (reason === undefined)) {
+      fail('The source and reason members must be present together')
+    }
     const people = readPeople(value.people, map.quadrant_size)
     const occupancy = readOccupancy(value.occupancy, map.quadrant_size, people?.length ?? null)
     const unknown = readPeopleList(value.unknown, 'unknown')
@@ -224,6 +257,17 @@ export function parseLocalPositions(
       (people === null) !== (unknown === null) ||
       (people === null) !== (inTransitUnknown === null)) {
       fail('A not-retained tick must answer every position list as null')
+    }
+    if (source !== undefined && reason !== undefined) {
+      // A new-server answer names exactly one of source or reason, and the
+      // positions agree with it: a ring or history page has people, a refusal
+      // has none.
+      if ((source === null) !== (reason !== null)) {
+        fail('A local positions answer names either a source or a refusal reason')
+      }
+      if ((source !== null) !== (people !== null)) {
+        fail('The local positions source does not match the position lists')
+      }
     }
     if (people !== null) {
       const listed = new Set(people.map((entry) => entry.person))
@@ -245,6 +289,8 @@ export function parseLocalPositions(
         positions: {
           tick: value.tick,
           retained,
+          source,
+          reason,
           people,
           occupancy,
           unknown,
