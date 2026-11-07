@@ -283,6 +283,22 @@ impl LabWorld {
 
     /// Convert finite orthogonal, embedded-tileset Tiled JSON. Missing semantic
     /// properties are errors; terrain is never inferred from a color or image.
+    /// The map as the polled state snapshot carries it. Authored local tiles
+    /// are read per region from the local-map route, so the snapshot names the
+    /// authored regions instead of inlining up to `MAX_AUTHORED_LOCAL_TILES`
+    /// tiles. A map without authored layers serializes exactly as before.
+    pub fn snapshot_view(&self) -> Value {
+        let mut view = serde_json::to_value(self).unwrap_or(Value::Null);
+        if let Value::Object(fields) = &mut view {
+            fields.remove("local_terrain");
+            if !self.local_terrain.is_empty() {
+                let regions: Vec<u64> = self.local_terrain.keys().map(|region| region.0).collect();
+                fields.insert("authored_local_regions".into(), Value::from(regions));
+            }
+        }
+        view
+    }
+
     pub fn from_tiled_json(json: &str) -> Result<Self, LabWorldError> {
         let value: Value = serde_json::from_str(json).map_err(|_| LabWorldError::InvalidJson)?;
         if value["type"] != "map"

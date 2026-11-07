@@ -485,3 +485,30 @@ async fn an_oversized_imported_quadrant_is_501_not_an_allocation() {
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
     assert_eq!(body["error"]["code"], "LOCAL_MAP_UNAVAILABLE", "{body}");
 }
+
+#[tokio::test]
+async fn the_snapshot_names_authored_regions_without_inlining_their_tiles() {
+    // Local grids are read per region from `…/local`; the snapshot polled every
+    // frame must not carry up to a million authored tiles.
+    let map = LabWorld::from_tiled_json(include_str!(
+        "../../../scenarios/laboratory/tiled-local-demo.tmj"
+    ))
+    .unwrap();
+    let backend = RuntimeBackend::new(Scenario::laboratory(42011).unwrap())
+        .unwrap()
+        .with_lab_world(map)
+        .unwrap();
+    let (app, _handle) =
+        build_app(backend, ServerConfig::new(8080, INSTANCE, None).unwrap()).unwrap();
+
+    let (status, state) = get(&app, "/api/v1/simulation/state").await;
+    assert_eq!(status, StatusCode::OK, "{state}");
+    let snapshot_map = &state["scenario"]["map"];
+    assert!(snapshot_map.is_object(), "{snapshot_map}");
+    assert!(
+        snapshot_map.get("local_terrain").is_none(),
+        "authored tiles are not inlined in the snapshot"
+    );
+    assert_eq!(snapshot_map["authored_local_regions"], json!([1]));
+    assert_eq!(snapshot_map["quadrant_size"], 32);
+}

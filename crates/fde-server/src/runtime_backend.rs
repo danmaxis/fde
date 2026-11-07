@@ -325,7 +325,7 @@ impl LabBackend for RuntimeBackend {
                 "clock":clock,
                 "assumptions":runtime.scenario().assumptions,
                 "population":runtime.world().people().len(),
-                "map":self.laboratory_map,
+                "map":self.laboratory_map.as_ref().map(LabWorld::snapshot_view),
                 "map_authority":if runtime.scenario().laboratory_space.is_some() { "synthetic-logical-locations" } else { "geometry-only" },
                 "event_window":{"limit":MAX_RECENT_EVENTS,"total":runtime.events().len(),"omitted":omitted,"complete_causal_history":false}
             }),

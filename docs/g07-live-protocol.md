@@ -310,6 +310,11 @@ walkable silently. Such a grid answers `terrain_source: "authored"`; every
 region without an authored layer keeps the seeded derivation and answers
 `generated`.
 
+The state snapshot's `scenario.map` never inlines authored tiles. It lists the
+authored regions as `authored_local_regions: [region…]`, ascending, and omits the
+field when no region is authored, so a map without local layers keeps its exact
+earlier snapshot form. Read the tiles per region from `…/local`.
+
 The `gathering` spot is generated from the same inputs: the walkable tile
 nearest the integer centroid `(Σx / n, Σy / n)` of the region's `places`, or the
 region centre `(width / 2, height / 2)` when it declares none, ties broken by
