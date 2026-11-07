@@ -303,3 +303,29 @@ async fn a_backend_without_local_geometry_reports_unavailable() {
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
     assert_eq!(body["error"]["code"], "LOCAL_MAP_UNAVAILABLE");
 }
+
+#[tokio::test]
+async fn an_oversized_imported_quadrant_is_501_not_an_allocation() {
+    // A Tiled import may declare any `fde.quadrant_size`; the GET refuses a
+    // grid beyond the 65536-tile budget as unsupported instead of building it.
+    let map = fde_environment::laboratory::LabWorld {
+        schema_version: 1,
+        source: "tiled-json.v1".into(),
+        seed: None,
+        width: 1,
+        height: 1,
+        quadrant_size: 100_000,
+        cells: vec![fde_environment::laboratory::Terrain::Plain],
+        facilities: vec![],
+        spawns: vec![],
+    };
+    let backend = RuntimeBackend::new(Scenario::laboratory(42011).unwrap())
+        .unwrap()
+        .with_lab_world(map)
+        .unwrap();
+    let (app, _handle) =
+        build_app(backend, ServerConfig::new(8080, INSTANCE, None).unwrap()).unwrap();
+    let (status, body) = get(&app, "/api/v1/lab/regions/1/local").await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
+    assert_eq!(body["error"]["code"], "LOCAL_MAP_UNAVAILABLE", "{body}");
+}

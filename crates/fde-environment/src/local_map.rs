@@ -20,6 +20,10 @@ use crate::laboratory::{FacilityPlacement, LabWorld, LabWorldError, Terrain};
 pub const LOCAL_MAP_SCHEMA_VERSION: u16 = 1;
 /// Version of the accepted traversal cost table.
 pub const COST_TABLE_VERSION: u16 = 1;
+/// Largest local grid the addon derives, equal to the browser renderer's
+/// 65536-tile view budget. A declared quadrant beyond it is unsupported, and it
+/// is refused before anything is allocated.
+pub const MAX_LOCAL_TILES: u64 = 65_536;
 /// Fixed salt for a Tiled map (`seed: None`): the effective seed is
 /// `mix64(TILED_SEED_SALT, region, 0)`, documented so a replay can be rebuilt.
 pub const TILED_SEED_SALT: u64 = 0x7469_6c65_642d_7631;
@@ -60,8 +64,6 @@ pub struct LocalMap {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LocalMapError {
-    /// Stub state used only while the behaviour is being specified.
-    Unimplemented,
     Unsupported,
     InvalidGeometry,
     InvalidRegion,
@@ -181,6 +183,9 @@ impl LocalMap {
         let count = u64::from(width)
             .checked_mul(u64::from(height))
             .ok_or(LocalMapError::Overflow)?;
+        if count > MAX_LOCAL_TILES {
+            return Err(LocalMapError::Unsupported);
+        }
         let index = region
             .0
             .checked_sub(1)
@@ -792,6 +797,24 @@ mod tests {
         generated.source = "generated.v1".into();
         let rebuilt = LocalMap::generate(&generated, LocationId(1)).unwrap();
         assert_eq!(first, rebuilt);
+    }
+
+    #[test]
+    fn an_oversized_quadrant_is_refused_before_allocating() {
+        // A Tiled map may declare any `fde.quadrant_size`; a GET must never
+        // allocate size² tiles beyond the renderer's 65536-tile budget.
+        let map = world(None, 1, 1, 257, vec![Terrain::Plain], vec![]);
+        assert_eq!(
+            LocalMap::generate(&map, LocationId(1)),
+            Err(LocalMapError::Unsupported)
+        );
+        let map = world(None, 1, 1, u32::MAX, vec![Terrain::Plain], vec![]);
+        assert_eq!(
+            LocalMap::generate(&map, LocationId(1)),
+            Err(LocalMapError::Unsupported)
+        );
+        let map = world(None, 1, 1, 256, vec![Terrain::Plain], vec![]);
+        assert!(LocalMap::generate(&map, LocationId(1)).is_ok());
     }
 
     #[test]

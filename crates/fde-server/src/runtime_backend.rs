@@ -4,7 +4,7 @@ use crate::{
     BackendError, BackendSnapshot, Control, LabBackend, LocalMapExport, MetricRing, MetricSample,
 };
 use fde_environment::laboratory::LabWorld;
-use fde_environment::local_map::{LocalMap, LocationId};
+use fde_environment::local_map::{LocalMap, LocalMapError, LocationId};
 use fde_profiler::ProfilerConfig;
 use fde_runtime::{
     Command, CommandPayload, ExecutionLimits, LaboratoryKind, LaboratoryOptions, LaboratorySpace,
@@ -536,11 +536,17 @@ impl LabBackend for RuntimeBackend {
                 "The laboratory map records no such region",
             ));
         }
-        let local = LocalMap::generate(map, LocationId(region)).map_err(|_| {
-            BackendError::new(
+        let local = LocalMap::generate(map, LocationId(region)).map_err(|error| match error {
+            // A declared quadrant beyond the local tile budget is a capability
+            // this backend lacks (501), not a malformed request.
+            LocalMapError::Unsupported => BackendError::new(
+                "LOCAL_MAP_UNAVAILABLE",
+                "The declared quadrant exceeds the local tile budget",
+            ),
+            _ => BackendError::new(
                 "LOCAL_MAP_ERROR",
                 "Local tile geometry could not be derived from the laboratory map",
-            )
+            ),
         })?;
         local.validate(map).map_err(|_| {
             BackendError::new(
