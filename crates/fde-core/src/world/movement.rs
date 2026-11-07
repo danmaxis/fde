@@ -233,6 +233,33 @@ impl MovementStore {
 }
 
 impl World {
+    /// Apply host-ordered initial logical observations to an unpublished World.
+    /// The caller supplies resolved locations, never tiles or game queries.
+    pub fn with_initial_positions(
+        mut self,
+        observations: Vec<RelocationObservation>,
+    ) -> Result<Self, WorldError> {
+        if self.tick != Tick::ZERO
+            || self.rules_revision != 1
+            || !self.actors.is_empty()
+            || !self.movement.position_history.is_empty()
+            || observations
+                .windows(2)
+                .any(|pair| pair[0].subject >= pair[1].subject)
+        {
+            return Err(WorldError::ConfigurationLocked);
+        }
+        let mut ids = BTreeSet::new();
+        for observation in observations {
+            if !ids.insert(observation.input_id.clone()) {
+                return Err(WorldError::ConflictingInput);
+            }
+            self.apply_relocation_inner(observation)?;
+        }
+        self.validate()?;
+        Ok(self)
+    }
+
     pub(super) fn has_native_travel_request(&self, actor: PersonId) -> bool {
         self.movement.native_requests.contains_key(&actor)
     }
@@ -480,6 +507,7 @@ impl World {
                 input_id: observation.input_id.clone(),
             },
         });
+        self.interrupt_services_after_relocation(observation.subject)?;
         self.movement
             .relocation_order
             .push(observation.input_id.clone());
@@ -531,6 +559,7 @@ impl World {
             || self.movement.active_journeys.contains_key(&actor)
             || self.movement.native_requests.contains_key(&actor)
             || self.is_operating(actor)
+            || self.is_claimed_service_staff(actor)
         {
             return Err(WorldError::Busy);
         }

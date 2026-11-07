@@ -1,5 +1,6 @@
 //! Synchronous deterministic FDE domain core. Environment integrations are separate crates.
 pub mod assets;
+pub mod cost;
 pub mod economy;
 pub mod foundation;
 pub mod institutions;

@@ -738,7 +738,22 @@ fn denied_internal_only_records_no_holdings() {
     assert!(receipt.moved_contract_labels.is_empty());
     assert_eq!(world.assets(), before.assets());
     assert_eq!(world.economy(), before.economy());
-    assert_eq!(world.institutions(), before.institutions());
+    // An Ok recorded denial adds its receipt and exact audit marker, unlike
+    // an Err command, whose complete state must remain unchanged.
+    let marker = format!(
+        "world_split_phase:{}:{}:{}:{}:{}",
+        receipt.sequence,
+        receipt.lifecycle_sequence,
+        receipt.request.source.0,
+        receipt.request.target.0,
+        receipt.request.tick.get()
+    );
+    let mut expected_history = before.institutions().history.clone();
+    expected_history.push(marker.clone());
+    assert_eq!(world.institutions().history, expected_history);
+    let mut institutions_without_audit = world.institutions().clone();
+    assert_eq!(institutions_without_audit.history.pop(), Some(marker));
+    assert_eq!(&institutions_without_audit, before.institutions());
     assert_eq!(world.split_receipts(), std::slice::from_ref(&receipt));
     roundtrip(world);
 }

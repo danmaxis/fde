@@ -31,6 +31,43 @@ pub struct StatusObservation {
     pub proof: String,
 }
 
+/// A present witness must be a real integer: an explicit `null` is a forgery,
+/// not a legacy absence, exactly like the group-id witnesses.
+fn explicit_index<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<usize>, D::Error> {
+    usize::deserialize(d).map(Some)
+}
+
+/// Prefix of the status phase witness in the append-only institutional history.
+pub(super) const STATUS_PHASE_PREFIX: &str = "world_status_phase:";
+
+#[derive(Serialize)]
+struct StatusPhaseWitness<'a> {
+    input_id: &'a str,
+    subject: PersonId,
+    change: LifeChange,
+    at: Tick,
+}
+
+/// One status observation's position in the shared institutional history. The
+/// marker binds the person, change and tick, so it cannot be re-used for a
+/// different death, and its index orders it against the `world_offer_phase:`
+/// markers that offer receipts already write into the same log.
+pub(super) fn status_phase_marker(
+    input_id: &str,
+    subject: PersonId,
+    change: LifeChange,
+    at: Tick,
+) -> Result<String, WorldError> {
+    serde_json::to_string(&StatusPhaseWitness {
+        input_id,
+        subject,
+        change,
+        at,
+    })
+    .map(|json| format!("{STATUS_PHASE_PREFIX}{json}"))
+    .map_err(|_| WorldError::InvalidObservation)
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 struct StatusEvent {
     input_id: String,
@@ -48,6 +85,21 @@ struct StatusEvent {
     existing_operation_receipts: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     existing_lifecycle_entries: Option<usize>,
+    /// Index of this observation's `world_status_phase:` marker in the shared
+    /// institutional history, recorded only when the observation changed life
+    /// or custody. An offer receipt's `phase_history_index` points at its own
+    /// marker in that same log, so two indices in one append-only sequence
+    /// order a same-tick death against a same-tick offer receipt, which the
+    /// death tick alone cannot do. Absent in snapshots that predate offers; the
+    /// reader treats such a death conservatively as not alive, and
+    /// `validate_status` ensures an unmarked changed event can only be in the
+    /// pre-journal prefix, so an absent witness can only cause a rejection.
+    #[serde(
+        default,
+        deserialize_with = "explicit_index",
+        skip_serializing_if = "Option::is_none"
+    )]
+    phase_history_index: Option<usize>,
 }
 
 /// Read-only view of one status event for operation interruption ordering.
@@ -81,6 +133,46 @@ impl StatusStore {
                 }
                 event.existing_internal_group_ids = Some(bootstrap.clone());
             }
+        }
+        Ok(())
+    }
+
+    /// Bind every changed event to its own marker at that exact index, and
+    /// require that every status marker in the history is claimed by one event,
+    /// so an extra marker cannot be smuggled in to reorder anything.
+    pub(super) fn validate_phase_markers(
+        &self,
+        history: &[String],
+        observations: &BTreeMap<String, StatusObservation>,
+    ) -> Result<(), WorldError> {
+        let mut claimed = BTreeSet::new();
+        for event in &self.events {
+            let Some(index) = event.phase_history_index else {
+                continue;
+            };
+            let input = observations
+                .get(&event.input_id)
+                .ok_or(WorldError::InvalidObservation)?;
+            if !event.changed
+                || history.get(index)
+                    != Some(
+                        &status_phase_marker(
+                            &input.input_id,
+                            input.subject,
+                            input.change,
+                            input.observed_at,
+                        )
+                        .map_err(|_| WorldError::InvalidObservation)?,
+                    )
+                || !claimed.insert(index)
+            {
+                return Err(WorldError::InvalidObservation);
+            }
+        }
+        if history.iter().enumerate().any(|(index, entry)| {
+            entry.starts_with(STATUS_PHASE_PREFIX) && !claimed.contains(&index)
+        }) {
+            return Err(WorldError::InvalidObservation);
         }
         Ok(())
     }
@@ -230,6 +322,51 @@ impl World {
         self.status.observations.get(input_id)
     }
 
+    /// Was `person` alive when a receipt marked at `offer_phase` was recorded at
+    /// `tick`?
+    ///
+    /// Death is terminal, so a death recorded at a different tick settles the
+    /// question exactly. A death recorded at the receipt's own tick is ordered
+    /// by comparing the receipt's `world_offer_phase:` index with the death's
+    /// `world_status_phase:` index in the same append-only history. A death with
+    /// no marker has no authenticated position at all — it is treated as the
+    /// most conservative reading, "not alive", rather than as a proven
+    /// pre-journal fact. `validate_status` guarantees an unmarked changed event
+    /// can only belong to the pre-journal prefix, so this reading never
+    /// widens what a genuine snapshot accepts: stripping a witness can only
+    /// cause a rejection.
+    pub(super) fn person_alive_at_offer(
+        &self,
+        person: PersonId,
+        offer_phase: usize,
+        tick: Tick,
+    ) -> Result<bool, WorldError> {
+        let Some(individual) = self.people.get(&person) else {
+            return Ok(false);
+        };
+        let at = match individual.life {
+            LifeState::Alive => return Ok(true),
+            LifeState::Dead { at } => at,
+        };
+        if at != tick {
+            return Ok(at > tick);
+        }
+        let status_phase = self
+            .status
+            .events
+            .iter()
+            .filter(|event| event.changed)
+            .find_map(|event| {
+                let input = self.status.observations.get(&event.input_id)?;
+                (input.subject == person
+                    && input.change == LifeChange::Dead
+                    && input.observed_at == tick)
+                    .then_some(event.phase_history_index)
+            })
+            .flatten();
+        Ok(status_phase.is_some_and(|status_phase| offer_phase < status_phase))
+    }
+
     pub(super) fn status_was_detained_at(&self, subject: PersonId, at: Tick) -> bool {
         self.status
             .events
@@ -278,6 +415,7 @@ impl World {
         let mut last_tick = Tick::ZERO;
         let final_groups: BTreeSet<_> = self.institutions.internal_groups.keys().copied().collect();
         let mut prior_groups = BTreeSet::new();
+        let mut prior_phase: Option<usize> = None;
         for event in &self.status.events {
             let groups = event
                 .existing_internal_group_ids
@@ -303,6 +441,27 @@ impl World {
             {
                 return Err(WorldError::InvalidObservation);
             }
+            // A phase witness is one position in the append-only history, so it
+            // cannot repeat or go backwards, must name a real entry, and must be
+            // this observation's own marker. Once a changed event is witnessed,
+            // no later changed event may be witness-less: that would let a
+            // snapshot erase an ordering witness. Every witness-less changed
+            // event therefore belongs to the pre-journal prefix.
+            match event.phase_history_index {
+                Some(index) => {
+                    if !event.changed
+                        || prior_phase.is_some_and(|prior| index <= prior)
+                        || self.institutions.history.get(index).is_none()
+                    {
+                        return Err(WorldError::InvalidObservation);
+                    }
+                    prior_phase = Some(index);
+                }
+                None if event.changed && prior_phase.is_some() => {
+                    return Err(WorldError::InvalidObservation);
+                }
+                None => {}
+            }
             if let Some(previous) = latest.insert(input.subject, input) {
                 if previous.change == LifeChange::Dead && input.change != LifeChange::Dead {
                     return Err(WorldError::InvalidObservation);
@@ -316,6 +475,8 @@ impl World {
         if seen.len() != self.status.observations.len() {
             return Err(WorldError::InvalidObservation);
         }
+        self.status
+            .validate_phase_markers(&self.institutions.history, &self.status.observations)?;
         for (id, observation) in latest {
             let person = &self.people[&id];
             let valid = match observation.change {
@@ -399,6 +560,7 @@ impl World {
             self.interrupt_action_after_status(observation.subject, terminal)?;
             if observation.change != LifeChange::Released {
                 self.interrupt_travel_after_status(observation.subject, &observation.input_id)?;
+                self.interrupt_services_after_staff_status(observation.subject)?;
             }
             if observation.change != LifeChange::Released {
                 self.apply_office_availability(observation.subject, terminal)?;
@@ -407,6 +569,23 @@ impl World {
                 self.restore_pending_case_assignments(observation.subject, &observation.input_id)?;
             }
         }
+        // A changed observation gets a marker in the same append-only history
+        // stream offer receipts use, so a same-tick death can be ordered against
+        // a same-tick offer receipt. Marker order is assignment order, which is
+        // still inside the transaction's candidate: a later failure discards it.
+        let phase_history_index = if changed {
+            let marker = status_phase_marker(
+                &observation.input_id,
+                observation.subject,
+                observation.change,
+                observation.observed_at,
+            )?;
+            let index = self.institutions.history.len();
+            self.institutions.history.push(marker);
+            Some(index)
+        } else {
+            None
+        };
         self.status.events.push(StatusEvent {
             input_id: observation.input_id.clone(),
             changed,
@@ -414,6 +593,7 @@ impl World {
             existing_split_receipts: Some(self.split_receipts.len()),
             existing_operation_receipts: Some(self.operation_receipts.len()),
             existing_lifecycle_entries: Some(self.lifecycle_journal.len()),
+            phase_history_index,
         });
         let witness =
             u64::try_from(self.status.events.len() - 1).map_err(|_| WorldError::Overflow)?;
@@ -492,7 +672,7 @@ impl World {
         Ok(())
     }
 
-    fn restore_acting_cover(
+    pub(super) fn restore_acting_cover(
         organization: &mut Organization,
         office_id: OfficeId,
         tick: Tick,

@@ -1,0 +1,750 @@
+//! Concrete adapter over the validated synchronous runtime, not a UI model.
+
+use crate::local_api::{LocalPositionRing, LocalPositionTick};
+use crate::local_map_cache::LocalMapCache;
+use crate::{
+    BackendError, BackendSnapshot, Control, LabBackend, LocalMapExport, LocalPositionsExport,
+    MetricRing, MetricSample,
+};
+use fde_environment::laboratory::LabWorld;
+use fde_environment::local_map::{LocalMap, LocalMapError};
+use fde_profiler::ProfilerConfig;
+use fde_runtime::{
+    Command, CommandPayload, ExecutionLimits, LaboratoryKind, LaboratoryOptions, LaboratorySpace,
+    Runtime, RuntimeError, Scenario, tuning,
+};
+use serde_json::json;
+use std::sync::Mutex;
+
+/// Presentation window only. Older events and causal ancestors remain intact
+/// in the runtime; the snapshot window is NOT a complete causal-history export.
+pub const MAX_RECENT_EVENTS: usize = 256;
+
+pub struct RuntimeBackend {
+    runtime: Runtime,
+    laboratory_map: Option<LabWorld>,
+    imported_map: bool,
+    /// Bounded, non-canonical ring of per-tick aggregates (D3). It is sampled
+    /// after every committed tick only; a reset clears it.
+    metrics: MetricRing,
+    /// Bounded, non-canonical ring of per-tick local anchors (D5b). It is
+    /// sampled after every committed tick only; reset and import clear it.
+    positions: LocalPositionRing,
+    /// Non-canonical cache of derived region grids. It is pure because
+    /// generation is, and it is cleared wherever the rings are cleared.
+    local_maps: Mutex<LocalMapCache>,
+}
+
+/// Stable public scenario identity. The standard identities are unchanged.
+fn scenario_id(kind: LaboratoryKind, spatial: bool) -> &'static str {
+    match (kind, spatial) {
+        (LaboratoryKind::Standard, true) => "laboratory-spatial",
+        (LaboratoryKind::Standard, false) => "laboratory",
+        (LaboratoryKind::FuelShortage, _) => "laboratory-fuel-shortage",
+        (LaboratoryKind::Fde15, _) => "laboratory-fde15",
+        (LaboratoryKind::DailyLife, _) => "laboratory-daily-life",
+    }
+}
+
+impl RuntimeBackend {
+    /// Laboratory-specific selection belongs to this host, never the core:
+    /// use the first declared market in stable facility-ID order.
+    pub fn space_for_map(map: &LabWorld) -> LaboratorySpace {
+        let market = map
+            .facilities
+            .iter()
+            .filter(|facility| facility.kind == "market")
+            .min_by(|a, b| a.id.cmp(&b.id))
+            .map(|facility| facility.region);
+        LaboratorySpace {
+            source: map.source.clone(),
+            market,
+            locations: map
+                .spawns
+                .iter()
+                .map(|spawn| (spawn.person, spawn.region))
+                .collect(),
+        }
+    }
+
+    pub fn scenario_for_map(
+        seed: u64,
+        options: LaboratoryOptions,
+        map: &LabWorld,
+    ) -> Result<Scenario, BackendError> {
+        Self::scenario_for_kind(seed, options, LaboratoryKind::Standard, map)
+    }
+
+    pub fn scenario_for_kind(
+        seed: u64,
+        options: LaboratoryOptions,
+        kind: LaboratoryKind,
+        map: &LabWorld,
+    ) -> Result<Scenario, BackendError> {
+        map.validate()
+            .map_err(|_| BackendError::new("LAB_MAP_ERROR", "Invalid laboratory map"))?;
+        if matches!(kind, LaboratoryKind::Fde15 | LaboratoryKind::DailyLife)
+            && !is_connected_fde15_map(map)
+        {
+            return Err(BackendError::new(
+                "LAB_MAP_MISMATCH",
+                "FDE-15 map must declare its generator, market and court at the fixture places",
+            ));
+        }
+        Scenario::laboratory_of_kind(kind, seed, options, Some(Self::space_for_map(map)))
+            .map_err(runtime_error)
+    }
+    /// Builds a paused real runtime from an immutable validated scenario. The
+    /// profiler remains disabled until explicitly enabled, with whole-process
+    /// readings opted in so toggling collection can produce CPU/RSS metrics.
+    pub fn new(scenario: Scenario) -> Result<Self, BackendError> {
+        Self::new_with_limits(scenario, ExecutionLimits::default())
+    }
+
+    pub fn new_with_limits(
+        scenario: Scenario,
+        limits: ExecutionLimits,
+    ) -> Result<Self, BackendError> {
+        let mut runtime = Runtime::new_with_limits(scenario, limits).map_err(runtime_error)?;
+        Self::configure_profiler(&mut runtime, false)?;
+        let laboratory_map = if runtime.scenario().laboratory
+            && (!matches!(
+                runtime.scenario().laboratory_kind,
+                LaboratoryKind::Fde15 | LaboratoryKind::DailyLife
+            ) || runtime.scenario().laboratory_space.is_some())
+            && runtime
+                .scenario()
+                .laboratory_space
+                .as_ref()
+                .is_none_or(|space| space.source == "generated.v1")
+        {
+            Some(
+                generate_map(
+                    runtime.scenario().laboratory_kind,
+                    runtime.scenario().seed,
+                    runtime.world().people().len(),
+                )
+                .map_err(|_| {
+                    BackendError::new(
+                        "LAB_MAP_ERROR",
+                        "Laboratory geometry could not be constructed",
+                    )
+                })?,
+            )
+        } else {
+            None
+        };
+        Ok(Self {
+            runtime,
+            laboratory_map,
+            imported_map: false,
+            metrics: MetricRing::default(),
+            positions: LocalPositionRing::default(),
+            local_maps: Mutex::new(LocalMapCache::new()),
+        })
+    }
+
+    fn configure_profiler(runtime: &mut Runtime, enabled: bool) -> Result<(), BackendError> {
+        runtime
+            .configure_profiler(ProfilerConfig {
+                enabled,
+                process_metrics: true,
+                ..ProfilerConfig::default()
+            })
+            .map_err(runtime_error)
+    }
+
+    /// Public classification of a typed runtime refusal for host startup paths
+    /// that build a scenario before a backend exists. Same classes the control
+    /// routes return, so a startup refusal and a reset refusal agree.
+    pub fn scenario_error(error: RuntimeError) -> BackendError {
+        runtime_error(error)
+    }
+
+    /// A poisoned cache lock means the transport faulted; it is never a domain
+    /// outcome and never invents a grid.
+    fn cache_error() -> BackendError {
+        BackendError::new("LOCAL_MAP_ERROR", "The local map cache is unavailable")
+    }
+
+    /// Reset and import start a new epoch: the non-canonical series and the
+    /// grids derived from the previous geometry are dropped together.
+    fn clear_derived_state(&mut self) -> Result<(), BackendError> {
+        self.metrics.clear();
+        self.positions.clear();
+        self.local_maps
+            .get_mut()
+            .map_err(|_| Self::cache_error())?
+            .clear();
+        Ok(())
+    }
+
+    /// A reset must not remove a person an authored map still places.
+    fn check_authored_people(&self, count: usize) -> Result<(), BackendError> {
+        if !self.imported_map {
+            return Ok(());
+        }
+        let last_id = u64::try_from(count).map_err(|_| runtime_error(RuntimeError::Overflow))?;
+        if self
+            .laboratory_map
+            .as_ref()
+            .is_some_and(|map| map.spawns.iter().any(|spawn| spawn.person.0 > last_id))
+        {
+            return Err(BackendError::new(
+                "LAB_MAP_UNKNOWN_PERSON",
+                "Reset population would remove an authored map person",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Attach authored geometry without treating its spawns as observations.
+    pub fn with_lab_world(mut self, map: LabWorld) -> Result<Self, BackendError> {
+        map.validate()
+            .map_err(|_| BackendError::new("LAB_MAP_ERROR", "Invalid laboratory map"))?;
+        if map
+            .spawns
+            .iter()
+            .any(|spawn| !self.runtime.world().people().contains_key(&spawn.person))
+        {
+            return Err(BackendError::new(
+                "LAB_MAP_UNKNOWN_PERSON",
+                "Map spawn refers to an unknown World person",
+            ));
+        }
+        if matches!(
+            self.runtime.scenario().laboratory_kind,
+            LaboratoryKind::Fde15 | LaboratoryKind::DailyLife
+        ) && (!is_connected_fde15_map(&map)
+            || self.runtime.scenario().laboratory_space.as_ref()
+                != Some(&Self::space_for_map(&map)))
+        {
+            return Err(BackendError::new(
+                "LAB_MAP_MISMATCH",
+                "FDE-15 map does not match its runtime logical places and facility identities",
+            ));
+        }
+        self.imported_map = map.source == "tiled-json.v1";
+        self.laboratory_map = Some(map);
+        // An authored map can change every derived tile: the previous epoch's
+        // anchors and cached grids are not valid for the new geometry.
+        self.positions.clear();
+        self.local_maps
+            .get_mut()
+            .map_err(|_| Self::cache_error())?
+            .clear();
+        Ok(self)
+    }
+}
+
+fn generate_map(
+    kind: LaboratoryKind,
+    seed: u64,
+    population: usize,
+) -> Result<LabWorld, fde_environment::laboratory::LabWorldError> {
+    if matches!(kind, LaboratoryKind::Fde15 | LaboratoryKind::DailyLife) {
+        LabWorld::generate_fde15(seed, population)
+    } else {
+        LabWorld::generate(seed, population)
+    }
+}
+
+fn is_connected_fde15_map(map: &LabWorld) -> bool {
+    map.width == 24
+        && map.height == 24
+        && map.quadrant_size == 32
+        && map.facilities.len() == 3
+        && map.facilities.iter().any(|facility| {
+            facility.id == "generator-directorate"
+                && facility.kind == "generator"
+                && facility.region.0 == 1
+                && (facility.x, facility.y) == (8, 8)
+        })
+        && map.facilities.iter().any(|facility| {
+            facility.id == "market-cooperative"
+                && facility.kind == "market"
+                && facility.region.0 == 2
+                && (facility.x, facility.y) == (16, 16)
+        })
+        && map.facilities.iter().any(|facility| {
+            facility.id == "district-court"
+                && facility.kind == "court"
+                && facility.region.0 == 3
+                && (facility.x, facility.y) == (24, 24)
+        })
+        && map.spawns.iter().all(|spawn| {
+            spawn.region.0
+                == match spawn.person.0 {
+                    1 | 2 => 1,
+                    4 => 3,
+                    _ => 2,
+                }
+        })
+}
+
+impl LabBackend for RuntimeBackend {
+    fn snapshot(&self) -> Result<BackendSnapshot, BackendError> {
+        let runtime = &self.runtime;
+        // Presentation-only calendar: validated once here, derived from the
+        // canonical tick. It is never stored in canonical state and never
+        // enters the state hash, the event log or a replay document.
+        let calendar = crate::calendar::LabCalendar::default();
+        calendar.validate().map_err(|_| {
+            BackendError::new(
+                "INVALID_CALENDAR",
+                "Laboratory calendar configuration was rejected",
+            )
+        })?;
+        let clock = calendar.clock(runtime.world().tick().get()).map_err(|_| {
+            BackendError::new(
+                "INVALID_CALENDAR",
+                "The current tick cannot be expressed by the laboratory calendar",
+            )
+        })?;
+        let events = runtime.events();
+        let omitted = events.len().saturating_sub(MAX_RECENT_EVENTS);
+        let events = events[omitted..]
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| serialization_error())?;
+        Ok(BackendSnapshot {
+            tick: runtime.world().tick().get(),
+            state_hash: runtime.state_hash().map_err(runtime_error)?,
+            seed: runtime.scenario().seed,
+            running: runtime.is_running(),
+            speed_ticks_per_second: runtime.speed(),
+            scenario: json!({
+                "id":scenario_id(runtime.scenario().laboratory_kind, runtime.scenario().laboratory_space.is_some()), "title":"FDE Simulation Lab",
+                // Reset/save identity. It advances once per accepted reset,
+                // including a kind switch, and is not part of the state hash.
+                "epoch":runtime.epoch(),
+                // Validated, versioned presentation calendar and the clock for
+                // this tick. Excluded from canonical state and the state hash.
+                "calendar":calendar,
+                "clock":clock,
+                "assumptions":runtime.scenario().assumptions,
+                "population":runtime.world().people().len(),
+                "map":self.laboratory_map.as_ref().map(LabWorld::snapshot_view),
+                "map_authority":if runtime.scenario().laboratory_space.is_some() { "synthetic-logical-locations" } else { "geometry-only" },
+                "event_window":{"limit":MAX_RECENT_EVENTS,"total":runtime.events().len(),"omitted":omitted,"complete_causal_history":false}
+            }),
+            world: serde_json::to_value(runtime.world()).map_err(|_| serialization_error())?,
+            events,
+            profiler: runtime.profile_snapshot(),
+            tuning: tuning::describe(runtime),
+        })
+    }
+    fn apply_control(&mut self, control: Control) -> Result<(), BackendError> {
+        match control {
+            Control::Start => self.runtime.resume(),
+            Control::Pause => self.runtime.pause(),
+            Control::Step { ticks } => {
+                if !(1..=100).contains(&ticks) {
+                    return Err(BackendError::new(
+                        "INVALID_STEP",
+                        "Step count must be an integer in 1..=100",
+                    ));
+                }
+                if self.runtime.is_running() {
+                    return Err(BackendError::new(
+                        "SIMULATION_RUNNING",
+                        "Pause before stepping",
+                    ));
+                }
+                // One sample per committed tick carries both the metric ring's
+                // aggregates and the local anchor ring's positions; the World is
+                // never cloned. Nothing is committed to either ring until the
+                // whole batch succeeds.
+                let Self {
+                    runtime,
+                    metrics,
+                    positions,
+                    laboratory_map,
+                    local_maps,
+                    ..
+                } = self;
+                let cache = local_maps.get_mut().map_err(|_| Self::cache_error())?;
+                let mut previous = positions.last().cloned();
+                let (_, samples) = runtime
+                    .step_n_atomic_sampled(ticks, |world| {
+                        let metric = MetricSample::from_world(world);
+                        let position = laboratory_map.as_ref().map(|map| {
+                            LocalPositionTick::from_world(world, map, cache, previous.as_ref())
+                        });
+                        previous = position.clone();
+                        (metric, position)
+                    })
+                    .map_err(runtime_error)?;
+                for (metric, position) in samples {
+                    metrics.push(metric);
+                    if let Some(position) = position {
+                        positions.push(position);
+                    }
+                }
+            }
+            Control::Command {
+                command_id,
+                payload,
+            } => {
+                // Accepted now, applied and audited by the runtime at the next
+                // step. Enqueue is atomic: a rejection mutates nothing.
+                let command = Command::new(&command_id, &self.runtime, *payload);
+                self.runtime.enqueue(command).map_err(runtime_error)?;
+            }
+            Control::Tuning {
+                command_id,
+                revision,
+                changes,
+            } => {
+                // The transport carries no tuning policy. The next revision is
+                // checked optimistically here and again by the runtime when the
+                // command is applied. Named changes are resolved by the runtime
+                // module, then the exact `NeedConfig::validate` the runtime
+                // uses admits or refuses the candidate before anything is
+                // enqueued.
+                let expected = self
+                    .runtime
+                    .needs_revision()
+                    .checked_add(1)
+                    .ok_or_else(|| runtime_error(RuntimeError::Overflow))?;
+                if revision != expected {
+                    return Err(BackendError::new(
+                        "TUNING_REVISION_CONFLICT",
+                        "Tuning revision changed; fetch a fresh snapshot",
+                    ));
+                }
+                let mut needs = self.runtime.config().needs.clone();
+                for (name, value) in &changes {
+                    tuning::apply_change(&mut needs, name, *value).map_err(tuning_error)?;
+                }
+                needs.validate().map_err(|_| {
+                    BackendError::new(
+                        "RUNTIME_INVALID_CONFIG",
+                        "Runtime configuration was rejected",
+                    )
+                })?;
+                let command = Command::new(
+                    &command_id,
+                    &self.runtime,
+                    CommandPayload::SetNeeds {
+                        revision,
+                        config: needs,
+                    },
+                );
+                self.runtime.enqueue(command).map_err(runtime_error)?;
+            }
+            Control::Reset {
+                seed,
+                population,
+                kind,
+            } => {
+                let count = population.unwrap_or(self.runtime.scenario().world.people().len());
+                if !self.runtime.scenario().laboratory {
+                    // A custom scenario is never replaced by a built-in fixture.
+                    if population.is_some()
+                        || kind.is_some_and(|kind| kind != self.runtime.scenario().laboratory_kind)
+                    {
+                        return Err(runtime_error(RuntimeError::InvalidScenario));
+                    }
+                    self.runtime.reset(u64::from(seed)).map_err(runtime_error)?;
+                    self.laboratory_map = if self.imported_map {
+                        self.laboratory_map.clone()
+                    } else {
+                        None
+                    };
+                    // A reset starts a new epoch: the series it recorded for the
+                    // previous one is cleared, never carried across. The anchor
+                    // ring and the cached grids are cleared with it.
+                    self.clear_derived_state()?;
+                    return Ok(());
+                }
+                self.runtime
+                    .validate_laboratory_population(count)
+                    .map_err(runtime_error)?;
+                self.check_authored_people(count)?;
+                let target = kind.unwrap_or(self.runtime.scenario().laboratory_kind);
+                // Prepare the addon before the reset: failure cannot half-apply a
+                // control.
+                let map = if self.imported_map {
+                    self.laboratory_map.clone()
+                } else {
+                    Some(generate_map(target, u64::from(seed), count).map_err(|_| {
+                        BackendError::new(
+                            "LAB_MAP_ERROR",
+                            "Laboratory geometry could not be constructed",
+                        )
+                    })?)
+                };
+                // The connected FDE-15 form is only meaningful when its map
+                // declares the three faction facilities at the fixture's
+                // logical places; refuse a mismatched map before any reset.
+                if matches!(target, LaboratoryKind::Fde15 | LaboratoryKind::DailyLife) {
+                    let map = map.as_ref().ok_or_else(|| {
+                        BackendError::new(
+                            "LAB_MAP_MISMATCH",
+                            "Connected FDE-15 needs its declared map",
+                        )
+                    })?;
+                    if !is_connected_fde15_map(map) {
+                        return Err(BackendError::new(
+                            "LAB_MAP_MISMATCH",
+                            "FDE-15 map must declare its generator, market and court at the fixture places",
+                        ));
+                    }
+                }
+                // A spatial laboratory keeps its host space and a logical-only
+                // one stays logical-only, except that the connected FDE-15 kind
+                // is spatial by definition: switching to it always derives the
+                // space from the same map that will be displayed. The runtime,
+                // not this host, validates the selected kind's own place rules,
+                // and it owns the epoch, the profiler window and the limits.
+                let space = if matches!(target, LaboratoryKind::Fde15 | LaboratoryKind::DailyLife)
+                    || self.runtime.scenario().laboratory_space.is_some()
+                {
+                    Some(Self::space_for_map(map.as_ref().ok_or_else(|| {
+                        BackendError::new(
+                            "LAB_MAP_ERROR",
+                            "Spatial laboratory needs its declared map",
+                        )
+                    })?))
+                } else {
+                    None
+                };
+                if target == self.runtime.scenario().laboratory_kind {
+                    // A same-kind reset keeps its exact previous behaviour.
+                    match (population, space) {
+                        (Some(population), Some(space)) => self
+                            .runtime
+                            .reset_laboratory_with_space(u64::from(seed), population, space),
+                        (Some(population), None) => {
+                            self.runtime.reset_laboratory(u64::from(seed), population)
+                        }
+                        (None, Some(space)) => {
+                            self.runtime
+                                .reset_laboratory_with_space(u64::from(seed), count, space)
+                        }
+                        (None, None) => self.runtime.reset(u64::from(seed)),
+                    }
+                    .map_err(runtime_error)?;
+                } else {
+                    // The runtime owns the kind swap so the epoch continues
+                    // instead of restarting in a fresh Runtime.
+                    self.runtime
+                        .reset_laboratory_kind(target, u64::from(seed), count, space)
+                        .map_err(runtime_error)?;
+                }
+                self.laboratory_map = map;
+                // Same elapsed time, new epoch: the retained series restarts.
+                self.clear_derived_state()?;
+            }
+            Control::Speed { ticks_per_second } => {
+                if !(1..=20).contains(&ticks_per_second) {
+                    return Err(BackendError::new(
+                        "INVALID_SPEED",
+                        "Speed must be an integer in 1..=20",
+                    ));
+                }
+                self.runtime
+                    .set_speed(ticks_per_second)
+                    .map_err(runtime_error)?;
+            }
+            Control::Profiler { enabled } => {
+                self.runtime.set_profiler_enabled(enabled);
+            }
+            Control::ProfilerReset => self.runtime.reset_profiler(),
+        }
+        Ok(())
+    }
+    fn pump(&mut self) -> Result<bool, BackendError> {
+        let Self {
+            runtime,
+            metrics,
+            positions,
+            laboratory_map,
+            local_maps,
+            ..
+        } = self;
+        let cache = local_maps.get_mut().map_err(|_| Self::cache_error())?;
+        let mut previous = positions.last().cloned();
+        runtime
+            .pump_tick_observed(&mut |world| {
+                metrics.push(MetricSample::from_world(world));
+                if let Some(map) = laboratory_map.as_ref() {
+                    let sample =
+                        LocalPositionTick::from_world(world, map, cache, previous.as_ref());
+                    previous = Some(sample.clone());
+                    positions.push(sample);
+                }
+            })
+            .map(|result| result.is_some())
+            .map_err(runtime_error)
+    }
+    /// Read-only export of the runtime's retained causal log (D1). The runtime
+    /// keeps every event; the snapshot window is only the newest 256.
+    fn event_log(&self) -> Option<crate::EventLog<'_>> {
+        Some(crate::EventLog {
+            tick: self.runtime.world().tick().get(),
+            events: self.runtime.events(),
+        })
+    }
+    /// Read-only export of the bounded per-tick aggregate ring (D3).
+    fn metric_log(&self) -> Option<crate::MetricLog<'_>> {
+        Some(crate::MetricLog {
+            tick: self.runtime.world().tick().get(),
+            samples: self.metrics.samples(),
+        })
+    }
+    /// Read-only derived local grid (D5a). The world map is the authority: a
+    /// backend with no laboratory geometry answers `None` (501), and a region
+    /// outside that map is a typed `REGION_NOT_FOUND` (404). Derivation is pure
+    /// and validation runs before the grid leaves the backend.
+    fn local_map(&self, region: u64) -> Result<Option<LocalMapExport>, BackendError> {
+        let Some(map) = self.laboratory_map.as_ref() else {
+            return Ok(None);
+        };
+        let count = u64::from(map.width) * u64::from(map.height);
+        if region == 0 || region > count {
+            return Err(BackendError::new(
+                "REGION_NOT_FOUND",
+                "The laboratory map records no such region",
+            ));
+        }
+        let local = {
+            let mut cache = self.local_maps.lock().map_err(|_| Self::cache_error())?;
+            cache.get(region, |region| LocalMap::generate(map, region))
+        }
+        .map_err(|error| match error {
+            // A declared quadrant beyond the local tile budget is a capability
+            // this backend lacks (501), not a malformed request.
+            LocalMapError::Unsupported => BackendError::new(
+                "LOCAL_MAP_UNAVAILABLE",
+                "The declared quadrant exceeds the local tile budget",
+            ),
+            _ => BackendError::new(
+                "LOCAL_MAP_ERROR",
+                "Local tile geometry could not be derived from the laboratory map",
+            ),
+        })?;
+        local.validate(map).map_err(|_| {
+            BackendError::new(
+                "LOCAL_MAP_ERROR",
+                "Derived local tile geometry failed validation",
+            )
+        })?;
+        Ok(Some(LocalMapExport {
+            epoch: self.runtime.epoch(),
+            local_map: (*local).clone(),
+        }))
+    }
+    /// Read-only derived local anchors and presentation paths (D5b). The world
+    /// map is the authority: no laboratory geometry answers `None` (501), a
+    /// region outside that map is `404`, and a declared quadrant beyond the
+    /// local tile budget is `501`. A tick outside the ring is `Some` with
+    /// `positions: None`, never an invented empty list.
+    fn local_positions(
+        &self,
+        region: u64,
+        tick: Option<u64>,
+    ) -> Result<Option<LocalPositionsExport>, BackendError> {
+        let Some(map) = self.laboratory_map.as_ref() else {
+            return Ok(None);
+        };
+        let count = u64::from(map.width) * u64::from(map.height);
+        if region == 0 || region > count {
+            return Err(BackendError::new(
+                "REGION_NOT_FOUND",
+                "The laboratory map records no such region",
+            ));
+        }
+        // Validate that this region's grid is derivable for the same reason the
+        // D5a route does: an unsupported quadrant is a missing capability (501).
+        // A cached grid is reused; a hit is identical to a regeneration.
+        {
+            let mut cache = self.local_maps.lock().map_err(|_| Self::cache_error())?;
+            cache
+                .get(region, |region| LocalMap::generate(map, region))
+                .map_err(|error| match error {
+                    LocalMapError::Unsupported => BackendError::new(
+                        "LOCAL_MAP_UNAVAILABLE",
+                        "The declared quadrant exceeds the local tile budget",
+                    ),
+                    _ => BackendError::new(
+                        "LOCAL_POSITION_ERROR",
+                        "Local positions could not be derived from the laboratory map",
+                    ),
+                })?;
+        }
+        let tick = tick.unwrap_or(self.runtime.world().tick().get());
+        let retained = self.positions.retained();
+        let positions = self
+            .positions
+            .sample(tick)
+            .map(|sample| sample.region_view(region));
+        Ok(Some(LocalPositionsExport {
+            epoch: self.runtime.epoch(),
+            tick,
+            retained,
+            positions,
+        }))
+    }
+}
+
+fn serialization_error() -> BackendError {
+    BackendError::new(
+        "RUNTIME_SERIALIZATION",
+        "Runtime export could not be serialized",
+    )
+}
+fn tuning_error(error: tuning::TuningError) -> BackendError {
+    let (code, message) = match error {
+        tuning::TuningError::UnknownParameter => {
+            ("TUNING_UNKNOWN_PARAMETER", "Unknown tuning parameter")
+        }
+        tuning::TuningError::OutOfRange => (
+            "TUNING_OUT_OF_RANGE",
+            "Tuning value is outside its advertised range",
+        ),
+    };
+    BackendError::new(code, message)
+}
+fn runtime_error(error: RuntimeError) -> BackendError {
+    // Public classes only. In particular do not expose Debug/Display strings
+    // from nested World errors or serialization diagnostics over HTTP.
+    let (code, message) = match error {
+        RuntimeError::InvalidConfig => (
+            "RUNTIME_INVALID_CONFIG",
+            "Runtime configuration was rejected",
+        ),
+        RuntimeError::InvalidScenario => {
+            ("RUNTIME_INVALID_SCENARIO", "Runtime scenario was rejected")
+        }
+        RuntimeError::InvalidCommand => ("RUNTIME_INVALID_COMMAND", "Runtime command was rejected"),
+        RuntimeError::VersionConflict => ("RUNTIME_VERSION_CONFLICT", "Runtime version changed"),
+        RuntimeError::CommandIdConflict => (
+            "RUNTIME_COMMAND_ID_CONFLICT",
+            "Runtime command identity conflicts",
+        ),
+        RuntimeError::LimitExceeded => (
+            "RUNTIME_LIMIT_EXCEEDED",
+            "A configured runtime retention or execution limit was reached",
+        ),
+        RuntimeError::BudgetTooSmall { .. } => (
+            "RUNTIME_BUDGET_TOO_SMALL",
+            "The requested event budget cannot hold one tick of this scenario",
+        ),
+        RuntimeError::Overflow => (
+            "RUNTIME_OVERFLOW",
+            "Runtime checked arithmetic limit was reached",
+        ),
+        RuntimeError::InvalidSnapshot => {
+            ("RUNTIME_INVALID_SNAPSHOT", "Runtime snapshot was rejected")
+        }
+        RuntimeError::Serialization(_) => return serialization_error(),
+        RuntimeError::World(_) => (
+            "RUNTIME_DOMAIN_REJECTED",
+            "Runtime rejected a domain operation",
+        ),
+    };
+    BackendError::new(code, message)
+}

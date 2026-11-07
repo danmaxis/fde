@@ -480,7 +480,22 @@ fn internal_only_is_denied_with_recorded_cause() {
     assert!(receipt.old_owners.is_empty());
     assert!(receipt.moved_resources.is_empty());
     assert!(!world.institutions().organizations.contains_key(&TARGET));
-    assert_eq!(world.institutions(), before.institutions());
+    // Recorded Denied returns Ok with a receipt and one audit entry; rejected
+    // commands above still require the entire World to remain unchanged.
+    let marker = format!(
+        "world_split_phase:{}:{}:{}:{}:{}",
+        receipt.sequence,
+        receipt.lifecycle_sequence,
+        receipt.request.source.0,
+        receipt.request.target.0,
+        receipt.request.tick.get()
+    );
+    let mut expected_history = before.institutions().history.clone();
+    expected_history.push(marker.clone());
+    assert_eq!(world.institutions().history, expected_history);
+    let mut institutions_without_audit = world.institutions().clone();
+    assert_eq!(institutions_without_audit.history.pop(), Some(marker));
+    assert_eq!(&institutions_without_audit, before.institutions());
     assert_eq!(world.economy(), before.economy());
     assert_eq!(world.people(), before.people());
     assert_eq!(world.justice(), before.justice());

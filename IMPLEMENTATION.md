@@ -16,9 +16,37 @@ Core and environment addon remain separate. External authority and world-specifi
 | 11 | ACCEPTED | Coordinator verification: 7 tests, fmt, clippy and core-only transitive boundary audit passed |
 | 12 | ACCEPTED | Coordinator verification: 33 workspace tests, fmt, clippy, core-only tests and boundary audit passed |
 | 13 | ACCEPTED | Coordinator: 48 workspace tests, fmt/clippy/core-only/boundary audit passed; 12 semantic addon tests |
-| 08 | RUNNING | Executable full-domain behavior; conservation; appointment/legal history; serialization |
-| 07 | BLOCKED | Ordered tick pipeline; causal trace; idempotent commands/observations; snapshots/replay; CLI/config controls |
+| 08 | ACCEPTED | Coordinator: final workspace/core-only debug checks, strict Clippy/formatting and dependency audit; 877 release core tests; bounded departure/social reviews and requirement/evidence reconciliation. See `docs/progress/g08-ledger.md`. |
+| 07 | RUNNING | Ordered tick pipeline; causal trace; idempotent commands/observations; snapshots/replay; CLI/config controls; optional profiler. See `docs/progress/g07-ledger.md`. |
 | 17 | BLOCKED | Fake adapter recovery; portability; adversarial tests; independent review; coordinator test run |
+| simul-tick | PLANNED (after 17) | Versioned pipeline-v2, simultaneous moves with deterministic arbitration; v1 replay unchanged; thread-count and evaluation-order invariance. See `docs/decisions/0003-simul-tick.md`. |
+| unsealed-mode | PLANNED (after roadmap end, FDE-17 §4 M8) | Non-canonical exploratory runner outside core; provenance-labeled, refused by canonical loaders/replay/adapters. See `docs/decisions/0004-unsealed-mode.md`. |
+
+## G07 simulation profiler scope (user requested)
+
+The simulation/viewer adaptation includes an optional profiler, disabled by
+default and switchable on/off through runtime configuration and the simulation
+UI. This is planned G07 work, not implemented functionality.
+
+- Measure whole-tick and per-phase/subsystem elapsed time, call counts and
+  processed work (NPC decisions, commands, events, production, logistics,
+  governance and legal processing). Report totals, averages, percentiles and
+  peaks with explicit units and sampling windows.
+- Monitor process CPU and memory where supported; distinguish wall duration
+  from CPU time. Attribute allocations or memory to subsystems only where
+  instrumentation can actually measure them. Show unavailable metrics as
+  unavailable, never as zero or invented per-phase attribution.
+- Separate engine/simulation, snapshot/serialization/transport and viewer
+  rendering measurements so UI overhead is not mistaken for domain cost.
+- Provide a profiler panel with subsystem breakdown and tick history, bounded
+  retention, reset and optional diagnostic export. Collection overhead must be
+  bounded and measured; disabled mode bypasses timers and sample allocation.
+- Keep wall clocks, OS counters, profiling buffers and exports outside
+  canonical state, domain events, saves and simulation hashes. No required
+  profiling dependency, filesystem or OS API enters the pure core.
+- Acceptance includes identical ordered-input events/state hashes with
+  profiling off and on, safe runtime toggling, bounded buffers, honest
+  unsupported-metric reporting and disabled/enabled overhead characterization.
 
 ## Task protocol
 

@@ -343,9 +343,13 @@ impl Organization {
                 !self
                     .members
                     .iter()
-                    .any(|m| m.person == *person && m.left.is_none())
+                    .any(|m| m.person == *person && (self.dissolved || m.left.is_none()))
             }) {
-                return Err("board share holder is not an active member".into());
+                return Err(if self.dissolved {
+                    "historical board share holder has no membership tenure".into()
+                } else {
+                    "board share holder is not an active member".into()
+                });
             }
         }
         for pair in self.members.windows(2) {
@@ -742,6 +746,45 @@ impl Organization {
         t: Tick,
         e: &[Eligibility],
     ) -> Result<Option<PersonId>, String> {
+        self.succession_with_reason(id, dead, AssignmentEndReason::Death, t, e)
+    }
+
+    /// End one active titular assignment with an explicit reason and apply the
+    /// established single-successor selection, tenure, history and vacancy
+    /// behavior.
+    ///
+    /// Only `Death` and `Departure` are terminal causes handled here. Guilt,
+    /// innocence, appeal restoration and temporary-service endings have their
+    /// own legal paths and are rejected before any mutation.
+    ///
+    /// This primitive ends only the named titular row in one office. It does not
+    /// clear formal membership, retire `acting` cover, choose co-holder or
+    /// temporary-cover priority, change office cardinality, or touch other
+    /// organizations. The caller prepares coverage and composes those decisions.
+    ///
+    /// Existing precondition inherited from `succession` and kept unchanged: the
+    /// candidate filter consults `titular` rows only, so it will not skip a
+    /// person who already holds an active `acting` row in this same office.
+    /// Selecting such a person produces duplicate active titular/acting service
+    /// that `Organization::validate` rejects. Callers must retire or exclude
+    /// active cover for a person before offering them in `e`; the death World
+    /// path already ends cover before calling. This primitive does not validate
+    /// the resulting organization; callers requiring rollback must compose it
+    /// inside a validating transaction.
+    pub fn succession_with_reason(
+        &mut self,
+        id: OfficeId,
+        vacating: PersonId,
+        reason: AssignmentEndReason,
+        t: Tick,
+        e: &[Eligibility],
+    ) -> Result<Option<PersonId>, String> {
+        if !matches!(
+            reason,
+            AssignmentEndReason::Death | AssignmentEndReason::Departure
+        ) {
+            return Err("unsupported succession end reason".into());
+        }
         let o = self
             .offices
             .iter_mut()
@@ -750,13 +793,13 @@ impl Organization {
         if !o
             .titular
             .iter()
-            .any(|a| a.person == dead && a.end.is_none())
+            .any(|a| a.person == vacating && a.end.is_none())
         {
             return Err("person is not an active office holder".into());
         }
         if o.titular
             .iter()
-            .any(|a| a.person == dead && a.end.is_none() && t < a.start)
+            .any(|a| a.person == vacating && a.end.is_none() && t < a.start)
         {
             return Err("succession predates titular assignment".into());
         }
@@ -764,7 +807,7 @@ impl Organization {
         let candidate = e
             .iter()
             .filter(|x| {
-                x.person != dead
+                x.person != vacating
                     && x.can_hold(self.id, &skills)
                     && self
                         .members
@@ -780,9 +823,9 @@ impl Organization {
             .find(|o| o.id == id)
             .expect("validated office");
         for a in &mut o.titular {
-            if a.person == dead && a.end.is_none() {
+            if a.person == vacating && a.end.is_none() {
                 a.end = Some(t);
-                a.end_reason = Some(AssignmentEndReason::Death);
+                a.end_reason = Some(reason);
                 o.history.push(a.clone())
             }
         }

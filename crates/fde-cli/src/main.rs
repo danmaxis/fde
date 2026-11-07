@@ -1,0 +1,483 @@
+//! Headless entry point for deterministic simulation and diagnostic profiling.
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    fs::{File, OpenOptions},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+
+use fde_profiler::ProfilerConfig;
+use fde_runtime::{
+    ExecutionLimits, InputRecord, LaboratoryKind, LaboratoryOptions, LaboratorySpace, Runtime,
+    Scenario,
+};
+use fde_types::{LocationId, PersonId, Tick};
+use serde::{Deserialize, Serialize};
+
+const MAX_INPUT_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_TICKS: u32 = 240;
+const HELP: &str = "fde-cli — deterministic headless simulation
+
+Usage:
+  fde-cli run [--seed <u32>] [--ticks <0..240>] [OPTIONS]
+  fde-cli resume --snapshot <path> [--ticks <0..240>] [OPTIONS]
+  fde-cli replay --input-log <path> [OPTIONS]
+  fde-cli --help
+
+Defaults: seed 42011; ticks 1. Each run/resume batch is at most 240 ticks.
+Replay targets obey the scenario's validated runtime tick limit (at most 10000).
+Options:
+  --population <N>          Positive laboratory population (run only; default 30)
+  --spatial                 Host-declared initial logical locations (run only)
+  --laboratory-kind <KIND>  standard|fuel_shortage|fde15|daily_life (run only; default
+                            standard; supports --spatial)
+  --max-people <N>          Optional host population ceiling; no default ceiling
+  --max-actors <N>          Optional host automated-actor ceiling
+  --profile                 Export noncanonical runtime diagnostics on stdout
+  --process-metrics         Opt-in OS metrics; requires --profile
+  --save <path>             Export a validated canonical snapshot
+  --export-input-log <path> Export versioned scenario, epoch, actual inputs,
+                            target tick and SHA256 (not an explanatory event log)
+  --help                    Show this help (alone or after a command)
+
+Input files are bounded to 128 MiB before parsing. Output files are created
+exclusively and never overwritten. Multiple file exports are not filesystem-
+atomic: if a later write fails, earlier files may remain; no success is printed.
+Profiling is disabled by default and never enters saves, input logs or hashes.
+Resume/replay validation is unprofiled; replay diagnostics have no tick samples.
+No production, dispatch or other scheduling policy is added by this wrapper.
+";
+
+#[derive(Debug)]
+enum CliError {
+    Usage(String),
+    Input(String),
+    InputTooLarge,
+    Validation(String),
+    Runtime(String),
+    Output(String),
+}
+impl std::fmt::Display for CliError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Usage(s) => write!(f, "usage: {s}\n{HELP}"),
+            Self::Input(s) => write!(f, "input: {s}"),
+            Self::InputTooLarge => write!(f, "input_too_large: maximum input is 128 MiB"),
+            Self::Validation(s) => write!(f, "validation: {s}"),
+            Self::Runtime(s) => write!(f, "runtime: {s}"),
+            Self::Output(s) => write!(f, "output: {s}"),
+        }
+    }
+}
+
+enum Source {
+    Run(u32),
+    Resume(PathBuf),
+    Replay(PathBuf),
+}
+struct Options {
+    source: Source,
+    population: usize,
+    spatial: bool,
+    kind: LaboratoryKind,
+    limits: ExecutionLimits,
+    ticks: u32,
+    profile: bool,
+    process_metrics: bool,
+    save: Option<PathBuf>,
+    export: Option<PathBuf>,
+}
+
+/// Versioned replay input, deliberately separate from both snapshots and events.
+/// Scenario carries its versioned configuration and seed; schema v1 selects
+/// the current runtime pipeline/seed-strategy contract.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReplayLog {
+    schema_version: u32,
+    scenario: Scenario,
+    epoch: u64,
+    inputs: Vec<InputRecord>,
+    tick: u64,
+    state_hash: String,
+}
+
+fn usage(message: &str) -> CliError {
+    CliError::Usage(message.into())
+}
+fn number(value: &OsString, name: &str) -> Result<u32, CliError> {
+    let text = value
+        .to_str()
+        .ok_or_else(|| usage("numeric arguments must be UTF-8"))?;
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(usage(&format!("{name} must be an unsigned integer")));
+    }
+    text.parse()
+        .map_err(|_| usage(&format!("{name} exceeds u32")))
+}
+fn parse(args: Vec<OsString>) -> Result<Option<Options>, CliError> {
+    if args == [OsString::from("--help")] {
+        return Ok(None);
+    }
+    let command = args
+        .first()
+        .and_then(|v| v.to_str())
+        .ok_or_else(|| usage("expected a command"))?;
+    if !matches!(command, "run" | "resume" | "replay") {
+        return Err(usage("unknown command"));
+    }
+    if args.len() == 2 && args[1] == "--help" {
+        return Ok(None);
+    }
+    let mut flags = BTreeMap::new();
+    let mut iter = args[1..].iter();
+    while let Some(flag) = iter.next() {
+        let flag = flag.to_str().ok_or_else(|| usage("flags must be UTF-8"))?;
+        let takes_value = match flag {
+            "--spatial" if command == "run" => false,
+            "--laboratory-kind" if command == "run" => true,
+            "--profile" | "--process-metrics" => false,
+            "--save" | "--export-input-log" => true,
+            "--max-people" | "--max-actors" => true,
+            "--seed" if command == "run" => true,
+            "--population" if command == "run" => true,
+            "--ticks" if command != "replay" => true,
+            "--snapshot" if command == "resume" => true,
+            "--input-log" if command == "replay" => true,
+            _ => return Err(usage(&format!("unknown or inapplicable flag: {flag}"))),
+        };
+        if flags.contains_key(flag) {
+            return Err(usage(&format!("duplicate flag: {flag}")));
+        }
+        let value = if takes_value {
+            let value = iter
+                .next()
+                .ok_or_else(|| usage(&format!("missing value: {flag}")))?;
+            if value.is_empty() || value.to_string_lossy().starts_with("--") {
+                return Err(usage(&format!("missing value: {flag}")));
+            }
+            value.clone()
+        } else {
+            OsString::new()
+        };
+        flags.insert(flag.to_owned(), value);
+    }
+    let profile = flags.contains_key("--profile");
+    let process_metrics = flags.contains_key("--process-metrics");
+    if process_metrics && !profile {
+        return Err(usage("--process-metrics requires --profile"));
+    }
+    let ticks = flags
+        .get("--ticks")
+        .map(|v| number(v, "ticks"))
+        .transpose()?
+        .unwrap_or(1);
+    if ticks > MAX_TICKS {
+        return Err(usage("ticks must be in 0..240"));
+    }
+    let required_path = |flag: &str| {
+        flags
+            .get(flag)
+            .map(PathBuf::from)
+            .ok_or_else(|| usage(&format!("required flag: {flag}")))
+    };
+    let source = match command {
+        "run" => Source::Run(
+            flags
+                .get("--seed")
+                .map(|v| number(v, "seed"))
+                .transpose()?
+                .unwrap_or(42011),
+        ),
+        "resume" => Source::Resume(required_path("--snapshot")?),
+        "replay" => Source::Replay(required_path("--input-log")?),
+        _ => return Err(usage("unknown command")),
+    };
+    let population = flags
+        .get("--population")
+        .map(|value| {
+            let text = value
+                .to_str()
+                .ok_or_else(|| usage("population must be UTF-8"))?;
+            if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(usage("population must be a positive integer"));
+            }
+            text.parse::<usize>()
+                .ok()
+                .filter(|n| *n > 0)
+                .ok_or_else(|| usage("population must be a positive integer fitting usize"))
+        })
+        .transpose()?
+        .unwrap_or(30);
+    let kind = match flags
+        .get("--laboratory-kind")
+        .map(|value| value.to_str())
+        .unwrap_or(Some("standard"))
+    {
+        Some("standard") => LaboratoryKind::Standard,
+        Some("fuel_shortage") => LaboratoryKind::FuelShortage,
+        Some("fde15") => LaboratoryKind::Fde15,
+        Some("daily_life") => LaboratoryKind::DailyLife,
+        _ => {
+            return Err(usage(
+                "--laboratory-kind must be standard, fuel_shortage, fde15 or daily_life",
+            ));
+        }
+    };
+    let save = flags.get("--save").map(PathBuf::from);
+    let ceiling = |flag: &str| {
+        flags
+            .get(flag)
+            .map(|value| {
+                value
+                    .to_str()
+                    .filter(|text| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()))
+                    .and_then(|text| text.parse::<usize>().ok())
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| {
+                        usage(&format!("{flag} must be a positive integer fitting usize"))
+                    })
+            })
+            .transpose()
+    };
+    let limits = ExecutionLimits {
+        max_people: ceiling("--max-people")?,
+        max_automated_actors: ceiling("--max-actors")?,
+    };
+    let export = flags.get("--export-input-log").map(PathBuf::from);
+    if save.is_some() && save == export {
+        return Err(usage("output paths must be distinct"));
+    }
+    Ok(Some(Options {
+        source,
+        population,
+        spatial: flags.contains_key("--spatial"),
+        kind,
+        limits,
+        ticks,
+        profile,
+        process_metrics,
+        save,
+        export,
+    }))
+}
+
+fn read_bounded(path: &Path) -> Result<String, CliError> {
+    let file = File::open(path).map_err(|e| CliError::Input(format!("{}: {e}", path.display())))?;
+    if file
+        .metadata()
+        .map_err(|e| CliError::Input(e.to_string()))?
+        .len()
+        > MAX_INPUT_BYTES
+    {
+        return Err(CliError::InputTooLarge);
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_INPUT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| CliError::Input(e.to_string()))?;
+    if bytes.len() as u64 > MAX_INPUT_BYTES {
+        return Err(CliError::InputTooLarge);
+    }
+    String::from_utf8(bytes).map_err(|e| CliError::Validation(e.to_string()))
+}
+fn create_output(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| {
+            CliError::Output(format!(
+                "{} (existing files are never overwritten): {e}",
+                path.display()
+            ))
+        })?;
+    file.write_all(bytes)
+        .and_then(|()| file.flush())
+        .map_err(|e| CliError::Output(format!("{}: {e}", path.display())))
+}
+
+fn spatial_space(kind: LaboratoryKind, population: usize) -> Result<LaboratorySpace, CliError> {
+    let count = u64::try_from(population)
+        .map_err(|_| CliError::Validation("population does not fit a location map".into()))?;
+    let locations = (1..=count)
+        .map(|id| {
+            let location = if matches!(kind, LaboratoryKind::Fde15 | LaboratoryKind::DailyLife) {
+                match id {
+                    1 | 2 => 1,
+                    4 => 3,
+                    _ => 2,
+                }
+            } else {
+                1
+            };
+            (PersonId(id), LocationId(location))
+        })
+        .collect();
+    Ok(LaboratorySpace {
+        source: "generated.v1".into(),
+        market: Some(LocationId(
+            if matches!(kind, LaboratoryKind::Fde15 | LaboratoryKind::DailyLife) {
+                2
+            } else {
+                1
+            },
+        )),
+        locations,
+    })
+}
+
+fn execute(options: Options) -> Result<(), CliError> {
+    let replay = matches!(&options.source, Source::Replay(_));
+    let mut runtime = match options.source {
+        Source::Run(seed) if options.kind != LaboratoryKind::Standard => {
+            let laboratory = LaboratoryOptions {
+                population: options.population,
+            };
+            let seed = u64::from(seed);
+            let scenario = if options.spatial || options.kind == LaboratoryKind::DailyLife {
+                Scenario::laboratory_of_kind(
+                    options.kind,
+                    seed,
+                    laboratory,
+                    Some(spatial_space(options.kind, options.population)?),
+                )
+            } else {
+                match options.kind {
+                    LaboratoryKind::FuelShortage => {
+                        Scenario::fuel_shortage_laboratory(seed, laboratory)
+                    }
+                    _ => Scenario::fde15_laboratory(seed, laboratory),
+                }
+            }
+            .map_err(|e| CliError::Runtime(e.to_string()))?;
+            Runtime::new_with_limits(scenario, options.limits)
+                .map_err(|e| CliError::Runtime(e.to_string()))?
+        }
+        Source::Run(seed) => {
+            let constructor = if options.spatial {
+                Runtime::spatial_laboratory
+            } else {
+                Runtime::laboratory
+            };
+            constructor(
+                u64::from(seed),
+                LaboratoryOptions {
+                    population: options.population,
+                },
+                options.limits,
+            )
+            .map_err(|e| CliError::Runtime(e.to_string()))?
+        }
+        Source::Resume(path) => Runtime::load_json(&read_bounded(&path)?)
+            .map_err(|e| CliError::Validation(e.to_string()))?,
+        Source::Replay(path) => {
+            let log: ReplayLog = serde_json::from_str(&read_bounded(&path)?)
+                .map_err(|e| CliError::Validation(e.to_string()))?;
+            if log.schema_version != 1
+                || log.state_hash.len() != 64
+                || !log
+                    .state_hash
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            {
+                return Err(CliError::Validation(
+                    "unsupported replay version, target tick or SHA256".into(),
+                ));
+            }
+            let runtime =
+                Runtime::replay(log.scenario, log.epoch, &log.inputs, Tick::new(log.tick))
+                    .map_err(|e| CliError::Validation(e.to_string()))?;
+            if runtime.input_log() != log.inputs
+                || runtime
+                    .state_hash()
+                    .map_err(|e| CliError::Validation(e.to_string()))?
+                    != log.state_hash
+            {
+                return Err(CliError::Validation(
+                    "replayed input records or final SHA256 differ".into(),
+                ));
+            }
+            runtime
+        }
+    };
+    runtime
+        .configure_execution_limits(options.limits)
+        .map_err(|e| CliError::Runtime(e.to_string()))?;
+    runtime
+        .configure_profiler(ProfilerConfig {
+            enabled: options.profile,
+            process_metrics: options.process_metrics,
+            ..ProfilerConfig::default()
+        })
+        .map_err(|e| CliError::Runtime(e.to_string()))?;
+    if !replay && options.ticks > 0 {
+        runtime
+            .step_n_atomic(options.ticks)
+            .map_err(|e| CliError::Runtime(e.to_string()))?;
+    }
+    let state_hash = runtime
+        .state_hash()
+        .map_err(|e| CliError::Runtime(e.to_string()))?;
+    let save = options
+        .save
+        .as_ref()
+        .map(|_| runtime.save_json())
+        .transpose()
+        .map_err(|e| CliError::Runtime(e.to_string()))?;
+    let log = options
+        .export
+        .as_ref()
+        .map(|_| {
+            serde_json::to_vec(&ReplayLog {
+                schema_version: 1,
+                scenario: runtime.scenario().clone(),
+                epoch: runtime.epoch(),
+                inputs: runtime.input_log().to_vec(),
+                tick: runtime.world().tick().get(),
+                state_hash: state_hash.clone(),
+            })
+        })
+        .transpose()
+        .map_err(|e| CliError::Output(e.to_string()))?;
+    let output = serde_json::to_vec(&serde_json::json!({
+        "schema_version": 1, "tick": runtime.world().tick(), "state_version": runtime.state_version(),
+        "state_hash": state_hash, "events": runtime.events(), "input_log": runtime.input_log(),
+        "profiler": options.profile.then(|| runtime.profile_snapshot()),
+    })).map_err(|e| CliError::Output(e.to_string()))?;
+    if let (Some(path), Some(save)) = (options.save, save) {
+        create_output(&path, save.as_bytes())?;
+    }
+    if let (Some(path), Some(log)) = (options.export, log) {
+        create_output(&path, &log)?;
+    }
+    let mut stdout = std::io::stdout().lock();
+    stdout
+        .write_all(&output)
+        .and_then(|()| stdout.write_all(b"\n"))
+        .and_then(|()| stdout.flush())
+        .map_err(|e| CliError::Output(e.to_string()))
+}
+fn main() -> ExitCode {
+    let result = parse(std::env::args_os().skip(1).collect()).and_then(|options| match options {
+        Some(options) => execute(options),
+        None => std::io::stdout()
+            .lock()
+            .write_all(HELP.as_bytes())
+            .map_err(|e| CliError::Output(e.to_string())),
+    });
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            let code = if matches!(error, CliError::Usage(_)) {
+                2
+            } else {
+                1
+            };
+            let _ = writeln!(std::io::stderr().lock(), "{error}");
+            ExitCode::from(code)
+        }
+    }
+}

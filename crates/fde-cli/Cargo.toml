@@ -1,0 +1,11 @@
+[package]
+name = "fde-cli"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+fde-runtime = { path = "../fde-runtime" }
+fde-profiler = { path = "../fde-profiler" }
+fde-types = { path = "../fde-types" }
+serde.workspace = true
+serde_json.workspace = true

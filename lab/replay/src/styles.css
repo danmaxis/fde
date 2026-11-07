@@ -1,0 +1,343 @@
+/* Restrained lab palette: deep navy ground, teal accent, amber caution.
+   No external fonts or CDNs; system stacks only. */
+
+:root {
+  color-scheme: dark;
+  --navy-900: #080f1a;
+  --navy-850: #0c1523;
+  --navy-800: #101c2d;
+  --navy-750: #142235;
+  --navy-700: #1a2c43;
+  --line: #22374f;
+  --line-soft: #1a2a3e;
+  --ink: #e7eef6;
+  --ink-soft: #b9c8d8;
+  --ink-muted: #8296ab;
+  --teal-300: #7de0d4;
+  --teal-400: #4fd1c5;
+  --teal-500: #2fb3a8;
+  --teal-700: #1c7c74;
+  --amber-300: #ffd58a;
+  --amber-400: #f7c05c;
+  --amber-600: #b8862f;
+  --danger-300: #ffadad;
+  --danger-500: #e2635f;
+  --ok-400: #6fca8f;
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --sans: "Inter", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+
+  --radius: 10px;
+  --radius-sm: 6px;
+  --focus-ring: 0 0 0 2px var(--navy-900), 0 0 0 4px var(--teal-400);
+
+  /* Chart tokens. One categorical palette, readable on both grounds; a series
+     is always paired with a label and a number, never colour alone. */
+  --series-1: #4fd1c5;
+  --series-2: #7aa2f7;
+  --series-3: #f7c05c;
+  --series-4: #c792ea;
+  --series-5: #6fca8f;
+  --series-6: #e08a8a;
+  --track-bg: #16253a;
+  --grid-line: #223550;
+
+  /* State tokens for the shared StateChip. Each state also carries a glyph and
+     words, so these never have to be distinguishable on colour alone. */
+  --state-zero: #9fb3c8;
+  --state-zero-line: #33506e;
+  --state-unknown: #ffd58a;
+  --state-unknown-line: #b8862f;
+  --state-blocked: #c792ea;
+  --state-blocked-line: #6e4a92;
+  --state-stale: #7aa2f7;
+  --state-stale-line: #3c5c9a;
+
+  /* Surfaces. Panels name the layer they sit on instead of hard-coding a
+     translucent wash that only reads on the dark ground. Every ink token is at
+     least 4.5:1 on each of these in both themes (src/components/theme.test.ts). */
+  --surface-page: #080f1a;
+  --surface-panel: #101c2d;
+  --surface-raised: #142235;
+  --surface-sunken: #0a1220;
+  --surface-inset: #060c15;
+  --surface-overlay: #1a2c43;
+
+  /* Map canvas palette. LabTileMap resolves these at mount: a Phaser canvas
+     cannot read CSS variables, so the same tokens are read in script. Terrain
+     stays the same categorical six in both themes; the ground, labels and
+     marker strokes follow the theme. */
+  --map-ground: #101c2d;
+  --map-tile-grid: #ffffff20;
+  --map-terrain-plain: #7c9b64;
+  --map-terrain-forest: #385e46;
+  --map-terrain-mountain: #898b92;
+  --map-terrain-river: #356d98;
+  --map-terrain-ford: #d8b25a;
+  --map-terrain-rural: #b7a46e;
+  --map-terrain-urban: #787984;
+  --map-facility: #ddd4ba;
+  --map-facility-stroke: #273345;
+  --map-label-ink: #ffffff;
+  --map-label-ground: #101c2d;
+  --map-marker-independent: #eeeeee;
+  --map-marker-unknown: #aaaaaa;
+  --map-marker-dead: #e2635f;
+  --map-marker-stroke: #101c2d;
+  --map-selection: #ffffff;
+  /* Several people can walk at once: the unselected derived path is a muted
+     magenta the categorical terrain palette never uses, so a thin 45% line
+     stays distinguishable by hue from all six terrain colours and by
+     lightness from the dark ground. The selection stays pure white. */
+  --map-path: #e6a6d2;
+
+  /* Body ground glow, so the light theme is not a dark-page leftover. */
+  --ground-glow-1: #14263c;
+  --ground-glow-2: #102431;
+
+  /* Height of the sticky live bar, so subsequent sticky strips can offset. */
+  --topbar-height: 0px;
+}
+
+/* Light theme: same tokens, re-tuned for a pale ground. Selected by the OS
+   preference, with an explicit override attribute for the future theme switch. */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme='dark']) {
+    color-scheme: light;
+    --navy-900: #f4f7fb;
+    --navy-850: #ffffff;
+    --navy-800: #f7f9fc;
+    --navy-750: #eef2f8;
+    --navy-700: #e3e9f2;
+    --line: #c9d4e2;
+    --line-soft: #dde5ef;
+    --ink: #14202e;
+    --ink-soft: #3a4b5e;
+    --ink-muted: #4a5c72;
+    --teal-300: #17695f;
+    --teal-400: #12867a;
+    --teal-500: #0e6d63;
+    --teal-700: #0b544c;
+    --amber-300: #7a4d05;
+    --amber-400: #a26708;
+    --amber-600: #c98a1f;
+    --danger-300: #a3302c;
+    --danger-500: #c2403b;
+    --ok-400: #1e7a45;
+    --focus-ring: 0 0 0 2px #ffffff, 0 0 0 4px var(--teal-400);
+    --series-1: #12867a;
+    --series-2: #2f5fbf;
+    --series-3: #a26708;
+    --series-4: #7442a8;
+    --series-5: #1e7a45;
+    --series-6: #a3302c;
+    --track-bg: #e3e9f2;
+    --grid-line: #c9d4e2;
+    --state-zero: #4a5d72;
+    --state-zero-line: #93a6bb;
+    --state-unknown: #7a4d05;
+    --state-unknown-line: #c98a1f;
+    --state-blocked: #7442a8;
+    --state-blocked-line: #b28ad4;
+    --state-stale: #2f5fbf;
+    --state-stale-line: #8aa8dd;
+    --surface-page: #f4f7fb;
+    --surface-panel: #f7f9fc;
+    --surface-raised: #ffffff;
+    --surface-sunken: #e9eef6;
+    --surface-inset: #dde5ef;
+    --surface-overlay: #ffffff;
+    --map-ground: #f7f9fc;
+    --map-tile-grid: #14202e1a;
+    --map-terrain-plain: #7c9b64;
+    --map-terrain-forest: #385e46;
+    --map-terrain-mountain: #898b92;
+    --map-terrain-river: #356d98;
+    --map-terrain-ford: #d8b25a;
+    --map-terrain-rural: #b7a46e;
+    --map-terrain-urban: #787984;
+    --map-facility: #a3741f;
+    --map-facility-stroke: #4a5c72;
+    --map-label-ink: #14202e;
+    --map-label-ground: #f7f9fc;
+    --map-marker-independent: #5a6b80;
+    --map-marker-unknown: #8a9bb0;
+    --map-marker-dead: #c2403b;
+    --map-marker-stroke: #ffffff;
+    --map-selection: #14202e;
+    /* Darker magenta for the pale ground; still hue-distinct from the six
+       terrain colours and from the dark selection ink. */
+    --map-path: #a5448c;
+    --ground-glow-1: #e4edf9;
+    --ground-glow-2: #eaf1fb;
+  }
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+  --navy-900: #f4f7fb;
+  --navy-850: #ffffff;
+  --navy-800: #f7f9fc;
+  --navy-750: #eef2f8;
+  --navy-700: #e3e9f2;
+  --line: #c9d4e2;
+  --line-soft: #dde5ef;
+  --ink: #14202e;
+  --ink-soft: #3a4b5e;
+  --ink-muted: #4a5c72;
+  --teal-300: #17695f;
+  --teal-400: #12867a;
+  --teal-500: #0e6d63;
+  --teal-700: #0b544c;
+  --amber-300: #7a4d05;
+  --amber-400: #a26708;
+  --amber-600: #c98a1f;
+  --danger-300: #a3302c;
+  --danger-500: #c2403b;
+  --ok-400: #1e7a45;
+  --focus-ring: 0 0 0 2px #ffffff, 0 0 0 4px var(--teal-400);
+  --series-1: #12867a;
+  --series-2: #2f5fbf;
+  --series-3: #a26708;
+  --series-4: #7442a8;
+  --series-5: #1e7a45;
+  --series-6: #a3302c;
+  --track-bg: #e3e9f2;
+  --grid-line: #c9d4e2;
+  --state-zero: #4a5d72;
+  --state-zero-line: #93a6bb;
+  --state-unknown: #7a4d05;
+  --state-unknown-line: #c98a1f;
+  --state-blocked: #7442a8;
+  --state-blocked-line: #b28ad4;
+  --state-stale: #2f5fbf;
+  --state-stale-line: #8aa8dd;
+  --surface-page: #f4f7fb;
+  --surface-panel: #f7f9fc;
+  --surface-raised: #ffffff;
+  --surface-sunken: #e9eef6;
+  --surface-inset: #dde5ef;
+  --surface-overlay: #ffffff;
+  --map-ground: #f7f9fc;
+  --map-tile-grid: #14202e1a;
+  --map-terrain-plain: #7c9b64;
+  --map-terrain-forest: #385e46;
+  --map-terrain-mountain: #898b92;
+  --map-terrain-river: #356d98;
+  --map-terrain-ford: #d8b25a;
+  --map-terrain-rural: #b7a46e;
+  --map-terrain-urban: #787984;
+  --map-facility: #a3741f;
+  --map-facility-stroke: #4a5c72;
+  --map-label-ink: #14202e;
+  --map-label-ground: #f7f9fc;
+  --map-marker-independent: #5a6b80;
+  --map-marker-unknown: #8a9bb0;
+  --map-marker-dead: #c2403b;
+  --map-marker-stroke: #ffffff;
+  --map-selection: #14202e;
+  /* Darker magenta for the pale ground; still hue-distinct from the six
+     terrain colours and from the dark selection ink. */
+  --map-path: #a5448c;
+  --ground-glow-1: #e4edf9;
+  --ground-glow-2: #eaf1fb;
+}
+
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  min-height: 100%;
+}
+
+body {
+  background:
+    radial-gradient(1100px 600px at 12% -10%, var(--ground-glow-1) 0%, transparent 60%),
+    radial-gradient(900px 500px at 100% 0%, var(--ground-glow-2) 0%, transparent 55%),
+    var(--navy-900);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 15px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3,
+h4 {
+  margin: 0;
+  line-height: 1.25;
+  font-weight: 620;
+  letter-spacing: 0.01em;
+}
+
+p {
+  margin: 0;
+}
+
+a {
+  color: var(--teal-300);
+}
+
+a:focus-visible,
+button:focus-visible,
+select:focus-visible,
+input:focus-visible,
+summary:focus-visible,
+[tabindex]:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+  border-radius: var(--radius-sm);
+}
+
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 0;
+  z-index: 100;
+  padding: 0.6rem 1rem;
+  background: var(--teal-400);
+  color: #04121a;
+  font-weight: 700;
+  border-radius: 0 0 var(--radius-sm) 0;
+}
+
+.skip-link:focus {
+  left: 0;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.shell {
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 1.25rem clamp(0.75rem, 2.2vw, 2rem) 3.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1.1rem;
+}
+
+@media (max-width: 640px) {
+  body {
+    font-size: 14.5px;
+  }
+  .shell {
+    padding: 0.85rem 0.6rem 2.5rem;
+    gap: 0.9rem;
+  }
+}

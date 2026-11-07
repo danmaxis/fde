@@ -20,3 +20,14 @@ Read `FDE_Documentacao_v0.2/docs/` and `IMPLEMENTATION.md` before changing contr
 - When commits are permitted, use Conventional Commits:
   `<type>(<scope>): <summary>`.
 - Keep commits focused and run relevant verification before committing.
+
+## Parallel worktree routine
+
+For each round of parallel worker tasks:
+
+1. **Commit the integrated state first** (locally; push only when explicitly requested), so every worktree branches from a real commit. Never seed worktrees by copying uncommitted files.
+2. **One fresh worktree and one fresh agent session per task.** Name the worktree after the task, branch it from that commit (pass the base explicitly; Orca defaults to `origin/master`), and deliver a self-contained brief: authoritative plan, assigned files, test-first rules, verification commands, and a `WORKER_REPORT.md` deliverable. Do not hand a new task to an earlier worker's session or worktree; reuse one only for a direct follow-up on the same task.
+3. **Coordinator review and merge.** Review each diff, fix what review finds (test-first), merge into the integration branch, and re-run the full verification there. Agent completion is not acceptance.
+4. **Clean up after merge.** Save the worker report to `docs/handoffs/`, record the round in the gate ledger, close the worktree's terminals, remove the worktree with `orca worktree rm` (or `git worktree remove`, never `rm -rf`), then `git worktree prune` and delete the merged branch.
+
+`scripts/worktree.sh create|status|remove` performs steps 2 and 4 with these guards: it refuses a dirty checkout, verifies the base commit, and removes only work already present in the integration branch with its report committed.

@@ -1,0 +1,615 @@
+# G07 live laboratory protocol — implementation contract v1
+
+Status: implementation target, not verified functionality. The existing scripted
+replay remains a distinct read-only mode. All URLs below are under `/api/v1`.
+
+## Snapshot
+
+`GET /simulation/state` returns:
+
+```json
+{
+  "schema_version": 1,
+  "instance_id": "server-epoch-identifier",
+  "state_version": 0,
+  "tick": 0,
+  "state_hash": "canonical-sha256",
+  "seed": 42011,
+  "running": false,
+  "speed_ticks_per_second": 1,
+  "scenario": {"id": "laboratory", "title": "FDE Simulation Lab"},
+  "world": {},
+  "events": [],
+  "profiler": {},
+  "transport_profiler": {}
+}
+```
+
+`world` is a serialized validated World, not a mutable UI model. Events use the
+runtime's causal event representation. `profiler` is the diagnostic
+`fde-profiler::ProfileSnapshot`, explicitly excluded from canonical hashes.
+Client counters must be safe integers; unsupported shapes fail visibly.
+`transport_profiler` is a separate diagnostic snapshot with the same profiler
+schema. It measures snapshot creation/encoding outside engine phase timings;
+its sample work count is serialized bytes. Each response includes the retained
+window preceding its own encoding, so it never claims to measure itself before
+it has completed. Older snapshots without this field mean unavailable, not zero.
+
+### Calendar (additive to v1)
+
+`scenario.calendar` is a validated, versioned laboratory calendar, and
+`scenario.clock` is the day/hour it derives from the snapshot's integer `tick`.
+Neither is stored in canonical state: both are presentation metadata, excluded
+from the state hash, the event log and the JSON replay document. Reading them
+never changes `tick`, `state_version`, `state_hash`, `events` or `world`.
+
+```json
+{"scenario":{
+  "calendar":{"schema_version":1,"ticks_per_hour":1,"hours_per_day":24,
+              "epoch_day":1,"epoch_hour":0},
+  "clock":{"day":1,"hour":0,"tick_in_hour":0}}}
+```
+
+| Member | Meaning |
+|---|---|
+| `schema_version` | Calendar description version. Only `1` is accepted. |
+| `ticks_per_hour` | Canonical ticks in one simulated hour. Must be `>= 1`; zero is refused. |
+| `hours_per_day` | Simulated hours in one day. Must be `>= 1`; zero is refused. |
+| `epoch_day` | Day number at tick zero. Must be `>= 1`. |
+| `epoch_hour` | Hour of the day at tick zero, in `0..hours_per_day`. |
+| `clock.day`, `clock.hour` | Day and hour for the current tick, one-based day. |
+| `clock.tick_in_hour` | Integer tick index inside the hour; it is not a minute. |
+
+The MVP values follow doc 07 §1: one tick is one simulated hour, 24 hours per
+day, starting at day 1, hour 0. Tick 24 is therefore day 2 hour 0. A `tick`
+inside the hour (`ticks_per_hour > 1`) is reported as `tick_in_hour`, never
+converted into invented minutes; the hour field keeps the whole-hour time
+`HH:00`. The server validates with checked arithmetic and refuses an unsupported
+schema, a zero divisor, an out-of-range epoch and any day outside the safe
+integer range (`9,007,199,254,740,991`).
+
+An absent `scenario.calendar` means the calendar is not recorded — for example
+in a scripted replay document. A client must then show the tick only and say
+"calendar not recorded"; it must never assume 24 hours.
+
+## Controls
+
+Every POST body includes `schema_version: 1`, `request_id`,
+`expected_instance_id` and `expected_state_version`. JSON content type and
+`X-FDE-Lab: 1` are required. The server validates Host and Origin; it does not
+grant wildcard CORS or bind a LAN/public wildcard by default.
+
+| Route | Additional fields | Behavior |
+|---|---|---|
+| `/simulation/start` | none | Resume automatic cadence |
+| `/simulation/pause` | none | Pause without advancing a tick |
+| `/simulation/step` | `ticks` | Bounded explicit advance, only while paused |
+| `/simulation/reset` | `seed`, optional `population`, optional `kind` | Rebuild the scenario; same-kind reset preserves applied needs tuning as the new epoch baseline; return a new instance ID |
+| `/simulation/command` | `payload` | Enqueue one audited host command (see below); applied at the next step |
+| `/simulation/speed` | `ticks_per_second` | Validated pacing only |
+| `/simulation/profiler` | `enabled` | Toggle collection, not merely panel visibility |
+| `/simulation/profiler/reset` | none | Reset diagnostics only |
+
+### Pause and autonomous tick advances
+
+Every control requires the exact current `state_version`, with one exception:
+`pause`. A running simulation advances `state_version` on every cadence tick, so
+a pause built from the last snapshot is often stale by ticks alone. Pause is
+accepted when `expected_state_version` is **at least the revision set by the last
+applied control (or reset)** and **at most the current revision**. Only
+autonomous ticks may explain the gap; the browser still decides no domain fact,
+and pause never advances a tick, so canonical state, events, replay and the state
+hash are unaffected.
+
+Everything else stays a conflict: a version older than the last applied control
+(another control happened since), a version ahead of the server, a wrong
+`expected_instance_id`, request-ID reuse with different content, and any other
+control carrying a tick-stale version are still `409 STATE_VERSION_CONFLICT`
+(instance and request-ID conflicts keep their own codes). Request-ID
+deduplication still runs before the version check, so exact retries return their
+cached response.
+
+### Event history
+
+The runtime retains every causal event it has emitted (bounded by
+`RuntimeConfig::max_events`); the snapshot's `events` member is only the newest
+256-record presentation window, and `scenario.event_window` states how many
+records it omitted. These two read-only routes answer from the retained log, so
+a tick older than that window is answered with real records instead of "outside
+the returned window". Neither route applies a control, advances the tick or the
+state version, appends an event, or changes the state hash; both require the
+same Host/Origin policy as `GET /simulation/state` and take no body.
+
+`GET /events` returns one page, ascending by event id:
+
+| Parameter | Behavior |
+|---|---|
+| `from_tick`, `to_tick` | Inclusive tick bounds. Absent means unbounded; an unknown tick is never zero. `from_tick` above `to_tick` is `400`. |
+| `actor` | Person id. Only events whose recorded `actor` is that person. |
+| `rule` | Exact `rule_id`. 1–200 printable characters (percent-encoded; `+` is a space, so send a literal `+` as `%2B`). |
+| `after` | Exclusive event-id cursor: records with `id > after`. |
+| `before` | Exclusive event-id cursor: records with `id < before`. With only `before`, the page is the **newest** `limit` records below the boundary, still ascending, so "load older" is adjacent to what is already loaded. |
+| `limit` | Integer 1–256, default 100. |
+
+```json
+{"schema_version":1,"instance_id":"…","state_version":9,"tick":14,
+ "events":[{"id":104,"tick":6,"kind":"needs_advanced","actor":3,"caused_by":[96],
+            "rule_id":"people.needs.v1","inputs":{},"effects":[],"reason_code":"applied",
+            "message":"Advanced core-managed needs once"}],
+ "next_after":104,"total_matching":360}
+```
+
+`events` are the runtime's own causal-event records in their existing wire form.
+`next_after` is the forward cursor for the next page, or `null` when no retained
+event newer than the page matches the filters; it is not supplied for backward
+paging, where the caller already has the oldest returned id to bound the next
+`before`. `total_matching` counts the retained records that match the tick,
+actor and rule filters inside the `after`/`before` bounds, regardless of
+`limit`. An empty page is a known empty list (`200`, `events: []`), not an error
+and never an invented record.
+
+`GET /events/{id}/causes` returns the recorded causal neighbourhood of one
+event, with an optional `depth` (1–32, default 12) bounding how many recorded
+links are followed in each direction:
+
+```json
+{"schema_version":1,"instance_id":"…","state_version":9,"tick":14,
+ "focus":{"id":104,"tick":6,"caused_by":[96],"…":"…"},
+ "causes":[96,98],"consequences":[108,121],"events":["…"],"depth":12,
+ "truncated":false}
+```
+
+`causes` and `consequences` are ascending event-id lists; `events` carries the
+focus plus both directions as full records, ascending by id, so a client can
+walk the chain without a second request. `causes` follows recorded `caused_by`
+links backwards, `consequences` follows the recorded citations forwards; a link
+is never inferred from correlation. `truncated` is `true` when a record at the
+depth bound has further recorded links that were not followed.
+
+Errors: an invalid, duplicate or unknown query parameter is
+`400 INVALID_EVENT_QUERY` (including an out-of-range `limit` or `depth` and a
+non-integer id), an id the retained log does not record is
+`404 EVENT_NOT_FOUND`, and a backend that retains no queryable log is
+`501 EVENT_HISTORY_UNAVAILABLE`. None of them mutates state. History the
+runtime no longer holds — it refuses a tick that would exceed `max_events`
+rather than evicting — is therefore a known absence of that record, not a
+silently complete history.
+
+### Metric series (D3)
+
+The runtime keeps one presentation-only sample per committed tick in the host's
+bounded ring (`MAX_METRIC_SAMPLES = 4,096`, oldest dropped first). A sample is
+computed from the canonical `World` after the tick commits, by a read-only
+observer that cannot mutate, and it is never part of canonical state, the state
+hash, the event log or a JSON replay document. Sampling adds no tick, no event
+and no state version change; reading the ring changes nothing. An atomic step
+batch that rolls back hands the ring no sample, and a reset clears it.
+
+`GET /metrics` returns one window, ascending by tick:
+
+```json
+{"schema_version":1,"instance_id":"…","state_version":9,"tick":14,
+ "retained":{"from_tick":1,"to_tick":14},
+ "samples":[{"tick":1,"population":30,"independents":4,"active_crises":0,
+             "leaderless_institutions":2,
+             "stocks":{"1":{"available":5250,"total":6250}},
+             "needs":{"satiety":{"sum":2100,"count":30}}}]}
+```
+
+| Parameter | Behavior |
+|---|---|
+| `from_tick`, `to_tick` | Inclusive tick bounds. Absent means unbounded on that side; an unknown tick is never zero. `from_tick` above `to_tick` is `400`. |
+| `series` | Optional comma-separated list of aggregate members: `population`, `independents`, `active_crises`, `leaderless_institutions`, `stocks`, `needs`, or one resource id as `stock.<id>`. Absent means every member; an unknown, empty or repeated member is `400`. A requested resource the `World` records no balance for simply has no entry. |
+
+Each sample carries `tick` and only the requested members, so an absent member
+means "not requested or not recorded", never a recorded zero. The aggregates are
+integers computed only from canonical `World` records:
+
+| Member | Meaning |
+|---|---|
+| `population` | Recorded people. |
+| `independents` | Recorded people with no recorded organization membership. |
+| `active_crises` | Recorded legal cases whose stage is not the finished stage `archived` or `finalized`. |
+| `leaderless_institutions` | Live organizations with offices and no titular or acting assignment still in force. A suspended holder still holds. |
+| `stocks` | Per recorded resource, `available` and `total` (available + reserved + in transit + inaccessible) summed over every account, in canonical scaled units. |
+| `needs` | Per recorded need, the integer `sum` of the recorded values and `count` of people recording it. The client divides; no float is recorded. |
+
+`retained` is the range the ring holds at this moment, regardless of the
+request: `from_tick` is its oldest retained tick and `to_tick` its newest, and
+both are `null` when nothing is retained. A request outside retention is `200`
+with an empty `samples` list and that explicit range — never a back-filled zero.
+The series therefore starts at the first tick committed after startup or reset;
+tick zero itself is not sampled.
+
+Errors: an invalid, duplicate or unknown query parameter is
+`400 INVALID_METRIC_QUERY`; a backend that retains no series is
+`501 METRICS_UNAVAILABLE`. Neither mutates state. A record the `World` does not
+hold is omitted; an aggregate that cannot be represented as a safe integer is
+`null`.
+
+### Local maps (D5a)
+
+`GET /lab/regions/{id}/local` derives one region's local tile grid on demand.
+The grid is a presentation projection of the validated world map: it is never
+inlined into `scenario.map` (about 590k tiles in total), never enters canonical
+state, the state hash, the event log or a JSON replay document, and reading it
+applies no control, advances no tick and appends no event. A client may cache the
+answer per `(instance_id, epoch, region)`; the derivation itself is pure.
+
+```json
+{"schema_version":1,"instance_id":"…","epoch":0,"region":1,
+ "local_map":{"schema_version":1,"region":1,"width":32,"height":32,
+  "source":"generated-local.v1",
+  "terrain_source":"generated",
+  "legend":["plain","forest","mountain","river","rural","urban"],
+  "tiles":[0,0,1,"…"],"walkable":[true,true,false,"…"],
+  "traversal_cost":[1,1,2,"…"],
+  "places":[{"id":"market","kind":"market","x":16,"y":16}],
+  "gathering":{"x":16,"y":16},
+  "cost_table_version":1}}
+```
+
+| Member | Meaning |
+|---|---|
+| `region` | The region the grid belongs to, 1-based as the world map records it. |
+| `width`, `height` | Equal to the world map's `quadrant_size`; geometry is `quadrant_size`². |
+| `source` | `generated-local.v1` for the seeded generator. `uniform.v1` is reserved and not emitted. |
+| `terrain_source` | `generated` for the seeded derivation; `authored` when the grid is the map's own `local:<region>` layer. Older servers omit it and readers treat it as `generated`. |
+| `legend` | Every accepted terrain, in a stable index order. `tiles` indexes it. |
+| `tiles` | One `legend` index per tile, row-major, `width * height` entries. |
+| `walkable` | One boolean per tile, same order. |
+| `traversal_cost` | One cost per tile; `0` only where `walkable` is false. |
+| `places` | The facilities the world map declares in this region, sorted by id. |
+| `gathering` | The region's social gathering spot as `{x, y}`, or `null` when the region has no walkable tile. |
+| `cost_table_version` | Version of the accepted cost table below. |
+
+The accepted cost table is versioned with local schema 1:
+
+| Terrain | Walkable | Traversal cost |
+|---|---|---|
+| plain, rural, urban | yes | 1 |
+| forest | yes | 2 |
+| mountain | yes | 4 |
+| river water | no | not applicable (`0`) |
+| river ford or bridge | yes | 3 |
+
+These costs drive local presentation routing only. Canonical trip durations keep
+coming from the runtime's own route inputs and never depend on how often a client
+opens the local map.
+
+The derivation is a pure function of the map seed, the region id, the region
+terrain, the terrains of its world-grid neighbours and the region's declared
+facilities. Integer math and a splitmix-style hash are used; there is no `rand`
+dependency and no wall time. A region is mostly its recorded terrain, and its
+outer ring blends toward the recorded neighbour terrains, so quadrant borders
+agree with the world view. A river region records a continuous water band with
+at least one ford or bridge; neighbouring water contributes only its bank, so
+stray water never crosses a region boundary. For a generated grid, every
+declared facility is a place on a walkable tile, and a deterministic corridor
+connects all places.
+
+A Tiled map (`seed: null`) has no generator seed, so it uses a fixed documented
+seed derived from the region id: `splitmix64(0x74696c65642d7631, region, 0)`.
+The same map and seed therefore rebuild the same grid on every call and in every
+replay.
+
+A Tiled map may also author a region's terrain with a tile layer named
+`local:<region>`. The region is a positive integer within the world map, the
+layer is exactly `quadrant_size` by `quadrant_size`, and its gids map to
+terrains through the same `fde.terrain` tile property as the `terrain` layer. A
+duplicate region, a wrong size, an unknown gid and an out-of-range region are
+import errors. Each layer must fit `MAX_LOCAL_TILES` and the running total of
+authored tiles must fit `MAX_AUTHORED_LOCAL_TILES` (1 048 576); both limits are
+checked before the layer is allocated. An authored grid is used verbatim: it is
+not blended toward its neighbours, so it need not agree at the quadrant border,
+and no river band or ford/bridge is invented. Authored river water is
+impassable; a crossing is a non-river tile the author leaves in the band. A
+facility placed on an unwalkable authored tile, or facilities the authored grid
+leaves disconnected, makes the import fail — a place is never moved or made
+walkable silently. Such a grid answers `terrain_source: "authored"`; every
+region without an authored layer keeps the seeded derivation and answers
+`generated`.
+
+The state snapshot's `scenario.map` never inlines authored tiles. It lists the
+authored regions as `authored_local_regions: [region…]`, ascending, and omits the
+field when no region is authored, so a map without local layers keeps its exact
+earlier snapshot form. Read the tiles per region from `…/local`.
+
+The `gathering` spot is generated from the same inputs: the walkable tile
+nearest the integer centroid `(Σx / n, Σy / n)` of the region's `places`, or the
+region centre `(width / 2, height / 2)` when it declares none, ties broken by
+`(y, x)`. It is `null` only when the region has no walkable tile. Social
+activities anchor there (see "Local positions").
+
+The server keeps a non-canonical per-region cache of derived grids for the local
+route and for position sampling. It is safe because generation is a pure
+function: a cache hit is identical to a regeneration, and the cache is cleared
+whenever the metric and position rings are cleared (reset, map import, or an
+authored world replacing the previous geometry). The cache never enters
+canonical state, the state hash, a snapshot or a replay document, and it changes
+no answer, only how often the same grid is derived.
+
+Errors: a non-numeric, zero, negative, fractional or oversized id is
+`400 INVALID_REGION_ID`; an id outside the world map is `404 REGION_NOT_FOUND`;
+a backend that exposes no local geometry (no laboratory map), or a map whose
+declared quadrant exceeds 65536 tiles (`MAX_LOCAL_TILES`), is
+`501 LOCAL_MAP_UNAVAILABLE`. None mutates state. The snapshot and the map tab
+keep the uniform region paint while the read is loading, when it fails, or when
+there is no server (a scripted replay), and show an explicit "local terrain not
+loaded" / "local terrain not recorded in this replay" note instead of a silent
+fallback.
+
+### Local positions (D5b)
+
+`GET /lab/regions/{id}/positions?tick=T` answers the derived anchors and
+presentation A* paths for one region at one retained tick. `tick` is optional
+and defaults to the current simulation tick. The answer is a projection of the
+canonical `KnownAt`/`InTransit`/`Unknown` position and the region's `LocalMap`:
+it never enters canonical state, the state hash, a save, the event log or a
+replay document, and reading it applies no control.
+
+```json
+{"schema_version":1,"instance_id":"…","epoch":0,"region":1,"tick":24,
+ "retained":{"from":1,"to":24},
+ "people":[{"person":2,"x":8,"y":8,"anchor":"place:generator",
+            "path":[[5,4],[5,5],[6,5],[7,5],[8,5],[8,6],[8,7],[8,8]]}],
+ "occupancy":[{"x":8,"y":8,"count":1}],
+ "unknown":[7],"in_transit_unknown":[]}
+```
+
+| Member | Meaning |
+|---|---|
+| `tick` | The requested tick, echoed even when it is outside the ring. |
+| `retained` | Oldest and newest tick the server still holds, or `{from:null,to:null}`. |
+| `people` | People whose canonical region is this region at this tick, with their anchor and the path from the previous tick's anchor. `null` when the tick is outside the ring. |
+| `occupancy` | People per tile after deterministic spreading; `null` with a non-retained tick. |
+| `unknown` | Canonically `Unknown` people, independent of the requested region. `null` when not retained. |
+| `in_transit_unknown` | In-transit people whose journey is not recorded. `null` when not retained. |
+
+Anchor rule (a pure function of the person's canonical state, the region's
+`LocalMap` and the declared spawn):
+
+| Canonical state | Anchor |
+|---|---|
+| `KnownAt` + `work` | The region's first declared facility by id, `place:<kind>`. |
+| `KnownAt` + `eat`/`purchase_food` | The first declared `market`, `place:market`. |
+| `KnownAt` + `rest`/`comfort`/`wellbeing`/`seek_safety`/idle, `relations.residence` = this region | `home`: the spawn tile when the person's spawn is in this region, otherwise a stable home tile hashed from the person id over the region's walkable tiles. |
+| `KnownAt` + `rest`/`comfort`/`wellbeing`/`seek_safety`/idle, `relations.residence` recorded as another region | A stable `rest` tile hashed from the person id; a visit never claims a home. |
+| `KnownAt` + `rest`/`comfort`/`wellbeing`/`seek_safety`/idle, no residence record | The previous rule: `home` on the spawn tile in the person's spawn region, otherwise the hashed `rest` tile. |
+| `KnownAt` + `socialize`/`share_information` | The map's `gathering` spot, labelled `gathering`. |
+| `InTransit` with a recorded journey | The region the journey path implies at `(duration - remaining) * (path.len() - 1) / duration`; the tile is on the edge facing the next (departure) or previous (arrival) region, labelled `edge`. |
+| `InTransit` without a recorded journey | `in_transit_unknown`; no marker. |
+| `Unknown` | `unknown`; no marker. |
+
+The caller passes the canonical `relations.residence` in as an explicit input;
+the environment addon never reads canonical state itself. The laboratory
+fixtures record each person's declared start region as their residence, and a
+host-declared space is the authority for that start region.
+
+When several people share a preferred tile, they are spread over the nearest
+free walkable tiles in stable person-id order, with BFS rings tied by `(y, x)`.
+The per-tick anchor ring retains the newest 64 ticks (about a minute at the
+default pacing) and is cleared on reset and on map import. The path for tick T
+is A* over walkable tiles from the T−1 anchor to the T anchor in the same
+region, weighted by `traversal_cost` and tied by `(f, g, y, x)`. A person who
+changed region gets no path; their end tile is the edge. A path is presentation
+only and is never used for a decision.
+
+Errors: `400 INVALID_REGION_ID` for a malformed id, `404 REGION_NOT_FOUND` for
+an unknown region, `501 LOCAL_MAP_UNAVAILABLE` when the backend has no local
+geometry, and `400 INVALID_POSITION_QUERY` for a tick that is not exactly one
+nonnegative safe integer (including duplicates and unknown query members). A
+retained tick outside the ring answers `200` with `people: null` and the
+retained range, never an empty list. The quadrant tweens a marker along `path`
+while running and shows the end tile when paused or stepped; a replay keeps the
+stable spawn placement and says `local positions not recorded in this replay`.
+A cursor outside the ring shows `local positions not retained for tick T`. The
+inspector shows the local position and anchor, `position unknown`, or
+`in transit, local position unknown`.
+
+### Laboratory kind (additive to v1)
+
+`reset` accepts an optional `kind`: `standard`, `fuel_shortage`, `fde15` or
+`daily_life`.
+Absent keeps the current kind, so existing v1 bodies are unchanged. A different
+kind rebuilds that built-in fixture at `population` (default: the current one)
+and takes the new fixture's declared tuning. The runtime owns the switch: the
+host hands over its space, if any, and the runtime decides whether the kind can
+carry it. A combination the runtime cannot build (including FDE-15 below its
+minimum population of 5) is `422 RUNTIME_INVALID_SCENARIO` with
+no mutation, no new instance ID and no revision change. `fuel_shortage` switches
+inside the same space. An unknown `kind`, or `kind` on any other route, is
+`400 INVALID_JSON`/`INVALID_CONTROL`. `scenario.id` names the real kind:
+`laboratory` and `laboratory-spatial` (unchanged), `laboratory-fuel-shortage`
+and `laboratory-fde15`, plus `laboratory-daily-life` for the daily-life profile.
+`scenario.epoch` is a read-only diagnostic: the runtime
+epoch, which advances once per accepted reset, including a kind switch. It is
+not canonical state and is excluded from the state hash. `fde-server
+--laboratory-kind` selects the startup kind. The server generates a connected
+FDE-15 map with stable generator, market and court sites, declared corridors
+and a remote supply contract. `fuel_shortage` accepts `--tiled-map`; an authored
+FDE-15 map must match the fixture's logical sites and facility identities,
+otherwise startup or reset returns `LAB_MAP_MISMATCH` without changing state.
+The headless FDE-15 constructor retains its existing nonspatial local contract.
+
+The daily-life profile is opt-in and uses the same three logical faction sites
+with local food, work and restorative services. Services declare actual
+facilities, local ownership, finite capacity and explicit staffing or self-service
+requirements. Supplies are finite and the operating horizon is declared; no
+periodic stock injection is implied. Connected FDE-15 receives the same access
+repairs while retaining deliberate fuel/parts shortages and host-dispatched
+remote supply. Autonomous procurement, travel purses and new construction belong
+to the separately gated post-G17 expansion. Profile implementation and acceptance
+status are tracked in `docs/progress/daily-life-ledger.md`; documentation alone
+does not establish a passing scenario.
+
+### Host commands: `POST /simulation/command`
+
+`payload` is required and is one of six kinds: `inject`, `status`, `justice`,
+`route`, `start_travel`, or `contract`. `contract.input.command.kind` is limited
+to `create_remote` and `dispatch_period`; arrival and local-period settlement
+remain scheduler-owned. Any other kind or contract subcommand (including
+relocation, transfer, needs rules and resume) is `400 INVALID_CONTROL` with no
+mutation; unknown fields anywhere in the body or
+the payload are refused (`400`). Known optional members may be omitted or `null`; an unknown member is refused even when its value is `null`.
+
+```json
+{"schema_version":1,"request_id":"r1","expected_instance_id":"…","expected_state_version":7,
+ "payload":{"kind":"inject","account":1,"resource":3,"amount":5000,"cause":"host fuel resupply"}}
+{"payload":{"kind":"status","observation":{"input_id":"release","subject":1,"observed_at":12,
+  "change":"released","source":"host","proof":"confirmed:release"}}}
+{"payload":{"kind":"justice","input":{"input_id":"custody-exec","observed_at":10,"source":"host",
+  "proof":"confirmed:custody-exec","due":12,"command":{"kind":"execute_order","order_id":1,
+  "target":1,"action":"custody","executor":3,"confirmation":"confirmed"}}}}
+```
+
+`inject` is a resupply into a real account; `status.change` is `detained`,
+`released` or `dead`; `justice.input` is the runtime's justice input (case,
+evidence, office association, transition, finding, order issue/execution) with an
+optional `due` tick. Immediate judicial inputs run in step 1; scheduled judicial
+inputs run in step 8. `route.observation` carries an already host-resolved
+`RouteObservation`; `start_travel` carries `actor` and `route_id`. `contract.input`
+carries `input_id`, `observed_at`, `source`, `proof` and the admitted typed
+contract command, including its host-resolved route evidence. Core validates
+these canonical inputs; the host retains observation authority and geometry.
+The member types are the runtime's own, so ticks are
+integers and quantities are scaled integers. The envelope is exactly the one
+above: `request_id` becomes the runtime command ID, exact retries return the
+cached response without a second acceptance, a different body or route under the
+same ID is `409 REQUEST_ID_CONFLICT`, and a stale `expected_*` is a `409`
+conflict. The body limit is the same 64 KiB (`413 BODY_TOO_LARGE`).
+
+Success returns the snapshot after acceptance: the tick and domain world are
+unchanged, a `command_accepted` event is appended and the state hash and
+`state_version` advance. The command is applied (or refused by the domain) at
+the next step or cadence tick with `command_applied` / `command_rejected`, which
+cite the acceptance. The server decides no domain outcome; a well-formed command
+the domain refuses (an unknown account, an ineligible actor) is still accepted
+here and shows as `command_rejected`. Typed runtime refusals at acceptance map to
+`422 RUNTIME_*` with nothing enqueued. `observed_at` (and `due`) are host
+inputs: the host reads the tick from the snapshot and supplies the next one.
+
+Success returns the current snapshot. Failures return a non-2xx JSON object
+with `error.code` and `error.message`; the client displays the error and
+resnapshots after a version/instance conflict. No automatic mutation retries.
+Exact request retries are deduplicated before optimistic version validation;
+changed content under the same request ID conflicts. Only `/command` carries a
+domain input; acceptance must not be confused with domain execution.
+
+### Tuning metadata and `POST /simulation/tuning`
+
+The snapshot carries an additive `tuning` member with its own
+`schema_version: 1`:
+
+```json
+{"tuning":{"schema_version":1,"revision":0,"parameters":[
+  {"name":"needs.base_decay.satiety","group":"needs.base_decay","type":"integer",
+   "unit":"need points per tick","min":0,"max":100,"value":1,"default":1},
+  {"name":"needs.activity_decay.working.satiety","group":"needs.activity_decay",
+   "type":"integer","unit":"need points per tick","min":0,"max":100,"value":0,"default":0}]}}
+```
+
+`parameters` is derived by the runtime from the same `NeedConfig` validation it
+uses for `SetNeeds`; the browser must not hard-code ranges. `min`/`max` are
+inclusive and `revision` is the audited needs revision. Invariants and
+implementation ceilings (`version`, budgets, population, seed, actors,
+schedules) are never listed.
+
+`POST /simulation/tuning` is a separate explicit contract; `/command` keeps its
+six-kind domain subset and continues to refuse `set_needs`. The envelope is
+the same one above plus:
+
+| Field | Behavior |
+|---|---|
+| `revision` | Required. Must be the snapshot's `tuning.revision + 1`; a stale or ahead value is `422 TUNING_REVISION_CONFLICT` with no mutation. |
+| `changes` | Required non-empty object mapping an advertised parameter name to an integer value. An unknown name is `422 TUNING_UNKNOWN_PARAMETER`; a value outside its advertised inclusive range is `422 TUNING_OUT_OF_RANGE`. |
+
+```json
+{"schema_version":1,"request_id":"t1","expected_instance_id":"…","expected_state_version":7,
+ "revision":1,"changes":{"needs.base_decay.satiety":2}}
+```
+
+The server resolves the names through the runtime's tuning module, validates the
+candidate with the runtime's `NeedConfig` rules, and enqueues the runtime's own
+`SetNeeds`. The request ID becomes the runtime command ID. Acceptance returns
+the snapshot with the tick, world, tuning `value`s and `tuning.revision`
+unchanged plus a `command_accepted` event; the change is applied at the next
+step/cadence tick as `command_applied` (or refused as `command_rejected`) and
+then updates `tuning.revision` and the affected values. The body limit is the
+same 64 KiB (`413 BODY_TOO_LARGE`), exact retries are cached, a different body
+under the same ID is `409 REQUEST_ID_CONFLICT`, and unknown envelope or
+`changes` members (including null) are refused.
+
+### Tuning presets (additive to v1 metadata)
+
+`tuning.presets` is an ordered, read-only catalogue of named edit sets. It is
+derived from the runtime's validated `NeedConfig` defaults, not from the applied
+values, so an applied revision never rewrites it. It is excluded from the state
+hash, the event log and canonical state; reading it never changes the tick,
+`state_version`, `state_hash`, `world` or `events`. An absent `presets` member
+means the snapshot records no preset catalogue (older server), never "zero
+presets"; the grid and audited revision remain usable.
+
+```json
+{"tuning":{"schema_version":1,"revision":0,"presets":[
+  {"id":"defaults","version":1,"title":"Defaults","origin":"built-in",
+   "description":"Every tunable value back to the runtime default.",
+   "changes":{"needs.base_decay.satiety":1,"needs.activity_decay.working.satiety":0,"…":"…"}},
+  {"id":"demanding-work","version":1,"title":"Demanding work",
+   "origin":"laboratory-draft",
+   "description":"Working burns satiety and energy faster than the passive baseline.",
+   "changes":{"needs.activity_decay.working.satiety":2,
+              "needs.activity_decay.working.energy":2,"…":"…"}}]}}
+```
+
+| Member | Meaning |
+|---|---|
+| `id` | Unique, non-empty preset identifier. |
+| `version` | Preset version, `>= 1`. A preset's meaning is not rewritten in place. |
+| `title` | Short display name. |
+| `description` | The preset's stated intent, one or two sentences. |
+| `origin` | `built-in` or `laboratory-draft`. A draft is a reviewable experiment, not a validated scenario. |
+| `changes` | Ordered object mapping an advertised `tuning.parameters[].name` to an integer inside that parameter's inclusive `min..=max`. |
+
+The runtime validates the catalogue before advertising it: ids are unique and
+versioned, every change names a tunable parameter, every value is inside the
+advertised range, and applying the changes to the `NeedConfig` defaults yields a
+config `NeedConfig::validate` accepts. Invariants and implementation ceilings
+(`version`, budgets, population, seed, actors, schedules) are never preset
+changes. The shipped catalogue contains one `built-in` **Defaults** preset — a
+complete map back to every advertised default — and two or three
+`laboratory-draft` variants. Draft values, including non-zero
+`needs.activity_decay.*`, are explicitly for operator review.
+
+Selecting a preset is a client-side projection: the UI lays the preset's
+`changes` over the applied values, shows the pending diff and names the next
+audited revision (`tuning.revision + 1`). Nothing is applied on selection. The
+operator confirms by submitting `POST /simulation/tuning` with exactly the
+values that differ from the current ones; there is no new mutation path and no
+automatic apply.
+
+Transport state versions increase monotonically, including across reset. A
+reset changes the instance identity before returning tick zero; a fresh request
+carrying the older identity is rejected. Exact cached retries retain their
+original response and do not perform another reset, even across later epochs.
+
+## Stream and reconnection
+
+`GET /stream` sends SSE `state` notifications with JSON
+`{schema_version, instance_id, state_version}` and an increasing delivery ID.
+Notifications are invalidations, not authoritative deltas. Clients fetch a
+fresh snapshot on notification, reconnection, version gaps or changed server
+instance. Polling fallback may also fetch the same endpoint. Lost presentation
+notifications never discard canonical runtime inputs/events or alter ticks.
+
+## Profiling display
+
+Phase samples use inclusive wall nanoseconds; do not sum nested phase totals
+as exclusive CPU usage. Process `cpu_ticks` are cumulative OS ticks, not a
+percentage or seconds. `rss_bytes` is whole-process resident memory, not
+per-subsystem allocation. `Unsupported`, `Unavailable` and known zero remain
+distinct. Browser fetch/decode/render timings are a separate bounded local
+diagnostic window, not engine metrics and never canonical simulation inputs.
+The profiler toggle and reset apply to both engine and transport collection;
+browser diagnostics follow the accepted engine toggle. Process counters are
+sampled only by the engine profiler, not duplicated as transport attribution.

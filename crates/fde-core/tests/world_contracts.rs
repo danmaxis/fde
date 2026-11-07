@@ -588,6 +588,10 @@ fn schema_four_migration_preserves_existing_plain_receipts_before_new_contracts(
     let mut legacy = serde_json::to_value(&w).unwrap();
     legacy["schema_version"] = serde_json::json!(4);
     legacy.as_object_mut().unwrap().remove("contract_journal");
+    // Schema 4 predates both journals. Retaining a current offer bootstrap
+    // while rebuilding the contract bootstrap would be a mixed-era envelope,
+    // not this test's legacy migration (covered separately by offer ingress).
+    legacy.as_object_mut().unwrap().remove("offer_journal");
     let mut migrated: World = serde_json::from_value(legacy).unwrap();
     assert_eq!(
         migrated.logistics_receipts(),

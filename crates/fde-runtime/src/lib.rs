@@ -1,0 +1,2325 @@
+//! Versioned single-writer simulation orchestration over the deterministic core.
+//!
+//! This provisional pipeline supports explicit status/import/transfer/need-rule
+//! and host-resolved spatial and contract inputs, scheduled remote shipment
+//! arrivals, scheduled maintenance, scheduled production, local contract
+//! settlement, needs, bound
+//! actions and logical journey progress. Governance and legal findings remain
+//! open G07 work before the v1 compatibility freeze.
+//!
+//! Pipeline v1 advances exactly one checked tick: resolved status inputs first,
+//! other inputs in acceptance order, due contract shipment arrivals in shipment
+//! ID order, due maintenance jobs in maintenance ID order, due production
+//! schedules in schedule ID order, due local contract
+//! periods in contract ID order, needs for every
+//! living person, automated
+//! idle decisions/admissions in PersonId order, then preexisting activities,
+//! preexisting logical journeys, World validation and atomic commit. A busy actor cannot select again on its
+//! completion tick. Resuming reacquires reservations; progress starts next tick.
+//! Failed commands produce audit rejections without domain mutation; invariant,
+//! capacity or serialization failure discards the entire candidate tick.
+//!
+//! Enqueue emits a root event at the base tick and reports Queued. Step results
+//! contain newly resolved tick events; the retained event feed also contains
+//! acceptance roots. Exact retries return the current queued/resolved outcome
+//! before checking clock/version preconditions. No accepted inputs or required
+//! causal history are silently evicted. Configured bounds stop explicitly.
+//!
+//! Saves omit pause, pacing and profiler diagnostics. Loading is deliberately
+//! conservative and potentially expensive: replay all accepted input boundaries
+//! from the immutable scenario, then compare the entire typed canonical state
+//! and SHA256 hash. This is validation/continuation, not event-log playback.
+mod budget;
+pub mod cost;
+mod history;
+mod institutions;
+mod justice;
+mod maintenance;
+mod operations;
+mod scenario;
+pub mod tuning;
+pub use budget::{
+    BUDGET_ESTIMATOR_VERSION, BudgetError, BudgetInputs, PhaseBound, TickBudget,
+    estimate_tick_budget,
+};
+use history::History;
+pub use institutions::{InstitutionCommand, InstitutionInput};
+pub use justice::{JusticeCommand, JusticeInput};
+pub use maintenance::MaintenanceSchedule;
+pub use operations::{OperationCommand, OperationInput};
+pub use scenario::{LaboratoryKind, LaboratoryOptions, LaboratorySpace, Scenario};
+pub use tuning::{TuningError, TuningMetadata, TuningParameter};
+
+use std::collections::{BTreeMap, BTreeSet};
+
+/// A person's current action kind, re-exported so a host can map every core
+/// action exhaustively and fail to compile when the core adds one.
+pub use fde_core::people::ActionKind;
+/// The committed World type is public API: [`Runtime::world`] returns it and the
+/// read-only step observer receives it. Re-exporting it lets a host name the
+/// type without taking its own dependency on the core crate.
+pub use fde_core::world::World;
+use fde_core::{
+    economy::{
+        AccountId, AccountOwner, ContractEventKind, ContractId, EconomyError, ProductionPlan,
+        RecipeId, ShipmentId, ShipmentStatus,
+    },
+    people::{ActivityKind, LegalStatus, LifeState, NeedConfig, PeopleError},
+    world::{
+        ContractCommand, ContractInput, CurrentPosition, ProductionAvailability,
+        ProductionBottleneck, ProductionCommand, ProductionEvidence, ProductionInput,
+        ProductionOutcome, RelocationObservation, RouteObservation, StatusObservation,
+        TravelOutcome, WorldError,
+    },
+};
+use fde_profiler::{ProfileSnapshot, Profiler, ProfilerConfig};
+use fde_types::{PersonId, Quantity, ResourceId, Tick};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+/// Schema, phase order and seed derivation strategy are independently explicit.
+pub const SCHEMA_VERSION: u32 = 2;
+pub const PIPELINE_VERSION: u32 = 1;
+pub const SEED_STRATEGY_VERSION: u32 = 1;
+
+/// Optional host execution ceilings. These are not domain rules and never enter
+/// canonical state, events, saves or hashes. None imposes no population cap.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ExecutionLimits {
+    pub max_people: Option<usize>,
+    pub max_automated_actors: Option<usize>,
+}
+
+impl ExecutionLimits {
+    fn check(self, people: usize, actors: usize) -> Result<(), RuntimeError> {
+        if self.max_people == Some(0) || self.max_automated_actors == Some(0) {
+            return Err(RuntimeError::InvalidConfig);
+        }
+        if self.max_people.is_some_and(|limit| people > limit)
+            || self
+                .max_automated_actors
+                .is_some_and(|limit| actors > limit)
+        {
+            return Err(RuntimeError::LimitExceeded);
+        }
+        Ok(())
+    }
+}
+
+/// Versioned scenario tuning; invariants and hard implementation ceilings are
+/// not configurable. Retention exhaustion stops the candidate tick, never trims.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RuntimeConfig {
+    pub version: u32,
+    pub needs: NeedConfig,
+    pub activity_mapping: BTreeMap<ActionKind, ActivityKind>,
+    /// Actors whose idle decisions are automated. All living World's people
+    /// still advance their core-managed needs, independently of this opt-in.
+    pub actors: Vec<PersonId>,
+    pub max_commands: usize,
+    pub max_events: usize,
+    pub max_pending: usize,
+    pub max_step_n: u32,
+    pub max_ticks: u64,
+    /// Recurring production, run after commands and before needs. Omitted when
+    /// empty so configurations without schedules keep their exact wire form.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub production: Vec<ProductionSchedule>,
+    /// Recurring maintenance, run before production in the same phase and
+    /// omitted when empty. A covered production schedule consumes the derived
+    /// availability instead of its declared one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub maintenance: Vec<MaintenanceSchedule>,
+}
+
+/// One recurring abstract-producer run, due at `first_tick + k * every`. Each
+/// run is a real receipted core production input; blocked runs are receipted
+/// too. Access is host-declared availability (unknown is not denied) and is
+/// never inferred from terrain, stocks or appearance. `maintenance` is the
+/// host's declaration, used as-is only while no maintenance schedule covers
+/// this id or before its first job; a covered schedule consumes the runtime's
+/// derived maintenance state instead.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProductionSchedule {
+    pub id: String,
+    pub by: AccountOwner,
+    pub account: AccountId,
+    pub recipe: RecipeId,
+    pub quantity: Quantity,
+    pub labor: Quantity,
+    pub first_tick: u64,
+    pub every: u64,
+    pub access: ProductionAvailability,
+    pub maintenance: ProductionAvailability,
+}
+
+impl ProductionSchedule {
+    fn due_at(&self, tick: u64) -> bool {
+        tick >= self.first_tick && (tick - self.first_tick).is_multiple_of(self.every)
+    }
+
+    fn validate(&self, world: &World) -> bool {
+        let economy = world.economy();
+        !self.id.trim().is_empty()
+            && self.id.trim() == self.id
+            && self.first_tick > 0
+            && self.every > 0
+            && self.quantity > Quantity::ZERO
+            && self.labor >= Quantity::ZERO
+            && economy.recipes.contains_key(&self.recipe)
+            && economy
+                .accounts
+                .get(&self.account)
+                .is_some_and(|account| account.owner == self.by)
+    }
+}
+
+impl RuntimeConfig {
+    fn validate(&self, world: &World) -> Result<(), RuntimeError> {
+        if self.version != 1
+            || self.actors.windows(2).any(|pair| pair[0] >= pair[1])
+            || self
+                .actors
+                .iter()
+                .any(|id| !world.people().contains_key(id))
+            || self.max_commands == 0
+            || self.max_commands > 10_000
+            || self.max_events == 0
+            || self.max_pending == 0
+            || self.max_pending > 1_000
+            || self.max_step_n == 0
+            || self.max_step_n > 10_000
+            || self.max_ticks == 0
+            || self.max_ticks > 10_000
+            || self
+                .production
+                .windows(2)
+                .any(|pair| pair[0].id >= pair[1].id)
+            || self.production.iter().any(|s| !s.validate(world))
+            || self
+                .maintenance
+                .windows(2)
+                .any(|pair| pair[0].id >= pair[1].id)
+            || self
+                .maintenance
+                .iter()
+                .any(|s| !s.validate(world, &self.production))
+            || {
+                // Each production schedule has at most one maintenance authority.
+                let mut covered = BTreeSet::new();
+                self.maintenance
+                    .iter()
+                    .flat_map(|schedule| schedule.covers.iter())
+                    .any(|id| !covered.insert(id))
+            }
+            || world
+                .action_config()
+                .templates
+                .iter()
+                .any(|t| !self.activity_mapping.contains_key(&t.kind))
+        {
+            return Err(RuntimeError::InvalidConfig);
+        }
+        self.needs
+            .validate()
+            .map_err(|_| RuntimeError::InvalidConfig)?;
+        // Preflight: retention must hold at least one declared tick.
+        budget::check_retention(world, self)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RuntimeError {
+    InvalidConfig,
+    InvalidScenario,
+    InvalidCommand,
+    VersionConflict,
+    CommandIdConflict,
+    LimitExceeded,
+    /// The explicit event budget cannot hold one tick of the scenario's
+    /// versioned bound; it is refused, never enlarged.
+    BudgetTooSmall {
+        required: usize,
+        available: usize,
+    },
+    Overflow,
+    InvalidSnapshot,
+    Serialization(String),
+    World(WorldError),
+}
+impl std::fmt::Display for RuntimeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for RuntimeError {}
+impl From<WorldError> for RuntimeError {
+    fn from(error: WorldError) -> Self {
+        Self::World(error)
+    }
+}
+impl From<serde_json::Error> for RuntimeError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Serialization(error.to_string())
+    }
+}
+
+/// Host-resolved inputs. Status timestamps must target the next tick exactly.
+/// Suspended service resumes only through an explicit ResumeAction input.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CommandPayload {
+    Route {
+        observation: RouteObservation,
+    },
+    StartTravel {
+        actor: PersonId,
+        route_id: String,
+    },
+    /// Host-authorized logical location fact, already resolved for authority
+    /// and precedence outside the core. Never generated by the renderer.
+    Relocation {
+        observation: RelocationObservation,
+    },
+    Status {
+        observation: StatusObservation,
+    },
+    Inject {
+        account: AccountId,
+        resource: ResourceId,
+        amount: Quantity,
+        cause: String,
+    },
+    Transfer {
+        from: AccountId,
+        to: AccountId,
+        resource: ResourceId,
+        amount: Quantity,
+    },
+    SetNeeds {
+        revision: u64,
+        config: NeedConfig,
+    },
+    ResumeAction {
+        actor: PersonId,
+    },
+    /// Host-resolved contract input (creation, lifecycle, dispatch with route
+    /// evidence, interruption). `observed_at` must be the tick it applies at.
+    /// `SettleLocalPeriod` and `Arrive`, and their reserved input-ID prefixes,
+    /// belong to the scheduler and are invalid here, so each has one authority.
+    Contract {
+        input: ContractInput,
+    },
+    /// Host-resolved justice input (case, evidence, transition, finding, order,
+    /// office association), applied now or scheduled with `due`. The runtime
+    /// resolves no verdict, accusation or authority; the core validates domain
+    /// rules. The `justice:` input-ID prefix is reserved for the scheduler.
+    Justice {
+        input: JusticeInput,
+    },
+    /// Host-resolved aggregate operation (execute or cancel), applied now or
+    /// scheduled with `due` into step 7. The runtime resolves no template,
+    /// staffing or authority; the core validates domain rules. The
+    /// `operation:` input-ID prefix is reserved for the scheduler.
+    Operation {
+        input: OperationInput,
+    },
+    /// Host-resolved governance, succession or institutional lifecycle change
+    /// (formation, split, merge, dissolution, departure), applied now or
+    /// scheduled with `due` into step 8, after due justice work. The runtime
+    /// resolves no authorization or vote; the core validates domain rules. The
+    /// `institution:` input-ID prefix is reserved for the scheduler.
+    Institution {
+        input: InstitutionInput,
+    },
+}
+
+/// Acceptance order is assigned by enqueue, never by a caller or wall clock.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Command {
+    pub schema_version: u32,
+    pub command_id: String,
+    pub expected_tick: Tick,
+    pub expected_state_version: u64,
+    pub epoch: u64,
+    pub origin: String,
+    pub payload: CommandPayload,
+}
+impl Command {
+    pub fn new(id: &str, runtime: &Runtime, payload: CommandPayload) -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            command_id: id.into(),
+            expected_tick: runtime.world().tick(),
+            expected_state_version: runtime.state_version(),
+            epoch: runtime.canonical.epoch,
+            origin: "host".into(),
+            payload,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandStatus {
+    Queued,
+    Applied,
+    Rejected,
+}
+
+/// Stable canonical reason classes. Debug World errors are secondary human
+/// diagnostics, not the sole machine-readable reason for a rejected command.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasonCode {
+    Accepted,
+    Applied,
+    InvalidInput,
+    DomainRejected,
+    InsufficientResources,
+    UnknownReference,
+    ResourcePolicy,
+    ArithmeticOverflow,
+    ConflictingInput,
+    Ineligible,
+    Busy,
+    NoCandidate,
+    Selected,
+    Progressed,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CommandOutcome {
+    pub sequence: u64,
+    pub status: CommandStatus,
+    pub applied_tick: Option<Tick>,
+    pub reason: ReasonCode,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct InputRecord {
+    pub command: Command,
+    pub accepted_at: Tick,
+    pub outcome: CommandOutcome,
+    pub root_event: u64,
+}
+
+/// JSON pointer to an exact changed leaf (including indexed array leaves). These
+/// are read-only representations, never a mutation path into World.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct StateChange {
+    pub path: String,
+    pub before: Value,
+    pub after: Value,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CausalEvent {
+    pub id: u64,
+    pub tick: Tick,
+    pub kind: String,
+    pub actor: Option<PersonId>,
+    pub caused_by: Vec<u64>,
+    pub rule_id: String,
+    pub inputs: Value,
+    pub effects: Vec<StateChange>,
+    pub reason_code: ReasonCode,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct StepResult {
+    pub tick: Tick,
+    pub state_version: u64,
+    pub events: Vec<CausalEvent>,
+    pub changes: Vec<StateChange>,
+    pub state_hash: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+struct Canonical {
+    schema_version: u32,
+    pipeline_version: u32,
+    seed_strategy_version: u32,
+    seed: u64,
+    epoch: u64,
+    state_version: u64,
+    needs_revision: u64,
+    world: World,
+    config: RuntimeConfig,
+    inputs: Vec<InputRecord>,
+    pending: Vec<usize>,
+    events: History<CausalEvent>,
+    /// Actual admission event for every ongoing/suspended action.
+    action_causes: BTreeMap<PersonId, u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    travel_causes: BTreeMap<PersonId, u64>,
+    /// The runtime event that dispatched each pending contract shipment. Omitted
+    /// when empty so scenarios without contracts keep their exact wire form.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    shipment_causes: BTreeMap<ShipmentId, u64>,
+    /// Host-resolved justice items awaiting their due tick, each with the event
+    /// that scheduled it. Omitted when empty, like the other cause cursors.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    justice_pending: BTreeMap<String, justice::PendingJustice>,
+    /// Host-resolved operation items awaiting their due tick (step 7), each with
+    /// the event that scheduled it. Omitted when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    operation_pending: BTreeMap<String, operations::PendingOperation>,
+    /// Host-resolved institutional items awaiting their due tick (step 8), each
+    /// with the event that scheduled it. Omitted when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    institution_pending: BTreeMap<String, institutions::PendingInstitution>,
+    /// Latest scheduled maintenance job per maintenance schedule id. Omitted
+    /// when empty so scenarios without maintenance keep their exact wire form.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    maintenance_jobs: BTreeMap<String, maintenance::MaintenanceJob>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Save {
+    scenario: Scenario,
+    canonical: Canonical,
+    state_hash: String,
+}
+
+/// Single writer. Deserialize is intentionally NOT implemented: restore checks
+/// the complete canonical state by replaying the immutable scenario and inputs.
+pub struct Runtime {
+    original: Scenario,
+    canonical: Canonical,
+    running: bool,
+    speed: u32,
+    profiler: Profiler,
+    limits: ExecutionLimits,
+    /// Noncanonical operational state buffers. `spare_canonical` is the second
+    /// buffer: a step clones the committed state into it, works there and swaps
+    /// on success, so rollback keeps the committed state untouched while the
+    /// copy reuses the previous tick's allocations. `world_view` is the World
+    /// JSON of the committed state (the next tick's delta base and hash input),
+    /// and `event_json` is the value-ordered JSON of every retained event, so
+    /// neither the delta nor the hash re-serializes escaped history. None of
+    /// these ever enter canonical state, saves, hashes or input logs.
+    spare_canonical: Option<Canonical>,
+    world_view: Option<Value>,
+    event_json: Vec<u8>,
+    event_json_count: usize,
+}
+
+impl Runtime {
+    pub fn new(scenario: Scenario) -> Result<Self, RuntimeError> {
+        Self::new_epoch(scenario, 0)
+    }
+
+    pub fn new_with_limits(
+        scenario: Scenario,
+        limits: ExecutionLimits,
+    ) -> Result<Self, RuntimeError> {
+        limits.check(scenario.world.people().len(), scenario.config.actors.len())?;
+        let mut runtime = Self::new(scenario)?;
+        runtime.limits = limits;
+        Ok(runtime)
+    }
+
+    pub fn configure_execution_limits(
+        &mut self,
+        limits: ExecutionLimits,
+    ) -> Result<(), RuntimeError> {
+        limits.check(self.world().people().len(), self.config().actors.len())?;
+        self.limits = limits;
+        Ok(())
+    }
+
+    /// Check host limits before generating a potentially large laboratory.
+    pub fn laboratory(
+        seed: u64,
+        options: LaboratoryOptions,
+        limits: ExecutionLimits,
+    ) -> Result<Self, RuntimeError> {
+        limits.check(options.population, options.population)?;
+        Self::new_with_limits(Scenario::laboratory_with_options(seed, options)?, limits)
+    }
+
+    pub fn spatial_laboratory(
+        seed: u64,
+        options: LaboratoryOptions,
+        limits: ExecutionLimits,
+    ) -> Result<Self, RuntimeError> {
+        limits.check(options.population, options.population)?;
+        let count = u64::try_from(options.population).map_err(|_| RuntimeError::InvalidScenario)?;
+        i64::try_from(count)
+            .ok()
+            .and_then(|count| count.checked_mul(100_000))
+            .filter(|_| count > 0)
+            .ok_or(RuntimeError::InvalidScenario)?;
+        let space = LaboratorySpace {
+            source: "generated.v1".into(),
+            market: Some(fde_types::LocationId(1)),
+            locations: (1..=count)
+                .map(|id| (PersonId(id), fde_types::LocationId(1)))
+                .collect(),
+        };
+        Self::new_with_limits(
+            Scenario::laboratory_with_space(seed, options, space)?,
+            limits,
+        )
+    }
+
+    fn new_epoch(scenario: Scenario, epoch: u64) -> Result<Self, RuntimeError> {
+        scenario.validate()?;
+        Ok(Self {
+            canonical: Canonical {
+                schema_version: SCHEMA_VERSION,
+                pipeline_version: PIPELINE_VERSION,
+                seed_strategy_version: SEED_STRATEGY_VERSION,
+                seed: scenario.seed,
+                epoch,
+                state_version: 0,
+                needs_revision: 0,
+                world: scenario.world.clone(),
+                config: scenario.config.clone(),
+                inputs: vec![],
+                pending: vec![],
+                events: History::default(),
+                action_causes: BTreeMap::new(),
+                travel_causes: BTreeMap::new(),
+                shipment_causes: BTreeMap::new(),
+                justice_pending: BTreeMap::new(),
+                operation_pending: BTreeMap::new(),
+                institution_pending: BTreeMap::new(),
+                maintenance_jobs: BTreeMap::new(),
+            },
+            original: scenario,
+            limits: ExecutionLimits::default(),
+            running: false,
+            speed: 1,
+            profiler: Profiler::new(ProfilerConfig::default())
+                .map_err(|_| RuntimeError::InvalidConfig)?,
+            spare_canonical: None,
+            world_view: None,
+            event_json: Vec::new(),
+            event_json_count: 0,
+        })
+    }
+
+    pub fn world(&self) -> &World {
+        &self.canonical.world
+    }
+    pub fn scenario(&self) -> &Scenario {
+        &self.original
+    }
+    pub fn state_version(&self) -> u64 {
+        self.canonical.state_version
+    }
+    /// Current save/reset identity for optimistic command envelopes.
+    pub fn epoch(&self) -> u64 {
+        self.canonical.epoch
+    }
+    /// Current audited configuration, not the original scenario's template.
+    pub fn config(&self) -> &RuntimeConfig {
+        &self.canonical.config
+    }
+    pub fn needs_revision(&self) -> u64 {
+        self.canonical.needs_revision
+    }
+    pub fn events(&self) -> &[CausalEvent] {
+        self.canonical.events.as_slice()
+    }
+    /// Versioned upper bound for one tick of the current world and config.
+    pub fn tick_budget(&self) -> Result<TickBudget, RuntimeError> {
+        Ok(estimate_tick_budget(
+            &self.canonical.world,
+            &self.canonical.config,
+        )?)
+    }
+    pub fn input_log(&self) -> &[InputRecord] {
+        &self.canonical.inputs
+    }
+    pub fn pause(&mut self) {
+        self.running = false;
+    }
+    pub fn resume(&mut self) {
+        self.running = true;
+    }
+    pub fn is_running(&self) -> bool {
+        self.running
+    }
+    pub fn speed(&self) -> u32 {
+        self.speed
+    }
+    /// Integer pacing hint only; callers arrange real-time invocation.
+    pub fn set_speed(&mut self, ticks_per_second: u32) -> Result<(), RuntimeError> {
+        if !(1..=1_000).contains(&ticks_per_second) {
+            return Err(RuntimeError::InvalidConfig);
+        }
+        self.speed = ticks_per_second;
+        Ok(())
+    }
+    pub fn set_profiler_enabled(&mut self, enabled: bool) {
+        self.profiler.set_enabled(enabled);
+    }
+    /// Replace diagnostic configuration and clear its buffers, validating the
+    /// replacement before touching the current profiler. Canonical state,
+    /// running and pacing controls are unchanged, including on invalid input.
+    /// Process sampling is opt-in and occurs after `whole_tick` is finished:
+    /// that label excludes OS sampling overhead. Profiler-crate overhead
+    /// characterization is not runtime acceptance evidence.
+    pub fn configure_profiler(&mut self, config: ProfilerConfig) -> Result<(), RuntimeError> {
+        let profiler = Profiler::new(config).map_err(|_| RuntimeError::InvalidConfig)?;
+        self.profiler = profiler;
+        Ok(())
+    }
+    pub fn reset_profiler(&mut self) {
+        self.profiler.reset();
+    }
+    pub fn profile_snapshot(&self) -> ProfileSnapshot {
+        self.profiler.snapshot()
+    }
+
+    pub fn reset(&mut self, seed: u64) -> Result<(), RuntimeError> {
+        let scenario = self.original.reseed(seed)?;
+        self.reset_scenario(scenario)
+    }
+
+    /// Population changes create a new laboratory epoch, never edit a live World.
+    pub fn reset_laboratory(&mut self, seed: u64, population: usize) -> Result<(), RuntimeError> {
+        self.validate_laboratory_population(population)?;
+        let scenario = self.original.resize(seed, population)?;
+        self.reset_scenario(scenario)
+    }
+
+    pub fn reset_laboratory_with_space(
+        &mut self,
+        seed: u64,
+        population: usize,
+        space: LaboratorySpace,
+    ) -> Result<(), RuntimeError> {
+        self.validate_laboratory_population(population)?;
+        let scenario = self
+            .original
+            .resize_with_space(seed, population, Some(space))?;
+        self.reset_scenario(scenario)
+    }
+
+    /// Validated kind reset: rebuilds the named built-in fixture at `population`
+    /// through the same reset path as a same-kind reset, so the epoch advances
+    /// exactly once, the profiler window and configuration are carried over and
+    /// the execution limits are kept. A kind cannot silently replace a custom
+    /// scenario, and a space it cannot carry is the runtime's typed
+    /// `InvalidScenario`. The new fixture is built completely before the live
+    /// runtime is touched, so a rejection leaves the runtime byte-identical.
+    ///
+    /// The same kind keeps this scenario's declared tuning, like
+    /// `reset_laboratory`; another kind takes that fixture's own declared tuning,
+    /// because the old rules describe a different world.
+    pub fn reset_laboratory_kind(
+        &mut self,
+        kind: LaboratoryKind,
+        seed: u64,
+        population: usize,
+        space: Option<LaboratorySpace>,
+    ) -> Result<(), RuntimeError> {
+        if !self.original.laboratory {
+            return Err(RuntimeError::InvalidScenario);
+        }
+        self.validate_laboratory_population(population)?;
+        let scenario = if kind == self.original.laboratory_kind {
+            match space {
+                Some(space) => self
+                    .original
+                    .resize_with_space(seed, population, Some(space))?,
+                // A same-kind reset keeps the host space it already declares.
+                None => self.original.resize(seed, population)?,
+            }
+        } else {
+            Scenario::laboratory_of_kind(kind, seed, LaboratoryOptions { population }, space)?
+        };
+        self.reset_scenario(scenario)
+    }
+
+    pub fn validate_laboratory_population(&self, population: usize) -> Result<(), RuntimeError> {
+        if population == 0 {
+            return Err(RuntimeError::InvalidScenario);
+        }
+        self.limits
+            .check(population, self.original.automated_count_at(population)?)
+    }
+
+    fn reset_scenario(&mut self, mut scenario: Scenario) -> Result<(), RuntimeError> {
+        // Applied tuning becomes the immutable starting configuration of the
+        // next epoch. A different fixture kind supplies its own tuning rules.
+        // Unapplied commands remain in the old epoch and are never carried over.
+        if scenario.laboratory_kind == self.original.laboratory_kind {
+            scenario.config.needs = self.canonical.config.needs.clone();
+        }
+        self.limits
+            .check(scenario.world.people().len(), scenario.config.actors.len())?;
+        let epoch = self
+            .canonical
+            .epoch
+            .checked_add(1)
+            .ok_or(RuntimeError::Overflow)?;
+        let mut next = Self::new_epoch(scenario, epoch)?;
+        next.limits = self.limits;
+        std::mem::swap(&mut next.profiler, &mut self.profiler);
+        *self = next;
+        Ok(())
+    }
+
+    /// Exact retry lookup precedes all optimistic/epoch checks. The current
+    /// outcome is returned (queued until resolved, then the immutable result).
+    pub fn enqueue(&mut self, command: Command) -> Result<CommandOutcome, RuntimeError> {
+        if let Some(record) = self
+            .canonical
+            .inputs
+            .iter()
+            .find(|r| r.command.command_id == command.command_id)
+        {
+            return if record.command == command {
+                Ok(record.outcome.clone())
+            } else {
+                Err(RuntimeError::CommandIdConflict)
+            };
+        }
+        if command.schema_version != SCHEMA_VERSION
+            || command.command_id.trim().is_empty()
+            || command.command_id.len() > 128
+            || command.origin.trim().is_empty()
+            || command.origin.len() > 128
+        {
+            return Err(RuntimeError::InvalidCommand);
+        }
+        if command.expected_tick != self.world().tick()
+            || command.expected_state_version != self.state_version()
+            || command.epoch != self.canonical.epoch
+        {
+            return Err(RuntimeError::VersionConflict);
+        }
+        if self.canonical.inputs.len() >= self.canonical.config.max_commands
+            || self.canonical.pending.len() >= self.canonical.config.max_pending
+        {
+            return Err(RuntimeError::LimitExceeded);
+        }
+        let mut candidate = self.canonical.clone();
+        let sequence = u64::try_from(candidate.inputs.len()).map_err(|_| RuntimeError::Overflow)?;
+        let root_event = emit(
+            &mut candidate,
+            EventSpec {
+                kind: "command_accepted",
+                actor: None,
+                causes: vec![],
+                rule: "runtime.command.accept.v1",
+                inputs: serde_json::to_value(&command)?,
+                effects: vec![],
+                reason: ReasonCode::Accepted,
+                message: "Queued, not yet applied".into(),
+            },
+        )?;
+        let outcome = CommandOutcome {
+            sequence,
+            status: CommandStatus::Queued,
+            applied_tick: None,
+            reason: ReasonCode::Accepted,
+        };
+        candidate.pending.push(candidate.inputs.len());
+        candidate.inputs.push(InputRecord {
+            command,
+            accepted_at: candidate.world.tick(),
+            outcome: outcome.clone(),
+            root_event,
+        });
+        self.canonical = candidate;
+        // The acceptance root is a retained event like any other: keep the
+        // noncanonical hash cache aligned so a later tick never re-renders it.
+        self.refresh_event_json()?;
+        Ok(outcome)
+    }
+
+    /// Re-align the event JSON cache with the committed canonical history.
+    fn refresh_event_json(&mut self) -> Result<(), RuntimeError> {
+        let missing = self.canonical.events.as_slice()[self.event_json_count..].to_vec();
+        self.append_event_json(&missing)
+    }
+
+    /// Render `new_events` — exactly the events missing from the cache — into
+    /// the cached value-ordered JSON.
+    fn append_event_json(&mut self, new_events: &[CausalEvent]) -> Result<(), RuntimeError> {
+        let mut appended = Vec::new();
+        for event in new_events {
+            if !self.event_json.is_empty() || !appended.is_empty() {
+                appended.push(b',');
+            }
+            cost::record_event_view();
+            serde_json::to_writer(&mut appended, &serde_json::to_value(event)?)?;
+        }
+        self.event_json.extend_from_slice(&appended);
+        self.event_json_count = self.event_json_count.saturating_add(new_events.len());
+        Ok(())
+    }
+
+    pub fn pump_tick(&mut self) -> Result<Option<StepResult>, RuntimeError> {
+        self.pump_tick_observed(&mut |_| {})
+    }
+
+    /// Same one-tick cadence advance as [`Runtime::pump_tick`], plus the
+    /// read-only observer: exactly one sample when a tick commits, none while
+    /// paused or when the tick is refused. The observer is never canonical state
+    /// and never mutates.
+    pub fn pump_tick_observed(
+        &mut self,
+        observer: &mut impl FnMut(&World),
+    ) -> Result<Option<StepResult>, RuntimeError> {
+        if !self.running {
+            return Ok(None);
+        }
+        // `step` swaps the validated candidate into canonical only on success,
+        // so this sample is the committed post-tick World. A refusal returns
+        // before the observer runs.
+        let result = self.step()?;
+        observer(&self.canonical.world);
+        Ok(Some(result))
+    }
+
+    /// Explicit stepping works even when paused. Each tick is atomic; a batch
+    /// commits prior successful ticks if a later tick exhausts retention.
+    pub fn step_n(&mut self, count: u32) -> Result<Vec<StepResult>, RuntimeError> {
+        if count == 0 || count > self.canonical.config.max_step_n {
+            return Err(RuntimeError::LimitExceeded);
+        }
+        (0..count).map(|_| self.step()).collect()
+    }
+
+    /// All-or-nothing control batch, unlike the intentionally partial `step_n`.
+    /// On error restore the owned typed canonical state, including pending
+    /// inputs, outcomes, events and causal links. Diagnostics may retain actual
+    /// attempted work. Running and speed controls are never changed.
+    pub fn step_n_atomic(&mut self, count: u32) -> Result<Vec<StepResult>, RuntimeError> {
+        self.step_n_atomic_sampled(count, |_| ())
+            .map(|(results, _)| results)
+    }
+
+    /// [`Runtime::step_n_atomic`] plus a read-only per-tick sample. `sample` is
+    /// called once per tick with the post-tick `World`, in ascending tick order,
+    /// and its values are returned only when the whole batch commits: a rollback
+    /// returns the error and drops every value, so the caller never keeps a
+    /// sample of discarded state. Only the small sampled value is buffered, never
+    /// a copy of the World. Samples never enter canonical state, saves, events,
+    /// the input log or the hash.
+    pub fn step_n_atomic_sampled<T>(
+        &mut self,
+        count: u32,
+        mut sample: impl FnMut(&World) -> T,
+    ) -> Result<(Vec<StepResult>, Vec<T>), RuntimeError> {
+        if count == 0 || count > self.canonical.config.max_step_n {
+            return Err(RuntimeError::LimitExceeded);
+        }
+        let before = self.canonical.clone();
+        let mut samples = Vec::with_capacity(count as usize);
+        let mut results = Vec::with_capacity(count as usize);
+        for _ in 0..count {
+            match self.step() {
+                Ok(result) => {
+                    samples.push(sample(&self.canonical.world));
+                    results.push(result);
+                }
+                Err(error) => {
+                    self.canonical = before;
+                    // Restored history can predate the noncanonical views: drop
+                    // them so the next tick rebuilds its delta base and event
+                    // JSON from the restored canonical state.
+                    self.world_view = None;
+                    self.event_json.clear();
+                    self.event_json_count = 0;
+                    return Err(error);
+                }
+            }
+        }
+        Ok((results, samples))
+    }
+
+    /// [`Runtime::step_n_atomic`] plus a read-only per-tick observer, called
+    /// only after the whole batch has committed. It buffers a World copy per
+    /// tick; a host that needs only aggregates should prefer
+    /// [`Runtime::step_n_atomic_sampled`].
+    pub fn step_n_atomic_observed(
+        &mut self,
+        count: u32,
+        observer: &mut impl FnMut(&World),
+    ) -> Result<Vec<StepResult>, RuntimeError> {
+        let (results, worlds) = self.step_n_atomic_sampled(count, World::clone)?;
+        for world in &worlds {
+            observer(world);
+        }
+        Ok(results)
+    }
+
+    pub fn step(&mut self) -> Result<StepResult, RuntimeError> {
+        let whole = self.profiler.start();
+        // Two operational buffers: work on the spare, keep the committed state
+        // untouched for rollback, and swap only after the candidate validates.
+        cost::record_canonical_clone();
+        let mut candidate = match self.spare_canonical.take() {
+            Some(mut spare) => {
+                spare.clone_from(&self.canonical);
+                spare
+            }
+            None => self.canonical.clone(),
+        };
+        let event_start = candidate.events.len();
+        if self.event_json_count != event_start {
+            // A restored or rewound history (atomic-batch rollback, reset or a
+            // resumed runtime) invalidated the cached prefix. Rebuild it from
+            // the committed history before this step appends its events;
+            // otherwise the streaming hash would emit only the new tail and
+            // then duplicate it at the end.
+            self.event_json.clear();
+            self.event_json_count = 0;
+            let prefix = self.canonical.events.as_slice().to_vec();
+            self.append_event_json(&prefix)?;
+        }
+        // The committed World view is the delta base and the hash input; reuse
+        // the one built at the end of the previous step instead of rebuilding.
+        let before = match self.world_view.take() {
+            Some(view) => view,
+            None => {
+                cost::record_world_view();
+                serde_json::to_value(&candidate.world)?
+            }
+        };
+        let config_before = serde_json::to_value(&candidate.config)?;
+        let next = candidate
+            .world
+            .tick()
+            .checked_add(1)
+            .ok_or(RuntimeError::Overflow)?;
+        if next.get() > candidate.config.max_ticks {
+            return Err(RuntimeError::LimitExceeded);
+        }
+        candidate.world.set_tick(next)?;
+        let commands = std::mem::take(&mut candidate.pending);
+        let start = self.profiler.start();
+        // Stable partition: host-resolved custody/life is authoritative before
+        // resource inputs, explicit resumption, needs and decisions.
+        for status_phase in [true, false] {
+            for &index in &commands {
+                if matches!(
+                    candidate.inputs[index].command.payload,
+                    CommandPayload::Status { .. }
+                ) == status_phase
+                {
+                    apply_command(&mut candidate, index)?;
+                }
+            }
+        }
+        self.profiler
+            .finish("commands", next.get(), start, commands.len() as u64);
+
+        let start = self.profiler.start();
+        let due: Vec<_> = candidate
+            .config
+            .production
+            .iter()
+            .filter(|schedule| schedule.due_at(next.get()))
+            .cloned()
+            .collect();
+        let contracts = candidate.world.due_local_contract_periods();
+        // Deliveries precede maintenance, which precedes production: plan order
+        // is arrivals, production/maintenance and then contract periods.
+        let arrivals = candidate.world.due_contract_arrivals();
+        let maintenance_jobs = candidate
+            .config
+            .maintenance
+            .iter()
+            .filter(|schedule| schedule.due_at(next.get()))
+            .count();
+        let scheduled = arrivals.len() + maintenance_jobs + due.len() + contracts.len();
+        for shipment in arrivals {
+            arrive_shipment(&mut candidate, shipment, next)?;
+        }
+        maintenance::run_due(&mut candidate, next)?;
+        for schedule in due {
+            let (maintenance, causes) = maintenance::availability(&candidate, &schedule, next);
+            run_production(&mut candidate, &schedule, next, maintenance, causes)?;
+        }
+        for contract in contracts {
+            settle_local_contract(&mut candidate, contract, next)?;
+        }
+        self.profiler.finish(
+            "scheduled_work",
+            next.get(),
+            start,
+            scheduled as u64
+                + justice::due_count(&candidate, next)
+                + operations::due_count(&candidate, next)
+                + institutions::due_count(&candidate, next),
+        );
+
+        let actors = candidate.config.actors.clone();
+        // Freeze the preexisting busy worklist; completed duration-one actions
+        // and prior activities cannot select a second action this tick.
+        let busy: BTreeSet<_> = actors
+            .iter()
+            .copied()
+            .filter(|id| {
+                let p = &candidate.world.people()[id];
+                p.activity.is_some()
+                    || p.suspended_activity.is_some()
+                    || matches!(
+                        candidate.world.current_position(*id),
+                        Some(CurrentPosition::InTransit { .. })
+                    )
+                    || p.committed_intents.iter().any(|i| i.id.tick == next)
+            })
+            .collect();
+        let start = self.profiler.start();
+        let mut need_causes = BTreeMap::new();
+        let need_actors: Vec<_> = candidate.world.people().keys().copied().collect();
+        let mut needs_work = Vec::new();
+        let mut needs_before = BTreeMap::new();
+        for &actor in &need_actors {
+            let p = &candidate.world.people()[&actor];
+            if matches!(p.life, LifeState::Dead { .. }) {
+                continue;
+            }
+            let activity = match p.activity.as_ref() {
+                Some(a) => *candidate
+                    .config
+                    .activity_mapping
+                    .get(&a.kind)
+                    .ok_or(RuntimeError::InvalidConfig)?,
+                None if matches!(
+                    candidate.world.current_position(actor),
+                    Some(CurrentPosition::InTransit { .. })
+                ) =>
+                {
+                    ActivityKind::Traveling
+                }
+                None => ActivityKind::Idle,
+            };
+            needs_before.insert(actor, serde_json::to_value(p)?);
+            needs_work.push((actor, activity));
+        }
+        candidate
+            .world
+            .advance_needs_batch(&needs_work, &candidate.config.needs)?;
+        for (actor, activity) in needs_work {
+            let before = &needs_before[&actor];
+            let effects = changes(
+                &format!("/people/{}", actor.0),
+                before,
+                &serde_json::to_value(&candidate.world.people()[&actor])?,
+            );
+            let mut causes: Vec<_> = candidate
+                .events
+                .iter()
+                .filter(|e| e.tick == next && e.rule_id == "runtime.command.apply.v1")
+                .map(|e| e.id)
+                .collect();
+            if activity == ActivityKind::Traveling {
+                causes.extend(candidate.travel_causes.get(&actor).copied());
+                causes.sort_unstable();
+                causes.dedup();
+            }
+            let id = emit(
+                &mut candidate,
+                EventSpec {
+                    kind: "needs_advanced",
+                    actor: Some(actor),
+                    causes,
+                    rule: "people.needs.v1",
+                    inputs: serde_json::json!({"activity":activity}),
+                    effects,
+                    reason: ReasonCode::Applied,
+                    message: "Advanced core-managed needs once".into(),
+                },
+            )?;
+            need_causes.insert(actor, id);
+        }
+        self.profiler
+            .finish("needs", next.get(), start, need_causes.len() as u64);
+
+        let start = self.profiler.start();
+        let mut decisions_processed = 0;
+        let eligible: Vec<_> = actors
+            .iter()
+            .copied()
+            .filter(|actor| {
+                let person = &candidate.world.people()[actor];
+                person.life == LifeState::Alive
+                    && !matches!(person.legal_status, LegalStatus::Detained { .. })
+                    && !busy.contains(actor)
+            })
+            .collect();
+        let admissions: BTreeMap<_, _> = candidate
+            .world
+            .admit_bound_actions(&eligible)?
+            .into_iter()
+            .map(|record| (record.actor, record))
+            .collect();
+        for &actor in &actors {
+            let p = &candidate.world.people()[&actor];
+            if p.life != LifeState::Alive
+                || matches!(p.legal_status, LegalStatus::Detained { .. })
+                || busy.contains(&actor)
+            {
+                emit(
+                    &mut candidate,
+                    EventSpec {
+                        kind: "decision_skipped",
+                        actor: Some(actor),
+                        causes: need_causes.get(&actor).copied().into_iter().collect(),
+                        rule: "runtime.eligibility.v1",
+                        inputs: Value::Null,
+                        effects: vec![],
+                        reason: if busy.contains(&actor) {
+                            ReasonCode::Busy
+                        } else {
+                            ReasonCode::Ineligible
+                        },
+                        message: "Actor unavailable or already engaged this tick".into(),
+                    },
+                )?;
+                continue;
+            }
+            let record = admissions
+                .get(&actor)
+                .ok_or(RuntimeError::InvalidSnapshot)?;
+            let decision = &record.decision;
+            decisions_processed += 1;
+            let selected = decision.selected.as_ref().map(|i| i.action_id);
+            let id = emit(
+                &mut candidate,
+                EventSpec {
+                    kind: "decision",
+                    actor: Some(actor),
+                    causes: vec![need_causes[&actor]],
+                    rule: "people.bound_decision.v1",
+                    inputs: serde_json::to_value(decision)?,
+                    effects: vec![],
+                    reason: if selected.is_some() {
+                        ReasonCode::Selected
+                    } else {
+                        ReasonCode::NoCandidate
+                    },
+                    message: "Core scored all bound candidates".into(),
+                },
+            )?;
+            if let Some(transition) = &record.transition {
+                let outcome = &transition.outcome;
+                let mut effects = changes(
+                    &format!("/people/{}", actor.0),
+                    &serde_json::to_value(&transition.person_before)?,
+                    &serde_json::to_value(&transition.person_after)?,
+                );
+                effects.extend(changes(
+                    "/economy/accounts",
+                    &serde_json::to_value(&transition.accounts_before)?,
+                    &serde_json::to_value(&transition.accounts_after)?,
+                ));
+                let facts = serde_json::json!({"outcome":outcome,"ledger":transition.ledger});
+                let admission = emit(&mut candidate, EventSpec { kind: if outcome.completed { "action_settled" } else { "action_started" }, actor: Some(actor), causes: vec![id],
+                    rule: "world.action.v1", inputs: facts, effects, reason: ReasonCode::Applied,
+                    message: "Actual World admission/settlement result; receipts identify real ledger movements".into() })?;
+                if !outcome.completed {
+                    candidate.action_causes.insert(actor, admission);
+                }
+            }
+        }
+        self.profiler.finish(
+            "decisions_and_admissions",
+            next.get(),
+            start,
+            decisions_processed,
+        );
+
+        let start = self.profiler.start();
+        let mut progressed = 0;
+        // Freeze the worklist before mutating: the same ordered actors, the same
+        // per-actor preconditions and the same cause cursor checks as repeated
+        // single-actor progress, but one core transaction instead of one per
+        // actor. Emitted events keep this exact order.
+        let mut work: Vec<(PersonId, u64)> = Vec::new();
+        for actor in busy {
+            let p = &candidate.world.people()[&actor];
+            // Never auto-resume suspended actions. Core resumption reacquires
+            // reservations and forbids duration progress until the next tick.
+            let resumed = commands.iter().any(|&i| matches!(candidate.inputs[i].command.payload, CommandPayload::ResumeAction { actor: id } if id == actor)
+                && candidate.inputs[i].outcome.status == CommandStatus::Applied);
+            if p.life != LifeState::Alive || p.activity.is_none() || resumed {
+                continue;
+            }
+            let cause = *candidate
+                .action_causes
+                .get(&actor)
+                .ok_or(RuntimeError::InvalidSnapshot)?;
+            work.push((actor, cause));
+        }
+        let actors_work: Vec<PersonId> = work.iter().map(|(actor, _)| *actor).collect();
+        if !actors_work.is_empty() {
+            cost::record_progress_transaction();
+        }
+        let records = candidate.world.progress_actions(&actors_work)?;
+        for ((actor, cause), record) in work.into_iter().zip(records) {
+            let outcome = record.outcome;
+            progressed += 1;
+            let mut effects = changes(
+                &format!("/people/{}", actor.0),
+                &serde_json::to_value(&record.person_before)?,
+                &serde_json::to_value(&record.person_after)?,
+            );
+            effects.extend(changes(
+                "/economy/accounts",
+                &serde_json::to_value(&record.accounts_before)?,
+                &serde_json::to_value(&record.accounts_after)?,
+            ));
+            let facts = serde_json::json!({"outcome":outcome,"ledger":record.ledger});
+            emit(
+                &mut candidate,
+                EventSpec {
+                    kind: if outcome.completed {
+                        "action_settled"
+                    } else {
+                        "action_progressed"
+                    },
+                    actor: Some(actor),
+                    causes: vec![cause],
+                    rule: "world.action.v1",
+                    inputs: facts,
+                    effects,
+                    reason: ReasonCode::Progressed,
+                    message: "Progressed preexisting activity once".into(),
+                },
+            )?;
+            if outcome.completed {
+                candidate.action_causes.remove(&actor);
+            }
+        }
+        self.profiler
+            .finish("prior_activities", next.get(), start, progressed);
+        let start = self.profiler.start();
+        let mut journeys: Vec<_> = candidate
+            .world
+            .journeys()
+            .values()
+            .filter(|journey| {
+                journey.started_at < next
+                    && candidate.world.current_position(journey.actor)
+                        == Some(CurrentPosition::InTransit {
+                            journey_id: journey.id,
+                        })
+            })
+            .map(|journey| (journey.actor, journey.id))
+            .collect();
+        journeys.sort_unstable();
+        let journey_count = journeys.len();
+        for (actor, journey_id) in journeys {
+            let cause = *candidate
+                .travel_causes
+                .get(&actor)
+                .ok_or(RuntimeError::InvalidSnapshot)?;
+            let before = serde_json::to_value(&candidate.world)?;
+            let outcome = candidate.world.progress_travel(actor)?;
+            let effects = changes("", &before, &serde_json::to_value(&candidate.world)?);
+            let arrived = matches!(outcome, TravelOutcome::Arrived { .. });
+            let mut causes = vec![cause];
+            causes.extend(
+                candidate
+                    .events
+                    .iter()
+                    .rev()
+                    .take_while(|event| event.tick == next)
+                    .filter(|event| event.kind == "command_applied")
+                    .map(|event| event.id),
+            );
+            causes.sort_unstable();
+            causes.dedup();
+            let id = emit(
+                &mut candidate,
+                EventSpec {
+                    kind: if arrived {
+                        "journey_arrived"
+                    } else {
+                        "journey_progressed"
+                    },
+                    actor: Some(actor),
+                    causes,
+                    rule: "world.travel.v1",
+                    inputs: serde_json::json!({"journey_id":journey_id,"outcome":outcome}),
+                    effects,
+                    reason: ReasonCode::Progressed,
+                    message: "Progressed preexisting logical journey once".into(),
+                },
+            )?;
+            if arrived {
+                candidate.travel_causes.remove(&actor);
+            } else {
+                candidate.travel_causes.insert(actor, id);
+            }
+        }
+        self.profiler
+            .finish("prior_journeys", next.get(), start, journey_count as u64);
+        // Step 7: due operations, after activities and journeys progressed. Like
+        // step 8, the count is in the `scheduled_work` sample closed above and
+        // the wall time extends it, so the window keeps one sample per phase.
+        let start = self.profiler.start();
+        operations::run_due(&mut candidate, next)?;
+        self.profiler.extend("scheduled_work", next.get(), start, 0);
+        // Step 8: due justice work, then due institutional work (formation,
+        // split, merge, dissolution, departure and its succession), so legal
+        // facts such as suspension or removal precede structural change.
+        let start = self.profiler.start();
+        justice::run_due(&mut candidate, next)?;
+        institutions::run_due(&mut candidate, next)?;
+        self.profiler.extend("scheduled_work", next.get(), start, 0);
+        let start = self.profiler.start();
+        candidate.world.validate()?;
+        candidate.state_version = candidate
+            .state_version
+            .checked_add(1)
+            .ok_or(RuntimeError::Overflow)?;
+        // One World JSON view per tick serves both the delta and the hash.
+        cost::record_world_view();
+        let after_world = serde_json::to_value(&candidate.world)?;
+        let mut delta = changes("", &before, &after_world);
+        delta.extend(changes(
+            "/runtime/config",
+            &config_before,
+            &serde_json::to_value(&candidate.config)?,
+        ));
+        let state_hash = hash(
+            &self.original,
+            &candidate,
+            &after_world,
+            Some((&self.event_json, self.event_json_count)),
+        )?;
+        let result = StepResult {
+            tick: next,
+            state_version: candidate.state_version,
+            events: candidate
+                .events
+                .suffix(event_start)
+                .ok_or(RuntimeError::InvalidSnapshot)?,
+            changes: delta,
+            state_hash,
+        };
+        self.profiler.finish(
+            "validation_hash_diff",
+            next.get(),
+            start,
+            result.events.len() as u64,
+        );
+        // Commit: publish the validated candidate, then refresh the
+        // noncanonical views from it. The previous canonical state becomes the
+        // reusable spare buffer, so the next tick reuses these allocations.
+        self.append_event_json(&candidate.events.as_slice()[event_start..])?;
+        let previous = std::mem::replace(&mut self.canonical, candidate);
+        self.spare_canonical = Some(previous);
+        self.world_view = Some(after_world);
+        self.profiler
+            .finish("whole_tick", next.get(), whole, actors.len() as u64);
+        self.profiler.sample_process();
+        Ok(result)
+    }
+
+    /// Full input replay from the original typed scenario. Not event playback.
+    /// Accepted-at boundaries also reproduce commands that remain queued.
+    pub fn replay(
+        scenario: Scenario,
+        epoch: u64,
+        inputs: &[InputRecord],
+        tick: Tick,
+    ) -> Result<Self, RuntimeError> {
+        let mut runtime = Self::new_epoch(scenario, epoch)?;
+        if tick.get() > runtime.canonical.config.max_ticks
+            || inputs.len() > runtime.canonical.config.max_commands
+        {
+            return Err(RuntimeError::LimitExceeded);
+        }
+        let mut cursor = 0;
+        loop {
+            while cursor < inputs.len() && inputs[cursor].accepted_at == runtime.world().tick() {
+                let outcome = runtime.enqueue(inputs[cursor].command.clone())?;
+                if outcome.sequence != cursor as u64 {
+                    return Err(RuntimeError::InvalidSnapshot);
+                }
+                cursor += 1;
+            }
+            if runtime.world().tick() == tick {
+                break;
+            }
+            runtime.step()?;
+        }
+        if cursor != inputs.len() {
+            return Err(RuntimeError::InvalidSnapshot);
+        }
+        Ok(runtime)
+    }
+
+    pub fn state_hash(&self) -> Result<String, RuntimeError> {
+        cost::record_world_view();
+        let world = serde_json::to_value(&self.canonical.world)?;
+        hash(&self.original, &self.canonical, &world, None)
+    }
+    pub fn save_json(&self) -> Result<String, RuntimeError> {
+        Ok(serde_json::to_string(&Save {
+            scenario: self.original.clone(),
+            canonical: self.canonical.clone(),
+            state_hash: self.state_hash()?,
+        })?)
+    }
+    /// Bounded, validated continuation: replay checks counters, duplicate IDs,
+    /// all input outcomes, causal closure, domain state and versioned config.
+    pub fn load_json(json: &str) -> Result<Self, RuntimeError> {
+        if json.len() > 128 * 1024 * 1024 {
+            return Err(RuntimeError::LimitExceeded);
+        }
+        let save: Save = serde_json::from_str(json)?;
+        if save.canonical.schema_version != SCHEMA_VERSION
+            || save.canonical.pipeline_version != PIPELINE_VERSION
+            || save.canonical.seed_strategy_version != SEED_STRATEGY_VERSION
+        {
+            return Err(RuntimeError::InvalidSnapshot);
+        }
+        let replay = Self::replay(
+            save.scenario,
+            save.canonical.epoch,
+            &save.canonical.inputs,
+            save.canonical.world.tick(),
+        )?;
+        if replay.canonical != save.canonical || replay.state_hash()? != save.state_hash {
+            return Err(RuntimeError::InvalidSnapshot);
+        }
+        Ok(replay)
+    }
+
+    /// Transitive causal ancestry, in stable event-ID order. Roots legitimately
+    /// have no causes; every non-root reference points strictly backward.
+    pub fn causes(&self, id: u64) -> Result<Vec<&CausalEvent>, RuntimeError> {
+        let mut stack = vec![id];
+        let mut seen = BTreeSet::new();
+        while let Some(current) = stack.pop() {
+            let e = self
+                .events()
+                .get(usize::try_from(current).map_err(|_| RuntimeError::InvalidSnapshot)?)
+                .filter(|e| e.id == current)
+                .ok_or(RuntimeError::InvalidSnapshot)?;
+            for &cause in &e.caused_by {
+                if cause >= current {
+                    return Err(RuntimeError::InvalidSnapshot);
+                }
+                if seen.insert(cause) {
+                    stack.push(cause);
+                }
+            }
+        }
+        Ok(seen
+            .into_iter()
+            .map(|i| &self.events()[i as usize])
+            .collect())
+    }
+}
+
+/// Issue one due schedule as a core production input and record its receipt.
+fn run_production(
+    c: &mut Canonical,
+    schedule: &ProductionSchedule,
+    tick: Tick,
+    maintenance: ProductionAvailability,
+    maintenance_causes: Vec<u64>,
+) -> Result<(), RuntimeError> {
+    let input_id = format!("schedule:{}:{}", schedule.id, tick.get());
+    let input = ProductionInput {
+        input_id: input_id.clone(),
+        observed_at: tick,
+        source: "runtime.schedule.v1".into(),
+        proof: format!("config.v{}", c.config.version),
+        command: ProductionCommand::Produce {
+            by: schedule.by,
+            plan: ProductionPlan {
+                account: schedule.account,
+                recipe: schedule.recipe,
+                quantity: schedule.quantity,
+                labor: schedule.labor,
+                access_granted: schedule.access == ProductionAvailability::Granted,
+                maintenance_current: maintenance == ProductionAvailability::Granted,
+            },
+            evidence: ProductionEvidence {
+                access: schedule.access,
+                maintenance,
+                expires_at: tick,
+            },
+        },
+    };
+    let before = serde_json::to_value(&c.world)?;
+    let receipt = c.world.apply_production(input)?;
+    let effects = changes("", &before, &serde_json::to_value(&c.world)?);
+    let mut causes = same_tick_command_causes(c, tick);
+    causes.extend(maintenance_causes);
+    let (kind, reason) = match &receipt.outcome {
+        ProductionOutcome::Completed => ("production_completed", ReasonCode::Applied),
+        ProductionOutcome::Blocked(bottlenecks)
+            if bottlenecks
+                .iter()
+                .any(|b| matches!(b, ProductionBottleneck::InputShortage { .. })) =>
+        {
+            ("production_blocked", ReasonCode::InsufficientResources)
+        }
+        ProductionOutcome::Blocked(_) => ("production_blocked", ReasonCode::Ineligible),
+        ProductionOutcome::Registered(_) => return Err(RuntimeError::InvalidSnapshot),
+    };
+    emit(
+        c,
+        EventSpec {
+            kind,
+            actor: None,
+            causes,
+            rule: "world.production.v1",
+            inputs: serde_json::json!({
+                "schedule_id": schedule.id,
+                "input_id": input_id,
+                "receipt_sequence": receipt.sequence,
+                "outcome": receipt.outcome,
+            }),
+            effects,
+            reason,
+            message: format!("Scheduled production {}", schedule.id),
+        },
+    )?;
+    Ok(())
+}
+
+/// Same-tick applied commands (an inject funding inputs, a death) precede and
+/// may explain scheduled work. Ascending, deduplicated event IDs.
+fn same_tick_command_causes(c: &Canonical, tick: Tick) -> Vec<u64> {
+    c.events
+        .iter()
+        .rev()
+        .take_while(|event| event.tick == tick)
+        .filter(|event| event.kind == "command_applied")
+        .map(|event| event.id)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+/// Core input-ID prefixes the contract scheduler derives its inputs from. They
+/// share the core contract journal with host inputs, so a host input may not
+/// claim them and pre-empt the scheduled work.
+const SETTLE_INPUT_PREFIX: &str = "contract:settle:";
+const ARRIVE_INPUT_PREFIX: &str = "contract:arrive:";
+
+/// Settle one due local contract period through the core contract input. A
+/// domain refusal (for example a party that no longer controls its account)
+/// is audited without mutation; the core transaction already rolled back.
+fn settle_local_contract(
+    c: &mut Canonical,
+    contract: ContractId,
+    tick: Tick,
+) -> Result<(), RuntimeError> {
+    let input_id = format!("{SETTLE_INPUT_PREFIX}{}:{}", contract.0, tick.get());
+    let input = ContractInput {
+        input_id: input_id.clone(),
+        observed_at: tick,
+        source: "runtime.contracts.v1".into(),
+        proof: format!("pipeline.v{PIPELINE_VERSION}"),
+        command: ContractCommand::SettleLocalPeriod { contract },
+    };
+    let event_start = c.world.economy().contract_events.len();
+    let before = serde_json::to_value(&c.world)?;
+    let (kind, reason, effects, detail) = match c.world.apply_contract(input) {
+        Ok(receipt) => {
+            let arrears = c.world.economy().contract_events[event_start..]
+                .iter()
+                .any(|event| event.kind == ContractEventKind::Arrears);
+            let effects = changes("", &before, &serde_json::to_value(&c.world)?);
+            let detail = serde_json::json!({"receipt_sequence": receipt.sequence});
+            if arrears {
+                (
+                    "contract_period_arrears",
+                    ReasonCode::InsufficientResources,
+                    effects,
+                    detail,
+                )
+            } else {
+                (
+                    "contract_period_settled",
+                    ReasonCode::Applied,
+                    effects,
+                    detail,
+                )
+            }
+        }
+        Err(error) if is_fatal_scheduled(&error) => return Err(RuntimeError::World(error)),
+        Err(error) => {
+            let error = RuntimeError::World(error);
+            let detail = serde_json::json!({"error": format!("{error:?}")});
+            (
+                "contract_period_rejected",
+                command_reason(&error),
+                vec![],
+                detail,
+            )
+        }
+    };
+    let causes = same_tick_command_causes(c, tick);
+    let id = emit(
+        c,
+        EventSpec {
+            kind,
+            actor: None,
+            causes,
+            rule: "world.contracts.v1",
+            inputs: serde_json::json!({
+                "contract": contract.0,
+                "input_id": input_id,
+                "result": detail,
+            }),
+            effects,
+            reason,
+            message: format!("Scheduled local contract {} period", contract.0),
+        },
+    )?;
+    // A settlement whose next period cannot be held ends the contract in the
+    // same core call. Surface that as its own consequence of the settlement;
+    // its state changes are already part of the settlement's effects.
+    let failures: Vec<_> = c
+        .world
+        .economy()
+        .contract_events
+        .get(event_start..)
+        .unwrap_or_default()
+        .iter()
+        .filter(|event| event.contract == contract && event.kind == ContractEventKind::Failed)
+        .map(|event| (event.period, event.cause.clone()))
+        .collect();
+    for (period, cause) in failures {
+        emit(
+            c,
+            EventSpec {
+                kind: "contract_failed",
+                actor: None,
+                causes: vec![id],
+                rule: "world.contracts.v1",
+                inputs: serde_json::json!({
+                    "contract": contract.0,
+                    "period": period,
+                    "cause": cause,
+                }),
+                effects: vec![],
+                reason: ReasonCode::InsufficientResources,
+                message: format!("Local contract {} failed: {cause}", contract.0),
+            },
+        )?;
+    }
+    Ok(())
+}
+
+/// Deliver one due contract shipment through the core `Arrive` input. The
+/// dispatch event recorded in the cause cursor, plus same-tick applied
+/// commands, explain the arrival. Core `Arrive` asserts no owner control, so
+/// a party's death or custody does not stop delivery. Any domain refusal is
+/// audited without mutation and the shipment stays due, like a rejected period.
+fn arrive_shipment(
+    c: &mut Canonical,
+    shipment: ShipmentId,
+    tick: Tick,
+) -> Result<(), RuntimeError> {
+    let input_id = format!("{ARRIVE_INPUT_PREFIX}{}:{}", shipment.0, tick.get());
+    let contract = c
+        .world
+        .economy()
+        .shipments
+        .get(&shipment)
+        .and_then(|ship| ship.contract);
+    let input = ContractInput {
+        input_id: input_id.clone(),
+        observed_at: tick,
+        source: "runtime.contracts.v1".into(),
+        proof: format!("pipeline.v{PIPELINE_VERSION}"),
+        command: ContractCommand::Arrive { shipment },
+    };
+    let before = serde_json::to_value(&c.world)?;
+    let (kind, reason, effects, detail) = match c.world.apply_contract(input) {
+        Ok(receipt) => (
+            "contract_shipment_arrived",
+            ReasonCode::Applied,
+            changes("", &before, &serde_json::to_value(&c.world)?),
+            serde_json::json!({"receipt_sequence": receipt.sequence}),
+        ),
+        Err(error) if is_fatal_scheduled(&error) => return Err(RuntimeError::World(error)),
+        Err(error) => {
+            let error = RuntimeError::World(error);
+            (
+                "contract_arrival_rejected",
+                command_reason(&error),
+                vec![],
+                serde_json::json!({"error": format!("{error:?}")}),
+            )
+        }
+    };
+    let mut causes = same_tick_command_causes(c, tick);
+    causes.extend(c.shipment_causes.get(&shipment).copied());
+    emit(
+        c,
+        EventSpec {
+            kind,
+            actor: None,
+            causes,
+            rule: "world.contracts.v1",
+            inputs: serde_json::json!({
+                "shipment": shipment.0,
+                "contract": contract.map(|id| id.0),
+                "input_id": input_id,
+                "result": detail,
+            }),
+            effects,
+            reason,
+            message: format!("Scheduled contract shipment {} arrival", shipment.0),
+        },
+    )?;
+    if kind == "contract_shipment_arrived" {
+        c.shipment_causes.remove(&shipment);
+    }
+    Ok(())
+}
+
+struct EventSpec<'a> {
+    kind: &'a str,
+    actor: Option<PersonId>,
+    causes: Vec<u64>,
+    rule: &'a str,
+    inputs: Value,
+    effects: Vec<StateChange>,
+    reason: ReasonCode,
+    message: String,
+}
+fn emit(c: &mut Canonical, mut e: EventSpec<'_>) -> Result<u64, RuntimeError> {
+    if c.events.len() >= c.config.max_events {
+        return Err(RuntimeError::LimitExceeded);
+    }
+    let id = u64::try_from(c.events.len()).map_err(|_| RuntimeError::Overflow)?;
+    e.causes.sort_unstable();
+    e.causes.dedup();
+    if e.causes.iter().any(|&cause| cause >= id) {
+        return Err(RuntimeError::InvalidSnapshot);
+    }
+    c.events
+        .push(CausalEvent {
+            id,
+            tick: c.world.tick(),
+            kind: e.kind.into(),
+            actor: e.actor,
+            caused_by: e.causes,
+            rule_id: e.rule.into(),
+            inputs: e.inputs,
+            effects: e.effects,
+            reason_code: e.reason,
+            message: e.message,
+        })
+        .map_err(|_| RuntimeError::Overflow)?;
+    Ok(id)
+}
+
+fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
+    let record = c.inputs[index].clone();
+    let actor = match &record.command.payload {
+        CommandPayload::Status { observation } => Some(observation.subject),
+        CommandPayload::Relocation { observation } => Some(observation.subject),
+        CommandPayload::StartTravel { actor, .. } => Some(*actor),
+        CommandPayload::ResumeAction { actor } => Some(*actor),
+        CommandPayload::Justice { input } => input.command.custody_target(),
+        _ => None,
+    };
+    // Retain the actual pre-command activity and its runtime admission chain,
+    // before a terminal status can remove the pending service altogether.
+    let prior_cause = actor.and_then(|actor| c.action_causes.get(&actor).copied());
+    let prior_travel_cause = actor.and_then(|actor| c.travel_causes.get(&actor).copied());
+    let prior_position = actor.and_then(|actor| c.world.current_position(actor));
+    let prior_person = actor
+        .and_then(|actor| c.world.people().get(&actor))
+        .map(|p| {
+            (
+                p.life,
+                p.legal_status,
+                p.activity.clone(),
+                p.suspended_activity.clone(),
+            )
+        });
+    let before = serde_json::to_value(&c.world)?;
+    let mut world = c.world.clone();
+    let mut config = c.config.clone();
+    let mut needs_revision = c.needs_revision;
+    let mut dispatched = None;
+    let mut justice_due = None;
+    let mut operation_due = None;
+    let mut institution_due = None;
+    let result: Result<Value, RuntimeError> = (|| {
+        Ok(match &record.command.payload {
+            CommandPayload::Route { observation } => {
+                if observation.observed_at != world.tick() {
+                    return Err(RuntimeError::InvalidCommand);
+                }
+                serde_json::to_value(world.apply_route_observation(observation.clone())?)?
+            }
+            CommandPayload::StartTravel { actor, route_id } => {
+                serde_json::to_value(world.start_travel(*actor, route_id)?)?
+            }
+            CommandPayload::Relocation { observation } => {
+                if observation.observed_at != world.tick() {
+                    return Err(RuntimeError::InvalidCommand);
+                }
+                serde_json::to_value(world.apply_relocation(observation.clone())?)?
+            }
+            CommandPayload::Status { observation } => {
+                if observation.observed_at != world.tick() {
+                    return Err(RuntimeError::InvalidCommand);
+                }
+                serde_json::to_value(world.apply_status(observation.clone())?)?
+            }
+            CommandPayload::Inject {
+                account,
+                resource,
+                amount,
+                cause,
+            } => {
+                if cause.trim().is_empty() || cause.len() > 512 {
+                    return Err(RuntimeError::InvalidCommand);
+                }
+                serde_json::to_value(world.inject_resource(*account, *resource, *amount, cause)?)?
+            }
+            CommandPayload::Transfer {
+                from,
+                to,
+                resource,
+                amount,
+            } => serde_json::to_value(world.transfer_resource(*from, *to, *resource, *amount)?)?,
+            CommandPayload::SetNeeds {
+                revision,
+                config: needs,
+            } => {
+                if *revision
+                    != needs_revision
+                        .checked_add(1)
+                        .ok_or(RuntimeError::Overflow)?
+                {
+                    return Err(RuntimeError::InvalidCommand);
+                }
+                needs.validate().map_err(|_| RuntimeError::InvalidCommand)?;
+                config.needs = needs.clone();
+                needs_revision = *revision;
+                serde_json::json!({"revision":revision,"before":c.config.needs,"after":needs})
+            }
+            CommandPayload::ResumeAction { actor } => {
+                serde_json::to_value(world.resume_action(*actor)?)?
+            }
+            CommandPayload::Contract { input } => {
+                if input.observed_at != world.tick()
+                    || input.input_id.starts_with(SETTLE_INPUT_PREFIX)
+                    || input.input_id.starts_with(ARRIVE_INPUT_PREFIX)
+                    || matches!(
+                        input.command,
+                        ContractCommand::SettleLocalPeriod { .. } | ContractCommand::Arrive { .. }
+                    )
+                {
+                    return Err(RuntimeError::InvalidCommand);
+                }
+                let receipt = world.apply_contract(input.clone())?;
+                if matches!(input.command, ContractCommand::DispatchPeriod { .. }) {
+                    dispatched = receipt.shipment;
+                }
+                serde_json::to_value(receipt)?
+            }
+            CommandPayload::Justice { input } => {
+                let (receipt, due) = justice::apply_host(&mut world, c, index, input)?;
+                justice_due = due;
+                receipt
+            }
+            CommandPayload::Operation { input } => {
+                let (receipt, due) = operations::apply_host(&mut world, c, index, input)?;
+                operation_due = due;
+                receipt
+            }
+            CommandPayload::Institution { input } => {
+                let (receipt, due) = institutions::apply_host(&mut world, c, index, input)?;
+                institution_due = due;
+                receipt
+            }
+        })
+    })();
+    let (status, reason, result, message, effects) = match result {
+        Ok(result) => {
+            world.validate()?;
+            let mut effects = changes("", &before, &serde_json::to_value(&world)?);
+            effects.extend(changes(
+                "/runtime/config/needs",
+                &serde_json::to_value(&c.config.needs)?,
+                &serde_json::to_value(&config.needs)?,
+            ));
+            c.world = world;
+            c.config = config;
+            c.needs_revision = needs_revision;
+            (
+                CommandStatus::Applied,
+                ReasonCode::Applied,
+                result,
+                "Applied typed input".into(),
+                effects,
+            )
+        }
+        Err(
+            error @ RuntimeError::World(
+                WorldError::InvalidPeople
+                | WorldError::InvalidEconomy
+                | WorldError::InvalidInstitutions
+                | WorldError::InvalidJustice
+                | WorldError::InvalidReceipt
+                | WorldError::InvalidReservation,
+            ),
+        ) => return Err(error),
+        Err(error @ (RuntimeError::Serialization(_) | RuntimeError::Overflow)) => {
+            return Err(error);
+        }
+        Err(error) => (
+            CommandStatus::Rejected,
+            command_reason(&error),
+            Value::Null,
+            format!("Rejected without domain mutation: {error}"),
+            vec![],
+        ),
+    };
+    c.inputs[index].outcome.status = status;
+    c.inputs[index].outcome.applied_tick = Some(c.world.tick());
+    c.inputs[index].outcome.reason = reason;
+    // Only an applied transition of this actor's already admitted activity can
+    // advance its cause cursor. A release may leave the suspended activity
+    // structurally unchanged, but its changed custody state is the actual core
+    // precondition permitting explicit resumption. No-op statuses and rejected
+    // resumes are audits only; they cannot become causes of later settlement.
+    let activity_transition = status == CommandStatus::Applied
+        && prior_cause.is_some()
+        && actor
+            .zip(prior_person.as_ref())
+            .is_some_and(|(actor, before)| {
+                let after = &c.world.people()[&actor];
+                let had_activity = before.2.is_some() || before.3.is_some();
+                let changed = before.0 != after.life
+                    || before.1 != after.legal_status
+                    || before.2 != after.activity
+                    || before.3 != after.suspended_activity;
+                match &record.command.payload {
+                    CommandPayload::Status { .. } => {
+                        had_activity && changed && result == Value::Bool(true)
+                    }
+                    CommandPayload::ResumeAction { .. } => {
+                        before.3.is_some() && after.activity.is_some() && changed
+                    }
+                    // Executed custody changes the target exactly like a status.
+                    CommandPayload::Justice { .. } => had_activity && changed,
+                    _ => false,
+                }
+            });
+    let mut causes = vec![record.root_event];
+    if status == CommandStatus::Applied
+        && matches!(prior_position, Some(CurrentPosition::InTransit { .. }))
+        && actor.is_some_and(|actor| c.world.current_position(actor) != prior_position)
+    {
+        causes.extend(prior_travel_cause);
+    }
+    if status == CommandStatus::Applied
+        && matches!(record.command.payload, CommandPayload::StartTravel { .. })
+    {
+        causes.extend(
+            c.events
+                .iter()
+                .rev()
+                .take_while(|event| event.tick == c.world.tick())
+                .filter(|event| event.kind == "command_applied")
+                .map(|event| event.id),
+        );
+        causes.sort_unstable();
+        causes.dedup();
+    }
+    if activity_transition {
+        causes.extend(prior_cause);
+    }
+    let id = emit(
+        c,
+        EventSpec {
+            kind: if status == CommandStatus::Applied {
+                "command_applied"
+            } else {
+                "command_rejected"
+            },
+            actor,
+            causes,
+            rule: "runtime.command.apply.v1",
+            inputs: serde_json::json!({"sequence":record.outcome.sequence,"result":result}),
+            effects,
+            reason,
+            message,
+        },
+    )?;
+    if status == CommandStatus::Applied
+        && matches!(record.command.payload, CommandPayload::Contract { .. })
+    {
+        // An exact replay returns the original receipt; never re-point the
+        // cursor at a later event. Settled, lost or cancelled shipments leave it.
+        if let Some(shipment) = dispatched {
+            c.shipment_causes.entry(shipment).or_insert(id);
+        }
+        let shipments = &c.world.economy().shipments;
+        c.shipment_causes.retain(|shipment, _| {
+            shipments.get(shipment).is_some_and(|ship| {
+                matches!(
+                    ship.status,
+                    ShipmentStatus::InTransit | ShipmentStatus::Blocked
+                )
+            })
+        });
+    }
+    if status == CommandStatus::Applied
+        && let Some(due) = justice_due
+    {
+        justice::track(c, &record.command.payload, due, id);
+    }
+    if status == CommandStatus::Applied
+        && let Some(due) = operation_due
+    {
+        operations::track(c, &record.command.payload, due, id);
+    }
+    if status == CommandStatus::Applied
+        && let Some(due) = institution_due
+    {
+        institutions::track(c, &record.command.payload, due, id);
+    }
+    if status == CommandStatus::Applied
+        && let Some(actor) = actor
+    {
+        if matches!(
+            c.world.current_position(actor),
+            Some(CurrentPosition::InTransit { .. })
+        ) {
+            if matches!(record.command.payload, CommandPayload::StartTravel { .. }) {
+                c.travel_causes.insert(actor, id);
+            }
+        } else {
+            c.travel_causes.remove(&actor);
+        }
+        let p = &c.world.people()[&actor];
+        if p.activity.is_none() && p.suspended_activity.is_none() {
+            c.action_causes.remove(&actor);
+        } else if activity_transition {
+            c.action_causes.insert(actor, id);
+        }
+    }
+    Ok(())
+}
+
+/// Integrity or arithmetic failure inside scheduled work. Scheduled work has no
+/// external input to blame, so such a failure discards the whole candidate tick
+/// instead of being audited as a domain refusal. Host commands keep their own
+/// classification: an input whose values overflow is rejected without effects.
+pub(crate) fn is_fatal_scheduled(error: &WorldError) -> bool {
+    matches!(
+        error,
+        WorldError::InvalidPeople
+            | WorldError::InvalidEconomy
+            | WorldError::InvalidInstitutions
+            | WorldError::InvalidJustice
+            | WorldError::InvalidReceipt
+            | WorldError::InvalidReservation
+            | WorldError::RetrogradeTick
+            | WorldError::Overflow
+            | WorldError::Economy(EconomyError::Overflow | EconomyError::InvalidLedger)
+            | WorldError::People(PeopleError::ArithmeticOverflow | PeopleError::TickOverflow)
+    )
+}
+
+/// `is_fatal_scheduled` for a runtime error: integrity, arithmetic and
+/// serialization failures discard the tick; anything else is a domain refusal
+/// of one scheduled input.
+pub(crate) fn is_fatal_runtime(error: &RuntimeError) -> bool {
+    match error {
+        RuntimeError::World(error) => is_fatal_scheduled(error),
+        RuntimeError::Serialization(_) | RuntimeError::Overflow => true,
+        _ => false,
+    }
+}
+
+fn command_reason(error: &RuntimeError) -> ReasonCode {
+    match error {
+        RuntimeError::InvalidCommand => ReasonCode::InvalidInput,
+        RuntimeError::World(WorldError::Economy(
+            EconomyError::InsufficientAvailable | EconomyError::NoSupply,
+        )) => ReasonCode::InsufficientResources,
+        RuntimeError::World(
+            WorldError::Economy(EconomyError::UnknownAccount | EconomyError::UnknownResource)
+            | WorldError::MissingPerson(_)
+            | WorldError::MissingOrganization(_),
+        ) => ReasonCode::UnknownReference,
+        RuntimeError::World(WorldError::Economy(
+            EconomyError::NotTransferable | EconomyError::NativeAuthority,
+        )) => ReasonCode::ResourcePolicy,
+        RuntimeError::World(WorldError::Overflow | WorldError::Economy(EconomyError::Overflow)) => {
+            ReasonCode::ArithmeticOverflow
+        }
+        RuntimeError::World(WorldError::Busy) => ReasonCode::Busy,
+        RuntimeError::World(WorldError::ConflictingInput) => ReasonCode::ConflictingInput,
+        RuntimeError::World(
+            WorldError::InvalidObservation
+            | WorldError::Economy(
+                EconomyError::SameAccount
+                | EconomyError::InvalidReason
+                | EconomyError::InvalidQuantity,
+            ),
+        ) => ReasonCode::InvalidInput,
+        _ => ReasonCode::DomainRejected,
+    }
+}
+
+/// In-memory sink that feeds every written byte to the SHA-256 hasher.
+struct HashWriter(Sha256);
+
+impl std::io::Write for HashWriter {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        Digest::update(&mut self.0, buffer);
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl HashWriter {
+    fn put(&mut self, bytes: &[u8]) {
+        use std::io::Write;
+        self.write_all(bytes)
+            .expect("hashing an in-memory buffer cannot fail");
+    }
+}
+
+/// Canonical state digest.
+///
+/// The digest is the SHA-256 of the same byte stream the previous
+/// `serde_json::to_vec(serde_json::to_value(HashView))` produced: one JSON
+/// object whose keys are ordered like `serde_json`'s ordered map, with each
+/// value rendered in the same value-ordered form. Streaming into the hasher
+/// keeps that exact stream while deleting the intermediate `Value` tree for
+/// the already rendered `world` view and the per-tick serialization of escaped
+/// event history.
+fn hash(
+    scenario: &Scenario,
+    canonical: &Canonical,
+    world: &Value,
+    cached_events: Option<(&[u8], usize)>,
+) -> Result<String, RuntimeError> {
+    let mut out = HashWriter(Sha256::new());
+    out.put(b"{");
+    let mut empty = true;
+
+    macro_rules! field {
+        ($name:literal, $value:expr) => {{
+            if !empty {
+                out.put(b",");
+            }
+            empty = false;
+            out.put(concat!("\"", $name, "\":").as_bytes());
+            serde_json::to_writer(&mut out, &serde_json::to_value($value)?)?;
+        }};
+    }
+
+    field!("action_causes", &canonical.action_causes);
+    field!("config", &canonical.config);
+    // Events come from the value-ordered JSON cache. Only events appended since
+    // the cache was filled are rendered here.
+    if !empty {
+        out.put(b",");
+    }
+    empty = false;
+    out.put(b"\"events\":[");
+    let retained = canonical.events.len();
+    let mut rendered = 0;
+    if let Some((bytes, count)) = cached_events
+        && count > 0
+        && count <= retained
+        && !bytes.is_empty()
+    {
+        out.put(bytes);
+        rendered = count;
+    }
+    for (offset, event) in canonical.events.iter().skip(rendered).enumerate() {
+        if rendered + offset > 0 {
+            out.put(b",");
+        }
+        serde_json::to_writer(&mut out, &serde_json::to_value(event)?)?;
+    }
+    out.put(b"]");
+    field!("inputs", &canonical.inputs);
+    if !canonical.institution_pending.is_empty() {
+        field!("institution_pending", &canonical.institution_pending);
+    }
+    if !canonical.justice_pending.is_empty() {
+        field!("justice_pending", &canonical.justice_pending);
+    }
+    if !canonical.maintenance_jobs.is_empty() {
+        field!("maintenance_jobs", &canonical.maintenance_jobs);
+    }
+    field!("needs_revision", canonical.needs_revision);
+    if !canonical.operation_pending.is_empty() {
+        field!("operation_pending", &canonical.operation_pending);
+    }
+    field!("pending", &canonical.pending);
+    field!("pipeline_version", canonical.pipeline_version);
+    field!("scenario", scenario);
+    field!("schema_version", canonical.schema_version);
+    field!("seed", canonical.seed);
+    field!("seed_strategy_version", canonical.seed_strategy_version);
+    if !canonical.shipment_causes.is_empty() {
+        field!("shipment_causes", &canonical.shipment_causes);
+    }
+    field!("state_version", canonical.state_version);
+    if !canonical.travel_causes.is_empty() {
+        field!("travel_causes", &canonical.travel_causes);
+    }
+    field!("world", world);
+    debug_assert!(!empty);
+    out.put(b"}");
+    Ok(format!("{:x}", out.0.finalize()))
+}
+
+fn changes(path: &str, before: &Value, after: &Value) -> Vec<StateChange> {
+    if before == after {
+        return vec![];
+    }
+    if let (Value::Object(a), Value::Object(b)) = (before, after) {
+        let keys: BTreeSet<_> = a.keys().chain(b.keys()).collect();
+        keys.into_iter()
+            .flat_map(|key| {
+                changes(
+                    &format!("{path}/{}", key.replace('~', "~0").replace('/', "~1")),
+                    a.get(key).unwrap_or(&Value::Null),
+                    b.get(key).unwrap_or(&Value::Null),
+                )
+            })
+            .collect()
+    } else if let (Value::Array(a), Value::Array(b)) = (before, after) {
+        (0..a.len().max(b.len()))
+            .flat_map(|i| {
+                changes(
+                    &format!("{path}/{i}"),
+                    a.get(i).unwrap_or(&Value::Null),
+                    b.get(i).unwrap_or(&Value::Null),
+                )
+            })
+            .collect()
+    } else {
+        vec![StateChange {
+            path: path.into(),
+            before: before.clone(),
+            after: after.clone(),
+        }]
+    }
+}

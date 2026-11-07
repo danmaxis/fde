@@ -19,9 +19,11 @@ use crate::{
 
 mod actions;
 mod assets;
+mod capacity;
 mod cases;
 mod conflicts;
 mod contracts;
+mod departure;
 mod finance;
 mod groups;
 mod legal;
@@ -29,15 +31,29 @@ mod lifecycle;
 mod logistics;
 mod movement;
 mod native;
+mod offers;
 mod operations;
+mod production;
 mod rules;
+mod runtime;
+mod services;
+mod social;
 mod split;
 use actions::PendingAction;
-pub use actions::{ActionBinding, ActionOutcome, ActorBinding, Provision, SettlementReceipt};
-pub use cases::{CaseCostReceipt, OrderExecutionInput, WorldConfirmation};
+pub use actions::{
+    ActionBinding, ActionOutcome, ActionTransition, ActorBinding, BoundActionResult,
+    ProgressedAction, Provision, SettlementReceipt,
+};
+use capacity::CapacityStore;
+pub use capacity::{CapacityPoolInput, CapacityReceipt};
+pub use cases::{
+    CaseCostReceipt, DepartureCaseLink, DeparturePendingFinding, OrderExecutionInput,
+    WorldConfirmation,
+};
 pub use conflicts::{ConflictCommitment, ConflictReceipt, ResolveStrategicConflict};
 use contracts::ContractStore;
 pub use contracts::{ContractCommand, ContractInput, ContractReceipt};
+pub use departure::{DepartureInput, DepartureOfficeOutcome, DepartureReceipt, DepartureService};
 use finance::FinanceStore;
 pub use finance::{
     BudgetAuthorization, BudgetCancelRequest, BudgetCancellation, BudgetCancellationId,
@@ -59,13 +75,23 @@ pub use movement::{
     TravelJourney, TravelOutcome, TravelReceipt,
 };
 pub use native::{NativeConfirmationInput, NativeConfirmationReceipt};
+pub use offers::{OfferCommand, OfferInput, OfferReceipt};
 pub use operations::{
     AssetRole, Bottleneck, CapabilityObservation, CapabilityState, CapabilityStatus,
     OperationAssessment, OperationAssessmentRequest, OperationInterruption,
     OperationInterruptionRecord, OperationReceipt, OperationRequest, OperationTemplate,
     OperationalConfig,
 };
+pub use production::{
+    ProductionAvailability, ProductionBottleneck, ProductionCommand, ProductionEvidence,
+    ProductionInput, ProductionOutcome, ProductionReceipt,
+};
 pub use rules::RulesSnapshot;
+pub use services::{
+    ServiceAssessment, ServiceAvailability, ServiceBinding, ServiceCapacity, ServiceDefinition,
+    ServiceId, ServiceStaffing, ServiceUnavailableReason,
+};
+pub use social::{SocialCommand, SocialInput, SocialReceipt, SocialState};
 pub use split::{
     DowngradeGroup, FormationEvidence, OrganizationSplitRequest, SplitDenial, SplitHoldings,
     SplitOutcome, SplitReceipt,
@@ -129,6 +155,11 @@ pub struct World {
     bindings: Vec<ActionBinding>,
     pending: BTreeMap<PersonId, PendingAction>,
     receipts: Vec<SettlementReceipt>,
+    /// Derived admission index; reconstructed from receipts, never serialized.
+    #[serde(skip)]
+    last_action_settlement: BTreeMap<PersonId, Tick>,
+    #[serde(skip)]
+    service_history_validated: bool,
     next_transaction: u64,
     status: StatusStore,
     cases: cases::PrivateWorldCaseState,
@@ -145,6 +176,13 @@ pub struct World {
     logistics: LogisticsStore,
     contract_journal: ContractStore,
     finance: FinanceStore,
+    capacity_journal: CapacityStore,
+    production_journal: production::ProductionStore,
+    offer_journal: offers::OfferStore,
+    departure_journal: departure::DepartureStore,
+    social_journal: social::SocialStore,
+    #[serde(default, skip_serializing_if = "services::ServiceStore::is_empty")]
+    service_store: services::ServiceStore,
 }
 
 #[derive(Deserialize)]
@@ -190,6 +228,54 @@ struct WorldWire {
     contract_journal: Option<ContractStore>,
     #[serde(default, deserialize_with = "explicit_finance")]
     finance: Option<FinanceStore>,
+    #[serde(default, deserialize_with = "explicit_capacity_journal")]
+    capacity_journal: Option<CapacityStore>,
+    #[serde(default, deserialize_with = "explicit_production_journal")]
+    production_journal: Option<production::ProductionStore>,
+    #[serde(default, deserialize_with = "explicit_offer_journal")]
+    offer_journal: Option<offers::OfferStore>,
+    #[serde(default, deserialize_with = "explicit_departure_journal")]
+    departure_journal: Option<departure::DepartureStore>,
+    #[serde(default, deserialize_with = "explicit_social_journal")]
+    social_journal: Option<social::SocialStore>,
+    #[serde(default, deserialize_with = "explicit_service_store")]
+    service_store: Option<services::ServiceStore>,
+}
+
+fn explicit_service_store<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<services::ServiceStore>, D::Error> {
+    services::ServiceStore::deserialize(deserializer).map(Some)
+}
+
+fn explicit_social_journal<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<social::SocialStore>, D::Error> {
+    social::SocialStore::deserialize(deserializer).map(Some)
+}
+
+fn explicit_departure_journal<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<departure::DepartureStore>, D::Error> {
+    departure::DepartureStore::deserialize(deserializer).map(Some)
+}
+
+fn explicit_offer_journal<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<offers::OfferStore>, D::Error> {
+    offers::OfferStore::deserialize(deserializer).map(Some)
+}
+
+fn explicit_production_journal<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<production::ProductionStore>, D::Error> {
+    production::ProductionStore::deserialize(deserializer).map(Some)
+}
+
+fn explicit_capacity_journal<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<CapacityStore>, D::Error> {
+    CapacityStore::deserialize(deserializer).map(Some)
 }
 
 fn explicit_finance<'de, D: Deserializer<'de>>(
@@ -338,6 +424,54 @@ impl<'de> Deserialize<'de> for World {
         finance
             .prepare_budgets(schema_version)
             .map_err(serde::de::Error::custom)?;
+        if schema_version >= 8 && wire.capacity_journal.is_none() {
+            return Err(serde::de::Error::custom(
+                "schema 8 requires the capacity journal",
+            ));
+        }
+        let capacity_journal = wire
+            .capacity_journal
+            .unwrap_or_else(|| CapacityStore::bootstrap(&wire.economy));
+        if schema_version >= 9 && wire.production_journal.is_none() {
+            return Err(serde::de::Error::custom(
+                "schema 9 requires the production journal",
+            ));
+        }
+        let production_journal = wire.production_journal.unwrap_or_else(|| {
+            production::ProductionStore::bootstrap(&wire.economy, wire.tick, wire.rules_revision)
+        });
+        if schema_version >= 10 && wire.offer_journal.is_none() {
+            return Err(serde::de::Error::custom(
+                "schema 10 requires the offer journal",
+            ));
+        }
+        let offer_journal = wire.offer_journal.unwrap_or_else(|| {
+            offers::OfferStore::bootstrap(&wire.economy, wire.tick, wire.rules_revision)
+        });
+        if schema_version >= 11 && wire.departure_journal.is_none() {
+            return Err(serde::de::Error::custom(
+                "schema 11 requires the departure journal",
+            ));
+        }
+        let departure_journal = wire.departure_journal.unwrap_or_else(|| {
+            departure::DepartureStore::bootstrap(
+                &wire.people,
+                &mut wire.institutions,
+                lifecycle_journal.len(),
+                wire.split_receipts.len(),
+                &wire.operation_receipts,
+                wire.cases.association_keys(),
+                wire.tick,
+            )
+        });
+        if schema_version >= 12 && wire.social_journal.is_none() {
+            return Err(serde::de::Error::custom(
+                "schema 12 requires the social journal",
+            ));
+        }
+        let social_journal = wire.social_journal.unwrap_or_else(|| {
+            social::SocialStore::bootstrap(&wire.people, wire.tick, wire.split_receipts.len())
+        });
         let mut world = Self {
             schema_version,
             tick: wire.tick,
@@ -354,6 +488,8 @@ impl<'de> Deserialize<'de> for World {
             bindings: wire.bindings,
             pending: wire.pending,
             receipts: wire.receipts,
+            last_action_settlement: BTreeMap::new(),
+            service_history_validated: false,
             next_transaction: wire.next_transaction,
             status: wire.status,
             cases: wire.cases,
@@ -370,6 +506,12 @@ impl<'de> Deserialize<'de> for World {
             logistics,
             contract_journal,
             finance,
+            capacity_journal,
+            production_journal,
+            offer_journal,
+            departure_journal,
+            social_journal,
+            service_store: wire.service_store.unwrap_or_default(),
         };
         if world.schema_version == 1 {
             world
@@ -399,16 +541,25 @@ impl<'de> Deserialize<'de> for World {
                 "schema 3 and later require asset registry and bootstrap witness",
             ));
         }
-        if matches!(schema_version, 1..=6) {
+        if matches!(schema_version, 1..=11) {
             world.schema_version = Self::SCHEMA_VERSION;
         }
+        for receipt in &world.receipts {
+            world
+                .last_action_settlement
+                .entry(receipt.intent.actor)
+                .and_modify(|tick| *tick = (*tick).max(receipt.settled_at))
+                .or_insert(receipt.settled_at);
+        }
+        crate::cost::record_index_rebuild();
         world.validate().map_err(serde::de::Error::custom)?;
+        world.service_history_validated = true;
         Ok(world)
     }
 }
 
 impl World {
-    pub const SCHEMA_VERSION: u32 = 7;
+    pub const SCHEMA_VERSION: u32 = 12;
 
     pub fn new(
         tick: Tick,
@@ -436,7 +587,7 @@ impl World {
         tick: Tick,
         people: BTreeMap<PersonId, Individual>,
         economy: Economy,
-        institutions: Institutions,
+        mut institutions: Institutions,
         justice: Justice,
         actions: ActionTemplateConfig,
         decisions: DecisionConfig,
@@ -445,6 +596,19 @@ impl World {
         let asset_bootstrap = assets.clone();
         let logistics = LogisticsStore::bootstrap(&economy, tick, 1);
         let contract_journal = ContractStore::bootstrap(&economy, tick, 1);
+        let capacity_journal = CapacityStore::bootstrap(&economy);
+        let production_journal = production::ProductionStore::bootstrap(&economy, tick, 1);
+        let offer_journal = offers::OfferStore::bootstrap(&economy, tick, 1);
+        let departure_journal = departure::DepartureStore::bootstrap(
+            &people,
+            &mut institutions,
+            0,
+            0,
+            &[],
+            vec![],
+            tick,
+        );
+        let social_journal = social::SocialStore::bootstrap(&people, tick, 0);
         let mut world = Self {
             schema_version: Self::SCHEMA_VERSION,
             tick,
@@ -461,6 +625,8 @@ impl World {
             bindings: Vec::new(),
             pending: BTreeMap::new(),
             receipts: Vec::new(),
+            last_action_settlement: BTreeMap::new(),
+            service_history_validated: true,
             next_transaction: 1,
             status: StatusStore::default(),
             cases: cases::PrivateWorldCaseState::default(),
@@ -477,6 +643,12 @@ impl World {
             logistics,
             contract_journal,
             finance: FinanceStore::default(),
+            capacity_journal,
+            production_journal,
+            offer_journal,
+            departure_journal,
+            social_journal,
+            service_store: services::ServiceStore::default(),
         };
         world.refresh_resources()?;
         world.initialize_case_authority_history()?;
@@ -486,7 +658,16 @@ impl World {
     }
 
     pub fn validate(&self) -> Result<(), WorldError> {
+        crate::cost::record_validation();
         if self.schema_version != Self::SCHEMA_VERSION || self.rules_revision == 0 {
+            return Err(WorldError::InvalidConfiguration);
+        }
+        // The newer offer store cannot predate a newly imported contract
+        // bootstrap: intervening rows have no unambiguous cross-store owner.
+        // Reject that mixed-era state rather than erase history or widen trust.
+        if self.offer_journal.bootstrap.ledger_boundary
+            < self.contract_journal.bootstrap.ledger_boundary
+        {
             return Err(WorldError::InvalidConfiguration);
         }
         self.economy
@@ -499,6 +680,7 @@ impl World {
             .validate()
             .map_err(|_| WorldError::InvalidJustice)?;
         self.validate_asset_registry()?;
+        self.validate_services()?;
         self.actions
             .validate()
             .map_err(|_| WorldError::InvalidConfiguration)?;
@@ -521,6 +703,22 @@ impl World {
                 if let Some(source) = belief.source
                     && !self.people.contains_key(&source)
                 {
+                    return Err(WorldError::MissingPerson(source));
+                }
+            }
+            for source in person
+                .reputation_by_audience
+                .values()
+                .map(|record| record.source)
+                .chain(
+                    person
+                        .social_by_audience
+                        .values()
+                        .map(|record| record.source),
+                )
+                .chain(person.reputation_history.iter().map(|event| event.source))
+            {
+                if !self.people.contains_key(&source) {
                     return Err(WorldError::MissingPerson(source));
                 }
             }
@@ -670,7 +868,9 @@ impl World {
                 return Err(WorldError::MissingPerson(case.subject));
             }
         }
+        self.validate_social()?;
         self.validate_status()?;
+        self.validate_departures()?;
         self.validate_cases()?;
         self.validate_movement()?;
         self.validate_lifecycle()?;
@@ -684,6 +884,8 @@ impl World {
         self.validate_contracts()?;
         self.validate_logistics()?;
         self.validate_finance()?;
+        self.validate_production()?;
+        self.validate_offers()?;
         self.validate_actions()
     }
 
@@ -771,7 +973,13 @@ impl World {
         &mut self,
         apply: impl FnOnce(&mut Self) -> Result<R, WorldError>,
     ) -> Result<R, WorldError> {
-        self.validate()?;
+        // A World is always published in a validated state: constructors,
+        // deserialization and every transactional mutation validate the
+        // candidate before assignment. The input pass therefore only repeated
+        // the previous boundary's full scan, so the single full validation is
+        // kept on the candidate immediately before publication.
+        crate::cost::record_transaction();
+        crate::cost::record_world_clone();
         let mut candidate = self.clone();
         let result = apply(&mut candidate)?;
         candidate.refresh_resources()?;
@@ -782,14 +990,19 @@ impl World {
 
     /// Advance the canonical clock monotonically. Candidate validation precedes
     /// assignment so rejected operations cannot partially mutate the World.
+    ///
+    /// The clock is a scalar, so the rejected case restores it in place instead
+    /// of cloning the whole World and its history just to change one integer.
     pub fn set_tick(&mut self, tick: Tick) -> Result<(), WorldError> {
         if tick < self.tick {
             return Err(WorldError::RetrogradeTick);
         }
-        let mut candidate = self.clone();
-        candidate.tick = tick;
-        candidate.validate()?;
-        *self = candidate;
+        let previous = self.tick;
+        self.tick = tick;
+        if let Err(error) = self.validate() {
+            self.tick = previous;
+            return Err(error);
+        }
         Ok(())
     }
 }

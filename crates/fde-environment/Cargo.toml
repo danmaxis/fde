@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies]
 fde-types = { path = "../fde-types" }
 fde-environment-api = { path = "../fde-environment-api" }
+fde-host = { path = "../fde-host" }
 serde.workspace = true
 serde_json.workspace = true
 
