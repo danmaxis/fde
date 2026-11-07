@@ -10,7 +10,7 @@
  */
 import type { TuningMetadata, TuningParameter } from './live'
 import { parseTuningValue } from './tuning'
-import { boundedInteger } from './live'
+import { readTuningPresets as readPresetViews } from './tuningPresets'
 
 export const NEED_KEYS = ['satiety', 'energy', 'safety', 'sociability', 'comfort', 'wellbeing'] as const
 export type NeedKey = (typeof NEED_KEYS)[number]
@@ -173,28 +173,16 @@ export interface TuningPreset {
 }
 
 /**
- * Presets are only offered when the runtime advertises them. A preset naming an
- * unknown parameter, or a value outside its advertised range, is dropped instead
- * of being repaired into something the operator did not ask for.
+ * Legacy grid projection of the runtime presets. The picker in `TuningTab`
+ * reads the full runtime view (`tuningPresets.ts`) with its origin, version and
+ * description; this adapter keeps the older `label`/`values` shape for callers
+ * that only need the values, and still refuses anything the runtime did not
+ * advertise.
  */
 export function readTuningPresets(tuning: TuningMetadata | undefined): TuningPreset[] {
-  if (tuning === undefined) return []
-  const raw = (tuning as unknown as Record<string, unknown>).presets
-  if (!Array.isArray(raw)) return []
-  const byName = new Map(tuning.parameters.map((parameter) => [parameter.name, parameter] as const))
-  return raw.flatMap((entry) => {
-    if (typeof entry !== 'object' || entry === null) return []
-    const record = entry as Record<string, unknown>
-    if (typeof record.id !== 'string' || typeof record.label !== 'string') return []
-    const values = record.values
-    if (typeof values !== 'object' || values === null || Array.isArray(values)) return []
-    const resolved: Record<string, number> = {}
-    for (const [name, value] of Object.entries(values as Record<string, unknown>)) {
-      const parameter = byName.get(name)
-      if (parameter === undefined) return []
-      if (!boundedInteger(value, parameter.min, parameter.max)) return []
-      resolved[name] = value
-    }
-    return [{ id: record.id, label: record.label, values: resolved }]
-  })
+  return readPresetViews(tuning).map((preset) => ({
+    id: preset.id,
+    label: preset.title,
+    values: preset.changes,
+  }))
 }
