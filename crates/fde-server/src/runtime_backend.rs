@@ -1,7 +1,10 @@
 //! Concrete adapter over the validated synchronous runtime, not a UI model.
 
-use crate::{BackendError, BackendSnapshot, Control, LabBackend, MetricRing, MetricSample};
+use crate::{
+    BackendError, BackendSnapshot, Control, LabBackend, LocalMapExport, MetricRing, MetricSample,
+};
 use fde_environment::laboratory::LabWorld;
+use fde_environment::local_map::{LocalMap, LocationId};
 use fde_profiler::ProfilerConfig;
 use fde_runtime::{
     Command, CommandPayload, ExecutionLimits, LaboratoryKind, LaboratoryOptions, LaboratorySpace,
@@ -517,6 +520,38 @@ impl LabBackend for RuntimeBackend {
             tick: self.runtime.world().tick().get(),
             samples: self.metrics.samples(),
         })
+    }
+    /// Read-only derived local grid (D5a). The world map is the authority: a
+    /// backend with no laboratory geometry answers `None` (501), and a region
+    /// outside that map is a typed `REGION_NOT_FOUND` (404). Derivation is pure
+    /// and validation runs before the grid leaves the backend.
+    fn local_map(&self, region: u64) -> Result<Option<LocalMapExport>, BackendError> {
+        let Some(map) = self.laboratory_map.as_ref() else {
+            return Ok(None);
+        };
+        let count = u64::from(map.width) * u64::from(map.height);
+        if region == 0 || region > count {
+            return Err(BackendError::new(
+                "REGION_NOT_FOUND",
+                "The laboratory map records no such region",
+            ));
+        }
+        let local = LocalMap::generate(map, LocationId(region)).map_err(|_| {
+            BackendError::new(
+                "LOCAL_MAP_ERROR",
+                "Local tile geometry could not be derived from the laboratory map",
+            )
+        })?;
+        local.validate(map).map_err(|_| {
+            BackendError::new(
+                "LOCAL_MAP_ERROR",
+                "Derived local tile geometry failed validation",
+            )
+        })?;
+        Ok(Some(LocalMapExport {
+            epoch: self.runtime.epoch(),
+            local_map: local,
+        }))
     }
 }
 

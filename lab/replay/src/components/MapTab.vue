@@ -25,6 +25,7 @@ import {
   type SelectionIntent,
 } from '../model/mapSelection'
 import { readPersonInspector } from '../model/personInspector'
+import type { LocalFetcher, LocalTerrainState } from '../model/localMap'
 import {
   initialPersonHistory,
   loadPersonHistory,
@@ -46,8 +47,13 @@ const props = defineProps<{
   cursorTick: number | null
   /** Read-only pager for the person's retained history; absent disables it. */
   loadEvents?: EventFetcher
+  /** Read-only on-demand local grid; absent means a replay with none recorded. */
+  loadLocal?: LocalFetcher
 }>()
 const emit = defineEmits<{ intent: [SelectionIntent] }>()
+
+/** The quadrant publishes the grid it painted; the inspector reads the same facts. */
+const localState = ref<LocalTerrainState | null>(null)
 
 const selection = computed<MapSelection>(() => ({ person: props.selectedPerson, tile: props.selectedTile }))
 const inspector = computed(() => readPersonInspector(props.world, props.selectedPerson, props.events))
@@ -121,7 +127,8 @@ function clearSelection(): void {
   <div class="map-tab">
     <div class="map-tab__main">
       <LabTileMap v-if="map" :key="instanceId" :map="map" :world="world"
-        :selection="selection" :focus-region="focusRegion" @intent="emit('intent', $event)" />
+        :selection="selection" :focus-region="focusRegion" :load-local="loadLocal"
+        @intent="emit('intent', $event)" @local="localState = $event" />
       <p v-else-if="mapError" role="alert">Laboratory map unavailable: {{ mapError }}</p>
       <p v-else class="map-tab__none">
         This snapshot records no map. A map unavailable state is normal for a compatible
@@ -151,7 +158,7 @@ function clearSelection(): void {
       <p v-if="tileSpec.trim() !== '' && tileSyntax === null" class="map-tab__error" role="status">
         Use a region number, or region.x.y with both local coordinates.
       </p>
-      <TileInspector v-if="selectedTile !== null" :view="tileInspector" />
+      <TileInspector v-if="selectedTile !== null" :view="tileInspector" :local="localState" />
       <PersonInspector v-else :view="inspector" :quantity-scale="quantityScale" :cursor-tick="cursorTick"
         :events="events" :history="personHistory"
         @load-history="loadHistory" @load-older="loadHistory" />

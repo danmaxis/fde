@@ -72,6 +72,7 @@
   --map-terrain-forest: #385e46;
   --map-terrain-mountain: #898b92;
   --map-terrain-river: #356d98;
+  --map-terrain-ford: #d8b25a;
   --map-terrain-rural: #b7a46e;
   --map-terrain-urban: #787984;
   --map-facility: #ddd4ba;
@@ -146,6 +147,7 @@
     --map-terrain-forest: #385e46;
     --map-terrain-mountain: #898b92;
     --map-terrain-river: #356d98;
+    --map-terrain-ford: #d8b25a;
     --map-terrain-rural: #b7a46e;
     --map-terrain-urban: #787984;
     --map-facility: #a3741f;
@@ -213,6 +215,7 @@
   --map-terrain-forest: #385e46;
   --map-terrain-mountain: #898b92;
   --map-terrain-river: #356d98;
+  --map-terrain-ford: #d8b25a;
   --map-terrain-rural: #b7a46e;
   --map-terrain-urban: #787984;
   --map-facility: #a3741f;

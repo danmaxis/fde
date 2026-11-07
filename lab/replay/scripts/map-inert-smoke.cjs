@@ -141,6 +141,21 @@ async function main() {
     await eventually(() => geometry(page), (geo) => geo.mode === 'quadrant' && geo.region === spawn.region, 'spawn region')
     actions.push(`change the map region to ${spawn.region}`)
 
+    // D5a: the quadrant reads its local grid on demand and paints per-tile
+    // terrain. The read is a GET, the painted grid mixes terrains, and the
+    // uniform fallback is gone only after a validated answer arrives.
+    const localView = await eventually(() => geometry(page),
+      (geo) => geo.mode === 'quadrant' && geo.local?.status === 'loaded' &&
+        geo.local.distinct_terrains > 1,
+      'local terrain painted')
+    const localReads = apiRequests.filter((request) =>
+      /^\/api\/v1\/lab\/regions\/\d+\/local$/.test(request.path))
+    assert.ok(localReads.length > 0, 'the quadrant read its local terrain')
+    assert.ok(localReads.every((request) => request.method === 'GET'),
+      'the local terrain read must be a GET')
+    actions.push(`read and paint local terrain for region ${localView.local.region} ` +
+      `(${localView.local.distinct_terrains} terrains, ${localView.local.crossings} crossings)`)
+
     // Wheel zoom in and out over the canvas.
     const canvas = page.locator('canvas')
     await canvas.scrollIntoViewIfNeeded()

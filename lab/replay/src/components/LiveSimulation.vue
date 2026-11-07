@@ -10,6 +10,7 @@ import { dumpBytes } from '../model/rawDump'
 import { pageCollection } from '../model/pagination'
 import LabTileMap from './LabTileMap.vue'
 import { parseTileWorld } from '../model/tileWorld'
+import type { LocalFetcher } from '../model/localMap'
 import ScheduledWorkPanel from './ScheduledWorkPanel.vue'
 import InstitutionsPanel from './InstitutionsPanel.vue'
 import HostControls from './HostControls.vue'
@@ -178,6 +179,13 @@ const windowNotice = computed(() => cursorWindowNotice(cursorTick.value, eventWi
  */
 const readEvents = (query: EventQuery) => client.events(query)
 const readCauses = (id: number, depth?: number) => client.causes(id, depth)
+/** The quadrant's on-demand local grid; a snapshot with no map reads nothing. */
+const readLocalMap: LocalFetcher = (region) => {
+  const map = tileMap.value.map
+  return map === undefined
+    ? Promise.resolve({ ok: false, error: 'This snapshot records no map document' })
+    : client.localMap(region, map)
+}
 const cursorHistory = new CursorHistory({
   fetcher: readEvents,
   cursorTick,
@@ -456,6 +464,7 @@ onUnmounted(() => {
             :events="mergedEvents" :quantity-scale="CANONICAL_QUANTITY_SCALE"
             :instance-id="view.snapshot.instance_id" :selected-person="selection.person"
             :selected-tile="selection.tile" :cursor-tick="cursorTick" :load-events="readEvents"
+            :load-local="readLocalMap"
             @intent="applySelection" />
         </section>
 

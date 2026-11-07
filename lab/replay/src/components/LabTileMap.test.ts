@@ -19,13 +19,14 @@ const map = parseTileWorld({
   spawns: [{ person: 101, region: 2, x: 3, y: 4 }],
 })
 
-async function render(): Promise<string> {
+async function render(overrides: Record<string, unknown> = {}): Promise<string> {
   const app = createSSRApp({
     render: () => h(LabTileMap, {
       map,
       world: { people: {}, movement: { positions: {} } },
       selection: NO_SELECTION,
       focusRegion: null,
+      ...overrides,
     }),
   })
   return renderToString(app)
@@ -47,5 +48,27 @@ describe('LabTileMap keyboard shell', () => {
     expect(html).toContain('data-map-focus-status')
     expect(html).toContain('Recentre')
     expect(html).toContain('Arrow keys: pan')
+  })
+})
+
+describe('local terrain notices', () => {
+  it('says a replay records no local terrain instead of inventing one', async () => {
+    const html = await render({ focusRegion: 1 })
+    expect(html).toContain('local terrain not recorded in this replay')
+    expect(html).toContain('data-local-map-status')
+  })
+
+  it('says local terrain is not loaded while no grid has arrived', async () => {
+    const html = await render({
+      focusRegion: 1,
+      loadLocal: () => new Promise(() => { /* the read never settles in this shell test */ }),
+    })
+    expect(html).toContain('local terrain not loaded')
+    expect(html).not.toContain('local terrain not recorded in this replay')
+  })
+
+  it('has no local notice in the world view', async () => {
+    const html = await render()
+    expect(html).not.toContain('data-local-map-status')
   })
 })

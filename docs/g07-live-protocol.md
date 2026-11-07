@@ -227,6 +227,76 @@ Errors: an invalid, duplicate or unknown query parameter is
 hold is omitted; an aggregate that cannot be represented as a safe integer is
 `null`.
 
+### Local maps (D5a)
+
+`GET /lab/regions/{id}/local` derives one region's local tile grid on demand.
+The grid is a presentation projection of the validated world map: it is never
+inlined into `scenario.map` (about 590k tiles in total), never enters canonical
+state, the state hash, the event log or a JSON replay document, and reading it
+applies no control, advances no tick and appends no event. A client may cache the
+answer per `(instance_id, epoch, region)`; the derivation itself is pure.
+
+```json
+{"schema_version":1,"instance_id":"…","epoch":0,"region":1,
+ "local_map":{"schema_version":1,"region":1,"width":32,"height":32,
+  "source":"generated-local.v1",
+  "legend":["plain","forest","mountain","river","rural","urban"],
+  "tiles":[0,0,1,"…"],"walkable":[true,true,false,"…"],
+  "traversal_cost":[1,1,2,"…"],
+  "places":[{"id":"market","kind":"market","x":16,"y":16}],
+  "cost_table_version":1}}
+```
+
+| Member | Meaning |
+|---|---|
+| `region` | The region the grid belongs to, 1-based as the world map records it. |
+| `width`, `height` | Equal to the world map's `quadrant_size`; geometry is `quadrant_size`². |
+| `source` | `generated-local.v1` for the seeded generator. `uniform.v1` is reserved and not emitted. |
+| `legend` | Every accepted terrain, in a stable index order. `tiles` indexes it. |
+| `tiles` | One `legend` index per tile, row-major, `width * height` entries. |
+| `walkable` | One boolean per tile, same order. |
+| `traversal_cost` | One cost per tile; `0` only where `walkable` is false. |
+| `places` | The facilities the world map declares in this region, sorted by id. |
+| `cost_table_version` | Version of the accepted cost table below. |
+
+The accepted cost table is versioned with local schema 1:
+
+| Terrain | Walkable | Traversal cost |
+|---|---|---|
+| plain, rural, urban | yes | 1 |
+| forest | yes | 2 |
+| mountain | yes | 4 |
+| river water | no | not applicable (`0`) |
+| river ford or bridge | yes | 3 |
+
+These costs drive local presentation routing only. Canonical trip durations keep
+coming from the runtime's own route inputs and never depend on how often a client
+opens the local map.
+
+The derivation is a pure function of the map seed, the region id, the region
+terrain, the terrains of its world-grid neighbours and the region's declared
+facilities. Integer math and a splitmix-style hash are used; there is no `rand`
+dependency and no wall time. A region is mostly its recorded terrain, and its
+outer ring blends toward the recorded neighbour terrains, so quadrant borders
+agree with the world view. A river region records a continuous water band with
+at least one ford or bridge; neighbouring water contributes only its bank, so
+stray water never crosses a region boundary. Every declared facility is a place
+on a walkable tile, and a deterministic corridor connects all places.
+
+A Tiled map (`seed: null`) has no generator seed, so it uses a fixed documented
+seed derived from the region id: `splitmix64(0x74696c65642d7631, region, 0)`.
+The same map and seed therefore rebuild the same grid on every call and in every
+replay.
+
+Errors: a non-numeric, zero, negative, fractional or oversized id is
+`400 INVALID_REGION_ID`; an id outside the world map is `404 REGION_NOT_FOUND`;
+a backend that exposes no local geometry (no laboratory map) is
+`501 LOCAL_MAP_UNAVAILABLE`. None mutates state. The snapshot and the map tab
+keep the uniform region paint while the read is loading, when it fails, or when
+there is no server (a scripted replay), and show an explicit "local terrain not
+loaded" / "local terrain not recorded in this replay" note instead of a silent
+fallback.
+
 ### Laboratory kind (additive to v1)
 
 `reset` accepts an optional `kind`: `standard`, `fuel_shortage`, `fde15` or
