@@ -373,3 +373,139 @@ fn the_saved_runtime_replays_the_same_tuning() {
         .expect("metadata round-trips");
     assert_eq!(wire, metadata);
 }
+
+async fn current_snapshot(app: &axum::Router) -> Value {
+    let (status, bytes) = raw(app, "/api/v1/simulation/state", None).await;
+    assert_eq!(status, StatusCode::OK);
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+/// Presets are read-only metadata carried next to the tuning values. Reading
+/// them twice changes nothing, and the same scenario stepped through HTTP still
+/// matches a bare canonical runtime byte for byte: the additive field is not
+/// canonical state.
+#[tokio::test]
+async fn presets_are_read_only_and_never_perturb_canonical_state() {
+    let scenario = Scenario::laboratory(SEED).unwrap();
+    let (app, _) = build_app(
+        RuntimeBackend::new(scenario.clone()).unwrap(),
+        ServerConfig::new(8080, "preset-route", None).unwrap(),
+    )
+    .unwrap();
+    let before = current_snapshot(&app).await;
+    let again = current_snapshot(&app).await;
+    for key in ["state_version", "state_hash", "tick", "events", "world"] {
+        assert_eq!(
+            before[key], again[key],
+            "reading presets must not change {key}"
+        );
+    }
+
+    let advertised = before["tuning"]["presets"]
+        .as_array()
+        .expect("the snapshot advertises presets")
+        .clone();
+    assert_eq!(advertised.len(), 4);
+    let presets: Vec<fde_runtime::tuning::TuningPreset> =
+        serde_json::from_value(json!(advertised)).expect("presets round-trip");
+    assert_eq!(
+        fde_runtime::tuning::validate_presets(&presets),
+        Ok(()),
+        "the shipped presets are validated by the runtime"
+    );
+    let parameters = before["tuning"]["parameters"].as_array().unwrap();
+    let mut drafts = 0;
+    for preset in &advertised {
+        for key in ["id", "version", "title", "description", "origin", "changes"] {
+            assert!(!preset[key].is_null(), "{key} is recorded");
+        }
+        assert!(preset["version"].as_u64().unwrap() >= 1);
+        assert!(!preset["title"].as_str().unwrap().trim().is_empty());
+        assert!(!preset["description"].as_str().unwrap().trim().is_empty());
+        let origin = preset["origin"].as_str().unwrap();
+        assert!(
+            ["built-in", "laboratory-draft"].contains(&origin),
+            "{origin}"
+        );
+        if origin == "laboratory-draft" {
+            drafts += 1;
+        }
+        let changes = preset["changes"].as_object().unwrap();
+        assert!(!changes.is_empty(), "{} carries changes", preset["id"]);
+        for (name, value) in changes {
+            let parameter = parameters
+                .iter()
+                .find(|parameter| parameter["name"] == *name)
+                .unwrap_or_else(|| panic!("{} names an advertised parameter", name));
+            let min = parameter["min"].as_u64().unwrap();
+            let max = parameter["max"].as_u64().unwrap();
+            let value = value.as_u64().unwrap();
+            assert!(
+                (min..=max).contains(&value),
+                "{}={} outside {}..={}",
+                name,
+                value,
+                min,
+                max
+            );
+        }
+    }
+    assert!(
+        (2..=3).contains(&drafts),
+        "the plan ships two or three laboratory drafts"
+    );
+
+    let mut canonical = Runtime::new(scenario).unwrap();
+    canonical.step_n_atomic(24).unwrap();
+    let (status, bytes) = raw(
+        &app,
+        "/api/v1/simulation/step",
+        Some(
+            json!({
+                "schema_version": 1,
+                "request_id": "preset-step",
+                "expected_instance_id": before["instance_id"],
+                "expected_state_version": before["state_version"],
+                "ticks": 24,
+            })
+            .to_string()
+            .into_bytes(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let stepped: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        stepped["state_hash"],
+        canonical.state_hash().unwrap(),
+        "presets must not perturb the canonical hash"
+    );
+    assert_eq!(stepped["tick"], canonical.world().tick().get());
+    let events = canonical.events();
+    let expected: Vec<Value> = events[events.len().saturating_sub(fde_server::MAX_RECENT_EVENTS)..]
+        .iter()
+        .map(|event| serde_json::to_value(event).unwrap())
+        .collect();
+    assert_eq!(stepped["events"], json!(expected));
+    assert_eq!(
+        stepped["tuning"]["presets"],
+        json!(advertised),
+        "preset definitions are static, not derived from applied values"
+    );
+}
+
+/// A tuning revision changes the applied values and the audited revision; it
+/// never rewrites the preset catalogue it was built from.
+#[tokio::test]
+async fn presets_stay_static_across_an_applied_tuning_revision() {
+    let mut client = Client::new().await;
+    let before = client.tuning()["presets"].clone();
+    assert!(before.as_array().is_some_and(|presets| !presets.is_empty()));
+    let accepted = client
+        .tune("preset-draft", 1, json!({"needs.base_decay.satiety": 2}))
+        .await;
+    assert_eq!(accepted["tuning"]["presets"], before);
+    client.step(1).await;
+    assert_eq!(client.tuning()["revision"], 1);
+    assert_eq!(client.tuning()["presets"], before);
+}
