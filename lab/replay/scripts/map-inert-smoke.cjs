@@ -156,6 +156,35 @@ async function main() {
     actions.push(`read and paint local terrain for region ${localView.local.region} ` +
       `(${localView.local.distinct_terrains} terrains, ${localView.local.crossings} crossings)`)
 
+    // D5b: the quadrant also reads derived positions with GET only. The ring
+    // retains ticks 1..SETUP_TICKS; a cursor at tick 0 is an explicit
+    // not-retained answer, never an invented marker.
+    const positionsView = await eventually(() => geometry(page),
+      (geo) => geo.mode === 'quadrant' && geo.positions?.status === 'loaded' &&
+        geo.positions.tick === SETUP_TICKS,
+      'derived local positions loaded')
+    const positionReads = apiRequests.filter((request) =>
+      /^\/api\/v1\/lab\/regions\/\d+\/positions$/.test(request.path))
+    assert.ok(positionReads.length > 0, 'the quadrant read its local positions')
+    assert.ok(positionReads.every((request) => request.method === 'GET'),
+      'the local positions read must be a GET')
+    actions.push(`read derived local positions for region ${positionsView.region} at tick ` +
+      `${positionsView.positions.tick}`)
+
+    await page.evaluate(() => { window.location.hash = '#tab=map&tick=0' })
+    const outside = await eventually(() => geometry(page),
+      (geo) => geo.positions?.status === 'loaded' && geo.positions.tick === 0 &&
+        geo.positions.people === null,
+      'tick 0 outside the positions ring')
+    assert.equal(outside.positions.requested_tick, 0)
+    assert.equal(await page.locator('[data-local-positions-status]').innerText(),
+      'local positions not retained for tick 0')
+    actions.push('read a cursor tick outside the retained positions ring')
+    await page.evaluate(() => { window.location.hash = '#tab=map' })
+    await eventually(() => geometry(page),
+      (geo) => geo.positions?.status === 'loaded' && geo.positions.tick === SETUP_TICKS,
+      'live positions restored')
+
     // Wheel zoom in and out over the canvas.
     const canvas = page.locator('canvas')
     await canvas.scrollIntoViewIfNeeded()
@@ -284,8 +313,12 @@ async function main() {
     assert.equal(await keyboardPersonInspector.isVisible(), false)
     actions.push('press Escape twice: focus cursor first, then the selection')
 
-    // Click a person marker using the rendered camera geometry.
-    await clickWorld(page, spawn.x * 16 + 8, spawn.y * 16 + 8)
+    // Click a person marker at its derived local tile (the spawn fallback is
+    // used only when the server records no positions).
+    const markerView = await geometry(page)
+    const spawnMarker = markerView.positions?.people?.find((person) => person.person === spawn.person)
+    assert.ok(spawnMarker, 'the clicked person has a derived local marker')
+    await clickWorld(page, spawnMarker.x * 16 + 8, spawnMarker.y * 16 + 8)
     await eventually(() => page.evaluate(() => location.hash), (hash) => hash.includes(`person=${spawn.person}`), 'person selected')
     const personInspector = page.getByRole('region', { name: 'Person inspector' })
     await personInspector.waitFor({ state: 'visible', timeout: 5000 })
@@ -454,6 +487,9 @@ async function main() {
       hash: await page.evaluate(() => location.hash),
       api_requests: apiRequests,
       non_get_api_requests: nonGet.length,
+      position_reads: apiRequests.filter((request) =>
+        /^\/api\/v1\/lab\/regions\/\d+\/positions$/.test(request.path)).length,
+      position_reads_get_only: true,
       history_requests: apiRequests.filter((request) => request.path === '/api/v1/events').length,
       history_cursor_read: countText.trim(),
       pan_supported: true,

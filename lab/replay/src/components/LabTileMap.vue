@@ -55,6 +55,12 @@ import type {
   LocalTerrainState,
   LocalTerrainStatus,
 } from '../model/localMap'
+import type {
+  LocalPositionsFetcher,
+  LocalPositionsPage,
+  LocalPositionsState,
+  LocalPositionsStatus,
+} from '../model/localPositions'
 
 const props = defineProps<{
   map: TileWorld
@@ -68,8 +74,23 @@ const props = defineProps<{
    * a local terrain.
    */
   loadLocal?: LocalFetcher
+  /** Read-only derived local positions; absent means a replay with none. */
+  loadPositions?: LocalPositionsFetcher
+  /** The committed snapshot tick, used when the cursor is live. */
+  currentTick?: number
+  /** A cursor tick, or null when the view follows the live tick. */
+  cursorTick?: number | null
+  /** Whether the runtime is running, which turns paths into tick tweens. */
+  running?: boolean
+  speedTicksPerSecond?: number
+  /** Instance identity; a new instance invalidates the positions read. */
+  instanceId?: string
 }>()
-const emit = defineEmits<{ intent: [SelectionIntent], local: [state: LocalTerrainState] }>()
+const emit = defineEmits<{
+  intent: [SelectionIntent]
+  local: [state: LocalTerrainState]
+  positions: [state: LocalPositionsState]
+}>()
 const container = ref<HTMLDivElement>()
 const mode = ref<'world' | 'quadrant'>('world')
 const region = ref(1)
@@ -91,10 +112,31 @@ const arrowMode = ref<ArrowMode>('pan')
 const focus = ref<MapFocus | null>(null)
 /** The live region is also visible, so a sighted keyboard user gets the same fact. */
 const focusStatus = ref('')
-const people = computed(() => placedPeople(props.map, props.world))
+/**
+ * Derived local positions for the visible tick. `null` while loading, after a
+ * failure or for a tick outside the ring; the marker then keeps the stable spawn
+ * fallback and the note below says why. The page is re-read only when the tick,
+ * the region or the instance changes, never on every repaint.
+ */
+const positions = ref<LocalPositionsPage | null>(null)
+const positionsStatus = ref<LocalPositionsStatus>('idle')
+const positionsError = ref<string | null>(null)
+let positionsKey = ''
+let positionsGeneration = 0
+/** The tick the quadrant should show: the cursor when set, otherwise live. */
+const requestedTick = computed(() => props.cursorTick ?? props.currentTick ?? null)
+/** Only a page validated for this exact region may place a marker. */
+const activePositions = computed(() => (mode.value === 'quadrant' &&
+  positions.value !== null && positions.value.region === region.value
+  ? positions.value
+  : null))
+const people = computed(() => placedPeople(props.map, props.world, activePositions.value))
 const knownPeople = computed(() => regionalPeople(props.map, props.world))
 const totalPeople = computed(() => isRecord(props.world.people) ? Object.keys(props.world.people).length : undefined)
 const validRegion = computed(() => Number.isSafeInteger(region.value) && region.value >= 1 && region.value <= props.map.cells.length)
+/** The snapshot parser returns a fresh map object every tick; only content changes invalidate a read. */
+const mapContentKey = computed(() =>
+  `${props.map.source}|${props.map.seed}|${props.map.width}x${props.map.height}|${props.map.quadrant_size}`)
 /**
  * Why the quadrant is still uniform. It is visible text, never a silent
  * fallback: replay has no route, loading is an explicit wait and a failure names
@@ -118,6 +160,85 @@ function publishLocal(): void {
     localMap: localMap.value,
     message: localNote.value,
   })
+}
+
+/**
+ * Why markers are not on derived tiles. A replay has no route, a live read is an
+ * explicit wait or failure, and a cursor tick outside the retained ring is
+ * named with its tick instead of pretending nobody is there.
+ */
+const positionsNote = computed<string | null>(() => {
+  if (mode.value !== 'quadrant') return null
+  if (!props.loadPositions) return 'local positions not recorded in this replay'
+  if (positionsStatus.value === 'loaded') {
+    return positions.value?.positions.people === null
+      ? `local positions not retained for tick ${positions.value.positions.tick}`
+      : null
+  }
+  if (positionsStatus.value === 'error') {
+    return `local positions not loaded: ${positionsError.value ?? 'the read failed'}`
+  }
+  if (positionsStatus.value === 'loading') return 'local positions not loaded yet (loading)'
+  return 'local positions not loaded'
+})
+
+function publishPositions(): void {
+  emit('positions', {
+    region: mode.value === 'quadrant' ? region.value : null,
+    tick: activePositions.value?.positions.tick ?? requestedTick.value,
+    status: positionsStatus.value,
+    page: activePositions.value,
+    message: positionsNote.value,
+  })
+}
+
+/**
+ * Read positions once per `(region, tick, instance)`. A stale answer is dropped
+ * instead of overwriting a newer tick, and a failure keeps the spawn fallback.
+ */
+async function ensurePositions(target: number, tick: number | null): Promise<void> {
+  if (!mounted) return
+  if (!Number.isSafeInteger(target) || target < 1 || target > props.map.cells.length) return
+  const fetcher = props.loadPositions
+  if (fetcher === undefined) {
+    positions.value = null
+    positionsStatus.value = 'unavailable'
+    positionsError.value = null
+    publishPositions()
+    return
+  }
+  if (tick === null) {
+    positions.value = null
+    positionsStatus.value = 'idle'
+    publishPositions()
+    return
+  }
+  const key = `${target}:${tick}:${props.instanceId ?? ''}`
+  if (key === positionsKey) {
+    publishPositions()
+    return
+  }
+  positionsKey = key
+  const generation = ++positionsGeneration
+  positions.value = null
+  positionsStatus.value = 'loading'
+  positionsError.value = null
+  publishPositions()
+  const result = await fetcher(target, tick)
+  if (!mounted || generation !== positionsGeneration || region.value !== target ||
+    requestedTick.value !== tick) return
+  if (result.ok && result.value.region === target) {
+    positions.value = result.value
+    positionsStatus.value = 'loaded'
+    positionsError.value = null
+  } else {
+    positions.value = null
+    positionsStatus.value = 'error'
+    positionsError.value = result.ok
+      ? `the response records region ${result.value.region}, not ${target}`
+      : result.error
+  }
+  publishPositions()
 }
 
 /** Read one region's grid once per mounted map; a failed read keeps the uniform paint. */
@@ -264,7 +385,7 @@ function focusedTile(): ReturnType<typeof moveTileFocus> | null {
   const current = focus.value
   if (current === null) return null
   if (current.kind === 'tile') return current.tile
-  const marker = markerOrder(props.map, props.world, mode.value, region.value)
+  const marker = markerOrder(props.map, props.world, mode.value, region.value, activePositions.value)
     .find((candidate) => candidate.id === current.person)
   if (marker === undefined || marker.x === null || marker.y === null) return null
   return { region: marker.region, x: marker.x, y: marker.y }
@@ -272,7 +393,7 @@ function focusedTile(): ReturnType<typeof moveTileFocus> | null {
 
 /** Move focus to the next/previous person marker in the current view. */
 function movePersonFocus(direction: 'next' | 'previous'): void {
-  const markers = markerOrder(props.map, props.world, mode.value, region.value)
+  const markers = markerOrder(props.map, props.world, mode.value, region.value, activePositions.value)
   const current = focus.value?.kind === 'person' ? focus.value.person : null
   const next = stepMarker(markers.map((marker) => marker.id), current, direction)
   if (next === null) {
@@ -383,7 +504,7 @@ watch([mode, region], () => {
   if (mode.value === 'quadrant') void ensureLocal(region.value)
   else publishLocal()
 })
-watch(() => props.map, () => {
+watch(mapContentKey, () => {
   localCache.clear()
   localGeneration++
   localMap.value = null
@@ -393,6 +514,13 @@ watch(() => props.map, () => {
   else publishLocal()
 })
 watch([localMap, localStatus], () => repaint?.())
+// Positions are re-read on a tick or instance change only, like the metric
+// reads; a region change is a new read too. No repaint triggers a request.
+watch([mode, region, requestedTick, () => props.instanceId], () => {
+  if (mode.value === 'quadrant') void ensurePositions(region.value, requestedTick.value)
+  else publishPositions()
+})
+watch([positions, positionsStatus], () => { publishPositions(); repaint?.() })
 // A region or view change can leave a focus cursor in another view: re-announce
 // what it now points at instead of keeping a stale sentence.
 watch([mode, region], () => { if (focus.value !== null) announceFocus() })
@@ -400,6 +528,7 @@ onUnmounted(() => {
   disposed = true
   mounted = false
   localGeneration++
+  positionsGeneration++
   detachScroll?.()
   game?.destroy(true)
   repaint = undefined
@@ -409,7 +538,10 @@ onUnmounted(() => {
 })
 onMounted(async () => {
   mounted = true
-  if (mode.value === 'quadrant') void ensureLocal(region.value)
+  if (mode.value === 'quadrant') {
+    void ensureLocal(region.value)
+    void ensurePositions(region.value, requestedTick.value)
+  }
   try {
     const Phaser = (await import('phaser')).default
     if (disposed || !container.value) return
@@ -521,7 +653,7 @@ onMounted(async () => {
       }
       /** Scroll the minimum distance that brings the focus cursor into view. */
       follow(): void {
-        const point = focusPoint(props.map, props.world, mode.value, region.value, focus.value)
+        const point = focusPoint(props.map, props.world, mode.value, region.value, focus.value, activePositions.value)
         if (point === null) return
         this.applyScroll(revealPoint(this.cameraState(), point.x, point.y, TILE_SIZE * 2))
       }
@@ -566,6 +698,26 @@ onMounted(async () => {
               walkable && activeLocal.legend[activeLocal.tiles[index]!] === 'river').length,
           places: activeLocal?.places.length ?? 0,
         }
+        const activePage = activePositions.value
+        // Read-only projection of the derived positions so a browser smoke can
+        // assert a marker moved along a walkable path without reading pixels.
+        const positionsView = {
+          status: positionsStatus.value,
+          requested_tick: requestedTick.value,
+          region: activePage?.region ?? null,
+          tick: activePage?.positions.tick ?? null,
+          retained: activePage?.positions.retained ?? null,
+          people: activePage?.positions.people?.map((person) => ({
+            person: person.person,
+            x: person.x,
+            y: person.y,
+            anchor: person.anchor,
+            path: person.path,
+          })) ?? null,
+          occupancy: activePage?.positions.occupancy ?? null,
+          unknown: activePage?.positions.unknown ?? null,
+          in_transit_unknown: activePage?.positions.inTransitUnknown ?? null,
+        }
         const geometry = JSON.stringify({
           mode: mode.value, region: region.value, tileSize: TILE_SIZE,
           worldView: { x: view.x, y: view.y, width: view.width, height: view.height },
@@ -574,6 +726,7 @@ onMounted(async () => {
           zoom: camera.zoom,
           focus: focus.value,
           local,
+          positions: positionsView,
         })
         if (geometry === this.geometryKey) return
         this.geometryKey = geometry
@@ -582,6 +735,7 @@ onMounted(async () => {
       override update() { this.publishGeometry() }
       paint() {
         if (disposed || !validRegion.value) return
+        this.tweens.killAll()
         this.tilemap?.destroy()
         this.children.removeAll(true)
         this.hits = []
@@ -619,20 +773,65 @@ onMounted(async () => {
           this.add.rectangle(x, y, 12, 12, colors.facility).setStrokeStyle(2, colors.facilityStroke)
           if (mode.value === 'quadrant') this.add.text(x + 8, y - 8, facility.kind, { fontSize: '11px', color: colors.labelInk, backgroundColor: colors.labelGround })
         }
+        // The selected person's recorded presentation path stays visible while
+        // the marker interpolates it. This is a drawing of the same derived
+        // path, never a separate projection or a decision input.
+        const selectedId = props.selection.person
+        if (mode.value === 'quadrant' && selectedId !== null) {
+          const selected = people.value.find((person) =>
+            Number(person.id) === selectedId) as (typeof people.value[number] & {
+              path?: readonly (readonly [number, number])[]
+            }) | undefined
+          const walk = selected?.path
+          if (walk !== undefined && walk.length >= 2) {
+            const line = this.add.graphics()
+            line.lineStyle(3, colors.selection, 0.7)
+            line.strokePoints(walk.map(([tileX, tileY]) => new Phaser.Geom.Point(
+              tileX * TILE_SIZE + TILE_SIZE / 2,
+              tileY * TILE_SIZE + TILE_SIZE / 2,
+            )), false, false)
+          }
+        }
         for (const person of mode.value === 'world' ? knownPeople.value : people.value) {
           if (mode.value === 'quadrant' && person.region !== region.value) continue
-          const local = person as typeof person & { x?: number; y?: number }
+          const local = person as typeof person & {
+            x?: number
+            y?: number
+            path?: readonly (readonly [number, number])[]
+          }
           if (mode.value === 'quadrant' && (local.x === undefined || local.y === undefined)) continue
-          const x = mode.value === 'world' ? ((person.region - 1) % props.map.width) * TILE_SIZE + TILE_SIZE / 2 : local.x! * TILE_SIZE + TILE_SIZE / 2
-          const y = mode.value === 'world' ? Math.floor((person.region - 1) / props.map.width) * TILE_SIZE + TILE_SIZE / 2 : local.y! * TILE_SIZE + TILE_SIZE / 2
+          const endX = mode.value === 'world'
+            ? ((person.region - 1) % props.map.width) * TILE_SIZE + TILE_SIZE / 2
+            : local.x! * TILE_SIZE + TILE_SIZE / 2
+          const endY = mode.value === 'world'
+            ? Math.floor((person.region - 1) / props.map.width) * TILE_SIZE + TILE_SIZE / 2
+            : local.y! * TILE_SIZE + TILE_SIZE / 2
+          // While running, the marker interpolates the recorded presentation
+          // path during the tick interval. Paused and stepped views show the
+          // confirmed end tile. The path is never used for a decision.
+          const path = local.path ?? []
+          const tween = mode.value === 'quadrant' && props.running === true && path.length >= 2
+          const start = tween ? path[0]! : null
+          const x = start === null ? endX : start[0] * TILE_SIZE + TILE_SIZE / 2
+          const y = start === null ? endY : start[1] * TILE_SIZE + TILE_SIZE / 2
           const color = person.membership === null ? colors.markerIndependent : typeof person.membership === 'number' ? colors.terrains[person.membership % colors.terrains.length]! : colors.markerUnknown
-          this.add.circle(x, y, 4, color).setStrokeStyle(person.detained ? 2 : 1, person.dead ? colors.markerDead : colors.markerStroke)
-          this.hits.push({ id: Number(person.id), x, y })
+          const marker = this.add.circle(x, y, 4, color)
+            .setStrokeStyle(person.detained ? 2 : 1, person.dead ? colors.markerDead : colors.markerStroke)
+          if (tween && (x !== endX || y !== endY)) {
+            this.tweens.add({
+              targets: marker,
+              x: endX,
+              y: endY,
+              duration: Math.max(16, Math.round(1000 / Math.max(1, props.speedTicksPerSecond ?? 1))),
+              ease: 'Linear',
+            })
+          }
+          this.hits.push({ id: Number(person.id), x: endX, y: endY })
           // Thirty labels on adjacent tiles overlap into an unreadable band, so
           // the quadrant labels only the selected person; the inspector keeps
           // every recorded ID available as text.
           if (mode.value === 'quadrant' && Number(person.id) === props.selection.person) {
-            this.add.text(x + 8, y - 8, `${person.dead ? 'X' : person.detained ? 'D' : person.membership === null ? 'I' : ''}${person.id}`,
+            this.add.text(endX + 8, endY - 8, `${person.dead ? 'X' : person.detained ? 'D' : person.membership === null ? 'I' : ''}${person.id}`,
               { fontSize: '10px', color: colors.labelInk, backgroundColor: colors.labelGround })
           }
         }
@@ -724,7 +923,7 @@ onMounted(async () => {
   <section aria-labelledby="tile-map-title">
     <h2 id="tile-map-title">Laboratory tile maps</h2>
     <p>{{ map.width }}×{{ map.height }} world · {{ map.quadrant_size }}×{{ map.quadrant_size }} quadrant · {{ map.source }}. Map navigation changes presentation only.</p>
-    <p>{{ knownPeople.length }} confirmed regional positions / {{ totalPeople ?? 'unknown' }} recorded people. The quadrant shows {{ people.length }} matching initial local placements; regional moves do not imply a local tile.</p>
+    <p>{{ knownPeople.length }} confirmed regional positions / {{ totalPeople ?? 'unknown' }} recorded people. The quadrant shows {{ people.length }} local placements: derived anchors when the server records them, otherwise the stable spawn placement. Regional moves do not imply a local tile.</p>
     <div class="controls">
       <button @click="mode = 'world'">World map</button>
       <button :disabled="!validRegion" @click="mode = 'quadrant'">Quadrant</button>
@@ -746,6 +945,7 @@ onMounted(async () => {
     <p class="map-focus" aria-live="polite" aria-atomic="true" data-map-focus-status>{{ focusStatus }}</p>
     <p class="map-status" role="status">{{ selectionText }}</p>
     <p v-if="localNote !== null" class="map-local-note" role="status" data-local-map-status>{{ localNote }}</p>
+    <p v-if="positionsNote !== null" class="map-positions-note" role="status" data-local-positions-status>{{ positionsNote }}</p>
     <p v-if="error" role="alert">Map renderer unavailable: {{ error }}</p>
     <div ref="container" class="lab-map-canvas" role="img"
       :aria-label="`${mode} tile map, region ${region}. ${FOCUS_DESCRIPTION}`"
@@ -766,4 +966,5 @@ onMounted(async () => {
 .map-status { color: var(--ink-soft); }
 .map-focus { color: var(--amber-300); }
 .map-local-note { font-size: 0.78rem; color: var(--state-unknown); }
+.map-positions-note { font-size: 0.78rem; color: var(--state-unknown); }
 </style>

@@ -11,6 +11,7 @@ import { pageCollection } from '../model/pagination'
 import LabTileMap from './LabTileMap.vue'
 import { parseTileWorld } from '../model/tileWorld'
 import type { LocalFetcher } from '../model/localMap'
+import type { LocalPositionsFetcher } from '../model/localPositions'
 import ScheduledWorkPanel from './ScheduledWorkPanel.vue'
 import InstitutionsPanel from './InstitutionsPanel.vue'
 import HostControls from './HostControls.vue'
@@ -185,6 +186,13 @@ const readLocalMap: LocalFetcher = (region) => {
   return map === undefined
     ? Promise.resolve({ ok: false, error: 'This snapshot records no map document' })
     : client.localMap(region, map)
+}
+/** The quadrant's on-demand local positions; a snapshot with no map reads nothing. */
+const readLocalPositions: LocalPositionsFetcher = (region, tick) => {
+  const map = tileMap.value.map
+  return map === undefined
+    ? Promise.resolve({ ok: false, error: 'This snapshot records no map document' })
+    : client.localPositions(region, map, tick)
 }
 const cursorHistory = new CursorHistory({
   fetcher: readEvents,
@@ -464,7 +472,9 @@ onUnmounted(() => {
             :events="mergedEvents" :quantity-scale="CANONICAL_QUANTITY_SCALE"
             :instance-id="view.snapshot.instance_id" :selected-person="selection.person"
             :selected-tile="selection.tile" :cursor-tick="cursorTick" :load-events="readEvents"
-            :load-local="readLocalMap"
+            :load-local="readLocalMap" :load-positions="readLocalPositions"
+            :current-tick="view.snapshot.tick" :running="view.snapshot.running"
+            :speed-ticks-per-second="view.snapshot.speed_ticks_per_second"
             @intent="applySelection" />
         </section>
 

@@ -14,6 +14,7 @@
 import { TILE_SIZE, readTileInspector, tileCenter, type MapTile } from './mapSelection'
 import { readPersonInspector } from './personInspector'
 import { placedPeople, regionalPeople, type TileWorld } from './tileWorld'
+import type { LocalPositionsPage } from './localPositions'
 
 /** World units moved by one arrow-key pan. Two recorded tiles, no invented rate. */
 export const PAN_STEP = 32
@@ -244,10 +245,11 @@ export function markerOrder(
   world: unknown,
   mode: 'world' | 'quadrant',
   region: number,
+  positions?: LocalPositionsPage | null,
 ): FocusMarker[] {
   const source = mode === 'world'
     ? regionalPeople(map, world)
-    : placedPeople(map, world).filter((person) => person.region === region)
+    : placedPeople(map, world, positions).filter((person) => person.region === region)
   return source.flatMap((person) => {
     const id = Number(person.id)
     if (!Number.isSafeInteger(id) || id < 1) return []
@@ -285,6 +287,7 @@ export function focusPoint(
   mode: 'world' | 'quadrant',
   region: number,
   focus: MapFocus | null,
+  positions?: LocalPositionsPage | null,
 ): Point | null {
   if (focus === null) return null
   if (focus.kind === 'tile') return tileCenter(map, mode, focus.tile)
@@ -295,7 +298,7 @@ export function focusPoint(
     const row = Math.floor((marker.region - 1) / map.width)
     return { x: column * TILE_SIZE + TILE_SIZE / 2, y: row * TILE_SIZE + TILE_SIZE / 2 }
   }
-  const placed = placedPeople(map, world)
+  const placed = placedPeople(map, world, positions)
     .find((person) => Number(person.id) === focus.person && person.region === region)
   if (placed !== undefined && placed.x !== undefined && placed.y !== undefined) {
     return tileCenter(map, 'quadrant', { region, x: placed.x, y: placed.y })

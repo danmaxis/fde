@@ -1,7 +1,9 @@
 //! Concrete adapter over the validated synchronous runtime, not a UI model.
 
+use crate::local_api::{LocalPositionRing, LocalPositionTick};
 use crate::{
-    BackendError, BackendSnapshot, Control, LabBackend, LocalMapExport, MetricRing, MetricSample,
+    BackendError, BackendSnapshot, Control, LabBackend, LocalMapExport, LocalPositionsExport,
+    MetricRing, MetricSample,
 };
 use fde_environment::laboratory::LabWorld;
 use fde_environment::local_map::{LocalMap, LocalMapError, LocationId};
@@ -23,6 +25,9 @@ pub struct RuntimeBackend {
     /// Bounded, non-canonical ring of per-tick aggregates (D3). It is sampled
     /// after every committed tick only; a reset clears it.
     metrics: MetricRing,
+    /// Bounded, non-canonical ring of per-tick local anchors (D5b). It is
+    /// sampled after every committed tick only; reset and import clear it.
+    positions: LocalPositionRing,
 }
 
 /// Stable public scenario identity. The standard identities are unchanged.
@@ -129,6 +134,7 @@ impl RuntimeBackend {
             laboratory_map,
             imported_map: false,
             metrics: MetricRing::default(),
+            positions: LocalPositionRing::default(),
         })
     }
 
@@ -196,6 +202,9 @@ impl RuntimeBackend {
         }
         self.imported_map = map.source == "tiled-json.v1";
         self.laboratory_map = Some(map);
+        // An authored map can change every derived tile: the previous epoch's
+        // anchors are not a valid window for the new geometry.
+        self.positions.clear();
         Ok(self)
     }
 }
@@ -315,12 +324,33 @@ impl LabBackend for RuntimeBackend {
                         "Pause before stepping",
                     ));
                 }
-                let (_, samples) = self
-                    .runtime
-                    .step_n_atomic_sampled(ticks, MetricSample::from_world)
+                // One sample per committed tick carries both the metric ring's
+                // aggregates and the local anchor ring's positions; the World is
+                // never cloned. Nothing is committed to either ring until the
+                // whole batch succeeds.
+                let Self {
+                    runtime,
+                    metrics,
+                    positions,
+                    laboratory_map,
+                    ..
+                } = self;
+                let mut previous = positions.last().cloned();
+                let (_, samples) = runtime
+                    .step_n_atomic_sampled(ticks, |world| {
+                        let metric = MetricSample::from_world(world);
+                        let position = laboratory_map.as_ref().map(|map| {
+                            LocalPositionTick::from_world(world, map, previous.as_ref())
+                        });
+                        previous = position.clone();
+                        (metric, position)
+                    })
                     .map_err(runtime_error)?;
-                for sample in samples {
-                    self.metrics.push(sample);
+                for (metric, position) in samples {
+                    metrics.push(metric);
+                    if let Some(position) = position {
+                        positions.push(position);
+                    }
                 }
             }
             Control::Command {
@@ -394,8 +424,10 @@ impl LabBackend for RuntimeBackend {
                         None
                     };
                     // A reset starts a new epoch: the series it recorded for the
-                    // previous one is cleared, never carried across.
+                    // previous one is cleared, never carried across. The anchor
+                    // ring is cleared with it.
                     self.metrics.clear();
+                    self.positions.clear();
                     return Ok(());
                 }
                 self.runtime
@@ -476,6 +508,7 @@ impl LabBackend for RuntimeBackend {
                 self.laboratory_map = map;
                 // Same elapsed time, new epoch: the retained series restarts.
                 self.metrics.clear();
+                self.positions.clear();
             }
             Control::Speed { ticks_per_second } => {
                 if !(1..=20).contains(&ticks_per_second) {
@@ -497,11 +530,21 @@ impl LabBackend for RuntimeBackend {
     }
     fn pump(&mut self) -> Result<bool, BackendError> {
         let Self {
-            runtime, metrics, ..
+            runtime,
+            metrics,
+            positions,
+            laboratory_map,
+            ..
         } = self;
+        let mut previous = positions.last().cloned();
         runtime
             .pump_tick_observed(&mut |world| {
                 metrics.push(MetricSample::from_world(world));
+                if let Some(map) = laboratory_map.as_ref() {
+                    let sample = LocalPositionTick::from_world(world, map, previous.as_ref());
+                    previous = Some(sample.clone());
+                    positions.push(sample);
+                }
             })
             .map(|result| result.is_some())
             .map_err(runtime_error)
@@ -557,6 +600,51 @@ impl LabBackend for RuntimeBackend {
         Ok(Some(LocalMapExport {
             epoch: self.runtime.epoch(),
             local_map: local,
+        }))
+    }
+    /// Read-only derived local anchors and presentation paths (D5b). The world
+    /// map is the authority: no laboratory geometry answers `None` (501), a
+    /// region outside that map is `404`, and a declared quadrant beyond the
+    /// local tile budget is `501`. A tick outside the ring is `Some` with
+    /// `positions: None`, never an invented empty list.
+    fn local_positions(
+        &self,
+        region: u64,
+        tick: Option<u64>,
+    ) -> Result<Option<LocalPositionsExport>, BackendError> {
+        let Some(map) = self.laboratory_map.as_ref() else {
+            return Ok(None);
+        };
+        let count = u64::from(map.width) * u64::from(map.height);
+        if region == 0 || region > count {
+            return Err(BackendError::new(
+                "REGION_NOT_FOUND",
+                "The laboratory map records no such region",
+            ));
+        }
+        // Validate that this region's grid is derivable for the same reason the
+        // D5a route does: an unsupported quadrant is a missing capability (501).
+        LocalMap::generate(map, LocationId(region)).map_err(|error| match error {
+            LocalMapError::Unsupported => BackendError::new(
+                "LOCAL_MAP_UNAVAILABLE",
+                "The declared quadrant exceeds the local tile budget",
+            ),
+            _ => BackendError::new(
+                "LOCAL_POSITION_ERROR",
+                "Local positions could not be derived from the laboratory map",
+            ),
+        })?;
+        let tick = tick.unwrap_or(self.runtime.world().tick().get());
+        let retained = self.positions.retained();
+        let positions = self
+            .positions
+            .sample(tick)
+            .map(|sample| sample.region_view(region));
+        Ok(Some(LocalPositionsExport {
+            epoch: self.runtime.epoch(),
+            tick,
+            retained,
+            positions,
         }))
     }
 }

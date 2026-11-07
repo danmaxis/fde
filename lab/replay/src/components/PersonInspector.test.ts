@@ -20,6 +20,7 @@ const world = {
 async function render(
   cursorTick: number | null = null,
   events: readonly unknown[] = [],
+  localPosition: string | null = null,
 ): Promise<string> {
   const app = createSSRApp({
     render: () => h(PersonInspector, {
@@ -27,6 +28,7 @@ async function render(
       quantityScale: 1000,
       cursorTick,
       events,
+      localPosition,
     }),
   })
   return renderToString(app)
@@ -39,6 +41,30 @@ describe('PersonInspector', () => {
     for (const need of ['satiety', 'energy', 'safety', 'sociability', 'comfort', 'wellbeing']) {
       expect(visibleLabels.some((label) => label.includes(need)), `visible label for ${need}`).toBe(true)
     }
+  })
+})
+
+describe('PersonInspector local position', () => {
+  it('shows the derived local position and anchor', async () => {
+    const html = await render(null, [], 'Local position: region 2 · x 16, y 16 · anchor place:market.')
+    expect(html).toContain('data-local-position')
+    expect(html).toContain('region 2 · x 16, y 16')
+    expect(html).toContain('anchor place:market')
+  })
+
+  it('shows explicit unknown and in-transit unknown lines', async () => {
+    expect(await render(null, [], 'Local position: position unknown.')).toContain('position unknown')
+    expect(await render(null, [], 'Local position: in transit, local position unknown.'))
+      .toContain('in transit, local position unknown')
+  })
+
+  it('shows the not-retained line for a cursor tick outside the ring', async () => {
+    const html = await render(3, [], 'Local positions not retained for tick 3.')
+    expect(html).toContain('Local positions not retained for tick 3')
+  })
+
+  it('omits the line when no positions are available', async () => {
+    expect(await render()).not.toContain('data-local-position')
   })
 })
 

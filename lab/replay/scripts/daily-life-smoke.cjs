@@ -18,6 +18,13 @@ async function eventually(read, accept, label) {
   throw new Error(`Timed out: ${label}; last=${JSON.stringify(last)}`)
 }
 
+/** Read-only geometry published by the map scene, including derived positions. */
+async function geometry(page) {
+  const map = page.locator('.lab-map-canvas')
+  await page.waitForFunction(() => document.querySelector('.lab-map-canvas')?.hasAttribute('data-map-geometry'))
+  return JSON.parse(await map.getAttribute('data-map-geometry'))
+}
+
 async function main() {
   const root = path.resolve(__dirname, '../../..')
   let staticRoot = process.env.FDE_STATIC_ROOT
@@ -62,13 +69,21 @@ async function main() {
       ...(process.env.FDE_CHROMIUM_EXECUTABLE ? { executablePath: process.env.FDE_CHROMIUM_EXECUTABLE } : {}) })
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } })
     const errors = []
+    const actions = []
     const posts = []
     const metricReads = []
+    const positionReads = []
     page.on('pageerror', (error) => errors.push(String(error)))
     page.on('request', (request) => { if (request.method() === 'POST') posts.push(request.url()) })
     // Registered before the first snapshot so every metric read is counted.
     page.on('request', (request) => {
       if (new URL(request.url()).pathname === '/api/v1/metrics') metricReads.push(request.method())
+    })
+    page.on('request', (request) => {
+      const url = new URL(request.url())
+      if (/^\/api\/v1\/lab\/regions\/\d+\/positions$/.test(url.pathname)) {
+        positionReads.push(request.method())
+      }
     })
     await page.goto(`${origin}/?mode=live`)
     // The activity panel lives on the People tab; the reset fields on Debug.
@@ -134,11 +149,85 @@ async function main() {
     await page.getByRole('button', { name: 'World map', exact: true }).click()
     assert.equal((await state()).state_hash, beforeNavigation)
     assert.equal(posts.length, mutationCount, 'pagination and map navigation are read-only')
+
+    // D5b: the quadrant reads server-derived local positions with GET only.
+    // Step two ticks, then prove a marker changed tile along a walkable path.
+    const beforePositionStep = posts.length
+    const current = await state()
+    const stepResponse = await fetch(`${origin}/api/v1/simulation/step`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-FDE-Lab': '1' },
+      body: JSON.stringify({ schema_version: 1, request_id: 'd5b-position-step',
+        expected_instance_id: current.instance_id,
+        expected_state_version: current.state_version, ticks: 2 }),
+    })
+    assert.equal(stepResponse.status, 200, `D5b step: ${await stepResponse.text()}`)
+    const ticked = await eventually(state, (snapshot) => snapshot.tick === current.tick + 2,
+      'two D5b ticks')
+    const candidateRegions = [...new Set(Object.values(ticked.world.movement.positions)
+      .map((position) => position && typeof position === 'object' ? position.known_at : undefined)
+      .filter((region) => Number.isSafeInteger(region)))]
+    assert.ok(candidateRegions.length > 0, 'the stepped snapshot records confirmed regions')
+    let moving = null
+    for (const region of candidateRegions) {
+      const response = await fetch(`${origin}/api/v1/lab/regions/${region}/positions?tick=${ticked.tick}`)
+      assert.equal(response.status, 200, `positions for region ${region}`)
+      const pageAtTick = await response.json()
+      if (!Array.isArray(pageAtTick.people)) continue
+      const mover = pageAtTick.people.find((person) => person.path.length >= 2)
+      if (mover !== undefined) { moving = { region, page: pageAtTick, mover }; break }
+    }
+    assert.ok(moving, 'at least one derived marker walks between ticks')
+    const walk = moving.mover.path
+    const startTile = walk[0]
+    const endTile = walk[walk.length - 1]
+    assert.notDeepEqual(startTile, endTile, 'the moving marker changes tile')
+    const localResponse = await fetch(`${origin}/api/v1/lab/regions/${moving.region}/local`)
+    assert.equal(localResponse.status, 200, 'the local grid backs the path')
+    const localGrid = (await localResponse.json()).local_map
+    for (const [x, y] of walk) {
+      assert.equal(localGrid.walkable[y * localGrid.width + x], true,
+        `path tile ${x},${y} is walkable`)
+    }
+
+    await openTab(page, 'Map')
+    await page.getByLabel('Map region').fill(String(moving.region))
+    await page.getByRole('button', { name: 'Quadrant', exact: true }).click()
+    const afterView = await eventually(() => geometry(page),
+      (geo) => geo.mode === 'quadrant' && geo.region === moving.region &&
+        geo.positions?.status === 'loaded' && geo.positions.tick === ticked.tick,
+      'positions at the stepped tick')
+    const afterMarker = afterView.positions.people.find((person) => person.person === moving.mover.person)
+    assert.ok(afterMarker, 'the moving marker is drawn at its derived tile')
+    assert.deepEqual([afterMarker.x, afterMarker.y], endTile)
+
+    // The cursor at the previous tick shows the same recorded path's start tile.
+    await page.evaluate(() => { window.location.hash = '#tab=map&tick=25' })
+    const beforeView = await eventually(() => geometry(page),
+      (geo) => geo.mode === 'quadrant' && geo.region === moving.region &&
+        geo.positions?.status === 'loaded' && geo.positions.tick === 25,
+      'positions at the previous tick')
+    const beforeMarker = beforeView.positions.people.find((person) => person.person === moving.mover.person)
+    assert.ok(beforeMarker, 'the moving marker is drawn at the previous tile')
+    assert.deepEqual([beforeMarker.x, beforeMarker.y], startTile)
+    await page.evaluate(() => { window.location.hash = '#tab=map' })
+    await eventually(() => geometry(page),
+      (geo) => geo.positions?.tick === ticked.tick, 'live positions restored')
+    assert.ok(positionReads.length > 0, 'the quadrant read /positions')
+    assert.ok(positionReads.every((method) => method === 'GET'), 'position reads are GET-only')
+    assert.equal(posts.length, beforePositionStep, 'position reads add no page mutation')
+    actions.push(`step 2 ticks and follow person ${moving.mover.person} from ` +
+      `(${startTile.join(',')}) to (${endTile.join(',')}) in region ${moving.region}`)
+
     assert.deepEqual(errors, [])
-    console.log(JSON.stringify({ status: 'PASS', kind, tick: 24, population: 30,
+    console.log(JSON.stringify({ status: 'PASS', kind, tick: ticked.tick, population: 30,
       completed: receipts.length, by_kind: byKind, activity_pagination: true,
       cli_hash_equal: true, navigation_mutations: posts.length - mutationCount,
       metric_reads: metricReads.length, overview_retention: true, spark_tooltip: true,
+      local_positions: { region: moving.region, person: moving.mover.person,
+        from: startTile, to: endTile, path_length: walk.length },
+      position_reads: positionReads.length, position_reads_get_only: true,
+      actions,
       page_errors: errors }))
   } catch (error) {
     console.error(stderr)

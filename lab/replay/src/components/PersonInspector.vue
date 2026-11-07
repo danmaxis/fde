@@ -22,6 +22,12 @@ const props = defineProps<{
    * when the view has no history reader: nothing is invented then.
    */
   history?: PersonHistoryState
+  /**
+   * The derived local position line for this person, or null when this view has
+   * no positions reader (a replay). It is already formatted by the model so the
+   * inspector cannot invent a tile.
+   */
+  localPosition?: string | null
 }>()
 const emit = defineEmits<{
   'load-history': []
@@ -75,6 +81,8 @@ const historyRows = computed(() => (history.value === null
         Need values are the current snapshot<template v-if="view.snapshotTick !== null"> (tick {{ view.snapshotTick }})</template>,
         not the values at tick {{ cursorTick }}: the snapshot carries no per-person history.
       </p>
+      <p v-if="localPosition !== undefined && localPosition !== null"
+        class="inspector__local" data-local-position role="status">{{ localPosition }}</p>
     </header>
 
     <section v-if="cursorTick !== null && view.kind === 'person'" class="inspector__cursor-events"
@@ -190,6 +198,7 @@ const historyRows = computed(() => (history.value === null
 .inspector__head h3 { font-size: 0.98rem; }
 .inspector__head .mono { font-size: 0.78rem; color: var(--ink-soft); }
 .inspector__cursor { font-size: 0.72rem; color: var(--ink-muted); }
+.inspector__local { font-size: 0.76rem; color: var(--ink-soft); }
 .inspector__needs, .inspector__group { display: grid; gap: 0.4rem; }
 h4 { font-size: 0.72rem; letter-spacing: 0.1em; text-transform: uppercase; color: var(--teal-300); }
 .inspector__hint { font-size: 0.72rem; color: var(--ink-muted); }

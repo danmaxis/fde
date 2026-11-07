@@ -1,5 +1,6 @@
 import { boundedInteger, isRecord, safeCount } from './live'
 import { personDisplayName } from './personNames'
+import type { LocalPositionsPage } from './localPositions'
 
 export const terrains = ['plain', 'forest', 'mountain', 'river', 'rural', 'urban'] as const
 export type Terrain = typeof terrains[number]
@@ -58,19 +59,60 @@ export function regionalPeople(map: TileWorld, world: unknown) {
   return Object.entries(people).flatMap(([id, person]) => {
     const position = positions[id]
     if (!isRecord(person) || !isRecord(position) || !boundedInteger(position.known_at, 1, map.cells.length)) return []
-    const relations = isRecord(person.relations) ? person.relations : undefined
-    const membership = relations?.membership
-    return [{ id, region: position.known_at,
-      name: personDisplayName(id, person.name),
-      dead: isRecord(person.life) && 'dead' in person.life,
-      detained: isRecord(person.legal_status) && 'detained' in person.legal_status,
-      membership: membership === null || safeCount(membership) ? membership : undefined,
-    }]
+    return [personFact(id, person, position.known_at)]
   })
 }
 
-/** Local coordinates are declared placements, never inferred from a regional fact. */
-export function placedPeople(map: TileWorld, world: unknown) {
+/** Display facts shared by the regional projection and a derived local page. */
+function personFact(id: string, person: Record<string, unknown>, region: number) {
+  const relations = isRecord(person.relations) ? person.relations : undefined
+  const membership = relations?.membership
+  return {
+    id,
+    region,
+    name: personDisplayName(id, person.name),
+    dead: isRecord(person.life) && 'dead' in person.life,
+    detained: isRecord(person.legal_status) && 'detained' in person.legal_status,
+    membership: membership === null || safeCount(membership) ? membership : undefined,
+  }
+}
+
+/**
+ * Local marker positions for the visible quadrant.
+ *
+ * A derived positions page is the authority when it records people: it follows
+ * the canonical region and includes in-transit walkers at their edge tile. A
+ * page that explicitly records no people (`people: null`, a tick outside the
+ * ring) or no page at all (a replay) keeps the stable spawn placement, which the
+ * design calls the simplified position. Regional moves never invent a tile.
+ */
+export function placedPeople(
+  map: TileWorld,
+  world: unknown,
+  page?: LocalPositionsPage | null,
+) {
+  if (page !== undefined && page !== null) {
+    if (page.positions.people === null) return spawnFallback(map, world)
+    if (!isRecord(world)) return []
+    const peopleRecord = world.people
+    if (!isRecord(peopleRecord)) return []
+    return page.positions.people.flatMap((placement) => {
+      const person = peopleRecord[String(placement.person)]
+      if (!isRecord(person)) return []
+      return [{
+        ...personFact(String(placement.person), person, page.region),
+        x: placement.x,
+        y: placement.y,
+        anchor: placement.anchor,
+        path: placement.path,
+      }]
+    })
+  }
+  return spawnFallback(map, world)
+}
+
+/** The stable simplified position: a declared spawn in its own region. */
+function spawnFallback(map: TileWorld, world: unknown) {
   const people = new Map(regionalPeople(map, world).map(person => [person.id, person]))
   return map.spawns.flatMap(spawn => {
     const person = people.get(String(spawn.person))

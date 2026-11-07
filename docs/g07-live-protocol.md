@@ -298,6 +298,67 @@ there is no server (a scripted replay), and show an explicit "local terrain not
 loaded" / "local terrain not recorded in this replay" note instead of a silent
 fallback.
 
+### Local positions (D5b)
+
+`GET /lab/regions/{id}/positions?tick=T` answers the derived anchors and
+presentation A* paths for one region at one retained tick. `tick` is optional
+and defaults to the current simulation tick. The answer is a projection of the
+canonical `KnownAt`/`InTransit`/`Unknown` position and the region's `LocalMap`:
+it never enters canonical state, the state hash, a save, the event log or a
+replay document, and reading it applies no control.
+
+```json
+{"schema_version":1,"instance_id":"…","epoch":0,"region":1,"tick":24,
+ "retained":{"from":1,"to":24},
+ "people":[{"person":2,"x":8,"y":8,"anchor":"place:generator",
+            "path":[[5,4],[5,5],[6,5],[7,5],[8,5],[8,6],[8,7],[8,8]]}],
+ "occupancy":[{"x":8,"y":8,"count":1}],
+ "unknown":[7],"in_transit_unknown":[]}
+```
+
+| Member | Meaning |
+|---|---|
+| `tick` | The requested tick, echoed even when it is outside the ring. |
+| `retained` | Oldest and newest tick the server still holds, or `{from:null,to:null}`. |
+| `people` | People whose canonical region is this region at this tick, with their anchor and the path from the previous tick's anchor. `null` when the tick is outside the ring. |
+| `occupancy` | People per tile after deterministic spreading; `null` with a non-retained tick. |
+| `unknown` | Canonically `Unknown` people, independent of the requested region. `null` when not retained. |
+| `in_transit_unknown` | In-transit people whose journey is not recorded. `null` when not retained. |
+
+Anchor rule (a pure function of the person's canonical state, the region's
+`LocalMap` and the declared spawn):
+
+| Canonical state | Anchor |
+|---|---|
+| `KnownAt` + `work` | The region's first declared facility by id, `place:<kind>`. |
+| `KnownAt` + `eat`/`purchase_food` | The first declared `market`, `place:market`. |
+| `KnownAt` + `rest`/`comfort`/`wellbeing`/`seek_safety`/idle | `home`: the spawn tile in the person's spawn region, otherwise a stable `rest` tile hashed from the person id over the region's walkable tiles. |
+| `KnownAt` + `socialize`/`share_information` | A stable `gathering` tile hashed from the person id. |
+| `InTransit` with a recorded journey | The region the journey path implies at `(duration - remaining) * (path.len() - 1) / duration`; the tile is on the edge facing the next (departure) or previous (arrival) region, labelled `edge`. |
+| `InTransit` without a recorded journey | `in_transit_unknown`; no marker. |
+| `Unknown` | `unknown`; no marker. |
+
+When several people share a preferred tile, they are spread over the nearest
+free walkable tiles in stable person-id order, with BFS rings tied by `(y, x)`.
+The per-tick anchor ring retains the newest 64 ticks (about a minute at the
+default pacing) and is cleared on reset and on map import. The path for tick T
+is A* over walkable tiles from the T−1 anchor to the T anchor in the same
+region, weighted by `traversal_cost` and tied by `(f, g, y, x)`. A person who
+changed region gets no path; their end tile is the edge. A path is presentation
+only and is never used for a decision.
+
+Errors: `400 INVALID_REGION_ID` for a malformed id, `404 REGION_NOT_FOUND` for
+an unknown region, `501 LOCAL_MAP_UNAVAILABLE` when the backend has no local
+geometry, and `400 INVALID_POSITION_QUERY` for a tick that is not exactly one
+nonnegative safe integer (including duplicates and unknown query members). A
+retained tick outside the ring answers `200` with `people: null` and the
+retained range, never an empty list. The quadrant tweens a marker along `path`
+while running and shows the end tile when paused or stepped; a replay keeps the
+stable spawn placement and says `local positions not recorded in this replay`.
+A cursor outside the ring shows `local positions not retained for tick T`. The
+inspector shows the local position and anchor, `position unknown`, or
+`in transit, local position unknown`.
+
 ### Laboratory kind (additive to v1)
 
 `reset` accepts an optional `kind`: `standard`, `fuel_shortage`, `fde15` or

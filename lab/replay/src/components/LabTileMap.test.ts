@@ -72,3 +72,26 @@ describe('local terrain notices', () => {
     expect(html).not.toContain('data-local-map-status')
   })
 })
+
+describe('local position notices', () => {
+  it('says a replay records no local positions instead of inventing a tile', async () => {
+    const html = await render({ focusRegion: 1 })
+    expect(html).toContain('local positions not recorded in this replay')
+    expect(html).toContain('data-local-positions-status')
+  })
+
+  it('says local positions are not loaded while no answer has arrived', async () => {
+    const html = await render({
+      focusRegion: 1,
+      currentTick: 4,
+      loadPositions: () => new Promise(() => { /* the read never settles in this shell test */ }),
+    })
+    expect(html).toContain('local positions not loaded')
+    expect(html).not.toContain('local positions not recorded in this replay')
+  })
+
+  it('has no local position notice in the world view', async () => {
+    const html = await render()
+    expect(html).not.toContain('data-local-positions-status')
+  })
+})
