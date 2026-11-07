@@ -22,6 +22,12 @@ export interface LocalPlace {
   readonly y: number
 }
 
+/** The region's deterministic social gathering spot, when one is walkable. */
+export interface LocalGathering {
+  readonly x: number
+  readonly y: number
+}
+
 export interface LocalMap {
   readonly schemaVersion: 1
   readonly region: number
@@ -33,6 +39,7 @@ export interface LocalMap {
   readonly walkable: readonly boolean[]
   readonly traversalCost: readonly number[]
   readonly places: readonly LocalPlace[]
+  readonly gathering: LocalGathering | null
   readonly costTableVersion: typeof LOCAL_MAP_COST_TABLE_VERSION
 }
 
@@ -149,6 +156,18 @@ export function parseLocalMap(value: unknown, map: TileWorld, expectedRegion: nu
     places.push({ id: entry.id, kind: entry.kind, x: entry.x, y: entry.y })
   }
 
+  let gathering: LocalGathering | null = null
+  const rawGathering = value.gathering
+  if (rawGathering !== undefined && rawGathering !== null) {
+    if (!isRecord(rawGathering) ||
+      !boundedInteger(rawGathering.x, 0, width - 1) ||
+      !boundedInteger(rawGathering.y, 0, height - 1) ||
+      value.walkable[rawGathering.y * width + rawGathering.x] !== true) {
+      fail('Local map gathering is outside the grid or not walkable')
+    }
+    gathering = { x: rawGathering.x, y: rawGathering.y }
+  }
+
   return {
     schemaVersion: 1,
     region: value.region,
@@ -160,6 +179,7 @@ export function parseLocalMap(value: unknown, map: TileWorld, expectedRegion: nu
     walkable: value.walkable as boolean[],
     traversalCost: value.traversal_cost as number[],
     places,
+    gathering,
     costTableVersion: LOCAL_MAP_COST_TABLE_VERSION,
   }
 }

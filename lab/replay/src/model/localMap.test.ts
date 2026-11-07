@@ -45,6 +45,7 @@ function raw(overrides: Record<string, unknown> = {}): Record<string, unknown> {
       1, 1, 1, 1,
     ],
     places: [{ id: 'market', kind: 'market', x: 1, y: 2 }],
+    gathering: { x: 2, y: 2 },
     cost_table_version: LOCAL_MAP_COST_TABLE_VERSION,
     ...overrides,
   }
@@ -97,6 +98,25 @@ describe('local map parsing', () => {
 
   it('refuses a region that does not match the requested one', () => {
     expect(() => parseLocalMap(raw(), world, 2)).toThrow(/region/i)
+  })
+
+  it('accepts an optional gathering spot and reads an absent one as null', () => {
+    expect(parsed().gathering).toEqual({ x: 2, y: 2 })
+    expect(parsed({ gathering: null }).gathering).toBeNull()
+    expect(parsed({ gathering: undefined }).gathering).toBeNull()
+  })
+
+  it('refuses a malformed gathering spot instead of guessing one', () => {
+    expect(() => parsed({ gathering: [2, 2] })).toThrow(/gathering/i)
+    expect(() => parsed({ gathering: { x: 9, y: 0 } })).toThrow(/gathering/i)
+    expect(() => parsed({ gathering: { x: 2, y: -1 } })).toThrow(/gathering/i)
+    expect(() => parsed({ gathering: { x: 2 } })).toThrow(/gathering/i)
+    expect(() => parsed({ gathering: { x: '2', y: 2 } })).toThrow(/gathering/i)
+    expect(() => parsed({
+      gathering: { x: 0, y: 0 },
+      walkable: [false, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true],
+      traversal_cost: [0, 1, 2, 2, 1, 3, 3, 2, 1, 3, 1, 1, 1, 1, 1, 1],
+    })).toThrow(/gathering/i)
   })
 })
 
