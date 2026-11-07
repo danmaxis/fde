@@ -97,6 +97,60 @@ describe('local positions transport', () => {
     }
   })
 
+  it('parses the source and reason of ring, history and refused answers', () => {
+    expect(parsed({ ...page(), source: 'ring', reason: null }).positions.source).toBe('ring')
+    const history = parsed({ ...page(), source: 'history', reason: null })
+    expect(history.positions.source).toBe('history')
+    expect(history.positions.people).toEqual(page().people)
+
+    const refused = {
+      ...page(), people: null, occupancy: null, unknown: null, in_transit_unknown: null,
+    }
+    const older = parsed({ ...refused, source: null, reason: 'not_retained' })
+    expect(older.positions).toMatchObject({ source: null, reason: 'not_retained', people: null })
+    const future = parsed({ ...refused, source: null, reason: 'future_tick', tick: 9 })
+    expect(future.positions).toMatchObject({ source: null, reason: 'future_tick', tick: 9 })
+
+    // An older server sends neither member; absence is not an error.
+    expect(parsed().positions.source).toBeUndefined()
+    expect(parsed().positions.reason).toBeUndefined()
+  })
+
+  it('refuses unknown or contradictory source and reason members', () => {
+    const refused = {
+      ...page(), people: null, occupancy: null, unknown: null, in_transit_unknown: null,
+    }
+    for (const broken of [
+      { ...page(), source: 'cache' },
+      { ...page(), source: 1 },
+      { ...page(), source: 'ring', reason: 'future_tick' },
+      { ...page(), source: null, reason: null },
+      { ...refused, source: null, reason: 'unknown' },
+      { ...refused, source: null, reason: null },
+      { ...refused, source: 'history', reason: null },
+      { ...page(), source: null, reason: 'not_retained' },
+      { ...page(), source: 'history', reason: null, people: null,
+        occupancy: null, unknown: null, in_transit_unknown: null },
+    ]) {
+      expect(parseLocalPositions(broken, map, 1).ok, JSON.stringify(broken)).toBe(false)
+    }
+  })
+
+  it('draws a history page exactly like a ring page', () => {
+    const ring: LocalPositionsState = {
+      region: 1, tick: 5, status: 'loaded',
+      page: parsed({ ...page(), source: 'ring', reason: null }), message: null,
+    }
+    const history: LocalPositionsState = {
+      region: 1, tick: 5, status: 'loaded',
+      page: parsed({ ...page(), source: 'history', reason: null }), message: null,
+    }
+    expect(localPositionText(history, 1, 1)).toBe(localPositionText(ring, 1, 1))
+    expect(localPositionText(history, 1, 1)).toBe(
+      'Local position: region 1 · x 2, y 3 · anchor place:market.',
+    )
+  })
+
   it('describes the inspector line without inventing a tile', () => {
     const state: LocalPositionsState = {
       region: 1, tick: 5, status: 'loaded', page: parsed(), message: null,

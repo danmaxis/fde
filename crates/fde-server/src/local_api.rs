@@ -43,8 +43,14 @@ const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 /// tick in place. Positions are non-canonical server state, like the metric ring.
 pub const MAX_LOCAL_POSITION_TICKS: usize = 64;
 
+/// Constant retention of the compact anchor history. It is the longer companion
+/// of the 64-tick ring: every committed tick is sampled into both, and both are
+/// cleared together. A compact sample keeps the final state, region and tile per
+/// person plus an interned anchor name; it never stores a path.
+pub const MAX_LOCAL_ANCHOR_TICKS: usize = 4096;
+
 /// One person's projected local state for one retained tick.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TrackedState {
     At,
     Unknown,
@@ -98,13 +104,19 @@ pub struct RegionPositions {
 }
 
 /// Read-only view of the backend's derived local positions for one requested
-/// tick. `positions` is `None` when that tick is outside the retained ring.
+/// tick. `positions` is `None` when that tick is outside the answerable range.
+/// `source` names where an answer came from (`"ring"` or `"history"`); it is
+/// `None` exactly when `reason` names why the tick was refused.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LocalPositionsExport {
     pub epoch: u64,
     pub tick: u64,
+    /// First and newest answerable tick. The oldest history sample alone has no
+    /// predecessor, but the ring still answers it while it is in the ring.
     pub retained: Option<(u64, u64)>,
     pub positions: Option<RegionPositions>,
+    pub source: Option<&'static str>,
+    pub reason: Option<&'static str>,
 }
 
 /// Bounded, oldest-first ring of committed per-tick local anchors. Reset and
@@ -130,12 +142,209 @@ impl LocalPositionRing {
         self.samples.push_back(sample);
     }
 
+    /// Ring-local window. The transport's answerable range comes from the
+    /// longer history; this stays as the ring's own invariant check.
+    #[cfg(test)]
     pub fn retained(&self) -> Option<(u64, u64)> {
         Some((self.samples.front()?.tick, self.samples.back()?.tick))
     }
 
     pub fn sample(&self, tick: u64) -> Option<&LocalPositionTick> {
         self.samples.iter().find(|sample| sample.tick == tick)
+    }
+}
+
+/// One compact person sample in the anchor history. It keeps the final state,
+/// region, spread tile and interned anchor of the full ring sample and
+/// deliberately drops its presentation path, which a history read recomputes
+/// from the T−1 tile with the same A* rule.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct AnchorPerson {
+    state: TrackedState,
+    region: Option<u64>,
+    x: Option<u32>,
+    y: Option<u32>,
+    anchor: Option<u32>,
+}
+
+/// One committed tick of the compact history. People stay sorted by id, which is
+/// also the order `LocalPositionTick::people` iterates, so a history view and a
+/// ring view list people identically.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct AnchorSample {
+    tick: u64,
+    people: Vec<(u64, AnchorPerson)>,
+}
+
+/// Bounded, oldest-first history of compact anchor samples. It is the longer
+/// companion of [`LocalPositionRing`]: both are sampled from the same full
+/// [`LocalPositionTick`] and cleared together on reset, import and authored
+/// world replacement. Anchor names are interned once per history instead of
+/// once per person per tick.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct AnchorHistory {
+    samples: VecDeque<AnchorSample>,
+    anchors: Vec<Arc<str>>,
+}
+
+impl AnchorHistory {
+    pub fn clear(&mut self) {
+        self.samples.clear();
+        self.anchors.clear();
+    }
+
+    /// Derive the compact sample from the full tick that was already computed
+    /// for the ring. Nothing is re-read from the World and no path is kept.
+    pub fn push(&mut self, tick: &LocalPositionTick) {
+        let mut people = Vec::with_capacity(tick.people.len());
+        for (person, entry) in &tick.people {
+            let anchor = entry.anchor.as_deref().and_then(|label| self.intern(label));
+            people.push((
+                *person,
+                AnchorPerson {
+                    state: entry.state,
+                    region: entry.region,
+                    x: entry.x,
+                    y: entry.y,
+                    anchor,
+                },
+            ));
+        }
+        if self.samples.len() == MAX_LOCAL_ANCHOR_TICKS {
+            self.samples.pop_front();
+        }
+        self.samples.push_back(AnchorSample {
+            tick: tick.tick,
+            people,
+        });
+    }
+
+    /// The intern table holds the handful of anchor labels a local map can
+    /// produce (`home`, `rest`, `place:<kind>`, …), so a linear scan is both
+    /// deterministic and cheaper than a second allocation per lookup.
+    fn intern(&mut self, label: &str) -> Option<u32> {
+        if let Some(index) = self.anchors.iter().position(|anchor| &**anchor == label) {
+            return u32::try_from(index).ok();
+        }
+        let index = u32::try_from(self.anchors.len()).ok()?;
+        self.anchors.push(Arc::from(label));
+        Some(index)
+    }
+
+    /// The whole answerable range. Every history tick but the oldest has its
+    /// predecessor, and the ring always answers its newest 64 ticks, so the
+    /// oldest sample is answerable while it is still in the ring and its
+    /// successor is the first answerable tick once the history is longer.
+    pub fn retained(&self) -> Option<(u64, u64)> {
+        let front = self.samples.front()?.tick;
+        let back = self.samples.back()?.tick;
+        let first = if self.samples.len() <= MAX_LOCAL_POSITION_TICKS {
+            front
+        } else {
+            front.checked_add(1)?
+        };
+        Some((first, back))
+    }
+
+    /// Build one region's page for an older tick from samples T and T−1. The
+    /// tiles are already final (spreading happened when the tick was sampled);
+    /// the path is A* between them under exactly the ring's rule. The oldest
+    /// sample has no predecessor and is refused rather than invented.
+    pub fn region_view(&self, tick: u64, region: u64, local: &LocalMap) -> Option<RegionPositions> {
+        let index = self.samples.iter().position(|sample| sample.tick == tick)?;
+        let sample = self.samples.get(index)?;
+        let previous = self.samples.get(index.checked_sub(1)?)?;
+        if previous.tick.checked_add(1) != Some(tick) {
+            return None;
+        }
+
+        let mut people = Vec::new();
+        let mut occupancy: BTreeMap<(u32, u32), u32> = BTreeMap::new();
+        let mut unknown = Vec::new();
+        let mut in_transit_unknown = Vec::new();
+        for (person, entry) in &sample.people {
+            match entry.state {
+                TrackedState::At if entry.region == Some(region) => {
+                    let (Some(x), Some(y)) = (entry.x, entry.y) else {
+                        continue;
+                    };
+                    let anchor = entry
+                        .anchor
+                        .and_then(|index| usize::try_from(index).ok())
+                        .and_then(|index| self.anchors.get(index))
+                        .map_or_else(|| "unknown".to_owned(), |anchor| anchor.to_string());
+                    let path = previous
+                        .people
+                        .binary_search_by_key(person, |(id, _)| *id)
+                        .ok()
+                        .map(|index| previous.people[index].1)
+                        .filter(|before| {
+                            before.state == TrackedState::At && before.region == Some(region)
+                        })
+                        .and_then(|before| match (before.x, before.y) {
+                            (Some(previous_x), Some(previous_y)) => {
+                                astar(local, (previous_x, previous_y), (x, y))
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_default();
+                    people.push(RegionPersonPosition {
+                        person: *person,
+                        x,
+                        y,
+                        anchor,
+                        path,
+                    });
+                    *occupancy.entry((y, x)).or_default() += 1;
+                }
+                TrackedState::Unknown => unknown.push(*person),
+                TrackedState::InTransitUnknown => in_transit_unknown.push(*person),
+                TrackedState::At => {}
+            }
+        }
+        Some(RegionPositions {
+            people,
+            occupancy: occupancy
+                .into_iter()
+                .map(|((y, x), count)| TileOccupancy { x, y, count })
+                .collect(),
+            unknown,
+            in_transit_unknown,
+        })
+    }
+
+    /// Exact accounting of the buffers this history owns: sample slots, people
+    /// slots and the interned anchor table (one `Arc<str>` body per label).
+    /// `BTreeMap`/`Vec` allocator metadata is not counted, so this is a lower
+    /// bound on the resident size of the history.
+    pub fn retained_bytes(&self) -> usize {
+        let sample_slots = self
+            .samples
+            .capacity()
+            .saturating_mul(std::mem::size_of::<AnchorSample>());
+        let people_slots = self
+            .samples
+            .iter()
+            .map(|sample| {
+                sample
+                    .people
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<(u64, AnchorPerson)>())
+            })
+            .fold(0usize, usize::saturating_add);
+        let anchor_slots = self
+            .anchors
+            .capacity()
+            .saturating_mul(std::mem::size_of::<Arc<str>>());
+        let anchor_bytes = self
+            .anchors
+            .iter()
+            .map(|anchor| anchor.len())
+            .fold(0usize, usize::saturating_add);
+        sample_slots
+            .saturating_add(people_slots)
+            .saturating_add(anchor_slots)
+            .saturating_add(anchor_bytes)
     }
 }
 
@@ -635,6 +844,8 @@ pub(crate) async fn positions(
                     "from": export.retained.map(|range| range.0),
                     "to": export.retained.map(|range| range.1),
                 },
+                "source": export.source,
+                "reason": export.reason,
                 "people": people,
                 "occupancy": occupancy,
                 "unknown": unknown,

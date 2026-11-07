@@ -1,6 +1,6 @@
 //! Concrete adapter over the validated synchronous runtime, not a UI model.
 
-use crate::local_api::{LocalPositionRing, LocalPositionTick};
+use crate::local_api::{AnchorHistory, LocalPositionRing, LocalPositionTick};
 use crate::local_map_cache::LocalMapCache;
 use crate::{
     BackendError, BackendSnapshot, Control, LabBackend, LocalMapExport, LocalPositionsExport,
@@ -30,6 +30,10 @@ pub struct RuntimeBackend {
     /// Bounded, non-canonical ring of per-tick local anchors (D5b). It is
     /// sampled after every committed tick only; reset and import clear it.
     positions: LocalPositionRing,
+    /// Longer, compact companion of the position ring. It keeps a tick's state,
+    /// region, final tile and interned anchor but no path, so a tick older than
+    /// the ring can still be answered. Sampled and cleared with the ring.
+    history: AnchorHistory,
     /// Non-canonical cache of derived region grids. It is pure because
     /// generation is, and it is cleared wherever the rings are cleared.
     local_maps: Mutex<LocalMapCache>,
@@ -140,6 +144,7 @@ impl RuntimeBackend {
             imported_map: false,
             metrics: MetricRing::default(),
             positions: LocalPositionRing::default(),
+            history: AnchorHistory::default(),
             local_maps: Mutex::new(LocalMapCache::new()),
         })
     }
@@ -172,6 +177,7 @@ impl RuntimeBackend {
     fn clear_derived_state(&mut self) -> Result<(), BackendError> {
         self.metrics.clear();
         self.positions.clear();
+        self.history.clear();
         self.local_maps
             .get_mut()
             .map_err(|_| Self::cache_error())?
@@ -227,8 +233,9 @@ impl RuntimeBackend {
         self.imported_map = map.source == "tiled-json.v1";
         self.laboratory_map = Some(map);
         // An authored map can change every derived tile: the previous epoch's
-        // anchors and cached grids are not valid for the new geometry.
+        // anchors, history and cached grids are not valid for the new geometry.
         self.positions.clear();
+        self.history.clear();
         self.local_maps
             .get_mut()
             .map_err(|_| Self::cache_error())?
@@ -360,6 +367,7 @@ impl LabBackend for RuntimeBackend {
                     runtime,
                     metrics,
                     positions,
+                    history,
                     laboratory_map,
                     local_maps,
                     ..
@@ -379,6 +387,9 @@ impl LabBackend for RuntimeBackend {
                 for (metric, position) in samples {
                     metrics.push(metric);
                     if let Some(position) = position {
+                        // The compact sample is derived from the full tick that
+                        // the ring keeps, never re-read from the World.
+                        history.push(&position);
                         positions.push(position);
                     }
                 }
@@ -561,6 +572,7 @@ impl LabBackend for RuntimeBackend {
             runtime,
             metrics,
             positions,
+            history,
             laboratory_map,
             local_maps,
             ..
@@ -574,6 +586,7 @@ impl LabBackend for RuntimeBackend {
                     let sample =
                         LocalPositionTick::from_world(world, map, cache, previous.as_ref());
                     previous = Some(sample.clone());
+                    history.push(&sample);
                     positions.push(sample);
                 }
             })
@@ -640,12 +653,44 @@ impl LabBackend for RuntimeBackend {
     /// Read-only derived local anchors and presentation paths (D5b). The world
     /// map is the authority: no laboratory geometry answers `None` (501), a
     /// region outside that map is `404`, and a declared quadrant beyond the
-    /// local tile budget is `501`. A tick outside the ring is `Some` with
-    /// `positions: None`, never an invented empty list.
+    /// local tile budget is `501`. A tick outside the answerable range is `Some`
+    /// with `positions: None` and a `reason`, never an invented empty list.
     fn local_positions(
         &self,
         region: u64,
         tick: Option<u64>,
+    ) -> Result<Option<LocalPositionsExport>, BackendError> {
+        self.local_positions_inner(region, tick, false)
+    }
+}
+
+impl RuntimeBackend {
+    /// Test-only hook: answer a tick through the anchor history even when the
+    /// 64-tick ring also holds it. The oracle compares both derivations for the
+    /// same tick; it is hidden from the documented transport and never used by
+    /// the live route.
+    #[doc(hidden)]
+    pub fn local_positions_from_history(
+        &self,
+        region: u64,
+        tick: u64,
+    ) -> Result<Option<LocalPositionsExport>, BackendError> {
+        self.local_positions_inner(region, Some(tick), true)
+    }
+
+    /// Test-only hook: bytes the compact anchor history currently retains. It
+    /// counts the history's own buffers, never the World or the ring.
+    #[doc(hidden)]
+    pub fn local_position_history_bytes(&self) -> Option<usize> {
+        self.laboratory_map.as_ref()?;
+        Some(self.history.retained_bytes())
+    }
+
+    fn local_positions_inner(
+        &self,
+        region: u64,
+        tick: Option<u64>,
+        force_history: bool,
     ) -> Result<Option<LocalPositionsExport>, BackendError> {
         let Some(map) = self.laboratory_map.as_ref() else {
             return Ok(None);
@@ -659,8 +704,9 @@ impl LabBackend for RuntimeBackend {
         }
         // Validate that this region's grid is derivable for the same reason the
         // D5a route does: an unsupported quadrant is a missing capability (501).
-        // A cached grid is reused; a hit is identical to a regeneration.
-        {
+        // A cached grid is reused; a hit is identical to a regeneration. The
+        // grid itself is needed only by a history read, which derives its paths.
+        let local = {
             let mut cache = self.local_maps.lock().map_err(|_| Self::cache_error())?;
             cache
                 .get(region, |region| LocalMap::generate(map, region))
@@ -673,19 +719,35 @@ impl LabBackend for RuntimeBackend {
                         "LOCAL_POSITION_ERROR",
                         "Local positions could not be derived from the laboratory map",
                     ),
-                })?;
-        }
+                })?
+        };
         let tick = tick.unwrap_or(self.runtime.world().tick().get());
-        let retained = self.positions.retained();
-        let positions = self
-            .positions
-            .sample(tick)
-            .map(|sample| sample.region_view(region));
+        let retained = self.history.retained();
+        let mut source = None;
+        let mut reason = None;
+        let positions = if !force_history && let Some(sample) = self.positions.sample(tick) {
+            // A tick in the ring is served from it exactly as before, with the
+            // path that was derived when it was committed.
+            source = Some("ring");
+            Some(sample.region_view(region))
+        } else if let Some(view) = self.history.region_view(tick, region, &local) {
+            source = Some("history");
+            Some(view)
+        } else {
+            reason = Some(if retained.is_some_and(|(_, newest)| tick > newest) {
+                "future_tick"
+            } else {
+                "not_retained"
+            });
+            None
+        };
         Ok(Some(LocalPositionsExport {
             epoch: self.runtime.epoch(),
             tick,
             retained,
             positions,
+            source,
+            reason,
         }))
     }
 }
