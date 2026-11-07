@@ -12,10 +12,9 @@ import type { TuningMetadata } from '../model/live'
 import {
   readActivityNeedGrid,
   readTuningDiff,
-  readTuningPresets,
   tuningGridChanged,
-  type TuningPreset,
 } from '../model/tuningGrid'
+import { presetDrafts, presetMatchesDrafts, presetOriginLabel, readTuningPresets as readPresets, type TuningPreset } from '../model/tuningPresets'
 
 const props = defineProps<{
   canControl: boolean
@@ -39,7 +38,7 @@ watch(signature, () => {
 
 const grid = computed(() => readActivityNeedGrid(props.tuning))
 const diff = computed(() => readTuningDiff(props.tuning, drafts.value))
-const presets = computed(() => readTuningPresets(props.tuning))
+const presets = computed(() => readPresets(props.tuning))
 const changedCells = computed(() => tuningGridChanged(grid.value))
 const tuningCommands = computed(() => props.commands.filter((command) => command.kind === 'tuning'))
 const invalid = computed(() => (diff.value.ok ? null : diff.value.error))
@@ -61,9 +60,12 @@ function resetCell(name: string, defaultValue: number): void {
 }
 
 function applyPreset(preset: TuningPreset): void {
-  const next = { ...drafts.value }
-  for (const [name, value] of Object.entries(preset.values)) next[name] = String(value)
-  drafts.value = next
+  drafts.value = presetDrafts(props.tuning, preset)
+}
+
+/** Presentation only: marks the preset whose target exactly equals the drafts. */
+function presetSelected(preset: TuningPreset): boolean {
+  return presetMatchesDrafts(props.tuning, preset, drafts.value)
 }
 
 function submit(): void {
@@ -97,9 +99,27 @@ function submit(): void {
 
     <template v-if="grid.known">
       <div v-if="presets.length > 0" class="presets" role="group" aria-label="Validated presets">
-        <span class="presets__label">Presets</span>
-        <button v-for="preset in presets" :key="preset.id" type="button"
-          :disabled="!canControl" @click="applyPreset(preset)">{{ preset.label }}</button>
+        <p class="presets__label">Presets</p>
+        <p class="tuning__hint">
+          Choosing a preset only drafts its recorded values. Review the pending revision below and
+          confirm it by queueing the audited revision; selecting a preset never applies anything.
+        </p>
+        <ul class="presets__list" role="list">
+          <li v-for="preset in presets" :key="preset.id" class="preset" :data-preset="preset.id"
+            :data-selected="presetSelected(preset)">
+            <div class="preset__head">
+              <button type="button" :disabled="!canControl" :aria-pressed="presetSelected(preset)"
+                @click="applyPreset(preset)">
+                {{ preset.title }}
+              </button>
+              <span class="preset__origin" :data-origin="preset.origin ?? 'unrecorded'">
+                {{ presetOriginLabel(preset.origin) }}
+              </span>
+              <span v-if="preset.version !== null" class="preset__version mono">v{{ preset.version }}</span>
+            </div>
+            <p v-if="preset.description.length > 0" class="preset__description">{{ preset.description }}</p>
+          </li>
+        </ul>
       </div>
 
       <section class="grid" aria-labelledby="tuning-grid-heading">
@@ -232,8 +252,22 @@ h3 { font-size: 0.76rem; letter-spacing: 0.06em; text-transform: uppercase; colo
 .tuning__error { padding: 0.7rem; border: 1px solid var(--amber-400); color: var(--amber-300); }
 .tuning__revision { font-size: 0.78rem; color: var(--ink-soft); }
 .tuning__missing { font-size: 0.8rem; color: var(--state-unknown); }
-.presets { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
-.presets__label { font-size: 0.7rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-muted); }
+.presets { display: grid; gap: 0.35rem; }
+.presets__label { margin: 0; font-size: 0.7rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-muted); }
+.presets__list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.35rem;
+  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); }
+.preset { display: grid; gap: 0.2rem; padding: 0.4rem; border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm); min-width: 0; }
+.preset[data-selected='true'] { border-color: var(--teal-400);
+  background: color-mix(in srgb, var(--teal-300) 10%, transparent); }
+.preset__head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
+.preset__origin { font-size: 0.64rem; letter-spacing: 0.04em; text-transform: uppercase;
+  padding: 0.05rem 0.35rem; border: 1px solid var(--line); border-radius: 999px;
+  color: var(--ink-soft); }
+.preset__origin[data-origin='laboratory-draft'] { border-color: var(--amber-400); color: var(--amber-300); }
+.preset__origin[data-origin='built-in'] { border-color: var(--teal-400); color: var(--teal-300); }
+.preset__version { font-size: 0.66rem; color: var(--ink-muted); }
+.preset__description { margin: 0; font-size: 0.72rem; color: var(--ink-muted); }
 .grid, .unmapped, .pending { display: grid; gap: 0.4rem; min-width: 0; }
 /* Grid children default to min-width:auto: without this the activity × need
    table would widen the page instead of scrolling inside its own box. */

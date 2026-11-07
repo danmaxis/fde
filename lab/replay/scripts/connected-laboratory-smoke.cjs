@@ -201,6 +201,29 @@ async function main() {
     assert.equal(fresh.tick, 0)
     await ready()
 
+    // D4: the preset catalogue is runtime metadata. Selecting a laboratory draft
+    // only drafts the pending audited revision; it must submit nothing.
+    await openTab(page, 'Debug')
+    const tuningGroup = await openGroup(page, 'Scenario tuning')
+    const presetGroup = tuningGroup.getByRole('group', { name: 'Validated presets' })
+    await presetGroup.waitFor({ state: 'visible', timeout: 15000 })
+    const builtInPreset = presetGroup.locator('[data-preset="defaults"]')
+    assert.match(await read(builtInPreset), /Built-in/)
+    const draftPreset = presetGroup.locator('[data-preset="demanding-work"]')
+    assert.match(await read(draftPreset), /Laboratory draft/)
+    assert.match(await read(draftPreset), /Working burns/i)
+    const mutationsBeforePreset = posts.length
+    await draftPreset.getByRole('button', { name: 'Demanding work', exact: true }).click()
+    const pendingPreset = tuningGroup.locator('section[aria-labelledby="tuning-pending-heading"]')
+    await pendingPreset.waitFor({ state: 'visible', timeout: 10000 })
+    const pendingText = await read(pendingPreset)
+    assert.match(pendingText, /Pending revision \d+/)
+    const pendingRow = pendingPreset.locator('[data-diff="needs.activity_decay.working.satiety"]')
+    assert.equal(await pendingRow.count(), 1, 'the selected draft shows its pending satiety change')
+    assert.deepEqual((await pendingRow.locator('td').allTextContents()).map((text) => text.trim()),
+      ['0', '2'], 'the pending diff reads applied 0 to drafted 2')
+    assert.equal(posts.length, mutationsBeforePreset, 'selecting a preset must not queue a revision')
+
     // Capability gate: an older server without the connected fixture is PENDING, not a pass.
     const map = fresh.scenario.map
     const facilities = map?.facilities ?? []

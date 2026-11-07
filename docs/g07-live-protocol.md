@@ -308,6 +308,54 @@ same 64 KiB (`413 BODY_TOO_LARGE`), exact retries are cached, a different body
 under the same ID is `409 REQUEST_ID_CONFLICT`, and unknown envelope or
 `changes` members (including null) are refused.
 
+### Tuning presets (additive to v1 metadata)
+
+`tuning.presets` is an ordered, read-only catalogue of named edit sets. It is
+derived from the runtime's validated `NeedConfig` defaults, not from the applied
+values, so an applied revision never rewrites it. It is excluded from the state
+hash, the event log and canonical state; reading it never changes the tick,
+`state_version`, `state_hash`, `world` or `events`. An absent `presets` member
+means the snapshot records no preset catalogue (older server), never "zero
+presets"; the grid and audited revision remain usable.
+
+```json
+{"tuning":{"schema_version":1,"revision":0,"presets":[
+  {"id":"defaults","version":1,"title":"Defaults","origin":"built-in",
+   "description":"Every tunable value back to the runtime default.",
+   "changes":{"needs.base_decay.satiety":1,"needs.activity_decay.working.satiety":0,"…":"…"}},
+  {"id":"demanding-work","version":1,"title":"Demanding work",
+   "origin":"laboratory-draft",
+   "description":"Working burns satiety and energy faster than the passive baseline.",
+   "changes":{"needs.activity_decay.working.satiety":2,
+              "needs.activity_decay.working.energy":2,"…":"…"}}]}}
+```
+
+| Member | Meaning |
+|---|---|
+| `id` | Unique, non-empty preset identifier. |
+| `version` | Preset version, `>= 1`. A preset's meaning is not rewritten in place. |
+| `title` | Short display name. |
+| `description` | The preset's stated intent, one or two sentences. |
+| `origin` | `built-in` or `laboratory-draft`. A draft is a reviewable experiment, not a validated scenario. |
+| `changes` | Ordered object mapping an advertised `tuning.parameters[].name` to an integer inside that parameter's inclusive `min..=max`. |
+
+The runtime validates the catalogue before advertising it: ids are unique and
+versioned, every change names a tunable parameter, every value is inside the
+advertised range, and applying the changes to the `NeedConfig` defaults yields a
+config `NeedConfig::validate` accepts. Invariants and implementation ceilings
+(`version`, budgets, population, seed, actors, schedules) are never preset
+changes. The shipped catalogue contains one `built-in` **Defaults** preset — a
+complete map back to every advertised default — and two or three
+`laboratory-draft` variants. Draft values, including non-zero
+`needs.activity_decay.*`, are explicitly for operator review.
+
+Selecting a preset is a client-side projection: the UI lays the preset's
+`changes` over the applied values, shows the pending diff and names the next
+audited revision (`tuning.revision + 1`). Nothing is applied on selection. The
+operator confirms by submitting `POST /simulation/tuning` with exactly the
+values that differ from the current ones; there is no new mutation path and no
+automatic apply.
+
 Transport state versions increase monotonically, including across reset. A
 reset changes the instance identity before returning tick zero; a fresh request
 carrying the older identity is rejected. Exact cached retries retain their
