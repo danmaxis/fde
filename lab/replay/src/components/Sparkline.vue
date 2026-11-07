@@ -40,6 +40,13 @@ const singles = computed(() =>
 
 const hovered = ref<{ text: string; percent: number } | null>(null)
 
+/** Keep the tooltip inside the figure at either edge of the plot. */
+const tooltipStyle = computed(() => {
+  const percent = hovered.value?.percent ?? 0
+  const translate = percent < 15 ? '0' : percent > 85 ? '-100%' : '-50%'
+  return { left: `${percent}%`, transform: `translateX(${translate})` }
+})
+
 /**
  * One point's label: the tick, its day/hour from the recorded calendar, and the
  * value. Outside retention the point says so and never names a value.
@@ -98,7 +105,7 @@ function hover(tick: number, value: number | null, isRetained: boolean, x: numbe
       </p>
       <p v-else class="spark__empty">Unknown — no value was recorded for this series.</p>
       <p v-if="hovered !== null" class="spark__tip mono" role="tooltip" data-role="spark-tooltip"
-        :style="{ left: `${hovered.percent}%` }">{{ hovered.text }}</p>
+        :style="tooltipStyle">{{ hovered.text }}</p>
     </div>
     <p :id="descriptionId" class="visually-hidden">
       Recorded values per tick, plotted on the tick axis:
