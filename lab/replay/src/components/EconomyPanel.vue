@@ -16,7 +16,7 @@
 import { computed, ref } from 'vue'
 
 import { labelCase, quantityText } from '../format'
-import { filterAtCursor, hiddenUnknownText, isAtCursor } from '../model/tickCursor'
+import { cursorGroupEmptyText, filterAtCursor, hiddenUnknownText, isAtCursor } from '../model/tickCursor'
 import CursorTick from './CursorTick.vue'
 import {
   accountPage,
@@ -420,9 +420,10 @@ function followCausalParent(id: number): void {
                   </button>
                 </div>
                 </template>
-                <p v-if="ledgerPageFor(account).rows.length === 0" class="row__line muted">
-                  No ledger entry is recorded at tick {{ cursorTick }}; the filter hides the other
-                  ticks. {{ account.ledger.length }} recorded in total.
+                <p v-if="ledgerPageFor(account).rows.length === 0"
+                  :class="cursorNotice ? 'unknown-note' : 'row__line muted'">
+                  {{ cursorGroupEmptyText('ledger entry', cursorTick, cursorNotice) }}
+                  {{ account.ledger.length }} recorded in total.
                 </p>
                 <ul v-else class="ledger" role="list">
                   <li
@@ -555,8 +556,9 @@ function followCausalParent(id: number): void {
             <p v-else-if="recipe.usage.length === 0" class="row__line muted">
               No production receipt recorded for this recipe (none recorded).
             </p>
-            <p v-else-if="filterActive && usageFilter(recipe).rows.length === 0" class="row__line muted">
-              No recorded usage at tick {{ cursorTick }}; the filter hides the other ticks.
+            <p v-else-if="filterActive && usageFilter(recipe).rows.length === 0"
+              :class="cursorNotice ? 'unknown-note' : 'row__line muted'">
+              {{ cursorGroupEmptyText('recorded usage', cursorTick, cursorNotice) }}
               {{ recipe.usage.length }} recorded in total.
             </p>
             <ul v-else class="assignments" role="list">
@@ -772,8 +774,9 @@ function followCausalParent(id: number): void {
       <p v-else-if="view.contractEvents.length === 0" class="row__line muted">
         No contract event is recorded in this snapshot (none recorded).
       </p>
-      <p v-else-if="filterActive && contractEventsFilter.rows.length === 0" class="row__line muted">
-        No contract event is recorded at tick {{ cursorTick }}; the filter hides the other ticks.
+      <p v-else-if="filterActive && contractEventsFilter.rows.length === 0"
+        :class="cursorNotice ? 'unknown-note' : 'row__line muted'">
+        {{ cursorGroupEmptyText('contract event', cursorTick, cursorNotice) }}
         {{ view.contractEvents.length }} recorded in total.
       </p>
       <ul v-else class="rows" role="list">

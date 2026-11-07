@@ -213,6 +213,31 @@ async function main() {
       `the tab count repeats the window boundary: ${steppedCount}`)
     assert.ok(!(steppedCount ?? '').includes('0 records'),
       'the count is never a zero a failed read cannot justify')
+
+    // The per-group lines inside the panels share that honesty. Under the same
+    // forced history-read failure, a group whose rows are not in the returned
+    // window says it is unknown, not none, and never claims it recorded no
+    // record at that tick. The hash reopens the same recorded state.
+    const groupPage = await browser.newPage({ viewport: { width: 1280, height: 1000 } })
+    const groupErrors = []
+    groupPage.on('pageerror', (error) => groupErrors.push(String(error)))
+    await groupPage.route(historyRoute, (route) => route.fulfill({
+      status: 503, contentType: 'application/json',
+      body: JSON.stringify({ error: { code: 'SMOKE_HISTORY_DOWN', message: 'history read refused by the smoke' } }),
+    }))
+    await groupPage.goto(`${origin}/?mode=live#tab=economy&tick=${noticeOldest - 1}&onlyAtCursor=1`)
+    await groupPage.waitForFunction(() => (document.querySelector('.topbar__cursor')
+      ?.textContent ?? '').includes('The history read failed'), { timeout: 20000 })
+    await eventually(() => groupPage.locator('#panel-economy .unknown-note').allTextContents(),
+      (texts) => texts.some((text) => /The .+ at tick \d+ is unknown, not none:/.test(text)),
+      'the economy panel words an empty group as unknown, not none')
+    const groupLines = await groupPage.locator('#panel-economy p').allTextContents()
+    assert.ok(!groupLines.some((text) => /No [^\n]* at tick \d+/.test(text)),
+      `no per-group line claims the group recorded nothing at the tick: ${
+        groupLines.filter((text) => /No [^\n]* at tick \d+/.test(text)).join(' | ')}`)
+    assert.deepEqual(groupErrors, [], 'no page errors on the per-group notice page')
+    await groupPage.close()
+
     await page.unroute(historyRoute)
     // Shift+] steps back to the oldest returned tick and the plain count returns.
     await page.keyboard.down('Shift')

@@ -17,7 +17,7 @@
 import { computed, ref } from 'vue'
 
 import { labelCase } from '../format'
-import { filterRecordsAtCursor, hiddenUnknownText, isAtCursor } from '../model/tickCursor'
+import { cursorGroupEmptyText, filterRecordsAtCursor, hiddenUnknownText, isAtCursor } from '../model/tickCursor'
 import CursorTick from './CursorTick.vue'
 import {
   readInstitutions,
@@ -341,8 +341,8 @@ function followCausalParent(id: number): void {
               </template>
             </ul>
             <p v-if="filterActive && faction.members.length > 0 && !anyShown(memberTicks(faction))"
-              class="row__line muted">
-              No membership record at tick {{ cursorTick }}; the filter hides the other ticks.
+              :class="cursorNotice ? 'unknown-note' : 'row__line muted'">
+              {{ cursorGroupEmptyText('membership record', cursorTick, cursorNotice) }}
             </p>
             <p v-else-if="faction.members.length === 0 && faction.membersKnown" class="row__line muted">No member recorded.</p>
             <p v-else-if="faction.members.length === 0" class="unknown-note">Members not recorded (unknown, not empty).</p>
@@ -404,8 +404,8 @@ function followCausalParent(id: number): void {
               </template>
             </ul>
             <p v-if="filterActive && office.currentTitular.length > 0 && !anyShown(assignmentTicks(office.currentTitular))"
-              class="row__line muted">
-              No titular record at tick {{ cursorTick }}; the filter hides the other ticks.
+              :class="cursorNotice ? 'unknown-note' : 'row__line muted'">
+              {{ cursorGroupEmptyText('titular record', cursorTick, cursorNotice) }}
             </p>
             <p v-else-if="office.currentTitular.length === 0" class="row__line muted">No current titular recorded.</p>
 
@@ -430,8 +430,8 @@ function followCausalParent(id: number): void {
               </template>
             </ul>
             <p v-if="filterActive && office.currentActing.length > 0 && !anyShown(assignmentTicks(office.currentActing))"
-              class="row__line muted">
-              No temporary-holder record at tick {{ cursorTick }}; the filter hides the other ticks.
+              :class="cursorNotice ? 'unknown-note' : 'row__line muted'">
+              {{ cursorGroupEmptyText('temporary-holder record', cursorTick, cursorNotice) }}
             </p>
 
             <h4>Assignment record</h4>
@@ -462,8 +462,8 @@ function followCausalParent(id: number): void {
               </template>
             </ul>
             <p v-if="filterActive && office.recordedAssignments.length > 0 && !anyShown(assignmentTicks(office.recordedAssignments))"
-              class="row__line muted">
-              No assignment record at tick {{ cursorTick }}; the filter hides the other ticks.
+              :class="cursorNotice ? 'unknown-note' : 'row__line muted'">
+              {{ cursorGroupEmptyText('assignment record', cursorTick, cursorNotice) }}
             </p>
             <p v-else-if="office.recordedAssignments.length === 0" class="row__line muted">No assignment recorded for this office.</p>
           </div>
@@ -522,8 +522,9 @@ function followCausalParent(id: number): void {
             </span>
             </template>
           </p>
-          <p v-else-if="person.findings.length > 0 && filterActive" class="row__line muted">
-            No finding recorded at tick {{ cursorTick }}; the filter hides the other ticks.
+          <p v-else-if="person.findings.length > 0 && filterActive"
+            :class="cursorNotice ? 'unknown-note' : 'row__line muted'">
+            {{ cursorGroupEmptyText('finding', cursorTick, cursorNotice) }}
           </p>
           <p v-else-if="person.findings.length === 0 && person.findingsKnown" class="row__line muted">
             No case finding recorded for this person.
@@ -596,8 +597,9 @@ function followCausalParent(id: number): void {
             </span>
             </template>
           </p>
-          <p v-else-if="legalCase.findings.length > 0 && filterActive" class="row__line muted">
-            No finding recorded at tick {{ cursorTick }}; the filter hides the other ticks.
+          <p v-else-if="legalCase.findings.length > 0 && filterActive"
+            :class="cursorNotice ? 'unknown-note' : 'row__line muted'">
+            {{ cursorGroupEmptyText('finding', cursorTick, cursorNotice) }}
           </p>
           <p v-else-if="legalCase.findings.length === 0" class="row__line muted">
             No finding recorded for this case.
@@ -640,8 +642,8 @@ function followCausalParent(id: number): void {
               </template>
             </ul>
             <p v-if="filterActive && legalCase.filings.length > 0 && !anyShown(legalCase.filings.map((filing) => filing.tick))"
-              class="row__line muted">
-              No filing recorded at tick {{ cursorTick }}; the filter hides the other ticks.
+              :class="cursorNotice ? 'unknown-note' : 'row__line muted'">
+              {{ cursorGroupEmptyText('filing', cursorTick, cursorNotice) }}
             </p>
             <p v-else-if="legalCase.filings.length === 0 && !legalCase.filingsKnown" class="unknown-note">
               Filings not recorded (unknown).
@@ -666,8 +668,8 @@ function followCausalParent(id: number): void {
               </template>
             </ul>
             <p v-if="filterActive && legalCase.evidence.length > 0 && !anyShown(legalCase.evidence.map((evidence) => evidence.tick))"
-              class="row__line muted">
-              No evidence recorded at tick {{ cursorTick }}; the filter hides the other ticks.
+              :class="cursorNotice ? 'unknown-note' : 'row__line muted'">
+              {{ cursorGroupEmptyText('evidence', cursorTick, cursorNotice) }}
             </p>
             <p v-else-if="legalCase.evidence.length === 0 && !legalCase.evidenceKnown" class="unknown-note">
               Evidence not recorded (unknown).
@@ -747,8 +749,8 @@ function followCausalParent(id: number): void {
         </template>
       </ul>
       <p v-if="filterActive && view.orders.length > 0 && !anyShown(view.orders.flatMap((order) => [order.issued, order.expiry, order.executedAt]))"
-        class="empty" role="status">
-        No legal order is recorded at tick {{ cursorTick }}; the filter hides the other ticks.
+        :class="cursorNotice ? 'unknown-note' : 'empty'" role="status">
+        {{ cursorGroupEmptyText('legal order', cursorTick, cursorNotice) }}
       </p>
       <p v-else-if="view.orders.length === 0" class="empty" role="status">
         No legal order is recorded in this snapshot. Absence means unknown, not zero.
@@ -850,8 +852,8 @@ function followCausalParent(id: number): void {
         </template>
       </ul>
       <p v-if="filterActive && view.events.length > 0 && !anyShown(view.events.map((entry) => entry.event.tick))"
-        class="empty" role="status">
-        No institution event is recorded at tick {{ cursorTick }}; the filter hides the other ticks.
+        :class="cursorNotice ? 'unknown-note' : 'empty'" role="status">
+        {{ cursorGroupEmptyText('institution event', cursorTick, cursorNotice) }}
       </p>
       <p v-else-if="view.events.length === 0" class="empty" role="status">
         No institution event is recorded in this snapshot. The view does not claim this is the
