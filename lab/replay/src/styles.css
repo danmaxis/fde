@@ -84,6 +84,11 @@
   --map-marker-dead: #e2635f;
   --map-marker-stroke: #101c2d;
   --map-selection: #ffffff;
+  /* Several people can walk at once: the unselected derived path is a muted
+     magenta the categorical terrain palette never uses, so a thin 45% line
+     stays distinguishable by hue from all six terrain colours and by
+     lightness from the dark ground. The selection stays pure white. */
+  --map-path: #e6a6d2;
 
   /* Body ground glow, so the light theme is not a dark-page leftover. */
   --ground-glow-1: #14263c;
@@ -159,6 +164,9 @@
     --map-marker-dead: #c2403b;
     --map-marker-stroke: #ffffff;
     --map-selection: #14202e;
+    /* Darker magenta for the pale ground; still hue-distinct from the six
+       terrain colours and from the dark selection ink. */
+    --map-path: #a5448c;
     --ground-glow-1: #e4edf9;
     --ground-glow-2: #eaf1fb;
   }
@@ -227,6 +235,9 @@
   --map-marker-dead: #c2403b;
   --map-marker-stroke: #ffffff;
   --map-selection: #14202e;
+  /* Darker magenta for the pale ground; still hue-distinct from the six
+     terrain colours and from the dark selection ink. */
+  --map-path: #a5448c;
   --ground-glow-1: #e4edf9;
   --ground-glow-2: #eaf1fb;
 }

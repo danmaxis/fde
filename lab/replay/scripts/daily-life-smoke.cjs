@@ -73,6 +73,8 @@ async function main() {
     const posts = []
     const metricReads = []
     const positionReads = []
+    // The map's own reads are GET-only; `non_get` below must stay 0.
+    const mapReadRequests = []
     page.on('pageerror', (error) => errors.push(String(error)))
     page.on('request', (request) => { if (request.method() === 'POST') posts.push(request.url()) })
     // Registered before the first snapshot so every metric read is counted.
@@ -83,6 +85,12 @@ async function main() {
       const url = new URL(request.url())
       if (/^\/api\/v1\/lab\/regions\/\d+\/positions$/.test(url.pathname)) {
         positionReads.push(request.method())
+      }
+    })
+    page.on('request', (request) => {
+      const url = new URL(request.url())
+      if (/^\/api\/v1\/lab\/regions\/\d+\/(positions|local)$/.test(url.pathname)) {
+        mapReadRequests.push({ method: request.method(), path: url.pathname })
       }
     })
     await page.goto(`${origin}/?mode=live`)
@@ -201,6 +209,17 @@ async function main() {
     assert.ok(afterMarker, 'the moving marker is drawn at its derived tile')
     assert.deepEqual([afterMarker.x, afterMarker.y], endTile)
 
+    // The gap round draws every person's derived path, not only the selected
+    // one. The read-only projection counts exactly the strokes painted, so the
+    // assertion needs no pixel read.
+    assert.ok(Array.isArray(afterView.positions.people), 'the stepped tick retains its people')
+    const expectedPaths = afterView.positions.people.filter((person) => person.path.length >= 2).length
+    assert.ok(expectedPaths >= 1, 'the stepped tick records at least one walkable path')
+    assert.equal(afterView.paths.drawn, expectedPaths,
+      'every person path of at least two tiles is drawn in the quadrant')
+    assert.ok(afterView.paths.selected === null || typeof afterView.paths.selected === 'number',
+      'the projection names the selected path only as a person id or null')
+
     // The cursor at the previous tick shows the same recorded path's start tile.
     await page.evaluate(() => { window.location.hash = '#tab=map&tick=25' })
     const beforeView = await eventually(() => geometry(page),
@@ -215,6 +234,8 @@ async function main() {
       (geo) => geo.positions?.tick === ticked.tick, 'live positions restored')
     assert.ok(positionReads.length > 0, 'the quadrant read /positions')
     assert.ok(positionReads.every((method) => method === 'GET'), 'position reads are GET-only')
+    const nonGet = mapReadRequests.filter((request) => request.method !== 'GET')
+    assert.deepEqual(nonGet, [], 'the path-drawing map reads positions and local grids with GET only')
     assert.equal(posts.length, beforePositionStep, 'position reads add no page mutation')
     actions.push(`step 2 ticks and follow person ${moving.mover.person} from ` +
       `(${startTile.join(',')}) to (${endTile.join(',')}) in region ${moving.region}`)
@@ -226,6 +247,8 @@ async function main() {
       metric_reads: metricReads.length, overview_retention: true, spark_tooltip: true,
       local_positions: { region: moving.region, person: moving.mover.person,
         from: startTile, to: endTile, path_length: walk.length },
+      paths: afterView.paths,
+      map_reads: mapReadRequests.length, non_get: nonGet.length,
       position_reads: positionReads.length, position_reads_get_only: true,
       actions,
       page_errors: errors }))

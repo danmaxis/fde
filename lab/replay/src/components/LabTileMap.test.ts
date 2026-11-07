@@ -73,6 +73,14 @@ describe('local terrain notices', () => {
   })
 })
 
+describe('all-path drawing notice', () => {
+  it('says every recorded path is drawn and the selected one keeps the thick line', async () => {
+    const html = await render()
+    expect(html).toContain('every person whose recorded path walks at least two tiles')
+    expect(html).toContain('the selected person keeps the thicker white line')
+  })
+})
+
 describe('local position notices', () => {
   it('says a replay records no local positions instead of inventing a tile', async () => {
     const html = await render({ focusRegion: 1 })
