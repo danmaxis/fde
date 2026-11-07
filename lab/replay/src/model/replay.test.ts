@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { parseReplayDocument, type ReplayDocument } from './replay'
-import { clone, createFixture } from './testFixture'
+import { clone, createFixture, replayMapFixture } from './testFixture'
 
 function expectOk(raw: unknown): ReplayDocument {
   const parsed = parseReplayDocument(raw)
@@ -68,6 +68,27 @@ describe('parseReplayDocument — accepted export shape', () => {
     labels.accounts = { 2: 'Guard depot' }
     const document = expectOk(raw)
     expect(document.labels.accounts['2']).toBe('Guard depot')
+  })
+
+  it('accepts an optional recorded map parsed by the shared tile-world parser', () => {
+    const raw = clone(createFixture()) as Record<string, unknown>
+    raw.map = replayMapFixture()
+    const document = expectOk(raw)
+    expect(document.map?.width).toBe(2)
+    expect(document.map?.quadrant_size).toBe(8)
+    expect(document.map?.cells).toEqual(['plain', 'forest', 'river', 'urban'])
+  })
+
+  it('keeps an absent map absent instead of inventing geometry', () => {
+    const document = expectOk(createFixture())
+    expect(document.map).toBeUndefined()
+  })
+
+  it('accepts an explicit null map as no recorded map', () => {
+    const raw = clone(createFixture()) as Record<string, unknown>
+    raw.map = null
+    const document = expectOk(raw)
+    expect(document.map).toBeUndefined()
   })
 })
 
@@ -140,6 +161,20 @@ describe('parseReplayDocument — rejected documents', () => {
     const frames = raw.frames as Array<Record<string, unknown>>
     delete frames[0]!.world
     expect(expectErrors(raw).join(' ')).toMatch(/world/)
+  })
+
+  it('rejects a malformed map with an error naming the map field', () => {
+    const raw = clone(createFixture()) as Record<string, unknown>
+    raw.map = { ...replayMapFixture(), cells: [] }
+    expect(expectErrors(raw).join(' ')).toMatch(/map/)
+  })
+
+  it('rejects a map that is not an object without throwing', () => {
+    for (const map of ['generated.v1', 42, [replayMapFixture()]]) {
+      const raw = clone(createFixture()) as Record<string, unknown>
+      raw.map = map
+      expect(expectErrors(raw).join(' ')).toMatch(/map/)
+    }
   })
 
   it('rejects malformed evidence instead of silently dropping it', () => {

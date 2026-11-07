@@ -570,6 +570,29 @@ function worldFor(spec: FrameSpec): Record<string, unknown> {
   }
 }
 
+/**
+ * A recorded laboratory map in the shape the live snapshot's `scenario.map`
+ * carries, for a replay that includes local geometry. Test-only: the shipped
+ * `public/replay.json` is a core-test export with no laboratory map.
+ */
+export function replayMapFixture(): Record<string, unknown> {
+  return {
+    schema_version: 1,
+    source: 'generated.v1',
+    seed: 7,
+    width: 2,
+    height: 2,
+    quadrant_size: 8,
+    cells: ['plain', 'forest', 'river', 'urban'],
+    facilities: [{ id: 'depot-1', kind: 'depot', region: 2, x: 3, y: 4 }],
+    spawns: [
+      { person: 20, region: 2, x: 3, y: 4 },
+      { person: 21, region: 2, x: 5, y: 5 },
+      { person: 40, region: 1, x: 1, y: 2 },
+    ],
+  }
+}
+
 /** A valid replay document with four frames, including a duplicate tick. */
 export function createFixture(): Record<string, unknown> {
   return {
