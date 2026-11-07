@@ -52,6 +52,10 @@ pub use tuning::{TuningError, TuningMetadata, TuningParameter};
 
 use std::collections::{BTreeMap, BTreeSet};
 
+/// The committed World type is public API: [`Runtime::world`] returns it and the
+/// read-only step observer receives it. Re-exporting it lets a host name the
+/// type without taking its own dependency on the core crate.
+pub use fde_core::world::World;
 use fde_core::{
     economy::{
         AccountId, AccountOwner, ContractEventKind, ContractId, EconomyError, ProductionPlan,
@@ -62,7 +66,7 @@ use fde_core::{
         ContractCommand, ContractInput, CurrentPosition, ProductionAvailability,
         ProductionBottleneck, ProductionCommand, ProductionEvidence, ProductionInput,
         ProductionOutcome, RelocationObservation, RouteObservation, StatusObservation,
-        TravelOutcome, World, WorldError,
+        TravelOutcome, WorldError,
     },
 };
 use fde_profiler::{ProfileSnapshot, Profiler, ProfilerConfig};
@@ -853,11 +857,20 @@ impl Runtime {
     }
 
     pub fn pump_tick(&mut self) -> Result<Option<StepResult>, RuntimeError> {
-        if self.running {
-            self.step().map(Some)
-        } else {
-            Ok(None)
+        self.pump_tick_observed(&mut |_| {})
+    }
+
+    /// Same one-tick cadence advance as [`Runtime::pump_tick`], plus the
+    /// read-only observer: exactly one sample when a tick commits, none while
+    /// paused. The observer is never canonical state and never mutates.
+    pub fn pump_tick_observed(
+        &mut self,
+        observer: &mut impl FnMut(&World),
+    ) -> Result<Option<StepResult>, RuntimeError> {
+        if !self.running {
+            return Ok(None);
         }
+        Ok(self.step_n_atomic_observed(1, observer)?.pop())
     }
 
     /// Explicit stepping works even when paused. Each tick is atomic; a batch
@@ -874,20 +887,50 @@ impl Runtime {
     /// inputs, outcomes, events and causal links. Diagnostics may retain actual
     /// attempted work. Running and speed controls are never changed.
     pub fn step_n_atomic(&mut self, count: u32) -> Result<Vec<StepResult>, RuntimeError> {
+        self.step_n_atomic_observed(count, &mut |_| {})
+    }
+
+    /// [`Runtime::step_n_atomic`] plus a read-only per-tick observer. The
+    /// observer is called once per tick with the post-tick `World`, in ascending
+    /// tick order, but only after the whole batch has committed: the batch is
+    /// all-or-nothing, so a rollback hands the caller no sample for state that
+    /// was discarded. The observer cannot mutate the runtime and its samples
+    /// never enter canonical state, saves, events, the input log or the hash.
+    pub fn step_n_atomic_observed(
+        &mut self,
+        count: u32,
+        observer: &mut impl FnMut(&World),
+    ) -> Result<Vec<StepResult>, RuntimeError> {
+        if count == 0 || count > self.canonical.config.max_step_n {
+            return Err(RuntimeError::LimitExceeded);
+        }
         let before = self.canonical.clone();
-        match self.step_n(count) {
-            Ok(results) => Ok(results),
-            Err(error) => {
-                self.canonical = before;
-                // Restored history can predate the noncanonical views: drop them
-                // so the next tick rebuilds its delta base and event JSON from
-                // the restored canonical state instead of a later candidate.
-                self.world_view = None;
-                self.event_json.clear();
-                self.event_json_count = 0;
-                Err(error)
+        let mut committed = Vec::with_capacity(count as usize);
+        let mut results = Vec::with_capacity(count as usize);
+        for _ in 0..count {
+            match self.step() {
+                Ok(result) => {
+                    // Buffer the committed World; the observer runs only after
+                    // the last tick has committed.
+                    committed.push(self.canonical.world.clone());
+                    results.push(result);
+                }
+                Err(error) => {
+                    self.canonical = before;
+                    // Restored history can predate the noncanonical views: drop
+                    // them so the next tick rebuilds its delta base and event
+                    // JSON from the restored canonical state.
+                    self.world_view = None;
+                    self.event_json.clear();
+                    self.event_json_count = 0;
+                    return Err(error);
+                }
             }
         }
+        for world in &committed {
+            observer(world);
+        }
+        Ok(results)
     }
 
     pub fn step(&mut self) -> Result<StepResult, RuntimeError> {
