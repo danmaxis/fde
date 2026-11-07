@@ -9,6 +9,8 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
+use fde_environment::laboratory::{LabWorld, Terrain};
+use fde_environment::local_map::{LocalMap, LocationId};
 use fde_runtime::{Runtime, Scenario};
 use fde_server::{
     BackendError, BackendSnapshot, Control, LabBackend, RuntimeBackend, ServerConfig, build_app,
@@ -259,6 +261,110 @@ async fn the_same_seed_rebuilds_the_same_local_map_and_a_reset_advances_the_epoc
     assert_eq!(page["epoch"], epoch + 1);
     assert_eq!(page["instance_id"], reset["instance_id"]);
     assert_eq!(page["local_map"], first_page["local_map"]);
+}
+
+#[tokio::test]
+async fn the_local_route_records_the_region_gathering_spot() {
+    let (app, _handle) = app(42011).await;
+    let (status, page) = get(&app, "/api/v1/lab/regions/1/local").await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let local = &page["local_map"];
+    let gathering = &local["gathering"];
+    assert!(
+        gathering.is_object(),
+        "the wire form is an object, got {gathering}"
+    );
+    let x = gathering["x"].as_u64().unwrap();
+    let y = gathering["y"].as_u64().unwrap();
+    let quadrant = local["width"].as_u64().unwrap();
+    assert!(x < quadrant && y < quadrant, "gathering inside the grid");
+    let index = (y * quadrant + x) as usize;
+    assert_eq!(local["walkable"][index], true, "gathering is walkable");
+}
+
+#[tokio::test]
+async fn a_cached_local_map_equals_a_freshly_generated_one() {
+    let (app, _handle) = app(42011).await;
+    let (_, snapshot) = get(&app, "/api/v1/simulation/state").await;
+    let population = usize::try_from(snapshot["scenario"]["population"].as_u64().unwrap()).unwrap();
+    let world = LabWorld::generate(42011, population).unwrap();
+    let fresh = serde_json::to_value(LocalMap::generate(&world, LocationId(1)).unwrap()).unwrap();
+
+    let (status, first) = get(&app, "/api/v1/lab/regions/1/local").await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["local_map"], fresh, "the first read is a fresh grid");
+    let (_, second) = get(&app, "/api/v1/lab/regions/1/local").await;
+    assert_eq!(
+        second["local_map"], fresh,
+        "a cached hit is identical to a regeneration"
+    );
+}
+
+#[tokio::test]
+async fn a_reset_that_replaces_the_geometry_clears_the_cached_local_map() {
+    let (app, _handle) = app(42011).await;
+    let (_, before) = get(&app, "/api/v1/lab/regions/1/local").await;
+    let (_, snapshot) = get(&app, "/api/v1/simulation/state").await;
+    let (status, reset) = post(
+        &app,
+        "/api/v1/simulation/reset",
+        json!({"schema_version":1,"request_id":"reset-cache",
+               "expected_instance_id":snapshot["instance_id"],
+               "expected_state_version":snapshot["state_version"],"seed":42012}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reset}");
+
+    let (status, after) = get(&app, "/api/v1/lab/regions/1/local").await;
+    assert_eq!(status, StatusCode::OK, "{after}");
+    let population = usize::try_from(snapshot["scenario"]["population"].as_u64().unwrap()).unwrap();
+    let world = LabWorld::generate(42012, population).unwrap();
+    let fresh = serde_json::to_value(LocalMap::generate(&world, LocationId(1)).unwrap()).unwrap();
+    assert_eq!(
+        after["local_map"], fresh,
+        "the cleared cache regenerates the reset geometry"
+    );
+    assert_ne!(
+        after["local_map"], before["local_map"],
+        "the previous epoch's grid is never served after a reset"
+    );
+}
+
+#[tokio::test]
+async fn an_imported_map_clears_the_cached_local_map() {
+    let backend = RuntimeBackend::new(Scenario::laboratory(42011).unwrap()).unwrap();
+    let before = backend
+        .local_map(1)
+        .unwrap()
+        .expect("the generated fixture has geometry")
+        .local_map;
+    let imported = LabWorld {
+        schema_version: 1,
+        source: "tiled-json.v1".into(),
+        seed: None,
+        width: 1,
+        height: 1,
+        quadrant_size: 8,
+        cells: vec![Terrain::Plain],
+        facilities: vec![],
+        spawns: vec![],
+    };
+    let backend = backend.with_lab_world(imported.clone()).unwrap();
+    let after = backend
+        .local_map(1)
+        .unwrap()
+        .expect("the imported fixture has geometry")
+        .local_map;
+    after.validate(&imported).unwrap();
+    assert_eq!(
+        after,
+        LocalMap::generate(&imported, LocationId(1)).unwrap(),
+        "the import cache holds the new geometry"
+    );
+    assert_ne!(
+        after, before,
+        "the generated grid is never served after an import"
+    );
 }
 
 struct NoLocalMap {

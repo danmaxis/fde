@@ -618,6 +618,13 @@ impl Scenario {
                     },
                 ],
             });
+            // The declared start region is the person's residence when a host
+            // space exists. No core rule reads it; the fixtures record it so a
+            // local anchor can tell a resident's home from a visitor's rest.
+            person.relations.residence = space
+                .as_ref()
+                .and_then(|space| space.locations.get(&actor))
+                .copied();
             people.insert(actor, person);
             actors.push(actor);
         }
@@ -1026,6 +1033,13 @@ impl Scenario {
                     },
                 ],
             });
+            // The declared start region is the person's residence when a host
+            // space exists. No core rule reads it; the fixtures record it so a
+            // local anchor can tell a resident's home from a visitor's rest.
+            person.relations.residence = space
+                .as_ref()
+                .and_then(|space| space.locations.get(&actor))
+                .copied();
             people.insert(actor, person);
             actors.push(actor);
         }

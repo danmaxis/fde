@@ -1,18 +1,20 @@
 //! Concrete adapter over the validated synchronous runtime, not a UI model.
 
 use crate::local_api::{LocalPositionRing, LocalPositionTick};
+use crate::local_map_cache::LocalMapCache;
 use crate::{
     BackendError, BackendSnapshot, Control, LabBackend, LocalMapExport, LocalPositionsExport,
     MetricRing, MetricSample,
 };
 use fde_environment::laboratory::LabWorld;
-use fde_environment::local_map::{LocalMap, LocalMapError, LocationId};
+use fde_environment::local_map::{LocalMap, LocalMapError};
 use fde_profiler::ProfilerConfig;
 use fde_runtime::{
     Command, CommandPayload, ExecutionLimits, LaboratoryKind, LaboratoryOptions, LaboratorySpace,
     Runtime, RuntimeError, Scenario, tuning,
 };
 use serde_json::json;
+use std::sync::Mutex;
 
 /// Presentation window only. Older events and causal ancestors remain intact
 /// in the runtime; the snapshot window is NOT a complete causal-history export.
@@ -28,6 +30,9 @@ pub struct RuntimeBackend {
     /// Bounded, non-canonical ring of per-tick local anchors (D5b). It is
     /// sampled after every committed tick only; reset and import clear it.
     positions: LocalPositionRing,
+    /// Non-canonical cache of derived region grids. It is pure because
+    /// generation is, and it is cleared wherever the rings are cleared.
+    local_maps: Mutex<LocalMapCache>,
 }
 
 /// Stable public scenario identity. The standard identities are unchanged.
@@ -135,6 +140,7 @@ impl RuntimeBackend {
             imported_map: false,
             metrics: MetricRing::default(),
             positions: LocalPositionRing::default(),
+            local_maps: Mutex::new(LocalMapCache::new()),
         })
     }
 
@@ -153,6 +159,24 @@ impl RuntimeBackend {
     /// routes return, so a startup refusal and a reset refusal agree.
     pub fn scenario_error(error: RuntimeError) -> BackendError {
         runtime_error(error)
+    }
+
+    /// A poisoned cache lock means the transport faulted; it is never a domain
+    /// outcome and never invents a grid.
+    fn cache_error() -> BackendError {
+        BackendError::new("LOCAL_MAP_ERROR", "The local map cache is unavailable")
+    }
+
+    /// Reset and import start a new epoch: the non-canonical series and the
+    /// grids derived from the previous geometry are dropped together.
+    fn clear_derived_state(&mut self) -> Result<(), BackendError> {
+        self.metrics.clear();
+        self.positions.clear();
+        self.local_maps
+            .get_mut()
+            .map_err(|_| Self::cache_error())?
+            .clear();
+        Ok(())
     }
 
     /// A reset must not remove a person an authored map still places.
@@ -203,8 +227,12 @@ impl RuntimeBackend {
         self.imported_map = map.source == "tiled-json.v1";
         self.laboratory_map = Some(map);
         // An authored map can change every derived tile: the previous epoch's
-        // anchors are not a valid window for the new geometry.
+        // anchors and cached grids are not valid for the new geometry.
         self.positions.clear();
+        self.local_maps
+            .get_mut()
+            .map_err(|_| Self::cache_error())?
+            .clear();
         Ok(self)
     }
 }
@@ -333,14 +361,16 @@ impl LabBackend for RuntimeBackend {
                     metrics,
                     positions,
                     laboratory_map,
+                    local_maps,
                     ..
                 } = self;
+                let cache = local_maps.get_mut().map_err(|_| Self::cache_error())?;
                 let mut previous = positions.last().cloned();
                 let (_, samples) = runtime
                     .step_n_atomic_sampled(ticks, |world| {
                         let metric = MetricSample::from_world(world);
                         let position = laboratory_map.as_ref().map(|map| {
-                            LocalPositionTick::from_world(world, map, previous.as_ref())
+                            LocalPositionTick::from_world(world, map, cache, previous.as_ref())
                         });
                         previous = position.clone();
                         (metric, position)
@@ -425,9 +455,8 @@ impl LabBackend for RuntimeBackend {
                     };
                     // A reset starts a new epoch: the series it recorded for the
                     // previous one is cleared, never carried across. The anchor
-                    // ring is cleared with it.
-                    self.metrics.clear();
-                    self.positions.clear();
+                    // ring and the cached grids are cleared with it.
+                    self.clear_derived_state()?;
                     return Ok(());
                 }
                 self.runtime
@@ -507,8 +536,7 @@ impl LabBackend for RuntimeBackend {
                 }
                 self.laboratory_map = map;
                 // Same elapsed time, new epoch: the retained series restarts.
-                self.metrics.clear();
-                self.positions.clear();
+                self.clear_derived_state()?;
             }
             Control::Speed { ticks_per_second } => {
                 if !(1..=20).contains(&ticks_per_second) {
@@ -534,14 +562,17 @@ impl LabBackend for RuntimeBackend {
             metrics,
             positions,
             laboratory_map,
+            local_maps,
             ..
         } = self;
+        let cache = local_maps.get_mut().map_err(|_| Self::cache_error())?;
         let mut previous = positions.last().cloned();
         runtime
             .pump_tick_observed(&mut |world| {
                 metrics.push(MetricSample::from_world(world));
                 if let Some(map) = laboratory_map.as_ref() {
-                    let sample = LocalPositionTick::from_world(world, map, previous.as_ref());
+                    let sample =
+                        LocalPositionTick::from_world(world, map, cache, previous.as_ref());
                     previous = Some(sample.clone());
                     positions.push(sample);
                 }
@@ -579,7 +610,11 @@ impl LabBackend for RuntimeBackend {
                 "The laboratory map records no such region",
             ));
         }
-        let local = LocalMap::generate(map, LocationId(region)).map_err(|error| match error {
+        let local = {
+            let mut cache = self.local_maps.lock().map_err(|_| Self::cache_error())?;
+            cache.get(region, |region| LocalMap::generate(map, region))
+        }
+        .map_err(|error| match error {
             // A declared quadrant beyond the local tile budget is a capability
             // this backend lacks (501), not a malformed request.
             LocalMapError::Unsupported => BackendError::new(
@@ -599,7 +634,7 @@ impl LabBackend for RuntimeBackend {
         })?;
         Ok(Some(LocalMapExport {
             epoch: self.runtime.epoch(),
-            local_map: local,
+            local_map: (*local).clone(),
         }))
     }
     /// Read-only derived local anchors and presentation paths (D5b). The world
@@ -624,16 +659,22 @@ impl LabBackend for RuntimeBackend {
         }
         // Validate that this region's grid is derivable for the same reason the
         // D5a route does: an unsupported quadrant is a missing capability (501).
-        LocalMap::generate(map, LocationId(region)).map_err(|error| match error {
-            LocalMapError::Unsupported => BackendError::new(
-                "LOCAL_MAP_UNAVAILABLE",
-                "The declared quadrant exceeds the local tile budget",
-            ),
-            _ => BackendError::new(
-                "LOCAL_POSITION_ERROR",
-                "Local positions could not be derived from the laboratory map",
-            ),
-        })?;
+        // A cached grid is reused; a hit is identical to a regeneration.
+        {
+            let mut cache = self.local_maps.lock().map_err(|_| Self::cache_error())?;
+            cache
+                .get(region, |region| LocalMap::generate(map, region))
+                .map_err(|error| match error {
+                    LocalMapError::Unsupported => BackendError::new(
+                        "LOCAL_MAP_UNAVAILABLE",
+                        "The declared quadrant exceeds the local tile budget",
+                    ),
+                    _ => BackendError::new(
+                        "LOCAL_POSITION_ERROR",
+                        "Local positions could not be derived from the laboratory map",
+                    ),
+                })?;
+        }
         let tick = tick.unwrap_or(self.runtime.world().tick().get());
         let retained = self.positions.retained();
         let positions = self

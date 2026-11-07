@@ -14,6 +14,7 @@
 //! tick outside the retained ring answers `people: null` with the retained
 //! range. Nothing is invented for any of them.
 
+use crate::local_map_cache::LocalMapCache;
 use crate::{BackendError, LabHandle, backend_error, error};
 use axum::{
     Json,
@@ -24,13 +25,14 @@ use axum::{
 use fde_environment::laboratory::LabWorld;
 use fde_environment::local_map::{LocalMap, LocationId};
 use fde_environment::local_positions::{
-    ActivityKind, AnchorOutcome, PersonId, PositionView, anchor_for, astar, spread_anchors,
-    transit_region,
+    ActivityKind, AnchorOutcome, PersonId, PositionView, anchor_for_resident, astar,
+    spread_anchors, transit_region,
 };
 use fde_runtime::{ActionKind, World};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 
 /// Protocol-wide safe-integer ceiling; a larger id is not representable in the
 /// browser and is refused rather than truncated.
@@ -145,10 +147,12 @@ type SpreadByRegion = BTreeMap<u64, BTreeMap<PersonId, (u32, u32)>>;
 impl LocalPositionTick {
     /// Derive one tick from the committed World and the validated world map.
     /// `previous` supplies the anchor at T−1 for the presentation path; the
-    /// World itself is never copied.
+    /// World itself is never copied. Region grids come from the backend's
+    /// non-canonical cache, which is pure because generation is.
     pub(crate) fn from_world(
         world: &World,
         map: &LabWorld,
+        local_maps: &mut LocalMapCache,
         previous: Option<&LocalPositionTick>,
     ) -> Self {
         let views: Vec<(PersonId, CanonicalView<'_>)> = world
@@ -176,9 +180,9 @@ impl LocalPositionTick {
                 CanonicalView::InTransitUnknown | CanonicalView::Unknown => {}
             }
         }
-        let mut maps: BTreeMap<u64, LocalMap> = BTreeMap::new();
+        let mut maps: BTreeMap<u64, Arc<LocalMap>> = BTreeMap::new();
         for region in regions {
-            if let Ok(local) = LocalMap::generate(map, LocationId(region)) {
+            if let Ok(local) = local_maps.get(region, |region| LocalMap::generate(map, region)) {
                 maps.insert(region, local);
             }
         }
@@ -194,11 +198,11 @@ impl LocalPositionTick {
 
         let mut pending: Vec<Pending> = Vec::new();
         for (person, view) in &views {
-            let activity = world
-                .people()
-                .get(person)
+            let recorded = world.people().get(person);
+            let activity = recorded
                 .and_then(|person| person.activity.as_ref())
                 .map(|activity| activity_kind(activity.kind));
+            let residence = recorded.and_then(|person| person.relations.residence);
             let spawn = map.spawns.iter().find(|spawn| spawn.person == *person);
             let projected = match *view {
                 CanonicalView::Unknown => Pending {
@@ -223,12 +227,13 @@ impl LocalPositionTick {
                         // answers 501, so this person gets no invented marker.
                         continue;
                     };
-                    match anchor_for(
+                    match anchor_for_resident(
                         map,
                         local,
                         *person,
                         PositionView::KnownAt(region),
                         activity,
+                        residence,
                         spawn,
                     ) {
                         AnchorOutcome::At(anchor) => Pending {
@@ -276,7 +281,7 @@ impl LocalPositionTick {
                     let Some(local) = maps.get(&region.0) else {
                         continue;
                     };
-                    match anchor_for(
+                    match anchor_for_resident(
                         map,
                         local,
                         *person,
@@ -286,6 +291,7 @@ impl LocalPositionTick {
                             remaining,
                         },
                         activity,
+                        residence,
                         spawn,
                     ) {
                         AnchorOutcome::At(anchor) => Pending {

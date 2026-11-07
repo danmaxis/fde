@@ -59,7 +59,47 @@ pub struct LocalMap {
     pub traversal_cost: Vec<u8>,
     /// The facilities declared in this region, sorted by id.
     pub places: Vec<LocalPlace>,
+    /// The walkable tile nearest the integer centroid of `places`, or of the
+    /// region centre when there are no places, ties broken by `(y, x)`. `None`
+    /// only when the region has no walkable tile.
+    #[serde(
+        default,
+        serialize_with = "serialize_gathering",
+        deserialize_with = "deserialize_gathering"
+    )]
+    pub gathering: Option<(u32, u32)>,
     pub cost_table_version: u16,
+}
+
+/// Wire form of the gathering tile: `{"x":…,"y":…}` or `null`. The tuple keeps
+/// the derivation integer-only; this keeps the documented object shape.
+fn serialize_gathering<S>(gathering: &Option<(u32, u32)>, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    match gathering {
+        Some((x, y)) => {
+            use serde::ser::SerializeStruct;
+            let mut value = serializer.serialize_struct("gathering", 2)?;
+            value.serialize_field("x", x)?;
+            value.serialize_field("y", y)?;
+            value.end()
+        }
+        None => serializer.serialize_none(),
+    }
+}
+
+fn deserialize_gathering<'de, D>(deserializer: D) -> Result<Option<(u32, u32)>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    struct WireGathering {
+        x: u32,
+        y: u32,
+    }
+    let value = Option::<WireGathering>::deserialize(deserializer)?;
+    Ok(value.map(|value| (value.x, value.y)))
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -305,6 +345,7 @@ impl LocalMap {
                 traversal_cost(terrain, terrain == Terrain::River).unwrap_or(1)
             })
             .collect();
+        let gathering = gathering_tile(width, height, &walkable, &places);
         let tiles = terrain
             .iter()
             .map(|terrain| {
@@ -328,6 +369,7 @@ impl LocalMap {
             walkable,
             traversal_cost: costs,
             places,
+            gathering,
             cost_table_version: COST_TABLE_VERSION,
         })
     }
@@ -416,6 +458,11 @@ impl LocalMap {
         if !places_connected(self) {
             return Err(LocalMapError::Disconnected);
         }
+        // The gathering tile is a documented derivation, not free metadata: a
+        // map whose tile is not the one its grid implies is refused.
+        if gathering_tile(self.width, self.height, &self.walkable, &self.places) != self.gathering {
+            return Err(LocalMapError::InvalidPlacement);
+        }
 
         if own == Terrain::River {
             let water: Vec<usize> = (0..tile_count)
@@ -446,6 +493,75 @@ impl LocalMap {
         }
         Ok(())
     }
+}
+
+/// The walkable tile nearest the integer centroid of `places` (or the grid
+/// centre when there are none), ties broken by `(y, x)`. `None` only when no
+/// tile is walkable.
+fn gathering_tile(
+    width: u32,
+    height: u32,
+    walkable: &[bool],
+    places: &[LocalPlace],
+) -> Option<(u32, u32)> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let preferred = if places.is_empty() {
+        (width / 2, height / 2)
+    } else {
+        let count = u128::try_from(places.len()).ok()?;
+        let sum_x: u128 = places.iter().map(|place| u128::from(place.x)).sum();
+        let sum_y: u128 = places.iter().map(|place| u128::from(place.y)).sum();
+        (
+            u32::try_from(sum_x / count).ok()?,
+            u32::try_from(sum_y / count).ok()?,
+        )
+    };
+    nearest_walkable_tile(width, height, walkable, preferred)
+}
+
+/// The nearest walkable tile, ties broken by `(y, x)`; a preferred tile that is
+/// already walkable is returned unchanged.
+fn nearest_walkable_tile(
+    width: u32,
+    height: u32,
+    walkable: &[bool],
+    preferred: (u32, u32),
+) -> Option<(u32, u32)> {
+    let index = |x: u32, y: u32| {
+        (y as usize)
+            .wrapping_mul(width as usize)
+            .wrapping_add(x as usize)
+    };
+    let preferred = (preferred.0.min(width - 1), preferred.1.min(height - 1));
+    if walkable.get(index(preferred.0, preferred.1)).copied() != Some(true) {
+        let max = u64::from(width) + u64::from(height);
+        for distance in 1..=max {
+            let mut best: Option<(u32, u32)> = None;
+            for y in 0..height {
+                for x in 0..width {
+                    let manhattan =
+                        u64::from(x.abs_diff(preferred.0)) + u64::from(y.abs_diff(preferred.1));
+                    if manhattan != distance || walkable.get(index(x, y)).copied() != Some(true) {
+                        continue;
+                    }
+                    let replace = match best {
+                        None => true,
+                        Some((best_x, best_y)) => (y, x) < (best_y, best_x),
+                    };
+                    if replace {
+                        best = Some((x, y));
+                    }
+                }
+            }
+            if best.is_some() {
+                return best;
+            }
+        }
+        return None;
+    }
+    Some(preferred)
 }
 
 fn carve_corridor(
@@ -861,5 +977,103 @@ mod tests {
         for terrain in ALL {
             assert!(local.legend.contains(&terrain), "{terrain:?} in the legend");
         }
+    }
+
+    #[test]
+    fn the_gathering_tile_is_nearest_the_integer_centroid_of_the_places() {
+        let map = world(
+            Some(11),
+            1,
+            1,
+            8,
+            vec![Terrain::Plain],
+            vec![place("a", "market", 1, 0, 0), place("b", "court", 1, 4, 4)],
+        );
+        let local = LocalMap::generate(&map, LocationId(1)).unwrap();
+        local.validate(&map).unwrap();
+        assert_eq!(local.gathering, Some((2, 2)));
+    }
+
+    #[test]
+    fn the_gathering_tile_falls_back_to_the_region_centre_without_places() {
+        let map = world(Some(12), 1, 1, 8, vec![Terrain::Plain], vec![]);
+        let local = LocalMap::generate(&map, LocationId(1)).unwrap();
+        local.validate(&map).unwrap();
+        assert_eq!(local.gathering, Some((4, 4)));
+    }
+
+    #[test]
+    fn the_gathering_tile_is_the_nearest_walkable_tile_tied_by_y_then_x() {
+        let map = LabWorld::generate(13, 4).unwrap();
+        for region in 1..=16 {
+            let local = LocalMap::generate(&map, LocationId(region)).unwrap();
+            let Some((chosen_x, chosen_y)) = local.gathering else {
+                panic!("region {region} has a walkable tile");
+            };
+            let index = (chosen_y * local.width + chosen_x) as usize;
+            assert!(
+                local.walkable[index],
+                "region {region} gathering is walkable"
+            );
+            let preferred = match local.places.is_empty() {
+                true => (local.width / 2, local.height / 2),
+                false => {
+                    let count = u64::try_from(local.places.len()).unwrap();
+                    let sum_x: u64 = local.places.iter().map(|place| u64::from(place.x)).sum();
+                    let sum_y: u64 = local.places.iter().map(|place| u64::from(place.y)).sum();
+                    ((sum_x / count) as u32, (sum_y / count) as u32)
+                }
+            };
+            let distance = |x: u32, y: u32| {
+                u64::from(x.abs_diff(preferred.0)) + u64::from(y.abs_diff(preferred.1))
+            };
+            let best = u64::from(chosen_x.abs_diff(preferred.0))
+                + u64::from(chosen_y.abs_diff(preferred.1));
+            for y in 0..local.height {
+                for x in 0..local.width {
+                    if !local.walkable[(y * local.width + x) as usize] {
+                        continue;
+                    }
+                    assert!(
+                        distance(x, y) > best
+                            || (distance(x, y) == best && (y, x) >= (chosen_y, chosen_x)),
+                        "region {region}: ({x},{y}) beats the gathering tile"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_gathering_tile_needs_a_walkable_tile() {
+        assert_eq!(gathering_tile(4, 4, &[false; 16], &[]), None);
+        assert_eq!(gathering_tile(0, 0, &[], &[]), None);
+    }
+
+    #[test]
+    fn validation_refuses_a_gathering_tile_that_is_not_the_derived_one() {
+        let map = LabWorld::generate(14, 2).unwrap();
+        let mut local = LocalMap::generate(&map, LocationId(1)).unwrap();
+        local.gathering = Some((0, 0));
+        assert!(local.validate(&map).is_err());
+        let mut local = LocalMap::generate(&map, LocationId(1)).unwrap();
+        local.gathering = None;
+        assert!(
+            local.validate(&map).is_err(),
+            "None is only for no walkable tile"
+        );
+    }
+
+    #[test]
+    fn the_gathering_field_has_the_documented_wire_form() {
+        let map = world(Some(15), 1, 1, 8, vec![Terrain::Plain], vec![]);
+        let mut local = LocalMap::generate(&map, LocationId(1)).unwrap();
+        let value = serde_json::to_value(&local).unwrap();
+        assert_eq!(value["gathering"], serde_json::json!({"x": 4, "y": 4}));
+        local.gathering = None;
+        let value = serde_json::to_value(&local).unwrap();
+        assert_eq!(value["gathering"], serde_json::Value::Null);
+        let parsed: LocalMap = serde_json::from_value(value).unwrap();
+        assert_eq!(parsed.gathering, None);
     }
 }
