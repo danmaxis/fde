@@ -605,7 +605,9 @@ pub fn spread_anchors(
 mod tests {
     use super::*;
     use crate::laboratory::Terrain;
-    use crate::local_map::{COST_TABLE_VERSION, LOCAL_MAP_SCHEMA_VERSION, LocalMapSource};
+    use crate::local_map::{
+        COST_TABLE_VERSION, LOCAL_MAP_SCHEMA_VERSION, LocalMapSource, TerrainSource,
+    };
 
     /// A fully walkable grid so an anchor test never depends on the generator's
     /// terrain: only the residence record and the spawn decide the tile.
@@ -619,6 +621,7 @@ mod tests {
             width,
             height,
             source: LocalMapSource::Generated,
+            terrain_source: TerrainSource::Generated,
             legend: vec![Terrain::Plain],
             tiles: vec![0; count],
             walkable: vec![true; count],

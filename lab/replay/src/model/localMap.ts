@@ -15,6 +15,9 @@ export const LOCAL_MAP_SOURCE = 'generated-local.v1' as const
 /** Version of the accepted traversal cost table (1/2/4, ford 3, water none). */
 export const LOCAL_MAP_COST_TABLE_VERSION = 1 as const
 
+/** Where the local grid's terrain came from; neither source is canonical. */
+export type TerrainSource = 'generated' | 'authored'
+
 export interface LocalPlace {
   readonly id: string
   readonly kind: string
@@ -34,6 +37,8 @@ export interface LocalMap {
   readonly width: number
   readonly height: number
   readonly source: typeof LOCAL_MAP_SOURCE
+  /** `generated` for the seeded derivation, `authored` for a Tiled layer. */
+  readonly terrainSource: TerrainSource
   readonly legend: readonly Terrain[]
   readonly tiles: readonly number[]
   readonly walkable: readonly boolean[]
@@ -91,6 +96,14 @@ export function parseLocalMap(value: unknown, map: TileWorld, expectedRegion: nu
   }
   if (value.source !== LOCAL_MAP_SOURCE) {
     fail(`Unsupported local map source: ${String(value.source)}`)
+  }
+  // Older servers predate the member; their grids are always generated.
+  let terrainSource: TerrainSource = 'generated'
+  if (value.terrain_source !== undefined) {
+    if (value.terrain_source !== 'generated' && value.terrain_source !== 'authored') {
+      fail(`Unsupported local map terrain source: ${String(value.terrain_source)}`)
+    }
+    terrainSource = value.terrain_source
   }
   if (!boundedInteger(value.region, 1, map.cells.length)) {
     fail('Invalid local map region')
@@ -174,6 +187,7 @@ export function parseLocalMap(value: unknown, map: TileWorld, expectedRegion: nu
     width,
     height,
     source: LOCAL_MAP_SOURCE,
+    terrainSource,
     legend,
     tiles: value.tiles as number[],
     walkable: value.walkable as boolean[],

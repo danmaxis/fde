@@ -10,6 +10,8 @@ use fde_types::{LocationId, PersonId, Quantity, Tick};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::local_map::{LocalMap, MAX_AUTHORED_LOCAL_TILES, MAX_LOCAL_TILES};
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LabWorldError {
     InvalidGeometry,
@@ -62,6 +64,11 @@ pub struct LabWorld {
     pub cells: Vec<Terrain>,
     pub facilities: Vec<FacilityPlacement>,
     pub spawns: Vec<Spawn>,
+    /// Authored `local:<region>` Tiled layers, one `quadrant_size`² grid each.
+    /// Empty for every generated map and for Tiled maps without local layers,
+    /// so their wire form is byte-identical to the earlier documents.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub local_terrain: BTreeMap<LocationId, Vec<Terrain>>,
 }
 
 #[derive(Deserialize)]
@@ -76,6 +83,8 @@ struct WorldWire {
     cells: Vec<Terrain>,
     facilities: Vec<FacilityPlacement>,
     spawns: Vec<Spawn>,
+    #[serde(default)]
+    local_terrain: BTreeMap<LocationId, Vec<Terrain>>,
 }
 
 impl TryFrom<WorldWire> for LabWorld {
@@ -91,6 +100,7 @@ impl TryFrom<WorldWire> for LabWorld {
             cells: wire.cells,
             facilities: wire.facilities,
             spawns: wire.spawns,
+            local_terrain: wire.local_terrain,
         };
         map.validate().map_err(|error| format!("{error:?}"))?;
         Ok(map)
@@ -114,6 +124,7 @@ impl LabWorld {
         if !matches!(self.source.as_str(), "generated.v1" | "tiled-json.v1") {
             return Err(LabWorldError::Unsupported);
         }
+        self.validate_authored_limits(count)?;
         let valid = |region: LocationId, x, y| {
             region.0 > 0 && region.0 <= count && x < self.quadrant_size && y < self.quadrant_size
         };
@@ -134,6 +145,39 @@ impl LabWorld {
                 || !valid(facility.region, facility.x, facility.y)
             {
                 return Err(LabWorldError::InvalidPlacement);
+            }
+        }
+        Ok(())
+    }
+
+    /// Authored local layers obey the same limits as a generated grid: every
+    /// layer is `quadrant_size`², a layer may not exceed `MAX_LOCAL_TILES`, the
+    /// total may not exceed `MAX_AUTHORED_LOCAL_TILES`, and a region is within
+    /// the world map. All checks run before any derivation allocates a grid.
+    fn validate_authored_limits(&self, regions: u64) -> Result<(), LabWorldError> {
+        if self.local_terrain.is_empty() {
+            return Ok(());
+        }
+        let tiles = u64::from(self.quadrant_size)
+            .checked_mul(u64::from(self.quadrant_size))
+            .ok_or(LabWorldError::Overflow)?;
+        if tiles > MAX_LOCAL_TILES {
+            return Err(LabWorldError::Unsupported);
+        }
+        let tiles = usize::try_from(tiles).map_err(|_| LabWorldError::Overflow)?;
+        let mut total = 0_u64;
+        for (region, terrain) in &self.local_terrain {
+            if region.0 == 0 || region.0 > regions {
+                return Err(LabWorldError::InvalidPlacement);
+            }
+            if terrain.len() != tiles {
+                return Err(LabWorldError::InvalidGeometry);
+            }
+            total = total
+                .checked_add(u64::try_from(terrain.len()).map_err(|_| LabWorldError::Overflow)?)
+                .ok_or(LabWorldError::Overflow)?;
+            if total > MAX_AUTHORED_LOCAL_TILES {
+                return Err(LabWorldError::Capacity);
             }
         }
         Ok(())
@@ -180,6 +224,7 @@ impl LabWorld {
             quadrant_size: 32,
             cells,
             spawns,
+            local_terrain: BTreeMap::new(),
             facilities: vec![FacilityPlacement {
                 id: "market".into(),
                 kind: "market".into(),
@@ -299,7 +344,15 @@ impl LabWorld {
             cells: vec![],
             facilities: vec![],
             spawns: vec![],
+            local_terrain: BTreeMap::new(),
         };
+        let region_count = u64::from(width)
+            .checked_mul(u64::from(height))
+            .ok_or(LabWorldError::Overflow)?;
+        let authored_tiles = u64::from(quadrant_size)
+            .checked_mul(u64::from(quadrant_size))
+            .ok_or(LabWorldError::Overflow)?;
+        let mut authored_total = 0_u64;
         let mut saw_terrain = false;
         for layer in value["layers"]
             .as_array()
@@ -313,19 +366,64 @@ impl LabWorld {
                     return Err(LabWorldError::Unsupported);
                 }
             }
-            if layer["type"] == "tilelayer" && layer["name"] == "terrain" {
-                if saw_terrain || layer["width"] != width || layer["height"] != height {
-                    return Err(LabWorldError::InvalidGeometry);
-                }
-                saw_terrain = true;
-                for gid in layer["data"].as_array().ok_or(LabWorldError::Unsupported)? {
-                    let gid = gid
-                        .as_u64()
-                        .filter(|gid| *gid < 0x1000_0000)
-                        .ok_or(LabWorldError::Unsupported)?;
-                    let gid = u32::try_from(gid).map_err(|_| LabWorldError::Overflow)?;
-                    map.cells
-                        .push(*terrains.get(&gid).ok_or(LabWorldError::InvalidTile)?);
+            if layer["type"] == "tilelayer" {
+                let name = layer["name"].as_str().unwrap_or("");
+                if name == "terrain" {
+                    if saw_terrain || layer["width"] != width || layer["height"] != height {
+                        return Err(LabWorldError::InvalidGeometry);
+                    }
+                    saw_terrain = true;
+                    for gid in layer["data"].as_array().ok_or(LabWorldError::Unsupported)? {
+                        let gid = gid
+                            .as_u64()
+                            .filter(|gid| *gid < 0x1000_0000)
+                            .ok_or(LabWorldError::Unsupported)?;
+                        let gid = u32::try_from(gid).map_err(|_| LabWorldError::Overflow)?;
+                        map.cells
+                            .push(*terrains.get(&gid).ok_or(LabWorldError::InvalidTile)?);
+                    }
+                } else if let Some(region) = name.strip_prefix("local:") {
+                    // Limits are checked from the declared size before the
+                    // layer's terrain vector is allocated.
+                    if authored_tiles > MAX_LOCAL_TILES {
+                        return Err(LabWorldError::Unsupported);
+                    }
+                    let region = region
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|region| *region > 0 && *region <= region_count)
+                        .ok_or(LabWorldError::InvalidPlacement)?;
+                    if layer["width"] != quadrant_size || layer["height"] != quadrant_size {
+                        return Err(LabWorldError::InvalidGeometry);
+                    }
+                    if map.local_terrain.contains_key(&LocationId(region)) {
+                        return Err(LabWorldError::InvalidGeometry);
+                    }
+                    authored_total = authored_total
+                        .checked_add(authored_tiles)
+                        .ok_or(LabWorldError::Overflow)?;
+                    if authored_total > MAX_AUTHORED_LOCAL_TILES {
+                        return Err(LabWorldError::Capacity);
+                    }
+                    let data = layer["data"].as_array().ok_or(LabWorldError::Unsupported)?;
+                    let count =
+                        usize::try_from(authored_tiles).map_err(|_| LabWorldError::Overflow)?;
+                    if data.len() != count {
+                        return Err(LabWorldError::InvalidGeometry);
+                    }
+                    let mut layer_terrain = Vec::new();
+                    layer_terrain
+                        .try_reserve_exact(count)
+                        .map_err(|_| LabWorldError::Capacity)?;
+                    for gid in data {
+                        let gid = gid
+                            .as_u64()
+                            .filter(|gid| *gid < 0x1000_0000)
+                            .ok_or(LabWorldError::Unsupported)?;
+                        let gid = u32::try_from(gid).map_err(|_| LabWorldError::Overflow)?;
+                        layer_terrain.push(*terrains.get(&gid).ok_or(LabWorldError::InvalidTile)?);
+                    }
+                    map.local_terrain.insert(LocationId(region), layer_terrain);
                 }
             } else if layer["type"] == "objectgroup" {
                 for object in layer["objects"]
@@ -401,6 +499,7 @@ impl LabWorld {
             }
         }
         map.validate()?;
+        validate_authored_local(&map)?;
         Ok(map)
     }
 
@@ -512,6 +611,28 @@ impl LabWorld {
             .map_err(|_| LabWorldError::InvalidGeometry)?;
         Ok(snapshot)
     }
+}
+
+/// Authored local layers are checked against the facilities they declare at
+/// import: a facility on authored water or disconnected places is refused here,
+/// never moved during generation. The check reuses the derivation's own rules,
+/// so generation and import can never disagree about walkability or connection.
+fn validate_authored_local(map: &LabWorld) -> Result<(), LabWorldError> {
+    let regions: Vec<LocationId> = map.local_terrain.keys().copied().collect();
+    for region in regions {
+        let local = LocalMap::generate(map, region).map_err(|error| match error {
+            crate::local_map::LocalMapError::Overflow => LabWorldError::Overflow,
+            _ => LabWorldError::InvalidGeometry,
+        })?;
+        local.validate(map).map_err(|error| match error {
+            crate::local_map::LocalMapError::Overflow => LabWorldError::Overflow,
+            crate::local_map::LocalMapError::NotWalkable
+            | crate::local_map::LocalMapError::Disconnected
+            | crate::local_map::LocalMapError::InvalidPlacement => LabWorldError::InvalidPlacement,
+            _ => LabWorldError::InvalidGeometry,
+        })?;
+    }
+    Ok(())
 }
 
 fn positive(value: &Value) -> Result<u32, LabWorldError> {

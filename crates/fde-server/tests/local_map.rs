@@ -348,6 +348,7 @@ async fn an_imported_map_clears_the_cached_local_map() {
         cells: vec![Terrain::Plain],
         facilities: vec![],
         spawns: vec![],
+        local_terrain: Default::default(),
     };
     let backend = backend.with_lab_world(imported.clone()).unwrap();
     let after = backend
@@ -411,6 +412,54 @@ async fn a_backend_without_local_geometry_reports_unavailable() {
 }
 
 #[tokio::test]
+async fn an_authored_local_layer_is_served_for_its_region_and_generated_elsewhere() {
+    // `tiled-local-demo.tmj` copies `tiled-demo.tmj` and authors one `local:1`
+    // layer: forest at (0, 0), urban at (20, 20) and water at (31, 31).
+    let map = LabWorld::from_tiled_json(include_str!(
+        "../../../scenarios/laboratory/tiled-local-demo.tmj"
+    ))
+    .unwrap();
+    assert_eq!(
+        map.local_terrain.get(&LocationId(1)).map(Vec::len),
+        Some(32 * 32)
+    );
+    let backend = RuntimeBackend::new(Scenario::laboratory(42011).unwrap())
+        .unwrap()
+        .with_lab_world(map.clone())
+        .unwrap();
+    let (app, _handle) =
+        build_app(backend, ServerConfig::new(8080, INSTANCE, None).unwrap()).unwrap();
+
+    let (status, page) = get(&app, "/api/v1/lab/regions/1/local").await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let local = &page["local_map"];
+    assert_eq!(local["terrain_source"], "authored");
+    assert_eq!(local["source"], "generated-local.v1");
+    let legend: Vec<&str> = local["legend"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry.as_str().unwrap())
+        .collect();
+    let tile = |x: usize, y: usize| legend[local["tiles"][y * 32 + x].as_u64().unwrap() as usize];
+    assert_eq!(tile(0, 0), "forest", "authored terrain is served verbatim");
+    assert_eq!(tile(20, 20), "urban");
+    assert_eq!(tile(31, 31), "river");
+    assert_eq!(local["walkable"][31 * 32 + 31], false);
+    assert_eq!(local["places"], json!([]));
+    assert_eq!(local["gathering"], json!({"x": 16, "y": 16}));
+
+    let (status, page) = get(&app, "/api/v1/lab/regions/4/local").await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["local_map"]["terrain_source"], "generated");
+    assert_eq!(
+        page["local_map"],
+        serde_json::to_value(LocalMap::generate(&map, LocationId(4)).unwrap()).unwrap()
+    );
+    assert_eq!(page["local_map"]["places"][0]["id"], "market");
+}
+
+#[tokio::test]
 async fn an_oversized_imported_quadrant_is_501_not_an_allocation() {
     // A Tiled import may declare any `fde.quadrant_size`; the GET refuses a
     // grid beyond the 65536-tile budget as unsupported instead of building it.
@@ -424,6 +473,7 @@ async fn an_oversized_imported_quadrant_is_501_not_an_allocation() {
         cells: vec![fde_environment::laboratory::Terrain::Plain],
         facilities: vec![],
         spawns: vec![],
+        local_terrain: Default::default(),
     };
     let backend = RuntimeBackend::new(Scenario::laboratory(42011).unwrap())
         .unwrap()

@@ -240,6 +240,7 @@ answer per `(instance_id, epoch, region)`; the derivation itself is pure.
 {"schema_version":1,"instance_id":"…","epoch":0,"region":1,
  "local_map":{"schema_version":1,"region":1,"width":32,"height":32,
   "source":"generated-local.v1",
+  "terrain_source":"generated",
   "legend":["plain","forest","mountain","river","rural","urban"],
   "tiles":[0,0,1,"…"],"walkable":[true,true,false,"…"],
   "traversal_cost":[1,1,2,"…"],
@@ -253,6 +254,7 @@ answer per `(instance_id, epoch, region)`; the derivation itself is pure.
 | `region` | The region the grid belongs to, 1-based as the world map records it. |
 | `width`, `height` | Equal to the world map's `quadrant_size`; geometry is `quadrant_size`². |
 | `source` | `generated-local.v1` for the seeded generator. `uniform.v1` is reserved and not emitted. |
+| `terrain_source` | `generated` for the seeded derivation; `authored` when the grid is the map's own `local:<region>` layer. Older servers omit it and readers treat it as `generated`. |
 | `legend` | Every accepted terrain, in a stable index order. `tiles` indexes it. |
 | `tiles` | One `legend` index per tile, row-major, `width * height` entries. |
 | `walkable` | One boolean per tile, same order. |
@@ -282,13 +284,31 @@ dependency and no wall time. A region is mostly its recorded terrain, and its
 outer ring blends toward the recorded neighbour terrains, so quadrant borders
 agree with the world view. A river region records a continuous water band with
 at least one ford or bridge; neighbouring water contributes only its bank, so
-stray water never crosses a region boundary. Every declared facility is a place
-on a walkable tile, and a deterministic corridor connects all places.
+stray water never crosses a region boundary. For a generated grid, every
+declared facility is a place on a walkable tile, and a deterministic corridor
+connects all places.
 
 A Tiled map (`seed: null`) has no generator seed, so it uses a fixed documented
 seed derived from the region id: `splitmix64(0x74696c65642d7631, region, 0)`.
 The same map and seed therefore rebuild the same grid on every call and in every
 replay.
+
+A Tiled map may also author a region's terrain with a tile layer named
+`local:<region>`. The region is a positive integer within the world map, the
+layer is exactly `quadrant_size` by `quadrant_size`, and its gids map to
+terrains through the same `fde.terrain` tile property as the `terrain` layer. A
+duplicate region, a wrong size, an unknown gid and an out-of-range region are
+import errors. Each layer must fit `MAX_LOCAL_TILES` and the running total of
+authored tiles must fit `MAX_AUTHORED_LOCAL_TILES` (1 048 576); both limits are
+checked before the layer is allocated. An authored grid is used verbatim: it is
+not blended toward its neighbours, so it need not agree at the quadrant border,
+and no river band or ford/bridge is invented. Authored river water is
+impassable; a crossing is a non-river tile the author leaves in the band. A
+facility placed on an unwalkable authored tile, or facilities the authored grid
+leaves disconnected, makes the import fail — a place is never moved or made
+walkable silently. Such a grid answers `terrain_source: "authored"`; every
+region without an authored layer keeps the seeded derivation and answers
+`generated`.
 
 The `gathering` spot is generated from the same inputs: the walkable tile
 nearest the integer centroid `(Σx / n, Σy / n)` of the region's `places`, or the

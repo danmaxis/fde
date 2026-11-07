@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use fde_environment::laboratory::{LabWorld, Terrain};
 use fde_environment::local_map::{
     COST_TABLE_VERSION, LOCAL_MAP_SCHEMA_VERSION, LocalMap, LocalMapSource, LocationId,
-    traversal_cost,
+    TerrainSource, traversal_cost,
 };
 use fde_environment::local_positions::{
     ActivityKind, Anchor, AnchorOutcome, PositionView, anchor_for, astar, path_cost,
@@ -73,6 +73,7 @@ fn fixture(rows: &[&str]) -> LocalMap {
         width,
         height,
         source: LocalMapSource::Generated,
+        terrain_source: TerrainSource::Generated,
         legend,
         tiles,
         walkable,

@@ -452,6 +452,7 @@ async fn residence_app() -> (axum::Router, fde_server::LabHandle) {
             cells: vec![Terrain::Plain, Terrain::Plain],
             facilities: vec![],
             spawns: vec![],
+            local_terrain: Default::default(),
         })
         .unwrap();
     build_app(backend, ServerConfig::new(8080, INSTANCE, None).unwrap()).unwrap()
