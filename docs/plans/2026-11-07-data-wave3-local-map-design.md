@@ -254,3 +254,48 @@ dependency, because A* is a small `BinaryHeap` over at most 1024 nodes.
    exit and entry for in-transit people.
 4. **Costs:** the draft table is accepted: plain, rural and urban 1; forest 2;
    mountain 4; ford or bridge 3; river water not walkable.
+
+## D5a result (2026-11-07)
+
+The `data-local-tiles` work is merged into `g07-integration`.
+
+- **Generator:** `fde-environment::local_map` provides the schema version 1
+  `LocalMap` with a deterministic `generated-local.v1` generator.
+  - It uses splitmix mixing per region.
+  - Tiled maps use `splitmix64(0x74696c65642d7631, region, 0)`.
+  - Edges blend toward the neighbouring regions' terrain.
+  - River regions get a continuous band with a ford or bridge.
+  - Facilities are walkable and connected by carved corridors.
+  - The cost table is the accepted one.
+- **Route:** read-only `GET /api/v1/lab/regions/{id}/local`.
+  - Errors are `400 INVALID_REGION_ID`, `404 REGION_NOT_FOUND` and
+    `501 LOCAL_MAP_UNAVAILABLE`.
+  - It carries `instance_id` and `epoch`.
+  - It is never inlined into the snapshot.
+  - Inertness is tested: tick, `state_version`, hash, world and events are unchanged.
+- **UI:**
+  - The quadrant paints per-tile terrain, with a `--map-terrain-ford` swatch.
+  - It shows a "local terrain not loaded" note, and "not recorded in this replay" when
+    there is no server.
+  - `TileInspector` shows terrain, walkable, cost and place.
+  - `smoke:map-inert` asserts the GET read and the mixed paint, and keeps non-GET
+    requests at 0.
+- **Accepted wiring outside the §5 file list:** a `MapTab.vue` prop pass-through, the
+  `LiveSimulation.vue` fetcher, and the `--map-terrain-ford` token in all three theme
+  blocks of `styles.css`.
+- **Coordinator fix `d5d0920` (test-first):**
+  - A Tiled map may declare any `fde.quadrant_size`, and the GET allocated size² tiles.
+  - The generator now refuses grids over `MAX_LOCAL_TILES = 65536`, the renderer's
+    budget, before allocating, and the server answers `501 LOCAL_MAP_UNAVAILABLE`.
+    - Environment RED: a 257² grid was generated.
+    - Server RED: 422 `LOCAL_MAP_ERROR`.
+  - An unused `Unimplemented` stub variant is removed.
+- **Report:** `docs/handoffs/2026-11-07-worker-data-local-tiles.md`.
+- **Verification on `g07-integration`:**
+  - `cargo test --workspace` gave 1413 passed and 0 failed; clippy and fmt are clean.
+  - `npm test` gave 59 files, 763 passed; typecheck and build are clean.
+  - All smokes pass, with `map-inert` 3/3 and `shell` 2/2.
+- **Known gaps:**
+  - The replay shell has no map component yet, so the replay note is covered by SSR
+    tests only.
+  - Tiled local-layer import is out of scope.
