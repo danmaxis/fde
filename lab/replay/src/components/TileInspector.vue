@@ -24,6 +24,14 @@ const localTile = computed(() => {
   return localTileAt(local.localMap, view.x, view.y)
 })
 const localMessage = computed(() => props.local?.message ?? 'local terrain not loaded')
+/** Where the loaded grid's terrain came from, or null when none is loaded. */
+const localTerrainSource = computed(() => {
+  const view = props.view
+  const local = props.local
+  if (view.kind !== 'tile' || local === null || local === undefined || local.status !== 'loaded' ||
+    local.localMap === null || local.localMap.region !== view.region) return null
+  return local.localMap.terrainSource
+})
 
 function terrainLabel(terrain: string): string {
   return terrain.length > 0 ? terrain[0]!.toUpperCase() + terrain.slice(1) : terrain
@@ -74,6 +82,10 @@ function terrainLabel(terrain: string): string {
           <span class="mono">not loaded</span>
           <StateChip state="unknown" />
         </dd>
+      </div>
+      <div v-if="localTerrainSource !== null">
+        <dt>Terrain source</dt>
+        <dd class="mono">{{ localTerrainSource === 'authored' ? 'authored (Tiled local layer)' : 'generated (seeded)' }}</dd>
       </div>
       <div v-if="localTile !== null">
         <dt>Walkable</dt>

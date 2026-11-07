@@ -77,6 +77,14 @@ describe('local map parsing', () => {
     expect(() => parsed({ cost_table_version: 2 })).toThrow(/cost table/i)
   })
 
+  it('reads the terrain source and defaults an older server to generated', () => {
+    expect(parsed().terrainSource).toBe('generated')
+    expect(parsed({ terrain_source: 'generated' }).terrainSource).toBe('generated')
+    expect(parsed({ terrain_source: 'authored' }).terrainSource).toBe('authored')
+    expect(() => parsed({ terrain_source: 'blended' })).toThrow(/terrain source/i)
+    expect(() => parsed({ terrain_source: null })).toThrow(/terrain source/i)
+  })
+
   it('refuses a legend with unknown or repeated terrain, and an out-of-legend tile', () => {
     expect(() => parsed({ legend: ['plain', 'swamp'] })).toThrow(/legend/i)
     expect(() => parsed({ legend: ['plain', 'plain'] })).toThrow(/legend/i)

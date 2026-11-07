@@ -24,6 +24,12 @@ pub const COST_TABLE_VERSION: u16 = 1;
 /// 65536-tile view budget. A declared quadrant beyond it is unsupported, and it
 /// is refused before anything is allocated.
 pub const MAX_LOCAL_TILES: u64 = 65_536;
+/// Largest total of authored local tiles one Tiled map may declare across every
+/// `local:<region>` layer: sixteen full local grids. Checked while parsing,
+/// before a layer is allocated, so a hostile document cannot exhaust memory
+/// with many layers.
+pub const MAX_AUTHORED_LOCAL_TILES: u64 = 1_048_576;
+
 /// Fixed salt for a Tiled map (`seed: None`): the effective seed is
 /// `mix64(TILED_SEED_SALT, region, 0)`, documented so a replay can be rebuilt.
 pub const TILED_SEED_SALT: u64 = 0x7469_6c65_642d_7631;
@@ -34,6 +40,17 @@ pub enum LocalMapSource {
     Generated,
     #[serde(rename = "uniform.v1")]
     Uniform,
+}
+
+/// Where the local grid's terrain came from. A generated grid comes from the
+/// seeded derivation; an authored grid is the Tiled `local:<region>` layer used
+/// verbatim. This is wire metadata only: neither source has canonical authority.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerrainSource {
+    #[default]
+    Generated,
+    Authored,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -51,6 +68,10 @@ pub struct LocalMap {
     pub width: u32,
     pub height: u32,
     pub source: LocalMapSource,
+    /// Whether `tiles` came from the seeded derivation or an authored Tiled
+    /// layer. Older servers omit it; deserialization then reads `generated`.
+    #[serde(default)]
+    pub terrain_source: TerrainSource,
     /// Every accepted terrain, in a stable index order. `tiles` indexes it.
     pub legend: Vec<Terrain>,
     pub tiles: Vec<u8>,
@@ -248,34 +269,48 @@ impl LocalMap {
             Terrain::Urban,
         ];
         let tile_capacity = usize::try_from(count).map_err(|_| LocalMapError::Overflow)?;
-        // A river region's local ground is its bank; the water is an explicit
-        // band. Every other region is mostly its own recorded terrain.
-        let base = edge_terrain(own);
-        let blend = blend_width(width);
-        let mut terrain = vec![base; tile_capacity];
-        for y in 0..height {
-            for x in 0..width {
-                let position = tile_index(width, x, y);
-                let distance = x.min(width - 1 - x).min(y).min(height - 1 - y);
-                let side = nearest_side(x, y, width, height);
-                let Some(neighbour) = neighbour_terrain(world, region, side) else {
-                    continue;
-                };
-                let neighbour = edge_terrain(neighbour);
-                if distance == 0 {
-                    terrain[position] = neighbour;
-                } else if distance < blend {
-                    let strength = u64::from(blend - distance);
-                    let roll = mix64(seed, region.0, position as u64) % u64::from(blend);
-                    if roll < strength {
-                        terrain[position] = neighbour;
+        let authored = world.local_terrain.get(&region);
+        // Authored terrain is explicit: no blend toward neighbours and no
+        // invented river band. A generated region derives both from the world.
+        let mut terrain = match authored {
+            Some(layer) => {
+                if layer.len() != tile_capacity {
+                    return Err(LocalMapError::InvalidGeometry);
+                }
+                layer.clone()
+            }
+            None => {
+                // A river region's local ground is its bank; the water is an
+                // explicit band. Every other region is mostly its own terrain.
+                let base = edge_terrain(own);
+                let blend = blend_width(width);
+                let mut terrain = vec![base; tile_capacity];
+                for y in 0..height {
+                    for x in 0..width {
+                        let position = tile_index(width, x, y);
+                        let distance = x.min(width - 1 - x).min(y).min(height - 1 - y);
+                        let side = nearest_side(x, y, width, height);
+                        let Some(neighbour) = neighbour_terrain(world, region, side) else {
+                            continue;
+                        };
+                        let neighbour = edge_terrain(neighbour);
+                        if distance == 0 {
+                            terrain[position] = neighbour;
+                        } else if distance < blend {
+                            let strength = u64::from(blend - distance);
+                            let roll = mix64(seed, region.0, position as u64) % u64::from(blend);
+                            if roll < strength {
+                                terrain[position] = neighbour;
+                            }
+                        }
                     }
                 }
+                terrain
             }
-        }
+        };
 
         let mut crossing = vec![false; tile_capacity];
-        if own == Terrain::River {
+        if authored.is_none() && own == Terrain::River {
             let thickness = (height / 8).max(1);
             let start = if height > thickness + 4 {
                 2 + (mix64(seed, region.0, 0x5eed) % u64::from(height - thickness - 3)) as u32
@@ -313,27 +348,29 @@ impl LocalMap {
         let mut walkable: Vec<bool> = (0..tile_capacity)
             .map(|position| terrain[position] != Terrain::River || crossing[position])
             .collect();
-        for place in &places {
-            let position = tile_index(width, place.x, place.y);
-            walkable[position] = true;
-            if terrain[position] == Terrain::River {
-                crossing[position] = true;
+        if authored.is_none() {
+            for place in &places {
+                let position = tile_index(width, place.x, place.y);
+                walkable[position] = true;
+                if terrain[position] == Terrain::River {
+                    crossing[position] = true;
+                }
             }
-        }
-        // Connect the declared facilities over walkable tiles with a
-        // deterministic horizontal-then-vertical corridor. The chain is ordered
-        // by position and id, so the same facilities always carve the same path.
-        let mut chain: Vec<&LocalPlace> = places.iter().collect();
-        chain.sort_by(|a, b| (a.y, a.x, &a.id).cmp(&(b.y, b.x, &b.id)));
-        for pair in chain.windows(2) {
-            carve_corridor(
-                &mut walkable,
-                &mut crossing,
-                &terrain,
-                width,
-                pair[0],
-                pair[1],
-            );
+            // Connect the declared facilities over walkable tiles with a
+            // deterministic horizontal-then-vertical corridor. The chain is ordered
+            // by position and id, so the same facilities always carve the same path.
+            let mut chain: Vec<&LocalPlace> = places.iter().collect();
+            chain.sort_by(|a, b| (a.y, a.x, &a.id).cmp(&(b.y, b.x, &b.id)));
+            for pair in chain.windows(2) {
+                carve_corridor(
+                    &mut walkable,
+                    &mut crossing,
+                    &terrain,
+                    width,
+                    pair[0],
+                    pair[1],
+                );
+            }
         }
 
         let costs: Vec<u8> = (0..tile_capacity)
@@ -364,6 +401,11 @@ impl LocalMap {
             width,
             height,
             source: LocalMapSource::Generated,
+            terrain_source: if authored.is_some() {
+                TerrainSource::Authored
+            } else {
+                TerrainSource::Generated
+            },
             legend,
             tiles,
             walkable,
@@ -432,6 +474,24 @@ impl LocalMap {
             }
         }
 
+        // An authored grid is the Tiled layer verbatim; a generated grid must be
+        // the one the seeded derivation would build. Neither may claim the other.
+        match (self.terrain_source, world.local_terrain.get(&region)) {
+            (TerrainSource::Generated, None) => {}
+            (TerrainSource::Authored, Some(layer)) => {
+                if layer.len() != tile_count
+                    || self
+                        .tiles
+                        .iter()
+                        .enumerate()
+                        .any(|(position, tile)| self.legend[*tile as usize] != layer[position])
+                {
+                    return Err(LocalMapError::InvalidGeometry);
+                }
+            }
+            _ => return Err(LocalMapError::InvalidGeometry),
+        }
+
         let mut expected: Vec<&FacilityPlacement> = world
             .facilities
             .iter()
@@ -464,7 +524,7 @@ impl LocalMap {
             return Err(LocalMapError::InvalidPlacement);
         }
 
-        if own == Terrain::River {
+        if own == Terrain::River && self.terrain_source == TerrainSource::Generated {
             let water: Vec<usize> = (0..tile_count)
                 .filter(|position| self.legend[self.tiles[*position] as usize] == Terrain::River)
                 .collect();
@@ -479,15 +539,18 @@ impl LocalMap {
             }
         }
 
-        for side in [Side::Left, Side::Right, Side::Top, Side::Bottom] {
-            let Some(neighbour) = neighbour_terrain(world, region, side) else {
-                continue;
-            };
-            let neighbour = edge_terrain(neighbour);
-            for (x, y) in outer_line(self.width, self.height, side) {
-                let terrain = self.legend[self.tiles[tile_index(self.width, x, y)] as usize];
-                if terrain != neighbour && !(own == Terrain::River && terrain == Terrain::River) {
-                    return Err(LocalMapError::EdgeMismatch);
+        if self.terrain_source == TerrainSource::Generated {
+            for side in [Side::Left, Side::Right, Side::Top, Side::Bottom] {
+                let Some(neighbour) = neighbour_terrain(world, region, side) else {
+                    continue;
+                };
+                let neighbour = edge_terrain(neighbour);
+                for (x, y) in outer_line(self.width, self.height, side) {
+                    let terrain = self.legend[self.tiles[tile_index(self.width, x, y)] as usize];
+                    if terrain != neighbour && !(own == Terrain::River && terrain == Terrain::River)
+                    {
+                        return Err(LocalMapError::EdgeMismatch);
+                    }
                 }
             }
         }
@@ -703,6 +766,7 @@ mod tests {
             cells,
             facilities,
             spawns: vec![],
+            local_terrain: Default::default(),
         }
     }
 
