@@ -862,7 +862,8 @@ impl Runtime {
 
     /// Same one-tick cadence advance as [`Runtime::pump_tick`], plus the
     /// read-only observer: exactly one sample when a tick commits, none while
-    /// paused. The observer is never canonical state and never mutates.
+    /// paused or when the tick is refused. The observer is never canonical state
+    /// and never mutates.
     pub fn pump_tick_observed(
         &mut self,
         observer: &mut impl FnMut(&World),
@@ -870,7 +871,12 @@ impl Runtime {
         if !self.running {
             return Ok(None);
         }
-        Ok(self.step_n_atomic_observed(1, observer)?.pop())
+        // `step` swaps the validated candidate into canonical only on success,
+        // so this sample is the committed post-tick World. A refusal returns
+        // before the observer runs.
+        let result = self.step()?;
+        observer(&self.canonical.world);
+        Ok(Some(result))
     }
 
     /// Explicit stepping works even when paused. Each tick is atomic; a batch
