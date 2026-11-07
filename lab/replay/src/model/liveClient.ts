@@ -15,6 +15,7 @@ import {
 } from './eventTimelineHistory'
 import { metricsQueryString, parseMetricPage, type MetricPage, type MetricQuery } from './metrics'
 import { localMapPage, type LocalMapPage } from './localMap'
+import { parseLocalPositions, type LocalPositionsPage } from './localPositions'
 import type { TileWorld } from './tileWorld'
 
 export type Action = 'start' | 'pause' | 'step' | 'reset' | 'speed' | 'profiler' | 'profiler/reset'
@@ -327,6 +328,32 @@ export class LiveClient {
       `/api/v1/lab/regions/${region}/local`,
       (raw) => localMapPage(raw, map),
       'Local map',
+    )
+  }
+
+  /**
+   * Read one region's derived local anchors and presentation paths at one tick.
+   * This is a GET and never a control: it does not gate controls, is never
+   * retried, and a failure is returned to the caller instead of replacing the
+   * snapshot error. A tick the server no longer retains parses as an explicit
+   * `people: null`, never an empty list.
+   */
+  async localPositions(
+    region: number,
+    map: TileWorld,
+    tick?: number,
+  ): Promise<HistoryResult<LocalPositionsPage>> {
+    if (!boundedInteger(region, 1, map.cells.length)) {
+      return { ok: false, error: `Region must be an integer in 1–${map.cells.length}` }
+    }
+    if (tick !== undefined && !safeCount(tick)) {
+      return { ok: false, error: 'Tick must be a nonnegative safe integer' }
+    }
+    const suffix = tick === undefined ? '' : `?tick=${tick}`
+    return this.history(
+      `/api/v1/lab/regions/${region}/positions${suffix}`,
+      (raw) => parseLocalPositions(raw, map, region),
+      'Local positions',
     )
   }
 

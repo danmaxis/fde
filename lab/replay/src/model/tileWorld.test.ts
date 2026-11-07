@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest'
+import { parseLocalPositions } from './localPositions'
 import { parseTileWorld, placedPeople, regionalPeople } from './tileWorld'
 
 const map = () => ({
@@ -50,4 +51,52 @@ it('only places real people whose current known region matches the declared plac
   Object.assign(known.movement.positions, { 101: { known_at: 2 } })
   expect(placedPeople(parsed, known)).toEqual([])
   expect(placedPeople(parsed, { people: {}, movement: { positions: { 101: { known_at: 1 } } } })).toEqual([])
+})
+
+it('uses derived local positions when the route records them, keeping the spawn fallback', () => {
+  const parsedMap = parseTileWorld(map())
+  const world = {
+    people: {
+      101: { name: 'Ada', life: 'alive', legal_status: 'free', relations: { membership: null } },
+      102: { name: 'Bo', life: 'alive', legal_status: 'free', relations: { membership: 7 } },
+      103: { name: 'Cy', life: 'alive', legal_status: 'free', relations: { membership: null } },
+    },
+    movement: { positions: {
+      101: { known_at: 1 }, 102: { in_transit: { journey_id: 1 } }, 103: 'unknown',
+    } },
+  }
+  const page = (body: Record<string, unknown>) => {
+    const result = parseLocalPositions({
+      schema_version: 1, instance_id: 'i', epoch: 1, region: 1, tick: 4,
+      retained: { from: 1, to: 4 },
+      occupancy: [{ x: 5, y: 6, count: 1 }, { x: 7, y: 8, count: 1 }],
+      unknown: [103], in_transit_unknown: [],
+      ...body,
+    }, parsedMap, 1)
+    if (!result.ok) throw new Error(result.error)
+    return result.value
+  }
+
+  const derived = page({ people: [
+    { person: 101, x: 5, y: 6, anchor: 'place:market', path: [[4, 6], [5, 6]] },
+    { person: 102, x: 7, y: 8, anchor: 'edge', path: [] },
+  ] })
+  expect(placedPeople(parsedMap, world, derived)).toMatchObject([
+    { id: '101', region: 1, x: 5, y: 6, anchor: 'place:market', path: [[4, 6], [5, 6]] },
+    { id: '102', region: 1, x: 7, y: 8, anchor: 'edge', path: [] },
+  ])
+
+  // A non-retained tick falls back to the stable spawn placement, never an
+  // invented derived tile.
+  const unavailable = page({ people: null, occupancy: null, unknown: null, in_transit_unknown: null })
+  expect(placedPeople(parsedMap, world, unavailable)).toMatchObject([
+    { id: '101', region: 1, x: 2, y: 3 },
+  ])
+
+  // A retained tick that records nobody in this region really is empty.
+  expect(placedPeople(parsedMap, world, page({ people: [], occupancy: [], unknown: [103] }))).toEqual([])
+  // No derived page at all (a replay) keeps the spawn fallback.
+  expect(placedPeople(parsedMap, world, null)).toMatchObject([
+    { id: '101', region: 1, x: 2, y: 3 },
+  ])
 })

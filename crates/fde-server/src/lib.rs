@@ -28,6 +28,10 @@ mod runtime_backend;
 mod security;
 mod static_files;
 pub use fde_runtime::{CommandPayload, LaboratoryKind};
+pub use local_api::{
+    LocalPositionsExport, MAX_LOCAL_POSITION_TICKS, RegionPersonPosition, RegionPositions,
+    TileOccupancy,
+};
 pub use metrics::{MAX_METRIC_SAMPLES, MetricRing, MetricSample};
 pub use runtime_backend::{MAX_RECENT_EVENTS, RuntimeBackend};
 
@@ -199,6 +203,18 @@ pub trait LabBackend: Send {
     /// typed error so the route can answer `404`.
     fn local_map(&self, region: u64) -> Result<Option<LocalMapExport>, BackendError> {
         let _ = region;
+        Ok(None)
+    }
+    /// Read-only derived local anchors and presentation paths for one region
+    /// (D5b). The default reports that the backend has no local geometry, so the
+    /// route answers `501` instead of inventing positions. A tick the backend no
+    /// longer retains is `Some` with `positions: None`, never an empty list.
+    fn local_positions(
+        &self,
+        region: u64,
+        tick: Option<u64>,
+    ) -> Result<Option<LocalPositionsExport>, BackendError> {
+        let _ = (region, tick);
         Ok(None)
     }
 }
@@ -704,6 +720,10 @@ pub fn build_app(
         .route("/api/v1/events/{id}/causes", get(events_api::causes))
         .route("/api/v1/metrics", get(metrics::metrics))
         .route("/api/v1/lab/regions/{id}/local", get(local_api::local))
+        .route(
+            "/api/v1/lab/regions/{id}/positions",
+            get(local_api::positions),
+        )
         .route("/api/v1/stream", get(stream))
         .fallback(dispatch)
         .layer(axum::middleware::from_fn_with_state(
