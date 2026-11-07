@@ -105,10 +105,10 @@ enum Side {
     Bottom,
 }
 
-/// Salt for the stable rest tile. A different salt keeps the gathering tile and
-/// the rest tile of the same person from collapsing onto one tile by design.
+/// Salt for the stable rest tile. A different salt keeps the home tile and the
+/// rest tile of the same person from collapsing onto one tile by design.
+const HOME_SALT: u64 = 0x686f_6d65_2d74_696c;
 const REST_SALT: u64 = 0x7265_7374_2d74_696c;
-const GATHER_SALT: u64 = 0x6761_7468_6572_2d31;
 const EDGE_SALT: u64 = 0x6564_6765_2d74_696c;
 
 fn mix64(seed: u64, a: u64, b: u64) -> u64 {
@@ -230,12 +230,30 @@ fn first_place_of_kind<'a>(
 fn home_or_rest(
     local: &LocalMap,
     person: PersonId,
+    residence: Option<LocationId>,
     spawn: Option<&Spawn>,
 ) -> Option<((u32, u32), Anchor)> {
-    let home = spawn.filter(|spawn| spawn.person == person && spawn.region == local.region);
-    match home {
-        Some(spawn) => nearest_walkable(local, (spawn.x, spawn.y)).map(|tile| (tile, Anchor::Home)),
-        None => stable_walkable(local, person, REST_SALT).map(|tile| (tile, Anchor::Rest)),
+    let spawn_in_region =
+        spawn.filter(|spawn| spawn.person == person && spawn.region == local.region);
+    match residence {
+        // A resident of this region is home, on their spawn tile when it is
+        // recorded here, otherwise on a stable home tile hashed from their id.
+        Some(residence) if residence == local.region => match spawn_in_region {
+            Some(spawn) => {
+                nearest_walkable(local, (spawn.x, spawn.y)).map(|tile| (tile, Anchor::Home))
+            }
+            None => stable_walkable(local, person, HOME_SALT).map(|tile| (tile, Anchor::Home)),
+        },
+        // A recorded residence elsewhere makes this region a visit: rest, not
+        // the visitor's home, even when they still have a spawn here.
+        Some(_) => stable_walkable(local, person, REST_SALT).map(|tile| (tile, Anchor::Rest)),
+        // No residence record: the previous rule, where the spawn region is home.
+        None => match spawn_in_region {
+            Some(spawn) => {
+                nearest_walkable(local, (spawn.x, spawn.y)).map(|tile| (tile, Anchor::Home))
+            }
+            None => stable_walkable(local, person, REST_SALT).map(|tile| (tile, Anchor::Rest)),
+        },
     }
 }
 
@@ -243,6 +261,7 @@ fn preferred_anchor(
     local: &LocalMap,
     person: PersonId,
     activity: Option<ActivityKind>,
+    residence: Option<LocationId>,
     spawn: Option<&Spawn>,
 ) -> Option<((u32, u32), Anchor)> {
     let declared = match activity {
@@ -255,9 +274,10 @@ fn preferred_anchor(
             first_place_of_kind(local, "market")
                 .map(|place| ((place.x, place.y), Anchor::Place(place.kind.clone())))
         }
-        // Social activities share a stable gathering tile.
+        // Social activities share the region's declared gathering spot; the
+        // stable BFS below spreads the people who share it.
         Some(ActivityKind::Socialize | ActivityKind::ShareInformation) => {
-            stable_walkable(local, person, GATHER_SALT).map(|tile| (tile, Anchor::Gathering))
+            local.gathering.map(|tile| (tile, Anchor::Gathering))
         }
         // Rest, comfort, wellbeing, safety and idle use home or the rest tile.
         Some(
@@ -266,11 +286,11 @@ fn preferred_anchor(
             | ActivityKind::Wellbeing
             | ActivityKind::SeekSafety,
         )
-        | None => home_or_rest(local, person, spawn),
+        | None => home_or_rest(local, person, residence, spawn),
     };
     match declared {
         Some((tile, anchor)) => nearest_walkable(local, tile).map(|tile| (tile, anchor)),
-        None => home_or_rest(local, person, spawn),
+        None => home_or_rest(local, person, residence, spawn),
     }
 }
 
@@ -357,15 +377,22 @@ fn edge_tile(
     candidates.get(pick).copied()
 }
 
-/// The anchor of one person at one tick. The caller passes the [`LocalMap`] of
-/// the region the person's canonical position names; a mismatched map answers
-/// its explicit unknown outcome rather than an invented tile.
-pub fn anchor_for(
+/// The anchor of one person at one tick, including the canonical residence
+/// record the caller passes in. The addon never reads canonical state itself.
+///
+/// Residence decides between `home` and `rest` for rest-like activity: a
+/// resident of this region is home (on their recorded spawn tile when it is
+/// here, otherwise on a stable tile hashed from their id), while a person whose
+/// recorded residence is another region rests instead of claiming a home here.
+/// A person with no residence record keeps the previous rule, where the spawn
+/// region is home.
+pub fn anchor_for_resident(
     world: &LabWorld,
     local: &LocalMap,
     person: PersonId,
     position: PositionView<'_>,
     activity: Option<ActivityKind>,
+    residence: Option<LocationId>,
     spawn: Option<&Spawn>,
 ) -> AnchorOutcome {
     match position {
@@ -374,7 +401,7 @@ pub fn anchor_for(
             if region != local.region {
                 return AnchorOutcome::Unknown;
             }
-            match preferred_anchor(local, person, activity, spawn) {
+            match preferred_anchor(local, person, activity, residence, spawn) {
                 Some((tile, anchor)) => AnchorOutcome::At(LocalAnchor {
                     region,
                     x: tile.0,
@@ -409,6 +436,19 @@ pub fn anchor_for(
             }
         }
     }
+}
+
+/// The previous entry point, for a caller that has no residence record: the
+/// same rule with `residence: None` (spawn region means home).
+pub fn anchor_for(
+    world: &LabWorld,
+    local: &LocalMap,
+    person: PersonId,
+    position: PositionView<'_>,
+    activity: Option<ActivityKind>,
+    spawn: Option<&Spawn>,
+) -> AnchorOutcome {
+    anchor_for_resident(world, local, person, position, activity, None, spawn)
 }
 
 /// A presentation A* over walkable, 4-connected tiles, weighted by the accepted
@@ -559,4 +599,182 @@ pub fn spread_anchors(
         result.insert(person, chosen);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::laboratory::Terrain;
+    use crate::local_map::{COST_TABLE_VERSION, LOCAL_MAP_SCHEMA_VERSION, LocalMapSource};
+
+    /// A fully walkable grid so an anchor test never depends on the generator's
+    /// terrain: only the residence record and the spawn decide the tile.
+    fn local(region: u64) -> LocalMap {
+        let width = 6;
+        let height = 6;
+        let count = usize::try_from(width * height).unwrap();
+        LocalMap {
+            schema_version: LOCAL_MAP_SCHEMA_VERSION,
+            region: LocationId(region),
+            width,
+            height,
+            source: LocalMapSource::Generated,
+            legend: vec![Terrain::Plain],
+            tiles: vec![0; count],
+            walkable: vec![true; count],
+            traversal_cost: vec![1; count],
+            places: vec![],
+            gathering: Some((2, 2)),
+            cost_table_version: COST_TABLE_VERSION,
+        }
+    }
+
+    fn world() -> LabWorld {
+        LabWorld::generate_fde15(7, 30).unwrap()
+    }
+
+    fn spawn(person: u64, region: u64, x: u32, y: u32) -> Spawn {
+        Spawn {
+            person: PersonId(person),
+            region: LocationId(region),
+            x,
+            y,
+        }
+    }
+
+    fn at(outcome: AnchorOutcome) -> LocalAnchor {
+        match outcome {
+            AnchorOutcome::At(anchor) => anchor,
+            other => panic!("expected a local anchor, got {other:?}"),
+        }
+    }
+
+    fn rest_like() -> impl Iterator<Item = Option<ActivityKind>> {
+        [
+            Some(ActivityKind::Rest),
+            Some(ActivityKind::Comfort),
+            Some(ActivityKind::Wellbeing),
+            Some(ActivityKind::SeekSafety),
+            None,
+        ]
+        .into_iter()
+    }
+
+    #[test]
+    fn a_resident_rests_at_home_on_their_spawn_tile() {
+        let world = world();
+        let local = local(1);
+        let declared = spawn(3, 1, 1, 4);
+        for activity in rest_like() {
+            let anchor = at(anchor_for_resident(
+                &world,
+                &local,
+                PersonId(3),
+                PositionView::KnownAt(LocationId(1)),
+                activity,
+                Some(LocationId(1)),
+                Some(&declared),
+            ));
+            assert_eq!(anchor.anchor, Anchor::Home, "{activity:?}");
+            assert_eq!((anchor.x, anchor.y), (1, 4), "{activity:?}");
+        }
+    }
+
+    #[test]
+    fn a_resident_without_a_spawn_record_gets_a_stable_hashed_home() {
+        let world = world();
+        let local = local(1);
+        let first = at(anchor_for_resident(
+            &world,
+            &local,
+            PersonId(3),
+            PositionView::KnownAt(LocationId(1)),
+            Some(ActivityKind::Rest),
+            Some(LocationId(1)),
+            None,
+        ));
+        let second = at(anchor_for_resident(
+            &world,
+            &local,
+            PersonId(3),
+            PositionView::KnownAt(LocationId(1)),
+            Some(ActivityKind::Rest),
+            Some(LocationId(1)),
+            None,
+        ));
+        assert_eq!(first, second, "the home tile is stable for one person");
+        assert_eq!(first.anchor, Anchor::Home);
+    }
+
+    #[test]
+    fn a_resident_of_another_region_rests_on_a_hashed_rest_tile() {
+        let world = world();
+        let local = local(1);
+        // The person still has a spawn in region 1, but they live in region 2:
+        // visiting someone else's region does not make it home.
+        let declared = spawn(3, 1, 1, 4);
+        for activity in rest_like() {
+            let anchor = at(anchor_for_resident(
+                &world,
+                &local,
+                PersonId(3),
+                PositionView::KnownAt(LocationId(1)),
+                activity,
+                Some(LocationId(2)),
+                Some(&declared),
+            ));
+            assert_eq!(anchor.anchor, Anchor::Rest, "{activity:?}");
+            assert_ne!((anchor.x, anchor.y), (1, 4), "{activity:?} uses no spawn");
+        }
+    }
+
+    #[test]
+    fn without_a_residence_record_the_previous_rule_is_unchanged() {
+        let world = world();
+        let local = local(1);
+        let declared = spawn(3, 1, 1, 4);
+        let home = at(anchor_for_resident(
+            &world,
+            &local,
+            PersonId(3),
+            PositionView::KnownAt(LocationId(1)),
+            Some(ActivityKind::Rest),
+            None,
+            Some(&declared),
+        ));
+        assert_eq!(home.anchor, Anchor::Home);
+        assert_eq!((home.x, home.y), (1, 4));
+
+        let rest = at(anchor_for_resident(
+            &world,
+            &local,
+            PersonId(3),
+            PositionView::KnownAt(LocationId(1)),
+            Some(ActivityKind::Rest),
+            None,
+            None,
+        ));
+        assert_eq!(rest.anchor, Anchor::Rest);
+    }
+
+    #[test]
+    fn social_activity_anchors_on_the_map_gathering_spot() {
+        let world = world();
+        let local = local(1);
+        for activity in [ActivityKind::Socialize, ActivityKind::ShareInformation] {
+            for residence in [Some(LocationId(1)), Some(LocationId(2)), None] {
+                let anchor = at(anchor_for_resident(
+                    &world,
+                    &local,
+                    PersonId(3),
+                    PositionView::KnownAt(LocationId(1)),
+                    Some(activity),
+                    residence,
+                    None,
+                ));
+                assert_eq!(anchor.anchor, Anchor::Gathering, "{activity:?}");
+                assert_eq!((anchor.x, anchor.y), (2, 2), "{activity:?}");
+            }
+        }
+    }
 }

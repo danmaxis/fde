@@ -60,6 +60,13 @@ fn fixture(rows: &[&str]) -> LocalMap {
             costs.push(traversal_cost(terrain, crossing).unwrap_or(0));
         }
     }
+    // The fixture is not a generated map, so derive the gathering tile the
+    // generator would: the walkable tile nearest the centre, tied by `(y, x)`.
+    let preferred = (width / 2, height / 2);
+    let gathering = (0..height)
+        .flat_map(|y| (0..width).map(move |x| (x, y)))
+        .filter(|(x, y)| walkable[(y * width + x) as usize])
+        .min_by_key(|(x, y)| (x.abs_diff(preferred.0) + y.abs_diff(preferred.1), *y, *x));
     LocalMap {
         schema_version: LOCAL_MAP_SCHEMA_VERSION,
         region: LocationId(1),
@@ -71,6 +78,7 @@ fn fixture(rows: &[&str]) -> LocalMap {
         walkable,
         traversal_cost: costs,
         places: vec![],
+        gathering,
         cost_table_version: COST_TABLE_VERSION,
     }
 }
