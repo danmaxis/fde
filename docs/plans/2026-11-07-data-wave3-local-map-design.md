@@ -299,3 +299,52 @@ The `data-local-tiles` work is merged into `g07-integration`.
   - The replay shell has no map component yet, so the replay note is covered by SSR
     tests only.
   - Tiled local-layer import is out of scope.
+
+## D5b result (2026-11-07)
+
+The `data-local-positions` work is merged into `g07-integration`. Wave 3 is complete.
+
+- **Anchors:** `fde-environment::local_positions` derives deterministic activity anchors:
+  - `place:<kind>` for work and for eat or purchase food;
+  - `home`, the spawn tile, or a hashed `rest` tile for rest, comfort, wellbeing,
+    seek safety and no activity;
+  - a hashed `gathering` tile for socialize and share information;
+  - `edge` for in-transit people, from integer path progress.
+
+  `Unknown` and an unrecorded journey give no marker. Spreading follows stable person-id
+  BFS order. A* uses a `BinaryHeap` over `traversal_cost` with `(f, g, y, x)`
+  tie-breaking and never routes through water.
+- **Server:**
+  - a 64-tick non-canonical anchor ring, sampled in the same post-commit closures as
+    the metric ring (one combined sample, with no World clone), and cleared on reset
+    and import;
+  - read-only `GET /api/v1/lab/regions/{id}/positions?tick=T`, which returns
+    `people: null` outside the ring, `400 INVALID_POSITION_QUERY`, 404 and 501;
+  - an inertness test: 12 pumped plus 6 stepped ticks, with a positions read after
+    every tick, are byte-identical in tick, `state_version`, hash, events and world.
+- **UI:**
+  - `placedPeople` reads derived positions and keeps the spawn fallback;
+  - markers tween along their paths while running and show the end tile while paused;
+  - the selected person's path is drawn;
+  - the inspector shows the local position line, or "position unknown", "in transit,
+    local position unknown", or "local positions not retained for tick T".
+- **Smokes:**
+  - `daily-life` asserts that a marker moves along a walkable path over GET-only reads;
+  - the `map-inert` person click now targets the derived marker and asserts it exists;
+  - `non_get_api_requests` stays at 0.
+- **Report:** `docs/handoffs/2026-11-07-worker-data-local-positions.md`.
+- **Verification on `g07-integration` (after `c5624bc`):**
+  - `cargo test --workspace` gave 1435 passed and 0 failed; clippy and fmt are clean.
+  - `npm test` gave 60 files, 777 passed; typecheck and build are clean.
+  - All smokes pass, with `daily-life` 3/3, `map-inert` 3/3 and `shell` 2/2.
+- **Gaps:**
+  - There are no residence or gathering records, so home is the spawn tile and
+    rest and gathering tiles are hashed.
+  - Older cursor ticks beyond the 64-tick ring are not reconstructed, which was option
+    C and is not chosen.
+  - Occupied regions' local maps are regenerated each tick, with no cache; this is
+    bounded at laboratory scale.
+  - Only the selected person's path is painted.
+  - The replay shell has no map component.
+  - A new core `ActionKind` needs one arm in the server's wire-name mapping; unknown
+    names fall back to home or rest.
