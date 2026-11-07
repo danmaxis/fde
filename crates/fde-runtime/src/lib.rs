@@ -52,6 +52,9 @@ pub use tuning::{TuningError, TuningMetadata, TuningParameter};
 
 use std::collections::{BTreeMap, BTreeSet};
 
+/// A person's current action kind, re-exported so a host can map every core
+/// action exhaustively and fail to compile when the core adds one.
+pub use fde_core::people::ActionKind;
 /// The committed World type is public API: [`Runtime::world`] returns it and the
 /// read-only step observer receives it. Re-exporting it lets a host name the
 /// type without taking its own dependency on the core crate.
@@ -61,7 +64,7 @@ use fde_core::{
         AccountId, AccountOwner, ContractEventKind, ContractId, EconomyError, ProductionPlan,
         RecipeId, ShipmentId, ShipmentStatus,
     },
-    people::{ActionKind, ActivityKind, LegalStatus, LifeState, NeedConfig, PeopleError},
+    people::{ActivityKind, LegalStatus, LifeState, NeedConfig, PeopleError},
     world::{
         ContractCommand, ContractInput, CurrentPosition, ProductionAvailability,
         ProductionBottleneck, ProductionCommand, ProductionEvidence, ProductionInput,

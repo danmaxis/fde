@@ -27,7 +27,7 @@ use fde_environment::local_positions::{
     ActivityKind, AnchorOutcome, PersonId, PositionView, anchor_for, astar, spread_anchors,
     transit_region,
 };
-use fde_runtime::World;
+use fde_runtime::{ActionKind, World};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -198,8 +198,7 @@ impl LocalPositionTick {
                 .people()
                 .get(person)
                 .and_then(|person| person.activity.as_ref())
-                .and_then(|activity| wire_name(&activity.kind))
-                .and_then(|name| activity_kind(&name));
+                .map(|activity| activity_kind(activity.kind));
             let spawn = map.spawns.iter().find(|spawn| spawn.person == *person);
             let projected = match *view {
                 CanonicalView::Unknown => Pending {
@@ -477,26 +476,20 @@ fn canonical_view<'a>(world: &'a World, person: PersonId) -> CanonicalView<'a> {
     CanonicalView::Unknown
 }
 
-fn wire_name<T: Serialize>(value: &T) -> Option<String> {
-    serde_json::to_value(value)
-        .ok()
-        .and_then(|value| value.as_str().map(str::to_owned))
-}
-
-/// The core action's stable wire name mapped onto the addon's own activity
-/// vocabulary. An unknown future name is no activity, never a guessed place.
-fn activity_kind(name: &str) -> Option<ActivityKind> {
-    match name {
-        "eat" => Some(ActivityKind::Eat),
-        "purchase_food" => Some(ActivityKind::PurchaseFood),
-        "work" => Some(ActivityKind::Work),
-        "rest" => Some(ActivityKind::Rest),
-        "seek_safety" => Some(ActivityKind::SeekSafety),
-        "socialize" => Some(ActivityKind::Socialize),
-        "share_information" => Some(ActivityKind::ShareInformation),
-        "comfort" => Some(ActivityKind::Comfort),
-        "wellbeing" => Some(ActivityKind::Wellbeing),
-        _ => None,
+/// Every core action mapped onto the addon's own activity vocabulary. The
+/// match is exhaustive, so a new core action fails to compile here instead of
+/// silently falling back to home or rest.
+fn activity_kind(kind: ActionKind) -> ActivityKind {
+    match kind {
+        ActionKind::Eat => ActivityKind::Eat,
+        ActionKind::PurchaseFood => ActivityKind::PurchaseFood,
+        ActionKind::Work => ActivityKind::Work,
+        ActionKind::Rest => ActivityKind::Rest,
+        ActionKind::SeekSafety => ActivityKind::SeekSafety,
+        ActionKind::Socialize => ActivityKind::Socialize,
+        ActionKind::ShareInformation => ActivityKind::ShareInformation,
+        ActionKind::Comfort => ActivityKind::Comfort,
+        ActionKind::Wellbeing => ActivityKind::Wellbeing,
     }
 }
 
