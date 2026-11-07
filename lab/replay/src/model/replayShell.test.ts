@@ -13,16 +13,20 @@ import {
 } from './replayShell'
 
 describe('replay tab shell', () => {
-  it('lists the five recorded-data tabs in the documented order', () => {
-    expect(REPLAY_TABS).toEqual(['overview', 'accounts', 'inspector', 'scheduled-work', 'evidence'])
+  it('lists the six recorded-data tabs in the documented order', () => {
+    expect(REPLAY_TABS).toEqual([
+      'overview', 'accounts', 'inspector', 'scheduled-work', 'evidence', 'map',
+    ])
     expect(REPLAY_TAB_LABELS['scheduled-work']).toBe('Scheduled work')
     expect(REPLAY_TAB_LABELS.evidence).toBe('Evidence')
+    expect(REPLAY_TAB_LABELS.map).toBe('Map')
+    expect(REPLAY_TABS.at(-1)).toBe('map')
   })
 
-  it('maps only the digits 1–5 to replay tabs', () => {
+  it('maps only the digits 1–6 to replay tabs', () => {
     expect(replayTabForKey('1')).toBe('overview')
     expect(replayTabForKey('5')).toBe('evidence')
-    expect(replayTabForKey('6')).toBeNull()
+    expect(replayTabForKey('6')).toBe('map')
     expect(replayTabForKey('7')).toBeNull()
     expect(replayTabForKey('0')).toBeNull()
   })
@@ -53,6 +57,11 @@ describe('parseReplayHash', () => {
     expect(parseReplayHash(replayHash(view), 13)).toEqual(view)
     expect(replayHash(view)).toBe('#tab=inspector&frame=9')
   })
+
+  it('restores the map tab from a hash', () => {
+    expect(parseReplayHash('#tab=map&frame=7', 13)).toEqual({ tab: 'map', frame: 7 })
+    expect(replayHash({ tab: 'map', frame: 2 })).toBe('#tab=map&frame=2')
+  })
 })
 
 describe('resolveReplayShortcut', () => {
@@ -62,8 +71,11 @@ describe('resolveReplayShortcut', () => {
   })
 
   it('ignores digits that belong to the live shell', () => {
-    expect(resolveReplayShortcut({ key: '6' })).toBeNull()
     expect(resolveReplayShortcut({ key: '7' })).toBeNull()
+  })
+
+  it('offers the map tab on digit 6', () => {
+    expect(resolveReplayShortcut({ key: '6' })).toBe('map')
   })
 
   it('ignores typing in a field and browser-modified keys', () => {
@@ -132,7 +144,8 @@ describe('resolveReplayAction', () => {
 
   it('keeps the digits as tab switches', () => {
     expect(resolveReplayAction({ key: '1', target: body })).toEqual({ kind: 'tab', tab: 'overview' })
-    expect(resolveReplayAction({ key: '6', target: body })).toBeNull()
+    expect(resolveReplayAction({ key: '6', target: body })).toEqual({ kind: 'tab', tab: 'map' })
+    expect(resolveReplayAction({ key: '7', target: body })).toBeNull()
   })
 
   it('ignores typing in a field and browser-modified keys', () => {
@@ -152,7 +165,7 @@ describe('resolveReplayAction', () => {
 
 describe('REPLAY_SHORTCUTS', () => {
   it('lists every key the replay viewer implements', () => {
-    for (const key of ['Space', 'period', 'comma', 'brackets', '1–5', 'frame']) {
+    for (const key of ['Space', 'period', 'comma', 'brackets', '1–6', 'frame']) {
       expect(REPLAY_SHORTCUTS).toContain(key)
     }
     expect(REPLAY_SHORTCUTS).not.toContain('1–7')

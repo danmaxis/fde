@@ -10,8 +10,13 @@
  * Only the fields this viewer actually reads are described here. The embedded
  * `world` is kept as opaque JSON (`unknown`) so a newer Rust `World` schema can
  * be exported without breaking the load; projections read the fields they need
- * and report what they cannot find as unknown.
+ * and report what they cannot find as unknown. The optional top-level `map`
+ * carries the same laboratory map shape as the live `scenario.map` and is
+ * parsed by the shared `tileWorld` parser; an absent (or explicit null) map is
+ * a replay with no recorded geometry, not an invalid one.
  */
+
+import { parseTileWorld, type TileWorld } from './tileWorld'
 
 export const SUPPORTED_SCHEMA_VERSION = 1
 export const SCRIPTED_MODE = 'scripted_replay' as const
@@ -68,6 +73,8 @@ export interface ReplayDocument {
   readonly quantityScale: number
   readonly source: ReplaySource
   readonly labels: ReplayLabels
+  /** The recorded laboratory map; undefined when this replay records none. */
+  readonly map?: TileWorld
   readonly frames: readonly Frame[]
 }
 
@@ -286,6 +293,18 @@ export function parseReplayDocument(raw: unknown): ParseResult {
     organizations: readLabelMap(labelsRaw.organizations, 'organizations', errors),
   }
 
+  // An absent or explicitly null map is a replay that records no geometry. A
+  // present map must parse completely: a partial map would be invented terrain.
+  let map: TileWorld | undefined
+  if (raw.map !== undefined && raw.map !== null) {
+    try {
+      map = parseTileWorld(raw.map)
+    } catch (cause) {
+      const detail = cause instanceof Error ? cause.message : String(cause)
+      errors.push(`map is malformed: ${detail}`)
+    }
+  }
+
   let frames: Frame[] = []
   if (!Array.isArray(raw.frames)) {
     errors.push('frames must be an array of recorded frames')
@@ -324,6 +343,7 @@ export function parseReplayDocument(raw: unknown): ParseResult {
         note,
       },
       labels,
+      map,
       frames,
     },
   }

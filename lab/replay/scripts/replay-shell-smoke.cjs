@@ -4,7 +4,8 @@
  * self-contained, read-only tab shell:
  *
  *   - every recorded-data tab renders (Overview, Accounts, Inspector, Scheduled
- *     work, Evidence);
+ *     work, Evidence, Map);
+ *   - the Map tab says no map is recorded, because the shipped export has none;
  *   - the active tab and frame round-trip through the URL hash;
  *   - the sticky timeline moves frames (and its tick readout follows);
  *   - no request other than GET is made, and only static assets are fetched;
@@ -30,6 +31,7 @@ const TABS = [
   { digit: '3', label: 'Inspector', slug: 'inspector' },
   { digit: '4', label: 'Scheduled work', slug: 'scheduled-work' },
   { digit: '5', label: 'Evidence', slug: 'evidence' },
+  { digit: '6', label: 'Map', slug: 'map' },
 ]
 const VIEWPORTS = [
   { name: '1440x900', width: 1440, height: 900 },
@@ -98,6 +100,7 @@ async function main() {
   if (!fs.existsSync(path.join(DIST, 'replay.json'))) throw new Error('dist/replay.json is missing; the viewer would report a load error')
   const replay = JSON.parse(fs.readFileSync(path.join(DIST, 'replay.json'), 'utf8'))
   assert.ok(Array.isArray(replay.frames) && replay.frames.length > 8, 'the exported replay must carry enough frames to move through')
+  assert.equal(replay.map, undefined, 'the shipped replay.json records no map; the Map tab must say so')
   fs.mkdirSync(OUT, { recursive: true })
 
   const requests = []
@@ -136,17 +139,26 @@ async function main() {
         `${entry.label} writes the tab and frame into the hash`)
     }
 
-    // The 1–5 shortcuts switch the replay tabs (and 6/7 stay live-only).
+    // The shipped export has no laboratory map, so the Map tab states the
+    // absence and draws no canvas instead of an empty quadrant.
+    assert.equal((await page.locator('[data-replay-map-status]').innerText()).trim(),
+      'no map recorded in this replay',
+      'the Map tab says no map is recorded')
+    assert.equal(await page.locator('.lab-map-canvas').count(), 0,
+      'the Map tab draws no canvas without a recorded map')
+
+    // The 1–6 shortcuts switch the replay tabs (and 7 stays live-only).
     await page.locator('body').click({ position: { x: 5, y: 5 } })
     await page.keyboard.press('2')
     await page.waitForFunction(() => location.hash === '#tab=accounts&frame=1')
     assert.equal(await page.locator('#panel-accounts').isVisible(), true, 'digit 2 opens Accounts')
-    for (const ignored of ['6', '7']) {
-      const before = await page.evaluate(() => location.hash)
-      await page.keyboard.press(ignored)
-      await delay(120)
-      assert.equal(await page.evaluate(() => location.hash), before, `digit ${ignored} is not a replay tab`)
-    }
+    const beforeIgnored = await page.evaluate(() => location.hash)
+    await page.keyboard.press('7')
+    await delay(120)
+    assert.equal(await page.evaluate(() => location.hash), beforeIgnored, 'digit 7 is not a replay tab')
+    await page.keyboard.press('6')
+    await page.waitForFunction(() => location.hash === '#tab=map&frame=1')
+    assert.equal(await page.locator('#panel-map').isVisible(), true, 'digit 6 opens Map')
     await page.keyboard.press('5')
     await page.waitForFunction(() => location.hash === '#tab=evidence&frame=1')
 
@@ -348,7 +360,7 @@ async function main() {
       tabs: TABS.map((entry) => entry.label),
       hash_round_trip: true,
       calendar: 'not recorded',
-      shortcuts: ['1', '2', '3', '4', '5'],
+      shortcuts: ['1', '2', '3', '4', '5', '6'],
       playback_shortcuts: [' ', '.', ',', '[', ']'],
       playback_frames: { start: deepFrame, played: deepFrame + 1, paused: pausedFrame,
         tick_step: backTarget + 1 },

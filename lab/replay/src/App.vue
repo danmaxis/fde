@@ -8,9 +8,11 @@ import InspectorPanel from './components/InspectorPanel.vue'
 import LoadError from './components/LoadError.vue'
 import LiveSimulation from './components/LiveSimulation.vue'
 import OverviewPanel from './components/OverviewPanel.vue'
+import ReplayMapTab from './components/ReplayMapTab.vue'
 import ReplayTabs from './components/ReplayTabs.vue'
 import ReplayTopBar from './components/ReplayTopBar.vue'
 import ScheduledWorkPanel from './components/ScheduledWorkPanel.vue'
+import type { MapSelection, SelectionIntent } from './model/mapSelection'
 import { parseReplayDocument, type ReplayDocument } from './model/replay'
 import {
   buildTrends,
@@ -47,6 +49,12 @@ const tab = ref<ReplayTab>(parseReplayHash(window.location.hash, 1).tab)
 const frameIndex = ref(0)
 const selectedAccountId = ref<number | null>(null)
 const selectedPersonId = ref<number | null>(null)
+/**
+ * The recorded map's tile selection is presentation state. It shares the person
+ * selection with the other replay panels, so the map and the inspector never
+ * disagree about who is selected.
+ */
+const selectedTile = ref<MapSelection['tile']>(null)
 /**
  * Recorded playback is owned here, not inside the timeline, so the space
  * shortcut and the Replay button drive exactly one timer. It only walks the
@@ -107,6 +115,7 @@ async function load(): Promise<void> {
     frameIndex.value = restored.frame - 1
     selectedAccountId.value = null
     selectedPersonId.value = null
+    selectedTile.value = null
     state.value = { kind: 'ready', document: parsed.document }
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error)
@@ -192,6 +201,22 @@ function selectTab(next: ReplayTab): void {
     const heading = window.document.getElementById(`panel-${next}-heading`)
     if (heading) heading.focus()
   })
+}
+
+/** Apply the map's presentation selection; it never carries a command. */
+function applyMapIntent(intent: SelectionIntent): void {
+  if (intent.kind === 'clear') {
+    selectedPersonId.value = null
+    selectedTile.value = null
+    return
+  }
+  if (intent.kind === 'select-person') {
+    selectedPersonId.value = intent.person
+    selectedTile.value = null
+    return
+  }
+  selectedPersonId.value = null
+  selectedTile.value = intent.tile
 }
 
 function onHashChange(): void {
@@ -351,6 +376,29 @@ onBeforeUnmount(() => {
         >
           <h1 id="panel-evidence-heading" tabindex="-1">Evidence</h1>
           <EvidencePanel :document="document" :frame="selection.frame" :evidence="evidence" />
+        </section>
+
+        <section
+          v-show="tab === 'map'"
+          id="panel-map"
+          role="tabpanel"
+          aria-labelledby="panel-map-heading"
+          class="panel-wrap"
+          tabindex="-1"
+        >
+          <h1 id="panel-map-heading" tabindex="-1">Map</h1>
+          <p class="panel-lead">
+            The recorded map shows the region terrain, facilities and spawn placements the
+            export carries. A replay records no local terrain, no local position after a move
+            and no motion between frames; the quadrant says so instead of inventing them.
+          </p>
+          <ReplayMapTab
+            :document="document"
+            :frame="selection.frame"
+            :selected-person="selectedPersonId"
+            :selected-tile="selectedTile"
+            @intent="applyMapIntent"
+          />
         </section>
       </main>
 
