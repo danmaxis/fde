@@ -77,7 +77,10 @@ describe('all-path drawing notice', () => {
   it('says every recorded path is drawn and the selected one keeps the thick line', async () => {
     const html = await render()
     expect(html).toContain('every person whose recorded path walks at least two tiles')
-    expect(html).toContain('the selected person keeps the thicker white line')
+    expect(html).toContain('the selected person keeps the thicker line in the selection colour')
+    expect(html).toContain('white on the dark theme, dark ink on the light theme')
+    expect(html).not.toContain('white line')
+    expect(html).not.toContain('A white ring')
   })
 })
 
