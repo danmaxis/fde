@@ -312,14 +312,13 @@ impl LabBackend for RuntimeBackend {
                         "Pause before stepping",
                     ));
                 }
-                let Self {
-                    runtime, metrics, ..
-                } = self;
-                runtime
-                    .step_n_atomic_observed(ticks, &mut |world| {
-                        metrics.push(MetricSample::from_world(world));
-                    })
+                let (_, samples) = self
+                    .runtime
+                    .step_n_atomic_sampled(ticks, MetricSample::from_world)
                     .map_err(runtime_error)?;
+                for sample in samples {
+                    self.metrics.push(sample);
+                }
             }
             Control::Command {
                 command_id,

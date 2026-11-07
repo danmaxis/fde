@@ -893,32 +893,32 @@ impl Runtime {
     /// inputs, outcomes, events and causal links. Diagnostics may retain actual
     /// attempted work. Running and speed controls are never changed.
     pub fn step_n_atomic(&mut self, count: u32) -> Result<Vec<StepResult>, RuntimeError> {
-        self.step_n_atomic_observed(count, &mut |_| {})
+        self.step_n_atomic_sampled(count, |_| ())
+            .map(|(results, _)| results)
     }
 
-    /// [`Runtime::step_n_atomic`] plus a read-only per-tick observer. The
-    /// observer is called once per tick with the post-tick `World`, in ascending
-    /// tick order, but only after the whole batch has committed: the batch is
-    /// all-or-nothing, so a rollback hands the caller no sample for state that
-    /// was discarded. The observer cannot mutate the runtime and its samples
-    /// never enter canonical state, saves, events, the input log or the hash.
-    pub fn step_n_atomic_observed(
+    /// [`Runtime::step_n_atomic`] plus a read-only per-tick sample. `sample` is
+    /// called once per tick with the post-tick `World`, in ascending tick order,
+    /// and its values are returned only when the whole batch commits: a rollback
+    /// returns the error and drops every value, so the caller never keeps a
+    /// sample of discarded state. Only the small sampled value is buffered, never
+    /// a copy of the World. Samples never enter canonical state, saves, events,
+    /// the input log or the hash.
+    pub fn step_n_atomic_sampled<T>(
         &mut self,
         count: u32,
-        observer: &mut impl FnMut(&World),
-    ) -> Result<Vec<StepResult>, RuntimeError> {
+        mut sample: impl FnMut(&World) -> T,
+    ) -> Result<(Vec<StepResult>, Vec<T>), RuntimeError> {
         if count == 0 || count > self.canonical.config.max_step_n {
             return Err(RuntimeError::LimitExceeded);
         }
         let before = self.canonical.clone();
-        let mut committed = Vec::with_capacity(count as usize);
+        let mut samples = Vec::with_capacity(count as usize);
         let mut results = Vec::with_capacity(count as usize);
         for _ in 0..count {
             match self.step() {
                 Ok(result) => {
-                    // Buffer the committed World; the observer runs only after
-                    // the last tick has committed.
-                    committed.push(self.canonical.world.clone());
+                    samples.push(sample(&self.canonical.world));
                     results.push(result);
                 }
                 Err(error) => {
@@ -933,7 +933,20 @@ impl Runtime {
                 }
             }
         }
-        for world in &committed {
+        Ok((results, samples))
+    }
+
+    /// [`Runtime::step_n_atomic`] plus a read-only per-tick observer, called
+    /// only after the whole batch has committed. It buffers a World copy per
+    /// tick; a host that needs only aggregates should prefer
+    /// [`Runtime::step_n_atomic_sampled`].
+    pub fn step_n_atomic_observed(
+        &mut self,
+        count: u32,
+        observer: &mut impl FnMut(&World),
+    ) -> Result<Vec<StepResult>, RuntimeError> {
+        let (results, worlds) = self.step_n_atomic_sampled(count, World::clone)?;
+        for world in &worlds {
             observer(world);
         }
         Ok(results)

@@ -98,3 +98,29 @@ fn pumping_one_tick_samples_it_only_when_the_runtime_advanced() {
     assert!(advanced.is_some());
     assert_eq!(seen, vec![1]);
 }
+
+#[test]
+fn a_sampled_batch_returns_one_small_value_per_committed_tick_and_none_on_rollback() {
+    let mut plain = laboratory(42011);
+    let mut sampled = laboratory(42011);
+
+    plain.step_n_atomic(4).unwrap();
+    let (results, ticks) = sampled
+        .step_n_atomic_sampled(4, |world| world.tick().get())
+        .unwrap();
+
+    assert_eq!(results.len(), 4);
+    assert_eq!(ticks, vec![1, 2, 3, 4]);
+    assert_eq!(plain.state_hash().unwrap(), sampled.state_hash().unwrap());
+    assert_eq!(events_json(&plain), events_json(&sampled));
+
+    let mut scenario = Scenario::laboratory(42011).unwrap();
+    scenario.config.max_ticks = 3;
+    let mut limited = Runtime::new(scenario).unwrap();
+    let before = limited.state_hash().unwrap();
+    let error = limited
+        .step_n_atomic_sampled(5, |world| world.tick().get())
+        .unwrap_err();
+    assert_eq!(error, RuntimeError::LimitExceeded);
+    assert_eq!(limited.state_hash().unwrap(), before);
+}
