@@ -290,7 +290,8 @@ replay.
 
 Errors: a non-numeric, zero, negative, fractional or oversized id is
 `400 INVALID_REGION_ID`; an id outside the world map is `404 REGION_NOT_FOUND`;
-a backend that exposes no local geometry (no laboratory map) is
+a backend that exposes no local geometry (no laboratory map), or a map whose
+declared quadrant exceeds 65536 tiles (`MAX_LOCAL_TILES`), is
 `501 LOCAL_MAP_UNAVAILABLE`. None mutates state. The snapshot and the map tab
 keep the uniform region paint while the read is loading, when it fails, or when
 there is no server (a scripted replay), and show an explicit "local terrain not
