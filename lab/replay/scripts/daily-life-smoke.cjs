@@ -63,8 +63,13 @@ async function main() {
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } })
     const errors = []
     const posts = []
+    const metricReads = []
     page.on('pageerror', (error) => errors.push(String(error)))
     page.on('request', (request) => { if (request.method() === 'POST') posts.push(request.url()) })
+    // Registered before the first snapshot so every metric read is counted.
+    page.on('request', (request) => {
+      if (new URL(request.url()).pathname === '/api/v1/metrics') metricReads.push(request.method())
+    })
     await page.goto(`${origin}/?mode=live`)
     // The activity panel lives on the People tab; the reset fields on Debug.
     await openTab(page, 'People')
@@ -102,10 +107,6 @@ async function main() {
     // D3: the Overview trends read the server's retained per-tick series, never a
     // series the browser accumulated, and a tick outside retention is named.
     const mutationsBeforeOverview = posts.length
-    const metricReads = []
-    page.on('request', (request) => {
-      if (new URL(request.url()).pathname === '/api/v1/metrics') metricReads.push(request.method())
-    })
     await openTab(page, 'Overview')
     const trends = page.locator('#panel-overview .trends')
     await trends.first().waitFor()
