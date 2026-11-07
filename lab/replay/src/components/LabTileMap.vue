@@ -48,6 +48,7 @@ import {
   type CameraState,
   type MapFocus,
 } from '../model/mapKeyboard'
+import { pathStrokes } from '../model/localPaths'
 import { placedPeople, regionalPeople, terrains, type TileWorld } from '../model/tileWorld'
 import type {
   LocalFetcher,
@@ -361,6 +362,9 @@ function mapPalette() {
     markerDead: tokenColour('--map-marker-dead'),
     markerStroke: tokenColour('--map-marker-stroke'),
     selection: tokenColour('--map-selection'),
+    // Unselected derived paths: a muted hue the categorical terrain palette
+    // does not use, so a thin 45% line stays legible on every terrain.
+    path: tokenColour('--map-path'),
     // Keyboard focus is presentation, not data: a theme token keeps it legible
     // in both schemes and distinct from the white selection ring.
     focus: tokenColour('--amber-300'),
@@ -551,6 +555,9 @@ onMounted(async () => {
       private viewKey = ''
       private hits: { id: number; x: number; y: number }[] = []
       private geometryKey = ''
+      /** Path strokes actually painted in the last frame, for the read-only geometry. */
+      private pathsDrawn = 0
+      private pathsSelected: number | null = null
       /** Pointer press that may become a pan; a short one stays a click. */
       private drag: { x: number; y: number; scrollX: number; scrollY: number; panning: boolean } | null = null
       create() {
@@ -725,6 +732,9 @@ onMounted(async () => {
           game: { width: this.scale.width, height: this.scale.height },
           zoom: camera.zoom,
           focus: focus.value,
+          // Read-only projection of the path strokes actually painted, so a
+          // browser smoke can assert all paths are drawn without reading pixels.
+          paths: { drawn: this.pathsDrawn, selected: this.pathsSelected },
           local,
           positions: positionsView,
         })
@@ -734,6 +744,8 @@ onMounted(async () => {
       }
       override update() { this.publishGeometry() }
       paint() {
+        this.pathsDrawn = 0
+        this.pathsSelected = null
         if (disposed || !validRegion.value) return
         this.tweens.killAll()
         this.tilemap?.destroy()
@@ -773,24 +785,27 @@ onMounted(async () => {
           this.add.rectangle(x, y, 12, 12, colors.facility).setStrokeStyle(2, colors.facilityStroke)
           if (mode.value === 'quadrant') this.add.text(x + 8, y - 8, facility.kind, { fontSize: '11px', color: colors.labelInk, backgroundColor: colors.labelGround })
         }
-        // The selected person's recorded presentation path stays visible while
-        // the marker interpolates it. This is a drawing of the same derived
-        // path, never a separate projection or a decision input.
-        const selectedId = props.selection.person
-        if (mode.value === 'quadrant' && selectedId !== null) {
-          const selected = people.value.find((person) =>
-            Number(person.id) === selectedId) as (typeof people.value[number] & {
-              path?: readonly (readonly [number, number])[]
-            }) | undefined
-          const walk = selected?.path
-          if (walk !== undefined && walk.length >= 2) {
-            const line = this.add.graphics()
-            line.lineStyle(3, colors.selection, 0.7)
-            line.strokePoints(walk.map(([tileX, tileY]) => new Phaser.Geom.Point(
-              tileX * TILE_SIZE + TILE_SIZE / 2,
-              tileY * TILE_SIZE + TILE_SIZE / 2,
-            )), false, false)
-          }
+        // Every person whose derived path walks at least two tiles is drawn,
+        // not only the selected one, so the quadrant shows the traffic that the
+        // markers move through. The helper orders by person id and moves the
+        // selected stroke last, so its thicker style sits on top. This is a
+        // drawing of the same derived path, never a decision input.
+        const strokes = mode.value === 'quadrant'
+          ? pathStrokes(people.value, region.value, props.selection.person)
+          : []
+        this.pathsDrawn = strokes.length
+        this.pathsSelected = strokes.find((stroke) => stroke.selected)?.person ?? null
+        for (const stroke of strokes) {
+          const line = this.add.graphics()
+          line.lineStyle(
+            stroke.selected ? 3 : 2,
+            stroke.selected ? colors.selection : colors.path,
+            stroke.selected ? 0.7 : 0.45,
+          )
+          line.strokePoints(stroke.points.map(([tileX, tileY]) => new Phaser.Geom.Point(
+            tileX * TILE_SIZE + TILE_SIZE / 2,
+            tileY * TILE_SIZE + TILE_SIZE / 2,
+          )), false, false)
         }
         for (const person of mode.value === 'world' ? knownPeople.value : people.value) {
           if (mode.value === 'quadrant' && person.region !== region.value) continue
@@ -952,7 +967,7 @@ onMounted(async () => {
       tabindex="0" aria-describedby="tile-map-keyboard-hint"
       aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Enter Space n p Escape"
       @keydown="onMapKeydown"></div>
-    <p>Terrain: plain · forest · mountain · river · rural · urban; a walkable river tile is a ford or bridge. Markers: I independent, D detained, X dead; membership colors retain separate status labels. In a quadrant only the selected person carries an ID label; the inspector lists everyone recorded at the region. A white ring marks the selected person and a white outline marks the selected tile; an amber outline marks the keyboard focus cursor. None depends on color alone.</p>
+    <p>Terrain: plain · forest · mountain · river · rural · urban; a walkable river tile is a ford or bridge. Markers: I independent, D detained, X dead; membership colors retain separate status labels. In a quadrant only the selected person carries an ID label; the inspector lists everyone recorded at the region. In a quadrant every person whose recorded path walks at least two tiles is drawn as a thin tinted line, and the selected person keeps the thicker white line; width and colour both separate them. A white ring marks the selected person and a white outline marks the selected tile; an amber outline marks the keyboard focus cursor. None depends on color alone.</p>
     <p>Activities update at logical locations; map markers move when a journey is confirmed. Generated names are display labels; original names and IDs remain in the recorded state.</p>
   </section>
 </template>
