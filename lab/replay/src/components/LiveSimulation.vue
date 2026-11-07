@@ -49,6 +49,13 @@ import {
 import { clampStep, parseStepText } from '../model/playback'
 import { mergeEvents, type EventQuery } from '../model/eventTimelineHistory'
 import { CursorHistory } from '../model/tickCursorHistory'
+import {
+  METRIC_WINDOW_TICKS,
+  initialMetricRead,
+  metricWindow,
+  readMetrics,
+  type MetricReadState,
+} from '../model/metrics'
 
 const revision = ref(0)
 let mounted = true
@@ -193,6 +200,31 @@ const cursorCounts = computed(() => tabCursorCounts(
   mergedEvents.value,
   cursorTick.value,
 ))
+
+/**
+ * The Overview trends read the server's retained aggregate ring, never a series
+ * the browser accumulated. A whole-tick advance or a new instance re-reads; a
+ * stale answer from an earlier request is dropped instead of overwriting a newer
+ * window.
+ */
+const metricRead = shallowRef<MetricReadState>(initialMetricRead())
+let metricGeneration = 0
+async function refreshMetrics(): Promise<void> {
+  const snapshot = view.value.snapshot
+  if (snapshot === null) return
+  const generation = ++metricGeneration
+  metricRead.value = { status: 'loading', page: metricRead.value.page, error: null }
+  const state = await readMetrics(
+    (query) => client.metrics(query),
+    { ...metricWindow(snapshot.tick, METRIC_WINDOW_TICKS), series: ['population', 'independents', 'active_crises', 'leaderless_institutions', 'needs'] },
+  )
+  if (!mounted || generation !== metricGeneration) return
+  metricRead.value = state
+}
+watch(
+  [() => view.value.snapshot?.instance_id, () => view.value.snapshot?.tick],
+  () => { void refreshMetrics() },
+)
 
 function syncHash(): void {
   const next = viewHash({ tab: tab.value, person: selection.value.person,
@@ -410,7 +442,8 @@ onUnmounted(() => {
           </p>
           <OverviewTab :world="view.snapshot.world" :events="view.snapshot.events"
             :quantity-scale="CANONICAL_QUANTITY_SCALE" :snapshot="view.snapshot"
-            :commands="hostCommands" :cursor-tick="cursorTick" @select-tick="cursorTick = $event" />
+            :commands="hostCommands" :cursor-tick="cursorTick" :metrics="metricRead"
+            @select-tick="cursorTick = $event" />
         </section>
 
         <section v-show="tab === 'map'" id="panel-map" role="tabpanel"

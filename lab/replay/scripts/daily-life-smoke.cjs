@@ -63,8 +63,13 @@ async function main() {
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } })
     const errors = []
     const posts = []
+    const metricReads = []
     page.on('pageerror', (error) => errors.push(String(error)))
     page.on('request', (request) => { if (request.method() === 'POST') posts.push(request.url()) })
+    // Registered before the first snapshot so every metric read is counted.
+    page.on('request', (request) => {
+      if (new URL(request.url()).pathname === '/api/v1/metrics') metricReads.push(request.method())
+    })
     await page.goto(`${origin}/?mode=live`)
     // The activity panel lives on the People tab; the reset fields on Debug.
     await openTab(page, 'People')
@@ -98,6 +103,28 @@ async function main() {
     ], { encoding: 'utf8', timeout: 120000, maxBuffer: 32 * 1024 * 1024 })
     assert.equal(cli.status, 0, cli.stderr || String(cli.error || 'CLI failed'))
     assert.equal(JSON.parse(cli.stdout).state_hash, stepped.state_hash, 'daily-life CLI/server canonical hash parity')
+
+    // D3: the Overview trends read the server's retained per-tick series, never a
+    // series the browser accumulated, and a tick outside retention is named.
+    const mutationsBeforeOverview = posts.length
+    await openTab(page, 'Overview')
+    const trends = page.locator('#panel-overview .trends')
+    await trends.first().waitFor()
+    await eventually(() => trends.innerText(), (text) => text.toLowerCase().includes('population per tick'), 'server metric trends')
+    // The series starts at the first committed tick, so tick 0 is not retained.
+    await eventually(() => page.locator('[data-role="overview-retention"]').innerText(),
+      (text) => text.startsWith('Tick 0 is outside the server'), 'tick 0 outside retention')
+    const hits = page.locator('#panel-overview .trends .spark__hit')
+    await hits.last().hover()
+    const tooltip = page.locator('#panel-overview .trends [data-role="spark-tooltip"]').first()
+    await eventually(() => tooltip.innerText(),
+      (text) => text.includes('tick 24 · Day 2 · 00:00'), 'per-point tooltip with tick and clock')
+    assert.ok(metricReads.length > 0, 'the Overview reads /api/v1/metrics')
+    assert.ok(metricReads.every((method) => method === 'GET'), 'metric reads are GET-only')
+    assert.equal(posts.length, mutationsBeforeOverview, 'reading the metric series is read-only')
+
+    // The activity panel lives on the People tab; return to it for its paging.
+    await openTab(page, 'People')
     const beforeNavigation = (await state()).state_hash
     const mutationCount = posts.length
     await activity.getByRole('button', { name: 'Next page', exact: true }).click()
@@ -110,7 +137,9 @@ async function main() {
     assert.deepEqual(errors, [])
     console.log(JSON.stringify({ status: 'PASS', kind, tick: 24, population: 30,
       completed: receipts.length, by_kind: byKind, activity_pagination: true,
-      cli_hash_equal: true, navigation_mutations: posts.length - mutationCount, page_errors: errors }))
+      cli_hash_equal: true, navigation_mutations: posts.length - mutationCount,
+      metric_reads: metricReads.length, overview_retention: true, spark_tooltip: true,
+      page_errors: errors }))
   } catch (error) {
     console.error(stderr)
     throw error

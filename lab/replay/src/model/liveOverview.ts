@@ -52,7 +52,7 @@ export interface OverviewTiles {
 }
 
 /** Case stages that are finished; anything else recorded as a stage is active. */
-const CLOSED_STAGES = new Set(['closed', 'dismissed', 'resolved'])
+const CLOSED_STAGES = new Set(['closed', 'dismissed', 'resolved', 'archived', 'finalized'])
 
 function tile(key: string, label: string, value: number | null, hint: string): Tile {
   return { key, label, value, state: value === null ? 'unknown' : value === 0 ? 'zero' : 'known', hint }
@@ -108,7 +108,12 @@ function countLeaderless(world: Record<string, unknown>): number | null {
     let holds = false
     for (const office of officeList) {
       if (!isRecord(office)) continue
-      const assignments = Array.isArray(office.assignments) ? office.assignments : []
+      // The World records titular and acting assignments; `assignments` is a
+      // legacy projection name kept readable, never a second source of truth.
+      const assignments = ['titular', 'acting', 'assignments'].flatMap((field) => {
+        const value = office[field]
+        return Array.isArray(value) ? value : isRecord(value) ? Object.values(value) : []
+      })
       if (assignments.some((assignment) => isRecord(assignment) && (assignment.end === null || assignment.end === undefined))) {
         holds = true
         break

@@ -1,6 +1,6 @@
 //! Concrete adapter over the validated synchronous runtime, not a UI model.
 
-use crate::{BackendError, BackendSnapshot, Control, LabBackend};
+use crate::{BackendError, BackendSnapshot, Control, LabBackend, MetricRing, MetricSample};
 use fde_environment::laboratory::LabWorld;
 use fde_profiler::ProfilerConfig;
 use fde_runtime::{
@@ -17,6 +17,9 @@ pub struct RuntimeBackend {
     runtime: Runtime,
     laboratory_map: Option<LabWorld>,
     imported_map: bool,
+    /// Bounded, non-canonical ring of per-tick aggregates (D3). It is sampled
+    /// after every committed tick only; a reset clears it.
+    metrics: MetricRing,
 }
 
 /// Stable public scenario identity. The standard identities are unchanged.
@@ -122,6 +125,7 @@ impl RuntimeBackend {
             runtime,
             laboratory_map,
             imported_map: false,
+            metrics: MetricRing::default(),
         })
     }
 
@@ -308,7 +312,14 @@ impl LabBackend for RuntimeBackend {
                         "Pause before stepping",
                     ));
                 }
-                self.runtime.step_n_atomic(ticks).map_err(runtime_error)?;
+                let Self {
+                    runtime, metrics, ..
+                } = self;
+                runtime
+                    .step_n_atomic_observed(ticks, &mut |world| {
+                        metrics.push(MetricSample::from_world(world));
+                    })
+                    .map_err(runtime_error)?;
             }
             Control::Command {
                 command_id,
@@ -380,6 +391,9 @@ impl LabBackend for RuntimeBackend {
                     } else {
                         None
                     };
+                    // A reset starts a new epoch: the series it recorded for the
+                    // previous one is cleared, never carried across.
+                    self.metrics.clear();
                     return Ok(());
                 }
                 self.runtime
@@ -458,6 +472,8 @@ impl LabBackend for RuntimeBackend {
                         .map_err(runtime_error)?;
                 }
                 self.laboratory_map = map;
+                // Same elapsed time, new epoch: the retained series restarts.
+                self.metrics.clear();
             }
             Control::Speed { ticks_per_second } => {
                 if !(1..=20).contains(&ticks_per_second) {
@@ -478,8 +494,13 @@ impl LabBackend for RuntimeBackend {
         Ok(())
     }
     fn pump(&mut self) -> Result<bool, BackendError> {
-        self.runtime
-            .pump_tick()
+        let Self {
+            runtime, metrics, ..
+        } = self;
+        runtime
+            .pump_tick_observed(&mut |world| {
+                metrics.push(MetricSample::from_world(world));
+            })
             .map(|result| result.is_some())
             .map_err(runtime_error)
     }
@@ -489,6 +510,13 @@ impl LabBackend for RuntimeBackend {
         Some(crate::EventLog {
             tick: self.runtime.world().tick().get(),
             events: self.runtime.events(),
+        })
+    }
+    /// Read-only export of the bounded per-tick aggregate ring (D3).
+    fn metric_log(&self) -> Option<crate::MetricLog<'_>> {
+        Some(crate::MetricLog {
+            tick: self.runtime.world().tick().get(),
+            samples: self.metrics.samples(),
         })
     }
 }
