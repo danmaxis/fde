@@ -14,6 +14,8 @@ import {
   type HistoryResult,
 } from './eventTimelineHistory'
 import { metricsQueryString, parseMetricPage, type MetricPage, type MetricQuery } from './metrics'
+import { localMapPage, type LocalMapPage } from './localMap'
+import type { TileWorld } from './tileWorld'
 
 export type Action = 'start' | 'pause' | 'step' | 'reset' | 'speed' | 'profiler' | 'profiler/reset'
 type Endpoint = Action | 'command' | 'tuning'
@@ -308,6 +310,24 @@ export class LiveClient {
       return { ok: false, error: error instanceof Error ? error.message : String(error) }
     }
     return this.history(`/api/v1/metrics${suffix}`, parseMetricPage, 'Metrics')
+  }
+
+  /**
+   * Read one region's derived local tile grid. This is a GET and never a
+   * control: it does not gate controls, is never retried, and a failure is
+   * returned to the caller instead of replacing the snapshot error. The grid is
+   * validated against the recorded map document, so another region's response
+   * cannot paint.
+   */
+  async localMap(region: number, map: TileWorld): Promise<HistoryResult<LocalMapPage>> {
+    if (!boundedInteger(region, 1, map.cells.length)) {
+      return { ok: false, error: `Region must be an integer in 1–${map.cells.length}` }
+    }
+    return this.history(
+      `/api/v1/lab/regions/${region}/local`,
+      (raw) => localMapPage(raw, map),
+      'Local map',
+    )
   }
 
   private async history<T>(

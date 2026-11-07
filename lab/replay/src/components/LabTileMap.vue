@@ -49,6 +49,12 @@ import {
   type MapFocus,
 } from '../model/mapKeyboard'
 import { placedPeople, regionalPeople, terrains, type TileWorld } from '../model/tileWorld'
+import type {
+  LocalFetcher,
+  LocalMap,
+  LocalTerrainState,
+  LocalTerrainStatus,
+} from '../model/localMap'
 
 const props = defineProps<{
   map: TileWorld
@@ -56,12 +62,29 @@ const props = defineProps<{
   selection: MapSelection
   /** Region the shell asked the map to show, or null when there is no focus. */
   focusRegion: number | null
+  /**
+   * Read-only on-demand local grid. Absent means this view has no server (a
+   * replay): the quadrant keeps the uniform paint and says so, never inventing
+   * a local terrain.
+   */
+  loadLocal?: LocalFetcher
 }>()
-const emit = defineEmits<{ intent: [SelectionIntent] }>()
+const emit = defineEmits<{ intent: [SelectionIntent], local: [state: LocalTerrainState] }>()
 const container = ref<HTMLDivElement>()
 const mode = ref<'world' | 'quadrant'>('world')
 const region = ref(1)
 const error = ref<string | null>(null)
+/**
+ * The on-demand local grid for the visible quadrant. `null` while loading or
+ * after a failure keeps the uniform paint; only a fully validated grid replaces
+ * it, and the note below says why when it does not.
+ */
+const localMap = ref<LocalMap | null>(null)
+const localStatus = ref<LocalTerrainStatus>('idle')
+const localError = ref<string | null>(null)
+const localCache = new Map<number, LocalMap>()
+let localGeneration = 0
+let mounted = false
 /** Arrow keys pan the camera until the visible toggle (or Shift) says otherwise. */
 const arrowMode = ref<ArrowMode>('pan')
 /** Keyboard focus cursor: a tile or a person marker, never the shared selection. */
@@ -72,6 +95,73 @@ const people = computed(() => placedPeople(props.map, props.world))
 const knownPeople = computed(() => regionalPeople(props.map, props.world))
 const totalPeople = computed(() => isRecord(props.world.people) ? Object.keys(props.world.people).length : undefined)
 const validRegion = computed(() => Number.isSafeInteger(region.value) && region.value >= 1 && region.value <= props.map.cells.length)
+/**
+ * Why the quadrant is still uniform. It is visible text, never a silent
+ * fallback: replay has no route, loading is an explicit wait and a failure names
+ * its cause. A loaded grid has no note.
+ */
+const localNote = computed<string | null>(() => {
+  if (mode.value !== 'quadrant') return null
+  if (!props.loadLocal) return 'local terrain not recorded in this replay'
+  if (localStatus.value === 'loaded') return null
+  if (localStatus.value === 'error') {
+    return `local terrain not loaded: ${localError.value ?? 'the read failed'}`
+  }
+  if (localStatus.value === 'loading') return 'local terrain not loaded yet (loading)'
+  return 'local terrain not loaded'
+})
+
+function publishLocal(): void {
+  emit('local', {
+    region: region.value,
+    status: localStatus.value,
+    localMap: localMap.value,
+    message: localNote.value,
+  })
+}
+
+/** Read one region's grid once per mounted map; a failed read keeps the uniform paint. */
+async function ensureLocal(target: number): Promise<void> {
+  if (!mounted) return
+  if (!Number.isSafeInteger(target) || target < 1 || target > props.map.cells.length) return
+  const fetcher = props.loadLocal
+  if (fetcher === undefined) {
+    localMap.value = null
+    localStatus.value = 'unavailable'
+    localError.value = null
+    publishLocal()
+    return
+  }
+  const cached = localCache.get(target)
+  if (cached !== undefined) {
+    localMap.value = cached
+    localStatus.value = 'loaded'
+    localError.value = null
+    publishLocal()
+    return
+  }
+  const generation = ++localGeneration
+  localMap.value = null
+  localStatus.value = 'loading'
+  localError.value = null
+  publishLocal()
+  const result = await fetcher(target)
+  if (!mounted || generation !== localGeneration || region.value !== target) return
+  if (result.ok && result.value.localMap.region === target) {
+    localCache.set(target, result.value.localMap)
+    localMap.value = result.value.localMap
+    localStatus.value = 'loaded'
+    localError.value = null
+  } else {
+    localMap.value = null
+    localStatus.value = 'error'
+    localError.value = result.ok
+      ? `the response records region ${result.value.localMap.region}, not ${target}`
+      : result.error
+  }
+  publishLocal()
+}
+
 const selectedPersonRegion = computed(() => focusRegionForPerson(props.map, props.world, props.selection.person))
 const selectedPersonName = computed(() => {
   const id = props.selection.person
@@ -132,12 +222,15 @@ const TERRAIN_TOKENS = [
   '--map-terrain-plain', '--map-terrain-forest', '--map-terrain-mountain',
   '--map-terrain-river', '--map-terrain-rural', '--map-terrain-urban',
 ] as const
+/** A walkable river tile (ford or bridge) is a separate, visible swatch. */
+const FORD_INDEX = terrains.length
 
 function mapPalette() {
   return {
     ground: tokenText('--map-ground'),
     grid: tokenText('--map-tile-grid'),
     terrains: TERRAIN_TOKENS.map((name) => tokenColour(name)),
+    ford: tokenColour('--map-terrain-ford'),
     facility: tokenColour('--map-facility'),
     facilityStroke: tokenColour('--map-facility-stroke'),
     labelInk: tokenText('--map-label-ink'),
@@ -284,11 +377,29 @@ watch(() => props.focusRegion, (next) => {
 }, { immediate: true })
 watch(() => [props.map, props.world, props.selection, mode.value, region.value], () => repaint?.())
 watch(focus, () => { repaint?.(); followView?.() })
+// A region or view change is a new read (or a cache hit) and a new published
+// state; the quadrant repaints only when a validated grid arrives.
+watch([mode, region], () => {
+  if (mode.value === 'quadrant') void ensureLocal(region.value)
+  else publishLocal()
+})
+watch(() => props.map, () => {
+  localCache.clear()
+  localGeneration++
+  localMap.value = null
+  localStatus.value = 'idle'
+  localError.value = null
+  if (mode.value === 'quadrant') void ensureLocal(region.value)
+  else publishLocal()
+})
+watch([localMap, localStatus], () => repaint?.())
 // A region or view change can leave a focus cursor in another view: re-announce
 // what it now points at instead of keeping a stale sentence.
 watch([mode, region], () => { if (focus.value !== null) announceFocus() })
 onUnmounted(() => {
   disposed = true
+  mounted = false
+  localGeneration++
   detachScroll?.()
   game?.destroy(true)
   repaint = undefined
@@ -297,6 +408,8 @@ onUnmounted(() => {
   followView = undefined
 })
 onMounted(async () => {
+  mounted = true
+  if (mode.value === 'quadrant') void ensureLocal(region.value)
   try {
     const Phaser = (await import('phaser')).default
     if (disposed || !container.value) return
@@ -309,10 +422,11 @@ onMounted(async () => {
       /** Pointer press that may become a pan; a short one stays a click. */
       private drag: { x: number; y: number; scrollX: number; scrollY: number; panning: boolean } | null = null
       create() {
-        const texture = this.textures.createCanvas('lab-terrain', 16 * colors.terrains.length, 16)
+        const swatches = [...colors.terrains, colors.ford]
+        const texture = this.textures.createCanvas('lab-terrain', 16 * swatches.length, 16)
         if (!texture) throw new Error('Cannot create laboratory tile palette')
         const context = texture.getContext()
-        colors.terrains.forEach((color, index) => {
+        swatches.forEach((color, index) => {
           context.fillStyle = `#${color.toString(16).padStart(6, '0')}`
           context.fillRect(index * 16, 0, 16, 16)
           context.strokeStyle = colors.grid
@@ -434,6 +548,24 @@ onMounted(async () => {
         if (disposed || !container.value) return
         const camera = this.cameras.main
         const view = camera.worldView
+        // Read-only projection of what the quadrant actually painted, so a
+        // browser test can assert mixed local terrain without reading pixels.
+        const activeLocal = mode.value === 'quadrant' &&
+          localMap.value !== null && localMap.value.region === region.value
+          ? localMap.value
+          : null
+        const local = {
+          status: localStatus.value,
+          region: activeLocal?.region ?? null,
+          distinct_terrains: activeLocal === null
+            ? 0
+            : new Set(activeLocal.tiles.map((index) => activeLocal.legend[index])).size,
+          crossings: activeLocal === null
+            ? 0
+            : activeLocal.walkable.filter((walkable, index) =>
+              walkable && activeLocal.legend[activeLocal.tiles[index]!] === 'river').length,
+          places: activeLocal?.places.length ?? 0,
+        }
         const geometry = JSON.stringify({
           mode: mode.value, region: region.value, tileSize: TILE_SIZE,
           worldView: { x: view.x, y: view.y, width: view.width, height: view.height },
@@ -441,6 +573,7 @@ onMounted(async () => {
           game: { width: this.scale.width, height: this.scale.height },
           zoom: camera.zoom,
           focus: focus.value,
+          local,
         })
         if (geometry === this.geometryKey) return
         this.geometryKey = geometry
@@ -454,8 +587,22 @@ onMounted(async () => {
         this.hits = []
         const width = mode.value === 'world' ? props.map.width : props.map.quadrant_size
         const height = mode.value === 'world' ? props.map.height : props.map.quadrant_size
-        const data = Array.from({ length: height }, (_, y) => Array.from({ length: width }, (_, x) =>
-          terrains.indexOf(mode.value === 'world' ? props.map.cells[y * width + x]! : props.map.cells[region.value - 1]!)))
+        // Only a grid validated for this exact region replaces the uniform
+        // paint; a loading or failed read keeps rendering the region terrain.
+        const activeLocal = mode.value === 'quadrant' &&
+          localMap.value !== null && localMap.value.region === region.value
+          ? localMap.value
+          : null
+        const data = Array.from({ length: height }, (_, y) => Array.from({ length: width }, (_, x) => {
+          if (mode.value === 'world') return terrains.indexOf(props.map.cells[y * width + x]!)
+          if (activeLocal !== null) {
+            const index = y * activeLocal.width + x
+            const terrain = activeLocal.legend[activeLocal.tiles[index]!]!
+            const crossing = terrain === 'river' && activeLocal.walkable[index] === true
+            return crossing ? FORD_INDEX : terrains.indexOf(terrain)
+          }
+          return terrains.indexOf(props.map.cells[region.value - 1]!)
+        }))
         this.tilemap = this.make.tilemap({ data, tileWidth: TILE_SIZE, tileHeight: TILE_SIZE })
         const tileset = this.tilemap.addTilesetImage('lab-terrain', 'lab-terrain', TILE_SIZE, TILE_SIZE, 0, 0, 0)
         if (!tileset) throw new Error('Cannot construct laboratory tileset')
@@ -598,13 +745,14 @@ onMounted(async () => {
     </p>
     <p class="map-focus" aria-live="polite" aria-atomic="true" data-map-focus-status>{{ focusStatus }}</p>
     <p class="map-status" role="status">{{ selectionText }}</p>
+    <p v-if="localNote !== null" class="map-local-note" role="status" data-local-map-status>{{ localNote }}</p>
     <p v-if="error" role="alert">Map renderer unavailable: {{ error }}</p>
     <div ref="container" class="lab-map-canvas" role="img"
       :aria-label="`${mode} tile map, region ${region}. ${FOCUS_DESCRIPTION}`"
       tabindex="0" aria-describedby="tile-map-keyboard-hint"
       aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Enter Space n p Escape"
       @keydown="onMapKeydown"></div>
-    <p>Terrain: plain · forest · mountain · river · rural · urban. Markers: I independent, D detained, X dead; membership colors retain separate status labels. In a quadrant only the selected person carries an ID label; the inspector lists everyone recorded at the region. A white ring marks the selected person and a white outline marks the selected tile; an amber outline marks the keyboard focus cursor. None depends on color alone.</p>
+    <p>Terrain: plain · forest · mountain · river · rural · urban; a walkable river tile is a ford or bridge. Markers: I independent, D detained, X dead; membership colors retain separate status labels. In a quadrant only the selected person carries an ID label; the inspector lists everyone recorded at the region. A white ring marks the selected person and a white outline marks the selected tile; an amber outline marks the keyboard focus cursor. None depends on color alone.</p>
     <p>Activities update at logical locations; map markers move when a journey is confirmed. Generated names are display labels; original names and IDs remain in the recorded state.</p>
   </section>
 </template>
@@ -617,4 +765,5 @@ onMounted(async () => {
 .map-hint, .map-status, .map-focus { font-size: 0.78rem; color: var(--ink-muted); }
 .map-status { color: var(--ink-soft); }
 .map-focus { color: var(--amber-300); }
+.map-local-note { font-size: 0.78rem; color: var(--state-unknown); }
 </style>

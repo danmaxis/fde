@@ -2,14 +2,28 @@
 /**
  * Tile inspector: the recorded facts for one region or local tile.
  *
- * Everything here comes from the map document or the snapshot. Local terrain
- * is not recorded by the document, so it is shown as unknown instead of being
- * guessed from the region terrain or a neighbouring tile.
+ * Region terrain comes from the map document. A local tile's terrain,
+ * walkability, traversal cost and place come only from a validated on-demand
+ * local grid; while it is loading, failed or absent (replay) the tile says so
+ * and nothing is inferred from the region terrain or a neighbour.
  */
+import { computed } from 'vue'
+
 import StateChip from './StateChip.vue'
+import { localTileAt, type LocalTerrainState } from '../model/localMap'
 import type { TileInspectorView } from '../model/mapSelection'
 
-defineProps<{ view: TileInspectorView }>()
+const props = defineProps<{ view: TileInspectorView, local?: LocalTerrainState | null }>()
+
+const localTile = computed(() => {
+  const view = props.view
+  if (view.kind !== 'tile' || view.x === null || view.y === null) return null
+  const local = props.local
+  if (local === null || local === undefined || local.status !== 'loaded' || local.localMap === null ||
+    local.localMap.region !== view.region) return null
+  return localTileAt(local.localMap, view.x, view.y)
+})
+const localMessage = computed(() => props.local?.message ?? 'local terrain not loaded')
 
 function terrainLabel(terrain: string): string {
   return terrain.length > 0 ? terrain[0]!.toUpperCase() + terrain.slice(1) : terrain
@@ -50,15 +64,38 @@ function terrainLabel(terrain: string): string {
       </div>
       <div>
         <dt>Terrain (local tile)</dt>
-        <dd>
-          <span class="mono">not recorded</span>
+        <dd v-if="view.x === null || view.y === null">
+          <span class="mono">not applicable (region-level selection)</span>
+        </dd>
+        <dd v-else-if="localTile !== null">
+          <span class="mono">{{ terrainLabel(localTile.terrain) }}{{ localTile.crossing ? ' (ford or bridge)' : '' }}</span>
+        </dd>
+        <dd v-else>
+          <span class="mono">not loaded</span>
           <StateChip state="unknown" />
         </dd>
       </div>
+      <div v-if="localTile !== null">
+        <dt>Walkable</dt>
+        <dd class="mono">{{ localTile.walkable ? 'yes' : 'no (river water)' }}</dd>
+      </div>
+      <div v-if="localTile !== null">
+        <dt>Traversal cost</dt>
+        <dd class="mono">{{ localTile.walkable ? localTile.traversalCost : 'not walkable' }}</dd>
+      </div>
+      <div v-if="localTile !== null">
+        <dt>Place</dt>
+        <dd v-if="localTile.place !== null" class="mono">{{ localTile.place.kind }} · {{ localTile.place.id }}</dd>
+        <dd v-else class="mono">none on this tile</dd>
+      </div>
     </dl>
-    <p class="tile-inspector__hint">
-      The map document records one terrain per region. A local tile inherits no recorded
-      terrain of its own, and nothing is inferred from colour or adjacency.
+    <p v-if="view.x !== null && view.y !== null && localTile === null" class="tile-inspector__hint" role="status">
+      {{ localMessage }}. This tile’s local terrain is unknown; nothing is inferred from the
+      region terrain or a neighbour.
+    </p>
+    <p v-else-if="localTile !== null" class="tile-inspector__hint">
+      Local terrain is a presentation projection of the validated world map. The traversal
+      cost comes from the versioned local cost table and is not a canonical route input.
     </p>
 
     <section class="tile-inspector__group" aria-labelledby="tile-facilities-heading">
