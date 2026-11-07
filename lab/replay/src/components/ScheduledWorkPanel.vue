@@ -12,7 +12,7 @@
 import { computed, ref } from 'vue'
 
 import { labelCase, quantityText } from '../format'
-import { filterAtCursor, hiddenUnknownText, isAtCursor } from '../model/tickCursor'
+import { cursorGroupEmptyText, filterAtCursor, hiddenUnknownText, isAtCursor } from '../model/tickCursor'
 import CursorTick from './CursorTick.vue'
 import {
   readScheduledWork,
@@ -309,8 +309,9 @@ function reasonState(reason: BlockedReasonView): string {
         </li>
         </template>
       </ul>
-      <p v-if="filterActive && receiptFilter.rows.length === 0" class="empty" role="status">
-        No production receipt is recorded at tick {{ cursorTick }}; the filter hides the other ticks.
+      <p v-if="filterActive && receiptFilter.rows.length === 0"
+        :class="cursorNotice ? 'unknown-note' : 'empty'" role="status">
+        {{ cursorGroupEmptyText('production receipt', cursorTick, cursorNotice) }}
         {{ view.receipts.length }} recorded in total.
       </p>
       </template>
@@ -581,9 +582,10 @@ function reasonState(reason: BlockedReasonView): string {
         </li>
         </template>
       </ul>
-      <p v-if="filterActive && eventFilter.rows.length === 0" class="empty" role="status">
-        No scheduled-work event is recorded at tick {{ cursorTick }}; the filter hides the other
-        ticks. {{ view.events.length }} recorded in total.
+      <p v-if="filterActive && eventFilter.rows.length === 0"
+        :class="cursorNotice ? 'unknown-note' : 'empty'" role="status">
+        {{ cursorGroupEmptyText('scheduled-work event', cursorTick, cursorNotice) }}
+        {{ view.events.length }} recorded in total.
       </p>
       </template>
       <div v-if="externalSelection" class="json-block external" role="status">

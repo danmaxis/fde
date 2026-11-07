@@ -142,6 +142,24 @@ export function cursorCountText(
 }
 
 /**
+ * The per-group line under a list the cursor filter emptied. Inside the
+ * returned window an empty list is a known "recorded none"; when the cursor
+ * predates the window the snapshot cannot know, so the line says the group is
+ * unknown, not empty, exactly like the tab-level notice.
+ */
+export function cursorGroupEmptyText(
+  subject: string,
+  cursor: number | null,
+  notice: string | null | undefined,
+): string {
+  const tick = cursor === null ? 'unknown' : String(cursor)
+  if (notice !== null && notice !== undefined) {
+    return `The ${subject} at tick ${tick} is unknown, not none: the tick is older than the returned event window, so an empty list here is not evidence of absence.`
+  }
+  return `No ${subject} at tick ${tick}; the filter hides the other ticks.`
+}
+
+/**
  * The selected person's recorded events at the cursor, from the snapshot's
  * event window. The window carries no per-person history, so this never
  * reconstructs a person's state at an earlier tick.

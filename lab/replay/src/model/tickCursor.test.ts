@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import {
   countAtCursor,
   cursorCountText,
+  cursorGroupEmptyText,
   cursorWindowNotice,
   filterAtCursor,
   filterRecordsAtCursor,
@@ -301,5 +302,27 @@ describe('filtering records at the cursor', () => {
     expect(hiddenUnknownText(3)).toBe('3 records with unknown tick hidden')
     expect(hiddenUnknownText(1)).toBe('1 record with unknown tick hidden')
     expect(hiddenUnknownText(0)).toBe('0 records with unknown tick hidden')
+  })
+})
+
+/**
+ * The per-group line under a filtered list. The snapshot returns a bounded
+ * event window, so "no record at T" is only knowable inside it; when the cursor
+ * predates the window the group is unknown, not empty.
+ */
+describe('the per-group empty line at the cursor', () => {
+  it('keeps the known-none wording while the cursor is inside the window', () => {
+    expect(cursorGroupEmptyText('membership record', 5, null))
+      .toBe('No membership record at tick 5; the filter hides the other ticks.')
+  })
+
+  it('says the group is unknown, not none, when the cursor predates the window', () => {
+    const notice = 'Tick 2 is older than the returned event window (oldest 5)'
+    const text = cursorGroupEmptyText('membership record', 2, notice)
+    expect(text).toContain('unknown, not none')
+    expect(text).toContain('older than the returned event window')
+    // The unknown line never claims the group recorded no record at that tick.
+    expect(text).not.toMatch(/^No /)
+    expect(text).not.toContain('No membership record at tick 2')
   })
 })
