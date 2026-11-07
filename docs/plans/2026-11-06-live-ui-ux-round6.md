@@ -58,3 +58,21 @@ known zero are distinct. `EventsTab.vue` already words this correctly.
 - In `smoke:shell`, under the existing forced history-read failure, add a step that
   asserts one per-group line says "unknown, not none" and none says "No … record at
   tick".
+
+## Result (2026-11-06)
+
+The `ux-group-cursor` work is merged.
+- **Helper:** a new `cursorGroupEmptyText` in `tickCursor.ts`.
+- **Panels:** 15 per-group lines now use it: 10 in Institutions, 3 in Economy and 2 in
+  Scheduled work.
+  - Outside the window they read "… is unknown, not none" with the `unknown-note`
+    class.
+  - Inside the window they keep the known-none meaning.
+- **Tests:** two helper tests and three SSR panel tests. The `smoke:shell` step runs
+  under the forced history-read failure and asserts no "No … at tick" line remains.
+- **No changes to:** existing assertions, `crates/`, or the protocol.
+- **Worker run:** `npm test` gave 57 files, 730 passed. Typecheck, build and all seven
+  smokes pass, with `smoke:shell` run 3×.
+- **Report:** `docs/handoffs/2026-11-06-worker-ux-group-cursor.md`.
+- **Known gap:** under the failed read, only the Economy line is exercised live. The
+  other panels are covered by SSR tests.
