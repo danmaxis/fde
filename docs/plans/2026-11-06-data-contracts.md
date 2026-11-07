@@ -209,3 +209,97 @@ Verification on `g07-integration` at `c7fd10f`:
 Open item: live trend sparklines (`Sparkline.vue`) have no per-point tooltip, so the clock
 appears only in `TrendChart` and the Overview section. That is better handled together
 with D3.
+
+## Wave 2 detail (user decisions 2026-11-06)
+
+The user chose:
+- a **per-tick observer**, so that a +N step leaves no gaps;
+- **the preset mechanism plus drafted variants**, which are labelled laboratory drafts for
+  the user to review.
+
+### D3. Metric series (`data-metrics`)
+
+**Runtime (`crates/fde-runtime/src/lib.rs`).**
+- Add a read-only, non-canonical per-tick observer to the step path, for example
+  `step_n_atomic_observed(ticks, &mut impl FnMut(&World))` or an equivalent that the
+  existing `step_n_atomic` and `pump` delegate to.
+- It is called once after each committed tick with the post-tick `World`.
+- It cannot mutate anything and is not part of the hash or snapshot.
+- If an atomic step rolls back, the samples buffered for that step are discarded. The
+  observer receives them only after the step commits.
+- Test: the state hash, events and input log are byte-identical with and without the
+  observer over the same ticks, including a rolled-back step.
+
+**Server (`crates/fde-server`).**
+- `RuntimeBackend` samples every committed tick into a bounded ring (constant
+  `MAX_METRIC_SAMPLES`, for example 4096). Reset clears it.
+- Each sample holds `tick` and integer aggregates computed only from the canonical
+  `World`:
+  - population and independents;
+  - available and total stock per resource, summed over accounts;
+  - per-need `sum` and `count`, as integers with no floats, so the UI divides;
+  - any crisis or leaderless-institution counts the `World` actually records. Anything
+    it does not record is omitted and listed as a gap.
+- **`GET /api/v1/metrics?from_tick&to_tick&series=`** is read-only, with the same
+  origin and host rules. Its response is `{schema_version, instance_id, state_version,
+  tick, retained: {from_tick, to_tick}, samples}`. A request outside retention gets an
+  explicit `retained` range, not zeros.
+- Document it in `docs/g07-live-protocol.md`, in a "Metric series" section.
+
+**UI.**
+- The Overview trends read `/api/v1/metrics` and stop accumulating series in the
+  browser.
+- `Sparkline.vue` gains per-point tooltips with tick and "Day D · HH:00" from the
+  calendar, plus a text or table alternative. This closes the wave 1 open item.
+- A tick outside retention is shown as "not retained", never as 0.
+
+### D4. Tuning presets (`data-presets`)
+
+**Runtime (`crates/fde-runtime/src/tuning.rs`).**
+- `TuningMetadata` gains `presets: Vec<TuningPreset>`.
+- Each preset has `{ id, version, title, description, origin, changes }`, where:
+  - `origin` is `"built-in"` or `"laboratory-draft"`;
+  - `changes` is an ordered map from parameter name to value.
+- Validation, tested first:
+  - IDs are unique;
+  - every change names an existing parameter and stays within `min..=max`;
+  - applying all changes to the defaults gives a valid `NeedConfig`;
+  - invariants are never configurable.
+- Ship one `"built-in"` **Defaults** preset (the current default values) and two or three
+  `"laboratory-draft"` variants with a stated intent. Examples are "Slow needs" (lower
+  base decay) and "Demanding work" (non-zero activity decay for working). The drafts may
+  use non-zero `needs.activity_decay` values within the ranges. Every value carries a
+  one-line rationale in the report for the user's review.
+- There is no new mutation path.
+
+**UI (tuning tab, `lab/replay`).**
+- A preset picker shows each preset's title, origin chip ("Laboratory draft" is visibly
+  labelled) and description.
+- Choosing a preset builds the existing audited tuning revision (`revision` = current
+  + 1, `changes` = the preset's values that differ from the current values) and shows the
+  pending diff. The user confirms to queue it through the existing tuning route.
+- No preset is applied without confirmation, and the existing grid keeps working.
+- Document the presets in `docs/g07-live-protocol.md`, under the tuning section.
+
+### Wave 2 file ownership
+
+- **D3 owns**:
+  - `crates/fde-runtime/src/lib.rs` (the step and observer path only) and a new
+    `crates/fde-runtime/tests/observer.rs`;
+  - `crates/fde-server/src/lib.rs` (the route), `runtime_backend.rs` (sampling only), a
+    new `crates/fde-server/src/metrics.rs` and `crates/fde-server/tests/metrics.rs`;
+  - the "Metric series" section of the protocol doc;
+  - in `lab/replay`: `liveClient.ts` (a `metrics()` GET), `liveOverview*.ts`,
+    `OverviewTab.vue`, `Sparkline.vue`, `TrendChart.vue`, `charts.ts`, a new
+    `src/model/metrics*.ts` and `scripts/daily-life-smoke.cjs`.
+- **D4 owns**:
+  - `crates/fde-runtime/src/tuning.rs`;
+  - `crates/fde-server/tests/tuning.rs`, which may gain tests only;
+  - the tuning section of the protocol doc;
+  - in `lab/replay`: `TuningTab.vue`, `TuningPanel.vue`, `tuning*.ts`, `tuningGrid*.ts`,
+    a new `src/model/tuningPresets*.ts` and `scripts/connected-laboratory-smoke.cjs`
+    (steps only).
+- **Shared:** `LiveSimulation.vue`, with minimal prop wiring by each. The coordinator
+  resolves conflicts.
+
+Both workers keep state hashes, replay golden tests and existing assertions unchanged.
