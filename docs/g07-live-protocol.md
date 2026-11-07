@@ -244,6 +244,7 @@ answer per `(instance_id, epoch, region)`; the derivation itself is pure.
   "tiles":[0,0,1,"…"],"walkable":[true,true,false,"…"],
   "traversal_cost":[1,1,2,"…"],
   "places":[{"id":"market","kind":"market","x":16,"y":16}],
+  "gathering":{"x":16,"y":16},
   "cost_table_version":1}}
 ```
 
@@ -257,6 +258,7 @@ answer per `(instance_id, epoch, region)`; the derivation itself is pure.
 | `walkable` | One boolean per tile, same order. |
 | `traversal_cost` | One cost per tile; `0` only where `walkable` is false. |
 | `places` | The facilities the world map declares in this region, sorted by id. |
+| `gathering` | The region's social gathering spot as `{x, y}`, or `null` when the region has no walkable tile. |
 | `cost_table_version` | Version of the accepted cost table below. |
 
 The accepted cost table is versioned with local schema 1:
@@ -287,6 +289,20 @@ A Tiled map (`seed: null`) has no generator seed, so it uses a fixed documented
 seed derived from the region id: `splitmix64(0x74696c65642d7631, region, 0)`.
 The same map and seed therefore rebuild the same grid on every call and in every
 replay.
+
+The `gathering` spot is generated from the same inputs: the walkable tile
+nearest the integer centroid `(Σx / n, Σy / n)` of the region's `places`, or the
+region centre `(width / 2, height / 2)` when it declares none, ties broken by
+`(y, x)`. It is `null` only when the region has no walkable tile. Social
+activities anchor there (see "Local positions").
+
+The server keeps a non-canonical per-region cache of derived grids for the local
+route and for position sampling. It is safe because generation is a pure
+function: a cache hit is identical to a regeneration, and the cache is cleared
+whenever the metric and position rings are cleared (reset, map import, or an
+authored world replacing the previous geometry). The cache never enters
+canonical state, the state hash, a snapshot or a replay document, and it changes
+no answer, only how often the same grid is derived.
 
 Errors: a non-numeric, zero, negative, fractional or oversized id is
 `400 INVALID_REGION_ID`; an id outside the world map is `404 REGION_NOT_FOUND`;
@@ -332,11 +348,18 @@ Anchor rule (a pure function of the person's canonical state, the region's
 |---|---|
 | `KnownAt` + `work` | The region's first declared facility by id, `place:<kind>`. |
 | `KnownAt` + `eat`/`purchase_food` | The first declared `market`, `place:market`. |
-| `KnownAt` + `rest`/`comfort`/`wellbeing`/`seek_safety`/idle | `home`: the spawn tile in the person's spawn region, otherwise a stable `rest` tile hashed from the person id over the region's walkable tiles. |
-| `KnownAt` + `socialize`/`share_information` | A stable `gathering` tile hashed from the person id. |
+| `KnownAt` + `rest`/`comfort`/`wellbeing`/`seek_safety`/idle, `relations.residence` = this region | `home`: the spawn tile when the person's spawn is in this region, otherwise a stable home tile hashed from the person id over the region's walkable tiles. |
+| `KnownAt` + `rest`/`comfort`/`wellbeing`/`seek_safety`/idle, `relations.residence` recorded as another region | A stable `rest` tile hashed from the person id; a visit never claims a home. |
+| `KnownAt` + `rest`/`comfort`/`wellbeing`/`seek_safety`/idle, no residence record | The previous rule: `home` on the spawn tile in the person's spawn region, otherwise the hashed `rest` tile. |
+| `KnownAt` + `socialize`/`share_information` | The map's `gathering` spot, labelled `gathering`. |
 | `InTransit` with a recorded journey | The region the journey path implies at `(duration - remaining) * (path.len() - 1) / duration`; the tile is on the edge facing the next (departure) or previous (arrival) region, labelled `edge`. |
 | `InTransit` without a recorded journey | `in_transit_unknown`; no marker. |
 | `Unknown` | `unknown`; no marker. |
+
+The caller passes the canonical `relations.residence` in as an explicit input;
+the environment addon never reads canonical state itself. The laboratory
+fixtures record each person's declared start region as their residence, and a
+host-declared space is the authority for that start region.
 
 When several people share a preferred tile, they are spread over the nearest
 free walkable tiles in stable person-id order, with BFS rings tied by `(y, x)`.
