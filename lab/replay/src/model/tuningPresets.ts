@@ -105,3 +105,17 @@ export function presetDrafts(
   }
   return drafts
 }
+
+/**
+ * True when the current drafts are exactly what this preset would produce. Used
+ * only to mark the picked preset; it never triggers a submission.
+ */
+export function presetMatchesDrafts(
+  tuning: TuningMetadata | undefined,
+  preset: TuningPreset,
+  drafts: Readonly<Record<string, string>>,
+): boolean {
+  const target = presetDrafts(tuning, preset)
+  const names = Object.keys(target)
+  return names.length > 0 && names.every((name) => drafts[name] === target[name])
+}

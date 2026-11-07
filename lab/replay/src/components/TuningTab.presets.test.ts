@@ -66,6 +66,13 @@ describe('TuningTab presets', () => {
     expect(html).toMatch(/<button[^>]*disabled[^>]*>\s*Queue tuning revision 3/)
   })
 
+  it('marks the built-in defaults as the current choice without queueing it', async () => {
+    const html = await render()
+    expect(html).toMatch(/data-preset="defaults"[^>]*data-selected="true"/)
+    expect(html).not.toMatch(/data-preset="demanding-work"[^>]*data-selected="true"/)
+    expect(html).toMatch(/aria-pressed="true"[^>]*>\s*Defaults/)
+  })
+
   it('keeps the existing grid when an older snapshot records no presets', async () => {
     const html = await render(tuning)
     expect(html).not.toContain('Laboratory draft')

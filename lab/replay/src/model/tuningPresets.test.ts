@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { TuningMetadata, TuningParameter } from './live'
-import { presetDrafts, presetOriginLabel, readTuningPresets } from './tuningPresets'
+import { presetDrafts, presetMatchesDrafts, presetOriginLabel, readTuningPresets } from './tuningPresets'
 import { readTuningDiff } from './tuningGrid'
 
 /**
@@ -124,5 +124,18 @@ describe('presetDrafts', () => {
     if (!diff.ok) return
     expect(diff.entries).toEqual([])
     expect(diff.changed).toBe(false)
+  })
+
+  it('marks only the preset whose target exactly equals the drafts', () => {
+    const presets = readTuningPresets(withPresets([defaults, demanding]))
+    const defaultsPreset = presets.find((preset) => preset.id === 'defaults')
+    const draft = presets.find((preset) => preset.id === 'demanding-work')
+    if (defaultsPreset === undefined || draft === undefined) throw new Error('expected both presets')
+    const defaultsDrafts = presetDrafts(metadata, defaultsPreset)
+    const draftDrafts = presetDrafts(metadata, draft)
+    expect(presetMatchesDrafts(metadata, defaultsPreset, defaultsDrafts)).toBe(true)
+    expect(presetMatchesDrafts(metadata, draft, defaultsDrafts)).toBe(false)
+    expect(presetMatchesDrafts(metadata, draft, draftDrafts)).toBe(true)
+    expect(presetMatchesDrafts(metadata, defaultsPreset, draftDrafts)).toBe(false)
   })
 })

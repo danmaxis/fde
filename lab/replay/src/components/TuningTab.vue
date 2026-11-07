@@ -14,7 +14,7 @@ import {
   readTuningDiff,
   tuningGridChanged,
 } from '../model/tuningGrid'
-import { presetDrafts, presetOriginLabel, readTuningPresets as readPresets, type TuningPreset } from '../model/tuningPresets'
+import { presetDrafts, presetMatchesDrafts, presetOriginLabel, readTuningPresets as readPresets, type TuningPreset } from '../model/tuningPresets'
 
 const props = defineProps<{
   canControl: boolean
@@ -63,6 +63,11 @@ function applyPreset(preset: TuningPreset): void {
   drafts.value = presetDrafts(props.tuning, preset)
 }
 
+/** Presentation only: marks the preset whose target exactly equals the drafts. */
+function presetSelected(preset: TuningPreset): boolean {
+  return presetMatchesDrafts(props.tuning, preset, drafts.value)
+}
+
 function submit(): void {
   localError.value = null
   const current = diff.value
@@ -100,9 +105,11 @@ function submit(): void {
           confirm it by queueing the audited revision; selecting a preset never applies anything.
         </p>
         <ul class="presets__list" role="list">
-          <li v-for="preset in presets" :key="preset.id" class="preset" :data-preset="preset.id">
+          <li v-for="preset in presets" :key="preset.id" class="preset" :data-preset="preset.id"
+            :data-selected="presetSelected(preset)">
             <div class="preset__head">
-              <button type="button" :disabled="!canControl" @click="applyPreset(preset)">
+              <button type="button" :disabled="!canControl" :aria-pressed="presetSelected(preset)"
+                @click="applyPreset(preset)">
                 {{ preset.title }}
               </button>
               <span class="preset__origin" :data-origin="preset.origin ?? 'unrecorded'">
@@ -251,6 +258,8 @@ h3 { font-size: 0.76rem; letter-spacing: 0.06em; text-transform: uppercase; colo
   grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); }
 .preset { display: grid; gap: 0.2rem; padding: 0.4rem; border: 1px solid var(--line-soft);
   border-radius: var(--radius-sm); min-width: 0; }
+.preset[data-selected='true'] { border-color: var(--teal-400);
+  background: color-mix(in srgb, var(--teal-300) 10%, transparent); }
 .preset__head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
 .preset__origin { font-size: 0.64rem; letter-spacing: 0.04em; text-transform: uppercase;
   padding: 0.05rem 0.35rem; border: 1px solid var(--line); border-radius: 999px;
