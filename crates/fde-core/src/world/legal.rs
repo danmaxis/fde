@@ -72,7 +72,7 @@ pub(super) fn status_phase_marker(
 struct StatusEvent {
     input_id: String,
     changed: bool,
-    #[serde(default, deserialize_with = "super::explicit_group_ids")]
+    #[serde(default, deserialize_with = "super::wire::explicit")]
     existing_internal_group_ids: Option<BTreeSet<u64>>,
     /// World split receipts already recorded before this observation. Absent
     /// in legacy snapshots, which predate splits and therefore read as zero.

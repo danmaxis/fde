@@ -46,7 +46,7 @@ struct RulesSnapshotWire {
     actors: std::collections::BTreeMap<fde_types::PersonId, ActorBinding>,
     bindings: Vec<ActionBinding>,
     lifecycle_policy: LifecyclePolicy,
-    #[serde(default, deserialize_with = "super::explicit_group_ids")]
+    #[serde(default, deserialize_with = "super::wire::explicit")]
     existing_internal_group_ids: Option<std::collections::BTreeSet<u64>>,
     #[serde(default)]
     operations: OperationalConfig,
@@ -58,11 +58,11 @@ struct RulesSnapshotWire {
 
 pub(super) fn deserialize_rules_history<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> Result<Vec<super::GroupWitnessWire<RulesSnapshot>>, D::Error> {
+) -> Result<Vec<super::wire::GroupWitnessWire<RulesSnapshot>>, D::Error> {
     let records = Vec::<RulesSnapshotWire>::deserialize(deserializer)?;
     Ok(records
         .into_iter()
-        .map(|record| super::GroupWitnessWire {
+        .map(|record| super::wire::GroupWitnessWire {
             existing_internal_group_ids: record.existing_internal_group_ids,
             state: RulesSnapshot {
                 revision: record.revision,
