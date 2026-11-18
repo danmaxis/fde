@@ -8,7 +8,7 @@ use fde_types::{LocationId, PersonId, Quantity, ResourceId, Tick};
 use serde::{Deserialize, Serialize};
 
 use super::{World, WorldError};
-use crate::economy::{AccountId, AccountOwner, LedgerId, LedgerMovement};
+use crate::economy::{AccountId, AccountOwner, CargoStatus, LedgerId, LedgerMovement};
 use crate::people::{LegalStatus, LifeState};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -230,6 +230,14 @@ impl MovementStore {
             .copied()
             .unwrap_or(CurrentPosition::Unknown)
     }
+
+    pub(super) fn journey(&self, id: u64) -> Result<&TravelJourney, WorldError> {
+        self.journeys.get(&id).ok_or(WorldError::InvalidMovement)
+    }
+
+    pub(super) fn relocation(&self, input_id: &str) -> Option<&RelocationObservation> {
+        self.relocations.get(input_id).map(|record| &record.input)
+    }
 }
 
 impl World {
@@ -258,6 +266,14 @@ impl World {
         }
         self.validate()?;
         Ok(self)
+    }
+
+    pub(super) fn movement_authority(&self, actor: PersonId) -> MovementAuthority {
+        self.movement.authority(actor)
+    }
+
+    pub(super) fn movement_position(&self, actor: PersonId) -> CurrentPosition {
+        self.movement.position(actor)
     }
 
     pub(super) fn has_native_travel_request(&self, actor: PersonId) -> bool {
@@ -494,6 +510,7 @@ impl World {
                     input_id: observation.input_id.clone(),
                 },
             });
+            self.settle_journey_cargo(journey_id, CargoStatus::Stranded)?;
         }
         self.movement.native_requests.remove(&observation.subject);
         self.movement
@@ -541,7 +558,7 @@ impl World {
         self.transaction(|candidate| candidate.start_travel_inner(actor, route_id, Some(account)))
     }
 
-    fn start_travel_inner(
+    pub(super) fn start_travel_inner(
         &mut self,
         actor: PersonId,
         route_id: &str,
@@ -778,6 +795,7 @@ impl World {
             position: CurrentPosition::KnownAt(journey.to),
             cause: PositionEventKind::JourneyArrived { journey_id },
         });
+        self.settle_journey_cargo(journey_id, CargoStatus::Credited)?;
         Ok(TravelOutcome::Arrived {
             journey_id,
             at: self.tick,
@@ -809,6 +827,7 @@ impl World {
                     input_id: input_id.to_owned(),
                 },
             });
+            self.settle_journey_cargo(journey_id, CargoStatus::Inaccessible)?;
         }
         self.movement.native_requests.remove(&actor);
         Ok(())

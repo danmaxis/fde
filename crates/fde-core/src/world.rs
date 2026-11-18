@@ -40,7 +40,9 @@ mod runtime;
 mod services;
 mod social;
 mod split;
+mod travel_cargo;
 mod wire;
+pub use crate::economy::{CargoLine, CargoStatus, CarriedCargo};
 use actions::PendingAction;
 pub use actions::{
     ActionBinding, ActionOutcome, ActionTransition, ActorBinding, BoundActionResult,
@@ -98,6 +100,8 @@ pub use split::{
     DowngradeGroup, FormationEvidence, OrganizationSplitRequest, SplitDenial, SplitHoldings,
     SplitOutcome, SplitReceipt,
 };
+pub(crate) use travel_cargo::CargoWitness;
+pub use travel_cargo::TravelCargoRequest;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum WorldError {
@@ -326,6 +330,7 @@ impl World {
         self.validate_departures()?;
         self.validate_cases()?;
         self.validate_movement()?;
+        self.validate_travel_cargo()?;
         self.validate_lifecycle()?;
         self.validate_internal_groups()?;
         self.validate_splits()?;

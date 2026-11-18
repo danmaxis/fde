@@ -456,6 +456,47 @@ pub struct ContractEvent {
     pub kind: ContractEventKind,
     pub cause: String,
 }
+/// One line of a personal travel purse.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CargoLine {
+    pub resource: ResourceId,
+    pub quantity: Quantity,
+}
+
+/// Where a departed travel purse physically is. Departed stock never returns
+/// to the origin's `available` bucket.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CargoStatus {
+    /// Carried on an active or paused journey: `in_transit` on the origin.
+    InTransit,
+    /// The journey was interrupted by a relocation: still `in_transit`.
+    Stranded,
+    /// The carrier was detained or died: `inaccessible` on the origin.
+    Inaccessible,
+    /// Confirmed arrival: `available` on the destination account.
+    Credited,
+    /// Recorded relocation evidence placed it at another actor-owned account.
+    Recovered {
+        account: AccountId,
+        evidence: String,
+    },
+}
+
+/// A travel purse carried by one person on one journey. The World validates
+/// every link to the journey; the Economy accounts for its buckets.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CarriedCargo {
+    pub id: u64,
+    pub actor: PersonId,
+    pub journey: u64,
+    pub origin: AccountId,
+    pub destination: AccountId,
+    pub lines: Vec<CargoLine>,
+    pub departed_at: Tick,
+    pub status: CargoStatus,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct Economy {
     pub schema_version: u32,
@@ -473,6 +514,10 @@ pub struct Economy {
     pub capacity_pools: BTreeMap<CapacityPoolId, CapacityPool>,
     pub ledger: Vec<LedgerEntry>,
     pub ownership_history: BTreeMap<AccountId, Vec<OwnershipEvent>>,
+    /// Personal travel purses. Omitted when empty so earlier saves keep their
+    /// exact bytes; mutated only through `world::travel_cargo`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub travel_cargo: BTreeMap<u64, CarriedCargo>,
     next_account: u64,
     next_reservation: u64,
     next_shipment: u64,
@@ -529,6 +574,8 @@ struct EconomyWire {
     capacity_pools: BTreeMap<CapacityPoolId, CapacityPool>,
     ledger: Vec<LedgerEntry>,
     ownership_history: BTreeMap<AccountId, Vec<OwnershipEvent>>,
+    #[serde(default)]
+    travel_cargo: BTreeMap<u64, CarriedCargo>,
     next_account: u64,
     next_reservation: u64,
     next_shipment: u64,
@@ -565,6 +612,7 @@ impl<'de> Deserialize<'de> for Economy {
             capacity_pools: w.capacity_pools,
             ledger: w.ledger,
             ownership_history: w.ownership_history,
+            travel_cargo: w.travel_cargo,
             next_account: w.next_account,
             next_reservation: w.next_reservation,
             next_shipment: w.next_shipment,
@@ -647,6 +695,7 @@ impl Economy {
             capacity_pools: BTreeMap::new(),
             ledger: vec![],
             ownership_history: BTreeMap::new(),
+            travel_cargo: BTreeMap::new(),
             next_account: 1,
             next_reservation: 1,
             next_shipment: 1,
@@ -1331,8 +1380,11 @@ impl Economy {
                 "initialization" | "production" | "import" => LedgerMovement::Source,
                 "consume" | "settlement" | "loss" => LedgerMovement::Sink,
                 "reserve" | "release" | "dispatch" | "shipment_cancel" | "access_block"
-                | "access_restore" => LedgerMovement::BucketMovement,
-                "transfer" | "reserved_transfer" | "arrival" => LedgerMovement::Transfer,
+                | "access_restore" | "cargo_depart" | "cargo_retain" => {
+                    LedgerMovement::BucketMovement
+                }
+                "transfer" | "reserved_transfer" | "arrival" | "cargo_arrival"
+                | "cargo_recovery" => LedgerMovement::Transfer,
                 _ => return Err(EconomyError::InvalidLedger),
             };
             if expected != e.movement {
@@ -1384,6 +1436,48 @@ impl Economy {
                         .ok_or(EconomyError::Overflow)?
                 }
                 LedgerMovement::BucketMovement => {}
+            }
+        }
+        let mut retained = BTreeMap::<(AccountId, ResourceId), i64>::new();
+        for (id, carried) in &self.travel_cargo {
+            if *id != carried.id
+                || *id == 0
+                || carried.origin == carried.destination
+                || !self.accounts.contains_key(&carried.origin)
+                || !self.accounts.contains_key(&carried.destination)
+                || carried.lines.is_empty()
+                || carried
+                    .lines
+                    .windows(2)
+                    .any(|pair| pair[0].resource >= pair[1].resource)
+                || carried
+                    .lines
+                    .iter()
+                    .any(|line| line.quantity <= Quantity::ZERO)
+            {
+                return Err(EconomyError::InvalidState);
+            }
+            let bucket = match &carried.status {
+                CargoStatus::InTransit | CargoStatus::Stranded => &mut cargo,
+                CargoStatus::Inaccessible => &mut retained,
+                CargoStatus::Recovered { account, evidence } => {
+                    if !self.accounts.contains_key(account) || evidence.trim().is_empty() {
+                        return Err(EconomyError::InvalidState);
+                    }
+                    continue;
+                }
+                CargoStatus::Credited => continue,
+            };
+            for line in &carried.lines {
+                let x = bucket.entry((carried.origin, line.resource)).or_default();
+                *x = x
+                    .checked_add(line.quantity.scaled())
+                    .ok_or(EconomyError::Overflow)?;
+            }
+        }
+        for ((a, r), q) in &retained {
+            if self.balance(*a, *r).inaccessible.scaled() < *q {
+                return Err(EconomyError::InvalidState);
             }
         }
         for ((a, r), q) in &held {
@@ -1563,6 +1657,117 @@ impl Economy {
                 }
             }
         }
+        Ok(())
+    }
+    /// Move a new purse from `available` into `in_transit` on its origin.
+    /// Staged: the caller's World transaction validates the candidate.
+    pub(crate) fn cargo_depart(
+        &mut self,
+        _witness: &crate::world::CargoWitness,
+        carried: CarriedCargo,
+        t: Tick,
+    ) -> Result<(), EconomyError> {
+        if carried.status != CargoStatus::InTransit || self.travel_cargo.contains_key(&carried.id) {
+            return Err(EconomyError::DuplicateId);
+        }
+        let cause = format!("travel_cargo:{}", carried.id);
+        for line in &carried.lines {
+            self.check_resource(line.resource, line.quantity)?;
+            let b = self.balance(carried.origin, line.resource);
+            let available = b
+                .available
+                .checked_sub(line.quantity)
+                .ok_or(EconomyError::InsufficientAvailable)?;
+            let in_transit = b
+                .in_transit
+                .checked_add(line.quantity)
+                .ok_or(EconomyError::Overflow)?;
+            let b = self.balance_mut(carried.origin, line.resource)?;
+            b.available = available;
+            b.in_transit = in_transit;
+            self.entry(
+                t,
+                line.resource,
+                line.quantity,
+                Some(carried.origin),
+                Some(carried.origin),
+                &cause,
+                "cargo_depart",
+            )?;
+        }
+        self.travel_cargo.insert(carried.id, carried);
+        Ok(())
+    }
+
+    /// Apply one physical transition to a departed purse. Only
+    /// `InTransit -> {Credited, Stranded, Inaccessible}` and
+    /// `Stranded -> Recovered` exist; nothing returns stock to the origin.
+    pub(crate) fn cargo_settle(
+        &mut self,
+        _witness: &crate::world::CargoWitness,
+        id: u64,
+        next: CargoStatus,
+        t: Tick,
+    ) -> Result<(), EconomyError> {
+        let carried = self
+            .travel_cargo
+            .get(&id)
+            .cloned()
+            .ok_or(EconomyError::InvalidState)?;
+        let cause = format!("travel_cargo:{id}");
+        let (target, operation) = match (&carried.status, &next) {
+            (CargoStatus::InTransit, CargoStatus::Stranded) => (None, None),
+            (CargoStatus::InTransit, CargoStatus::Inaccessible) => (None, Some("cargo_retain")),
+            (CargoStatus::InTransit, CargoStatus::Credited) => {
+                (Some(carried.destination), Some("cargo_arrival"))
+            }
+            (CargoStatus::Stranded, CargoStatus::Recovered { account, .. }) => {
+                (Some(*account), Some("cargo_recovery"))
+            }
+            _ => return Err(EconomyError::InvalidState),
+        };
+        if let Some(operation) = operation {
+            for line in &carried.lines {
+                let origin = self.balance(carried.origin, line.resource);
+                let in_transit = origin
+                    .in_transit
+                    .checked_sub(line.quantity)
+                    .ok_or(EconomyError::InvalidState)?;
+                match target {
+                    None => {
+                        let inaccessible = origin
+                            .inaccessible
+                            .checked_add(line.quantity)
+                            .ok_or(EconomyError::Overflow)?;
+                        let b = self.balance_mut(carried.origin, line.resource)?;
+                        b.in_transit = in_transit;
+                        b.inaccessible = inaccessible;
+                    }
+                    Some(account) => {
+                        let available = self
+                            .balance(account, line.resource)
+                            .available
+                            .checked_add(line.quantity)
+                            .ok_or(EconomyError::Overflow)?;
+                        self.balance_mut(carried.origin, line.resource)?.in_transit = in_transit;
+                        self.balance_mut(account, line.resource)?.available = available;
+                    }
+                }
+                self.entry(
+                    t,
+                    line.resource,
+                    line.quantity,
+                    Some(carried.origin),
+                    Some(target.unwrap_or(carried.origin)),
+                    &cause,
+                    operation,
+                )?;
+            }
+        }
+        self.travel_cargo
+            .get_mut(&id)
+            .ok_or(EconomyError::InvalidState)?
+            .status = next;
         Ok(())
     }
     pub fn create_account(
@@ -1850,7 +2055,9 @@ impl Economy {
                 "initialization" | "production" | "import" => LedgerMovement::Source,
                 "consume" | "loss" | "settlement" => LedgerMovement::Sink,
                 "reserve" | "release" | "dispatch" | "shipment_cancel" | "access_block"
-                | "access_restore" => LedgerMovement::BucketMovement,
+                | "access_restore" | "cargo_depart" | "cargo_retain" => {
+                    LedgerMovement::BucketMovement
+                }
                 _ => LedgerMovement::Transfer,
             },
         });
