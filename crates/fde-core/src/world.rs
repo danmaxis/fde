@@ -27,6 +27,7 @@ mod departure;
 mod finance;
 mod groups;
 mod integrity;
+mod knowledge;
 mod legal;
 mod lifecycle;
 mod logistics;
@@ -67,6 +68,9 @@ pub use finance::{
     FundingRegistration, FundingSettlementReceipt, FundingSettlementRequest,
 };
 pub use groups::{InternalGroupFormationRequest, InternalGroupReceipt};
+pub use knowledge::{
+    OpportunityKind, OpportunityKnowledge, OpportunityRecord, RecordedAvailability,
+};
 use legal::StatusStore;
 pub use legal::{LifeChange, StatusObservation};
 pub use lifecycle::{LifecycleJournalEntry, LifecycleOperation, LifecyclePolicy, LifecycleRequest};
@@ -189,6 +193,8 @@ pub struct World {
     social_journal: social::SocialStore,
     #[serde(default, skip_serializing_if = "services::ServiceStore::is_empty")]
     service_store: services::ServiceStore,
+    #[serde(default, skip_serializing_if = "knowledge::KnowledgeStore::is_empty")]
+    knowledge: knowledge::KnowledgeStore,
 }
 
 impl World {
@@ -282,6 +288,7 @@ impl World {
             departure_journal,
             social_journal,
             service_store: services::ServiceStore::default(),
+            knowledge: knowledge::KnowledgeStore::default(),
         };
         world.refresh_resources()?;
         world.initialize_case_authority_history()?;
@@ -331,6 +338,7 @@ impl World {
         self.validate_cases()?;
         self.validate_movement()?;
         self.validate_travel_cargo()?;
+        self.validate_knowledge()?;
         self.validate_lifecycle()?;
         self.validate_internal_groups()?;
         self.validate_splits()?;
