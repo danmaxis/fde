@@ -63,3 +63,43 @@ Base `7fa05a9`. Packet §3.1 and test spec 10, core half.
 - **Known gaps:** no host, CLI or server path injects records yet (Wave 3); the
   "no travel without a record" half of test 10 belongs to the runtime policy (Wave 2);
   records are never pruned, so long runs grow the list.
+
+## Travel slice 3 — explicit post-travel wallet rebind (coordinator, 2026-11-18)
+
+Base `b65e47f`. Packet §3.5 (decision §8.2) and test spec 6.
+
+- **RED:** `cargo test -p fde-core --test travel_destination_spending` failed to compile
+  with 9 × `E0599 no method named rebind_actor_account`, the RED named by test spec 6.
+- **GREEN:** the same command, 4 passed, 0 failed. Full `scripts/verify.sh`
+  (`CARGO_INCREMENTAL=0`): exit 0, 2,453 passed, 0 failed, 5 ignored. A first run failed one case because the
+  test itself was mis-specified: it used the already-bound home wallet as the "wrong site"
+  wallet, which is a documented no-op. The case now uses the unbound purse at the home site.
+- **Mutation checks:** removing the site check fails
+  `rebind_refuses_invalid_selections_without_changing_anything`; removing the rules
+  snapshot fails all three state-changing tests; removing the pending-action check fails
+  `rebind_waits_for_a_pending_action`; removing the movement check fails
+  `rebind_waits_for_a_native_departure_to_resolve`. All were restored. Removing the early
+  owner check survives, because the transaction's `validate_actions` refuses a foreign wallet
+  with the same `InvalidBinding` and leaves the World unchanged; the early check is defence
+  in depth. A separate "wallet already bound to another actor" check was removed as dead
+  code, since `validate_actions` already requires every bound wallet to be owned by its actor.
+- **Contract:** `World::rebind_actor_account(actor, account) -> Result<ActorBinding,
+  WorldError>`. `InvalidBinding` for an unbound actor or an unknown or foreign wallet;
+  `Busy` while an action is pending; `InvalidMovement` unless the actor is `KnownAt(site)`
+  with no active journey or native request and the wallet sits at that site. It rewrites
+  only `ActorBinding.account`, bumps `rules_revision` and captures a `RulesSnapshot`, which
+  is the history entry: earlier snapshots keep the previous binding, so earlier receipts
+  keep validating. It is open after receipts exist, unlike `bind_actor`. Rebinding to the
+  wallet already bound is a no-op without a new revision. No new canonical state, so saves
+  stay byte-identical.
+- **Round trip (test 6):** home settlement → cargo leg home→town → wrong-site evaluation
+  stays `KnownUnavailable` → rebind to the town wallet → autonomous `Work` paid at the town
+  → cargo leg back funded from the town wallet → rebind home. The home wallet never
+  relocates, each receipt names the wallet local to the actor, per-resource totals over all
+  accounts equal the opening, the save round-trips, and a replay is byte-identical.
+- **Changed files:** `crates/fde-core/src/world/actions.rs` (the rebind; the packet's
+  `world/actors.rs` does not exist, bindings live in `actions.rs`),
+  `crates/fde-core/tests/travel_destination_spending.rs` (new).
+- **Known gaps:** no host, CLI or server command issues a rebind yet; the runtime never
+  rebinds on its own (the policy that would, after arrival, is Wave 2); a rebind does not
+  check life or legal status, which action admission still gates.

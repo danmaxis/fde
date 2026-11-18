@@ -282,6 +282,59 @@ impl World {
         })
     }
 
+    /// Explicit post-travel wallet selection (Stage 2 travel slice 3). Unlike
+    /// `bind_actor` it is open after receipts exist, but only for a wallet the
+    /// actor owns at the site where the actor is known to be, while no action
+    /// is pending and no movement engages the actor. Only
+    /// `ActorBinding.account` changes: no stock moves and no wallet relocates.
+    /// The rebind is an audited rules revision, so the previous binding stays
+    /// in `rules_history` and earlier receipts keep validating against it.
+    /// Rebinding to the wallet already bound is a no-op.
+    pub fn rebind_actor_account(
+        &mut self,
+        actor: PersonId,
+        account: AccountId,
+    ) -> Result<ActorBinding, WorldError> {
+        let current = self.actor_binding(actor)?;
+        if current.account == account {
+            return Ok(current.clone());
+        }
+        let wallet = self
+            .economy
+            .account(account)
+            .map_err(|_| WorldError::InvalidBinding)?;
+        // Every bound wallet is owned by its own actor (`validate_actions`),
+        // so ownership alone keeps two actors from sharing a wallet.
+        if wallet.owner != AccountOwner::Person(actor) {
+            return Err(WorldError::InvalidBinding);
+        }
+        if self.pending.contains_key(&actor) {
+            return Err(WorldError::Busy);
+        }
+        let super::CurrentPosition::KnownAt(site) = self.movement_position(actor) else {
+            return Err(WorldError::InvalidMovement);
+        };
+        if self.movement_engages(actor)
+            || wallet.location != Some(crate::economy::StockLocation(site.0))
+        {
+            return Err(WorldError::InvalidMovement);
+        }
+        self.transaction(|candidate| {
+            let binding = candidate
+                .actors
+                .get_mut(&actor)
+                .ok_or(WorldError::InvalidBinding)?;
+            binding.account = account;
+            let binding = binding.clone();
+            candidate.rules_revision = candidate
+                .rules_revision
+                .checked_add(1)
+                .ok_or(WorldError::Overflow)?;
+            candidate.capture_rules_snapshot()?;
+            Ok(binding)
+        })
+    }
+
     pub fn bind_action(&mut self, binding: ActionBinding) -> Result<(), WorldError> {
         self.configuration_open()?;
         self.transaction(|candidate| {

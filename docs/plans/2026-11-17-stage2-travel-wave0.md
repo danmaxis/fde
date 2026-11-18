@@ -83,6 +83,8 @@ rebind), recorded opportunity knowledge (slice 2), and runtime policy (Wave 2).
 ## Next slices
 
 2. `world/knowledge.rs` recorded opportunities (packet §3.1, test 10).
+   Done 2026-11-17 (core half); see the Stage 2 ledger.
 3. `rebind_actor_account` and the positive round trip with local spending (§3.5, test 6).
+   Done 2026-11-18; see the Stage 2 ledger.
 4. `DestinationDecision` validation in core (§3.4, test 11 core half).
 5. Runtime travel policy and cadence (Wave 2, coordinator reserves versions first).
