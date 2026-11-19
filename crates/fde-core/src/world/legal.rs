@@ -322,6 +322,15 @@ impl World {
         self.status.observations.get(input_id)
     }
 
+    /// Position of a status observation that changed life or custody, in the
+    /// append-only status history. Unchanged (no-op) observations have none.
+    pub(super) fn changed_status_index(&self, input_id: &str) -> Option<usize> {
+        self.status
+            .events
+            .iter()
+            .position(|event| event.input_id == input_id && event.changed)
+    }
+
     /// Was `person` alive when a receipt marked at `offer_phase` was recorded at
     /// `tick`?
     ///

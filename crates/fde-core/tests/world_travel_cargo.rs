@@ -1,6 +1,8 @@
 //! Stage 2 travel slice 1: a conserved travel purse on FDE-logical journeys.
 //! Departed stock never becomes available at the origin again; only a
 //! confirmed arrival or a recorded relocation credits another account.
+//! Cargo retained by custody is reclaimed only after a recorded release and a
+//! recorded relocation that confirms where the released carrier is.
 use std::collections::BTreeMap;
 
 use fde_core::{
@@ -497,4 +499,336 @@ fn worlds_without_cargo_serialize_without_the_field() {
     let f = fixture();
     let json = serde_json::to_value(&f.world).unwrap();
     assert!(json["economy"].get("travel_cargo").is_none());
+}
+
+fn status(input_id: &str, at: u64, change: LifeChange) -> StatusObservation {
+    StatusObservation {
+        input_id: input_id.into(),
+        subject: PERSON,
+        observed_at: Tick::new(at),
+        change,
+        source: "host".into(),
+        proof: format!("host:{input_id}"),
+    }
+}
+
+fn relocation(input_id: &str, at: u64, site: LocationId) -> RelocationObservation {
+    RelocationObservation {
+        input_id: input_id.into(),
+        subject: PERSON,
+        observed_at: Tick::new(at),
+        position: CurrentPosition::KnownAt(site),
+        source: "host".into(),
+        proof: format!("host:{input_id}"),
+    }
+}
+
+/// Depart, then detain the carrier at tick 1.
+fn detained() -> (Fixture, u64) {
+    let mut f = fixture();
+    let cargo = depart(&mut f);
+    f.world.set_tick(Tick::new(1)).unwrap();
+    f.world
+        .apply_status(status("held", 1, LifeChange::Detained))
+        .unwrap();
+    assert_eq!(status_of(&f.world, cargo), CargoStatus::Inaccessible);
+    (f, cargo)
+}
+
+#[test]
+fn released_carrier_reclaims_retained_cargo_at_the_confirmed_site() {
+    let (mut f, cargo) = detained();
+    f.world.set_tick(Tick::new(4)).unwrap();
+    f.world
+        .apply_status(status("free", 4, LifeChange::Released))
+        .unwrap();
+    f.world.apply_relocation(relocation("seen", 4, B)).unwrap();
+    f.world
+        .reclaim_travel_cargo(cargo, "free", "seen", f.destination)
+        .unwrap();
+    assert_eq!(
+        status_of(&f.world, cargo),
+        CargoStatus::Reclaimed {
+            account: f.destination,
+            release: "free".into(),
+            relocation: "seen".into(),
+        }
+    );
+    assert_eq!(
+        balance(&f.world, f.purse, FOOD),
+        [q(15), zero(), zero(), zero()],
+        "the origin regains nothing"
+    );
+    assert_eq!(
+        balance(&f.world, f.destination, FOOD),
+        [q(25), zero(), zero(), zero()]
+    );
+    let reclaims: Vec<_> = f
+        .world
+        .economy()
+        .ledger
+        .iter()
+        .filter(|entry| entry.operation == "cargo_reclaim")
+        .collect();
+    assert_eq!(reclaims.len(), 1);
+    assert_eq!(reclaims[0].cause, format!("travel_cargo:{cargo}"));
+    // Reclaiming is terminal.
+    let before = f.world.clone();
+    assert_eq!(
+        f.world
+            .reclaim_travel_cargo(cargo, "free", "seen", f.destination),
+        Err(WorldError::InvalidMovement)
+    );
+    assert_eq!(f.world, before);
+    roundtrip(&f.world);
+}
+
+#[test]
+fn a_carrier_released_at_the_origin_reclaims_into_the_purse() {
+    let (mut f, cargo) = detained();
+    f.world.set_tick(Tick::new(2)).unwrap();
+    f.world
+        .apply_status(status("free", 2, LifeChange::Released))
+        .unwrap();
+    f.world.apply_relocation(relocation("home", 2, A)).unwrap();
+    f.world
+        .reclaim_travel_cargo(cargo, "free", "home", f.purse)
+        .unwrap();
+    assert_eq!(
+        balance(&f.world, f.purse, FOOD),
+        [q(40), zero(), zero(), zero()],
+        "release plus confirmed position at the origin returns the purse"
+    );
+    assert_eq!(
+        f.world
+            .economy()
+            .ledger
+            .iter()
+            .filter(|entry| entry.operation == "cargo_reclaim_local")
+            .count(),
+        1
+    );
+    roundtrip(&f.world);
+}
+
+#[test]
+fn reclaiming_needs_release_then_position_evidence() {
+    // Still detained: no release recorded.
+    let (mut f, cargo) = detained();
+    f.world.set_tick(Tick::new(2)).unwrap();
+    f.world.apply_relocation(relocation("seen", 2, B)).unwrap();
+    let before = f.world.clone();
+    for release in ["never", "held", "seen"] {
+        assert_eq!(
+            f.world
+                .reclaim_travel_cargo(cargo, release, "seen", f.destination),
+            Err(WorldError::InvalidReference),
+            "{release} is not a recorded release of the carrier"
+        );
+    }
+    assert_eq!(f.world, before);
+
+    // Released, but no relocation confirms where.
+    let (mut f, cargo) = detained();
+    f.world.set_tick(Tick::new(2)).unwrap();
+    f.world
+        .apply_status(status("free", 2, LifeChange::Released))
+        .unwrap();
+    let before = f.world.clone();
+    for evidence in ["never", "spawn:1", "free"] {
+        assert_eq!(
+            f.world
+                .reclaim_travel_cargo(cargo, "free", evidence, f.destination),
+            Err(WorldError::InvalidReference),
+            "{evidence} does not confirm a site after the release"
+        );
+    }
+    assert_eq!(f.world, before);
+
+    // A release recorded before the detention does not count.
+    let mut f = fixture();
+    let cargo = depart(&mut f);
+    f.world.set_tick(Tick::new(1)).unwrap();
+    f.world
+        .apply_status(status("early", 1, LifeChange::Released))
+        .unwrap();
+    f.world
+        .apply_status(status("held", 1, LifeChange::Detained))
+        .unwrap();
+    f.world.set_tick(Tick::new(2)).unwrap();
+    f.world.apply_relocation(relocation("seen", 2, B)).unwrap();
+    let before = f.world.clone();
+    assert_eq!(
+        f.world
+            .reclaim_travel_cargo(cargo, "early", "seen", f.destination),
+        Err(WorldError::InvalidReference)
+    );
+    assert_eq!(f.world, before);
+}
+
+#[test]
+fn reclaiming_needs_an_owned_account_at_the_confirmed_site() {
+    let (mut f, cargo) = detained();
+    f.world.set_tick(Tick::new(3)).unwrap();
+    f.world
+        .apply_status(status("free", 3, LifeChange::Released))
+        .unwrap();
+    f.world.apply_relocation(relocation("seen", 3, B)).unwrap();
+    let before = f.world.clone();
+    for wrong in [f.elsewhere, f.other_at_b, f.purse] {
+        assert_eq!(
+            f.world.reclaim_travel_cargo(cargo, "free", "seen", wrong),
+            Err(WorldError::InvalidMovement),
+            "account {wrong:?}"
+        );
+    }
+    // Moved on since: the evidence no longer names where the carrier is.
+    f.world.set_tick(Tick::new(4)).unwrap();
+    f.world.apply_relocation(relocation("later", 4, C)).unwrap();
+    assert_eq!(
+        f.world
+            .reclaim_travel_cargo(cargo, "free", "seen", f.destination),
+        Err(WorldError::InvalidMovement)
+    );
+    // Re-detained: no reclaim while in custody, even with fresh evidence.
+    f.world.set_tick(Tick::new(5)).unwrap();
+    f.world.apply_relocation(relocation("back", 5, B)).unwrap();
+    f.world
+        .apply_status(status("again", 5, LifeChange::Detained))
+        .unwrap();
+    let before_again = f.world.clone();
+    assert_eq!(
+        f.world
+            .reclaim_travel_cargo(cargo, "free", "back", f.destination),
+        Err(WorldError::Busy)
+    );
+    assert_eq!(f.world, before_again);
+    let _ = before;
+}
+
+#[test]
+fn cargo_retained_by_death_is_not_reclaimed() {
+    let mut f = fixture();
+    let cargo = depart(&mut f);
+    f.world.set_tick(Tick::new(1)).unwrap();
+    f.world
+        .apply_status(status("died", 1, LifeChange::Dead))
+        .unwrap();
+    let before = f.world.clone();
+    assert_eq!(
+        f.world
+            .reclaim_travel_cargo(cargo, "died", "spawn:1", f.purse),
+        Err(WorldError::InvalidMovement),
+        "an estate rule, not a reclaim, must settle a dead carrier's cargo"
+    );
+    assert_eq!(f.world, before);
+}
+
+#[test]
+fn tampered_reclaims_are_refused_at_load() {
+    let (mut f, cargo) = detained();
+    f.world.set_tick(Tick::new(3)).unwrap();
+    f.world
+        .apply_status(status("free", 3, LifeChange::Released))
+        .unwrap();
+    f.world.apply_relocation(relocation("seen", 3, B)).unwrap();
+    f.world
+        .reclaim_travel_cargo(cargo, "free", "seen", f.destination)
+        .unwrap();
+    let json = serde_json::to_value(&f.world).unwrap();
+    let path = |value: &mut serde_json::Value| {
+        value["economy"]["travel_cargo"][cargo.to_string()]["status"].clone()
+    };
+    let mut probe = json.clone();
+    assert_eq!(path(&mut probe)["kind"], "reclaimed");
+    for (field, forged) in [
+        ("release", serde_json::json!("held")),
+        ("release", serde_json::json!("missing")),
+        ("relocation", serde_json::json!("spawn:1")),
+    ] {
+        let mut value = json.clone();
+        value["economy"]["travel_cargo"][cargo.to_string()]["status"][field] = forged.clone();
+        assert!(
+            serde_json::from_value::<World>(value).is_err(),
+            "{field} = {forged}"
+        );
+    }
+    assert!(serde_json::from_value::<World>(json).is_ok());
+}
+
+#[test]
+fn an_earlier_custody_episode_does_not_release_this_cargo() {
+    let mut f = fixture();
+    // Detained and released before the trip: a real (changed) release.
+    f.world
+        .apply_status(status("old-held", 0, LifeChange::Detained))
+        .unwrap();
+    f.world
+        .apply_status(status("old-free", 0, LifeChange::Released))
+        .unwrap();
+    let cargo = depart(&mut f);
+    f.world.set_tick(Tick::new(1)).unwrap();
+    f.world
+        .apply_status(status("held", 1, LifeChange::Detained))
+        .unwrap();
+    f.world.set_tick(Tick::new(2)).unwrap();
+    f.world.apply_relocation(relocation("seen", 2, B)).unwrap();
+    let before = f.world.clone();
+    assert_eq!(
+        f.world
+            .reclaim_travel_cargo(cargo, "old-free", "seen", f.destination),
+        Err(WorldError::InvalidReference),
+        "a release that precedes the retaining detention proves nothing"
+    );
+    assert_eq!(f.world, before);
+}
+
+#[test]
+fn a_carrier_who_dies_after_release_cannot_reclaim() {
+    let (mut f, cargo) = detained();
+    f.world.set_tick(Tick::new(2)).unwrap();
+    f.world
+        .apply_status(status("free", 2, LifeChange::Released))
+        .unwrap();
+    f.world.apply_relocation(relocation("seen", 2, B)).unwrap();
+    f.world.set_tick(Tick::new(3)).unwrap();
+    f.world
+        .apply_status(status("died", 3, LifeChange::Dead))
+        .unwrap();
+    let before = f.world.clone();
+    for release in ["free", "died"] {
+        assert!(
+            f.world
+                .reclaim_travel_cargo(cargo, release, "seen", f.destination)
+                .is_err(),
+            "release evidence {release}: a dead carrier reclaims nothing"
+        );
+    }
+    assert_eq!(f.world, before);
+}
+
+#[test]
+fn only_a_release_counts_as_release_evidence() {
+    let (mut f, cargo) = detained();
+    for (input_id, at, change) in [
+        ("free", 2, LifeChange::Released),
+        ("held-again", 3, LifeChange::Detained),
+        ("free-again", 4, LifeChange::Released),
+    ] {
+        f.world.set_tick(Tick::new(at)).unwrap();
+        f.world.apply_status(status(input_id, at, change)).unwrap();
+    }
+    f.world.apply_relocation(relocation("seen", 4, B)).unwrap();
+    let before = f.world.clone();
+    assert_eq!(
+        f.world
+            .reclaim_travel_cargo(cargo, "held-again", "seen", f.destination),
+        Err(WorldError::InvalidReference),
+        "a later detention is not a release"
+    );
+    assert_eq!(f.world, before);
+    f.world
+        .reclaim_travel_cargo(cargo, "free-again", "seen", f.destination)
+        .unwrap();
+    roundtrip(&f.world);
 }

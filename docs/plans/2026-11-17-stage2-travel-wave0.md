@@ -76,8 +76,8 @@ with the journey (`InTransit` while travelling or paused, `Credited` only after 
 `Stranded`/`Inaccessible` only after a recorded relocation or status interruption); and
 `Economy::validate` counts `InTransit` and `Stranded` lines in the `in_transit` bucket.
 
-Known gaps after slice 1: recovery of `Inaccessible` cargo after release or death
-(estate), native carriage, the return-leg acceptance with spending (slice 3, needs the
+Known gaps after slice 1: recovery of `Inaccessible` cargo after release (closed
+2026-11-19 by `reclaim_travel_cargo`, see the ledger) or death (estate), native carriage, the return-leg acceptance with spending (slice 3, needs the
 rebind), recorded opportunity knowledge (slice 2), and runtime policy (Wave 2).
 
 ## Next slices

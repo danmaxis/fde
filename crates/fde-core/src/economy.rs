@@ -481,6 +481,13 @@ pub enum CargoStatus {
         account: AccountId,
         evidence: String,
     },
+    /// Retained by custody, then reclaimed after a recorded release and a
+    /// recorded relocation confirming the released carrier's site.
+    Reclaimed {
+        account: AccountId,
+        release: String,
+        relocation: String,
+    },
 }
 
 /// A travel purse carried by one person on one journey. The World validates
@@ -1379,12 +1386,17 @@ impl Economy {
             let expected = match e.operation.as_str() {
                 "initialization" | "production" | "import" => LedgerMovement::Source,
                 "consume" | "settlement" | "loss" => LedgerMovement::Sink,
-                "reserve" | "release" | "dispatch" | "shipment_cancel" | "access_block"
-                | "access_restore" | "cargo_depart" | "cargo_retain" => {
-                    LedgerMovement::BucketMovement
-                }
+                "reserve"
+                | "release"
+                | "dispatch"
+                | "shipment_cancel"
+                | "access_block"
+                | "access_restore"
+                | "cargo_depart"
+                | "cargo_retain"
+                | "cargo_reclaim_local" => LedgerMovement::BucketMovement,
                 "transfer" | "reserved_transfer" | "arrival" | "cargo_arrival"
-                | "cargo_recovery" => LedgerMovement::Transfer,
+                | "cargo_recovery" | "cargo_reclaim" => LedgerMovement::Transfer,
                 _ => return Err(EconomyError::InvalidLedger),
             };
             if expected != e.movement {
@@ -1462,6 +1474,19 @@ impl Economy {
                 CargoStatus::Inaccessible => &mut retained,
                 CargoStatus::Recovered { account, evidence } => {
                     if !self.accounts.contains_key(account) || evidence.trim().is_empty() {
+                        return Err(EconomyError::InvalidState);
+                    }
+                    continue;
+                }
+                CargoStatus::Reclaimed {
+                    account,
+                    release,
+                    relocation,
+                } => {
+                    if !self.accounts.contains_key(account)
+                        || release.trim().is_empty()
+                        || relocation.trim().is_empty()
+                    {
                         return Err(EconomyError::InvalidState);
                     }
                     continue;
@@ -1715,33 +1740,52 @@ impl Economy {
             .cloned()
             .ok_or(EconomyError::InvalidState)?;
         let cause = format!("travel_cargo:{id}");
-        let (target, operation) = match (&carried.status, &next) {
-            (CargoStatus::InTransit, CargoStatus::Stranded) => (None, None),
-            (CargoStatus::InTransit, CargoStatus::Inaccessible) => (None, Some("cargo_retain")),
+        // `retained`: the purse sits in `inaccessible` rather than `in_transit`.
+        let (retained, target, operation) = match (&carried.status, &next) {
+            (CargoStatus::InTransit, CargoStatus::Stranded) => (false, None, None),
+            (CargoStatus::InTransit, CargoStatus::Inaccessible) => {
+                (false, None, Some("cargo_retain"))
+            }
             (CargoStatus::InTransit, CargoStatus::Credited) => {
-                (Some(carried.destination), Some("cargo_arrival"))
+                (false, Some(carried.destination), Some("cargo_arrival"))
             }
             (CargoStatus::Stranded, CargoStatus::Recovered { account, .. }) => {
-                (Some(*account), Some("cargo_recovery"))
+                (false, Some(*account), Some("cargo_recovery"))
             }
+            (CargoStatus::Inaccessible, CargoStatus::Reclaimed { account, .. }) => (
+                true,
+                Some(*account),
+                Some(if *account == carried.origin {
+                    "cargo_reclaim_local"
+                } else {
+                    "cargo_reclaim"
+                }),
+            ),
             _ => return Err(EconomyError::InvalidState),
         };
         if let Some(operation) = operation {
             for line in &carried.lines {
                 let origin = self.balance(carried.origin, line.resource);
-                let in_transit = origin
-                    .in_transit
-                    .checked_sub(line.quantity)
-                    .ok_or(EconomyError::InvalidState)?;
+                let source = if retained {
+                    origin.inaccessible
+                } else {
+                    origin.in_transit
+                }
+                .checked_sub(line.quantity)
+                .ok_or(EconomyError::InvalidState)?;
+                let b = self.balance_mut(carried.origin, line.resource)?;
+                if retained {
+                    b.inaccessible = source;
+                } else {
+                    b.in_transit = source;
+                }
                 match target {
                     None => {
-                        let inaccessible = origin
+                        let b = self.balance_mut(carried.origin, line.resource)?;
+                        b.inaccessible = b
                             .inaccessible
                             .checked_add(line.quantity)
                             .ok_or(EconomyError::Overflow)?;
-                        let b = self.balance_mut(carried.origin, line.resource)?;
-                        b.in_transit = in_transit;
-                        b.inaccessible = inaccessible;
                     }
                     Some(account) => {
                         let available = self
@@ -1749,7 +1793,6 @@ impl Economy {
                             .available
                             .checked_add(line.quantity)
                             .ok_or(EconomyError::Overflow)?;
-                        self.balance_mut(carried.origin, line.resource)?.in_transit = in_transit;
                         self.balance_mut(account, line.resource)?.available = available;
                     }
                 }
@@ -2054,10 +2097,15 @@ impl Economy {
             movement: match op {
                 "initialization" | "production" | "import" => LedgerMovement::Source,
                 "consume" | "loss" | "settlement" => LedgerMovement::Sink,
-                "reserve" | "release" | "dispatch" | "shipment_cancel" | "access_block"
-                | "access_restore" | "cargo_depart" | "cargo_retain" => {
-                    LedgerMovement::BucketMovement
-                }
+                "reserve"
+                | "release"
+                | "dispatch"
+                | "shipment_cancel"
+                | "access_block"
+                | "access_restore"
+                | "cargo_depart"
+                | "cargo_retain"
+                | "cargo_reclaim_local" => LedgerMovement::BucketMovement,
                 _ => LedgerMovement::Transfer,
             },
         });

@@ -4,6 +4,10 @@
 //! transaction that changes the journey, so departed stock is never
 //! `available` at the origin again. The Economy holds the records and their
 //! buckets; only this module can build the witness that unlocks them.
+//!
+//! Cargo retained by custody is reclaimed only on host evidence: a recorded
+//! release that follows the detention, then a recorded relocation confirming
+//! the released carrier's site. A dead carrier's cargo waits for an estate rule.
 
 use std::collections::BTreeSet;
 
@@ -16,6 +20,7 @@ use super::{
 use crate::economy::{
     AccountId, AccountOwner, CargoLine, CargoStatus, CarriedCargo, StockLocation,
 };
+use crate::people::{LegalStatus, LifeState};
 
 /// Capability for the Economy's cargo transitions. Its field is private, so
 /// it can only be built here, after the World has validated the journey.
@@ -156,6 +161,104 @@ impl World {
         })
     }
 
+    /// Credit custody-retained cargo to an actor-owned account at the site a
+    /// recorded relocation confirms after a recorded release. The account may
+    /// be the purse itself when the carrier is confirmed back at the origin.
+    pub fn reclaim_travel_cargo(
+        &mut self,
+        cargo_id: u64,
+        release_input_id: &str,
+        relocation_input_id: &str,
+        account: AccountId,
+    ) -> Result<(), WorldError> {
+        self.transaction(|candidate| {
+            let carried = candidate
+                .economy
+                .travel_cargo
+                .get(&cargo_id)
+                .cloned()
+                .ok_or(WorldError::InvalidReference)?;
+            if carried.status != CargoStatus::Inaccessible
+                || candidate.detention_index(&carried).is_none()
+            {
+                return Err(WorldError::InvalidMovement);
+            }
+            let site = candidate
+                .reclaim_site(&carried, release_input_id, relocation_input_id)
+                .ok_or(WorldError::InvalidReference)?;
+            let person = candidate
+                .people
+                .get(&carried.actor)
+                .ok_or(WorldError::MissingPerson(carried.actor))?;
+            if person.life != LifeState::Alive {
+                return Err(WorldError::InvalidMovement);
+            }
+            if matches!(person.legal_status, LegalStatus::Detained { .. }) {
+                return Err(WorldError::Busy);
+            }
+            if candidate.movement_position(carried.actor) != CurrentPosition::KnownAt(site)
+                || !candidate.account_is_owned_at(account, carried.actor, site)
+            {
+                return Err(WorldError::InvalidMovement);
+            }
+            let tick = candidate.tick;
+            candidate
+                .economy
+                .cargo_settle(
+                    &WITNESS,
+                    cargo_id,
+                    CargoStatus::Reclaimed {
+                        account,
+                        release: release_input_id.to_owned(),
+                        relocation: relocation_input_id.to_owned(),
+                    },
+                    tick,
+                )
+                .map_err(WorldError::Economy)
+        })
+    }
+
+    /// Status-history position of the detention that interrupted the journey.
+    fn detention_index(&self, carried: &CarriedCargo) -> Option<usize> {
+        let journey = self.movement.journey(carried.journey).ok()?;
+        let input = journey.interruption_input.as_deref()?;
+        let observation = self.status_observation(input)?;
+        (journey.status == JourneyStatus::Interrupted
+            && observation.subject == carried.actor
+            && observation.change == LifeChange::Detained)
+            .then(|| self.changed_status_index(input))
+            .flatten()
+    }
+
+    /// The site confirmed by `relocation`, when `release` is a recorded
+    /// release of the carrier after the detention and `relocation` places the
+    /// carrier at a known site no earlier than the release.
+    fn reclaim_site(
+        &self,
+        carried: &CarriedCargo,
+        release: &str,
+        relocation: &str,
+    ) -> Option<fde_types::LocationId> {
+        let detained_at = self.detention_index(carried)?;
+        let freed = self.status_observation(release)?;
+        if freed.subject != carried.actor
+            || freed.change != LifeChange::Released
+            || self.changed_status_index(release)? <= detained_at
+        {
+            return None;
+        }
+        let evidence = self.movement.relocation(relocation)?;
+        match evidence.position {
+            CurrentPosition::KnownAt(site)
+                if evidence.subject == carried.actor
+                    && evidence.observed_at >= freed.observed_at =>
+            {
+                Some(site)
+            }
+            _ => None,
+        }
+    }
+
     /// Settle the cargo carried on `journey_id`, if any, as the journey ends.
     pub(super) fn settle_journey_cargo(
         &mut self,
@@ -206,6 +309,13 @@ impl World {
                 CargoStatus::Credited => journey.status == JourneyStatus::Arrived,
                 CargoStatus::Stranded => interrupted_by_relocation,
                 CargoStatus::Inaccessible => interrupted_by_status,
+                CargoStatus::Reclaimed {
+                    account,
+                    release,
+                    relocation,
+                } => self
+                    .reclaim_site(carried, release, relocation)
+                    .is_some_and(|site| self.account_location_is(*account, site)),
                 CargoStatus::Recovered { account, evidence } => {
                     interrupted_by_relocation
                         && self

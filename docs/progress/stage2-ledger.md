@@ -171,3 +171,45 @@ Base `756899a`. Packet §3.4 and test spec 11, core half.
   the emergency threshold, which is still the user's decision); the runtime half of test
   11; native-observed decisions record the request but the later native confirmation is
   not linked back to the decision.
+
+## Travel slice 1b — reclaiming custody-retained cargo (coordinator, 2026-11-19)
+
+Base `b9f5500`. Closes the slice 1 gap "recovery of `Inaccessible` cargo after release"
+(packet §3.2 table: `Inaccessible` → recovered on host evidence). Death stays a gap.
+
+- **RED:** `cargo test -p fde-core --test world_travel_cargo` failed to compile with 12
+  errors (11 × E0599 `reclaim_travel_cargo`, 1 × E0599 no variant `Reclaimed`).
+- **GREEN:** the same command, 16 passed. The mutation pass then found two weak spots:
+  the "release before detention" case used a no-op release, so the order check was
+  masked; and probing the release-kind check exposed a real defect: a carrier released
+  and then dead could still reclaim (no life check). New tests
+  `an_earlier_custody_episode_does_not_release_this_cargo`,
+  `a_carrier_who_dies_after_release_cannot_reclaim` (RED: "release evidence free: a
+  dead carrier reclaims nothing") and `only_a_release_counts_as_release_evidence` were
+  added; the life check was added. Final: 19 passed, 0 failed; `--lib available_history`
+  2 passed (extended with `cargo_reclaim` and `cargo_reclaim_local`). Full
+  `scripts/verify.sh` (`CARGO_INCREMENTAL=0`): exit 0, 2,495 passed, 0 failed, 5 ignored.
+- **Mutation checks**, each failing at least one test and then restored: release order,
+  release kind, relocation before release, custody check, life check, death treated as
+  detention, load validation of `Reclaimed`, available-history ignoring both reclaim
+  operations.
+- **Contract:** `World::reclaim_travel_cargo(cargo_id, release_input_id,
+  relocation_input_id, account)`. Cargo must be `Inaccessible` because a `Detained`
+  status interrupted its journey. `release_input_id` must be a changed `Released`
+  observation of the carrier later in the status history than that detention;
+  `relocation_input_id` a relocation of the carrier to `KnownAt(site)` observed no
+  earlier than the release. The carrier must be alive (`InvalidMovement`), not detained
+  (`Busy`), currently `KnownAt(site)`, and `account` actor-owned at `site`; the purse
+  itself is allowed when the site is the origin. New status `Reclaimed { account,
+  release, relocation }`; ledger `cargo_reclaim` (transfer, inaccessible on the purse →
+  available on the account) or `cargo_reclaim_local` (bucket movement on the purse).
+  Load validation re-derives the site from both pieces of evidence. Additive: the new
+  variant appears only when used.
+- **Changed files:** `crates/fde-core/src/economy.rs`,
+  `crates/fde-core/src/world/travel_cargo.rs`, `crates/fde-core/src/world/legal.rs`
+  (`changed_status_index`), `crates/fde-core/src/world/split/history.rs`,
+  `crates/fde-core/src/world/split/available_history_tests.rs`,
+  `crates/fde-core/tests/world_travel_cargo.rs`.
+- **Known gaps:** a dead carrier's retained cargo needs an estate rule (who inherits);
+  native carriage; the cross-store order between a release and a same-tick relocation is
+  by tick only (the current-position check keeps it safe).

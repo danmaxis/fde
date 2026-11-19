@@ -310,4 +310,36 @@ fn available_history_reads_travel_cargo_operations() {
         .unwrap();
     let points = [departed, snapshot(&recovered, accounts)];
     check(&recovered, accounts, &points, "cargo_recovery");
+
+    // Departure, detention, release, then a reclaim at the destination site
+    // (a transfer) or back at the origin into the purse (a bucket movement).
+    for (site, operation) in [(town, "cargo_reclaim"), (home, "cargo_reclaim_local")] {
+        let (mut reclaimed, purse, destination, cargo, departed) = fresh();
+        let accounts = [purse, destination];
+        for (input_id, change) in [
+            ("held", LifeChange::Detained),
+            ("free", LifeChange::Released),
+        ] {
+            reclaimed
+                .apply_status(StatusObservation {
+                    input_id: input_id.into(),
+                    subject: person,
+                    observed_at: Tick::new(1),
+                    change,
+                    source: "test".into(),
+                    proof: format!("test:{input_id}"),
+                })
+                .unwrap();
+        }
+        let retained = snapshot(&reclaimed, accounts);
+        reclaimed
+            .apply_relocation(observation("seen", 1, CurrentPosition::KnownAt(site)))
+            .unwrap();
+        let account = if site == home { purse } else { destination };
+        reclaimed
+            .reclaim_travel_cargo(cargo, "free", "seen", account)
+            .unwrap();
+        let points = [departed, retained, snapshot(&reclaimed, accounts)];
+        check(&reclaimed, accounts, &points, operation);
+    }
 }

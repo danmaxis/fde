@@ -605,7 +605,9 @@ impl World {
                 "release" | "shipment_cancel" | "access_restore" => (false, true),
                 // A departed purse leaves `in_transit`; only the receiving
                 // account's `available` changes.
-                "cargo_arrival" | "cargo_recovery" => (false, true),
+                "cargo_arrival" | "cargo_recovery" | "cargo_reclaim" | "cargo_reclaim_local" => {
+                    (false, true)
+                }
                 "transfer" => (true, true),
                 "settlement" | "loss" | "cargo_retain" => (false, false),
                 _ => return Err(WorldError::InvalidReference),
