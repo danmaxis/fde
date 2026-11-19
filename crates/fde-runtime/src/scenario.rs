@@ -817,6 +817,7 @@ impl Scenario {
             max_ticks: 10_000,
             production,
             maintenance,
+            travel: None,
         };
         let assumptions = if fuel_shortage {
             vec![
@@ -1601,6 +1602,7 @@ impl Scenario {
                 first_tick: 4,
                 every: 4,
             }],
+            travel: None,
         };
         // The connected form keeps the full automated cast. A person's bound
         // wallet is a single physical store and does not travel with them, so a

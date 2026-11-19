@@ -213,3 +213,43 @@ Base `b9f5500`. Closes the slice 1 gap "recovery of `Inaccessible` cargo after r
 - **Known gaps:** a dead carrier's retained cargo needs an estate rule (who inherits);
   native carriage; the cross-store order between a release and a same-tick relocation is
   by tick only (the current-position check keeps it safe).
+
+## Wave 2 decisions and version reservation (user and coordinator, 2026-11-19)
+
+The user chose an **opt-in pipeline v2 before the freeze** and **approved emergency
+threshold 10**. Contract: `docs/plans/2026-11-19-stage2-travel-wave2.md`. ADR-0006 stays
+proposed; v1 runs keep their exact bytes. Reserved: `TRAVEL_PIPELINE_VERSION = 2` (v1
+plus travel phases, selected by declaring a travel policy), `TravelPolicy.version = 1`.
+Runtime `SCHEMA_VERSION`, `RuntimeConfig.version` and the World schema are unchanged.
+
+## Wave 2 slice 5a — travel policy as audited configuration (coordinator, 2026-11-19)
+
+Base `0ef4ff4`. Packet §3.4 and test spec 11 (configuration and replay half).
+
+- **RED:** `cargo test -p fde-runtime --test travel_policy` failed to compile with 15
+  errors (E0432 `TRAVEL_PIPELINE_VERSION`, `TravelPolicy`; E0599 `pipeline_version`,
+  `travel_revision`, variant `SetTravelPolicy`; E0609 field `travel`).
+- **GREEN:** the same command, 7 passed, 0 failed. Full `scripts/verify.sh`: exit 0,
+  2,502 passed, 0 failed, 5 ignored; every v1 golden and hash test unchanged (after
+  correcting the test's lookup of
+  the audited result, which lives under `inputs.result`).
+- **Mutation checks**, each failing at least one test and then restored: revision allowed
+  on a v1 run; no config validation; no revision validation; cooldown upper bound; recovery
+  bound. Removing the load-time pipeline check survives: replay rebuilds the canonical state
+  from the scenario and the full comparison already refuses a switched pipeline, so the
+  early check is defence in depth.
+- **Contract:** `RuntimeConfig.travel: Option<TravelPolicy>` (omitted when absent).
+  Defaults 30/60/4 and emergency 10 with override on. Valid iff `version == 1`,
+  `0 < emergency < urgency < recovery <= 100`, `1 <= cooldown <= 64`; otherwise the
+  scenario is `InvalidConfig`. `CommandPayload::SetTravelPolicy { revision, policy }`
+  applies in the command phase of a v2 run with `revision == travel_revision + 1`; the
+  audited event records `before`/`after` and `/runtime/config/travel` effects; anything
+  else is a `Rejected`/`InvalidInput` audit with no change. Canonical `travel_revision`
+  is omitted from save and hash while zero. A save cannot switch pipeline.
+- **Changed files:** `crates/fde-runtime/src/travel.rs` (new), `crates/fde-runtime/src/lib.rs`,
+  `crates/fde-runtime/src/scenario.rs` (`travel: None`),
+  `crates/fde-runtime/tests/travel_policy.rs` (new),
+  `docs/plans/2026-11-19-stage2-travel-wave2.md` (new).
+- **Known gaps:** v2 has no travel phase yet (slice 5b), so v1 and v2 runs of the same
+  scenario differ only in the recorded versions; the server's command allowlist does not
+  admit `SetTravelPolicy` and tuning metadata does not advertise the policy (Wave 3).

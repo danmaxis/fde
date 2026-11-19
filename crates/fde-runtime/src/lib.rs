@@ -37,6 +37,7 @@ mod justice;
 mod maintenance;
 mod operations;
 mod scenario;
+mod travel;
 pub mod tuning;
 pub use budget::{
     BUDGET_ESTIMATOR_VERSION, BudgetError, BudgetInputs, PhaseBound, TickBudget,
@@ -48,6 +49,7 @@ pub use justice::{JusticeCommand, JusticeInput};
 pub use maintenance::MaintenanceSchedule;
 pub use operations::{OperationCommand, OperationInput};
 pub use scenario::{LaboratoryKind, LaboratoryOptions, LaboratorySpace, Scenario};
+pub use travel::{MAX_DESTINATION_COOLDOWN, TRAVEL_POLICY_VERSION, TravelPolicy};
 pub use tuning::{TuningError, TuningMetadata, TuningParameter};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -81,6 +83,9 @@ use sha2::{Digest, Sha256};
 /// Schema, phase order and seed derivation strategy are independently explicit.
 pub const SCHEMA_VERSION: u32 = 2;
 pub const PIPELINE_VERSION: u32 = 1;
+/// Pipeline v1 plus the Stage 2 travel phases. A run uses it exactly when its
+/// scenario declares a [`TravelPolicy`]; v1 runs keep their exact bytes.
+pub const TRAVEL_PIPELINE_VERSION: u32 = 2;
 pub const SEED_STRATEGY_VERSION: u32 = 1;
 
 /// Optional host execution ceilings. These are not domain rules and never enter
@@ -131,6 +136,10 @@ pub struct RuntimeConfig {
     /// availability instead of its declared one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub maintenance: Vec<MaintenanceSchedule>,
+    /// Stage 2 travel policy. Declaring one selects pipeline v2 for the run;
+    /// omitted when absent so v1 configurations keep their exact wire form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub travel: Option<TravelPolicy>,
 }
 
 /// One recurring abstract-producer run, due at `first_tick + k * every`. Each
@@ -177,8 +186,18 @@ impl ProductionSchedule {
 }
 
 impl RuntimeConfig {
+    /// The pipeline this configuration runs under, fixed for the whole run.
+    fn pipeline_version(&self) -> u32 {
+        if self.travel.is_some() {
+            TRAVEL_PIPELINE_VERSION
+        } else {
+            PIPELINE_VERSION
+        }
+    }
+
     fn validate(&self, world: &World) -> Result<(), RuntimeError> {
         if self.version != 1
+            || self.travel.is_some_and(|policy| !policy.is_valid())
             || self.actors.windows(2).any(|pair| pair[0] >= pair[1])
             || self
                 .actors
@@ -301,6 +320,12 @@ pub enum CommandPayload {
     SetNeeds {
         revision: u64,
         config: NeedConfig,
+    },
+    /// Audited travel-policy revision. Valid only in a pipeline v2 run, with
+    /// `revision` exactly one past the current travel revision.
+    SetTravelPolicy {
+        revision: u64,
+        policy: TravelPolicy,
     },
     ResumeAction {
         actor: PersonId,
@@ -447,6 +472,9 @@ struct Canonical {
     epoch: u64,
     state_version: u64,
     needs_revision: u64,
+    /// Applied `SetTravelPolicy` revisions; omitted while zero.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    travel_revision: u64,
     world: World,
     config: RuntimeConfig,
     inputs: Vec<InputRecord>,
@@ -572,12 +600,13 @@ impl Runtime {
         Ok(Self {
             canonical: Canonical {
                 schema_version: SCHEMA_VERSION,
-                pipeline_version: PIPELINE_VERSION,
+                pipeline_version: scenario.config.pipeline_version(),
                 seed_strategy_version: SEED_STRATEGY_VERSION,
                 seed: scenario.seed,
                 epoch,
                 state_version: 0,
                 needs_revision: 0,
+                travel_revision: 0,
                 world: scenario.world.clone(),
                 config: scenario.config.clone(),
                 inputs: vec![],
@@ -620,6 +649,12 @@ impl Runtime {
     /// Current audited configuration, not the original scenario's template.
     pub fn config(&self) -> &RuntimeConfig {
         &self.canonical.config
+    }
+    pub fn pipeline_version(&self) -> u32 {
+        self.canonical.pipeline_version
+    }
+    pub fn travel_revision(&self) -> u64 {
+        self.canonical.travel_revision
     }
     pub fn needs_revision(&self) -> u64 {
         self.canonical.needs_revision
@@ -1477,7 +1512,7 @@ impl Runtime {
         }
         let save: Save = serde_json::from_str(json)?;
         if save.canonical.schema_version != SCHEMA_VERSION
-            || save.canonical.pipeline_version != PIPELINE_VERSION
+            || save.canonical.pipeline_version != save.scenario.config.pipeline_version()
             || save.canonical.seed_strategy_version != SEED_STRATEGY_VERSION
         {
             return Err(RuntimeError::InvalidSnapshot);
@@ -1851,6 +1886,7 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
     let mut world = c.world.clone();
     let mut config = c.config.clone();
     let mut needs_revision = c.needs_revision;
+    let mut travel_revision = c.travel_revision;
     let mut dispatched = None;
     let mut justice_due = None;
     let mut operation_due = None;
@@ -1911,6 +1947,20 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
                 needs_revision = *revision;
                 serde_json::json!({"revision":revision,"before":c.config.needs,"after":needs})
             }
+            CommandPayload::SetTravelPolicy { revision, policy } => {
+                if c.pipeline_version != TRAVEL_PIPELINE_VERSION
+                    || *revision
+                        != travel_revision
+                            .checked_add(1)
+                            .ok_or(RuntimeError::Overflow)?
+                    || !policy.is_valid()
+                {
+                    return Err(RuntimeError::InvalidCommand);
+                }
+                let before = config.travel.replace(*policy);
+                travel_revision = *revision;
+                serde_json::json!({"revision":revision,"before":before,"after":policy})
+            }
             CommandPayload::ResumeAction { actor } => {
                 serde_json::to_value(world.resume_action(*actor)?)?
             }
@@ -1957,9 +2007,15 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
                 &serde_json::to_value(&c.config.needs)?,
                 &serde_json::to_value(&config.needs)?,
             ));
+            effects.extend(changes(
+                "/runtime/config/travel",
+                &serde_json::to_value(c.config.travel)?,
+                &serde_json::to_value(config.travel)?,
+            ));
             c.world = world;
             c.config = config;
             c.needs_revision = needs_revision;
+            c.travel_revision = travel_revision;
             (
                 CommandStatus::Applied,
                 ReasonCode::Applied,
@@ -2179,6 +2235,10 @@ fn command_reason(error: &RuntimeError) -> ReasonCode {
     }
 }
 
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
 /// In-memory sink that feeds every written byte to the SHA-256 hasher.
 struct HashWriter(Sha256);
 
@@ -2283,6 +2343,9 @@ fn hash(
     field!("state_version", canonical.state_version);
     if !canonical.travel_causes.is_empty() {
         field!("travel_causes", &canonical.travel_causes);
+    }
+    if canonical.travel_revision != 0 {
+        field!("travel_revision", canonical.travel_revision);
     }
     field!("world", world);
     debug_assert!(!empty);
