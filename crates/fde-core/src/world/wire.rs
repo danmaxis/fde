@@ -15,7 +15,7 @@ use super::{
     ActionBinding, ActorBinding, CapabilityObservation, ConflictReceipt, LifecycleJournalEntry,
     LifecyclePolicy, NativeConfirmationReceipt, OperationReceipt, OperationalConfig, PendingAction,
     RulesSnapshot, SettlementReceipt, SplitReceipt, World, capacity::CapacityStore, cases,
-    contracts::ContractStore, departure, finance::FinanceStore, groups, knowledge,
+    contracts::ContractStore, departure, destination, finance::FinanceStore, groups, knowledge,
     legal::StatusStore, logistics::LogisticsStore, movement::MovementStore, offers, production,
     rules, services, social,
 };
@@ -92,6 +92,8 @@ struct WorldWire {
     service_store: Option<services::ServiceStore>,
     #[serde(default, deserialize_with = "explicit")]
     knowledge: Option<knowledge::KnowledgeStore>,
+    #[serde(default, deserialize_with = "explicit")]
+    destination_decisions: Option<destination::DestinationStore>,
 }
 
 /// Preserve field presence only at ingress so legacy defaults cannot erase
@@ -321,6 +323,7 @@ impl<'de> Deserialize<'de> for World {
             social_journal,
             service_store: wire.service_store.unwrap_or_default(),
             knowledge: wire.knowledge.unwrap_or_default(),
+            destination_decisions: wire.destination_decisions.unwrap_or_default(),
         };
         world.migrate_legacy_schema(has_assets && has_asset_bootstrap)?;
         world.rebuild_settlement_index();

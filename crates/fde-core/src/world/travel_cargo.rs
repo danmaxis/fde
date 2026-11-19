@@ -49,6 +49,20 @@ impl World {
         request: TravelCargoRequest,
     ) -> Result<(TravelOutcome, u64), WorldError> {
         self.transaction(|candidate| {
+            candidate.start_travel_with_cargo_inner(actor, route_id, request)
+        })
+    }
+
+    /// `start_travel_with_cargo` without its own transaction, for callers that
+    /// start the journey inside a larger one.
+    pub(super) fn start_travel_with_cargo_inner(
+        &mut self,
+        actor: PersonId,
+        route_id: &str,
+        request: TravelCargoRequest,
+    ) -> Result<(TravelOutcome, u64), WorldError> {
+        {
+            let candidate = self;
             if candidate.movement_authority(actor) != MovementAuthority::FdeLogical
                 || request.purse == request.destination_account
                 || request.lines.is_empty()
@@ -97,7 +111,7 @@ impl World {
                 )
                 .map_err(WorldError::Economy)?;
             Ok((outcome, id))
-        })
+        }
     }
 
     /// Credit stranded cargo to an actor-owned account at the site a recorded

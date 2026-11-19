@@ -68,6 +68,27 @@ impl KnowledgeStore {
         self.records.is_empty()
     }
 
+    pub(super) fn len(&self) -> usize {
+        self.records.len()
+    }
+
+    /// The latest matching record among the first `count` records.
+    pub(super) fn latest_before(
+        &self,
+        count: usize,
+        observer: PersonId,
+        site: LocationId,
+        kind: OpportunityKind,
+        subject: &str,
+    ) -> Option<&OpportunityRecord> {
+        self.records.get(..count)?.iter().rev().find(|record| {
+            record.observer == observer
+                && record.site == site
+                && record.kind == kind
+                && record.subject == subject
+        })
+    }
+
     fn latest(
         &self,
         observer: PersonId,
@@ -75,12 +96,7 @@ impl KnowledgeStore {
         kind: OpportunityKind,
         subject: &str,
     ) -> Option<&OpportunityRecord> {
-        self.records.iter().rev().find(|record| {
-            record.observer == observer
-                && record.site == site
-                && record.kind == kind
-                && record.subject == subject
-        })
+        self.latest_before(self.records.len(), observer, site, kind, subject)
     }
 }
 

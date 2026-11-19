@@ -103,3 +103,71 @@ Base `b65e47f`. Packet §3.5 (decision §8.2) and test spec 6.
 - **Known gaps:** no host, CLI or server command issues a rebind yet; the runtime never
   rebinds on its own (the policy that would, after arrival, is Wave 2); a rebind does not
   check life or legal status, which action admission still gates.
+
+## Refactor — `world/split.rs` into modules (coordinator, 2026-11-19)
+
+Base `45d4916`. Commit `756899a`. Code moved unchanged apart from visibility:
+`world/split.rs` (types, request checks, execution; 852 lines), `split/history.rs`
+(lifecycle timeline, membership/office/board replay, ledger-derived holdings),
+`split/validation.rs` (receipt validation), `split/available_history_tests.rs` (the
+existing unit test, byte-identical body). fmt, strict Clippy and 954 core tests passed.
+
+## Fix — available-history replay reads travel cargo (coordinator, 2026-11-19)
+
+Defect from slice 1: `ledger_available_at` (used by split, production, offer and
+contract replay) refused the four cargo ledger operations with `InvalidReference`, so a
+World holding any of those receipts after a cargo journey would fail validation.
+
+- **RED:** `cargo test -p fde-core --lib available_history`:
+  `available_history_reads_travel_cargo_operations` failed with
+  `left: Err(InvalidReference)` at the `cargo_arrival` boundary.
+- **GREEN:** the same command, 2 passed. `cargo_depart` debits available,
+  `cargo_arrival`/`cargo_recovery` credit the receiving account, `cargo_retain` leaves
+  available unchanged.
+- **Mutation:** dropping `cargo_recovery` from its arm fails the test at the recovery
+  boundary; restored.
+- **Changed files:** `crates/fde-core/src/world/split/history.rs`,
+  `crates/fde-core/src/world/split/available_history_tests.rs`.
+
+## Travel slice 4 — destination decision in core (coordinator, 2026-11-19)
+
+Base `756899a`. Packet §3.4 and test spec 11, core half.
+
+- **RED:** `world_travel_decision` failed to compile with 12 errors (E0432 for
+  `DestinationDecision`, `DestinationReason`; E0599 for `apply_destination_decision`,
+  `destination_decisions`), observed inside the `scripts/verify.sh` run that also showed
+  1,500 other tests passing.
+- **GREEN:** `cargo test -p fde-core --test world_travel_decision`: 11 passed, 0 failed.
+- **Mutation checks**, each failing at least one test and then restored: no knowledge
+  check; no positive-capacity filter; no expiry check; no route-to-site check (initially
+  survived because the knowledge lookup masked it; a test with a misleading record for
+  another site now covers it); no load validation; load ignoring the knowledge watermark;
+  a cargo purse different from the paying purse.
+- **Contract:** `DestinationDecision { schema_version: 1, input_id, actor, site, route_id,
+  purse, cargo: Option<TravelCargoRequest>, chosen_at == tick, reason: Urgency |
+  Emergency, source, proof }`. The runtime's choice is explicit, core never selects a
+  route, purse or site. `apply_destination_decision` requires the actor's own latest
+  `Route` record for `(site, route_id)` to be current and `Known { capacity > 0 }`, the
+  observed route to end at `site`, then runs the existing travel start (life, custody,
+  idleness, open route from the actor's `KnownAt` site, purse owned at the origin and
+  funding the leg) or the cargo start in the same transaction. `reason` is recorded only:
+  an emergency waives no core check. Native-observed actors get
+  `PendingNativeConfirmation` and no cargo. Idempotent by `input_id`; a different
+  payload is `ConflictingInput`. Malformed input is `InvalidObservation`, knowledge or
+  route mismatch is `InvalidRoute`, custody or engagement is `Busy`.
+- **Receipt:** `DestinationReceipt { decision, outcome, cargo_id, route_record,
+  knowledge_before }`. `knowledge_before` is the opportunity-record count at acceptance,
+  so a later record, even in the same tick, never rewrites a past decision. Load
+  validation re-derives the relied-on record from that prefix and checks the journey,
+  payer and cargo links. Stored as the World field `destination_decisions` (a JSON
+  array), omitted when empty and refused when explicitly `null`.
+- **Changed files:** `crates/fde-core/src/world/destination.rs` (new),
+  `crates/fde-core/src/world.rs`, `crates/fde-core/src/world/wire.rs`,
+  `crates/fde-core/src/world/knowledge.rs` (`len`, `latest_before`),
+  `crates/fde-core/src/world/movement.rs` (`movement_route_target`),
+  `crates/fde-core/src/world/travel_cargo.rs` (`start_travel_with_cargo_inner`),
+  `crates/fde-core/tests/world_travel_decision.rs` (new).
+- **Known gaps:** no runtime emits decisions yet (Wave 2 policy, cooldown, scoring and
+  the emergency threshold, which is still the user's decision); the runtime half of test
+  11; native-observed decisions record the request but the later native confirmation is
+  not linked back to the decision.

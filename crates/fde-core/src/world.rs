@@ -24,6 +24,7 @@ mod cases;
 mod conflicts;
 mod contracts;
 mod departure;
+mod destination;
 mod finance;
 mod groups;
 mod integrity;
@@ -59,6 +60,7 @@ pub use conflicts::{ConflictCommitment, ConflictReceipt, ResolveStrategicConflic
 use contracts::ContractStore;
 pub use contracts::{ContractCommand, ContractInput, ContractReceipt};
 pub use departure::{DepartureInput, DepartureOfficeOutcome, DepartureReceipt, DepartureService};
+pub use destination::{DestinationDecision, DestinationReason, DestinationReceipt};
 use finance::FinanceStore;
 pub use finance::{
     BudgetAuthorization, BudgetCancelRequest, BudgetCancellation, BudgetCancellationId,
@@ -195,6 +197,11 @@ pub struct World {
     service_store: services::ServiceStore,
     #[serde(default, skip_serializing_if = "knowledge::KnowledgeStore::is_empty")]
     knowledge: knowledge::KnowledgeStore,
+    #[serde(
+        default,
+        skip_serializing_if = "destination::DestinationStore::is_empty"
+    )]
+    destination_decisions: destination::DestinationStore,
 }
 
 impl World {
@@ -289,6 +296,7 @@ impl World {
             social_journal,
             service_store: services::ServiceStore::default(),
             knowledge: knowledge::KnowledgeStore::default(),
+            destination_decisions: destination::DestinationStore::default(),
         };
         world.refresh_resources()?;
         world.initialize_case_authority_history()?;
@@ -339,6 +347,7 @@ impl World {
         self.validate_movement()?;
         self.validate_travel_cargo()?;
         self.validate_knowledge()?;
+        self.validate_destination_decisions()?;
         self.validate_lifecycle()?;
         self.validate_internal_groups()?;
         self.validate_splits()?;
