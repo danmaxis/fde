@@ -145,3 +145,169 @@ fn available_history_matches_real_balances_at_each_ledger_boundary() {
     }
 }
 
+/// Travel cargo moves stock between buckets and accounts with its own ledger
+/// operations. Every later replay of spendable stock (splits, production,
+/// offers, contracts) must read them as exactly what they did to `available`.
+#[test]
+fn available_history_reads_travel_cargo_operations() {
+    use crate::world::{
+        CargoLine, CurrentPosition, LifeChange, RelocationObservation, RouteAvailability,
+        RouteObservation, StatusObservation, TravelCargoRequest,
+    };
+    use fde_types::LocationId;
+
+    let q = |units: i64| Quantity::from_scaled(units * 1_000).unwrap();
+    let person = PersonId(1);
+    let food = ResourceId(1);
+    let (home, town) = (LocationId(1), LocationId(2));
+    let observation = |input_id: &str, at: u64, position| RelocationObservation {
+        input_id: input_id.into(),
+        subject: person,
+        observed_at: Tick::new(at),
+        position,
+        source: "test".into(),
+        proof: format!("test:{input_id}"),
+    };
+    let fresh = || {
+        let mut catalogue = Catalogue::new(1);
+        let mut definition = ResourceDefinition::stock(food, "food", "food", "unit");
+        definition.transferable = true;
+        catalogue.insert(definition).unwrap();
+        let mut economy = Economy::new(catalogue);
+        let purse = economy
+            .create_account(AccountOwner::Person(person), Some(StockLocation(home.0)))
+            .unwrap();
+        let destination = economy
+            .create_account(AccountOwner::Person(person), Some(StockLocation(town.0)))
+            .unwrap();
+        economy.initialize(purse, food, q(40), "seed").unwrap();
+        let mut world = World::new(
+            Tick::ZERO,
+            BTreeMap::from([(person, crate::people::Individual::new(person, "Ada"))]),
+            economy,
+            Institutions::new([Organization::new(
+                OrganizationId(1),
+                "Owner",
+                GovernancePolicy::Decentralized { local_limit: 1 },
+            )
+            .unwrap()])
+            .unwrap(),
+            Justice::new(LegalProfile::default()).unwrap(),
+            ActionTemplateConfig {
+                version: 1,
+                templates: vec![],
+            },
+            DecisionConfig::default(),
+        )
+        .unwrap()
+        .with_initial_positions(vec![observation(
+            "spawn",
+            0,
+            CurrentPosition::KnownAt(home),
+        )])
+        .unwrap();
+        world
+            .apply_route_observation(RouteObservation {
+                input_id: "route".into(),
+                route_id: "road".into(),
+                from: home,
+                to: town,
+                path: vec![home, town],
+                duration: 1,
+                costs: vec![],
+                fees: vec![],
+                status: RouteAvailability::Open,
+                schema_version: 1,
+                observed_at: Tick::ZERO,
+                expires_at: Tick::new(20),
+                source: "test".into(),
+                proof: "test:route".into(),
+            })
+            .unwrap();
+        let request = TravelCargoRequest {
+            purse,
+            destination_account: destination,
+            lines: vec![CargoLine {
+                resource: food,
+                quantity: q(25),
+            }],
+        };
+        let (_, cargo) = world
+            .start_travel_with_cargo(person, "road", request)
+            .unwrap();
+        let departed = (
+            world.economy.ledger.last().unwrap().id.0,
+            [q(15), Quantity::ZERO],
+        );
+        assert_eq!(world.economy.try_available(purse, food), Ok(q(15)));
+        world.set_tick(Tick::new(1)).unwrap();
+        (world, purse, destination, cargo, departed)
+    };
+    type Checkpoint = (u64, [Quantity; 2]);
+    let snapshot = |world: &World, accounts: [AccountId; 2]| -> Checkpoint {
+        (
+            world.economy.ledger.last().unwrap().id.0,
+            accounts.map(|account| world.economy.try_available(account, food).unwrap()),
+        )
+    };
+    let check = |world: &World, accounts: [AccountId; 2], checkpoints: &[Checkpoint], op: &str| {
+        assert!(
+            world
+                .economy
+                .ledger
+                .iter()
+                .any(|entry| entry.operation == op),
+            "scenario must record {op}"
+        );
+        world.validate().unwrap();
+        for (boundary, balances) in checkpoints {
+            for (account, balance) in accounts.into_iter().zip(balances) {
+                let expected = if *balance == Quantity::ZERO {
+                    vec![]
+                } else {
+                    vec![(food, *balance)]
+                };
+                assert_eq!(
+                    world.ledger_available_at(&[account], *boundary),
+                    Ok(expected),
+                    "{op}: account {account:?}, boundary {boundary}"
+                );
+            }
+        }
+    };
+
+    // Departure then confirmed arrival.
+    let (mut arrived, purse, destination, _, departed) = fresh();
+    let accounts = [purse, destination];
+    arrived.progress_travel(person).unwrap();
+    let points = [departed, snapshot(&arrived, accounts)];
+    check(&arrived, accounts, &points, "cargo_arrival");
+
+    // Departure then detention: retained, not refunded.
+    let (mut detained, purse, destination, _, departed) = fresh();
+    let accounts = [purse, destination];
+    detained
+        .apply_status(StatusObservation {
+            input_id: "held".into(),
+            subject: person,
+            observed_at: Tick::new(1),
+            change: LifeChange::Detained,
+            source: "test".into(),
+            proof: "test:held".into(),
+        })
+        .unwrap();
+    let points = [departed, snapshot(&detained, accounts)];
+    check(&detained, accounts, &points, "cargo_retain");
+
+    // Departure, relocation, then recovery at the confirmed site.
+    let (mut recovered, purse, destination, cargo, departed) = fresh();
+    let accounts = [purse, destination];
+    recovered
+        .apply_relocation(observation("found", 1, CurrentPosition::KnownAt(town)))
+        .unwrap();
+    recovered
+        .recover_travel_cargo(cargo, "found", destination)
+        .unwrap();
+    let points = [departed, snapshot(&recovered, accounts)];
+    check(&recovered, accounts, &points, "cargo_recovery");
+}

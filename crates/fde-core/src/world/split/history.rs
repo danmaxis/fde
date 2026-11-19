@@ -599,10 +599,15 @@ impl World {
                 "initialization" | "production" | "import" | "reserved_transfer" | "arrival" => {
                     (false, true)
                 }
-                "consume" | "reserve" | "dispatch" | "access_block" => (true, false),
+                "consume" | "reserve" | "dispatch" | "access_block" | "cargo_depart" => {
+                    (true, false)
+                }
                 "release" | "shipment_cancel" | "access_restore" => (false, true),
+                // A departed purse leaves `in_transit`; only the receiving
+                // account's `available` changes.
+                "cargo_arrival" | "cargo_recovery" => (false, true),
                 "transfer" => (true, true),
-                "settlement" | "loss" => (false, false),
+                "settlement" | "loss" | "cargo_retain" => (false, false),
                 _ => return Err(WorldError::InvalidReference),
             };
             let selected = |account: Option<AccountId>| {
