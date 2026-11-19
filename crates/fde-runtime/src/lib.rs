@@ -484,6 +484,10 @@ struct Canonical {
     action_causes: BTreeMap<PersonId, u64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     travel_causes: BTreeMap<PersonId, u64>,
+    /// Pipeline v2: tick of each actor's latest runtime destination decision,
+    /// the base of the voluntary cooldown. Omitted when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    travel_decided_at: BTreeMap<PersonId, Tick>,
     /// The runtime event that dispatched each pending contract shipment. Omitted
     /// when empty so scenarios without contracts keep their exact wire form.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -614,6 +618,7 @@ impl Runtime {
                 events: History::default(),
                 action_causes: BTreeMap::new(),
                 travel_causes: BTreeMap::new(),
+                travel_decided_at: BTreeMap::new(),
                 shipment_causes: BTreeMap::new(),
                 justice_pending: BTreeMap::new(),
                 operation_pending: BTreeMap::new(),
@@ -1193,6 +1198,7 @@ impl Runtime {
             .into_iter()
             .map(|record| (record.actor, record))
             .collect();
+        let mut idle = Vec::new();
         for &actor in &actors {
             let p = &candidate.world.people()[&actor];
             if p.life != LifeState::Alive
@@ -1241,6 +1247,9 @@ impl Runtime {
                     message: "Core scored all bound candidates".into(),
                 },
             )?;
+            if record.transition.is_none() {
+                idle.push(actor);
+            }
             if let Some(transition) = &record.transition {
                 let outcome = &transition.outcome;
                 let mut effects = changes(
@@ -1268,6 +1277,12 @@ impl Runtime {
             start,
             decisions_processed,
         );
+        if candidate.pipeline_version == TRAVEL_PIPELINE_VERSION {
+            let start = self.profiler.start();
+            let considered = travel::run_policy(&mut candidate, &idle, &need_causes)?;
+            self.profiler
+                .finish("travel_policy", next.get(), start, considered);
+        }
 
         let start = self.profiler.start();
         let mut progressed = 0;
@@ -2343,6 +2358,9 @@ fn hash(
     field!("state_version", canonical.state_version);
     if !canonical.travel_causes.is_empty() {
         field!("travel_causes", &canonical.travel_causes);
+    }
+    if !canonical.travel_decided_at.is_empty() {
+        field!("travel_decided_at", &canonical.travel_decided_at);
     }
     if canonical.travel_revision != 0 {
         field!("travel_revision", canonical.travel_revision);

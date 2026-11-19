@@ -388,6 +388,20 @@ impl World {
     pub fn action_config(&self) -> &ActionTemplateConfig {
         &self.actions
     }
+    /// Read-only views for runtime policy; never a mutation path.
+    pub fn actor_binding_of(&self, person: PersonId) -> Option<&ActorBinding> {
+        self.actors.get(&person)
+    }
+    /// Action bindings ordered by `(actor, action_id)`.
+    pub fn action_bindings(&self) -> &[ActionBinding] {
+        &self.bindings
+    }
+    pub fn service_definitions(&self) -> &[ServiceDefinition] {
+        &self.service_store.definitions
+    }
+    pub fn service_bindings(&self) -> &[ServiceBinding] {
+        &self.service_store.bindings
+    }
     pub fn decision_config(&self) -> &DecisionConfig {
         &self.decisions
     }

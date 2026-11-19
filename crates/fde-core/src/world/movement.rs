@@ -292,6 +292,11 @@ impl World {
             || self.movement.native_requests.contains_key(&person)
     }
 
+    /// The currently observed route with this id, if any.
+    pub fn route_observation(&self, route_id: &str) -> Option<&RouteObservation> {
+        self.movement.routes.get(route_id)
+    }
+
     /// Destination of the currently observed route, if any.
     pub(super) fn movement_route_target(&self, route_id: &str) -> Option<LocationId> {
         self.movement.routes.get(route_id).map(|route| route.to)

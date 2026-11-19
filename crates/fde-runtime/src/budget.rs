@@ -54,6 +54,8 @@ pub struct BudgetInputs {
     pub maintenance: usize,
     pub max_pending: usize,
     pub max_commands: usize,
+    /// Automated actors the pipeline v2 travel phase may record (zero in v1).
+    pub travel_actors: usize,
 }
 
 impl BudgetInputs {
@@ -68,6 +70,11 @@ impl BudgetInputs {
             maintenance: config.maintenance.len(),
             max_pending: config.max_pending,
             max_commands: config.max_commands,
+            travel_actors: if config.travel.is_some() {
+                config.actors.len()
+            } else {
+                0
+            },
         }
     }
 }
@@ -141,6 +148,13 @@ impl TickBudget {
             ),
             phase("validation_hash_diff", 0, people),
         ];
+        // Pipeline v2 only, in pipeline order: after decisions and admissions,
+        // before prior activities. A v1 budget keeps its exact phase list.
+        let mut phases = phases;
+        if i.travel_actors > 0 {
+            let travel = n(i.travel_actors)?;
+            phases.insert(4, phase("travel_policy", travel, travel));
+        }
         let sum = |pick: fn(&PhaseBound) -> u64| {
             phases.iter().try_fold(0_u64, |acc, p| add(acc, pick(p)))
         };

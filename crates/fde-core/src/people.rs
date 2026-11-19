@@ -190,6 +190,10 @@ impl NeedRelief {
             Need::Wellbeing => self.wellbeing,
         }
     }
+    /// The relief this template grants to one need.
+    pub fn amount(self, need: Need) -> i16 {
+        self.get(need)
+    }
     fn valid(self) -> bool {
         Need::ALL
             .into_iter()

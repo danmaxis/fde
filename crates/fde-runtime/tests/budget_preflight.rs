@@ -27,6 +27,7 @@ fn inputs() -> BudgetInputs {
         maintenance: 5,
         max_pending: 128,
         max_commands: 10_000,
+        travel_actors: 0,
     }
 }
 

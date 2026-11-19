@@ -253,3 +253,53 @@ Base `0ef4ff4`. Packet §3.4 and test spec 11 (configuration and replay half).
 - **Known gaps:** v2 has no travel phase yet (slice 5b), so v1 and v2 runs of the same
   scenario differ only in the recorded versions; the server's command allowlist does not
   admit `SetTravelPolicy` and tuning metadata does not advertise the policy (Wave 3).
+
+## Wave 2 slice 5b — destination selection phase (coordinator, 2026-11-19)
+
+Base `e61fbb0`. Packet §3.4, §5 and test spec 11 (selection half).
+
+- **RED:** `cargo test -p fde-runtime --test travel_planning`: 5 failed on behavior (no
+  `destination_*` events, no decisions), while the two guards (`a_v1_run_of_the_same_world_never_travels`,
+  `a_v2_run_with_travel_replays_identically`) passed as expected.
+- **GREEN:** the same command, 8 passed (full `scripts/verify.sh`: exit 0, 2,511 passed,
+  0 failed, 5 ignored). Two tests were corrected during GREEN, not
+  weakened: the first draft expected an onward leg from TOWN paid by the home wallet,
+  which core correctly refused (`InvalidMovement`); that case is now the recorded reason
+  `no_local_wallet`, and the cooldown and emergency tests read the window through it.
+  `travel_policy` gained `the_travel_phase_is_budgeted_only_in_pipeline_v2`, written after
+  its code; its RED is the "budget phase dropped" mutation below.
+- **Mutation checks**, each failing at least one test and then restored: inclusive
+  threshold; no knowledge check; remote-only filter (initially survived; a local-only
+  recorded opportunity now must read `no_known_opportunity`); relief ranking reversed; no
+  cooldown; emergency ignored; override ignored; no wallet check; cooldown not recorded;
+  budget phase dropped. "Route record kind ignored" was an ineffective mutation (a non-route
+  record never names a route); the requirement itself is covered by the `unreachable` case.
+- **Contract:** pipeline v2 runs `travel_policy` after decisions and admissions, before
+  prior activities, over automated actors that are alive, free, not busy, admitted no
+  action this tick and are `KnownAt(origin)`, ascending. The lowest need (ties in
+  `Need::ALL` order) below `urgency_threshold` triggers. Order of checks: cooldown
+  (`travel_decided_at + cooldown`, skipped when the need is below `emergency_threshold` and
+  the override is on) → bound wallet at the origin → candidates. A candidate is a bound
+  action whose template relieves the need, located at its service's site or at the one
+  site all its counterparty accounts share, at another site, with a current
+  `Known { capacity > 0 }` record (`Service` = service id, `Job` = payout-only action id,
+  `Market` = action id with costs or provisions), paired with the actor's current positive
+  `Route` record for an open, unexpired observed route from the origin to that site. Rank:
+  relief desc, duration asc, `(site, route_id)` asc; one attempt per `(site, route)`; a
+  refused attempt falls through. Events `destination_decided` (`Selected`; sets
+  `travel_causes` and the cooldown base) or `destination_blocked` with `blocked` ∈
+  {`cooldown_locked` (Busy), `no_local_wallet`, `no_known_opportunity`, `unreachable`,
+  `unfunded` (InsufficientResources), `custody_blocked`, `route_blocked`, `refused`}, rule
+  `runtime.travel_policy.v1`. Input ids `runtime:travel:{tick}:{actor}`. Canonical
+  `travel_decided_at` is omitted while empty. The tick budget adds one `travel_policy`
+  phase (events = automated actors) for v2 only; v1 budgets keep their exact phase list.
+- **Core read API (additive):** `World::actor_binding_of`, `action_bindings`,
+  `service_definitions`, `service_bindings`, `route_observation`; `NeedRelief::amount`.
+- **Changed files:** `crates/fde-runtime/src/travel.rs`, `crates/fde-runtime/src/lib.rs`,
+  `crates/fde-runtime/src/budget.rs`, `crates/fde-runtime/tests/travel_planning.rs` (new),
+  `crates/fde-runtime/tests/travel_policy.rs`, `crates/fde-runtime/tests/budget_preflight.rs`
+  (constructor gains `travel_actors: 0`), `crates/fde-core/src/world.rs`,
+  `crates/fde-core/src/world/movement.rs`, `crates/fde-core/src/people.rs`.
+- **Known gaps:** no rebind after arrival, so destination spending and onward legs block
+  as `no_local_wallet` (slice 5c); no return leg at `recovery_target` (5c); no cargo
+  policy; opportunity records are only preloaded in the scenario (no runtime input, Wave 3).

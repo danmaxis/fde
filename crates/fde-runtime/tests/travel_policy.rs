@@ -256,3 +256,26 @@ fn a_v1_run_cannot_adopt_a_travel_policy() {
     let save = saved(&runtime);
     assert!(save["canonical"].get("travel_revision").is_none());
 }
+
+#[test]
+fn the_travel_phase_is_budgeted_only_in_pipeline_v2() {
+    let phases = |scenario: &Scenario| {
+        fde_runtime::estimate_tick_budget(&scenario.world, &scenario.config)
+            .unwrap()
+            .phases
+            .iter()
+            .map(|phase| (phase.phase, phase.events))
+            .collect::<Vec<_>>()
+    };
+    let v1 = phases(&plain());
+    assert!(v1.iter().all(|(name, _)| *name != "travel_policy"));
+    let scenario = with_travel();
+    let v2 = phases(&scenario);
+    let actors = scenario.config.actors.len() as u64;
+    assert_eq!(v2[3].0, "decisions_and_admissions");
+    assert_eq!(v2[4], ("travel_policy", actors));
+    assert_eq!(v2[5].0, "prior_activities");
+    let mut without = v2.clone();
+    without.remove(4);
+    assert_eq!(without, v1, "v2 adds exactly one phase");
+}
