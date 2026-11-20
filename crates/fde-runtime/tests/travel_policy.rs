@@ -273,7 +273,8 @@ fn the_travel_phase_is_budgeted_only_in_pipeline_v2() {
     let v2 = phases(&scenario);
     let actors = scenario.config.actors.len() as u64;
     assert_eq!(v2[3].0, "decisions_and_admissions");
-    assert_eq!(v2[4], ("travel_policy", actors));
+    // One destination record and one arrival rebind per actor and tick.
+    assert_eq!(v2[4], ("travel_policy", 2 * actors));
     assert_eq!(v2[5].0, "prior_activities");
     let mut without = v2.clone();
     without.remove(4);

@@ -20,7 +20,7 @@ Status: started 2026-11-19. Base `0ef4ff4` on `g07-integration`.
 - `TravelPolicy.version = 1`. Runtime `SCHEMA_VERSION`, `RuntimeConfig.version` and the
   World schema are unchanged: every new field is optional and omitted when absent.
 
-## Slice 5a — travel policy as audited configuration (this note's first slice)
+## Slice 5a — travel policy as audited configuration (done `e61fbb0`)
 
 `RuntimeConfig.travel: Option<TravelPolicy>`, omitted when `None`.
 
@@ -42,16 +42,19 @@ run. Otherwise it is an audited rejection (`InvalidInput`) with no mutation. The
 
 ## Later slices (contracts to be fixed before each starts)
 
-- **5b — destination selection phase.** v2 inserts one travel-policy phase after
-  decisions and before prior activities. An idle, free, living automated actor at a known
-  site whose lowest need is at or below `urgency_threshold` (or `emergency_threshold`,
-  which ignores the cooldown) and who has no admissible local action for that need gets a
+- **5b — destination selection phase (done `8229564`; exact contract in the ledger).**
+  v2 inserts one travel-policy phase after decisions and before prior activities. An idle,
+  free, living automated actor at a known site whose lowest need is below
+  `urgency_threshold` (below `emergency_threshold` ignores the cooldown) and who has no admissible local action for that need gets a
   `DestinationDecision` for the best destination among the actor's *current recorded*
-  opportunities. Score and ties per packet §5: expected recovery per cost, ties on
-  `(site, route_id)` ascending. Unreachable, unfunded, cooldown-locked, custody-blocked and
+  opportunities. Ranked by relief (the packet's "expected recovery"), then route duration
+  (its cost proxy; route costs are in different resources and are checked by funding
+  instead), then `(site, route_id)` ascending. Unreachable, unfunded, cooldown-locked, custody-blocked and
   route-blocked are distinct recorded reasons.
-- **5c — arrival and return.** After arrival the runtime rebinds the actor to their local
-  wallet (`rebind_actor_account`), and when the urgent need reaches `recovery_target`, it
-  decides the return leg home. The home wallet never moves.
+- **5c — arrival and return (done `ba36ada`; exact contract in the ledger).** After arrival the
+  runtime rebinds the actor to the explicitly declared `travel_wallets` entry for that site
+  (`rebind_actor_account`), and when the trip's need reaches `recovery_target` on an idle
+  tick, it decides the return leg home (`DestinationReason::Return`), rebinding the home
+  wallet on arrival. The home wallet never moves.
 - **5d — cadence and replay acceptance** (packet test 12), then Wave 3 host/CLI/server input
   wiring and the 30-actor feasible fixture.

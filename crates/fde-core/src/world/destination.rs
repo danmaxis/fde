@@ -24,6 +24,8 @@ use crate::economy::AccountId;
 pub enum DestinationReason {
     Urgency,
     Emergency,
+    /// The leg home once the need that started the trip has recovered.
+    Return,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

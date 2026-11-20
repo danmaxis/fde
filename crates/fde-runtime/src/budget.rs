@@ -151,9 +151,10 @@ impl TickBudget {
         // Pipeline v2 only, in pipeline order: after decisions and admissions,
         // before prior activities. A v1 budget keeps its exact phase list.
         let mut phases = phases;
+        // Events: one destination record plus one arrival rebind per actor.
         if i.travel_actors > 0 {
             let travel = n(i.travel_actors)?;
-            phases.insert(4, phase("travel_policy", travel, travel));
+            phases.insert(4, phase("travel_policy", mul(2, travel)?, travel));
         }
         let sum = |pick: fn(&PhaseBound) -> u64| {
             phases.iter().try_fold(0_u64, |acc, p| add(acc, pick(p)))

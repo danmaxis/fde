@@ -303,3 +303,51 @@ Base `e61fbb0`. Packet §3.4, §5 and test spec 11 (selection half).
 - **Known gaps:** no rebind after arrival, so destination spending and onward legs block
   as `no_local_wallet` (slice 5c); no return leg at `recovery_target` (5c); no cargo
   policy; opportunity records are only preloaded in the scenario (no runtime input, Wave 3).
+
+## Wave 2 slice 5c — rebind on arrival and the return leg (coordinator, 2026-11-19)
+
+Base `8229564`. Packet §3.5 and §3.7 step 6, test spec 6 as a runtime round trip, and the
+"ends it at 60" half of test 11.
+
+- **RED:** `cargo test -p fde-runtime --test travel_planning` failed to compile with 6
+  errors (E0432 `TravelWallet`; E0599 `DestinationReason::Return`; 4 × E0609 field
+  `travel_wallets`).
+- **GREEN:** the same command, 12 passed (full `scripts/verify.sh`: exit 0, 2,515 passed,
+  0 failed, 5 ignored); `travel_policy` 8 passed (its budget expectation
+  became two events per actor: a destination record and an arrival rebind).
+- **Mutation checks**, each failing at least one test and then restored: no arrival hook;
+  home wallet not restored; recovery target ignored; no wallet validation; wallet site
+  unchecked; wallets without a policy; episode never closed (initially survived; the round
+  trip now asserts canonical `travel_episodes` is open mid-trip and gone after the return).
+  "Return route kind ignored" was ineffective (a non-route record never names a route).
+- **Contract:** `RuntimeConfig.travel_wallets: Vec<TravelWallet { actor, site, account }>`
+  (omitted when empty) declares explicitly selected wallets: sorted and unique by
+  `(actor, site)`, automated actors only, `Person(actor)`-owned at `site`, and only with a
+  travel policy; otherwise `InvalidConfig`. The first outward decision opens a canonical
+  `TravelEpisode { home_site, home_wallet, need, opened_at }` (omitted when empty). On a
+  confirmed arrival (journeys phase, same tick) the runtime rebinds through
+  `rebind_actor_account` to the trip's home wallet when arriving home (and closes the trip),
+  otherwise to the declared wallet for that site; no declaration leaves the binding alone.
+  Events `wallet_rebound` / `wallet_rebind_refused`, caused by `journey_arrived`. Away from
+  home, once the trip's need reaches `recovery_target` on an idle tick, the policy decides
+  the leg home with the new core reason `DestinationReason::Return` over the actor's current
+  positive route records home (shortest, then route id); none is `return_unreachable`. The
+  cooldown and the local-wallet check apply to the return as to any voluntary leg.
+- **Round trip (runtime test 6):** HOME → TOWN at Wellbeing 29 (tick 3), rebind to the TOWN
+  wallet on arrival (tick 5), two paid jobs into the TOWN wallet (ticks 6, 7; payroll then
+  empty), idle and recovered at tick 8 → return leg paid from the TOWN wallet, home and
+  rebound to the home wallet at tick 10. The home wallet never moved and paid only the
+  outbound leg; credits are conserved except the two consumed route costs; save/load and an
+  independent replay give the same hash.
+- **Changed files:** `crates/fde-runtime/src/travel.rs`, `crates/fde-runtime/src/lib.rs`,
+  `crates/fde-runtime/src/budget.rs`, `crates/fde-runtime/src/scenario.rs`,
+  `crates/fde-runtime/tests/travel_planning.rs`, `crates/fde-runtime/tests/travel_policy.rs`,
+  `crates/fde-core/src/world/destination.rs`.
+- **Decision:** the return happens on an idle tick. An actor who can keep working where they
+  are stays engaged (one engagement per tick), so a destination with unlimited local
+  opportunity never triggers the return; the fixture's finite payroll ends it.
+- **Known gaps:** no cargo policy (the trip carries no purse; destination spending uses a
+  declared local wallet); opportunity records and travel wallets come only from the
+  scenario (no runtime input, Wave 3); the 30-actor feasible fixture and the 1,000-tick
+  characterization are not yet built on v2; a stale episode after a host relocation home is
+  closed only by a later arrival home.

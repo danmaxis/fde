@@ -49,7 +49,7 @@ pub use justice::{JusticeCommand, JusticeInput};
 pub use maintenance::MaintenanceSchedule;
 pub use operations::{OperationCommand, OperationInput};
 pub use scenario::{LaboratoryKind, LaboratoryOptions, LaboratorySpace, Scenario};
-pub use travel::{MAX_DESTINATION_COOLDOWN, TRAVEL_POLICY_VERSION, TravelPolicy};
+pub use travel::{MAX_DESTINATION_COOLDOWN, TRAVEL_POLICY_VERSION, TravelPolicy, TravelWallet};
 pub use tuning::{TuningError, TuningMetadata, TuningParameter};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -140,6 +140,10 @@ pub struct RuntimeConfig {
     /// omitted when absent so v1 configurations keep their exact wire form.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub travel: Option<TravelPolicy>,
+    /// Pipeline v2: explicitly selected actor-owned wallets per site, used to
+    /// rebind on arrival. Sorted by `(actor, site)`; omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub travel_wallets: Vec<TravelWallet>,
 }
 
 /// One recurring abstract-producer run, due at `first_tick + k * every`. Each
@@ -198,6 +202,7 @@ impl RuntimeConfig {
     fn validate(&self, world: &World) -> Result<(), RuntimeError> {
         if self.version != 1
             || self.travel.is_some_and(|policy| !policy.is_valid())
+            || !travel::wallets_are_valid(&self.travel_wallets, self.travel, &self.actors, world)
             || self.actors.windows(2).any(|pair| pair[0] >= pair[1])
             || self
                 .actors
@@ -488,6 +493,9 @@ struct Canonical {
     /// the base of the voluntary cooldown. Omitted when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     travel_decided_at: BTreeMap<PersonId, Tick>,
+    /// Pipeline v2: open trips away from home. Omitted when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    travel_episodes: BTreeMap<PersonId, travel::TravelEpisode>,
     /// The runtime event that dispatched each pending contract shipment. Omitted
     /// when empty so scenarios without contracts keep their exact wire form.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -619,6 +627,7 @@ impl Runtime {
                 action_causes: BTreeMap::new(),
                 travel_causes: BTreeMap::new(),
                 travel_decided_at: BTreeMap::new(),
+                travel_episodes: BTreeMap::new(),
                 shipment_causes: BTreeMap::new(),
                 justice_pending: BTreeMap::new(),
                 operation_pending: BTreeMap::new(),
@@ -1404,6 +1413,11 @@ impl Runtime {
             )?;
             if arrived {
                 candidate.travel_causes.remove(&actor);
+                if candidate.pipeline_version == TRAVEL_PIPELINE_VERSION
+                    && let TravelOutcome::Arrived { location, .. } = outcome
+                {
+                    travel::after_arrival(&mut candidate, actor, location, id)?;
+                }
             } else {
                 candidate.travel_causes.insert(actor, id);
             }
@@ -2361,6 +2375,9 @@ fn hash(
     }
     if !canonical.travel_decided_at.is_empty() {
         field!("travel_decided_at", &canonical.travel_decided_at);
+    }
+    if !canonical.travel_episodes.is_empty() {
+        field!("travel_episodes", &canonical.travel_episodes);
     }
     if canonical.travel_revision != 0 {
         field!("travel_revision", canonical.travel_revision);

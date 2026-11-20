@@ -818,6 +818,7 @@ impl Scenario {
             production,
             maintenance,
             travel: None,
+            travel_wallets: vec![],
         };
         let assumptions = if fuel_shortage {
             vec![
@@ -1603,6 +1604,7 @@ impl Scenario {
                 every: 4,
             }],
             travel: None,
+            travel_wallets: vec![],
         };
         // The connected form keeps the full automated cast. A person's bound
         // wallet is a single physical store and does not travel with them, so a

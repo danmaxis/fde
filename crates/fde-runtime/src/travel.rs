@@ -41,6 +41,57 @@ impl Default for TravelPolicy {
     }
 }
 
+/// An explicitly selected, actor-owned wallet at one site. On arrival there
+/// the runtime rebinds the actor to it; nothing is ever inferred from "the
+/// first account at the site", and the wallet itself never moves.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TravelWallet {
+    pub actor: fde_types::PersonId,
+    pub site: fde_types::LocationId,
+    pub account: fde_core::economy::AccountId,
+}
+
+/// One trip away from home, opened by the first outward decision and closed
+/// on arrival home. The need that opened it decides when to return.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub(crate) struct TravelEpisode {
+    pub home_site: fde_types::LocationId,
+    pub home_wallet: fde_core::economy::AccountId,
+    pub need: fde_core::people::Need,
+    pub opened_at: fde_types::Tick,
+}
+
+/// Declared wallets must be sorted by `(actor, site)`, unique, belong to
+/// automated actors, and be owned by that actor at that site. They need a
+/// travel policy.
+pub(crate) fn wallets_are_valid(
+    wallets: &[TravelWallet],
+    policy: Option<TravelPolicy>,
+    actors: &[fde_types::PersonId],
+    world: &fde_core::world::World,
+) -> bool {
+    if wallets.is_empty() {
+        return true;
+    }
+    policy.is_some()
+        && wallets
+            .windows(2)
+            .all(|pair| (pair[0].actor, pair[0].site) < (pair[1].actor, pair[1].site))
+        && wallets.iter().all(|wallet| {
+            actors.binary_search(&wallet.actor).is_ok()
+                && world
+                    .economy()
+                    .accounts
+                    .get(&wallet.account)
+                    .is_some_and(|account| {
+                        account.owner == fde_core::economy::AccountOwner::Person(wallet.actor)
+                            && account.location
+                                == Some(fde_core::economy::StockLocation(wallet.site.0))
+                    })
+        })
+}
+
 impl TravelPolicy {
     pub fn is_valid(&self) -> bool {
         self.version == TRAVEL_POLICY_VERSION
@@ -267,16 +318,29 @@ pub(crate) fn run_policy(
         let Some(CurrentPosition::KnownAt(origin)) = c.world.current_position(actor) else {
             continue;
         };
-        let Some((need, value)) = lowest_need(&c.world, actor) else {
+        let Some((lowest, lowest_value)) = lowest_need(&c.world, actor) else {
             continue;
         };
-        if value >= policy.urgency_threshold {
+        // Away from home with the trip's need recovered: the leg home.
+        let episode = c.travel_episodes.get(&actor).copied();
+        let returning = episode.and_then(|episode| {
+            let value = c.world.people()[&actor].needs.get(&episode.need)?.get();
+            (episode.home_site != origin && value >= policy.recovery_target)
+                .then_some((episode, value))
+        });
+        let (need, value) = match returning {
+            Some((episode, value)) => (episode.need, value),
+            None => (lowest, lowest_value),
+        };
+        if returning.is_none() && value >= policy.urgency_threshold {
             continue;
         }
         considered += 1;
-        let emergency = value < policy.emergency_threshold;
+        let emergency = returning.is_none() && value < policy.emergency_threshold;
         let bypass = emergency && policy.emergency_override;
-        let reason = if emergency {
+        let reason = if returning.is_some() {
+            DestinationReason::Return
+        } else if emergency {
             DestinationReason::Emergency
         } else {
             DestinationReason::Urgency
@@ -300,6 +364,13 @@ pub(crate) fn run_policy(
             Err(("cooldown_locked", Vec::new()))
         } else if !wallet_here {
             Err(("no_local_wallet", Vec::new()))
+        } else if let Some((episode, _)) = returning {
+            let candidates = return_candidates(&c.world, actor, origin, episode.home_site, tick);
+            if candidates.is_empty() {
+                Err(("return_unreachable", Vec::new()))
+            } else {
+                attempt(c, actor, reason, &candidates, tick)?
+            }
         } else {
             match search(&c.world, actor, origin, need, tick) {
                 Search::Blocked(why) => Err((why, Vec::new())),
@@ -326,6 +397,23 @@ pub(crate) fn run_policy(
                 )?;
                 c.travel_causes.insert(actor, id);
                 c.travel_decided_at.insert(actor, tick);
+                // The first outward leg opens the trip from the actor's site.
+                if !c.travel_episodes.contains_key(&actor) {
+                    let home_wallet = c
+                        .world
+                        .actor_binding_of(actor)
+                        .map(|binding| binding.account)
+                        .ok_or(RuntimeError::InvalidSnapshot)?;
+                    c.travel_episodes.insert(
+                        actor,
+                        TravelEpisode {
+                            home_site: origin,
+                            home_wallet,
+                            need,
+                            opened_at: tick,
+                        },
+                    );
+                }
             }
             Err((blocked, tried)) => {
                 let mut inputs = base;
@@ -352,6 +440,106 @@ pub(crate) fn run_policy(
         }
     }
     Ok(considered)
+}
+
+/// The actor's recorded way home: current positive route records for open,
+/// unexpired observed routes from `origin` to `home`, shortest first, then by
+/// route id.
+fn return_candidates(
+    world: &World,
+    actor: PersonId,
+    origin: LocationId,
+    home: LocationId,
+    tick: Tick,
+) -> Vec<Candidate> {
+    let mut candidates: Vec<Candidate> = world
+        .known_opportunities(actor, home)
+        .into_iter()
+        .filter(|record| {
+            record.kind == OpportunityKind::Route
+                && matches!(record.availability, RecordedAvailability::Known { capacity } if capacity > 0)
+        })
+        .filter_map(|record| world.route_observation(&record.subject))
+        .filter(|route| {
+            route.from == origin
+                && route.to == home
+                && route.status == RouteAvailability::Open
+                && tick <= route.expires_at
+        })
+        .map(|route| Candidate {
+            neg_relief: 0,
+            duration: route.duration,
+            site: home,
+            route_id: route.route_id.clone(),
+            action_id: 0,
+        })
+        .collect();
+    candidates.sort();
+    candidates
+}
+
+/// After a confirmed arrival: rebind the actor to the explicitly selected
+/// wallet at that site (the trip's home wallet when arriving home, otherwise
+/// the declared travel wallet), and close the trip on arrival home. No wallet
+/// is ever inferred; without a declaration the binding is left alone.
+pub(crate) fn after_arrival(
+    c: &mut Canonical,
+    actor: PersonId,
+    site: LocationId,
+    arrival_event: u64,
+) -> Result<(), RuntimeError> {
+    let episode = c.travel_episodes.get(&actor).copied();
+    let home = episode.is_some_and(|episode| episode.home_site == site);
+    let target = match episode {
+        Some(episode) if home => Some(episode.home_wallet),
+        _ => c
+            .config
+            .travel_wallets
+            .iter()
+            .find(|wallet| wallet.actor == actor && wallet.site == site)
+            .map(|wallet| wallet.account),
+    };
+    if home {
+        c.travel_episodes.remove(&actor);
+    }
+    let Some(account) = target else {
+        return Ok(());
+    };
+    let before = c
+        .world
+        .actor_binding_of(actor)
+        .map(|binding| binding.account)
+        .ok_or(RuntimeError::InvalidSnapshot)?;
+    if before == account {
+        return Ok(());
+    }
+    let (kind, reason, inputs) = match c.world.rebind_actor_account(actor, account) {
+        Ok(_) => (
+            "wallet_rebound",
+            ReasonCode::Applied,
+            json!({"site": site, "before": before, "after": account}),
+        ),
+        Err(error) if is_fatal_scheduled(&error) => return Err(RuntimeError::World(error)),
+        Err(error) => (
+            "wallet_rebind_refused",
+            ReasonCode::DomainRejected,
+            json!({"site": site, "before": before, "after": account, "error": format!("{error:?}")}),
+        ),
+    };
+    emit(
+        c,
+        EventSpec {
+            kind,
+            actor: Some(actor),
+            causes: vec![arrival_event],
+            rule: POLICY_RULE,
+            inputs,
+            effects: vec![],
+            reason,
+            message: "Arrival rebinds the explicitly selected local wallet; no wallet moves".into(),
+        },
+    )?;
+    Ok(())
 }
 
 type Attempt = Result<(Candidate, Vec<Value>, Vec<crate::StateChange>), (&'static str, Vec<Value>)>;
