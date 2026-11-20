@@ -28,6 +28,7 @@ fn inputs() -> BudgetInputs {
         max_pending: 128,
         max_commands: 10_000,
         travel_actors: 0,
+        planner_lanes: 0,
     }
 }
 

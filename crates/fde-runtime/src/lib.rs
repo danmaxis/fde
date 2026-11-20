@@ -36,6 +36,7 @@ mod institutions;
 mod justice;
 mod maintenance;
 mod operations;
+mod planner;
 mod scenario;
 mod travel;
 pub mod tuning;
@@ -48,6 +49,7 @@ pub use institutions::{InstitutionCommand, InstitutionInput};
 pub use justice::{JusticeCommand, JusticeInput};
 pub use maintenance::MaintenanceSchedule;
 pub use operations::{OperationCommand, OperationInput};
+pub use planner::{MAX_PLANNER_PERIOD, PLANNER_VERSION, PlannerConfig, SupplyLane};
 pub use scenario::{LaboratoryKind, LaboratoryOptions, LaboratorySpace, Scenario};
 pub use travel::{MAX_DESTINATION_COOLDOWN, TRAVEL_POLICY_VERSION, TravelPolicy, TravelWallet};
 pub use tuning::{TuningError, TuningMetadata, TuningParameter};
@@ -70,8 +72,8 @@ use fde_core::{
     world::{
         ContractCommand, ContractInput, CurrentPosition, ProductionAvailability,
         ProductionBottleneck, ProductionCommand, ProductionEvidence, ProductionInput,
-        ProductionOutcome, RelocationObservation, RouteObservation, StatusObservation,
-        TravelOutcome, WorldError,
+        ProductionOutcome, RelocationObservation, RouteEvidence, RouteObservation,
+        StatusObservation, TravelOutcome, WorldError,
     },
 };
 use fde_profiler::{ProfileSnapshot, Profiler, ProfilerConfig};
@@ -144,6 +146,9 @@ pub struct RuntimeConfig {
     /// rebind on arrival. Sorted by `(actor, site)`; omitted when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub travel_wallets: Vec<TravelWallet>,
+    /// Pipeline v2: the organization planner. Omitted when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planner: Option<PlannerConfig>,
 }
 
 /// One recurring abstract-producer run, due at `first_tick + k * every`. Each
@@ -192,7 +197,8 @@ impl ProductionSchedule {
 impl RuntimeConfig {
     /// The pipeline this configuration runs under, fixed for the whole run.
     fn pipeline_version(&self) -> u32 {
-        if self.travel.is_some() {
+        // Pipeline v2 is the Stage 2 phases; each runs only when declared.
+        if self.travel.is_some() || self.planner.is_some() {
             TRAVEL_PIPELINE_VERSION
         } else {
             PIPELINE_VERSION
@@ -203,6 +209,10 @@ impl RuntimeConfig {
         if self.version != 1
             || self.travel.is_some_and(|policy| !policy.is_valid())
             || !travel::wallets_are_valid(&self.travel_wallets, self.travel, &self.actors, world)
+            || self
+                .planner
+                .as_ref()
+                .is_some_and(|planner| !planner.is_valid(world))
             || self.actors.windows(2).any(|pair| pair[0] >= pair[1])
             || self
                 .actors
@@ -334,6 +344,13 @@ pub enum CommandPayload {
     },
     ResumeAction {
         actor: PersonId,
+    },
+    /// Host lane evidence for a declared planner supply lane (pipeline v2 with
+    /// a planner). The latest observation replaces the previous one; the
+    /// planner never synthesizes evidence.
+    ObserveLane {
+        lane_id: String,
+        evidence: RouteEvidence,
     },
     /// Host-resolved contract input (creation, lifecycle, dispatch with route
     /// evidence, interruption). `observed_at` must be the tick it applies at.
@@ -496,6 +513,9 @@ struct Canonical {
     /// Pipeline v2: open trips away from home. Omitted when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     travel_episodes: BTreeMap<PersonId, travel::TravelEpisode>,
+    /// Pipeline v2: the planner's lane observations and commitments.
+    #[serde(default, skip_serializing_if = "planner::PlannerState::is_empty")]
+    planner: planner::PlannerState,
     /// The runtime event that dispatched each pending contract shipment. Omitted
     /// when empty so scenarios without contracts keep their exact wire form.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -628,6 +648,7 @@ impl Runtime {
                 travel_causes: BTreeMap::new(),
                 travel_decided_at: BTreeMap::new(),
                 travel_episodes: BTreeMap::new(),
+                planner: planner::PlannerState::default(),
                 shipment_causes: BTreeMap::new(),
                 justice_pending: BTreeMap::new(),
                 operation_pending: BTreeMap::new(),
@@ -1104,6 +1125,13 @@ impl Runtime {
                 + operations::due_count(&candidate, next)
                 + institutions::due_count(&candidate, next),
         );
+        if candidate.pipeline_version == TRAVEL_PIPELINE_VERSION
+            && candidate.config.planner.is_some()
+        {
+            let start = self.profiler.start();
+            let examined = planner::run(&mut candidate, next)?;
+            self.profiler.finish("planner", next.get(), start, examined);
+        }
 
         let actors = candidate.config.actors.clone();
         // Freeze the preexisting busy worklist; completed duration-one actions
@@ -1286,7 +1314,9 @@ impl Runtime {
             start,
             decisions_processed,
         );
-        if candidate.pipeline_version == TRAVEL_PIPELINE_VERSION {
+        if candidate.pipeline_version == TRAVEL_PIPELINE_VERSION
+            && candidate.config.travel.is_some()
+        {
             let start = self.profiler.start();
             let considered = travel::run_policy(&mut candidate, &idle, &need_causes)?;
             self.profiler
@@ -1917,6 +1947,7 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
     let mut needs_revision = c.needs_revision;
     let mut travel_revision = c.travel_revision;
     let mut dispatched = None;
+    let mut lane = None;
     let mut justice_due = None;
     let mut operation_due = None;
     let mut institution_due = None;
@@ -1978,6 +2009,7 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
             }
             CommandPayload::SetTravelPolicy { revision, policy } => {
                 if c.pipeline_version != TRAVEL_PIPELINE_VERSION
+                    || config.travel.is_none()
                     || *revision
                         != travel_revision
                             .checked_add(1)
@@ -1993,8 +2025,16 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
             CommandPayload::ResumeAction { actor } => {
                 serde_json::to_value(world.resume_action(*actor)?)?
             }
+            CommandPayload::ObserveLane { lane_id, evidence } => {
+                let observed =
+                    planner::observation(c, &world, &record.command.command_id, lane_id, evidence)?;
+                let result = serde_json::to_value(&observed)?;
+                lane = Some((lane_id.clone(), observed));
+                result
+            }
             CommandPayload::Contract { input } => {
                 if input.observed_at != world.tick()
+                    || input.input_id.starts_with(planner::PLANNER_INPUT_PREFIX)
                     || input.input_id.starts_with(SETTLE_INPUT_PREFIX)
                     || input.input_id.starts_with(ARRIVE_INPUT_PREFIX)
                     || matches!(
@@ -2041,6 +2081,15 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
                 &serde_json::to_value(c.config.travel)?,
                 &serde_json::to_value(config.travel)?,
             ));
+            if let Some((id, observed)) = lane {
+                let before = serde_json::to_value(c.planner.lanes.get(&id))?;
+                effects.extend(changes(
+                    &format!("/runtime/planner/lanes/{id}"),
+                    &before,
+                    &serde_json::to_value(&observed)?,
+                ));
+                c.planner.lanes.insert(id, observed);
+            }
             c.world = world;
             c.config = config;
             c.needs_revision = needs_revision;
@@ -2362,6 +2411,9 @@ fn hash(
     }
     field!("pending", &canonical.pending);
     field!("pipeline_version", canonical.pipeline_version);
+    if !canonical.planner.is_empty() {
+        field!("planner", &canonical.planner);
+    }
     field!("scenario", scenario);
     field!("schema_version", canonical.schema_version);
     field!("seed", canonical.seed);

@@ -56,6 +56,8 @@ pub struct BudgetInputs {
     pub max_commands: usize,
     /// Automated actors the pipeline v2 travel phase may record (zero in v1).
     pub travel_actors: usize,
+    /// Supply lanes the pipeline v2 planner examines (zero without a planner).
+    pub planner_lanes: usize,
 }
 
 impl BudgetInputs {
@@ -75,6 +77,7 @@ impl BudgetInputs {
             } else {
                 0
             },
+            planner_lanes: config.planner.as_ref().map_or(0, |p| p.lanes.len()),
         }
     }
 }
@@ -155,6 +158,13 @@ impl TickBudget {
         if i.travel_actors > 0 {
             let travel = n(i.travel_actors)?;
             phases.insert(4, phase("travel_policy", mul(2, travel)?, travel));
+        }
+        // Pipeline v2 planner, after scheduled work: one run plus one decision
+        // per lane. Inserted after travel so the travel index stays fixed.
+        if i.planner_lanes > 0 {
+            let lanes = n(i.planner_lanes)?;
+            let events = add(lanes, 1)?;
+            phases.insert(2, phase("planner", events, lanes));
         }
         let sum = |pick: fn(&PhaseBound) -> u64| {
             phases.iter().try_fold(0_u64, |acc, p| add(acc, pick(p)))

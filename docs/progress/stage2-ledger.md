@@ -351,3 +351,46 @@ Base `8229564`. Packet §3.5 and §3.7 step 6, test spec 6 as a runtime round tr
   scenario (no runtime input, Wave 3); the 30-actor feasible fixture and the 1,000-tick
   characterization are not yet built on v2; a stale episode after a host relocation home is
   closed only by a later arrival home.
+
+## Wave 2 slice 6a — organization planner: cadence, cover, remote replenishment (coordinator, 2026-11-19)
+
+Base `8310efd`. User decisions 3 (planner after scheduled work) and 4 (one pipeline v2 with
+per-phase opt-in), recorded in the Wave 2 plan. Recovery packet §3-§5 and tests 1, 2, 3,
+4, 9, 14; travel packet test 12. Exact contract: Wave 2 plan, slice 6a.
+
+- **RED:** `cargo test -p fde-runtime --test organization_planner` failed to compile with 8
+  errors: unresolved `PlannerConfig`/`SupplyLane`, no `CommandPayload::ObserveLane`, 3 × no
+  `RuntimeConfig.planner`, and 3 errors in the test itself (`CausalEvent` field names
+  `caused_by`/`reason_code`), which were corrected before GREEN.
+- **GREEN:** the same command, 12 passed; `cargo test -p fde-runtime --lib planner`, 1
+  passed (full `scripts/verify.sh`: exit 0, 2,528 passed, 0 failed, 5 ignored; the first
+  run stopped on clippy `manual_is_multiple_of`, fixed); `travel_policy` 8, `travel_planning` 12 and `budget_preflight` 12 still pass.
+  Three failures during GREEN were real findings, not test edits to fit the code:
+  the budget phase passed work and events in swapped positions; core marks a suspended
+  contract `active: false, suspended: true`, so a filter on `active` lost the commitment
+  and opened a second contract instead of resuming; and core's suspend/resume/cancel are
+  the provider's verbs, so the planner asserts the provider's owner under the declared
+  lane (the standing agreement). One test assumption was corrected: contract ids start at
+  1. The suspend/resume test now asserts core's arrears rule explicitly: suspending on a
+  due tick keeps that earned period, so the first dispatch after resuming carries two.
+- **Mutation checks**, each failing at least one test and then restored: inclusive reorder;
+  reserved counted as cover; inbound ignored; lead time ignored; no cadence check; no
+  suspend; no lane check on create; no expiry check; no capacity check; no funds check;
+  planner dispatch not recorded as the arrival's cause; `planner:` prefix not reserved;
+  lane endpoints unchecked; escrow site unchecked; escrow owner unchecked (initially
+  survived because the test's foreign escrow was the provider; a distinct farm account
+  now covers it); travel adoption in a planner-only run; planner state not hashed (initially
+  survived; the crate unit test changes only the journal and requires a new hash); no
+  commitment record. The host-dispatch cause line in `apply_command` is not exercised by
+  this file and is left to the existing contract tests.
+- **Changed files:** `crates/fde-runtime/src/planner.rs` (new), `crates/fde-runtime/src/lib.rs`,
+  `crates/fde-runtime/src/budget.rs`, `crates/fde-runtime/src/scenario.rs`,
+  `crates/fde-runtime/tests/organization_planner.rs` (new),
+  `crates/fde-runtime/tests/budget_preflight.rs`, `docs/plans/2026-11-19-stage2-travel-wave2.md`.
+- **Known gaps (slice 6b and later):** no escrow funding from same-site surplus (escrow must
+  be pre-funded, so the packet's stranded-food test 6 is not yet runnable); no tiers
+  (essentials, obligations, expansion), caps, rotation cursor or blocked cooldown; no
+  declared committed outflow or arrival horizon in cover; the order quantity is the
+  supplier's declared offer, not the packet's computed target; no audited planner revision
+  command; the lane observation is a runtime command only (CLI/server wiring is Wave 3);
+  `daily_life` does not declare a planner yet.

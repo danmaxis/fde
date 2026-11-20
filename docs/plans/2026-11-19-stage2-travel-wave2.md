@@ -56,5 +56,69 @@ run. Otherwise it is an audited rejection (`InvalidInput`) with no mutation. The
   (`rebind_actor_account`), and when the trip's need reaches `recovery_target` on an idle
   tick, it decides the return leg home (`DestinationReason::Return`), rebinding the home
   wallet on arrival. The home wallet never moves.
-- **5d — cadence and replay acceptance** (packet test 12), then Wave 3 host/CLI/server input
-  wiring and the 30-actor feasible fixture.
+- **5d — superseded.** Travel packet test 12 is the organization planner's cadence, so it
+  moves to slice 6 below. The travel packet's "after journeys" placement is overruled by
+  user decision 3.
+
+## User decisions (2026-11-19, second round)
+
+3. **Planner placement: after scheduled work.** In pipeline v2 the planner runs after
+   arrivals, maintenance, production and local contract periods, before needs, so plans
+   read this tick's settled stock (recovery packet §4).
+4. **One v2, per-phase opt-in.** Pipeline v2 means "Stage 2 phases": declaring a travel
+   policy or a planner config selects it, and each phase runs only when its own config is
+   declared. A scenario with neither stays v1, byte-identical. A run cannot adopt a phase
+   it did not declare (`SetTravelPolicy` in a planner-only run is rejected).
+
+## Slice 6a — organization planner: cadence, cover and remote replenishment (done `8c7c0ea`)
+
+Recovery packet §3-§5 and tests 1, 2, 3, 4, 9, 14; travel packet test 12. Runtime-owned
+(`crates/fde-runtime/src/planner.rs`); core is unchanged and validates every contract input.
+
+```text
+PlannerConfig { version: 1, period_ticks: 4, reorder_periods: 2, target_periods: 2,
+                lanes: Vec<SupplyLane> }
+SupplyLane { id, customer, provider, escrow, resource, payment_resource,
+             quantity_per_period, price_per_period, burn_per_period }
+```
+
+- **Validation (InvalidConfig):** `version == 1`; `1 <= period_ticks <= 64`;
+  `1 <= reorder_periods, target_periods <= 64`; lanes sorted and unique by `id`, ids
+  `[a-z0-9_-]{1,32}`; accounts exist; customer and provider at different sites; escrow
+  distinct from the provider, owned by the customer's owner and at the provider's site;
+  both resources exist; all three quantities positive. These are the packet's
+  `EscrowEqualsProvider`/`EscrowNotAtOrigin`, refused before any core call.
+- **Lane evidence is host-observed:** `CommandPayload::ObserveLane { lane_id, evidence:
+  RouteEvidence }` (v2 with a planner only, a declared lane, a route from the provider's
+  site to the customer's, otherwise `InvalidInput`) stores the latest observation in
+  canonical `planner.lanes`. The planner never synthesizes evidence. Reasons stay
+  distinct: no observation or `Unknown` → `lane_unknown`; `Unsupported` →
+  `lane_unsupported`; `Blocked`/`TemporarilyUnavailable` → `lane_temporarily_unavailable`;
+  `Stale` or `expires_at < tick` → `lane_stale`; capacity below the period quantity →
+  `lane_capacity_exhausted`.
+- **Cadence:** on each tick `t > 0` with `t % period_ticks == 0`, lanes in ascending id.
+- **Cover:** `usable = customer available + Σ in-transit shipments to the customer of that
+  resource` (each shipment id counted once); `reserved` is excluded. With `P =
+  period_ticks`, `L` = lane duration, `B = burn_per_period`, in checked `i128`:
+  reorder iff `usable·P < B·(reorder_periods·P + L)`; covered iff `usable·P ≥
+  B·((reorder_periods + target_periods)·P + L)`. Equality does not reorder.
+- **Decisions per lane:** with no commitment and reorder → `CreateRemote` with the
+  declared terms (refused before the call as `escrow_unfunded` or
+  `provider_stock_unavailable`). An active commitment dispatches its due period
+  (`DispatchPeriod` with the current evidence) unless covered and has no pending shipment
+  → `Suspend` (cause `planner:cover_reached`). A suspended commitment resumes on reorder.
+  Suspend and resume are the provider's verbs in core, so the planner asserts the
+  provider's owner under the declared lane (the standing agreement). Core keeps a period
+  due at suspension as arrears, delivered by the first dispatch after resuming.
+  Otherwise `skipped` (`covered`, `in_transit`, `not_due`). Funding, tiers, caps,
+  rotation and cooldowns are slice 6b.
+- **Events (rule `runtime.planner.v1`):** `planner_order` (Applied, world diff) or
+  `planner_blocked` per acting decision, then one `planner_run` caused by them whose
+  inputs list every lane's decision with `usable`, `inbound`, `burn`, both thresholds and
+  the config version. Input ids `planner:{lane}:{tick}:{verb}`; host contract inputs with
+  the `planner:` prefix are rejected. A planner dispatch becomes the arrival's cause.
+- **Canonical:** `planner: { lanes: {id → observation}, commitments: {id → ContractId} }`,
+  omitted while both are empty. Budget: one `planner` phase after `scheduled_work`
+  (events `1 + lanes`) in v2 with a planner only.
+- **Known 6a limits:** the order quantity is the supplier's declared offer, not the
+  packet's computed target; no declared committed outflow; escrow must be pre-funded.

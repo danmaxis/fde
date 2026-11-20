@@ -1,0 +1,587 @@
+//! Stage 2 organization planner (pipeline v2, slice 6a). Runtime-owned: core
+//! validates every contract input it emits and never sees this policy.
+//!
+//! Every `period_ticks`, after scheduled work and before needs, each declared
+//! supply lane compares its customer's cover with the two-period-plus-lead
+//! reorder rule and drives one real remote supply contract: create, dispatch
+//! the due period with host-observed lane evidence, suspend at the target
+//! cover, resume on the next shortfall. The planner never synthesizes lane
+//! evidence, never injects stock and never counts reserved stock as cover.
+
+use std::collections::BTreeMap;
+
+use fde_core::{
+    economy::{AccountId, ContractId, ShipmentStatus, SupplyContract},
+    world::{ContractCommand, ContractInput, RouteAvailability, RouteEvidence, World, WorldError},
+};
+use fde_types::{Quantity, ResourceId, Tick};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::{
+    Canonical, EventSpec, ReasonCode, RuntimeError, TRAVEL_PIPELINE_VERSION, changes, emit,
+    is_fatal_scheduled,
+};
+
+pub const PLANNER_VERSION: u32 = 1;
+pub const MAX_PLANNER_PERIOD: u64 = 64;
+pub(crate) const PLANNER_RULE: &str = "runtime.planner.v1";
+/// Reserved for planner contract inputs; host inputs may not use it.
+pub(crate) const PLANNER_INPUT_PREFIX: &str = "planner:";
+
+/// Validated, versioned planner policy and the declared supply lanes.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlannerConfig {
+    pub version: u32,
+    /// Planning cadence and the supply contracts' period.
+    pub period_ticks: u64,
+    /// Reorder below this many periods of burn plus the lane's lead time.
+    pub reorder_periods: u32,
+    /// Suspend at reorder plus this many periods of cover.
+    pub target_periods: u32,
+    /// Sorted and unique by `id`.
+    pub lanes: Vec<SupplyLane>,
+}
+
+impl Default for PlannerConfig {
+    fn default() -> Self {
+        Self {
+            version: PLANNER_VERSION,
+            period_ticks: 4,
+            reorder_periods: 2,
+            target_periods: 2,
+            lanes: Vec::new(),
+        }
+    }
+}
+
+/// One declared supplier offer for one customer stock. The terms are the
+/// supplier's: the planner decides only when to order, dispatch or pause.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SupplyLane {
+    pub id: String,
+    pub customer: AccountId,
+    pub provider: AccountId,
+    /// Customer-owned payment account at the provider's site.
+    pub escrow: AccountId,
+    pub resource: ResourceId,
+    pub payment_resource: ResourceId,
+    pub quantity_per_period: Quantity,
+    /// Goods price per period (not payroll).
+    pub price_per_period: Quantity,
+    /// Declared consumption per period at the customer.
+    pub burn_per_period: Quantity,
+}
+
+/// The latest host lane observation, as received.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub(crate) struct LaneObservation {
+    pub input_id: String,
+    pub observed_at: Tick,
+    pub evidence: RouteEvidence,
+}
+
+/// Canonical planner journal. Omitted from saves and hashes while empty.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PlannerState {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub lanes: BTreeMap<String, LaneObservation>,
+    /// The one live supply contract per lane.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub commitments: BTreeMap<String, ContractId>,
+}
+
+impl PlannerState {
+    pub fn is_empty(&self) -> bool {
+        self.lanes.is_empty() && self.commitments.is_empty()
+    }
+}
+
+fn valid_id(id: &str) -> bool {
+    (1..=32).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
+impl PlannerConfig {
+    pub(crate) fn is_valid(&self, world: &World) -> bool {
+        let economy = world.economy();
+        let site = |account: AccountId| {
+            economy
+                .accounts
+                .get(&account)
+                .map(|a| (a.owner, a.location))
+        };
+        self.version == PLANNER_VERSION
+            && (1..=MAX_PLANNER_PERIOD).contains(&self.period_ticks)
+            && (1..=64).contains(&self.reorder_periods)
+            && (1..=64).contains(&self.target_periods)
+            && self.lanes.windows(2).all(|pair| pair[0].id < pair[1].id)
+            && self.lanes.iter().all(|lane| {
+                let (Some(customer), Some(provider), Some(escrow)) =
+                    (site(lane.customer), site(lane.provider), site(lane.escrow))
+                else {
+                    return false;
+                };
+                valid_id(&lane.id)
+                    && customer.1.is_some()
+                    && provider.1.is_some()
+                    && customer.1 != provider.1
+                    && lane.escrow != lane.provider
+                    && escrow.0 == customer.0
+                    && escrow.1 == provider.1
+                    && economy.catalogue.get(lane.resource).is_some()
+                    && economy.catalogue.get(lane.payment_resource).is_some()
+                    && lane.quantity_per_period > Quantity::ZERO
+                    && lane.price_per_period > Quantity::ZERO
+                    && lane.burn_per_period > Quantity::ZERO
+            })
+    }
+}
+
+/// Validate a host lane observation against the declared lane.
+pub(crate) fn observation(
+    c: &Canonical,
+    world: &World,
+    input_id: &str,
+    lane_id: &str,
+    evidence: &RouteEvidence,
+) -> Result<LaneObservation, RuntimeError> {
+    let lane = c
+        .config
+        .planner
+        .as_ref()
+        .filter(|_| c.pipeline_version == TRAVEL_PIPELINE_VERSION)
+        .and_then(|planner| planner.lanes.iter().find(|lane| lane.id == lane_id))
+        .ok_or(RuntimeError::InvalidCommand)?;
+    let location = |account: AccountId| world.economy().accounts.get(&account)?.location;
+    let locations = &evidence.route.locations;
+    if locations.len() < 2
+        || locations.first().copied() != location(lane.provider)
+        || locations.last().copied() != location(lane.customer)
+    {
+        return Err(RuntimeError::InvalidCommand);
+    }
+    Ok(LaneObservation {
+        input_id: input_id.into(),
+        observed_at: world.tick(),
+        evidence: evidence.clone(),
+    })
+}
+
+fn available(world: &World, account: AccountId, resource: ResourceId) -> Quantity {
+    world
+        .economy()
+        .accounts
+        .get(&account)
+        .and_then(|a| a.balances.get(&resource))
+        .map_or(Quantity::ZERO, |b| b.available)
+}
+
+/// Why the lane's evidence cannot carry this period's quantity, if it cannot.
+fn lane_block(
+    observation: Option<&LaneObservation>,
+    lane: &SupplyLane,
+    tick: Tick,
+) -> Option<&'static str> {
+    let Some(evidence) = observation.map(|o| &o.evidence) else {
+        return Some("lane_unknown");
+    };
+    match evidence.availability {
+        RouteAvailability::Unknown => return Some("lane_unknown"),
+        RouteAvailability::Unsupported => return Some("lane_unsupported"),
+        RouteAvailability::Blocked | RouteAvailability::TemporarilyUnavailable => {
+            return Some("lane_temporarily_unavailable");
+        }
+        RouteAvailability::Stale => return Some("lane_stale"),
+        RouteAvailability::Open => {}
+    }
+    if evidence.expires_at < tick {
+        Some("lane_stale")
+    } else if evidence.route.capacity < lane.quantity_per_period {
+        Some("lane_capacity_exhausted")
+    } else {
+        None
+    }
+}
+
+/// Cover thresholds by checked cross multiplication: `usable * P` against
+/// `burn * (periods * P + L)`. `None` is arithmetic overflow.
+struct Cover {
+    usable: i128,
+    inbound: i128,
+    period: i128,
+    reorder: i128,
+    covered: i128,
+}
+
+impl Cover {
+    fn reorder(&self) -> Option<bool> {
+        Some(self.usable.checked_mul(self.period)? < self.reorder)
+    }
+
+    fn covered(&self) -> Option<bool> {
+        Some(self.usable.checked_mul(self.period)? >= self.covered)
+    }
+
+    /// The smallest usable quantity at or above a threshold, for the audit.
+    fn level(&self, threshold: i128) -> Value {
+        let ceil = threshold
+            .checked_add(self.period - 1)
+            .map(|n| n / self.period)
+            .and_then(|n| i64::try_from(n).ok())
+            .and_then(Quantity::from_scaled);
+        serde_json::to_value(ceil).unwrap_or(Value::Null)
+    }
+}
+
+fn cover(world: &World, config: &PlannerConfig, lane: &SupplyLane, lead: u64) -> Option<Cover> {
+    let economy = world.economy();
+    let held = i128::from(available(world, lane.customer, lane.resource).scaled());
+    // Shipments are keyed by id, so each one is counted once.
+    let inbound = economy
+        .shipments
+        .values()
+        .filter(|s| {
+            s.to == lane.customer
+                && s.resource == lane.resource
+                && s.status == ShipmentStatus::InTransit
+        })
+        .try_fold(0i128, |sum, s| {
+            sum.checked_add(i128::from(s.quantity.scaled()))
+        })?;
+    let period = i128::from(config.period_ticks);
+    let burn = i128::from(lane.burn_per_period.scaled());
+    let horizon = |periods: u32| {
+        i128::from(periods)
+            .checked_mul(period)?
+            .checked_add(i128::from(lead))?
+            .checked_mul(burn)
+    };
+    Some(Cover {
+        usable: held.checked_add(inbound)?,
+        inbound,
+        period,
+        reorder: horizon(config.reorder_periods)?,
+        covered: horizon(config.reorder_periods.checked_add(config.target_periods)?)?,
+    })
+}
+
+enum Decision {
+    Act(&'static str, ContractCommand),
+    Blocked(&'static str),
+    Skipped(&'static str),
+}
+
+fn decide(
+    c: &Canonical,
+    lane: &SupplyLane,
+    cover: &Cover,
+    tick: Tick,
+) -> Result<Decision, RuntimeError> {
+    let world = &c.world;
+    let economy = world.economy();
+    let owner = |account: AccountId| {
+        economy
+            .accounts
+            .get(&account)
+            .map(|a| a.owner)
+            .ok_or(RuntimeError::InvalidSnapshot)
+    };
+    let observed = c.planner.lanes.get(&lane.id);
+    let (Some(reorder), Some(covered)) = (cover.reorder(), cover.covered()) else {
+        return Ok(Decision::Blocked("arithmetic_overflow"));
+    };
+    let funds = || {
+        if available(world, lane.escrow, lane.payment_resource) < lane.price_per_period {
+            Some("escrow_unfunded")
+        } else if available(world, lane.provider, lane.resource) < lane.quantity_per_period {
+            Some("provider_stock_unavailable")
+        } else {
+            None
+        }
+    };
+    let live = c
+        .planner
+        .commitments
+        .get(&lane.id)
+        .and_then(|id| economy.contracts.get(id))
+        .filter(|contract| live(contract));
+    let Some(contract) = live else {
+        if !reorder {
+            return Ok(Decision::Skipped("above_reorder"));
+        }
+        if let Some(why) = lane_block(observed, lane, tick).or_else(funds) {
+            return Ok(Decision::Blocked(why));
+        }
+        let evidence = observed
+            .ok_or(RuntimeError::InvalidSnapshot)?
+            .evidence
+            .clone();
+        return Ok(Decision::Act(
+            "create",
+            ContractCommand::CreateRemote {
+                customer_by: owner(lane.customer)?,
+                provider_by: owner(lane.provider)?,
+                customer: lane.customer,
+                provider: lane.provider,
+                escrow: lane.escrow,
+                resource: lane.resource,
+                payment_resource: lane.payment_resource,
+                quantity_per_period: lane.quantity_per_period,
+                wage_per_period: lane.price_per_period,
+                period_ticks: contract_period(c)?,
+                evidence,
+            },
+        ));
+    };
+    // Pause and resume are the provider's verbs in core; the declared lane is
+    // the standing agreement under which the planner exercises them.
+    let by = owner(lane.provider)?;
+    if contract.suspended {
+        if !reorder {
+            return Ok(Decision::Skipped("suspended"));
+        }
+        if let Some(why) = funds() {
+            return Ok(Decision::Blocked(why));
+        }
+        return Ok(Decision::Act(
+            "resume",
+            ContractCommand::Resume {
+                by,
+                contract: contract.id,
+            },
+        ));
+    }
+    if contract.pending_shipment.is_some() {
+        return Ok(Decision::Skipped("in_transit"));
+    }
+    if covered {
+        return Ok(Decision::Act(
+            "suspend",
+            ContractCommand::Suspend {
+                by,
+                contract: contract.id,
+                cause: "planner:cover_reached".into(),
+            },
+        ));
+    }
+    if tick.get() / contract.period_ticks < contract.next_period {
+        return Ok(Decision::Skipped("not_due"));
+    }
+    if let Some(why) = lane_block(observed, lane, tick) {
+        return Ok(Decision::Blocked(why));
+    }
+    let evidence = observed
+        .ok_or(RuntimeError::InvalidSnapshot)?
+        .evidence
+        .clone();
+    Ok(Decision::Act(
+        "dispatch",
+        ContractCommand::DispatchPeriod {
+            contract: contract.id,
+            evidence,
+        },
+    ))
+}
+
+/// Active or suspended, and not failed: the lane's commitment still holds.
+/// Core marks a suspended contract `active: false, suspended: true`.
+fn live(contract: &SupplyContract) -> bool {
+    (contract.active || contract.suspended) && !contract.failed
+}
+
+fn contract_period(c: &Canonical) -> Result<u64, RuntimeError> {
+    c.config
+        .planner
+        .as_ref()
+        .map(|p| p.period_ticks)
+        .ok_or(RuntimeError::InvalidSnapshot)
+}
+
+fn blocked_reason(why: &str) -> ReasonCode {
+    match why {
+        "escrow_unfunded" | "provider_stock_unavailable" | "unfunded_period" => {
+            ReasonCode::InsufficientResources
+        }
+        "lane_unknown" => ReasonCode::UnknownReference,
+        "arithmetic_overflow" => ReasonCode::ArithmeticOverflow,
+        _ => ReasonCode::DomainRejected,
+    }
+}
+
+/// Run the planner if this tick is due. Returns the lanes examined.
+pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
+    let Some(config) = c.config.planner.clone() else {
+        return Ok(0);
+    };
+    if c.pipeline_version != TRAVEL_PIPELINE_VERSION {
+        return Err(RuntimeError::InvalidSnapshot);
+    }
+    if tick.get() == 0 || !tick.get().is_multiple_of(config.period_ticks) {
+        return Ok(0);
+    }
+    let mut acting = Vec::new();
+    let mut decisions = Vec::new();
+    for lane in &config.lanes {
+        let observed = c.planner.lanes.get(&lane.id);
+        let lead = observed.map_or(0, |o| o.evidence.route.duration);
+        let commitment = c.planner.commitments.get(&lane.id).copied();
+        let mut entry = json!({
+            "lane": lane.id,
+            "burn": lane.burn_per_period,
+            "config_version": config.version,
+            "lead": observed.map(|o| o.evidence.route.duration),
+            "commitment": commitment,
+        });
+        let Some(cover) = cover(&c.world, &config, lane, lead) else {
+            entry["outcome"] = "blocked".into();
+            entry["blocked"] = "arithmetic_overflow".into();
+            acting.push(blocked_event(c, entry.clone(), "arithmetic_overflow")?);
+            decisions.push(entry);
+            continue;
+        };
+        entry["usable"] = scaled(cover.usable);
+        entry["inbound"] = scaled(cover.inbound);
+        entry["reorder_below"] = cover.level(cover.reorder);
+        entry["covered_at"] = cover.level(cover.covered);
+        match decide(c, lane, &cover, tick)? {
+            Decision::Skipped(why) => {
+                entry["outcome"] = "skipped".into();
+                entry["skipped"] = why.into();
+            }
+            Decision::Blocked(why) => {
+                entry["outcome"] = "blocked".into();
+                entry["blocked"] = why.into();
+                acting.push(blocked_event(c, entry.clone(), why)?);
+            }
+            Decision::Act(verb, command) => {
+                let input_id = format!("{PLANNER_INPUT_PREFIX}{}:{}:{verb}", lane.id, tick.get());
+                entry["verb"] = verb.into();
+                entry["input_id"] = input_id.clone().into();
+                let before = serde_json::to_value(&c.world)?;
+                let input = ContractInput {
+                    input_id,
+                    observed_at: tick,
+                    source: PLANNER_RULE.into(),
+                    proof: format!("pipeline.v{TRAVEL_PIPELINE_VERSION}"),
+                    command,
+                };
+                match c.world.apply_contract(input) {
+                    Ok(receipt) => {
+                        entry["outcome"] = "ordered".into();
+                        if let Some(contract) = receipt.contract {
+                            entry["contract"] = json!(contract);
+                            c.planner.commitments.insert(lane.id.clone(), contract);
+                        }
+                        let effects = changes("", &before, &serde_json::to_value(&c.world)?);
+                        let id = emit(
+                            c,
+                            EventSpec {
+                                kind: "planner_order",
+                                actor: None,
+                                causes: vec![],
+                                rule: PLANNER_RULE,
+                                inputs: entry.clone(),
+                                effects,
+                                reason: ReasonCode::Applied,
+                                message: format!("Planner {verb} on supply lane {}", lane.id),
+                            },
+                        )?;
+                        if let Some(shipment) = receipt.shipment.filter(|_| verb == "dispatch") {
+                            c.shipment_causes.entry(shipment).or_insert(id);
+                        }
+                        acting.push(id);
+                    }
+                    Err(error) if is_fatal_scheduled(&error) => {
+                        return Err(RuntimeError::World(error));
+                    }
+                    Err(error) => {
+                        let why = match error {
+                            WorldError::Economy(_) => "unfunded_period",
+                            _ => "refused",
+                        };
+                        entry["outcome"] = "blocked".into();
+                        entry["blocked"] = why.into();
+                        entry["error"] = format!("{error:?}").into();
+                        acting.push(blocked_event(c, entry.clone(), why)?);
+                    }
+                }
+            }
+        }
+        decisions.push(entry);
+    }
+    // A commitment whose contract ended (failed or cancelled) frees its lane.
+    let contracts = &c.world.economy().contracts;
+    c.planner
+        .commitments
+        .retain(|_, id| contracts.get(id).is_some_and(live));
+    let examined = decisions.len() as u64;
+    emit(
+        c,
+        EventSpec {
+            kind: "planner_run",
+            actor: None,
+            causes: acting,
+            rule: PLANNER_RULE,
+            inputs: json!({"config_version": config.version, "decisions": decisions}),
+            effects: vec![],
+            reason: ReasonCode::Applied,
+            message: format!("Planner run over {examined} supply lanes"),
+        },
+    )?;
+    Ok(examined)
+}
+
+fn scaled(value: i128) -> Value {
+    i64::try_from(value)
+        .ok()
+        .and_then(Quantity::from_scaled)
+        .and_then(|q| serde_json::to_value(q).ok())
+        .unwrap_or(Value::Null)
+}
+
+fn blocked_event(c: &mut Canonical, entry: Value, why: &'static str) -> Result<u64, RuntimeError> {
+    let lane = entry["lane"].as_str().unwrap_or_default().to_owned();
+    emit(
+        c,
+        EventSpec {
+            kind: "planner_blocked",
+            actor: None,
+            causes: vec![],
+            rule: PLANNER_RULE,
+            inputs: entry,
+            effects: vec![],
+            reason: blocked_reason(why),
+            message: format!("Planner blocked on supply lane {lane}: {why}"),
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Runtime, Scenario};
+
+    /// The journal is canonical: changing only it changes the state hash, and
+    /// an empty journal leaves the hash input untouched.
+    #[test]
+    fn the_planner_journal_is_part_of_the_state_hash() {
+        let mut scenario = Scenario::laboratory(42).unwrap();
+        scenario.config.planner = Some(PlannerConfig::default());
+        let mut runtime = Runtime::new(scenario).unwrap();
+        let empty = runtime.state_hash().unwrap();
+        runtime
+            .canonical
+            .planner
+            .commitments
+            .insert("lane".into(), ContractId(1));
+        assert_ne!(runtime.state_hash().unwrap(), empty);
+        runtime.canonical.planner = PlannerState::default();
+        assert_eq!(runtime.state_hash().unwrap(), empty);
+    }
+}

@@ -1,0 +1,776 @@
+//! Stage 2 Wave 2 slice 6a: the runtime-owned organization planner. Every
+//! `period_ticks` after scheduled work, it compares each declared supply
+//! lane's cover (available plus in-transit, never reserved) with the
+//! two-period-plus-lead reorder rule and drives a real remote supply contract
+//! through core: create, dispatch the due period with host-observed lane
+//! evidence, suspend at the target cover and resume on the next shortfall.
+use serde_json::{Value, json};
+
+use fde_core::{
+    economy::{
+        AccountId, AccountOwner, Economy, OpeningAccount, OpeningStock, RouteSummary, StockLocation,
+    },
+    institutions::{GovernancePolicy, Institutions, Organization},
+    resources::{Catalogue, ResourceDefinition},
+    world::{ContractCommand, ContractInput, RouteAvailability, RouteEvidence, World},
+};
+use fde_runtime::{
+    CausalEvent, Command, CommandPayload, CommandStatus, LaboratoryOptions, PlannerConfig,
+    ReasonCode, Runtime, RuntimeError, Scenario, SupplyLane, TravelPolicy,
+};
+use fde_types::{OrganizationId, Quantity, ResourceId, Tick};
+
+const CREDITS: ResourceId = ResourceId(1);
+const FOOD: ResourceId = ResourceId(2);
+const MARKET: OrganizationId = OrganizationId(3);
+const FARM: OrganizationId = OrganizationId(4);
+const LANE: &str = "food-1-2";
+
+fn q(units: i64) -> Quantity {
+    Quantity::from_scaled(units * 1_000).unwrap()
+}
+
+fn qv(units: i64) -> Value {
+    serde_json::to_value(q(units)).unwrap()
+}
+
+struct Setup {
+    provider_food: i64,
+    customer_food: i64,
+    escrow_credits: i64,
+}
+
+impl Default for Setup {
+    fn default() -> Self {
+        Self {
+            provider_food: 1_000,
+            customer_food: 0,
+            escrow_credits: 100,
+        }
+    }
+}
+
+struct Fixture {
+    scenario: Scenario,
+    provider: AccountId,
+    customer: AccountId,
+    escrow: AccountId,
+    pantry: AccountId,
+    /// A second farm account at the provider's site.
+    till: AccountId,
+}
+
+/// Farm (org 4) holds food at site 1; the market (org 3) sells at site 2 and
+/// keeps a credits escrow at the farm's site plus a pantry at its own site.
+fn fixture(setup: Setup) -> Fixture {
+    let lab = Scenario::laboratory_with_options(5, LaboratoryOptions { population: 2 }).unwrap();
+    let mut catalogue = Catalogue::new(1);
+    for (id, name) in [(CREDITS, "credits"), (FOOD, "food")] {
+        let mut definition = ResourceDefinition::stock(id, name, name, name);
+        definition.transferable = true;
+        catalogue.insert(definition).unwrap();
+    }
+    let open = |org: OrganizationId, site: u64, credits: i64, food: i64| OpeningAccount {
+        owner: AccountOwner::Organization(org),
+        location: Some(StockLocation(site)),
+        stock: [(CREDITS, credits), (FOOD, food)]
+            .into_iter()
+            .filter(|(_, amount)| *amount > 0)
+            .map(|(resource, amount)| OpeningStock {
+                resource,
+                quantity: q(amount),
+                cause: "fixture".into(),
+            })
+            .collect(),
+    };
+    let (economy, accounts) = Economy::new(catalogue)
+        .with_opening_accounts(vec![
+            open(FARM, 1, 0, setup.provider_food),
+            open(MARKET, 2, 0, setup.customer_food),
+            open(MARKET, 1, setup.escrow_credits, 0),
+            open(MARKET, 2, 0, 0),
+            open(FARM, 1, 0, 0),
+        ])
+        .unwrap();
+    let institutions = Institutions::new([
+        Organization::new(
+            MARKET,
+            "Market",
+            GovernancePolicy::Decentralized { local_limit: 10 },
+        )
+        .unwrap(),
+        Organization::new(
+            FARM,
+            "Farm",
+            GovernancePolicy::Decentralized { local_limit: 10 },
+        )
+        .unwrap(),
+    ])
+    .unwrap();
+    let world = World::new(
+        Tick::ZERO,
+        lab.world.people().clone(),
+        economy,
+        institutions,
+        lab.world.justice().clone(),
+        lab.world.action_config().clone(),
+        lab.world.decision_config().clone(),
+    )
+    .unwrap();
+    let mut config = lab.config.clone();
+    config.actors.clear();
+    config.planner = Some(PlannerConfig {
+        lanes: vec![SupplyLane {
+            id: LANE.into(),
+            customer: accounts[1],
+            provider: accounts[0],
+            escrow: accounts[2],
+            resource: FOOD,
+            payment_resource: CREDITS,
+            quantity_per_period: q(50),
+            price_per_period: q(10),
+            burn_per_period: q(40),
+        }],
+        ..PlannerConfig::default()
+    });
+    Fixture {
+        scenario: Scenario {
+            schema_version: lab.schema_version,
+            seed: 5,
+            world,
+            config,
+            accounts: accounts.clone(),
+            assumptions: vec![],
+            laboratory: false,
+            laboratory_options: None,
+            laboratory_space: None,
+            actor_selection_explicit: false,
+            laboratory_kind: Default::default(),
+        },
+        provider: accounts[0],
+        customer: accounts[1],
+        escrow: accounts[2],
+        pantry: accounts[3],
+        till: accounts[4],
+    }
+}
+
+fn evidence(duration: u64) -> RouteEvidence {
+    RouteEvidence {
+        route: RouteSummary {
+            locations: vec![StockLocation(1), StockLocation(2)],
+            duration,
+            capacity: q(500),
+            risk: 0,
+            maximum_accepted_risk: 10,
+        },
+        claims: vec![],
+        availability: RouteAvailability::Open,
+        expires_at: Tick::new(1_000),
+    }
+}
+
+fn submit(runtime: &mut Runtime, id: &str, payload: CommandPayload) {
+    let command = Command::new(id, runtime, payload);
+    runtime.enqueue(command).unwrap();
+}
+
+fn observe(runtime: &mut Runtime, id: &str, lane: &str, evidence: RouteEvidence) {
+    submit(
+        runtime,
+        id,
+        CommandPayload::ObserveLane {
+            lane_id: lane.into(),
+            evidence,
+        },
+    );
+}
+
+/// A runtime whose lane was observed on tick 1 with the given duration.
+fn started(setup: Setup, duration: u64) -> (Runtime, Fixture) {
+    let f = fixture(setup);
+    let mut runtime = Runtime::new(f.scenario.clone()).unwrap();
+    observe(&mut runtime, "lane-1", LANE, evidence(duration));
+    runtime.step().unwrap();
+    assert_eq!(outcome(&runtime, "lane-1").0, CommandStatus::Applied);
+    (runtime, f)
+}
+
+fn outcome(runtime: &Runtime, id: &str) -> (CommandStatus, ReasonCode) {
+    let record = runtime
+        .input_log()
+        .iter()
+        .find(|record| record.command.command_id == id)
+        .unwrap();
+    (record.outcome.status, record.outcome.reason)
+}
+
+fn of_kind<'a>(runtime: &'a Runtime, kind: &str) -> Vec<&'a CausalEvent> {
+    runtime
+        .events()
+        .iter()
+        .filter(|event| event.kind == kind)
+        .collect()
+}
+
+fn verbs(runtime: &Runtime) -> Vec<(u64, String)> {
+    of_kind(runtime, "planner_order")
+        .into_iter()
+        .map(|e| (e.tick.get(), e.inputs["verb"].as_str().unwrap().to_owned()))
+        .collect()
+}
+
+fn blocked(runtime: &Runtime) -> Vec<(u64, String)> {
+    of_kind(runtime, "planner_blocked")
+        .into_iter()
+        .map(|e| {
+            (
+                e.tick.get(),
+                e.inputs["blocked"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// The lane's decision recorded by the run at `tick`.
+fn decision(runtime: &Runtime, tick: u64) -> Value {
+    let run = of_kind(runtime, "planner_run")
+        .into_iter()
+        .find(|e| e.tick.get() == tick)
+        .unwrap_or_else(|| panic!("no planner run at {tick}"));
+    run.inputs["decisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["lane"] == LANE)
+        .cloned()
+        .unwrap()
+}
+
+fn bucket(runtime: &Runtime, account: AccountId, resource: ResourceId) -> (Quantity, Quantity) {
+    let balance = runtime.world().economy().accounts[&account]
+        .balances
+        .get(&resource)
+        .cloned()
+        .unwrap_or_default();
+    (balance.available, balance.reserved)
+}
+
+fn total(world: &World, resource: ResourceId) -> Quantity {
+    world
+        .economy()
+        .accounts
+        .values()
+        .filter_map(|account| account.balances.get(&resource))
+        .flat_map(|b| [b.available, b.reserved, b.in_transit, b.inaccessible])
+        .try_fold(Quantity::ZERO, Quantity::checked_add)
+        .unwrap()
+}
+
+#[test]
+fn planning_runs_every_period_after_scheduled_work_and_before_needs() {
+    let (mut runtime, _) = started(Setup::default(), 1);
+    runtime.step_n(11).unwrap();
+    let runs: Vec<_> = of_kind(&runtime, "planner_run")
+        .iter()
+        .map(|e| e.tick.get())
+        .collect();
+    assert_eq!(runs, vec![4, 8, 12]);
+    for run in of_kind(&runtime, "planner_run") {
+        let same_tick = |kind: &str| {
+            runtime
+                .events()
+                .iter()
+                .filter(move |e| e.tick == run.tick && e.kind == kind)
+                .map(|e| e.id)
+                .collect::<Vec<_>>()
+        };
+        assert!(same_tick("needs_advanced").iter().all(|id| *id > run.id));
+        assert!(
+            same_tick("contract_shipment_arrived")
+                .iter()
+                .all(|id| *id < run.id)
+        );
+        assert_eq!(run.rule_id, "runtime.planner.v1");
+        // The run is caused by exactly its acting decisions.
+        let acting: Vec<_> = runtime
+            .events()
+            .iter()
+            .filter(|e| {
+                e.tick == run.tick && matches!(e.kind.as_str(), "planner_order" | "planner_blocked")
+            })
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(run.caused_by, acting);
+    }
+    let (mut again, _) = started(Setup::default(), 1);
+    again.step_n(11).unwrap();
+    assert_eq!(again.state_hash().unwrap(), runtime.state_hash().unwrap());
+}
+
+#[test]
+fn low_cover_creates_then_dispatches_a_real_supply_contract() {
+    let (mut runtime, f) = started(Setup::default(), 1);
+    runtime.step_n(3).unwrap();
+    assert_eq!(verbs(&runtime), vec![(4, "create".to_owned())]);
+    let contracts = &runtime.world().economy().contracts;
+    assert_eq!(contracts.len(), 1);
+    let contract = contracts.values().next().unwrap();
+    assert_eq!(
+        (
+            contract.customer,
+            contract.provider,
+            contract.payment_account
+        ),
+        (f.customer, f.provider, Some(f.escrow))
+    );
+    assert_eq!(
+        (
+            contract.quantity_per_period,
+            contract.wage_per_period,
+            contract.period_ticks
+        ),
+        (q(50), q(10), 4)
+    );
+    assert_eq!(bucket(&runtime, f.provider, FOOD), (q(950), q(50)));
+    assert_eq!(bucket(&runtime, f.escrow, CREDITS), (q(90), q(10)));
+    let created = decision(&runtime, 4);
+    assert_eq!(created["outcome"], "ordered");
+    assert_eq!(created["usable"], qv(0));
+    assert_eq!(created["burn"], qv(40));
+    assert_eq!(created["config_version"], 1);
+
+    runtime.step_n(5).unwrap();
+    assert_eq!(
+        verbs(&runtime),
+        vec![(4, "create".to_owned()), (8, "dispatch".to_owned())]
+    );
+    assert_eq!(bucket(&runtime, f.customer, FOOD), (q(50), q(0)));
+    let dispatch = of_kind(&runtime, "planner_order")[1].id;
+    let arrived = of_kind(&runtime, "contract_shipment_arrived");
+    assert_eq!(arrived.len(), 1);
+    assert_eq!(arrived[0].tick, Tick::new(9));
+    assert!(
+        arrived[0].caused_by.contains(&dispatch),
+        "the planner caused it"
+    );
+    assert_eq!(
+        bucket(&runtime, f.provider, CREDITS),
+        (q(10), q(0)),
+        "paid once"
+    );
+}
+
+#[test]
+fn the_reorder_threshold_is_strict() {
+    // P = 4, reorder 2, L = 1, B = 40: reorder iff usable * 4 < 40 * 9 = 360.
+    let mut low = started(
+        Setup {
+            customer_food: 89,
+            ..Setup::default()
+        },
+        1,
+    )
+    .0;
+    low.step_n(3).unwrap();
+    assert_eq!(verbs(&low), vec![(4, "create".to_owned())]);
+    let mut equal = started(
+        Setup {
+            customer_food: 90,
+            ..Setup::default()
+        },
+        1,
+    )
+    .0;
+    equal.step_n(3).unwrap();
+    assert!(verbs(&equal).is_empty(), "equality does not reorder");
+    let held = decision(&equal, 4);
+    assert_eq!(held["outcome"], "skipped");
+    assert_eq!(held["skipped"], "above_reorder");
+    assert_eq!(held["usable"], qv(90));
+    assert_eq!(held["reorder_below"], qv(90));
+}
+
+#[test]
+fn reserved_stock_is_not_cover() {
+    let f = fixture(Setup {
+        customer_food: 100,
+        ..Setup::default()
+    });
+    let mut runtime = Runtime::new(f.scenario.clone()).unwrap();
+    observe(&mut runtime, "lane-1", LANE, evidence(1));
+    // The market commits all 100 food to its pantry under a local contract.
+    let hold = ContractInput {
+        input_id: "pantry-hold".into(),
+        observed_at: Tick::new(1),
+        source: "host".into(),
+        proof: "host:pantry".into(),
+        command: ContractCommand::CreateLocal {
+            customer_by: AccountOwner::Organization(MARKET),
+            provider_by: AccountOwner::Organization(MARKET),
+            customer: f.pantry,
+            provider: f.customer,
+            resource: FOOD,
+            payment_resource: CREDITS,
+            quantity_per_period: q(100),
+            wage_per_period: Quantity::ZERO,
+            period_ticks: 100,
+        },
+    };
+    submit(
+        &mut runtime,
+        "hold",
+        CommandPayload::Contract { input: hold },
+    );
+    runtime.step_n(4).unwrap();
+    assert_eq!(outcome(&runtime, "hold").0, CommandStatus::Applied);
+    assert_eq!(bucket(&runtime, f.customer, FOOD), (q(0), q(100)));
+    let sized = decision(&runtime, 4);
+    assert_eq!(
+        sized["usable"],
+        qv(0),
+        "another commitment's hold is not cover"
+    );
+    assert_eq!(verbs(&runtime), vec![(4, "create".to_owned())]);
+}
+
+#[test]
+fn inbound_counts_once_and_never_after_arrival() {
+    // L = 5: dispatched at 8, the shipment is in transit at 12 and lands at 13.
+    let (mut runtime, f) = started(Setup::default(), 5);
+    runtime.step_n(11).unwrap();
+    let in_flight = decision(&runtime, 12);
+    assert_eq!(in_flight["inbound"], qv(50));
+    assert_eq!(in_flight["usable"], qv(50));
+    assert_eq!(in_flight["skipped"], "in_transit");
+    runtime.step_n(4).unwrap();
+    assert_eq!(bucket(&runtime, f.customer, FOOD).0, q(50));
+    let landed = decision(&runtime, 16);
+    assert_eq!(landed["inbound"], qv(0));
+    assert_eq!(
+        landed["usable"],
+        qv(50),
+        "arrived stock is not also inbound"
+    );
+}
+
+#[test]
+fn cover_suspends_the_contract_and_a_shortfall_resumes_it() {
+    let (mut runtime, f) = started(Setup::default(), 1);
+    let food = total(runtime.world(), FOOD);
+    let credits = total(runtime.world(), CREDITS);
+    // Covered iff usable * 4 >= 40 * 17 = 680, i.e. 170 food.
+    runtime.step_n(23).unwrap();
+    assert_eq!(bucket(&runtime, f.customer, FOOD).0, q(200));
+    // The market sells everything; the next run sees a shortfall.
+    submit(
+        &mut runtime,
+        "sold",
+        CommandPayload::Transfer {
+            from: f.customer,
+            to: f.pantry,
+            resource: FOOD,
+            amount: q(200),
+        },
+    );
+    runtime.step_n(8).unwrap();
+    assert_eq!(outcome(&runtime, "sold").0, CommandStatus::Applied);
+    let expected: Vec<(u64, String)> = [
+        (4, "create"),
+        (8, "dispatch"),
+        (12, "dispatch"),
+        (16, "dispatch"),
+        (20, "dispatch"),
+        (24, "suspend"),
+        (28, "resume"),
+        (32, "dispatch"),
+    ]
+    .into_iter()
+    .map(|(tick, verb)| (tick, verb.to_owned()))
+    .collect();
+    assert_eq!(verbs(&runtime), expected);
+    let contract = runtime.world().economy().contracts.values().next().unwrap();
+    assert!(contract.active && !contract.suspended);
+    assert_eq!(
+        runtime.world().economy().contracts.len(),
+        1,
+        "one commitment"
+    );
+    // Suspending at a due tick kept that earned period as arrears (core's
+    // rule), so the first dispatch after resuming carries two periods.
+    let shipped: Vec<_> = runtime
+        .world()
+        .economy()
+        .shipments
+        .values()
+        .map(|s| (s.dispatched_at.get(), s.quantity))
+        .collect();
+    assert_eq!(
+        shipped,
+        vec![
+            (8, q(50)),
+            (12, q(50)),
+            (16, q(50)),
+            (20, q(50)),
+            (32, q(100))
+        ]
+    );
+    let last = runtime.world().economy().shipments.values().last().unwrap();
+    assert_eq!(
+        last.contract_period_count,
+        Some(2),
+        "the arrear plus period 8"
+    );
+    assert_eq!(total(runtime.world(), FOOD), food);
+    assert_eq!(total(runtime.world(), CREDITS), credits);
+    let restored = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(
+        restored.state_hash().unwrap(),
+        runtime.state_hash().unwrap()
+    );
+}
+
+#[test]
+fn lane_reasons_stay_distinct() {
+    let case = |observed: Option<RouteEvidence>| {
+        let f = fixture(Setup::default());
+        let mut runtime = Runtime::new(f.scenario).unwrap();
+        if let Some(evidence) = observed {
+            observe(&mut runtime, "lane-1", LANE, evidence);
+        }
+        runtime.step_n(4).unwrap();
+        assert!(runtime.world().economy().contracts.is_empty());
+        let reasons = blocked(&runtime);
+        assert_eq!(reasons.len(), 1);
+        reasons[0].1.clone()
+    };
+    let with = |edit: &dyn Fn(&mut RouteEvidence)| {
+        let mut evidence = evidence(1);
+        edit(&mut evidence);
+        Some(evidence)
+    };
+    assert_eq!(case(None), "lane_unknown");
+    assert_eq!(
+        case(with(&|e| e.availability = RouteAvailability::Unknown)),
+        "lane_unknown"
+    );
+    assert_eq!(
+        case(with(&|e| e.availability = RouteAvailability::Unsupported)),
+        "lane_unsupported"
+    );
+    assert_eq!(
+        case(with(
+            &|e| e.availability = RouteAvailability::TemporarilyUnavailable
+        )),
+        "lane_temporarily_unavailable"
+    );
+    assert_eq!(
+        case(with(&|e| e.availability = RouteAvailability::Blocked)),
+        "lane_temporarily_unavailable"
+    );
+    assert_eq!(
+        case(with(&|e| e.availability = RouteAvailability::Stale)),
+        "lane_stale"
+    );
+    assert_eq!(case(with(&|e| e.expires_at = Tick::new(3))), "lane_stale");
+    assert_eq!(
+        case(with(&|e| e.route.capacity = q(10))),
+        "lane_capacity_exhausted"
+    );
+}
+
+#[test]
+fn unfunded_or_unstocked_orders_block_before_any_core_call() {
+    for (setup, reason) in [
+        (
+            Setup {
+                escrow_credits: 5,
+                ..Setup::default()
+            },
+            "escrow_unfunded",
+        ),
+        (
+            Setup {
+                provider_food: 20,
+                ..Setup::default()
+            },
+            "provider_stock_unavailable",
+        ),
+    ] {
+        let (mut runtime, f) = started(setup, 1);
+        let ledger = runtime.world().economy().ledger.len();
+        runtime.step_n(39).unwrap();
+        assert_eq!(
+            blocked(&runtime),
+            (1..=10)
+                .map(|n| (4 * n, reason.to_owned()))
+                .collect::<Vec<_>>()
+        );
+        assert!(runtime.world().economy().contracts.is_empty());
+        assert_eq!(runtime.world().economy().ledger.len(), ledger, "{reason}");
+        assert_eq!(bucket(&runtime, f.customer, FOOD).0, q(0));
+        let event = of_kind(&runtime, "planner_blocked")[0];
+        assert_eq!(event.reason_code, ReasonCode::InsufficientResources);
+    }
+}
+
+#[test]
+fn host_inputs_cannot_impersonate_the_planner_or_invent_lanes() {
+    let (mut runtime, f) = started(Setup::default(), 1);
+    let forged = ContractInput {
+        input_id: "planner:food-1-2:2:create".into(),
+        observed_at: Tick::new(2),
+        source: "host".into(),
+        proof: "host:forged".into(),
+        command: ContractCommand::CreateRemote {
+            customer_by: AccountOwner::Organization(MARKET),
+            provider_by: AccountOwner::Organization(FARM),
+            customer: f.customer,
+            provider: f.provider,
+            escrow: f.escrow,
+            resource: FOOD,
+            payment_resource: CREDITS,
+            quantity_per_period: q(50),
+            wage_per_period: q(10),
+            period_ticks: 4,
+            evidence: evidence(1),
+        },
+    };
+    submit(
+        &mut runtime,
+        "forged",
+        CommandPayload::Contract { input: forged },
+    );
+    observe(&mut runtime, "undeclared", "food-9-9", evidence(1));
+    let mut reversed = evidence(1);
+    reversed.route.locations.reverse();
+    observe(&mut runtime, "reversed", LANE, reversed);
+    runtime.step().unwrap();
+    for id in ["forged", "undeclared", "reversed"] {
+        assert_eq!(
+            outcome(&runtime, id),
+            (CommandStatus::Rejected, ReasonCode::InvalidInput),
+            "{id}"
+        );
+    }
+    assert!(runtime.world().economy().contracts.is_empty());
+
+    let mut v1 = Runtime::new(Scenario::laboratory(42).unwrap()).unwrap();
+    observe(&mut v1, "lane-v1", LANE, evidence(1));
+    v1.step().unwrap();
+    assert_eq!(
+        outcome(&v1, "lane-v1"),
+        (CommandStatus::Rejected, ReasonCode::InvalidInput)
+    );
+}
+
+#[test]
+fn invalid_planner_configs_are_refused() {
+    let f = fixture(Setup::default());
+    let refused = |why: &str, edit: &dyn Fn(&mut PlannerConfig)| {
+        let mut scenario = f.scenario.clone();
+        edit(scenario.config.planner.as_mut().unwrap());
+        assert_eq!(
+            Runtime::new(scenario).err(),
+            Some(RuntimeError::InvalidConfig),
+            "{why}"
+        );
+    };
+    refused("version", &|c| c.version = 2);
+    refused("zero period", &|c| c.period_ticks = 0);
+    refused("long period", &|c| c.period_ticks = 65);
+    refused("zero reorder", &|c| c.reorder_periods = 0);
+    refused("zero target", &|c| c.target_periods = 0);
+    refused("duplicate lane", &|c| {
+        let lane = c.lanes[0].clone();
+        c.lanes.push(lane);
+    });
+    refused("unsorted lanes", &|c| {
+        let mut lane = c.lanes[0].clone();
+        lane.id = "a-first".into();
+        c.lanes.push(lane);
+    });
+    refused("bad id", &|c| c.lanes[0].id = "Food:1".into());
+    refused("escrow is provider", &|c| c.lanes[0].escrow = f.provider);
+    refused("escrow at the customer site", &|c| {
+        c.lanes[0].escrow = f.pantry
+    });
+    refused("same site", &|c| c.lanes[0].provider = f.pantry);
+    refused("zero burn", &|c| {
+        c.lanes[0].burn_per_period = Quantity::ZERO
+    });
+    refused("zero price", &|c| {
+        c.lanes[0].price_per_period = Quantity::ZERO
+    });
+    refused("unknown resource", &|c| c.lanes[0].resource = ResourceId(9));
+    refused("unknown account", &|c| c.lanes[0].customer = AccountId(99));
+    refused("escrow the customer does not own", &|c| {
+        c.lanes[0].escrow = f.till;
+    });
+}
+
+#[test]
+fn a_planner_alone_selects_pipeline_v2_without_travel() {
+    let f = fixture(Setup::default());
+    let mut runtime = Runtime::new(f.scenario.clone()).unwrap();
+    assert_eq!(runtime.pipeline_version(), 2);
+    submit(
+        &mut runtime,
+        "adopt-travel",
+        CommandPayload::SetTravelPolicy {
+            revision: 1,
+            policy: TravelPolicy::default(),
+        },
+    );
+    runtime.step().unwrap();
+    assert_eq!(
+        outcome(&runtime, "adopt-travel"),
+        (CommandStatus::Rejected, ReasonCode::InvalidInput),
+        "a run cannot adopt a phase it did not declare"
+    );
+    assert_eq!(runtime.config().travel, None);
+    let save: Value = serde_json::from_str(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(save["canonical"]["config"]["planner"]["period_ticks"], 4);
+    assert!(save["canonical"].get("travel_revision").is_none());
+
+    let budget = fde_runtime::estimate_tick_budget(&f.scenario.world, &f.scenario.config).unwrap();
+    let names: Vec<_> = budget.phases.iter().map(|p| p.phase).collect();
+    assert_eq!(
+        &names[..4],
+        ["commands", "scheduled_work", "planner", "needs"]
+    );
+    assert_eq!(
+        budget.phases[2].events, 2,
+        "one run plus one decision per lane"
+    );
+    assert!(!names.contains(&"travel_policy"));
+}
+
+#[test]
+fn the_planner_journal_saves_and_replays() {
+    let (mut runtime, _) = started(Setup::default(), 5);
+    runtime.step_n(9).unwrap();
+    let save: Value = serde_json::from_str(&runtime.save_json().unwrap()).unwrap();
+    let planner = &save["canonical"]["planner"];
+    let contract = runtime.world().economy().contracts.keys().next().unwrap().0;
+    assert_eq!(planner["commitments"][LANE], json!(contract));
+    assert_eq!(planner["lanes"][LANE]["input_id"], "lane-1");
+    let mut restored = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(
+        restored.state_hash().unwrap(),
+        runtime.state_hash().unwrap()
+    );
+    restored.step_n(10).unwrap();
+    runtime.step_n(10).unwrap();
+    assert_eq!(
+        restored.state_hash().unwrap(),
+        runtime.state_hash().unwrap()
+    );
+    // Tampering with the journal is refused at load.
+    let mut tampered = save.clone();
+    tampered["canonical"]["planner"]["commitments"][LANE] = json!(7);
+    assert_eq!(
+        Runtime::load_json(&tampered.to_string()).err(),
+        Some(RuntimeError::InvalidSnapshot)
+    );
+}
