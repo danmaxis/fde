@@ -96,6 +96,10 @@ pub struct SupplyLane {
     pub price_per_period: Quantity,
     /// Declared consumption per period at the customer.
     pub burn_per_period: Quantity,
+    /// Opt-in computed sizing: the price of one unit. `quantity_per_period`
+    /// is then the supplier's ceiling and `price_per_period` its price.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price_per_unit: Option<Quantity>,
     /// Priority of a new order on this lane.
     #[serde(default)]
     pub tier: LaneTier,
@@ -202,6 +206,11 @@ impl PlannerConfig {
                     && lane.quantity_per_period > Quantity::ZERO
                     && lane.price_per_period > Quantity::ZERO
                     && lane.burn_per_period > Quantity::ZERO
+                    // The offer must cost its declared period price at the
+                    // unit price; a positive period price rules out a zero unit.
+                    && lane.price_per_unit.is_none_or(|unit| {
+                        price_of(lane.quantity_per_period, unit) == Some(lane.price_per_period)
+                    })
                     && lane.funding.as_ref().is_none_or(|funding| {
                         funding.account != lane.escrow && site(funding.account) == Some(escrow)
                     })
@@ -251,7 +260,7 @@ fn available(world: &World, account: AccountId, resource: ResourceId) -> Quantit
 /// Why the lane's evidence cannot carry this period's quantity, if it cannot.
 fn lane_block(
     observation: Option<&LaneObservation>,
-    lane: &SupplyLane,
+    quantity: Quantity,
     tick: Tick,
 ) -> Option<&'static str> {
     let Some(evidence) = observation.map(|o| &o.evidence) else {
@@ -268,7 +277,7 @@ fn lane_block(
     }
     if evidence.expires_at < tick {
         Some("lane_stale")
-    } else if evidence.route.capacity < lane.quantity_per_period {
+    } else if evidence.route.capacity < quantity {
         Some("lane_capacity_exhausted")
     } else {
         None
@@ -294,14 +303,18 @@ impl Cover {
         Some(self.usable.checked_mul(self.period)? >= self.covered)
     }
 
-    /// The smallest usable quantity at or above a threshold, for the audit.
-    fn level(&self, threshold: i128) -> Value {
-        let ceil = threshold
+    /// The smallest usable quantity at or above a threshold.
+    fn ceil_level(&self, threshold: i128) -> Option<Quantity> {
+        threshold
             .checked_add(self.period - 1)
             .map(|n| n / self.period)
             .and_then(|n| i64::try_from(n).ok())
-            .and_then(Quantity::from_scaled);
-        serde_json::to_value(ceil).unwrap_or(Value::Null)
+            .and_then(Quantity::from_scaled)
+    }
+
+    /// `ceil_level` for the audit.
+    fn level(&self, threshold: i128) -> Value {
+        serde_json::to_value(self.ceil_level(threshold)).unwrap_or(Value::Null)
     }
 }
 
@@ -338,8 +351,14 @@ fn cover(world: &World, config: &PlannerConfig, lane: &SupplyLane, lead: u64) ->
 }
 
 enum Decision {
-    /// A contract verb, after topping the escrow up by `fund` if any.
-    Act(&'static str, ContractCommand, Option<Quantity>),
+    /// A contract verb, after topping the escrow up by `fund` if any; a
+    /// computed create carries `(quantity, price, target)` for the audit.
+    Act(
+        &'static str,
+        Box<ContractCommand>,
+        Option<Quantity>,
+        Option<(Quantity, Quantity, Quantity)>,
+    ),
     Blocked(&'static str),
     Skipped(&'static str),
 }
@@ -371,6 +390,57 @@ fn funding(
     Ok(Some(shortfall))
 }
 
+/// `quantity × unit`, rounded up to the next scaled unit.
+fn price_of(quantity: Quantity, unit: Quantity) -> Option<Quantity> {
+    let scaled = i128::from(quantity.scaled()).checked_mul(i128::from(unit.scaled()))?;
+    let scale = i128::from(Quantity::SCALE);
+    let price = scaled.checked_add(scale - 1)? / scale;
+    Quantity::from_scaled(i64::try_from(price).ok()?)
+}
+
+/// The most a budget buys at `unit`, rounded down.
+fn affordable(budget: Quantity, unit: Quantity) -> Option<Quantity> {
+    let scaled = i128::from(budget.scaled()).checked_mul(i128::from(Quantity::SCALE))?;
+    Quantity::from_scaled(i64::try_from(scaled / i128::from(unit.scaled())).ok()?)
+}
+
+/// A unit-priced lane's order: the deficit to the target cover, capped by
+/// the supplier's ceiling, the lane capacity and what the escrow plus the
+/// funder above its reserve can pay. `Err` is a block reason.
+fn sized_order(
+    world: &World,
+    lane: &SupplyLane,
+    unit: Quantity,
+    cover: &Cover,
+    capacity: Quantity,
+) -> Result<(Quantity, Quantity, Quantity), &'static str> {
+    let overflow = "arithmetic_overflow";
+    let target = cover.ceil_level(cover.covered).ok_or(overflow)?;
+    let usable = i64::try_from(cover.usable)
+        .ok()
+        .and_then(Quantity::from_scaled)
+        .ok_or(overflow)?;
+    let deficit = target.checked_sub(usable).ok_or(overflow)?;
+    let escrow = available(world, lane.escrow, lane.payment_resource);
+    let spare = lane.funding.as_ref().map_or(Quantity::ZERO, |funder| {
+        available(world, funder.account, lane.payment_resource)
+            .checked_sub(funder.reserve)
+            .unwrap_or(Quantity::ZERO)
+    });
+    let budget = escrow.checked_add(spare).ok_or(overflow)?;
+    let quantity = deficit
+        .min(lane.quantity_per_period)
+        .min(capacity)
+        .min(affordable(budget, unit).ok_or(overflow)?);
+    if quantity == Quantity::ZERO {
+        // Nothing affordable: report why one unit's price cannot be met.
+        let one = price_of(Quantity::from_scaled(1).ok_or(overflow)?, unit).ok_or(overflow)?;
+        funding(world, lane, one, escrow)?;
+        return Err("escrow_unfunded");
+    }
+    Ok((quantity, price_of(quantity, unit).ok_or(overflow)?, target))
+}
+
 fn decide(
     c: &Canonical,
     lane: &SupplyLane,
@@ -391,12 +461,12 @@ fn decide(
         return Ok(Decision::Blocked("arithmetic_overflow"));
     };
     // Create and resume both reserve one period's goods and price.
-    let one_period = || {
-        if available(world, lane.provider, lane.resource) < lane.quantity_per_period {
+    let one_period = |quantity: Quantity, price: Quantity| {
+        if available(world, lane.provider, lane.resource) < quantity {
             return Err("provider_stock_unavailable");
         }
         let escrow = available(world, lane.escrow, lane.payment_resource);
-        funding(world, lane, lane.price_per_period, escrow)
+        funding(world, lane, price, escrow)
     };
     let live = c
         .planner
@@ -408,34 +478,51 @@ fn decide(
         if !reorder {
             return Ok(Decision::Skipped("above_reorder"));
         }
-        if let Some(why) = lane_block(observed, lane, tick) {
+        // A unit-priced lane needs room for any quantity; a fixed offer
+        // needs room for the whole offer.
+        let room = match lane.price_per_unit {
+            Some(_) => Quantity::from_scaled(1).ok_or(RuntimeError::InvalidSnapshot)?,
+            None => lane.quantity_per_period,
+        };
+        if let Some(why) = lane_block(observed, room, tick) {
             return Ok(Decision::Blocked(why));
         }
-        let fund = match one_period() {
-            Ok(fund) => fund,
-            Err(why) => return Ok(Decision::Blocked(why)),
-        };
         let evidence = observed
             .ok_or(RuntimeError::InvalidSnapshot)?
             .evidence
             .clone();
-        return Ok(Decision::Act(
-            "create",
-            ContractCommand::CreateRemote {
-                customer_by: owner(lane.customer)?,
-                provider_by: owner(lane.provider)?,
-                customer: lane.customer,
-                provider: lane.provider,
-                escrow: lane.escrow,
-                resource: lane.resource,
-                payment_resource: lane.payment_resource,
-                quantity_per_period: lane.quantity_per_period,
-                wage_per_period: lane.price_per_period,
-                period_ticks: contract_period(c)?,
-                evidence,
+        let sized: Option<(Quantity, Quantity, Quantity)> = match lane.price_per_unit {
+            Some(unit) => match sized_order(world, lane, unit, cover, evidence.route.capacity) {
+                Ok(sized) => Some(sized),
+                Err(why) => return Ok(Decision::Blocked(why)),
             },
-            fund,
-        ));
+            None => None,
+        };
+        let (quantity, price) = sized.map_or(
+            (lane.quantity_per_period, lane.price_per_period),
+            |(q, p, _)| (q, p),
+        );
+        let fund = match one_period(quantity, price) {
+            Ok(fund) => fund,
+            Err(why) => return Ok(Decision::Blocked(why)),
+        };
+        let command = ContractCommand::CreateRemote {
+            customer_by: owner(lane.customer)?,
+            provider_by: owner(lane.provider)?,
+            customer: lane.customer,
+            provider: lane.provider,
+            escrow: lane.escrow,
+            resource: lane.resource,
+            payment_resource: lane.payment_resource,
+            quantity_per_period: quantity,
+            wage_per_period: price,
+            period_ticks: contract_period(c)?,
+            evidence,
+        };
+        return Ok(match sized {
+            Some(sized) => Decision::Act("create", Box::new(command), fund, Some(sized)),
+            None => Decision::Act("create", Box::new(command), fund, None),
+        });
     };
     // Pause and resume are the provider's verbs in core; the declared lane is
     // the standing agreement under which the planner exercises them.
@@ -444,17 +531,18 @@ fn decide(
         if !reorder {
             return Ok(Decision::Skipped("suspended"));
         }
-        let fund = match one_period() {
+        let fund = match one_period(contract.quantity_per_period, contract.wage_per_period) {
             Ok(fund) => fund,
             Err(why) => return Ok(Decision::Blocked(why)),
         };
         return Ok(Decision::Act(
             "resume",
-            ContractCommand::Resume {
+            Box::new(ContractCommand::Resume {
                 by,
                 contract: contract.id,
-            },
+            }),
             fund,
+            None,
         ));
     }
     if contract.pending_shipment.is_some() {
@@ -463,18 +551,19 @@ fn decide(
     if covered {
         return Ok(Decision::Act(
             "suspend",
-            ContractCommand::Suspend {
+            Box::new(ContractCommand::Suspend {
                 by,
                 contract: contract.id,
                 cause: "planner:cover_reached".into(),
-            },
+            }),
+            None,
             None,
         ));
     }
     if tick.get() / contract.period_ticks < contract.next_period {
         return Ok(Decision::Skipped("not_due"));
     }
-    if let Some(why) = lane_block(observed, lane, tick) {
+    if let Some(why) = lane_block(observed, contract.quantity_per_period, tick) {
         return Ok(Decision::Blocked(why));
     }
     // Dispatch releases the period's escrow hold and reserves every due
@@ -485,7 +574,7 @@ fn decide(
         .and_then(|n| n.checked_add(contract.arrears))
         .and_then(|n| i64::try_from(n).ok());
     let need =
-        due.and_then(|n| Quantity::from_scaled(lane.price_per_period.scaled().checked_mul(n)?));
+        due.and_then(|n| Quantity::from_scaled(contract.wage_per_period.scaled().checked_mul(n)?));
     let held = contract
         .payment_reservation
         .and_then(|id| economy.reservations.get(&id))
@@ -504,11 +593,12 @@ fn decide(
         .clone();
     Ok(Decision::Act(
         "dispatch",
-        ContractCommand::DispatchPeriod {
+        Box::new(ContractCommand::DispatchPeriod {
             contract: contract.id,
             evidence,
-        },
+        }),
         fund,
+        None,
     ))
 }
 
@@ -591,7 +681,13 @@ pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
         entry["inbound"] = scaled(cover.inbound);
         entry["reorder_below"] = cover.level(cover.reorder);
         entry["covered_at"] = cover.level(cover.covered);
-        match decide(c, lane, &cover, tick)? {
+        let decided = decide(c, lane, &cover, tick)?;
+        if let Decision::Act(_, _, _, Some((quantity, price, target))) = &decided {
+            entry["quantity"] = serde_json::to_value(quantity)?;
+            entry["price"] = serde_json::to_value(price)?;
+            entry["target"] = serde_json::to_value(target)?;
+        }
+        match decided {
             Decision::Skipped(why) => {
                 entry["outcome"] = "skipped".into();
                 entry["skipped"] = why.into();
@@ -616,7 +712,7 @@ pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
                 entry["outcome"] = "skipped".into();
                 entry["skipped"] = "run_cap".into();
             }
-            Decision::Act(verb, command, fund) => {
+            Decision::Act(verb, command, fund, _) => {
                 let id_for =
                     |verb: &str| format!("{PLANNER_INPUT_PREFIX}{}:{}:{verb}", lane.id, tick.get());
                 let input_id = id_for(verb);
@@ -646,7 +742,7 @@ pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
                     observed_at: tick,
                     source: PLANNER_RULE.into(),
                     proof: format!("pipeline.v{TRAVEL_PIPELINE_VERSION}"),
-                    command,
+                    command: *command,
                 };
                 match funded.and_then(|()| c.world.apply_contract(input)) {
                     Ok(receipt) => {

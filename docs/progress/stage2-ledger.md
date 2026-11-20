@@ -474,3 +474,35 @@ which needs a construction API). Exact contract: Wave 2 plan, slice 6c.
   period terms are fixed per contract); no committed outflow; no audited planner revision
   command; no expansion tier; `daily_life` declares no planner (the appended escrow
   account 97 needs coordinator approval).
+
+## Wave 2 slice 6d — computed order size for unit-priced lanes (coordinator, 2026-11-20)
+
+Base `eef841d`. User decisions 5 (appended escrow ids in a v2 `daily_life` variant) and 6
+(opt-in unit price), recorded in the Wave 2 plan. Recovery packet §5B. Exact contract:
+Wave 2 plan, slice 6d.
+
+- **RED:** with `price_per_unit` added but unused, `cargo test -p fde-runtime --test
+  organization_planner` gave 22 passed, 5 failed: a unit lane still ordered the full offer
+  (`left: (500000, 100000), right: (170000, 34000)`); a zero unit price accepted; the
+  ceiling-priced create blocked (`left: []`) where the contract terms would serve; no
+  rounding (`(500000, 1500)` for `(170005, 511)`); capacity below the offer blocked as
+  `lane_capacity_exhausted` instead of capping the size.
+- **GREEN:** the same command, 29 passed. One test expectation was corrected, not
+  weakened: `later_periods_use_the_contract_terms` first assumed a 70-credit escrow, but
+  suspending on the due tick 12 keeps one arrear, so the dispatch at 20 owes two periods
+  (68) and was correctly refused as `escrow_unfunded`. The escrow is now 110 and the
+  test asserts the 340-food arrears dispatch. Full `bash scripts/verify.sh`: exit 0, 2,545 passed, 0
+  failed, 5 ignored.
+- **Mutation checks**, each failing at least one test and then restored: resume and
+  dispatch on the lane's terms; price rounded down; no ceiling, capacity or
+  affordability cap; funder reserve or funder ignored in the budget; no price consistency
+  check; room for the whole offer on a unit lane; dispatch room against the ceiling; no
+  funding reason when nothing is affordable; deficit sign; affordable rounded up
+  (initially survived; a 0.3-unit case with a 10-credit budget added). The separate
+  `unit > 0` check survived because the consistency rule already implies it, and it was
+  removed with a comment. Clippy's `large_enum_variant` boxed the decision's command.
+- **Changed files:** `crates/fde-runtime/src/planner.rs`,
+  `crates/fde-runtime/tests/organization_planner.rs`,
+  `docs/plans/2026-11-19-stage2-travel-wave2.md`.
+- **Known gaps:** committed outflow; an audited planner revision command; route capacity
+  for arrears dispatches is enforced only by core; the `daily_life` v2 variant (next).

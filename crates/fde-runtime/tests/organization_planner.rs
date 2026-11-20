@@ -148,6 +148,7 @@ fn fixture(setup: Setup) -> Fixture {
             price_per_period: q(10),
             burn_per_period: q(40),
             tier: LaneTier::Replenishment,
+            price_per_unit: None,
             funding: None,
         }],
         ..PlannerConfig::default()
@@ -729,6 +730,14 @@ fn invalid_planner_configs_are_refused() {
     });
     refused("zero cooldown", &|c| c.blocked_cooldown_ticks = 0);
     refused("zero run cap", &|c| c.max_orders_per_run = 0);
+    refused("zero unit price", &|c| {
+        c.lanes[0].price_per_unit = Some(Quantity::ZERO);
+    });
+    refused("period price not the offer at the unit price", &|c| {
+        // 50 food at 0.2 is 10 credits, not 11.
+        c.lanes[0].price_per_unit = Some(Quantity::from_scaled(200).unwrap());
+        c.lanes[0].price_per_period = q(11);
+    });
     refused("zero org cap", &|c| c.max_orders_per_org = 0);
     refused("org cap above run cap", &|c| {
         c.max_orders_per_run = 2;
@@ -1422,4 +1431,226 @@ fn resumes_count_against_the_run_cap() {
         vec![(36, "c-three".to_owned()), (40, "a-six".to_owned())]
     );
     assert_eq!(lane_decision(&runtime, 36, "a-six")["skipped"], "run_cap");
+}
+
+/// A unit-priced lane: a 500-food period ceiling at 0.2 credits per food.
+fn unit_priced(setup: Setup, edit: &dyn Fn(&mut SupplyLane)) -> Fixture {
+    let mut f = fixture(setup);
+    {
+        let lane = &mut f.scenario.config.planner.as_mut().unwrap().lanes[0];
+        lane.quantity_per_period = q(500);
+        lane.price_per_period = q(100);
+        lane.price_per_unit = Some(Quantity::from_scaled(200).unwrap());
+        edit(lane);
+    }
+    f
+}
+
+/// The created contract's `(quantity, price)` and the decision at tick 4.
+fn sized_order(f: Fixture, capacity: i64) -> ((Quantity, Quantity), Value) {
+    let mut runtime = Runtime::new(f.scenario).unwrap();
+    let mut observed = evidence(1);
+    observed.route.capacity = q(capacity);
+    observe(&mut runtime, "lane-1", LANE, observed);
+    runtime.step_n(4).unwrap();
+    let decision = decision(&runtime, 4);
+    let terms = runtime
+        .world()
+        .economy()
+        .contracts
+        .values()
+        .next()
+        .map(|c| (c.quantity_per_period, c.wage_per_period))
+        .unwrap_or_else(|| panic!("no contract: {decision}"));
+    (terms, decision)
+}
+
+/// User decision 6: a unit-priced lane orders the deficit to the target
+/// cover (170 food for burn 40, P 4, L 1), priced at the unit price.
+#[test]
+fn a_unit_priced_lane_orders_up_to_the_target_cover() {
+    let (terms, decision) = sized_order(unit_priced(Setup::default(), &|_| {}), 500);
+    assert_eq!(terms, (q(170), q(34)));
+    assert_eq!(decision["quantity"], qv(170));
+    assert_eq!(decision["price"], qv(34));
+    assert_eq!(decision["target"], qv(170));
+    let held = Setup {
+        customer_food: 80,
+        ..Setup::default()
+    };
+    assert_eq!(
+        sized_order(unit_priced(held, &|_| {}), 500).0,
+        (q(90), q(18))
+    );
+}
+
+/// The size is capped by the supplier's ceiling, the lane capacity and what
+/// the escrow (plus a declared funder) can pay.
+#[test]
+fn the_order_size_is_capped_by_offer_capacity_and_funds() {
+    let ceiling = unit_priced(Setup::default(), &|lane| {
+        lane.quantity_per_period = q(60);
+        lane.price_per_period = q(12);
+    });
+    assert_eq!(sized_order(ceiling, 500).0, (q(60), q(12)), "offer");
+    let wide = unit_priced(Setup::default(), &|_| {});
+    assert_eq!(sized_order(wide, 100).0, (q(100), q(20)), "capacity");
+    let poor = Setup {
+        escrow_credits: 10,
+        ..Setup::default()
+    };
+    assert_eq!(
+        sized_order(unit_priced(poor, &|_| {}), 500).0,
+        (q(50), q(10)),
+        "funds"
+    );
+    // 10 credits at 0.3 buy 33.333 food (rounded down), costing 9.9999 -> 10.
+    let thirds = Setup {
+        escrow_credits: 10,
+        ..Setup::default()
+    };
+    let thirds = unit_priced(thirds, &|lane| {
+        lane.price_per_unit = Some(Quantity::from_scaled(300).unwrap());
+        lane.price_per_period = q(150);
+    });
+    assert_eq!(
+        sized_order(thirds, 500).0,
+        (Quantity::from_scaled(33_333).unwrap(), q(10)),
+        "affordable rounds down"
+    );
+    let mut backed = unit_priced(
+        Setup {
+            escrow_credits: 10,
+            funder_credits: 1_000,
+            ..Setup::default()
+        },
+        &|_| {},
+    );
+    let funder = backed.funder;
+    fund_from(&mut backed.scenario, funder, 0);
+    let (terms, decision) = sized_order(backed, 500);
+    assert_eq!(terms, (q(170), q(34)));
+    assert_eq!(decision["funded"], qv(24));
+    let mut reserved = unit_priced(
+        Setup {
+            escrow_credits: 10,
+            funder_credits: 1_000,
+            ..Setup::default()
+        },
+        &|_| {},
+    );
+    let funder = reserved.funder;
+    fund_from(&mut reserved.scenario, funder, 990);
+    assert_eq!(
+        sized_order(reserved, 500).0,
+        (q(100), q(20)),
+        "reserve kept"
+    );
+}
+
+/// Fractional quantities round the price up, never down.
+#[test]
+fn the_computed_price_rounds_up() {
+    let f = unit_priced(Setup::default(), &|lane| {
+        lane.burn_per_period = Quantity::from_scaled(40_001).unwrap();
+        lane.price_per_unit = Some(Quantity::from_scaled(3).unwrap());
+        lane.price_per_period = Quantity::from_scaled(1_500).unwrap();
+    });
+    // Target ceil(40.001 * 17 / 4) = 170.005; price ceil(170.005 * 0.003) = 0.511.
+    let (terms, _) = sized_order(f, 500);
+    assert_eq!(
+        terms,
+        (
+            Quantity::from_scaled(170_005).unwrap(),
+            Quantity::from_scaled(511).unwrap()
+        )
+    );
+}
+
+/// Resume and dispatch use the contract's own terms (170 food for 34), not
+/// the lane ceiling's 100 credits. Suspending at the due tick 12 keeps one
+/// arrear, so the dispatch at 20 reserves 68 of the escrow's 110.
+#[test]
+fn later_periods_use_the_contract_terms() {
+    let f = unit_priced(
+        Setup {
+            escrow_credits: 110,
+            ..Setup::default()
+        },
+        &|_| {},
+    );
+    let mut runtime = Runtime::new(f.scenario.clone()).unwrap();
+    observe(&mut runtime, "lane-1", LANE, evidence(1));
+    runtime.step_n(13).unwrap();
+    submit(
+        &mut runtime,
+        "sold",
+        CommandPayload::Transfer {
+            from: f.customer,
+            to: f.pantry,
+            resource: FOOD,
+            amount: q(170),
+        },
+    );
+    runtime.step_n(8).unwrap();
+    assert_eq!(
+        verbs(&runtime),
+        [
+            (4, "create"),
+            (8, "dispatch"),
+            (12, "suspend"),
+            (16, "resume"),
+            (20, "dispatch")
+        ]
+        .into_iter()
+        .map(|(tick, verb)| (tick, verb.to_owned()))
+        .collect::<Vec<_>>()
+    );
+    assert!(blocked(&runtime).is_empty());
+    let last = runtime.world().economy().shipments.values().last().unwrap();
+    assert_eq!(last.quantity, q(340), "the arrear plus period 5");
+}
+
+/// When nothing is affordable the block names why, as a fixed lane would.
+#[test]
+fn a_unit_lane_with_no_budget_blocks_with_the_funding_reason() {
+    let reason = |setup: Setup, reserve: Option<i64>| {
+        let mut f = unit_priced(setup, &|_| {});
+        if let Some(reserve) = reserve {
+            let funder = f.funder;
+            fund_from(&mut f.scenario, funder, reserve);
+        }
+        let mut runtime = Runtime::new(f.scenario).unwrap();
+        observe(&mut runtime, "lane-1", LANE, evidence(1));
+        runtime.step_n(4).unwrap();
+        assert!(runtime.world().economy().contracts.is_empty());
+        blocked(&runtime).pop().unwrap().1
+    };
+    let broke = || Setup {
+        escrow_credits: 0,
+        ..Setup::default()
+    };
+    assert_eq!(reason(broke(), None), "escrow_unfunded");
+    assert_eq!(reason(broke(), Some(0)), "customer_funds_unavailable");
+    let reserved = Setup {
+        escrow_credits: 0,
+        funder_credits: 50,
+        ..Setup::default()
+    };
+    assert_eq!(reason(reserved, Some(50)), "wage_reserve_protected");
+}
+
+/// A dispatch needs lane room for the contract's period, not the ceiling.
+#[test]
+fn a_unit_lane_dispatch_fits_the_contract_quantity() {
+    let f = unit_priced(Setup::default(), &|_| {});
+    let mut runtime = Runtime::new(f.scenario).unwrap();
+    let mut narrow = evidence(1);
+    narrow.route.capacity = q(200);
+    observe(&mut runtime, "lane-1", LANE, narrow);
+    runtime.step_n(8).unwrap();
+    assert_eq!(
+        verbs(&runtime),
+        vec![(4, "create".to_owned()), (8, "dispatch".to_owned())]
+    );
 }

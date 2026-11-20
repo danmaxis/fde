@@ -70,6 +70,15 @@ run. Otherwise it is an audited rejection (`InvalidInput`) with no mutation. The
    declared. A scenario with neither stays v1, byte-identical. A run cannot adopt a phase
    it did not declare (`SetTravelPolicy` in a planner-only run is rejected).
 
+## User decisions (2026-11-20)
+
+5. **Appended escrow accounts approved** (recovery packet decision 4): a planner-enabled
+   (v2) `daily_life` variant may append market-owned escrow accounts at the stores (97 and
+   up) without renumbering 2, 95 or 96. Plain v1 `daily_life` stays byte-identical.
+6. **Computed order size via an opt-in unit price.** A lane may declare `price_per_unit`;
+   the planner then sizes the order and prices it (rounded up). Lanes without it keep the
+   supplier's fixed period offer.
+
 ## Slice 6a — organization planner: cadence, cover and remote replenishment (done `38cf812`)
 
 Recovery packet §3-§5 and tests 1, 2, 3, 4, 9, 14; travel packet test 12. Runtime-owned
@@ -159,7 +168,7 @@ LaneFunding   { account, reserve }
   canonical, omitted while empty.
 - **Moved to 6c:** tiers, caps and the rotation cursor.
 
-## Slice 6c — tiers, order caps and organization rotation
+## Slice 6c — tiers, order caps and organization rotation (done `eef841d`)
 
 Recovery packet §4 steps 1-3 and tests 5 and 10 (the expansion half waits for a
 construction API).
@@ -187,3 +196,32 @@ LaneTier      = essentials | obligations | replenishment   (evaluation order)
   the supplier's fixed terms, so a computed size needs a declared price per unit),
   committed outflow, an audited planner revision command, and the `daily_life`
   declaration (needs the appended escrow-account approval).
+
+## Slice 6d — computed order size for unit-priced lanes (user decision 6)
+
+Recovery packet §5B, last paragraph.
+
+```text
+SupplyLane { ..6c, price_per_unit: Option<Quantity> }   // omitted when None
+```
+
+- **Validation (InvalidConfig):** when set, `price_per_period` must equal
+  `ceil(quantity_per_period × price_per_unit)`: the declared offer is the supplier's
+  ceiling and its price. A positive period price therefore excludes a zero unit price.
+- **Size, at create only:** `target = ceil(covered threshold / P)` (the `covered_at` level
+  already audited); `quantity = min(target − usable, quantity_per_period, lane capacity,
+  affordable)`, where `affordable = floor(budget / price_per_unit)` and `budget = escrow
+  available + max(0, funder available − funder reserve)`. `price = ceil(quantity ×
+  price_per_unit)` at scaled precision, never rounded down. The lane check needs room
+  for any quantity (capacity > 0) rather than the whole offer. Nothing affordable blocks
+  with the funding reason for one scaled unit (`escrow_unfunded`,
+  `customer_funds_unavailable` or `wage_reserve_protected`). The decision records
+  `quantity`, `price` and `target`.
+- **Later periods use the contract's terms:** resume and dispatch check provider stock,
+  lane room and funding against the contract's `quantity_per_period` and
+  `wage_per_period`, for fixed and unit-priced lanes alike (they are equal for a fixed
+  lane).
+- **Known limit:** core checks route capacity against a dispatch's whole quantity
+  (`count × quantity`, arrears included), while the planner checks one period; a lane
+  narrower than an arrears dispatch is refused by core as `unfunded_period`, with the
+  funding rolled back.
