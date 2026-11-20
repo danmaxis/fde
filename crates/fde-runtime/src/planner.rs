@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 
 use fde_core::{
-    economy::{AccountId, ContractId, ShipmentStatus, SupplyContract},
+    economy::{AccountId, AccountOwner, ContractId, ShipmentStatus, SupplyContract},
     world::{ContractCommand, ContractInput, RouteAvailability, RouteEvidence, World, WorldError},
 };
 use fde_types::{Quantity, ResourceId, Tick};
@@ -26,6 +26,7 @@ use crate::{
 pub const PLANNER_VERSION: u32 = 1;
 pub const MAX_PLANNER_PERIOD: u64 = 64;
 pub const MAX_PLANNER_COOLDOWN: u64 = 256;
+pub const MAX_PLANNER_ORDERS: u32 = 256;
 pub(crate) const PLANNER_RULE: &str = "runtime.planner.v1";
 /// Reserved for planner contract inputs; host inputs may not use it.
 pub(crate) const PLANNER_INPUT_PREFIX: &str = "planner:";
@@ -44,12 +45,23 @@ pub struct PlannerConfig {
     /// A blocked lane is not retried before `blocked_at + this`.
     #[serde(default = "default_cooldown")]
     pub blocked_cooldown_ticks: u64,
+    /// New commitments (create or resume) accepted per run, over all
+    /// organizations. Due deliveries are obligations and are never capped.
+    #[serde(default = "default_orders")]
+    pub max_orders_per_run: u32,
+    /// New commitments accepted per customer owner per run.
+    #[serde(default = "default_orders")]
+    pub max_orders_per_org: u32,
     /// Sorted and unique by `id`.
     pub lanes: Vec<SupplyLane>,
 }
 
 fn default_cooldown() -> u64 {
     4
+}
+
+fn default_orders() -> u32 {
+    MAX_PLANNER_ORDERS
 }
 
 impl Default for PlannerConfig {
@@ -60,6 +72,8 @@ impl Default for PlannerConfig {
             reorder_periods: 2,
             target_periods: 2,
             blocked_cooldown_ticks: default_cooldown(),
+            max_orders_per_run: default_orders(),
+            max_orders_per_org: default_orders(),
             lanes: Vec::new(),
         }
     }
@@ -82,9 +96,23 @@ pub struct SupplyLane {
     pub price_per_period: Quantity,
     /// Declared consumption per period at the customer.
     pub burn_per_period: Quantity,
+    /// Priority of a new order on this lane.
+    #[serde(default)]
+    pub tier: LaneTier,
     /// Where an escrow shortfall is drawn from, if anywhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub funding: Option<LaneFunding>,
+}
+
+/// Planning tiers, examined in this order each run. A lane with a running
+/// contract is an obligation; otherwise it plans at its declared tier.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LaneTier {
+    Essentials,
+    Obligations,
+    #[default]
+    Replenishment,
 }
 
 /// A customer-owned purse at the provider's site that tops up the escrow by
@@ -117,11 +145,18 @@ pub(crate) struct PlannerState {
     /// The tick each lane was last blocked, while its cooldown runs.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub cooldowns: BTreeMap<String, Tick>,
+    /// The customer owner of the last accepted new commitment; the next run
+    /// starts each tier after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation_cursor: Option<AccountOwner>,
 }
 
 impl PlannerState {
     pub fn is_empty(&self) -> bool {
-        self.lanes.is_empty() && self.commitments.is_empty() && self.cooldowns.is_empty()
+        self.lanes.is_empty()
+            && self.commitments.is_empty()
+            && self.cooldowns.is_empty()
+            && self.rotation_cursor.is_none()
     }
 }
 
@@ -146,6 +181,8 @@ impl PlannerConfig {
             && (1..=64).contains(&self.reorder_periods)
             && (1..=64).contains(&self.target_periods)
             && (1..=MAX_PLANNER_COOLDOWN).contains(&self.blocked_cooldown_ticks)
+            && (1..=MAX_PLANNER_ORDERS).contains(&self.max_orders_per_run)
+            && (1..=self.max_orders_per_run).contains(&self.max_orders_per_org)
             && self.lanes.windows(2).all(|pair| pair[0].id < pair[1].id)
             && self.lanes.iter().all(|lane| {
                 let (Some(customer), Some(provider), Some(escrow)) =
@@ -515,7 +552,10 @@ pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
     }
     let mut acting = Vec::new();
     let mut decisions = Vec::new();
-    for lane in &config.lanes {
+    let mut run_orders = 0u32;
+    let mut org_orders: BTreeMap<AccountOwner, u32> = BTreeMap::new();
+    for (tier, owner, lane) in &agenda(c, &config)? {
+        let (tier, owner) = (*tier, *owner);
         let observed = c.planner.lanes.get(&lane.id);
         let lead = observed.map_or(0, |o| o.evidence.route.duration);
         let commitment = c.planner.commitments.get(&lane.id).copied();
@@ -525,6 +565,7 @@ pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
             "config_version": config.version,
             "lead": observed.map(|o| o.evidence.route.duration),
             "commitment": commitment,
+            "category": tier,
         });
         let Some(cover) = cover(&c.world, &config, lane, lead) else {
             entry["outcome"] = "blocked".into();
@@ -561,6 +602,20 @@ pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
                 c.planner.cooldowns.insert(lane.id.clone(), tick);
                 acting.push(blocked_event(c, entry.clone(), why)?);
             }
+            Decision::Act(verb, ..)
+                if new_commitment(verb)
+                    && org_orders.get(&owner).copied().unwrap_or(0)
+                        >= config.max_orders_per_org =>
+            {
+                entry["outcome"] = "skipped".into();
+                entry["skipped"] = "org_cap".into();
+            }
+            Decision::Act(verb, ..)
+                if new_commitment(verb) && run_orders >= config.max_orders_per_run =>
+            {
+                entry["outcome"] = "skipped".into();
+                entry["skipped"] = "run_cap".into();
+            }
             Decision::Act(verb, command, fund) => {
                 let id_for =
                     |verb: &str| format!("{PLANNER_INPUT_PREFIX}{}:{}:{verb}", lane.id, tick.get());
@@ -596,6 +651,11 @@ pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
                 match funded.and_then(|()| c.world.apply_contract(input)) {
                     Ok(receipt) => {
                         entry["outcome"] = "ordered".into();
+                        if new_commitment(verb) {
+                            run_orders += 1;
+                            *org_orders.entry(owner).or_default() += 1;
+                            c.planner.rotation_cursor = Some(owner);
+                        }
                         if let Some(contract) = receipt.contract {
                             entry["contract"] = json!(contract);
                             c.planner.commitments.insert(lane.id.clone(), contract);
@@ -665,6 +725,55 @@ pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
     Ok(examined)
 }
 
+fn new_commitment(verb: &str) -> bool {
+    matches!(verb, "create" | "resume")
+}
+
+/// This run's lanes in evaluation order, frozen at the start of the run:
+/// tier (a lane with a running contract is an obligation), then customer
+/// owners ascending from the successor of the rotation cursor (wrapping),
+/// then lane id.
+fn agenda(
+    c: &Canonical,
+    config: &PlannerConfig,
+) -> Result<Vec<(LaneTier, AccountOwner, SupplyLane)>, RuntimeError> {
+    let economy = c.world.economy();
+    let cursor = c.planner.rotation_cursor;
+    let mut agenda = config
+        .lanes
+        .iter()
+        .map(|lane| {
+            let owner = economy
+                .accounts
+                .get(&lane.customer)
+                .ok_or(RuntimeError::InvalidSnapshot)?
+                .owner;
+            let running = c
+                .planner
+                .commitments
+                .get(&lane.id)
+                .and_then(|id| economy.contracts.get(id))
+                .is_some_and(|contract| contract.active && !contract.failed);
+            let tier = if running {
+                LaneTier::Obligations
+            } else {
+                lane.tier
+            };
+            Ok((tier, owner, lane.clone()))
+        })
+        .collect::<Result<Vec<_>, RuntimeError>>()?;
+    // Owners at or before the cursor wait for the wrap.
+    agenda.sort_by_key(|(tier, owner, lane)| {
+        (
+            *tier,
+            cursor.is_some_and(|cursor| *owner <= cursor),
+            *owner,
+            lane.id.clone(),
+        )
+    });
+    Ok(agenda)
+}
+
 fn scaled(value: i128) -> Value {
     i64::try_from(value)
         .ok()
@@ -716,6 +825,11 @@ mod tests {
             .planner
             .cooldowns
             .insert("lane".into(), Tick::new(4));
+        assert_ne!(runtime.state_hash().unwrap(), empty);
+        runtime.canonical.planner = PlannerState {
+            rotation_cursor: Some(AccountOwner::Organization(fde_types::OrganizationId(3))),
+            ..PlannerState::default()
+        };
         assert_ne!(runtime.state_hash().unwrap(), empty);
     }
 }

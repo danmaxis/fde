@@ -434,3 +434,43 @@ to `8310efd` and `38cf812`.
   the declared offer; no committed outflow; no planner revision command; `daily_life`
   declares no planner or appended escrow 97 yet (needs the coordinator's account-ID
   approval, packet decision 4).
+
+## Wave 2 slice 6c — tiers, order caps, organization rotation (coordinator, 2026-11-20)
+
+Base `24ec956`. Recovery packet §4 steps 1-3 and tests 5 and 10 (without expansion,
+which needs a construction API). Exact contract: Wave 2 plan, slice 6c.
+
+- **RED:** with the new types added but no behavior, `cargo test -p fde-runtime --test
+  organization_planner` gave 18 passed, 4 failed: cap configs accepted (`left: None,
+  right: Some(InvalidConfig)`); all four lanes created at tick 4 in lane-id order
+  (`[(4, "a-six"), (4, "b-five"), (4, "c-three"), (4, "d-three")]`) instead of one per run
+  rotating from organization 3; the org cap ignored; an essentials lane not ahead of a
+  replenishment lane under a cap (`[(4, "a-six"), (4, "c-three")]`). The compile failure
+  before the types existed is not counted.
+- **GREEN:** the same command, 23 passed; `cargo test -p fde-runtime --lib planner`, 1
+  passed (the hash test now also covers `rotation_cursor`); full `bash scripts/verify.sh`:
+  exit 0, 2,539 passed, 0 failed, 5 ignored. Two test
+  corrections during GREEN, neither weakening an assertion: the single-order tests set
+  `max_orders_per_org = 1` as well, because the new rule `org cap <= run cap` refused the
+  default 256; and the multi-organization fixture gives every lane its own customer and
+  escrow accounts, because two lanes on one customer account share cover (correct
+  planner behavior that the first fixture had hidden behind an expectation of two
+  orders).
+- **Mutation checks**, each failing at least one test and then restored: no tier order;
+  cursor not wrapped past (`<` for `<=`); cursor never advanced; no obligations tier;
+  run count or org count not incremented; dispatch counted as a new commitment; resume
+  not counted (initially survived; `resumes_count_against_the_run_cap` added); org cap
+  above run cap accepted; run cap unbounded.
+- **Changed files:** `crates/fde-runtime/src/planner.rs`, `crates/fde-runtime/src/lib.rs`,
+  `crates/fde-runtime/tests/organization_planner.rs`,
+  `docs/plans/2026-11-19-stage2-travel-wave2.md`.
+- **Decisions:** caps count only `create`/`resume` (due deliveries are obligations and an
+  uncapped obligation cannot be starved by rotation); the agenda and its cursor are frozen
+  at the run's start (packet §4 step 1); the rotation key is the customer account's owner
+  (`AccountOwner`, so person-owned customers rotate too); within an owner, lanes go by id
+  rather than the packet's `(resource, target, provider, escrow)`, since the lane id is
+  the declared, stable target.
+- **Known gaps:** no computed order size (needs a declared unit price; the supplier's
+  period terms are fixed per contract); no committed outflow; no audited planner revision
+  command; no expansion tier; `daily_life` declares no planner (the appended escrow
+  account 97 needs coordinator approval).

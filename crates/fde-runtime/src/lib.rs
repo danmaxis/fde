@@ -50,8 +50,8 @@ pub use justice::{JusticeCommand, JusticeInput};
 pub use maintenance::MaintenanceSchedule;
 pub use operations::{OperationCommand, OperationInput};
 pub use planner::{
-    LaneFunding, MAX_PLANNER_COOLDOWN, MAX_PLANNER_PERIOD, PLANNER_VERSION, PlannerConfig,
-    SupplyLane,
+    LaneFunding, LaneTier, MAX_PLANNER_COOLDOWN, MAX_PLANNER_ORDERS, MAX_PLANNER_PERIOD,
+    PLANNER_VERSION, PlannerConfig, SupplyLane,
 };
 pub use scenario::{LaboratoryKind, LaboratoryOptions, LaboratorySpace, Scenario};
 pub use travel::{MAX_DESTINATION_COOLDOWN, TRAVEL_POLICY_VERSION, TravelPolicy, TravelWallet};

@@ -16,9 +16,9 @@ use fde_core::{
     world::{ContractCommand, ContractInput, RouteAvailability, RouteEvidence, World},
 };
 use fde_runtime::{
-    CausalEvent, Command, CommandPayload, CommandStatus, LaboratoryOptions, LaneFunding,
-    MAX_PLANNER_COOLDOWN, PlannerConfig, ReasonCode, Runtime, RuntimeError, Scenario, SupplyLane,
-    TravelPolicy,
+    CausalEvent, Command, CommandPayload, CommandStatus, LaboratoryOptions, LaneFunding, LaneTier,
+    MAX_PLANNER_COOLDOWN, MAX_PLANNER_ORDERS, PlannerConfig, ReasonCode, Runtime, RuntimeError,
+    Scenario, SupplyLane, TravelPolicy,
 };
 use fde_types::{OrganizationId, Quantity, ResourceId, Tick};
 
@@ -147,6 +147,7 @@ fn fixture(setup: Setup) -> Fixture {
             quantity_per_period: q(50),
             price_per_period: q(10),
             burn_per_period: q(40),
+            tier: LaneTier::Replenishment,
             funding: None,
         }],
         ..PlannerConfig::default()
@@ -727,6 +728,16 @@ fn invalid_planner_configs_are_refused() {
         c.lanes[0].escrow = f.till;
     });
     refused("zero cooldown", &|c| c.blocked_cooldown_ticks = 0);
+    refused("zero run cap", &|c| c.max_orders_per_run = 0);
+    refused("zero org cap", &|c| c.max_orders_per_org = 0);
+    refused("org cap above run cap", &|c| {
+        c.max_orders_per_run = 2;
+        c.max_orders_per_org = 3;
+    });
+    refused("run cap above the bound", &|c| {
+        c.max_orders_per_run = MAX_PLANNER_ORDERS + 1;
+        c.max_orders_per_org = 1;
+    });
     refused("long cooldown", &|c| {
         c.blocked_cooldown_ticks = MAX_PLANNER_COOLDOWN + 1
     });
@@ -1121,4 +1132,294 @@ fn the_cooldown_saves_and_replays() {
             (16, "lane_unknown".to_owned())
         ]
     );
+}
+
+/// Several customer organizations; each lane has its own customer account at
+/// site 2 and funded escrow at the farm's site 1, owned by the lane's
+/// organization. Lanes are `(id, customer organization, tier)`.
+fn market_fixture(
+    customers: &[OrganizationId],
+    lanes: &[(&str, OrganizationId, LaneTier)],
+) -> Scenario {
+    let mut f = fixture(Setup::default());
+    let mut catalogue = Catalogue::new(1);
+    for (id, name) in [(CREDITS, "credits"), (FOOD, "food")] {
+        let mut definition = ResourceDefinition::stock(id, name, name, name);
+        definition.transferable = true;
+        catalogue.insert(definition).unwrap();
+    }
+    let stock = |resource: ResourceId, amount: i64| OpeningStock {
+        resource,
+        quantity: q(amount),
+        cause: "fixture".into(),
+    };
+    let mut opening = vec![OpeningAccount {
+        owner: AccountOwner::Organization(FARM),
+        location: Some(StockLocation(1)),
+        stock: vec![stock(FOOD, 10_000)],
+    }];
+    for (_, org, _) in lanes {
+        opening.push(OpeningAccount {
+            owner: AccountOwner::Organization(*org),
+            location: Some(StockLocation(2)),
+            stock: vec![],
+        });
+        opening.push(OpeningAccount {
+            owner: AccountOwner::Organization(*org),
+            location: Some(StockLocation(1)),
+            stock: vec![stock(CREDITS, 1_000)],
+        });
+    }
+    // A farm-owned sink at site 2, last: where the markets sell.
+    opening.push(OpeningAccount {
+        owner: AccountOwner::Organization(FARM),
+        location: Some(StockLocation(2)),
+        stock: vec![],
+    });
+    let (economy, accounts) = Economy::new(catalogue)
+        .with_opening_accounts(opening)
+        .unwrap();
+    let policy = || GovernancePolicy::Decentralized { local_limit: 10 };
+    let mut organizations = vec![Organization::new(FARM, "Farm", policy()).unwrap()];
+    for org in customers {
+        organizations.push(Organization::new(*org, "Market", policy()).unwrap());
+    }
+    let old = &f.scenario.world;
+    f.scenario.world = World::new(
+        Tick::ZERO,
+        old.people().clone(),
+        economy,
+        Institutions::new(organizations).unwrap(),
+        old.justice().clone(),
+        old.action_config().clone(),
+        old.decision_config().clone(),
+    )
+    .unwrap();
+    let planner = f.scenario.config.planner.as_mut().unwrap();
+    let template = planner.lanes[0].clone();
+    planner.lanes = lanes
+        .iter()
+        .enumerate()
+        .map(|(n, (id, _, tier))| SupplyLane {
+            id: (*id).into(),
+            customer: accounts[1 + 2 * n],
+            provider: accounts[0],
+            escrow: accounts[2 + 2 * n],
+            tier: *tier,
+            ..template.clone()
+        })
+        .collect();
+    f.scenario.accounts = accounts;
+    f.scenario
+}
+
+fn observed_market(scenario: Scenario) -> Runtime {
+    let lanes: Vec<String> = scenario
+        .config
+        .planner
+        .as_ref()
+        .unwrap()
+        .lanes
+        .iter()
+        .map(|l| l.id.clone())
+        .collect();
+    let mut runtime = Runtime::new(scenario).unwrap();
+    for (n, lane) in lanes.iter().enumerate() {
+        observe(&mut runtime, &format!("lane-{n}"), lane, evidence(1));
+    }
+    runtime.step().unwrap();
+    runtime
+}
+
+/// Accepted new commitments as `(tick, lane)`.
+fn commitments_made(runtime: &Runtime) -> Vec<(u64, String)> {
+    of_kind(runtime, "planner_order")
+        .into_iter()
+        .filter(|e| matches!(e.inputs["verb"].as_str(), Some("create" | "resume")))
+        .map(|e| (e.tick.get(), e.inputs["lane"].as_str().unwrap().to_owned()))
+        .collect()
+}
+
+fn lane_decision(runtime: &Runtime, tick: u64, lane: &str) -> Value {
+    let run = of_kind(runtime, "planner_run")
+        .into_iter()
+        .find(|e| e.tick.get() == tick)
+        .unwrap();
+    run.inputs["decisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["lane"] == lane)
+        .cloned()
+        .unwrap()
+}
+
+const ORG_FIVE: OrganizationId = OrganizationId(5);
+const ORG_SIX: OrganizationId = OrganizationId(6);
+
+fn four_lanes(tier: LaneTier) -> Vec<(&'static str, OrganizationId, LaneTier)> {
+    vec![
+        ("a-six", ORG_SIX, tier),
+        ("b-five", ORG_FIVE, tier),
+        ("c-three", MARKET, tier),
+        ("d-three", MARKET, tier),
+    ]
+}
+
+/// Recovery packet test 5: with one new order per run, customer
+/// organizations take turns in stable-ID order from a persisted cursor, and
+/// the cursor wraps. Due deliveries are obligations and are never capped.
+#[test]
+fn a_run_cap_rotates_orders_across_customer_organizations() {
+    let mut scenario = market_fixture(
+        &[ORG_SIX, MARKET, ORG_FIVE],
+        &four_lanes(LaneTier::Replenishment),
+    );
+    single_order_runs(&mut scenario);
+    let mut runtime = observed_market(scenario);
+    runtime.step_n(5).unwrap();
+    let save = runtime.save_json().unwrap();
+    runtime.step_n(10).unwrap();
+    assert_eq!(
+        commitments_made(&runtime),
+        vec![
+            (4, "c-three".to_owned()),
+            (8, "b-five".to_owned()),
+            (12, "a-six".to_owned()),
+            (16, "d-three".to_owned()),
+        ]
+    );
+    assert_eq!(lane_decision(&runtime, 4, "b-five")["skipped"], "run_cap");
+    assert_eq!(
+        lane_decision(&runtime, 4, "c-three")["category"],
+        "replenishment"
+    );
+    // Due periods are dispatched whatever the cap: one lane at 8, three at 16.
+    let dispatched_at = |tick: u64| {
+        verbs(&runtime)
+            .into_iter()
+            .filter(|(t, verb)| *t == tick && verb == "dispatch")
+            .count()
+    };
+    assert_eq!((dispatched_at(8), dispatched_at(16)), (1, 3));
+    assert_eq!(
+        lane_decision(&runtime, 8, "c-three")["category"],
+        "obligations"
+    );
+    assert!(blocked(&runtime).is_empty());
+    let state: Value = serde_json::from_str(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(
+        state["canonical"]["planner"]["rotation_cursor"],
+        json!({"kind": "organization", "id": 3})
+    );
+    let mut restored = Runtime::load_json(&save).unwrap();
+    restored.step_n(10).unwrap();
+    assert_eq!(
+        restored.state_hash().unwrap(),
+        runtime.state_hash().unwrap()
+    );
+}
+
+/// The per-organization cap spreads one run's orders across organizations.
+#[test]
+fn an_org_cap_spreads_a_run_across_organizations() {
+    let mut scenario = market_fixture(
+        &[ORG_SIX, MARKET, ORG_FIVE],
+        &four_lanes(LaneTier::Replenishment),
+    );
+    {
+        let planner = scenario.config.planner.as_mut().unwrap();
+        planner.max_orders_per_run = 3;
+        planner.max_orders_per_org = 1;
+    }
+    let mut runtime = observed_market(scenario);
+    runtime.step_n(7).unwrap();
+    assert_eq!(
+        commitments_made(&runtime),
+        vec![
+            (4, "c-three".to_owned()),
+            (4, "b-five".to_owned()),
+            (4, "a-six".to_owned()),
+            (8, "d-three".to_owned()),
+        ]
+    );
+    assert_eq!(lane_decision(&runtime, 4, "d-three")["skipped"], "org_cap");
+}
+
+/// Essentials are examined before every other tier, whatever the rotation.
+#[test]
+fn essentials_are_ordered_before_replenishment() {
+    let mut scenario = market_fixture(
+        &[MARKET, ORG_SIX],
+        &[
+            ("a-six", ORG_SIX, LaneTier::Essentials),
+            ("c-three", MARKET, LaneTier::Replenishment),
+        ],
+    );
+    single_order_runs(&mut scenario);
+    let mut runtime = observed_market(scenario);
+    runtime.step_n(7).unwrap();
+    assert_eq!(
+        commitments_made(&runtime),
+        vec![(4, "a-six".to_owned()), (8, "c-three".to_owned())]
+    );
+    let run = of_kind(&runtime, "planner_run")[0];
+    let order: Vec<_> = run.inputs["decisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| (d["lane"].as_str().unwrap(), d["category"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        order,
+        vec![("a-six", "essentials"), ("c-three", "replenishment")]
+    );
+}
+
+fn single_order_runs(scenario: &mut Scenario) {
+    let planner = scenario.config.planner.as_mut().unwrap();
+    planner.max_orders_per_run = 1;
+    planner.max_orders_per_org = 1;
+}
+
+/// A resume is a new commitment too: two suspended lanes short in the same
+/// run resume one per run under a cap of one.
+#[test]
+fn resumes_count_against_the_run_cap() {
+    let mut scenario = market_fixture(
+        &[MARKET, ORG_SIX],
+        &[
+            ("a-six", ORG_SIX, LaneTier::Replenishment),
+            ("c-three", MARKET, LaneTier::Replenishment),
+        ],
+    );
+    single_order_runs(&mut scenario);
+    let accounts = scenario.accounts.clone();
+    let mut runtime = observed_market(scenario);
+    runtime.step_n(31).unwrap();
+    let contracts = &runtime.world().economy().contracts;
+    assert!(contracts.values().all(|contract| contract.suspended));
+    for (n, customer) in [accounts[1], accounts[3]].into_iter().enumerate() {
+        let held = bucket(&runtime, customer, FOOD).0;
+        submit(
+            &mut runtime,
+            &format!("sold-{n}"),
+            CommandPayload::Transfer {
+                from: customer,
+                to: accounts[5],
+                resource: FOOD,
+                amount: held,
+            },
+        );
+    }
+    runtime.step_n(8).unwrap();
+    let resumed: Vec<_> = commitments_made(&runtime)
+        .into_iter()
+        .filter(|(tick, _)| *tick > 32)
+        .collect();
+    assert_eq!(
+        resumed,
+        vec![(36, "c-three".to_owned()), (40, "a-six".to_owned())]
+    );
+    assert_eq!(lane_decision(&runtime, 36, "a-six")["skipped"], "run_cap");
 }

@@ -123,7 +123,7 @@ SupplyLane { id, customer, provider, escrow, resource, payment_resource,
 - **Known 6a limits:** the order quantity is the supplier's declared offer, not the
   packet's computed target; no declared committed outflow; escrow must be pre-funded.
 
-## Slice 6b — escrow funding from same-site surplus and blocked cooldown
+## Slice 6b — escrow funding from same-site surplus and blocked cooldown (done `24ec956`)
 
 Recovery packet §4 (cooldown), §7 (stranded-food redistribution) and tests 6, 7, 11, 12.
 
@@ -157,6 +157,33 @@ LaneFunding   { account, reserve }
   with `retry_at`; the first run at or after it clears the entry and decides normally.
   The default 4 equals the default period, so it never skips (6a behavior). The map is
   canonical, omitted while empty.
-- **Still later (6c):** tiers, `max_orders_per_run`/`max_orders_per_org` with a persistent
-  rotation cursor, computed target quantity, committed outflow, an audited planner
-  revision command, and the `daily_life` declaration.
+- **Moved to 6c:** tiers, caps and the rotation cursor.
+
+## Slice 6c — tiers, order caps and organization rotation
+
+Recovery packet §4 steps 1-3 and tests 5 and 10 (the expansion half waits for a
+construction API).
+
+```text
+PlannerConfig { ..6b, max_orders_per_run: 256, max_orders_per_org: 256 }
+SupplyLane    { ..6b, tier: LaneTier }            // default replenishment
+LaneTier      = essentials | obligations | replenishment   (evaluation order)
+```
+
+- **Validation (InvalidConfig):** `1 <= max_orders_per_run <= MAX_PLANNER_ORDERS (256)`,
+  `1 <= max_orders_per_org <= max_orders_per_run`.
+- **Agenda, frozen at the start of each run:** a lane whose commitment is running (active,
+  not failed) is an `obligations` lane; otherwise it plans at its declared tier. Lanes are
+  sorted by tier, then by customer owner ascending starting at the successor of the
+  canonical `rotation_cursor` (owners at or before it wrap to the end), then by lane id.
+  Every decision records its `category`.
+- **Caps count new commitments only** (`create`, `resume`). Due deliveries and suspensions
+  are obligations and never capped, so a cap cannot strand a contract mid-period. A
+  capped lane is `skipped: org_cap` (checked first) or `skipped: run_cap`, with no
+  funding, no core call and no cooldown. Blocked decisions do not count.
+- **Cursor:** each accepted new commitment sets `rotation_cursor` to its customer owner.
+  Canonical, omitted while `None`; it persists when a run ends on a cap.
+- **Still later:** computed target quantity (the contract's period quantity and price are
+  the supplier's fixed terms, so a computed size needs a declared price per unit),
+  committed outflow, an audited planner revision command, and the `daily_life`
+  declaration (needs the appended escrow-account approval).
