@@ -51,7 +51,7 @@ run. Otherwise it is an audited rejection (`InvalidInput`) with no mutation. The
   (its cost proxy; route costs are in different resources and are checked by funding
   instead), then `(site, route_id)` ascending. Unreachable, unfunded, cooldown-locked, custody-blocked and
   route-blocked are distinct recorded reasons.
-- **5c — arrival and return (done `ba36ada`; exact contract in the ledger).** After arrival the
+- **5c — arrival and return (done `8310efd`; exact contract in the ledger).** After arrival the
   runtime rebinds the actor to the explicitly declared `travel_wallets` entry for that site
   (`rebind_actor_account`), and when the trip's need reaches `recovery_target` on an idle
   tick, it decides the return leg home (`DestinationReason::Return`), rebinding the home
@@ -70,7 +70,7 @@ run. Otherwise it is an audited rejection (`InvalidInput`) with no mutation. The
    declared. A scenario with neither stays v1, byte-identical. A run cannot adopt a phase
    it did not declare (`SetTravelPolicy` in a planner-only run is rejected).
 
-## Slice 6a — organization planner: cadence, cover and remote replenishment (done `8c7c0ea`)
+## Slice 6a — organization planner: cadence, cover and remote replenishment (done `38cf812`)
 
 Recovery packet §3-§5 and tests 1, 2, 3, 4, 9, 14; travel packet test 12. Runtime-owned
 (`crates/fde-runtime/src/planner.rs`); core is unchanged and validates every contract input.
@@ -122,3 +122,41 @@ SupplyLane { id, customer, provider, escrow, resource, payment_resource,
   (events `1 + lanes`) in v2 with a planner only.
 - **Known 6a limits:** the order quantity is the supplier's declared offer, not the
   packet's computed target; no declared committed outflow; escrow must be pre-funded.
+
+## Slice 6b — escrow funding from same-site surplus and blocked cooldown
+
+Recovery packet §4 (cooldown), §7 (stranded-food redistribution) and tests 6, 7, 11, 12.
+
+```text
+PlannerConfig { ..6a, blocked_cooldown_ticks: 4 }      // 1..=MAX_PLANNER_COOLDOWN (256)
+SupplyLane    { ..6a, funding: Option<LaneFunding> }   // omitted when None
+LaneFunding   { account, reserve }
+```
+
+- **Validation (InvalidConfig):** the funder exists, is not the escrow, and has the
+  escrow's owner and site (a same-site, same-owner transfer; it may be the provider when
+  one organization owns both, as `daily_life` 95/96 do). `Quantity` is non-negative by
+  type, so `reserve >= 0` needs no check.
+- **Funding:** create and resume reserve one period's price (core), so they need
+  `price` against the escrow's available balance; a dispatch releases the period's
+  escrow hold and reserves `price × (due periods + arrears)`, so it needs that against
+  available plus the held reservation. A shortfall is moved funder → escrow by
+  `World::transfer_resource` immediately before the contract call, only by the
+  shortfall. Distinct blocks (InsufficientResources, no transfer, no core call):
+  `escrow_unfunded` (no funder declared), `customer_funds_unavailable` (funder holds
+  less than the shortfall), `wage_reserve_protected` (the funder would end below its
+  declared reserve; ending exactly at it is allowed). Provider stock is checked before
+  funding.
+- **Atomicity:** funding and the order commit together. If core refuses the order, the
+  world is restored to its state before the funding transfer and the decision reports
+  no `funded`.
+- **Audit:** the order's decision carries `funded` and `funding_input_id`
+  (`planner:{lane}:{tick}:fund`); the `planner_order` effects include the transfer.
+- **Cooldown:** any blocked decision or core refusal records `cooldowns[lane] = tick`.
+  While `tick < blocked_at + blocked_cooldown_ticks` the lane is `skipped: cooldown`
+  with `retry_at`; the first run at or after it clears the entry and decides normally.
+  The default 4 equals the default period, so it never skips (6a behavior). The map is
+  canonical, omitted while empty.
+- **Still later (6c):** tiers, `max_orders_per_run`/`max_orders_per_org` with a persistent
+  rotation cursor, computed target quantity, committed outflow, an audited planner
+  revision command, and the `daily_life` declaration.

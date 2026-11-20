@@ -394,3 +394,43 @@ per-phase opt-in), recorded in the Wave 2 plan. Recovery packet §3-§5 and test
   supplier's declared offer, not the packet's computed target; no audited planner revision
   command; the lane observation is a runtime command only (CLI/server wiring is Wave 3);
   `daily_life` does not declare a planner yet.
+
+## Wave 2 slice 6b — escrow funding from same-site surplus, blocked cooldown (coordinator, 2026-11-20)
+
+Base `38cf812`. Recovery packet §4, §7 and tests 6, 7, 11, 12. Exact contract: Wave 2
+plan, slice 6b. The plan's 5c and 6a commit references (pre-amend hashes) are corrected
+to `8310efd` and `38cf812`.
+
+- **RED:** with the new types added but no behavior, `cargo test -p fde-runtime --test
+  organization_planner` gave 12 passed, 6 failed: invalid configs accepted (`left: None,
+  right: Some(InvalidConfig)`); `["escrow_unfunded"]` instead of
+  `["wage_reserve_protected"]`; the cooldown lane `ordered` instead of `skipped`; no
+  orders on a funder-backed lane; the §7 stranded-food stage at tick 4 unchanged
+  (store food `921000/0/0` instead of `721000/200000/0`); no canonical `cooldowns`. The
+  first RED before the types existed was a compile failure (8 errors), not counted.
+- **GREEN:** the same command, 19 passed; `cargo test -p fde-runtime --lib planner`, 1
+  passed (the hash test now also covers `cooldowns`); full `bash scripts/verify.sh`:
+  exit 0, 2,535 passed, 0 failed, 5 ignored. All v1 golden and hash tests unchanged.
+- **Mutation checks**, each failing at least one test and then restored: funder may be
+  the escrow; funder site/owner unchecked; inclusive reserve; no reserve; funding the
+  whole need instead of the shortfall; arrears ignored in the dispatch need (initially
+  survived; `funding_covers_the_arrears_after_a_resume` added); the held escrow
+  reservation ignored at dispatch; no cooldown skip; expired cooldown kept; a block sets
+  no cooldown; a core refusal sets no cooldown (initially survived; the refusal test now
+  runs with cooldown 8); no rollback of the funding on refusal; `funded` still reported
+  after a refusal. Two checks were removed as dead code rather than tested: `Quantity`
+  is non-negative by type and `checked_sub` refuses a negative result, so a negative
+  reserve or remainder cannot occur. Clearing the cooldown on an accepted order was also
+  dead (expiry already clears it before any order) and was removed.
+- **Changed files:** `crates/fde-runtime/src/planner.rs`, `crates/fde-runtime/src/lib.rs`,
+  `crates/fde-runtime/tests/organization_planner.rs`,
+  `docs/plans/2026-11-19-stage2-travel-wave2.md`.
+- **Decisions:** the funder may be the provider (the §7 same-org store); the reserve is a
+  declared quantity per lane, since no payroll schedule is declared to derive
+  `wage_reserve_periods` from; a dispatch with no funder and a short escrow is now
+  refused before the core call as `escrow_unfunded` (6a let core refuse it as
+  `unfunded_period`, which remains the label for any other economy refusal).
+- **Known gaps (6c and later):** no tiers, caps or rotation cursor; order quantity is still
+  the declared offer; no committed outflow; no planner revision command; `daily_life`
+  declares no planner or appended escrow 97 yet (needs the coordinator's account-ID
+  approval, packet decision 4).

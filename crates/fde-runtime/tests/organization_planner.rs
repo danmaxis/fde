@@ -8,15 +8,17 @@ use serde_json::{Value, json};
 
 use fde_core::{
     economy::{
-        AccountId, AccountOwner, Economy, OpeningAccount, OpeningStock, RouteSummary, StockLocation,
+        AccountId, AccountOwner, CapacityClaim, CapacityPoolId, Economy, OpeningAccount,
+        OpeningStock, RouteSummary, StockLocation,
     },
     institutions::{GovernancePolicy, Institutions, Organization},
     resources::{Catalogue, ResourceDefinition},
     world::{ContractCommand, ContractInput, RouteAvailability, RouteEvidence, World},
 };
 use fde_runtime::{
-    CausalEvent, Command, CommandPayload, CommandStatus, LaboratoryOptions, PlannerConfig,
-    ReasonCode, Runtime, RuntimeError, Scenario, SupplyLane, TravelPolicy,
+    CausalEvent, Command, CommandPayload, CommandStatus, LaboratoryOptions, LaneFunding,
+    MAX_PLANNER_COOLDOWN, PlannerConfig, ReasonCode, Runtime, RuntimeError, Scenario, SupplyLane,
+    TravelPolicy,
 };
 use fde_types::{OrganizationId, Quantity, ResourceId, Tick};
 
@@ -38,6 +40,10 @@ struct Setup {
     provider_food: i64,
     customer_food: i64,
     escrow_credits: i64,
+    provider_owner: OrganizationId,
+    provider_credits: i64,
+    /// A market-owned purse at the provider's site.
+    funder_credits: i64,
 }
 
 impl Default for Setup {
@@ -46,6 +52,9 @@ impl Default for Setup {
             provider_food: 1_000,
             customer_food: 0,
             escrow_credits: 100,
+            provider_owner: FARM,
+            provider_credits: 0,
+            funder_credits: 0,
         }
     }
 }
@@ -58,6 +67,8 @@ struct Fixture {
     pantry: AccountId,
     /// A second farm account at the provider's site.
     till: AccountId,
+    /// A market-owned purse at the provider's site.
+    funder: AccountId,
 }
 
 /// Farm (org 4) holds food at site 1; the market (org 3) sells at site 2 and
@@ -85,11 +96,17 @@ fn fixture(setup: Setup) -> Fixture {
     };
     let (economy, accounts) = Economy::new(catalogue)
         .with_opening_accounts(vec![
-            open(FARM, 1, 0, setup.provider_food),
+            open(
+                setup.provider_owner,
+                1,
+                setup.provider_credits,
+                setup.provider_food,
+            ),
             open(MARKET, 2, 0, setup.customer_food),
             open(MARKET, 1, setup.escrow_credits, 0),
             open(MARKET, 2, 0, 0),
             open(FARM, 1, 0, 0),
+            open(MARKET, 1, setup.funder_credits, 0),
         ])
         .unwrap();
     let institutions = Institutions::new([
@@ -130,6 +147,7 @@ fn fixture(setup: Setup) -> Fixture {
             quantity_per_period: q(50),
             price_per_period: q(10),
             burn_per_period: q(40),
+            funding: None,
         }],
         ..PlannerConfig::default()
     });
@@ -152,6 +170,7 @@ fn fixture(setup: Setup) -> Fixture {
         escrow: accounts[2],
         pantry: accounts[3],
         till: accounts[4],
+        funder: accounts[5],
     }
 }
 
@@ -707,6 +726,26 @@ fn invalid_planner_configs_are_refused() {
     refused("escrow the customer does not own", &|c| {
         c.lanes[0].escrow = f.till;
     });
+    refused("zero cooldown", &|c| c.blocked_cooldown_ticks = 0);
+    refused("long cooldown", &|c| {
+        c.blocked_cooldown_ticks = MAX_PLANNER_COOLDOWN + 1
+    });
+    let funded = |account: AccountId| {
+        move |c: &mut PlannerConfig| {
+            c.lanes[0].funding = Some(LaneFunding {
+                account,
+                reserve: Quantity::ZERO,
+            })
+        }
+    };
+    refused("funding from the escrow itself", &funded(f.escrow));
+    refused("funding at the customer site", &funded(f.pantry));
+    refused("funding the customer does not own", &funded(f.till));
+    refused("funding from an unknown account", &funded(AccountId(99)));
+    // A market purse at the provider's site is a valid funder.
+    let mut scenario = f.scenario.clone();
+    funded(f.funder)(scenario.config.planner.as_mut().unwrap());
+    assert!(Runtime::new(scenario).is_ok());
 }
 
 #[test]
@@ -772,5 +811,314 @@ fn the_planner_journal_saves_and_replays() {
     assert_eq!(
         Runtime::load_json(&tampered.to_string()).err(),
         Some(RuntimeError::InvalidSnapshot)
+    );
+}
+
+/// All four buckets of one balance.
+fn buckets(runtime: &Runtime, account: AccountId, resource: ResourceId) -> [Quantity; 3] {
+    let balance = runtime.world().economy().accounts[&account]
+        .balances
+        .get(&resource)
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(balance.inaccessible, Quantity::ZERO);
+    [balance.available, balance.reserved, balance.in_transit]
+}
+
+fn fund_from(runtime_config: &mut Scenario, account: AccountId, reserve: i64) {
+    runtime_config.config.planner.as_mut().unwrap().lanes[0].funding = Some(LaneFunding {
+        account,
+        reserve: q(reserve),
+    });
+}
+
+/// Recovery packet §7 and test 6: one organization owns the market, the
+/// stranded-food store and a new escrow at the store. The store's surplus
+/// credits fund the escrow; nothing is minted and the payment comes home.
+#[test]
+fn stranded_food_reaches_the_market_with_same_site_funding() {
+    let mut f = fixture(Setup {
+        provider_owner: MARKET,
+        provider_food: 921,
+        provider_credits: 322,
+        escrow_credits: 0,
+        ..Setup::default()
+    });
+    {
+        let lane = &mut f.scenario.config.planner.as_mut().unwrap().lanes[0];
+        lane.quantity_per_period = q(200);
+        lane.price_per_period = q(100);
+    }
+    fund_from(&mut f.scenario, f.provider, 0);
+    let mut runtime = Runtime::new(f.scenario.clone()).unwrap();
+    observe(&mut runtime, "lane-1", LANE, evidence(1));
+    let stage = |runtime: &Runtime| {
+        assert_eq!(total(runtime.world(), FOOD), q(921));
+        assert_eq!(total(runtime.world(), CREDITS), q(322));
+        assert_eq!(buckets(runtime, f.customer, CREDITS), [q(0); 3]);
+        (
+            buckets(runtime, f.customer, FOOD),
+            buckets(runtime, f.provider, FOOD),
+            buckets(runtime, f.provider, CREDITS),
+            buckets(runtime, f.escrow, CREDITS),
+        )
+    };
+    runtime.step_n(4).unwrap();
+    assert_eq!(
+        stage(&runtime),
+        (
+            [q(0), q(0), q(0)],
+            [q(721), q(200), q(0)],
+            [q(222), q(0), q(0)],
+            [q(0), q(100), q(0)],
+        ),
+        "fund and create at tick 4"
+    );
+    let created = decision(&runtime, 4);
+    assert_eq!(created["verb"], "create");
+    assert_eq!(created["funded"], qv(100));
+    assert_eq!(created["funding_input_id"], "planner:food-1-2:4:fund");
+    runtime.step_n(4).unwrap();
+    assert_eq!(
+        stage(&runtime),
+        (
+            [q(0), q(0), q(0)],
+            [q(721), q(0), q(200)],
+            [q(222), q(0), q(0)],
+            [q(0), q(100), q(0)],
+        ),
+        "dispatch at tick 8 reuses the created escrow"
+    );
+    assert!(decision(&runtime, 8).get("funded").is_none());
+    runtime.step().unwrap();
+    assert_eq!(
+        stage(&runtime),
+        (
+            [q(200), q(0), q(0)],
+            [q(721), q(0), q(0)],
+            [q(322), q(0), q(0)],
+            [q(0), q(0), q(0)],
+        ),
+        "arrival at tick 9 pays the store back"
+    );
+}
+
+/// Later periods are funded at dispatch, only by the shortfall.
+#[test]
+fn each_due_period_is_funded_by_its_shortfall() {
+    let mut f = fixture(Setup {
+        escrow_credits: 4,
+        funder_credits: 1_000,
+        ..Setup::default()
+    });
+    fund_from(&mut f.scenario, f.funder, 0);
+    let mut runtime = Runtime::new(f.scenario.clone()).unwrap();
+    observe(&mut runtime, "lane-1", LANE, evidence(1));
+    runtime.step_n(12).unwrap();
+    assert_eq!(
+        verbs(&runtime),
+        vec![
+            (4, "create".to_owned()),
+            (8, "dispatch".to_owned()),
+            (12, "dispatch".to_owned()),
+        ]
+    );
+    assert_eq!(decision(&runtime, 4)["funded"], qv(6), "only the shortfall");
+    assert!(decision(&runtime, 8).get("funded").is_none());
+    assert_eq!(decision(&runtime, 12)["funded"], qv(10));
+    assert_eq!(buckets(&runtime, f.funder, CREDITS), [q(984), q(0), q(0)]);
+    assert_eq!(buckets(&runtime, f.escrow, CREDITS), [q(0), q(10), q(0)]);
+    assert_eq!(total(runtime.world(), CREDITS), q(1_004));
+}
+
+/// Recovery packet test 12 and the funding reasons: each is distinct, and
+/// none moves a credit.
+#[test]
+fn funding_keeps_the_declared_reserve() {
+    let case = |funder_credits: i64, reserve: i64| {
+        let mut f = fixture(Setup {
+            escrow_credits: 0,
+            funder_credits,
+            ..Setup::default()
+        });
+        fund_from(&mut f.scenario, f.funder, reserve);
+        let mut runtime = Runtime::new(f.scenario.clone()).unwrap();
+        observe(&mut runtime, "lane-1", LANE, evidence(1));
+        let ledger = runtime.world().economy().ledger.len();
+        runtime.step_n(4).unwrap();
+        let reasons = blocked(&runtime);
+        if !reasons.is_empty() {
+            assert_eq!(runtime.world().economy().ledger.len(), ledger);
+            assert_eq!(
+                buckets(&runtime, f.funder, CREDITS),
+                [q(funder_credits), q(0), q(0)]
+            );
+            assert!(runtime.world().economy().contracts.is_empty());
+        }
+        reasons.into_iter().map(|(_, why)| why).collect::<Vec<_>>()
+    };
+    assert_eq!(case(105, 100), vec!["wage_reserve_protected"]);
+    assert_eq!(case(5, 0), vec!["customer_funds_unavailable"]);
+    assert_eq!(case(110, 100), Vec::<String>::new(), "exactly the reserve");
+    let mut f = fixture(Setup {
+        escrow_credits: 0,
+        funder_credits: 105,
+        ..Setup::default()
+    });
+    fund_from(&mut f.scenario, f.funder, 100);
+    let mut runtime = Runtime::new(f.scenario).unwrap();
+    observe(&mut runtime, "lane-1", LANE, evidence(1));
+    runtime.step_n(4).unwrap();
+    assert_eq!(
+        of_kind(&runtime, "planner_blocked")[0].reason_code,
+        ReasonCode::InsufficientResources
+    );
+}
+
+/// A core refusal after funding rolls the funding back with it.
+#[test]
+fn a_refused_order_keeps_its_funding_in_place() {
+    let mut f = fixture(Setup {
+        escrow_credits: 0,
+        funder_credits: 100,
+        ..Setup::default()
+    });
+    fund_from(&mut f.scenario, f.funder, 0);
+    f.scenario
+        .config
+        .planner
+        .as_mut()
+        .unwrap()
+        .blocked_cooldown_ticks = 8;
+    let mut runtime = Runtime::new(f.scenario.clone()).unwrap();
+    let mut claimed = evidence(1);
+    claimed.claims.push(CapacityClaim {
+        pool: CapacityPoolId(77),
+        normalized_quantity: q(1),
+        unit_profile: "cart".into(),
+    });
+    observe(&mut runtime, "lane-1", LANE, claimed);
+    let ledger = runtime.world().economy().ledger.len();
+    runtime.step_n(4).unwrap();
+    assert_eq!(blocked(&runtime).len(), 1);
+    assert!(runtime.world().economy().contracts.is_empty());
+    assert_eq!(runtime.world().economy().ledger.len(), ledger);
+    assert_eq!(buckets(&runtime, f.funder, CREDITS), [q(100), q(0), q(0)]);
+    assert_eq!(buckets(&runtime, f.escrow, CREDITS), [q(0); 3]);
+    let refused = decision(&runtime, 4);
+    assert_eq!(refused["verb"], "create");
+    assert_eq!(refused["outcome"], "blocked");
+    assert!(refused.get("funded").is_none(), "no funding is reported");
+    runtime.step_n(4).unwrap();
+    assert_eq!(
+        decision(&runtime, 8)["skipped"],
+        "cooldown",
+        "a refusal blocks"
+    );
+}
+
+/// Resuming reserves one period; the first dispatch after it also owes the
+/// arrear, so the funder tops up the difference.
+#[test]
+fn funding_covers_the_arrears_after_a_resume() {
+    let mut f = fixture(Setup {
+        escrow_credits: 0,
+        funder_credits: 1_000,
+        ..Setup::default()
+    });
+    fund_from(&mut f.scenario, f.funder, 0);
+    let mut runtime = Runtime::new(f.scenario.clone()).unwrap();
+    observe(&mut runtime, "lane-1", LANE, evidence(1));
+    runtime.step_n(24).unwrap();
+    submit(
+        &mut runtime,
+        "sold",
+        CommandPayload::Transfer {
+            from: f.customer,
+            to: f.pantry,
+            resource: FOOD,
+            amount: q(200),
+        },
+    );
+    runtime.step_n(8).unwrap();
+    let funded: Vec<_> = of_kind(&runtime, "planner_order")
+        .into_iter()
+        .filter_map(|e| Some((e.tick.get(), e.inputs.get("funded")?.clone())))
+        .collect();
+    assert_eq!(
+        funded,
+        [4, 12, 16, 20, 28, 32]
+            .into_iter()
+            .map(|tick| (tick, qv(10)))
+            .collect::<Vec<_>>()
+    );
+    let last = runtime.world().economy().shipments.values().last().unwrap();
+    assert_eq!((last.dispatched_at, last.quantity), (Tick::new(32), q(100)));
+    assert_eq!(total(runtime.world(), CREDITS), q(1_000));
+    assert!(blocked(&runtime).is_empty());
+}
+
+/// Recovery packet test 11: a blocked lane is skipped until its cooldown
+/// ends, then retried exactly once.
+#[test]
+fn a_blocked_lane_waits_out_its_cooldown() {
+    let mut f = fixture(Setup::default());
+    f.scenario
+        .config
+        .planner
+        .as_mut()
+        .unwrap()
+        .blocked_cooldown_ticks = 8;
+    let mut runtime = Runtime::new(f.scenario.clone()).unwrap();
+    runtime.step_n(5).unwrap();
+    assert_eq!(blocked(&runtime), vec![(4, "lane_unknown".to_owned())]);
+    observe(&mut runtime, "lane-1", LANE, evidence(1));
+    runtime.step_n(3).unwrap();
+    let waiting = decision(&runtime, 8);
+    assert_eq!(waiting["outcome"], "skipped");
+    assert_eq!(waiting["skipped"], "cooldown");
+    assert_eq!(waiting["retry_at"], 12);
+    assert!(runtime.world().economy().contracts.is_empty());
+    runtime.step_n(8).unwrap();
+    assert_eq!(
+        verbs(&runtime),
+        vec![(12, "create".to_owned()), (16, "dispatch".to_owned())]
+    );
+    assert_eq!(runtime.world().economy().contracts.len(), 1);
+    assert_eq!(blocked(&runtime).len(), 1);
+    let save: Value = serde_json::from_str(&runtime.save_json().unwrap()).unwrap();
+    assert!(
+        save["canonical"]["planner"].get("cooldowns").is_none(),
+        "an accepted order clears the cooldown"
+    );
+}
+
+/// A blocked lane's cooldown is canonical and survives save and load.
+#[test]
+fn the_cooldown_saves_and_replays() {
+    let mut f = fixture(Setup::default());
+    f.scenario
+        .config
+        .planner
+        .as_mut()
+        .unwrap()
+        .blocked_cooldown_ticks = 12;
+    let mut runtime = Runtime::new(f.scenario).unwrap();
+    runtime.step_n(6).unwrap();
+    let save: Value = serde_json::from_str(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(save["canonical"]["planner"]["cooldowns"][LANE], json!(4));
+    let mut restored = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    restored.step_n(14).unwrap();
+    runtime.step_n(14).unwrap();
+    assert_eq!(
+        restored.state_hash().unwrap(),
+        runtime.state_hash().unwrap()
+    );
+    assert_eq!(
+        blocked(&runtime),
+        vec![
+            (4, "lane_unknown".to_owned()),
+            (16, "lane_unknown".to_owned())
+        ]
     );
 }

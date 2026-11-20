@@ -25,6 +25,7 @@ use crate::{
 
 pub const PLANNER_VERSION: u32 = 1;
 pub const MAX_PLANNER_PERIOD: u64 = 64;
+pub const MAX_PLANNER_COOLDOWN: u64 = 256;
 pub(crate) const PLANNER_RULE: &str = "runtime.planner.v1";
 /// Reserved for planner contract inputs; host inputs may not use it.
 pub(crate) const PLANNER_INPUT_PREFIX: &str = "planner:";
@@ -40,8 +41,15 @@ pub struct PlannerConfig {
     pub reorder_periods: u32,
     /// Suspend at reorder plus this many periods of cover.
     pub target_periods: u32,
+    /// A blocked lane is not retried before `blocked_at + this`.
+    #[serde(default = "default_cooldown")]
+    pub blocked_cooldown_ticks: u64,
     /// Sorted and unique by `id`.
     pub lanes: Vec<SupplyLane>,
+}
+
+fn default_cooldown() -> u64 {
+    4
 }
 
 impl Default for PlannerConfig {
@@ -51,6 +59,7 @@ impl Default for PlannerConfig {
             period_ticks: 4,
             reorder_periods: 2,
             target_periods: 2,
+            blocked_cooldown_ticks: default_cooldown(),
             lanes: Vec::new(),
         }
     }
@@ -73,6 +82,19 @@ pub struct SupplyLane {
     pub price_per_period: Quantity,
     /// Declared consumption per period at the customer.
     pub burn_per_period: Quantity,
+    /// Where an escrow shortfall is drawn from, if anywhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub funding: Option<LaneFunding>,
+}
+
+/// A customer-owned purse at the provider's site that tops up the escrow by
+/// a same-site, same-owner transfer. `reserve` is the declared payroll
+/// reserve the transfer may never cut into.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LaneFunding {
+    pub account: AccountId,
+    pub reserve: Quantity,
 }
 
 /// The latest host lane observation, as received.
@@ -92,11 +114,14 @@ pub(crate) struct PlannerState {
     /// The one live supply contract per lane.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub commitments: BTreeMap<String, ContractId>,
+    /// The tick each lane was last blocked, while its cooldown runs.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cooldowns: BTreeMap<String, Tick>,
 }
 
 impl PlannerState {
     pub fn is_empty(&self) -> bool {
-        self.lanes.is_empty() && self.commitments.is_empty()
+        self.lanes.is_empty() && self.commitments.is_empty() && self.cooldowns.is_empty()
     }
 }
 
@@ -120,6 +145,7 @@ impl PlannerConfig {
             && (1..=MAX_PLANNER_PERIOD).contains(&self.period_ticks)
             && (1..=64).contains(&self.reorder_periods)
             && (1..=64).contains(&self.target_periods)
+            && (1..=MAX_PLANNER_COOLDOWN).contains(&self.blocked_cooldown_ticks)
             && self.lanes.windows(2).all(|pair| pair[0].id < pair[1].id)
             && self.lanes.iter().all(|lane| {
                 let (Some(customer), Some(provider), Some(escrow)) =
@@ -139,6 +165,9 @@ impl PlannerConfig {
                     && lane.quantity_per_period > Quantity::ZERO
                     && lane.price_per_period > Quantity::ZERO
                     && lane.burn_per_period > Quantity::ZERO
+                    && lane.funding.as_ref().is_none_or(|funding| {
+                        funding.account != lane.escrow && site(funding.account) == Some(escrow)
+                    })
             })
     }
 }
@@ -272,9 +301,37 @@ fn cover(world: &World, config: &PlannerConfig, lane: &SupplyLane, lead: u64) ->
 }
 
 enum Decision {
-    Act(&'static str, ContractCommand),
+    /// A contract verb, after topping the escrow up by `fund` if any.
+    Act(&'static str, ContractCommand, Option<Quantity>),
     Blocked(&'static str),
     Skipped(&'static str),
+}
+
+/// The escrow top-up an order needs: `need` against what the escrow already
+/// covers. Without a declared funder a shortfall is `escrow_unfunded`; the
+/// funder must hold the shortfall and keep its declared reserve after it.
+fn funding(
+    world: &World,
+    lane: &SupplyLane,
+    need: Quantity,
+    covered: Quantity,
+) -> Result<Option<Quantity>, &'static str> {
+    if covered >= need {
+        return Ok(None);
+    }
+    let shortfall = need.checked_sub(covered).ok_or("arithmetic_overflow")?;
+    let Some(funder) = &lane.funding else {
+        return Err("escrow_unfunded");
+    };
+    let held = available(world, funder.account, lane.payment_resource);
+    // Quantities are non-negative: a short funder has no remainder.
+    let left = held
+        .checked_sub(shortfall)
+        .ok_or("customer_funds_unavailable")?;
+    if left < funder.reserve {
+        return Err("wage_reserve_protected");
+    }
+    Ok(Some(shortfall))
 }
 
 fn decide(
@@ -296,14 +353,13 @@ fn decide(
     let (Some(reorder), Some(covered)) = (cover.reorder(), cover.covered()) else {
         return Ok(Decision::Blocked("arithmetic_overflow"));
     };
-    let funds = || {
-        if available(world, lane.escrow, lane.payment_resource) < lane.price_per_period {
-            Some("escrow_unfunded")
-        } else if available(world, lane.provider, lane.resource) < lane.quantity_per_period {
-            Some("provider_stock_unavailable")
-        } else {
-            None
+    // Create and resume both reserve one period's goods and price.
+    let one_period = || {
+        if available(world, lane.provider, lane.resource) < lane.quantity_per_period {
+            return Err("provider_stock_unavailable");
         }
+        let escrow = available(world, lane.escrow, lane.payment_resource);
+        funding(world, lane, lane.price_per_period, escrow)
     };
     let live = c
         .planner
@@ -315,9 +371,13 @@ fn decide(
         if !reorder {
             return Ok(Decision::Skipped("above_reorder"));
         }
-        if let Some(why) = lane_block(observed, lane, tick).or_else(funds) {
+        if let Some(why) = lane_block(observed, lane, tick) {
             return Ok(Decision::Blocked(why));
         }
+        let fund = match one_period() {
+            Ok(fund) => fund,
+            Err(why) => return Ok(Decision::Blocked(why)),
+        };
         let evidence = observed
             .ok_or(RuntimeError::InvalidSnapshot)?
             .evidence
@@ -337,6 +397,7 @@ fn decide(
                 period_ticks: contract_period(c)?,
                 evidence,
             },
+            fund,
         ));
     };
     // Pause and resume are the provider's verbs in core; the declared lane is
@@ -346,15 +407,17 @@ fn decide(
         if !reorder {
             return Ok(Decision::Skipped("suspended"));
         }
-        if let Some(why) = funds() {
-            return Ok(Decision::Blocked(why));
-        }
+        let fund = match one_period() {
+            Ok(fund) => fund,
+            Err(why) => return Ok(Decision::Blocked(why)),
+        };
         return Ok(Decision::Act(
             "resume",
             ContractCommand::Resume {
                 by,
                 contract: contract.id,
             },
+            fund,
         ));
     }
     if contract.pending_shipment.is_some() {
@@ -368,6 +431,7 @@ fn decide(
                 contract: contract.id,
                 cause: "planner:cover_reached".into(),
             },
+            None,
         ));
     }
     if tick.get() / contract.period_ticks < contract.next_period {
@@ -376,6 +440,27 @@ fn decide(
     if let Some(why) = lane_block(observed, lane, tick) {
         return Ok(Decision::Blocked(why));
     }
+    // Dispatch releases the period's escrow hold and reserves every due
+    // period plus arrears, as core computes it.
+    let due = (tick.get() / contract.period_ticks)
+        .checked_sub(contract.next_period)
+        .and_then(|n| n.checked_add(1))
+        .and_then(|n| n.checked_add(contract.arrears))
+        .and_then(|n| i64::try_from(n).ok());
+    let need =
+        due.and_then(|n| Quantity::from_scaled(lane.price_per_period.scaled().checked_mul(n)?));
+    let held = contract
+        .payment_reservation
+        .and_then(|id| economy.reservations.get(&id))
+        .map_or(Quantity::ZERO, |r| r.quantity);
+    let covered = available(world, lane.escrow, lane.payment_resource).checked_add(held);
+    let (Some(need), Some(covered)) = (need, covered) else {
+        return Ok(Decision::Blocked("arithmetic_overflow"));
+    };
+    let fund = match funding(world, lane, need, covered) {
+        Ok(fund) => fund,
+        Err(why) => return Ok(Decision::Blocked(why)),
+    };
     let evidence = observed
         .ok_or(RuntimeError::InvalidSnapshot)?
         .evidence
@@ -386,6 +471,7 @@ fn decide(
             contract: contract.id,
             evidence,
         },
+        fund,
     ))
 }
 
@@ -405,9 +491,11 @@ fn contract_period(c: &Canonical) -> Result<u64, RuntimeError> {
 
 fn blocked_reason(why: &str) -> ReasonCode {
     match why {
-        "escrow_unfunded" | "provider_stock_unavailable" | "unfunded_period" => {
-            ReasonCode::InsufficientResources
-        }
+        "escrow_unfunded"
+        | "provider_stock_unavailable"
+        | "unfunded_period"
+        | "customer_funds_unavailable"
+        | "wage_reserve_protected" => ReasonCode::InsufficientResources,
         "lane_unknown" => ReasonCode::UnknownReference,
         "arithmetic_overflow" => ReasonCode::ArithmeticOverflow,
         _ => ReasonCode::DomainRejected,
@@ -445,6 +533,19 @@ pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
             decisions.push(entry);
             continue;
         };
+        if let Some(&blocked_at) = c.planner.cooldowns.get(&lane.id) {
+            let retry_at = blocked_at
+                .get()
+                .saturating_add(config.blocked_cooldown_ticks);
+            if tick.get() < retry_at {
+                entry["outcome"] = "skipped".into();
+                entry["skipped"] = "cooldown".into();
+                entry["retry_at"] = retry_at.into();
+                decisions.push(entry);
+                continue;
+            }
+            c.planner.cooldowns.remove(&lane.id);
+        }
         entry["usable"] = scaled(cover.usable);
         entry["inbound"] = scaled(cover.inbound);
         entry["reorder_below"] = cover.level(cover.reorder);
@@ -457,13 +558,34 @@ pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
             Decision::Blocked(why) => {
                 entry["outcome"] = "blocked".into();
                 entry["blocked"] = why.into();
+                c.planner.cooldowns.insert(lane.id.clone(), tick);
                 acting.push(blocked_event(c, entry.clone(), why)?);
             }
-            Decision::Act(verb, command) => {
-                let input_id = format!("{PLANNER_INPUT_PREFIX}{}:{}:{verb}", lane.id, tick.get());
+            Decision::Act(verb, command, fund) => {
+                let id_for =
+                    |verb: &str| format!("{PLANNER_INPUT_PREFIX}{}:{}:{verb}", lane.id, tick.get());
+                let input_id = id_for(verb);
                 entry["verb"] = verb.into();
                 entry["input_id"] = input_id.clone().into();
                 let before = serde_json::to_value(&c.world)?;
+                // Funding and the order commit together or not at all.
+                let snapshot = c.world.clone();
+                let funded = match (fund, &lane.funding) {
+                    (Some(amount), Some(funder)) => {
+                        entry["funded"] = serde_json::to_value(amount)?;
+                        entry["funding_input_id"] = id_for("fund").into();
+                        c.world
+                            .transfer_resource(
+                                funder.account,
+                                lane.escrow,
+                                lane.payment_resource,
+                                amount,
+                            )
+                            .map(|_| ())
+                    }
+                    (Some(_), None) => return Err(RuntimeError::InvalidSnapshot),
+                    (None, _) => Ok(()),
+                };
                 let input = ContractInput {
                     input_id,
                     observed_at: tick,
@@ -471,7 +593,7 @@ pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
                     proof: format!("pipeline.v{TRAVEL_PIPELINE_VERSION}"),
                     command,
                 };
-                match c.world.apply_contract(input) {
+                match funded.and_then(|()| c.world.apply_contract(input)) {
                     Ok(receipt) => {
                         entry["outcome"] = "ordered".into();
                         if let Some(contract) = receipt.contract {
@@ -501,6 +623,12 @@ pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
                         return Err(RuntimeError::World(error));
                     }
                     Err(error) => {
+                        c.world = snapshot;
+                        if let Some(fields) = entry.as_object_mut() {
+                            fields.remove("funded");
+                            fields.remove("funding_input_id");
+                        }
+                        c.planner.cooldowns.insert(lane.id.clone(), tick);
                         let why = match error {
                             WorldError::Economy(_) => "unfunded_period",
                             _ => "refused",
@@ -583,5 +711,11 @@ mod tests {
         assert_ne!(runtime.state_hash().unwrap(), empty);
         runtime.canonical.planner = PlannerState::default();
         assert_eq!(runtime.state_hash().unwrap(), empty);
+        runtime
+            .canonical
+            .planner
+            .cooldowns
+            .insert("lane".into(), Tick::new(4));
+        assert_ne!(runtime.state_hash().unwrap(), empty);
     }
 }
