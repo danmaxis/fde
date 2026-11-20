@@ -1684,3 +1684,331 @@ fn a_unit_lane_dispatch_fits_the_contract_quantity() {
         vec![(4, "create".to_owned()), (8, "dispatch".to_owned())]
     );
 }
+
+// --- Audited planner revisions -----------------------------------------------
+
+fn revise(runtime: &mut Runtime, id: &str, revision: u64, config: PlannerConfig) {
+    submit(runtime, id, CommandPayload::SetPlanner { revision, config });
+    runtime.step().unwrap();
+}
+
+fn planner_of(runtime: &Runtime) -> PlannerConfig {
+    runtime.config().planner.clone().unwrap()
+}
+
+fn journal(runtime: &Runtime) -> Value {
+    let save: Value = serde_json::from_str(&runtime.save_json().unwrap()).unwrap();
+    save["canonical"]
+        .get("planner")
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+#[test]
+fn a_planner_revision_is_audited_and_takes_effect_at_the_next_run() {
+    let held = Setup {
+        customer_food: 90,
+        ..Setup::default()
+    };
+    let (mut runtime, _) = started(held, 1);
+    let mut revised = planner_of(&runtime);
+    revised.lanes[0].burn_per_period = q(80);
+    revised.max_orders_per_org = 3;
+    revise(&mut runtime, "burn-80", 1, revised.clone());
+    assert_eq!(
+        outcome(&runtime, "burn-80"),
+        (CommandStatus::Applied, ReasonCode::Applied)
+    );
+    assert_eq!(runtime.planner_revision(), 1);
+    assert_eq!(planner_of(&runtime), revised);
+    let applied = runtime
+        .events()
+        .iter()
+        .find(|event| event.kind == "command_applied" && event.inputs["result"]["revision"] == 1)
+        .expect("the revision is an audited event");
+    let result = &applied.inputs["result"];
+    assert_eq!(result["before"]["lanes"][0]["burn_per_period"], qv(40));
+    assert_eq!(result["after"]["lanes"][0]["burn_per_period"], qv(80));
+    assert!(
+        applied
+            .effects
+            .iter()
+            .any(|change| change.path == "/runtime/config/planner/max_orders_per_org")
+    );
+    // Held at burn 40 (90 food is not below 90); burn 80 reorders below 180.
+    runtime.step_n(2).unwrap();
+    assert_eq!(verbs(&runtime), vec![(4, "create".to_owned())]);
+    assert_eq!(decision(&runtime, 4)["burn"], qv(80));
+
+    let save: Value = serde_json::from_str(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(save["canonical"]["planner_revision"], 1);
+    let restored = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(
+        restored.state_hash().unwrap(),
+        runtime.state_hash().unwrap()
+    );
+    assert_eq!(planner_of(&restored), revised);
+    let (mut again, _) = started(
+        Setup {
+            customer_food: 90,
+            ..Setup::default()
+        },
+        1,
+    );
+    revise(&mut again, "burn-80", 1, revised);
+    again.step_n(2).unwrap();
+    assert_eq!(again.state_hash().unwrap(), runtime.state_hash().unwrap());
+}
+
+#[test]
+fn an_unrevised_planner_saves_no_revision() {
+    let (runtime, _) = started(Setup::default(), 1);
+    assert_eq!(runtime.planner_revision(), 0);
+    let save: Value = serde_json::from_str(&runtime.save_json().unwrap()).unwrap();
+    assert!(save["canonical"].get("planner_revision").is_none());
+}
+
+#[test]
+fn invalid_planner_revisions_are_rejected_without_change() {
+    let (mut runtime, f) = started(Setup::default(), 1);
+    let current = planner_of(&runtime);
+    let edit = |change: &dyn Fn(&mut PlannerConfig)| {
+        let mut config = current.clone();
+        change(&mut config);
+        config
+    };
+    let cases: Vec<(&str, u64, PlannerConfig)> = vec![
+        ("skipped revision", 2, current.clone()),
+        ("stale revision", 0, current.clone()),
+        ("invalid config", 1, edit(&|c| c.period_ticks = 0)),
+        ("invalid lane", 1, edit(&|c| c.lanes[0].escrow = f.pantry)),
+        (
+            "opening lanes are tick-zero history",
+            1,
+            edit(&|c| {
+                c.opening_lanes = vec![OpeningLane {
+                    lane_id: LANE.into(),
+                    input_id: "scenario.lane".into(),
+                    evidence: evidence(1),
+                }]
+            }),
+        ),
+    ];
+    let before = runtime.state_hash().unwrap();
+    for (index, (why, revision, config)) in cases.into_iter().enumerate() {
+        let id = format!("bad-{index}");
+        revise(&mut runtime, &id, revision, config);
+        assert_eq!(
+            outcome(&runtime, &id),
+            (CommandStatus::Rejected, ReasonCode::InvalidInput),
+            "{why}"
+        );
+        assert_eq!(planner_of(&runtime), current, "{why}");
+        assert_eq!(runtime.planner_revision(), 0, "{why}");
+    }
+    assert_ne!(
+        before,
+        runtime.state_hash().unwrap(),
+        "the log records them"
+    );
+}
+
+#[test]
+fn a_run_without_a_planner_cannot_adopt_one() {
+    let f = fixture(Setup::default());
+    let planner = f.scenario.config.planner.clone().unwrap();
+    for travel in [None, Some(TravelPolicy::default())] {
+        let mut scenario = f.scenario.clone();
+        scenario.config.planner = None;
+        scenario.config.travel = travel;
+        let mut runtime = Runtime::new(scenario).unwrap();
+        revise(&mut runtime, "adopt", 1, planner.clone());
+        assert_eq!(
+            outcome(&runtime, "adopt"),
+            (CommandStatus::Rejected, ReasonCode::InvalidInput),
+            "travel {travel:?}"
+        );
+        assert_eq!(runtime.config().planner, None);
+        assert_eq!(runtime.planner_revision(), 0);
+    }
+}
+
+#[test]
+fn a_live_commitment_pins_its_lane_and_the_period() {
+    let (mut runtime, f) = started(Setup::default(), 1);
+    runtime.step_n(3).unwrap();
+    assert_eq!(verbs(&runtime), vec![(4, "create".to_owned())]);
+    let current = planner_of(&runtime);
+    let edit = |change: &dyn Fn(&mut PlannerConfig)| {
+        let mut config = current.clone();
+        change(&mut config);
+        config
+    };
+    let refused = [
+        ("lane removed", edit(&|c| c.lanes.clear())),
+        ("lane renamed", edit(&|c| c.lanes[0].id = "food-b".into())),
+        ("customer moved", edit(&|c| c.lanes[0].customer = f.pantry)),
+        ("provider moved", edit(&|c| c.lanes[0].provider = f.till)),
+        (
+            "escrow moved",
+            edit(&|c| {
+                c.lanes[0].escrow = f.funder;
+            }),
+        ),
+        ("resource swapped", edit(&|c| c.lanes[0].resource = CREDITS)),
+        (
+            "payment swapped",
+            edit(&|c| c.lanes[0].payment_resource = FOOD),
+        ),
+        ("period changed", edit(&|c| c.period_ticks = 8)),
+    ];
+    for (index, (why, config)) in refused.into_iter().enumerate() {
+        let id = format!("pinned-{index}");
+        revise(&mut runtime, &id, 1, config);
+        assert_eq!(
+            outcome(&runtime, &id),
+            (CommandStatus::Rejected, ReasonCode::InvalidInput),
+            "{why}"
+        );
+        assert_eq!(planner_of(&runtime), current, "{why}");
+    }
+    // Tier, caps and offer terms stay revisable (burn too, see above); the
+    // contract keeps its agreed terms.
+    let terms = edit(&|c| {
+        c.lanes[0].tier = LaneTier::Essentials;
+        c.lanes[0].quantity_per_period = q(60);
+        c.lanes[0].price_per_period = q(12);
+        c.max_orders_per_run = 1;
+        c.max_orders_per_org = 1;
+    });
+    revise(&mut runtime, "terms", 1, terms.clone());
+    assert_eq!(outcome(&runtime, "terms").0, CommandStatus::Applied);
+    assert_eq!(planner_of(&runtime), terms);
+    // Each refused revision took a tick; "terms" applied at 13.
+    assert_eq!(runtime.world().tick(), Tick::new(13));
+    runtime.step_n(3).unwrap();
+    assert_eq!(verbs(&runtime).last(), Some(&(16, "dispatch".to_owned())));
+    let shipment = runtime.world().economy().shipments.values().last().unwrap();
+    assert_eq!(shipment.dispatched_at, Tick::new(16));
+    assert_eq!(shipment.quantity, q(50), "agreed terms, not the new offer");
+}
+
+#[test]
+fn a_revision_drops_the_journal_of_removed_lanes() {
+    // A blocked lane leaves an observation and a cooldown but no contract.
+    let (mut runtime, f) = started(
+        Setup {
+            escrow_credits: 0,
+            ..Setup::default()
+        },
+        1,
+    );
+    runtime.step_n(3).unwrap();
+    assert_eq!(blocked(&runtime), vec![(4, "escrow_unfunded".to_owned())]);
+    let lanes = &journal(&runtime)["lanes"];
+    assert!(lanes.get(LANE).is_some());
+    assert!(journal(&runtime)["cooldowns"].get(LANE).is_some());
+
+    let mut renamed = planner_of(&runtime);
+    renamed.lanes[0].id = "food-b".into();
+    renamed.lanes[0].escrow = f.funder;
+    revise(&mut runtime, "rename", 1, renamed);
+    assert_eq!(outcome(&runtime, "rename").0, CommandStatus::Applied);
+    assert_eq!(journal(&runtime), Value::Null, "nothing left to journal");
+    let applied = runtime
+        .events()
+        .iter()
+        .find(|event| event.kind == "command_applied" && event.inputs["result"]["revision"] == 1)
+        .unwrap();
+    for path in [
+        format!("/runtime/planner/lanes/{LANE}"),
+        format!("/runtime/planner/cooldowns/{LANE}"),
+    ] {
+        assert!(
+            applied.effects.iter().any(|change| change.path == path),
+            "{path}"
+        );
+    }
+    // The renamed lane needs its own evidence before it can order.
+    runtime.step_n(3).unwrap();
+    assert_eq!(
+        lane_decision(&runtime, 8, "food-b")["blocked"],
+        "lane_unknown"
+    );
+    let restored = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(
+        restored.state_hash().unwrap(),
+        runtime.state_hash().unwrap()
+    );
+}
+
+#[test]
+fn a_revision_keeps_evidence_that_still_fits_and_drops_evidence_that_does_not() {
+    let (mut runtime, f) = started(Setup::default(), 1);
+    // Same id, same sites: the observation still describes the lane.
+    let mut repriced = planner_of(&runtime);
+    repriced.lanes[0].burn_per_period = q(30);
+    revise(&mut runtime, "reprice", 1, repriced.clone());
+    assert_eq!(outcome(&runtime, "reprice").0, CommandStatus::Applied);
+    assert_eq!(journal(&runtime)["lanes"][LANE]["input_id"], "lane-1");
+    // Same id, but now running the other way (site 2 to site 1): the old
+    // route no longer runs provider to customer.
+    let mut moved = repriced;
+    moved.lanes[0].customer = f.funder;
+    moved.lanes[0].provider = f.pantry;
+    moved.lanes[0].escrow = f.customer;
+    revise(&mut runtime, "move", 2, moved.clone());
+    assert_eq!(outcome(&runtime, "move").0, CommandStatus::Applied);
+    assert_eq!(runtime.planner_revision(), 2);
+    assert!(journal(&runtime)["lanes"].get(LANE).is_none());
+}
+
+#[test]
+fn an_ended_contract_pins_nothing() {
+    let (mut runtime, _) = started(Setup::default(), 1);
+    runtime.step_n(3).unwrap();
+    let contract = *runtime.world().economy().contracts.keys().next().unwrap();
+    // The farm ends the contract (core's provider `Cancel`): no longer live.
+    submit(
+        &mut runtime,
+        "end",
+        CommandPayload::Contract {
+            input: ContractInput {
+                input_id: "end".into(),
+                observed_at: Tick::new(5),
+                source: "host".into(),
+                proof: "test".into(),
+                command: ContractCommand::Cancel {
+                    by: AccountOwner::Organization(FARM),
+                    contract,
+                },
+            },
+        },
+    );
+    runtime.step().unwrap();
+    let end = runtime
+        .input_log()
+        .iter()
+        .find(|r| r.command.command_id == "end")
+        .unwrap();
+    assert_eq!(
+        end.outcome.status,
+        CommandStatus::Applied,
+        "{:?}",
+        end.outcome
+    );
+    let ended = &runtime.world().economy().contracts[&contract];
+    assert!(!ended.active && !ended.suspended, "{ended:?}");
+    assert!(journal(&runtime)["commitments"].get(LANE).is_some());
+    let mut revised = planner_of(&runtime);
+    revised.lanes.clear();
+    revised.period_ticks = 8;
+    revise(&mut runtime, "retire", 1, revised.clone());
+    assert_eq!(outcome(&runtime, "retire").0, CommandStatus::Applied);
+    assert_eq!(planner_of(&runtime), revised);
+    // Lane entries go; the rotation cursor names an organization, not a lane.
+    assert_eq!(
+        journal(&runtime),
+        json!({"rotation_cursor": {"kind": "organization", "id": 3}})
+    );
+}

@@ -277,6 +277,86 @@ fn route_fits(world: &World, lane: &SupplyLane, evidence: &RouteEvidence) -> boo
         && locations.last().copied() == location(lane.customer)
 }
 
+/// Validate an audited planner revision and return the journal it leaves:
+/// observations that still fit their (re)declared lane, and commitments and
+/// cooldowns of lanes still declared. Opening lanes are tick-zero history; a
+/// lane with a live contract keeps the contract's identity, and the period
+/// stays fixed while any contract is live.
+pub(crate) fn revise(
+    c: &Canonical,
+    world: &World,
+    revised: &PlannerConfig,
+) -> Result<PlannerState, RuntimeError> {
+    // A declared planner implies pipeline v2, which a run cannot switch.
+    let current = c
+        .config
+        .planner
+        .as_ref()
+        .ok_or(RuntimeError::InvalidCommand)?;
+    if !revised.is_valid(world) || revised.opening_lanes != current.opening_lanes {
+        return Err(RuntimeError::InvalidCommand);
+    }
+    let declared = |id: &str| revised.lanes.iter().find(|lane| lane.id == id);
+    let identity = |lane: &SupplyLane| {
+        (
+            lane.customer,
+            lane.provider,
+            lane.escrow,
+            lane.resource,
+            lane.payment_resource,
+        )
+    };
+    for (id, contract) in &c.planner.commitments {
+        if !world.economy().contracts.get(contract).is_some_and(live) {
+            continue;
+        }
+        let before = current
+            .lanes
+            .iter()
+            .find(|lane| &lane.id == id)
+            .ok_or(RuntimeError::InvalidSnapshot)?;
+        if revised.period_ticks != current.period_ticks
+            || declared(id).is_none_or(|after| identity(after) != identity(before))
+        {
+            return Err(RuntimeError::InvalidCommand);
+        }
+    }
+    let state = &c.planner;
+    Ok(PlannerState {
+        lanes: state
+            .lanes
+            .iter()
+            .filter(|(id, observed)| {
+                declared(id).is_some_and(|lane| route_fits(world, lane, &observed.evidence))
+            })
+            .map(|(id, observed)| (id.clone(), observed.clone()))
+            .collect(),
+        commitments: state
+            .commitments
+            .iter()
+            .filter(|(id, _)| declared(id).is_some())
+            .map(|(id, contract)| (id.clone(), *contract))
+            .collect(),
+        cooldowns: state
+            .cooldowns
+            .iter()
+            .filter(|(id, _)| declared(id).is_some())
+            .map(|(id, tick)| (id.clone(), *tick))
+            .collect(),
+        rotation_cursor: state.rotation_cursor,
+    })
+}
+
+/// The journal with every map present, so audit effects name single lanes.
+pub(crate) fn journal_value(state: &PlannerState) -> Result<Value, RuntimeError> {
+    Ok(json!({
+        "lanes": state.lanes,
+        "commitments": state.commitments,
+        "cooldowns": state.cooldowns,
+        "rotation_cursor": state.rotation_cursor,
+    }))
+}
+
 /// Validate a host lane observation against the declared lane.
 pub(crate) fn observation(
     c: &Canonical,

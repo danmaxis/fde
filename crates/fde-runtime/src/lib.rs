@@ -345,6 +345,15 @@ pub enum CommandPayload {
         revision: u64,
         policy: TravelPolicy,
     },
+    /// Audited planner revision. Valid only in a pipeline v2 run that declared
+    /// a planner, with `revision` exactly one past the current planner
+    /// revision. Opening lanes are tick-zero history and may not change; a
+    /// lane with a live contract keeps its contract identity, and the period
+    /// is fixed while any contract is live.
+    SetPlanner {
+        revision: u64,
+        config: PlannerConfig,
+    },
     ResumeAction {
         actor: PersonId,
     },
@@ -500,6 +509,9 @@ struct Canonical {
     /// Applied `SetTravelPolicy` revisions; omitted while zero.
     #[serde(default, skip_serializing_if = "is_zero")]
     travel_revision: u64,
+    /// Applied `SetPlanner` revisions; omitted while zero.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    planner_revision: u64,
     world: World,
     config: RuntimeConfig,
     inputs: Vec<InputRecord>,
@@ -642,6 +654,7 @@ impl Runtime {
                 state_version: 0,
                 needs_revision: 0,
                 travel_revision: 0,
+                planner_revision: 0,
                 world: scenario.world.clone(),
                 config: scenario.config.clone(),
                 inputs: vec![],
@@ -693,6 +706,9 @@ impl Runtime {
     }
     pub fn travel_revision(&self) -> u64 {
         self.canonical.travel_revision
+    }
+    pub fn planner_revision(&self) -> u64 {
+        self.canonical.planner_revision
     }
     pub fn needs_revision(&self) -> u64 {
         self.canonical.needs_revision
@@ -1949,6 +1965,8 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
     let mut config = c.config.clone();
     let mut needs_revision = c.needs_revision;
     let mut travel_revision = c.travel_revision;
+    let mut planner_revision = c.planner_revision;
+    let mut journal = None;
     let mut dispatched = None;
     let mut lane = None;
     let mut justice_due = None;
@@ -2025,6 +2043,22 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
                 travel_revision = *revision;
                 serde_json::json!({"revision":revision,"before":before,"after":policy})
             }
+            CommandPayload::SetPlanner {
+                revision,
+                config: planner,
+            } => {
+                if *revision
+                    != planner_revision
+                        .checked_add(1)
+                        .ok_or(RuntimeError::Overflow)?
+                {
+                    return Err(RuntimeError::InvalidCommand);
+                }
+                journal = Some(planner::revise(c, &world, planner)?);
+                let before = config.planner.replace(planner.clone());
+                planner_revision = *revision;
+                serde_json::json!({"revision":revision,"before":before,"after":planner})
+            }
             CommandPayload::ResumeAction { actor } => {
                 serde_json::to_value(world.resume_action(*actor)?)?
             }
@@ -2084,6 +2118,19 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
                 &serde_json::to_value(c.config.travel)?,
                 &serde_json::to_value(config.travel)?,
             ));
+            effects.extend(changes(
+                "/runtime/config/planner",
+                &serde_json::to_value(&c.config.planner)?,
+                &serde_json::to_value(&config.planner)?,
+            ));
+            if let Some(journal) = journal {
+                effects.extend(changes(
+                    "/runtime/planner",
+                    &planner::journal_value(&c.planner)?,
+                    &planner::journal_value(&journal)?,
+                ));
+                c.planner = journal;
+            }
             if let Some((id, observed)) = lane {
                 let before = serde_json::to_value(c.planner.lanes.get(&id))?;
                 effects.extend(changes(
@@ -2097,6 +2144,7 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
             c.config = config;
             c.needs_revision = needs_revision;
             c.travel_revision = travel_revision;
+            c.planner_revision = planner_revision;
             (
                 CommandStatus::Applied,
                 ReasonCode::Applied,
@@ -2416,6 +2464,9 @@ fn hash(
     field!("pipeline_version", canonical.pipeline_version);
     if !canonical.planner.is_empty() {
         field!("planner", &canonical.planner);
+    }
+    if canonical.planner_revision != 0 {
+        field!("planner_revision", canonical.planner_revision);
     }
     field!("scenario", scenario);
     field!("schema_version", canonical.schema_version);

@@ -541,3 +541,31 @@ Base `1cf19f2`. User decision 5. Exact contract: Wave 2 plan, slice 6e.
   characterization of the variant; the court store (96) has no lane; multiple lanes into
   one customer would not count each other's undispatched commitments; committed outflow
   and a planner revision command remain open.
+
+## Wave 2 slice 6f — audited planner revisions (coordinator, 2026-11-20)
+
+Base `619da3f`. Exact contract: Wave 2 plan, slice 6f.
+
+- **RED:** the new tests first failed to compile (`SetPlanner`, `planner_revision`
+  missing; not counted). With a stub variant that rejected every revision, `cargo test -p
+  fde-runtime --test organization_planner` gave 32 passed, 4 failed: the audited
+  revision, the pinned-lane acceptance, the journal-pruning and the evidence-retention
+  tests.
+- **GREEN:** `organization_planner` 37 passed; full `bash scripts/verify.sh` exit 0, 2,557
+  passed, 0 failed, 5 ignored. Two test expectations were corrected, not
+  weakened: the pinning test counted ticks without the eight refused revisions (each
+  takes a tick; the accepted one lands at tick 13, so the post-revision dispatch is at
+  16), and it also lowered burn, which correctly suspended the lane at 16; burn is now
+  left unchanged there (the first test covers a burn revision). A failed contract could
+  not be produced from the fixture (core leaves the next period unreserved instead of
+  failing it), so the non-live case uses the provider's `Cancel`.
+- **Mutation checks**, each failing at least one test and then restored: opening-lane
+  equality; config validation; skipping non-live commitments; the period pin; each of
+  the five identity fields; route re-fit of kept observations; keeping all
+  observations; the commitment and cooldown filters; dropping the rotation cursor. The
+  pipeline-v2 filter in `revise` was unreachable (a planner implies v2) and was removed.
+- **Changed files:** `crates/fde-runtime/src/lib.rs`, `crates/fde-runtime/src/planner.rs`,
+  `crates/fde-runtime/tests/organization_planner.rs`,
+  `docs/plans/2026-11-19-stage2-travel-wave2.md`.
+- **Known gaps:** no CLI/server surface for `SetPlanner` (Wave 3); committed outflow in
+  cover; lanes into one customer do not count each other's undispatched commitments.

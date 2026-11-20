@@ -226,7 +226,7 @@ SupplyLane { ..6c, price_per_unit: Option<Quantity> }   // omitted when None
   narrower than an arrears dispatch is refused by core as `unfunded_period`, with the
   funding rolled back.
 
-## Slice 6e — the planner-enabled daily-life variant (user decision 5)
+## Slice 6e — the planner-enabled daily-life variant (user decision 5) (done `619da3f`)
 
 Recovery packet §1 consequences and §7 on the real fixture.
 
@@ -251,3 +251,24 @@ Recovery packet §1 consequences and §7 on the real fixture.
   capacity is four ceilings, expiry the fixture's corridor expiry.
 - **Resize** regenerates the variant's planner (its lane names population-dependent ids);
   other kinds keep the copied config.
+
+## Slice 6f — audited planner revisions (done in the commit adding this line)
+
+Mirrors slice 5a (`SetTravelPolicy`) for the planner configuration.
+
+- **`CommandPayload::SetPlanner { revision, config }`**, valid only when the run declared
+  a planner (so pipeline v2; a run without one cannot adopt one), with `revision` exactly
+  one past the canonical `planner_revision` (omitted from saves and hashes while zero) and
+  a config that passes the construction validation against the current world.
+- **Invariants a revision cannot change:** `opening_lanes` (tick-zero history); for every
+  lane whose journal commitment is live (active or suspended, not failed), the lane stays
+  declared with the same customer, provider, escrow, resource and payment resource; and
+  `period_ticks` while any commitment is live. Burn, tier, caps, cooldown, funding and the
+  offer terms are revisable; a live contract keeps its agreed terms.
+- **Journal:** observations survive only for lanes still declared whose route still runs
+  provider site to customer site; commitments and cooldowns survive only for declared
+  lanes; the rotation cursor (an organization) is kept.
+- **Audit:** the `command_applied` result carries `revision`, `before`, `after`; effects
+  name `/runtime/config/planner/...` and every dropped `/runtime/planner/<map>/<lane>`.
+  Replay reapplies the logged command, so saves and resets reproduce the revision.
+
