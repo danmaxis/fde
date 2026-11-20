@@ -54,6 +54,19 @@ pub struct PlannerConfig {
     pub max_orders_per_org: u32,
     /// Sorted and unique by `id`.
     pub lanes: Vec<SupplyLane>,
+    /// Lane observations the scenario declares at tick zero, exactly like a
+    /// host `ObserveLane`. Sorted and unique by `lane_id`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opening_lanes: Vec<OpeningLane>,
+}
+
+/// A scenario-declared lane observation at tick zero.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpeningLane {
+    pub lane_id: String,
+    pub input_id: String,
+    pub evidence: RouteEvidence,
 }
 
 fn default_cooldown() -> u64 {
@@ -75,6 +88,7 @@ impl Default for PlannerConfig {
             max_orders_per_run: default_orders(),
             max_orders_per_org: default_orders(),
             lanes: Vec::new(),
+            opening_lanes: Vec::new(),
         }
     }
 }
@@ -156,6 +170,29 @@ pub(crate) struct PlannerState {
 }
 
 impl PlannerState {
+    /// The journal at construction: the scenario's opening lane observations
+    /// as if a host had observed them at tick zero.
+    pub fn opening(config: Option<&PlannerConfig>) -> Self {
+        let lanes = config
+            .into_iter()
+            .flat_map(|config| &config.opening_lanes)
+            .map(|opening| {
+                (
+                    opening.lane_id.clone(),
+                    LaneObservation {
+                        input_id: opening.input_id.clone(),
+                        observed_at: Tick::ZERO,
+                        evidence: opening.evidence.clone(),
+                    },
+                )
+            })
+            .collect();
+        Self {
+            lanes,
+            ..Self::default()
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.lanes.is_empty()
             && self.commitments.is_empty()
@@ -188,6 +225,19 @@ impl PlannerConfig {
             && (1..=MAX_PLANNER_ORDERS).contains(&self.max_orders_per_run)
             && (1..=self.max_orders_per_run).contains(&self.max_orders_per_org)
             && self.lanes.windows(2).all(|pair| pair[0].id < pair[1].id)
+            && self
+                .opening_lanes
+                .windows(2)
+                .all(|pair| pair[0].lane_id < pair[1].lane_id)
+            && self.opening_lanes.iter().all(|opening| {
+                !opening.input_id.is_empty()
+                    && !opening.input_id.starts_with(PLANNER_INPUT_PREFIX)
+                    && self
+                        .lanes
+                        .iter()
+                        .find(|lane| lane.id == opening.lane_id)
+                        .is_some_and(|lane| route_fits(world, lane, &opening.evidence))
+            })
             && self.lanes.iter().all(|lane| {
                 let (Some(customer), Some(provider), Some(escrow)) =
                     (site(lane.customer), site(lane.provider), site(lane.escrow))
@@ -218,6 +268,15 @@ impl PlannerConfig {
     }
 }
 
+/// The evidence's route runs from the provider's site to the customer's.
+fn route_fits(world: &World, lane: &SupplyLane, evidence: &RouteEvidence) -> bool {
+    let location = |account: AccountId| world.economy().accounts.get(&account)?.location;
+    let locations = &evidence.route.locations;
+    locations.len() >= 2
+        && locations.first().copied() == location(lane.provider)
+        && locations.last().copied() == location(lane.customer)
+}
+
 /// Validate a host lane observation against the declared lane.
 pub(crate) fn observation(
     c: &Canonical,
@@ -233,12 +292,7 @@ pub(crate) fn observation(
         .filter(|_| c.pipeline_version == TRAVEL_PIPELINE_VERSION)
         .and_then(|planner| planner.lanes.iter().find(|lane| lane.id == lane_id))
         .ok_or(RuntimeError::InvalidCommand)?;
-    let location = |account: AccountId| world.economy().accounts.get(&account)?.location;
-    let locations = &evidence.route.locations;
-    if locations.len() < 2
-        || locations.first().copied() != location(lane.provider)
-        || locations.last().copied() != location(lane.customer)
-    {
+    if !route_fits(world, lane, evidence) {
         return Err(RuntimeError::InvalidCommand);
     }
     Ok(LaneObservation {

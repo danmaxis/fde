@@ -25,7 +25,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::budget::laboratory_default_events;
-use crate::{MaintenanceSchedule, ProductionSchedule, RuntimeConfig, RuntimeError, SCHEMA_VERSION};
+use crate::{
+    LaneFunding, LaneTier, MaintenanceSchedule, OpeningLane, PlannerConfig, ProductionSchedule,
+    RuntimeConfig, RuntimeError, SCHEMA_VERSION, SupplyLane,
+};
 
 /// Stable factions and cast of the integrated FDE-15 fixture. They are fixed
 /// identities, independent of the seed and of the population.
@@ -67,6 +70,8 @@ const FDE15_POWER_PERIOD_TICKS: u64 = 4;
 /// ticks, with no replenishment or automatic dispatch beyond explicit schedules.
 const DAILY_LIFE_FUEL_OPENING: i64 = 60_000;
 const DAILY_LIFE_PARTS_OPENING: i64 = 120_000;
+/// Planner variant: declared market food burn per person per period (scaled).
+const DAILY_LIFE_PLANNER_BURN_PER_PERSON: i64 = 400;
 
 /// Canonical generation options, preserved across resets and input replay.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -119,6 +124,8 @@ pub enum LaboratoryKind {
     FuelShortage,
     Fde15,
     DailyLife,
+    /// Daily life with the Stage 2 organization planner (pipeline v2).
+    DailyLifePlanner,
 }
 
 impl LaboratoryKind {
@@ -131,8 +138,14 @@ impl LaboratoryKind {
     fn organizations(self) -> usize {
         match self {
             Self::Standard | Self::FuelShortage => 1,
-            Self::Fde15 | Self::DailyLife => 3,
+            Self::Fde15 | Self::DailyLife | Self::DailyLifePlanner => 3,
         }
+    }
+
+    /// The connected FDE-15 family: the three-faction graph, stable cast and
+    /// logical sites (FDE-15, daily life and its planner variant).
+    pub fn is_fde15_family(self) -> bool {
+        matches!(self, Self::Fde15 | Self::DailyLife | Self::DailyLifePlanner)
     }
 
     /// Whether the kind declares the scarcity catalogue (fuel, spare parts and
@@ -236,10 +249,7 @@ impl Scenario {
                     return Err(RuntimeError::InvalidScenario);
                 }
             }
-            let market_account_index = if matches!(
-                self.laboratory_kind,
-                LaboratoryKind::Fde15 | LaboratoryKind::DailyLife
-            ) {
+            let market_account_index = if self.laboratory_kind.is_fde15_family() {
                 1
             } else {
                 0
@@ -283,7 +293,7 @@ impl Scenario {
         if has_scarcity != kind.scarcity()
             || organizations.len() != kind.organizations()
             || (self.laboratory_space.is_some() && !kind.supports_space())
-            || (matches!(kind, LaboratoryKind::Fde15 | LaboratoryKind::DailyLife)
+            || (kind.is_fde15_family()
                 && (self.world.people().len() < FDE15_MIN_POPULATION
                     || ![FDE15_GENERATOR, FDE15_MARKET, FDE15_COURT]
                         .iter()
@@ -310,7 +320,9 @@ impl Scenario {
             LaboratoryKind::Standard => Self::build_laboratory(seed, options, space, false),
             LaboratoryKind::FuelShortage => Self::build_laboratory(seed, options, space, true),
             LaboratoryKind::Fde15 => Self::build_fde15_laboratory(seed, options, space),
-            LaboratoryKind::DailyLife => Self::build_daily_life_laboratory(seed, options, space),
+            LaboratoryKind::DailyLife | LaboratoryKind::DailyLifePlanner => {
+                Self::build_daily_life_laboratory(seed, options, space, kind)
+            }
         }
     }
 
@@ -364,6 +376,8 @@ impl Scenario {
         let generated_actors = rebuilt.config.actors.clone();
         let generated_activity_mapping = rebuilt.config.activity_mapping.clone();
         let generated_budget = rebuilt.config.max_events;
+        // The variant's lane names account ids that move with the population.
+        let generated_planner = rebuilt.config.planner.clone();
         let original_default_budget = laboratory_default_events(options.population)?;
         rebuilt.config = self.config.clone();
         for (kind, activity) in generated_activity_mapping {
@@ -372,6 +386,9 @@ impl Scenario {
                 .activity_mapping
                 .entry(kind)
                 .or_insert(activity);
+        }
+        if self.laboratory_kind == LaboratoryKind::DailyLifePlanner {
+            rebuilt.config.planner = generated_planner;
         }
         rebuilt.actor_selection_explicit = self.explicit_actor_selection();
         rebuilt.config.actors = if rebuilt.actor_selection_explicit {
@@ -875,15 +892,20 @@ impl Scenario {
         options: LaboratoryOptions,
         space: Option<LaboratorySpace>,
     ) -> Result<Self, RuntimeError> {
-        Self::build_fde15_laboratory_kind(seed, options, space, false)
+        Self::build_fde15_laboratory_kind(seed, options, space, LaboratoryKind::Fde15)
     }
 
     fn build_fde15_laboratory_kind(
         seed: u64,
         options: LaboratoryOptions,
         space: Option<LaboratorySpace>,
-        daily_life: bool,
+        kind: LaboratoryKind,
     ) -> Result<Self, RuntimeError> {
+        let daily_life = matches!(
+            kind,
+            LaboratoryKind::DailyLife | LaboratoryKind::DailyLifePlanner
+        );
+        let planned = kind == LaboratoryKind::DailyLifePlanner;
         if options.population < FDE15_MIN_POPULATION {
             return Err(RuntimeError::InvalidScenario);
         }
@@ -1112,6 +1134,16 @@ impl Scenario {
         } else {
             BTreeMap::new()
         };
+        // The planner variant appends one market-owned escrow at the
+        // generator site after every daily-life account (user decision 5).
+        let planner_escrow_index = planned.then(|| {
+            openings.push(OpeningAccount {
+                owner: AccountOwner::Organization(FDE15_MARKET),
+                location: Some(StockLocation(FDE15_GENERATOR_SITE.0)),
+                stock: vec![],
+            });
+            openings.len() - 1
+        });
         let (mut economy, accounts) = Economy::new(catalogue)
             .with_opening_accounts(openings)
             .map_err(|_| RuntimeError::InvalidScenario)?;
@@ -1614,6 +1646,21 @@ impl Scenario {
         // returns to the wallet's site; every other actor keeps deciding.
         // The headless assumptions are byte-identical to the pre-connected
         // fixture; only the connected form adds its spatial notes.
+        let config = match planner_escrow_index {
+            Some(index) => RuntimeConfig {
+                planner: Some(daily_life_planner(
+                    population,
+                    market_account,
+                    *site_accounts
+                        .get(&FDE15_GENERATOR_SITE)
+                        .ok_or(RuntimeError::InvalidScenario)?,
+                    accounts[index],
+                    site_opening,
+                )?),
+                ..config
+            },
+            None => config,
+        };
         let mut assumptions = vec![
             if space.is_some() {
                 format!(
@@ -1661,6 +1708,11 @@ impl Scenario {
                     .into(),
             );
         }
+        if planned {
+            assumptions.push(
+                "The planner variant appends one market escrow at the generator site; every four ticks the organization planner may supply the market from the generator store's finite food, funded from the store above a declared reserve; lane evidence is declared at tick zero like a host observation".into(),
+            );
+        }
         let scenario = Self {
             schema_version: SCHEMA_VERSION,
             seed,
@@ -1672,11 +1724,7 @@ impl Scenario {
             laboratory_options: Some(options),
             laboratory_space: space,
             actor_selection_explicit: false,
-            laboratory_kind: if daily_life {
-                LaboratoryKind::DailyLife
-            } else {
-                LaboratoryKind::Fde15
-            },
+            laboratory_kind: kind,
         };
         scenario.validate()?;
         Ok(scenario)
@@ -1688,6 +1736,7 @@ impl Scenario {
         seed: u64,
         options: LaboratoryOptions,
         space: Option<LaboratorySpace>,
+        kind: LaboratoryKind,
     ) -> Result<Self, RuntimeError> {
         if options.population < FDE15_MIN_POPULATION {
             return Err(RuntimeError::InvalidScenario);
@@ -1713,9 +1762,74 @@ impl Scenario {
                 })
             }
         };
-        let scenario = Self::build_fde15_laboratory_kind(seed, options, space, true)?;
-        Ok(scenario)
+        Self::build_fde15_laboratory_kind(seed, options, space, kind)
     }
+}
+
+/// The planner variant's single essentials lane: the generator store's
+/// finite food to the market, one credit per food, funded from the store
+/// above half its opening credits. Burn is a declared estimate of market
+/// sales (0.4 food per person per period, measured at about 11 food per
+/// period for 30 people); the offer ceiling is four periods of it.
+fn daily_life_planner(
+    population: u64,
+    market: AccountId,
+    store: AccountId,
+    escrow: AccountId,
+    store_opening: i64,
+) -> Result<PlannerConfig, RuntimeError> {
+    let quantity = |n: i64| Quantity::from_scaled(n).ok_or(RuntimeError::InvalidScenario);
+    let burn = i64::try_from(population)
+        .ok()
+        .and_then(|n| n.checked_mul(DAILY_LIFE_PLANNER_BURN_PER_PERSON))
+        .ok_or(RuntimeError::InvalidScenario)?;
+    let ceiling = burn.checked_mul(4).ok_or(RuntimeError::InvalidScenario)?;
+    let lane_id = "food-generator-market";
+    let evidence = RouteEvidence {
+        route: RouteSummary {
+            locations: vec![
+                StockLocation(FDE15_GENERATOR_SITE.0),
+                StockLocation(FDE15_MARKET_SITE.0),
+            ],
+            duration: 1,
+            capacity: quantity(
+                ceiling
+                    .checked_mul(4)
+                    .ok_or(RuntimeError::InvalidScenario)?,
+            )?,
+            risk: 0,
+            maximum_accepted_risk: 0,
+        },
+        claims: vec![],
+        availability: RouteAvailability::Open,
+        expires_at: Tick::new(FDE15_ROUTE_EXPIRY),
+    };
+    Ok(PlannerConfig {
+        lanes: vec![SupplyLane {
+            id: lane_id.into(),
+            customer: market,
+            provider: store,
+            escrow,
+            resource: ResourceId(2),
+            payment_resource: ResourceId(1),
+            quantity_per_period: quantity(ceiling)?,
+            // One credit per food: the ceiling's price is its quantity.
+            price_per_period: quantity(ceiling)?,
+            burn_per_period: quantity(burn)?,
+            tier: LaneTier::Essentials,
+            price_per_unit: Some(quantity(Quantity::SCALE)?),
+            funding: Some(LaneFunding {
+                account: store,
+                reserve: quantity(store_opening / 2)?,
+            }),
+        }],
+        opening_lanes: vec![OpeningLane {
+            lane_id: lane_id.into(),
+            input_id: format!("scenario.daily_life.lane:{lane_id}"),
+            evidence,
+        }],
+        ..PlannerConfig::default()
+    })
 }
 
 /// Fixture-declared logical corridors of the connected FDE-15 form. Each is an

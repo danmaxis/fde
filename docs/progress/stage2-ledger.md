@@ -506,3 +506,38 @@ Wave 2 plan, slice 6d.
   `docs/plans/2026-11-19-stage2-travel-wave2.md`.
 - **Known gaps:** committed outflow; an audited planner revision command; route capacity
   for arrears dispatches is enforced only by core; the `daily_life` v2 variant (next).
+
+## Wave 2 slice 6e — planner-enabled daily-life variant (coordinator, 2026-11-20)
+
+Base `1cf19f2`. User decision 5. Exact contract: Wave 2 plan, slice 6e.
+
+- **Calibration probe** (temporary ignored test, removed): plain daily life, seed 1517,
+  population 30, release: market food fell 35-44 food per 40 ticks until tick 120, then
+  110-113 per 40 ticks, empty near tick 436. Hence the declared burn `0.4 × population`
+  per period. 400 ticks took 180 s in release, so the flow test drains the market with a
+  host transfer instead of running to depletion.
+- **RED:** after adding the types and a kind that still built plain daily life, `cargo
+  test -p fde-runtime --test daily_life_planner` gave 1 passed, 3 failed: 96 accounts
+  instead of 97; no planner order (`Option::unwrap()` on `None`); pipeline version 1
+  after reset. The compile failure before the types existed is not counted.
+- **GREEN:** `daily_life_planner` 4 passed, `organization_planner` 29 passed. Full `bash
+  scripts/verify.sh`: exit 0, 2,549 passed, 0 failed, 5 ignored (the first run stopped on
+  `cargo fmt --check`, fixed). One test
+  expectation was corrected, not weakened: the resize comparison first built a fresh
+  12-person fixture with the default space, but a resized epoch keeps the original space
+  (persons 1-8), so its account ids differ; the test now compares with a fresh fixture
+  built from the resized epoch's own space.
+- **Mutation checks**, each failing at least one test and then restored: no planner
+  regeneration on resize; opening lanes not seeded; opening input id in the `planner:`
+  namespace; opening route unchecked; duplicate opening lanes; empty opening input id
+  (initially survived; refusal case added).
+- **Changed files:** `crates/fde-runtime/src/scenario.rs`,
+  `crates/fde-runtime/src/planner.rs`, `crates/fde-runtime/src/lib.rs`,
+  `crates/fde-runtime/tests/daily_life_planner.rs` (new),
+  `crates/fde-runtime/tests/organization_planner.rs`, `crates/fde-server/src/main.rs`,
+  `crates/fde-server/src/runtime_backend.rs`, `crates/fde-cli/src/main.rs`,
+  `docs/plans/2026-11-19-stage2-travel-wave2.md`.
+- **Known gaps:** CLI/server cannot select the variant yet (Wave 3); no 1,000-tick
+  characterization of the variant; the court store (96) has no lane; multiple lanes into
+  one customer would not count each other's undispatched commitments; committed outflow
+  and a planner revision command remain open.

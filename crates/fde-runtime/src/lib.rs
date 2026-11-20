@@ -51,7 +51,7 @@ pub use maintenance::MaintenanceSchedule;
 pub use operations::{OperationCommand, OperationInput};
 pub use planner::{
     LaneFunding, LaneTier, MAX_PLANNER_COOLDOWN, MAX_PLANNER_ORDERS, MAX_PLANNER_PERIOD,
-    PLANNER_VERSION, PlannerConfig, SupplyLane,
+    OpeningLane, PLANNER_VERSION, PlannerConfig, SupplyLane,
 };
 pub use scenario::{LaboratoryKind, LaboratoryOptions, LaboratorySpace, Scenario};
 pub use travel::{MAX_DESTINATION_COOLDOWN, TRAVEL_POLICY_VERSION, TravelPolicy, TravelWallet};
@@ -651,7 +651,7 @@ impl Runtime {
                 travel_causes: BTreeMap::new(),
                 travel_decided_at: BTreeMap::new(),
                 travel_episodes: BTreeMap::new(),
-                planner: planner::PlannerState::default(),
+                planner: planner::PlannerState::opening(scenario.config.planner.as_ref()),
                 shipment_causes: BTreeMap::new(),
                 justice_pending: BTreeMap::new(),
                 operation_pending: BTreeMap::new(),

@@ -265,11 +265,7 @@ async fn run(args: Args) -> Result<(), BackendError> {
             .transpose()?;
         let map = match tiled_map {
             Some(map) => map,
-            None if matches!(
-                args.laboratory_kind,
-                LaboratoryKind::Fde15 | LaboratoryKind::DailyLife
-            ) =>
-            {
+            None if args.laboratory_kind.is_fde15_family() => {
                 LabWorld::generate_fde15(u64::from(args.seed), args.population).map_err(|_| {
                     failure("LAB_MAP_ERROR", "Cannot generate connected FDE-15 geometry")
                 })?

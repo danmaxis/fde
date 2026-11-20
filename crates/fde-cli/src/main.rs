@@ -304,7 +304,7 @@ fn spatial_space(kind: LaboratoryKind, population: usize) -> Result<LaboratorySp
         .map_err(|_| CliError::Validation("population does not fit a location map".into()))?;
     let locations = (1..=count)
         .map(|id| {
-            let location = if matches!(kind, LaboratoryKind::Fde15 | LaboratoryKind::DailyLife) {
+            let location = if kind.is_fde15_family() {
                 match id {
                     1 | 2 => 1,
                     4 => 3,
@@ -318,13 +318,7 @@ fn spatial_space(kind: LaboratoryKind, population: usize) -> Result<LaboratorySp
         .collect();
     Ok(LaboratorySpace {
         source: "generated.v1".into(),
-        market: Some(LocationId(
-            if matches!(kind, LaboratoryKind::Fde15 | LaboratoryKind::DailyLife) {
-                2
-            } else {
-                1
-            },
-        )),
+        market: Some(LocationId(if kind.is_fde15_family() { 2 } else { 1 })),
         locations,
     })
 }

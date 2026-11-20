@@ -17,8 +17,8 @@ use fde_core::{
 };
 use fde_runtime::{
     CausalEvent, Command, CommandPayload, CommandStatus, LaboratoryOptions, LaneFunding, LaneTier,
-    MAX_PLANNER_COOLDOWN, MAX_PLANNER_ORDERS, PlannerConfig, ReasonCode, Runtime, RuntimeError,
-    Scenario, SupplyLane, TravelPolicy,
+    MAX_PLANNER_COOLDOWN, MAX_PLANNER_ORDERS, OpeningLane, PlannerConfig, ReasonCode, Runtime,
+    RuntimeError, Scenario, SupplyLane, TravelPolicy,
 };
 use fde_types::{OrganizationId, Quantity, ResourceId, Tick};
 
@@ -730,6 +730,36 @@ fn invalid_planner_configs_are_refused() {
     });
     refused("zero cooldown", &|c| c.blocked_cooldown_ticks = 0);
     refused("zero run cap", &|c| c.max_orders_per_run = 0);
+    let opening = |lane_id: &str, route: Vec<u64>| OpeningLane {
+        lane_id: lane_id.into(),
+        input_id: "scenario.lane".into(),
+        evidence: RouteEvidence {
+            route: RouteSummary {
+                locations: route.into_iter().map(StockLocation).collect(),
+                ..evidence(1).route
+            },
+            ..evidence(1)
+        },
+    };
+    refused("opening lane for an undeclared lane", &|c| {
+        c.opening_lanes = vec![opening("other", vec![1, 2])];
+    });
+    refused("opening lane on the wrong route", &|c| {
+        c.opening_lanes = vec![opening(LANE, vec![2, 1])];
+    });
+    refused("duplicate opening lanes", &|c| {
+        c.opening_lanes = vec![opening(LANE, vec![1, 2]), opening(LANE, vec![1, 2])];
+    });
+    refused("an opening lane without an input id", &|c| {
+        let mut lane = opening(LANE, vec![1, 2]);
+        lane.input_id = String::new();
+        c.opening_lanes = vec![lane];
+    });
+    refused("an opening lane in the planner namespace", &|c| {
+        let mut lane = opening(LANE, vec![1, 2]);
+        lane.input_id = "planner:x".into();
+        c.opening_lanes = vec![lane];
+    });
     refused("zero unit price", &|c| {
         c.lanes[0].price_per_unit = Some(Quantity::ZERO);
     });

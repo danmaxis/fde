@@ -197,7 +197,7 @@ LaneTier      = essentials | obligations | replenishment   (evaluation order)
   committed outflow, an audited planner revision command, and the `daily_life`
   declaration (needs the appended escrow-account approval).
 
-## Slice 6d — computed order size for unit-priced lanes (user decision 6)
+## Slice 6d — computed order size for unit-priced lanes (user decision 6) (done `1cf19f2`)
 
 Recovery packet §5B, last paragraph.
 
@@ -225,3 +225,29 @@ SupplyLane { ..6c, price_per_unit: Option<Quantity> }   // omitted when None
   (`count × quantity`, arrears included), while the planner checks one period; a lane
   narrower than an arrears dispatch is refused by core as `unfunded_period`, with the
   funding rolled back.
+
+## Slice 6e — the planner-enabled daily-life variant (user decision 5)
+
+Recovery packet §1 consequences and §7 on the real fixture.
+
+- **`LaboratoryKind::DailyLifePlanner`** (wire `daily_life_planner`, server identity
+  `laboratory-daily-life-planner`): built by the daily-life builder, so reseed and resize
+  rebuild it. `LaboratoryKind::is_fde15_family()` replaces the `Fde15 | DailyLife`
+  matches in runtime, server and CLI so the variant shares every connected-form rule.
+  Host selection flags (`--laboratory-kind`) are Wave 3.
+- **Accounts:** every daily-life account keeps its id and contents; one market-owned,
+  empty escrow at the generator site is appended last (97 at population 30).
+- **Lane `food-generator-market`:** customer market account 2, provider the generator
+  store (95 at 30), escrow 97, tier essentials, burn `population × 0.4` food per period
+  (declared estimate; measured about 11 food per period at 30 people), unit price one
+  credit per food, ceiling four periods of burn, funded from the store above half its
+  opening credits. One lane only: two lanes into one customer would not see each other's
+  undispatched commitment.
+- **Opening lanes:** `PlannerConfig.opening_lanes: [OpeningLane { lane_id, input_id,
+  evidence }]`, omitted when empty, seed the canonical lane journal at tick zero exactly
+  like a host `ObserveLane` (the fixture's corridors are declared the same way).
+  Validation: sorted and unique by lane, a declared lane, a route from the provider's site
+  to the customer's, a non-empty input id outside the `planner:` namespace. Route
+  capacity is four ceilings, expiry the fixture's corridor expiry.
+- **Resize** regenerates the variant's planner (its lane names population-dependent ids);
+  other kinds keep the copied config.
