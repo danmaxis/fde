@@ -47,6 +47,25 @@ async fn daily_life_reset_is_an_explicit_connected_kind_and_rotates_identity() {
     assert_eq!(client.tick(), 1);
 }
 
+#[tokio::test]
+async fn the_planner_daily_life_kind_is_a_reset_choice() {
+    let mut client = Client::spatial_fde15(8).await;
+    client
+        .post(
+            "reset",
+            "daily-life-planner",
+            json!({"seed": 1517, "population": 8, "kind": "daily_life_planner"}),
+        )
+        .await;
+    assert_eq!(
+        client.snapshot["scenario"]["id"],
+        "laboratory-daily-life-planner"
+    );
+    assert_eq!(client.snapshot["tick"], 0);
+    client.step(4).await;
+    assert_eq!(client.tick(), 4);
+}
+
 async fn raw(app: &axum::Router, route: &str, body: Option<Vec<u8>>) -> (StatusCode, Vec<u8>) {
     let mut req = Request::builder()
         .uri(route)

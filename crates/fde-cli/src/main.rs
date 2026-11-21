@@ -31,8 +31,9 @@ Replay targets obey the scenario's validated runtime tick limit (at most 10000).
 Options:
   --population <N>          Positive laboratory population (run only; default 30)
   --spatial                 Host-declared initial logical locations (run only)
-  --laboratory-kind <KIND>  standard|fuel_shortage|fde15|daily_life (run only; default
-                            standard; supports --spatial)
+  --laboratory-kind <KIND>  standard|fuel_shortage|fde15|daily_life|daily_life_planner
+                            (run only; default standard; supports --spatial; the
+                            daily-life kinds imply it)
   --max-people <N>          Optional host population ceiling; no default ceiling
   --max-actors <N>          Optional host automated-actor ceiling
   --profile                 Export noncanonical runtime diagnostics on stdout
@@ -220,9 +221,11 @@ fn parse(args: Vec<OsString>) -> Result<Option<Options>, CliError> {
         Some("fuel_shortage") => LaboratoryKind::FuelShortage,
         Some("fde15") => LaboratoryKind::Fde15,
         Some("daily_life") => LaboratoryKind::DailyLife,
+        Some("daily_life_planner") => LaboratoryKind::DailyLifePlanner,
         _ => {
             return Err(usage(
-                "--laboratory-kind must be standard, fuel_shortage, fde15 or daily_life",
+                "--laboratory-kind must be standard, fuel_shortage, fde15, daily_life or \
+                 daily_life_planner",
             ));
         }
     };
@@ -331,7 +334,11 @@ fn execute(options: Options) -> Result<(), CliError> {
                 population: options.population,
             };
             let seed = u64::from(seed);
-            let scenario = if options.spatial || options.kind == LaboratoryKind::DailyLife {
+            let daily_life = matches!(
+                options.kind,
+                LaboratoryKind::DailyLife | LaboratoryKind::DailyLifePlanner
+            );
+            let scenario = if options.spatial || daily_life {
                 Scenario::laboratory_of_kind(
                     options.kind,
                     seed,

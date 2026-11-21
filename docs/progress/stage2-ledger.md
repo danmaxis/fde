@@ -600,3 +600,26 @@ diagnostic, not a save).
 - **Open:** whether the lane should fund from the market's revenue (needs a declared
   cross-site settlement path, a user/design decision) or the reserve should be lower is
   a scenario-tuning question, not a planner defect. Not changed.
+
+## Wave 3 slice 7a — host selection of the planner daily-life kind (coordinator, 2026-11-21)
+
+Base `ba58e4a`.
+
+- **Contract:** `fde-cli run --laboratory-kind daily_life_planner` and `fde-server
+  --laboratory-kind daily_life_planner` build `LaboratoryKind::DailyLifePlanner`; like
+  `daily_life`, the CLI implies the connected space. Help texts list the kind. The
+  server reset route already accepted `"kind": "daily_life_planner"` (serde wire name).
+- **RED:** `cargo test -p fde-cli --test cli daily_life_planner` failed (help lacked the
+  kind); `cargo test -p fde-server --test runtime_backend the_planner_daily` failed
+  (help lacked the kind). The new reset test
+  `host_controls::the_planner_daily_life_kind_is_a_reset_choice` passed before any change
+  and pins existing behaviour; it is not counted as RED.
+- **GREEN:** full `bash scripts/verify.sh` exit 0, 2,560 passed, 0 failed, 6 ignored;
+  `fde-cli` `cli` 13 passed; `fde-server` `runtime_backend` 17 and
+  `host_controls` 16 passed. Mutation: dropping the implied connected space for the new
+  kind fails the CLI test (the run fell back to the plain FDE-15 builder).
+- **Changed files:** `crates/fde-cli/src/main.rs`, `crates/fde-cli/tests/cli.rs`,
+  `crates/fde-server/src/main.rs`, `crates/fde-server/tests/runtime_backend.rs`,
+  `crates/fde-server/tests/host_controls.rs`.
+- **Known gaps:** the HTTP host-command subset does not admit `ObserveLane` or
+  `SetPlanner`, and the UI has no planner view.

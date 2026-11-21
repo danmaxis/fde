@@ -624,3 +624,36 @@ fn existing_output_is_preserved_and_failed_batch_writes_nothing() {
     );
     assert!(!save.exists());
 }
+
+#[test]
+fn daily_life_planner_kind_runs_pipeline_v2_and_replays() {
+    let help = String::from_utf8(cli(&["--help"]).stdout).unwrap();
+    assert!(help.contains("daily_life_planner"), "{help}");
+    let snapshot = path("daily-planner-snapshot");
+    let log = path("daily-planner-log");
+    // The connected space is implied, as for daily_life.
+    let run = success(&[
+        "run",
+        "--laboratory-kind",
+        "daily_life_planner",
+        "--population",
+        "8",
+        "--ticks",
+        "4",
+        "--save",
+        snapshot.to_str().unwrap(),
+        "--export-input-log",
+        log.to_str().unwrap(),
+    ]);
+    let save: Value = serde_json::from_slice(&fs::read(&snapshot).unwrap()).unwrap();
+    assert_eq!(save["scenario"]["laboratory_kind"], "daily_life_planner");
+    assert_eq!(save["canonical"]["pipeline_version"], 2);
+    assert_eq!(
+        save["scenario"]["config"]["planner"]["lanes"][0]["id"],
+        "food-generator-market"
+    );
+    same(
+        &run,
+        &success(&["replay", "--input-log", log.to_str().unwrap()]),
+    );
+}
