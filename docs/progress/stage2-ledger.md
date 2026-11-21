@@ -569,3 +569,34 @@ Base `619da3f`. Exact contract: Wave 2 plan, slice 6f.
   `docs/plans/2026-11-19-stage2-travel-wave2.md`.
 - **Known gaps:** no CLI/server surface for `SetPlanner` (Wave 3); committed outflow in
   cover; lanes into one customer do not count each other's undispatched commitments.
+
+## Wave 2 — 1,000-tick characterization of the planner variant (coordinator, 2026-11-20)
+
+Base `d3eaea4`. `daily_life_characterization.rs` now runs one ignored 1,000-tick test per
+kind (`DailyLife`, `DailyLifePlanner`), seed 1517, population 30, the October space; the
+planner run also counts planner orders/blocks, the market's lowest food and shipments.
+Command: `CARGO_INCREMENTAL=0 cargo test --release -p fde-runtime --test
+daily_life_characterization -- --ignored --nocapture --test-threads=2`: 2 passed,
+1,625 s (both in parallel). Planner diagnostic archived in
+`docs/handoffs/2026-11-20-daily-life-planner-1000-characterization.json` (a test
+diagnostic, not a save).
+
+- **Plain `DailyLife` reproduces the October baseline:** market account 2 food and
+  credits end 0; stores 95/96 keep 921/960 food; total food 3,060 → 1,881; satiety
+  minimum 0 by tick 600, other minima unchanged; 190 production and 190 maintenance
+  blocks.
+- **`DailyLifePlanner`:** 1 create, 18 dispatches (18 shipments), 10 suspends, 10
+  resumes. Store 95 fell from 921 to 193 food at close (728 more food reached the
+  market); total food 3,060 → 1,153; `PurchaseFood` 1,821 vs 1,119, `Work` 3,835 vs
+  3,133. Satiety stayed at 35 through tick 700 and was 0 by 800 (plain: 26 at 500, 0 by
+  600). Market food first reached 0 at tick 688.
+- **Why it still runs dry:** funding, not stock. 80 planner blocks, all
+  `InsufficientResources`: 63 `customer_funds_unavailable`, 17
+  `wage_reserve_protected`. Store 95 credits fall to 296 (plain run: 322) through its own
+  outgoing payments, below its declared reserve of 500 (half its opening credits), and
+  the market's sales revenue lands in account 2 at site 2, which no same-site transfer
+  can bring to escrow 97 at site 1 (97 ends at 0). The planner neither invents money nor
+  cuts into the reserve, as designed.
+- **Open:** whether the lane should fund from the market's revenue (needs a declared
+  cross-site settlement path, a user/design decision) or the reserve should be lower is
+  a scenario-tuning question, not a planner defect. Not changed.

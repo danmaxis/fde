@@ -252,7 +252,7 @@ Recovery packet §1 consequences and §7 on the real fixture.
 - **Resize** regenerates the variant's planner (its lane names population-dependent ids);
   other kinds keep the copied config.
 
-## Slice 6f — audited planner revisions (done in the commit adding this line)
+## Slice 6f — audited planner revisions (done `d3eaea4`)
 
 Mirrors slice 5a (`SetTravelPolicy`) for the planner configuration.
 
