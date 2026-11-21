@@ -623,3 +623,23 @@ Base `ba58e4a`.
   `crates/fde-server/tests/host_controls.rs`.
 - **Known gaps:** the HTTP host-command subset does not admit `ObserveLane` or
   `SetPlanner`, and the UI has no planner view.
+
+## Wave 3 slice 7b — host lane observations over HTTP (coordinator, 2026-11-21)
+
+Base `80b86bd`.
+
+- **Contract:** `POST /api/v1/simulation/command` admits `observe_lane` (the planner-lane
+  counterpart of the admitted `route` observation); the runtime validates it and applies
+  or rejects it with its audit at the next step. Configuration revisions stay outside the
+  host subset: `set_planner` and `set_travel_policy` are refused like `set_needs`, now
+  pinned by the refused-payload test. Help text lists `observe_lane` and says the planner
+  kind dispatches its declared lane.
+- **RED:** `cargo test -p fde-server --test host_controls` 16 passed, 1 failed:
+  `a_host_lane_observation_reaches_the_planner_journal` got `400 INVALID_CONTROL`.
+- **GREEN:** `host_controls` 17 passed; all `fde-server` tests 121 passed; full `bash
+  scripts/verify.sh` exit 0, 2,561 passed, 0 failed, 6 ignored.
+  Mutation: dropping `ObserveLane` from the admitted match fails the new test.
+- **Changed files:** `crates/fde-server/src/lib.rs`, `crates/fde-server/src/main.rs`,
+  `crates/fde-server/tests/host_controls.rs`.
+- **Decision left to the user:** whether configuration revisions (`SetTravelPolicy`,
+  `SetPlanner`) get an HTTP surface like needs tuning's `/api/v1/simulation/tuning`.

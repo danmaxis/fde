@@ -797,8 +797,10 @@ fn without_nulls(value: &Value) -> Value {
 }
 
 /// The small, explicit subset of runtime commands the laboratory host may issue
-/// over HTTP: resupply, status/justice, host route observations and trip starts,
-/// and remote supply contract creation/dispatch. Geometry and authority are
+/// over HTTP: resupply, status/justice, host route and planner-lane
+/// observations, trip starts, and remote supply contract creation/dispatch.
+/// Configuration revisions (needs, travel policy, planner) are not host
+/// commands here. Geometry and authority are
 /// resolved by the host before enqueue. Anything else, including scheduler-owned
 /// shipment arrival/local settlement, is refused before it reaches the runtime.
 fn host_payload(value: &Value) -> Option<CommandPayload> {
@@ -808,6 +810,7 @@ fn host_payload(value: &Value) -> Option<CommandPayload> {
         "status",
         "justice",
         "route",
+        "observe_lane",
         "start_travel",
         "contract",
     ]
@@ -821,6 +824,7 @@ fn host_payload(value: &Value) -> Option<CommandPayload> {
         | CommandPayload::Status { .. }
         | CommandPayload::Justice { .. }
         | CommandPayload::Route { .. }
+        | CommandPayload::ObserveLane { .. }
         | CommandPayload::StartTravel { .. } => true,
         CommandPayload::Contract { input } => serde_json::to_value(&input.command)
             .ok()

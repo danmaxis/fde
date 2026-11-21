@@ -39,11 +39,13 @@ is provided; enable it only on a trusted Tailnet. No CORS wildcard or repo-root
 static exposure. The runtime schedules needs, actions, maintenance/production,
 local contract periods, shipment arrivals, travel, operations and institutions.
 Remote dispatch stays a host input. POST /api/v1/simulation/command accepts
-inject, status, justice, route, start_travel and contract create_remote or
-dispatch_period: accepted inputs are applied or rejected with runtime audit at
+inject, status, justice, route, observe_lane, start_travel and contract
+create_remote or dispatch_period: accepted inputs are applied or rejected with runtime audit at
 the next step. Revisioned needs tuning uses /api/v1/simulation/tuning.
 Daily life offers local needs services; fde15 keeps deliberate finite fuel/parts
-shortages. Neither kind autonomously dispatches or constructs buildings yet.
+shortages. Neither kind autonomously dispatches or constructs buildings yet;
+daily_life_planner adds the organization planner, which orders and dispatches
+its one declared supply lane from host-observed lane evidence.
 Events in live snapshots are a recent window.
 Ctrl-C / SIGTERM: graceful shutdown, then force-close after 5 seconds if SSE
 clients remain. Runtime cadence errors stop the server and exit unsuccessfully.

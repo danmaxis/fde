@@ -66,6 +66,45 @@ async fn the_planner_daily_life_kind_is_a_reset_choice() {
     assert_eq!(client.tick(), 4);
 }
 
+#[tokio::test]
+async fn a_host_lane_observation_reaches_the_planner_journal() {
+    let mut client = Client::spatial_fde15(8).await;
+    client
+        .post(
+            "reset",
+            "daily-life-planner",
+            json!({"seed": 1517, "population": 8, "kind": "daily_life_planner"}),
+        )
+        .await;
+    let observe = json!({"payload": {"kind": "observe_lane",
+    "lane_id": "food-generator-market",
+    "evidence": {
+        "route": {"locations": [1, 2], "duration": 2, "capacity": 1_000_000,
+            "risk": 0, "maximum_accepted_risk": 0},
+        "claims": [],
+        "availability": "open",
+        "expires_at": 1000
+    }}});
+    client.post("command", "host-lane", observe).await;
+    client.step(1).await;
+    let applied = client.events("command_applied");
+    assert_eq!(applied.len(), 1, "{applied:?}");
+    // An undeclared lane is typed input the runtime rejects with its audit.
+    let unknown = json!({"payload": {"kind": "observe_lane",
+    "lane_id": "no-such-lane",
+    "evidence": {
+        "route": {"locations": [1, 2], "duration": 2, "capacity": 1_000_000,
+            "risk": 0, "maximum_accepted_risk": 0},
+        "claims": [],
+        "availability": "open",
+        "expires_at": 1000
+    }}});
+    client.post("command", "host-lane-unknown", unknown).await;
+    client.step(1).await;
+    assert_eq!(client.events("command_applied").len(), 1);
+    assert_eq!(client.events("command_rejected").len(), 1);
+}
+
 async fn raw(app: &axum::Router, route: &str, body: Option<Vec<u8>>) -> (StatusCode, Vec<u8>) {
     let mut req = Request::builder()
         .uri(route)
@@ -517,6 +556,9 @@ async fn only_the_small_explicit_payload_subset_is_accepted_without_mutation() {
     let disallowed = [
         json!({"kind": "transfer", "from": 1, "to": 2, "resource": 1, "amount": 1}),
         json!({"kind": "set_needs", "revision": 1, "config": {}}),
+        json!({"kind": "set_planner", "revision": 1, "config": {}}),
+        json!({"kind": "set_travel_policy", "revision": 1, "policy": {}}),
+        json!({"kind": "observe_lane", "lane_id": "x", "evidence": {}}),
         json!({"kind": "resume_action", "actor": 1}),
         json!({"kind": "contract", "input": {}}),
         json!({"kind": "route", "observation": {}}),
