@@ -326,6 +326,14 @@ impl LabBackend for RuntimeBackend {
                 "calendar":calendar,
                 "clock":clock,
                 "assumptions":runtime.scenario().assumptions,
+                // Read-only Stage 2 configuration and revision counters, so a
+                // client can build the next audited `set_travel_policy` or
+                // `set_planner` revision. `null` means not declared.
+                "configuration":{
+                    "pipeline_version":runtime.pipeline_version(),
+                    "travel":{"revision":runtime.travel_revision(),"policy":runtime.config().travel},
+                    "planner":{"revision":runtime.planner_revision(),"config":runtime.config().planner},
+                },
                 "population":runtime.world().people().len(),
                 "map":self.laboratory_map.as_ref().map(LabWorld::snapshot_view),
                 "map_authority":if runtime.scenario().laboratory_space.is_some() { "synthetic-logical-locations" } else { "geometry-only" },

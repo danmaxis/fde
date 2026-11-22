@@ -643,3 +643,47 @@ Base `80b86bd`.
   `crates/fde-server/tests/host_controls.rs`.
 - **Decision left to the user:** whether configuration revisions (`SetTravelPolicy`,
   `SetPlanner`) get an HTTP surface like needs tuning's `/api/v1/simulation/tuning`.
+
+## Wave 3 slice 7c — configuration revisions over HTTP (coordinator, 2026-11-22)
+
+Base `2e35850`. User decision (2026-11-22): enable HTTP configuration revisions.
+
+- **Contract:** the command route admits the runtime's own audited `set_travel_policy`
+  and `set_planner` revisions (full typed configuration, strict echo check as for every
+  host payload). The transport decides nothing: the runtime checks the revision number
+  and validates the configuration when it applies the command, and audits applied and
+  rejected revisions alike. Needs revisions keep the named-scalar tuning route; a
+  slider-style metadata catalogue for travel and planner parameters was not built.
+- **Read side:** the live snapshot gains `scenario.configuration` = `{pipeline_version,
+  travel: {revision, policy}, planner: {revision, config}}` (`null` = not declared). It is
+  presentation-only, not canonical state, and additive (the UI parser ignores unknown
+  scenario keys).
+- **RED:** `cargo test -p fde-server --test host_controls`: 2 failed
+  (`configuration_revisions_are_audited_host_commands`,
+  `a_travel_policy_revision_applies_over_http`): `scenario.configuration` absent.
+- **GREEN:** all `fde-server` tests 123 passed; full `bash scripts/verify.sh` exit 0,
+  2,563 passed, 0 failed, 6 ignored. Mutations: dropping the
+  `SetTravelPolicy` arm fails 2 tests, dropping the `SetPlanner` arm fails 1.
+- **Changed files:** `crates/fde-server/src/lib.rs`, `crates/fde-server/src/main.rs`,
+  `crates/fde-server/src/runtime_backend.rs`, `crates/fde-server/tests/host_controls.rs`.
+- **Known gaps:** no UI form for these revisions; no bounds metadata for sliders.
+
+## Funding probe for the planner variant (coordinator, 2026-11-22, no source change)
+
+Temporary ignored probe (removed), release, seed 1517, population 30, the characterization
+space; balances every 50 ticks for the declared reserve (500) and a zero reserve.
+
+- **Market account 2 credits:** 656 at tick 50, 194 at 100, 0 from tick 200 in both runs.
+  Personal wallets rise 669 → 2,314: wages paid exceed food bought, so money accumulates
+  with people, not the market. Market revenue could not fund the lane after tick ~200.
+- **Store 95 credits** fall about 0.68 per tick (its two site-1 workers' wages) in both
+  runs, 974 → ~296; the lane's payment returns to 95 on arrival, so the planner itself does
+  not drain it. With the 500 reserve the first block is tick 684 (`wage_reserve_protected`).
+- **Zero reserve:** 23 deliveries instead of 18; store food 0 by tick 900 (its own site-1
+  buyers lose their food); first block tick 760 (`unfunded_period`); market food 0 and
+  satiety minimum 0 about 100 ticks later than with the reserve (0 by 900 vs 800).
+- **Stuck hold (planner gap):** from tick ~700 both runs keep 26 food reserved at the store
+  and 26 credits reserved in escrow 97 to the end: a live commitment whose dispatch is
+  blocked keeps its period hold instead of being suspended, so that stock is neither cover
+  nor available to site-1 buyers.
+- **Court store 96** keeps 960 food untouched (no lane); the `court-market` corridor exists.

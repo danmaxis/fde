@@ -6,7 +6,7 @@ use axum::{
     http::{Request, StatusCode},
 };
 use fde_environment::laboratory::LabWorld;
-use fde_runtime::{LaboratoryKind, LaboratoryOptions, Scenario};
+use fde_runtime::{LaboratoryKind, LaboratoryOptions, Scenario, TravelPolicy};
 use fde_server::{RuntimeBackend, ServerConfig, build_app};
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -103,6 +103,83 @@ async fn a_host_lane_observation_reaches_the_planner_journal() {
     client.step(1).await;
     assert_eq!(client.events("command_applied").len(), 1);
     assert_eq!(client.events("command_rejected").len(), 1);
+}
+
+#[tokio::test]
+async fn configuration_revisions_are_audited_host_commands() {
+    let mut client = Client::spatial_fde15(8).await;
+    client
+        .post(
+            "reset",
+            "daily-life-planner",
+            json!({"seed": 1517, "population": 8, "kind": "daily_life_planner"}),
+        )
+        .await;
+    // The snapshot shows what a client needs to build the next revision.
+    let configuration = client.snapshot["scenario"]["configuration"].clone();
+    assert_eq!(configuration["pipeline_version"], 2);
+    assert_eq!(configuration["travel"]["revision"], 0);
+    assert_eq!(configuration["travel"]["policy"], Value::Null);
+    assert_eq!(configuration["planner"]["revision"], 0);
+    let mut planner = configuration["planner"]["config"].clone();
+    assert_eq!(planner["lanes"][0]["id"], "food-generator-market");
+    let burn = planner["lanes"][0]["burn_per_period"].as_i64().unwrap();
+    planner["lanes"][0]["burn_per_period"] = json!(burn * 2);
+    let revise = json!({"payload": {"kind": "set_planner", "revision": 1, "config": planner}});
+    client.post("command", "planner-1", revise.clone()).await;
+    client.step(1).await;
+    assert_eq!(client.events("command_applied").len(), 1);
+    let configuration = &client.snapshot["scenario"]["configuration"];
+    assert_eq!(configuration["planner"]["revision"], 1);
+    assert_eq!(
+        configuration["planner"]["config"]["lanes"][0]["burn_per_period"],
+        json!(burn * 2)
+    );
+    // The runtime, not the transport, decides: a stale revision and a travel
+    // policy for a run that declared none are audited rejections.
+    client.post("command", "planner-1-again", revise).await;
+    let travel = json!({"payload": {"kind": "set_travel_policy", "revision": 1, "policy": {
+        "version": 1, "urgency_threshold": 30, "recovery_target": 60,
+        "destination_cooldown_ticks": 4, "emergency_threshold": 10,
+        "emergency_override": true
+    }}});
+    client.post("command", "travel-1", travel).await;
+    client.step(1).await;
+    assert_eq!(client.events("command_applied").len(), 1);
+    assert_eq!(client.events("command_rejected").len(), 2);
+    assert_eq!(
+        client.snapshot["scenario"]["configuration"]["travel"]["revision"],
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_travel_policy_revision_applies_over_http() {
+    let plain = Client::fde15(6).await;
+    let configuration = &plain.snapshot["scenario"]["configuration"];
+    assert_eq!(configuration["pipeline_version"], 1);
+    assert_eq!(configuration["planner"]["config"], Value::Null);
+    let mut scenario = Scenario::laboratory(SEED).unwrap();
+    scenario.config.travel = Some(TravelPolicy::default());
+    let mut client = Client::new(RuntimeBackend::new(scenario).unwrap()).await;
+    let configuration = client.snapshot["scenario"]["configuration"].clone();
+    assert_eq!(configuration["pipeline_version"], 2);
+    assert_eq!(configuration["travel"]["revision"], 0);
+    let mut policy = configuration["travel"]["policy"].clone();
+    assert_eq!(policy["destination_cooldown_ticks"], 4);
+    policy["destination_cooldown_ticks"] = json!(6);
+    client
+        .post(
+            "command",
+            "travel-1",
+            json!({"payload": {"kind": "set_travel_policy", "revision": 1, "policy": policy}}),
+        )
+        .await;
+    client.step(1).await;
+    assert_eq!(client.events("command_applied").len(), 1);
+    let travel = &client.snapshot["scenario"]["configuration"]["travel"];
+    assert_eq!(travel["revision"], 1);
+    assert_eq!(travel["policy"]["destination_cooldown_ticks"], 6);
 }
 
 async fn raw(app: &axum::Router, route: &str, body: Option<Vec<u8>>) -> (StatusCode, Vec<u8>) {
@@ -556,8 +633,6 @@ async fn only_the_small_explicit_payload_subset_is_accepted_without_mutation() {
     let disallowed = [
         json!({"kind": "transfer", "from": 1, "to": 2, "resource": 1, "amount": 1}),
         json!({"kind": "set_needs", "revision": 1, "config": {}}),
-        json!({"kind": "set_planner", "revision": 1, "config": {}}),
-        json!({"kind": "set_travel_policy", "revision": 1, "policy": {}}),
         json!({"kind": "observe_lane", "lane_id": "x", "evidence": {}}),
         json!({"kind": "resume_action", "actor": 1}),
         json!({"kind": "contract", "input": {}}),
