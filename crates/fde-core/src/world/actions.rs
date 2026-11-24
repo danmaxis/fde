@@ -335,6 +335,60 @@ impl World {
         })
     }
 
+    /// Audited repricing of one action template (Stage 2 slice 8a). Only the
+    /// cost and payout amounts change, positionally; resources, payers and
+    /// every binding stay as they are. Like `rebind_actor_account` it is open
+    /// after receipts exist, and also while actions are pending: the change
+    /// is a rules revision, so a pending action and every earlier receipt
+    /// keep validating against the snapshot they were agreed under. Why a
+    /// price moves is the caller's policy. Equal amounts are a no-op
+    /// returning `false`.
+    pub fn reprice_action(
+        &mut self,
+        action_id: u64,
+        costs: &[Quantity],
+        payouts: &[Quantity],
+    ) -> Result<bool, WorldError> {
+        let template = self
+            .template(action_id)
+            .map_err(|_| WorldError::InvalidBinding)?;
+        if template.costs.len() != costs.len()
+            || template.payouts.len() != payouts.len()
+            || costs.iter().chain(payouts).any(|q| *q == Quantity::ZERO)
+        {
+            return Err(WorldError::InvalidBinding);
+        }
+        if template.costs.iter().map(|cost| &cost.amount).eq(costs)
+            && template.payouts.iter().map(|pay| &pay.amount).eq(payouts)
+        {
+            return Ok(false);
+        }
+        self.transaction(|candidate| {
+            let template = candidate
+                .actions
+                .templates
+                .iter_mut()
+                .find(|template| template.action_id == action_id)
+                .ok_or(WorldError::InvalidBinding)?;
+            for (cost, amount) in template.costs.iter_mut().zip(costs) {
+                cost.amount = *amount;
+            }
+            for (payout, amount) in template.payouts.iter_mut().zip(payouts) {
+                payout.amount = *amount;
+            }
+            candidate
+                .actions
+                .validate()
+                .map_err(|_| WorldError::InvalidBinding)?;
+            candidate.rules_revision = candidate
+                .rules_revision
+                .checked_add(1)
+                .ok_or(WorldError::Overflow)?;
+            candidate.capture_rules_snapshot()?;
+            Ok(true)
+        })
+    }
+
     pub fn bind_action(&mut self, binding: ActionBinding) -> Result<(), WorldError> {
         self.configuration_open()?;
         self.transaction(|candidate| {

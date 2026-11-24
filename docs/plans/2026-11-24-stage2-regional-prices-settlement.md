@@ -1,0 +1,126 @@
+# Stage 2 — regional prices, cross-site settlement and configuration editing
+
+Follows `docs/plans/2026-11-19-stage2-travel-wave2.md`. Motivation: the 1,000-tick
+`daily_life_planner` runs (ledger, 2026-11-20 to 2026-11-24) starve at the market because
+wages paid exceed food bought, money accumulates in personal wallets, and the market's
+revenue at site 2 cannot reach the supplier escrow at site 1.
+
+Design sources: doc 05 §6 ("preços iniciais podem ser fixos por região com ajuste
+determinístico por escassez relativa"), §7 (no instant inter-region availability), §10
+("preços regionais e escassez" as metrics), acceptance item E06 (deterministic scarcity
+pricing, PARTIAL). Out of scope by doc 05 §12 and the financing addendum: money issuance,
+bank credit, multiple currencies. Credits are never created by a price change.
+
+## User decisions (2026-11-24)
+
+7. **Regional price rule: stepped scarcity bands.** Each declared market's price is
+   recomputed on a cadence from that market's cover and moves between a few declared
+   multipliers. All thresholds and multipliers are versioned, audited configuration.
+8. **Cross-site settlement: credits ride the corridor.** Organization money crosses sites
+   only as a real shipment of credits over an observed route (travel time, conservation,
+   loss and blocking as for any cargo). No instant transfer, no change to the
+   escrow-at-origin rule of remote contracts.
+9. **Wages follow prices.** A market's wage uses the same multiplier as its price.
+   Coordinator note: the wage and the price of one site then move together, so this does
+   not by itself return wallet money to the market; the characterization must report it.
+10. **Configuration editing: a full form** for travel policy and planner revisions (and the
+    price configuration once it exists), backed by server-side bounds metadata.
+11. **Arrears write-off / cancel-and-reorder: decided after funding** is characterized.
+
+## Versions
+
+Pipeline v2 stays "Stage 2 phases, per-phase opt-in" (decision 4): declaring a price
+configuration selects v2 and runs the price phase only. A scenario without one keeps its
+exact bytes. `PriceConfig.version = 1`. Core `World` schema is unchanged: repricing reuses
+`rules_revision` and `RulesSnapshot`.
+
+## Slice 8a — core: audited action repricing
+
+`World::reprice_action(action_id, costs: &[Quantity], payouts: &[Quantity]) ->
+Result<bool, WorldError>` in `crates/fde-core/src/world/actions.rs`, modelled on
+`rebind_actor_account`.
+
+- It replaces only the `amount` of each `ActionCost` and `PaymentFlow` of one existing
+  template, positionally. Resources, payers, relief, duration and every other field are
+  untouched. Bindings are untouched (a provision keeps its quantity).
+- Refused without change: unknown action (`InvalidBinding`); a slice whose length differs
+  from the template's costs or payouts, a zero amount, or an amount the resource's
+  precision or transfer rule refuses (`InvalidBinding`, by the existing binding
+  validation).
+- Open after receipts exist and while actions are pending: a pending action and every
+  receipt keep validating against the snapshot of the revision they were agreed under, so
+  an action started at the old price settles at the old price.
+- A change bumps `rules_revision` and captures one `RulesSnapshot` (the audit entry) and
+  returns `true`. Equal amounts are a no-op returning `false` with no revision.
+- Core decides nothing about *why* a price moves; the runtime owns that policy.
+
+Tests (`crates/fde-core/tests/action_repricing.rs`): a purchase after a reprice pays the
+new price and the seller receives it; an action pending across a reprice settles at its
+agreed price and the world still validates; invalid requests change nothing; an equal
+reprice adds no revision; save/load round-trips and totals are conserved.
+
+## Slice 8b — runtime: price configuration and the price phase
+
+Runtime-owned (`crates/fde-runtime/src/prices.rs`); core validates each repricing.
+
+```text
+PriceConfig { version: 1, period_ticks, markets: Vec<Market> }
+Market { id, stock: AccountId, resource: ResourceId, burn_per_period: Quantity,
+         buy_action: u64, base_price: Quantity,
+         work_action: Option<u64>, base_wage: Option<Quantity>,
+         bands: Vec<Band> }
+Band { below_periods: u32, multiplier_percent: u32 }
+```
+
+- **Validation (InvalidConfig):** `version == 1`; `1 <= period_ticks <= 64`; 1 to 64
+  markets, sorted and unique by `id` (`[a-z0-9_-]{1,32}`); the stock account exists and has
+  a location; the resource exists; `burn_per_period > 0`; the buy action's template has
+  exactly one cost and its amount equals `base_price > 0` when the run is built; `work_action` and
+  `base_wage` are both present or both absent, and the work action's template has exactly
+  one payout equal to `base_wage > 0`; no action id is named twice across the config; 1 to 8
+  bands with `below_periods` in `1..=64` strictly rising and `multiplier_percent` in
+  `101..=1000` strictly falling (less cover, higher price). At or above the last band the
+  multiplier is 100.
+- **Pipeline:** declaring `prices` selects pipeline v2 (decision 4) and runs only the
+  price phase, after the planner and before the actors' decisions and needs, on each tick
+  `t > 0` with `t % period_ticks == 0`, markets in ascending id.
+- **Rule (`runtime.prices.v1`):** `available` is the stock account's available balance of
+  the resource (reserved and in-transit stock is not on the shelf). The band is the first
+  whose `available < burn_per_period × below_periods` in checked `i128`; none → 100 %.
+  The price is `ceil(base × multiplier / 100)` to the scaled unit, for the buy action's
+  cost and, with decision 9, the work action's payout. When the multiplier differs from
+  the journal's, the runtime calls `World::reprice_action` and records the new multiplier.
+- **Canonical:** `prices: { market id → multiplier_percent }`, an entry only while the
+  multiplier is not 100, omitted while empty, so runs without a price change keep their
+  bytes.
+- **Events:** one `price_changed` (Applied) per change with market, available, burn, band,
+  multiplier, price and wage before and after; `price_blocked` when the arithmetic
+  overflows or core refuses (the market keeps its price). No event when nothing changes.
+- **Budget:** one `prices` phase after `planner` with at most one event per market.
+- **Not in 8b:** an audited `SetPrices` revision (slice 8d, with the editing form), the
+  server snapshot field, and any laboratory kind that declares prices (slice 8c).
+
+## Slice 8c — regional laboratory kind and characterization
+
+A planner-and-prices daily-life kind with per-site templates and the 1,000-tick
+characterization against the two existing kinds.
+
+## Slice 9 — planner remittance (decision 8)
+
+Contract to be fixed before the slice starts. Outline: a lane may declare a remittance
+source (a customer-owned account at the customer's site, a balance to keep there) and the
+host observes the return route; when the funder is short the planner dispatches credits
+from the source to the funder by `World::apply_logistics`, counted once, audited as
+`planner_order` verb `remit`. Arrears handling (decision 11) is revisited after its
+characterization.
+
+## Slice 10 — configuration metadata and the editing form (decision 10)
+
+- **10a (server):** a runtime-derived descriptor of every revisable scalar of
+  `TravelPolicy`, `PlannerConfig` (and `PriceConfig`) with type, bounds, default and the
+  relational rules, exposed in the snapshot beside `scenario.configuration`; bounds pinned
+  to the validation code by tests. Fix the stale "six kinds" text in
+  `docs/g07-live-protocol.md`.
+- **10b (UI, worker):** typed `scenario.configuration`, `set_travel_policy`/`set_planner`
+  host payloads, a draft-and-diff form that queues revision N+1 and reports
+  applied/rejected from audit events. The browser hard-codes no range.

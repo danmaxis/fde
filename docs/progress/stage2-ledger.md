@@ -724,3 +724,28 @@ Base `cbcf1c4`. Closes the stuck hold from the funding probe. Contract: slice 6g
 
 The unmerged, unpushed branch `Danilo/data-position-reconstruct` (`f918c8e`) became the
 local annotated tag `archive/data-position-reconstruct` and the branch was deleted.
+
+## User decisions and slice 8a — audited action repricing (coordinator, 2026-11-24)
+
+Base `3be5f34`. User decisions 7 to 11 (stepped scarcity bands; credits ride the corridor;
+wages follow prices; a full configuration editing form; arrears handling decided after
+funding) and the slice contracts are in
+`docs/plans/2026-11-24-stage2-regional-prices-settlement.md`.
+
+- **Contract:** `World::reprice_action(action_id, costs, payouts) -> Result<bool,
+  WorldError>` replaces only the cost and payout amounts of one template as an audited
+  rules revision; open after receipts and while actions are pending; equal amounts are a
+  no-op (`false`); invalid requests are `InvalidBinding` without change.
+- **RED:** `cargo test -p fde-core --test action_repricing` failed to compile with 5 ×
+  `E0599 no method named reprice_action`.
+- **GREEN:** the same command, 4 passed; full `bash scripts/verify.sh` exit 0, 2,574
+  passed, 0 failed, 6 ignored.
+- **Mutation checks:** dropping the revision and snapshot fails 2 tests; dropping the
+  no-op check fails 1. Dropping the early zero check survives: the transaction's
+  validation refuses a zero amount with the same error, so the early check is defence in
+  depth.
+- **Changed files:** `crates/fde-core/src/world/actions.rs`,
+  `crates/fde-core/tests/action_repricing.rs` (new).
+- **Next:** slice 8b (runtime `PriceConfig` and the price phase), contract fixed in the
+  plan, not started. Then 8c (regional laboratory kind and characterization), 9 (planner
+  remittance), 10 (configuration metadata and the editing form).
