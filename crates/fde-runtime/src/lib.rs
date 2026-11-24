@@ -37,6 +37,7 @@ mod justice;
 mod maintenance;
 mod operations;
 mod planner;
+mod prices;
 mod scenario;
 mod travel;
 pub mod tuning;
@@ -52,6 +53,10 @@ pub use operations::{OperationCommand, OperationInput};
 pub use planner::{
     LaneFunding, LaneTier, MAX_PLANNER_COOLDOWN, MAX_PLANNER_ORDERS, MAX_PLANNER_PERIOD,
     OpeningLane, PLANNER_VERSION, PlannerConfig, SupplyLane,
+};
+pub use prices::{
+    BASE_MULTIPLIER, Band, MAX_BAND_PERIODS, MAX_PRICE_BANDS, MAX_PRICE_MARKETS,
+    MAX_PRICE_MULTIPLIER, MAX_PRICE_PERIOD, Market, PRICES_VERSION, PriceConfig,
 };
 pub use scenario::{LaboratoryKind, LaboratoryOptions, LaboratorySpace, Scenario};
 pub use travel::{MAX_DESTINATION_COOLDOWN, TRAVEL_POLICY_VERSION, TravelPolicy, TravelWallet};
@@ -152,6 +157,9 @@ pub struct RuntimeConfig {
     /// Pipeline v2: the organization planner. Omitted when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub planner: Option<PlannerConfig>,
+    /// Pipeline v2: regional prices. Omitted when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prices: Option<PriceConfig>,
 }
 
 /// One recurring abstract-producer run, due at `first_tick + k * every`. Each
@@ -201,7 +209,7 @@ impl RuntimeConfig {
     /// The pipeline this configuration runs under, fixed for the whole run.
     fn pipeline_version(&self) -> u32 {
         // Pipeline v2 is the Stage 2 phases; each runs only when declared.
-        if self.travel.is_some() || self.planner.is_some() {
+        if self.travel.is_some() || self.planner.is_some() || self.prices.is_some() {
             TRAVEL_PIPELINE_VERSION
         } else {
             PIPELINE_VERSION
@@ -216,6 +224,10 @@ impl RuntimeConfig {
                 .planner
                 .as_ref()
                 .is_some_and(|planner| !planner.is_valid(world))
+            || self
+                .prices
+                .as_ref()
+                .is_some_and(|prices| !prices.is_valid(world))
             || self.actors.windows(2).any(|pair| pair[0] >= pair[1])
             || self
                 .actors
@@ -531,6 +543,9 @@ struct Canonical {
     /// Pipeline v2: the planner's lane observations and commitments.
     #[serde(default, skip_serializing_if = "planner::PlannerState::is_empty")]
     planner: planner::PlannerState,
+    /// Pipeline v2: each market's price multiplier while not the base.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    prices: prices::PriceState,
     /// The runtime event that dispatched each pending contract shipment. Omitted
     /// when empty so scenarios without contracts keep their exact wire form.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -665,6 +680,7 @@ impl Runtime {
                 travel_decided_at: BTreeMap::new(),
                 travel_episodes: BTreeMap::new(),
                 planner: planner::PlannerState::opening(scenario.config.planner.as_ref()),
+                prices: prices::PriceState::new(),
                 shipment_causes: BTreeMap::new(),
                 justice_pending: BTreeMap::new(),
                 operation_pending: BTreeMap::new(),
@@ -1150,6 +1166,13 @@ impl Runtime {
             let start = self.profiler.start();
             let examined = planner::run(&mut candidate, next)?;
             self.profiler.finish("planner", next.get(), start, examined);
+        }
+        if candidate.pipeline_version == TRAVEL_PIPELINE_VERSION
+            && candidate.config.prices.is_some()
+        {
+            let start = self.profiler.start();
+            let examined = prices::run(&mut candidate, next)?;
+            self.profiler.finish("prices", next.get(), start, examined);
         }
 
         let actors = candidate.config.actors.clone();
@@ -2467,6 +2490,9 @@ fn hash(
     }
     if canonical.planner_revision != 0 {
         field!("planner_revision", canonical.planner_revision);
+    }
+    if !canonical.prices.is_empty() {
+        field!("prices", &canonical.prices);
     }
     field!("scenario", scenario);
     field!("schema_version", canonical.schema_version);

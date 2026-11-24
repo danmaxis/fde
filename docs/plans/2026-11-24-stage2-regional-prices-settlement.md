@@ -102,8 +102,21 @@ Band { below_periods: u32, multiplier_percent: u32 }
 
 ## Slice 8c — regional laboratory kind and characterization
 
-A planner-and-prices daily-life kind with per-site templates and the 1,000-tick
-characterization against the two existing kinds.
+`LaboratoryKind::DailyLifeRegional` (wire `daily_life_regional`): the planner variant
+plus a price configuration. `daily_life` and `daily_life_planner` keep their exact bytes.
+
+- **Per-site templates.** A template is global to its action id, so the regional kind
+  appends buy/work templates for the two other sites: generator buy 9 and work 10, court
+  buy 11 and work 12 (same terms as actions 2 and 3). A person is bound to the pair of
+  their home site; the market site keeps 2 and 3.
+- **Markets** (ids `court`, `generator`, `market`): the site's store account, food,
+  `burn_per_period = residents × 0.4 food` (the planner's declared estimate), base price
+  and base wage 1 credit, bands `below 4 periods → 300 %`, `below 16 → 200 %`,
+  `below 48 → 150 %`, `period_ticks = 4`. A site without residents declares no market.
+- **Hosts:** `--laboratory-kind daily_life_regional` on the CLI and the server, and the
+  reset route's `"kind"`.
+- **Characterization:** the ignored 1,000-tick test gains the regional kind and counts
+  `price_changed` events per market and the closing multipliers.
 
 ## Slice 9 — planner remittance (decision 8)
 

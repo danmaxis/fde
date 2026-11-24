@@ -837,6 +837,7 @@ impl Scenario {
             travel: None,
             travel_wallets: vec![],
             planner: None,
+            prices: None,
         };
         let assumptions = if fuel_shortage {
             vec![
@@ -1639,6 +1640,7 @@ impl Scenario {
             travel: None,
             travel_wallets: vec![],
             planner: None,
+            prices: None,
         };
         // The connected form keeps the full automated cast. A person's bound
         // wallet is a single physical store and does not travel with them, so a

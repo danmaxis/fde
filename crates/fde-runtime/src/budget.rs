@@ -58,6 +58,8 @@ pub struct BudgetInputs {
     pub travel_actors: usize,
     /// Supply lanes the pipeline v2 planner examines (zero without a planner).
     pub planner_lanes: usize,
+    /// Markets the pipeline v2 price phase examines (zero without prices).
+    pub price_markets: usize,
 }
 
 impl BudgetInputs {
@@ -78,6 +80,7 @@ impl BudgetInputs {
                 0
             },
             planner_lanes: config.planner.as_ref().map_or(0, |p| p.lanes.len()),
+            price_markets: config.prices.as_ref().map_or(0, |p| p.markets.len()),
         }
     }
 }
@@ -165,6 +168,12 @@ impl TickBudget {
             let lanes = n(i.planner_lanes)?;
             let events = add(lanes, 1)?;
             phases.insert(2, phase("planner", events, lanes));
+        }
+        // Pipeline v2 prices, after the planner: at most one event per market.
+        if i.price_markets > 0 {
+            let markets = n(i.price_markets)?;
+            let at = if i.planner_lanes > 0 { 3 } else { 2 };
+            phases.insert(at, phase("prices", markets, markets));
         }
         let sum = |pick: fn(&PhaseBound) -> u64| {
             phases.iter().try_fold(0_u64, |acc, p| add(acc, pick(p)))

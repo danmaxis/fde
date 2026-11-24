@@ -749,3 +749,32 @@ funding) and the slice contracts are in
 - **Next:** slice 8b (runtime `PriceConfig` and the price phase), contract fixed in the
   plan, not started. Then 8c (regional laboratory kind and characterization), 9 (planner
   remittance), 10 (configuration metadata and the editing form).
+
+## Slice 8b — runtime price configuration and the price phase (coordinator, 2026-11-24)
+
+Base `2e1d90e`. Contract: slice 8b in
+`docs/plans/2026-11-24-stage2-regional-prices-settlement.md`.
+
+- **Contract:** `RuntimeConfig.prices: Option<PriceConfig>` selects pipeline v2 and runs
+  one `prices` phase after the planner. Each period a market's available shelf stock
+  against `burn × below_periods` picks a stepped band; a changed multiplier reprices the
+  buy action and, with decision 9, the work action through `World::reprice_action`.
+  Canonical `prices` holds only non-base multipliers; `price_changed` / `price_blocked`
+  events under rule `runtime.prices.v1`. Validation accepts a template amount equal to the
+  base at any of the market's multipliers, so a saved, already repriced run still
+  validates.
+- **RED:** with the source stashed, `cargo test -p fde-runtime --test regional_prices`
+  failed to compile (`E0432` unresolved `Band`, `Market`, `PriceConfig`; 3 × `E0609 no
+  field prices`). The tests were written before the implementation.
+- **GREEN:** `regional_prices` 6 passed; full `bash scripts/verify.sh` exit 0, 2,580
+  passed, 0 failed, 6 ignored (a first run failed clippy `type_complexity` in the new
+  test, fixed with a type alias).
+- **Mutation checks:** a non-strict band threshold, keeping a base-multiplier journal entry
+  and a wage that does not follow each fail
+  `the_price_and_the_wage_step_with_the_shelf_cover`.
+- **Changed files:** `crates/fde-runtime/src/prices.rs` (new), `src/lib.rs`,
+  `src/budget.rs`, `src/scenario.rs`, `tests/regional_prices.rs` (new),
+  `tests/budget_preflight.rs` (new `price_markets: 0` input field).
+- **Known gaps:** no laboratory kind declares prices yet (8c); no `SetPrices` revision, no
+  server snapshot field and no UI (8d, 10); bands have no hysteresis, so a shelf hovering
+  at a threshold can reprice every period.
