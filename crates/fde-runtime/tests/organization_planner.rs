@@ -1108,6 +1108,148 @@ fn funding_covers_the_arrears_after_a_resume() {
     assert!(blocked(&runtime).is_empty());
 }
 
+/// A live commitment whose due dispatch cannot be paid is suspended with the
+/// funding reason, so its one-period holds return to the provider and the
+/// escrow instead of staying reserved while the debt grows.
+#[test]
+fn an_unfunded_due_dispatch_suspends_and_releases_its_holds() {
+    let mut f = fixture(Setup {
+        escrow_credits: 0,
+        funder_credits: 15,
+        ..Setup::default()
+    });
+    fund_from(&mut f.scenario, f.funder, 0);
+    let mut runtime = Runtime::new(f.scenario.clone()).unwrap();
+    observe(&mut runtime, "lane-1", LANE, evidence(1));
+    runtime.step_n(4).unwrap();
+    assert_eq!(buckets(&runtime, f.provider, FOOD), [q(950), q(50), q(0)]);
+    assert_eq!(buckets(&runtime, f.escrow, CREDITS), [q(0), q(10), q(0)]);
+    // The lane closes over the first due period and reopens before the next.
+    let mut closed = evidence(1);
+    closed.availability = RouteAvailability::TemporarilyUnavailable;
+    observe(&mut runtime, "lane-2", LANE, closed);
+    runtime.step_n(4).unwrap();
+    observe(&mut runtime, "lane-3", LANE, evidence(1));
+    runtime.step_n(4).unwrap();
+    // Two periods are due at tick 12: 20 credits against the held 10 and a
+    // funder with 5.
+    assert_eq!(
+        verbs(&runtime),
+        vec![(4, "create".to_owned()), (12, "suspend".to_owned())]
+    );
+    assert_eq!(
+        decision(&runtime, 12)["cause"],
+        "planner:customer_funds_unavailable"
+    );
+    assert_eq!(buckets(&runtime, f.provider, FOOD), [q(1_000), q(0), q(0)]);
+    assert_eq!(buckets(&runtime, f.escrow, CREDITS), [q(10), q(0), q(0)]);
+    assert_eq!(buckets(&runtime, f.funder, CREDITS), [q(5), q(0), q(0)]);
+    let contract = runtime.world().economy().contracts.values().next().unwrap();
+    assert!(contract.suspended && !contract.active && !contract.failed);
+    assert_eq!(contract.arrears, 2, "both due periods stay owed");
+    // The resume owes three periods and is refused before any core call.
+    runtime.step_n(4).unwrap();
+    assert_eq!(
+        blocked(&runtime),
+        vec![
+            (8, "lane_temporarily_unavailable".to_owned()),
+            (16, "customer_funds_unavailable".to_owned()),
+        ]
+    );
+    assert_eq!(buckets(&runtime, f.provider, FOOD), [q(1_000), q(0), q(0)]);
+    assert_eq!(buckets(&runtime, f.escrow, CREDITS), [q(10), q(0), q(0)]);
+    assert_eq!(total(runtime.world(), FOOD), q(1_000));
+    assert_eq!(total(runtime.world(), CREDITS), q(15));
+    let restored = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(
+        restored.state_hash().unwrap(),
+        runtime.state_hash().unwrap()
+    );
+}
+
+/// A suspended commitment resumes only when the periods its first dispatch
+/// will carry (one plus the arrears) can be paid; otherwise it would reserve
+/// a period it cannot ship.
+#[test]
+fn a_resume_waits_until_its_arrears_can_be_paid() {
+    let mut f = fixture(Setup {
+        escrow_credits: 0,
+        funder_credits: 50,
+        ..Setup::default()
+    });
+    fund_from(&mut f.scenario, f.funder, 0);
+    let mut runtime = Runtime::new(f.scenario.clone()).unwrap();
+    observe(&mut runtime, "lane-1", LANE, evidence(1));
+    runtime.step_n(24).unwrap();
+    submit(
+        &mut runtime,
+        "sold",
+        CommandPayload::Transfer {
+            from: f.customer,
+            to: f.pantry,
+            resource: FOOD,
+            amount: q(200),
+        },
+    );
+    runtime.step_n(8).unwrap();
+    assert_eq!(verbs(&runtime).last().unwrap(), &(24, "suspend".to_owned()));
+    // Tick 28 owes the arrear and the next period: 20 against a funder with 10.
+    assert_eq!(
+        blocked(&runtime),
+        vec![
+            (28, "customer_funds_unavailable".to_owned()),
+            (32, "customer_funds_unavailable".to_owned()),
+        ]
+    );
+    assert_eq!(buckets(&runtime, f.provider, FOOD), [q(800), q(0), q(0)]);
+    assert_eq!(buckets(&runtime, f.escrow, CREDITS), [q(0); 3]);
+    assert_eq!(buckets(&runtime, f.funder, CREDITS), [q(10), q(0), q(0)]);
+}
+
+/// A due dispatch the provider can no longer stock is suspended with the
+/// stock reason before any core call, releasing both holds.
+#[test]
+fn an_unstocked_due_dispatch_suspends_and_releases_its_holds() {
+    let (mut runtime, f) = started(Setup::default(), 1);
+    runtime.step_n(23).unwrap();
+    submit(
+        &mut runtime,
+        "sold",
+        CommandPayload::Transfer {
+            from: f.customer,
+            to: f.pantry,
+            resource: FOOD,
+            amount: q(200),
+        },
+    );
+    runtime.step_n(4).unwrap();
+    assert_eq!(verbs(&runtime).last().unwrap(), &(28, "resume".to_owned()));
+    assert_eq!(buckets(&runtime, f.provider, FOOD), [q(750), q(50), q(0)]);
+    // The farm moves its stock away: 80 left against the 100 owed at tick 32.
+    submit(
+        &mut runtime,
+        "moved",
+        CommandPayload::Transfer {
+            from: f.provider,
+            to: f.till,
+            resource: FOOD,
+            amount: q(720),
+        },
+    );
+    runtime.step_n(4).unwrap();
+    assert_eq!(outcome(&runtime, "moved").0, CommandStatus::Applied);
+    assert_eq!(verbs(&runtime).last().unwrap(), &(32, "suspend".to_owned()));
+    assert_eq!(
+        decision(&runtime, 32)["cause"],
+        "planner:provider_stock_unavailable"
+    );
+    assert!(blocked(&runtime).is_empty());
+    assert_eq!(buckets(&runtime, f.provider, FOOD), [q(80), q(0), q(0)]);
+    assert_eq!(buckets(&runtime, f.escrow, CREDITS)[1], q(0));
+    let contract = runtime.world().economy().contracts.values().next().unwrap();
+    assert!(contract.suspended && !contract.failed);
+}
+
 /// Recovery packet test 11: a blocked lane is skipped until its cooldown
 /// ends, then retried exactly once.
 #[test]

@@ -687,3 +687,40 @@ space; balances every 50 ticks for the declared reserve (500) and a zero reserve
   blocked keeps its period hold instead of being suspended, so that stock is neither cover
   nor available to site-1 buyers.
 - **Court store 96** keeps 960 food untouched (no lane); the `court-market` corridor exists.
+
+## Wave 2 slice 6g — unpayable due periods release their holds (coordinator, 2026-11-24)
+
+Base `cbcf1c4`. Closes the stuck hold from the funding probe. Contract: slice 6g in
+`docs/plans/2026-11-19-stage2-travel-wave2.md`.
+
+- **Contract:** a due dispatch that cannot be stocked or paid for `due periods + arrears`
+  suspends the commitment with cause `planner:<reason>` (applied `planner_order`, verb
+  `suspend`, `cause` field); core keeps the periods as arrears and releases both holds. A
+  suspended commitment resumes only when `1 + arrears` periods can be stocked and paid.
+  Lane-evidence blocks keep their holds, as before.
+- **RED:** `cargo test -p fde-runtime --test organization_planner`: 37 passed, 3 failed
+  (`an_unfunded_due_dispatch_suspends_and_releases_its_holds`: no suspend at tick 12;
+  `a_resume_waits_until_its_arrears_can_be_paid`: resumed at 28;
+  `an_unstocked_due_dispatch_suspends_and_releases_its_holds`: no suspend at 32).
+- **GREEN:** `organization_planner` 40 passed; full `bash scripts/verify.sh` exit 0, 2,566
+  passed, 0 failed, 6 ignored (after `cargo clean --profile dev`: the projects disk
+  `/dev/vdb1` was full, 107 GiB in `target/debug`). No mutation run this round.
+- **1,000-tick characterization** (same command, 2 passed, 1,562 s; planner diagnostic in
+  `docs/handoffs/2026-11-24-daily-life-planner-1000-characterization.json`): plain
+  `DailyLife` unchanged. `DailyLifePlanner`: the tenth resume no longer happens (9 resumes,
+  10 suspends, 18 dispatches), so nothing stays reserved at the close: store 95 has 219
+  food and 322 credits available (was 193 and 296 with 26 of each held), escrow 97 is 0.
+  All 81 planner blocks are now `wage_reserve_protected` (the resume check reads the
+  reserve before the shortfall transfer). Market food still first reaches 0 at tick 688 and
+  satiety 0 by tick 800: the fix frees the hold, it does not fund the lane.
+- **Changed files:** `crates/fde-runtime/src/planner.rs`,
+  `crates/fde-runtime/tests/organization_planner.rs`.
+- **Known gaps:** arrears are never written off, so a lane whose arrears outgrow its funding
+  stays suspended; the planner does not cancel and re-order a smaller quantity. Funding the
+  lane (wage and price balance, reserve, a court-store lane) is still the user's tuning
+  decision.
+
+## Housekeeping — superseded branch archived (coordinator, 2026-11-23)
+
+The unmerged, unpushed branch `Danilo/data-position-reconstruct` (`f918c8e`) became the
+local annotated tag `archive/data-position-reconstruct` and the branch was deleted.

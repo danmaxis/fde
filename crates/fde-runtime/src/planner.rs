@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 
 use fde_core::{
-    economy::{AccountId, AccountOwner, ContractId, ShipmentStatus, SupplyContract},
+    economy::{AccountId, AccountOwner, ContractId, ReservationId, ShipmentStatus, SupplyContract},
     world::{ContractCommand, ContractInput, RouteAvailability, RouteEvidence, World, WorldError},
 };
 use fde_types::{Quantity, ResourceId, Tick};
@@ -30,6 +30,8 @@ pub const MAX_PLANNER_ORDERS: u32 = 256;
 pub(crate) const PLANNER_RULE: &str = "runtime.planner.v1";
 /// Reserved for planner contract inputs; host inputs may not use it.
 pub(crate) const PLANNER_INPUT_PREFIX: &str = "planner:";
+/// The suspension cause at the target cover; any other names a block.
+const COVER_REACHED: &str = "planner:cover_reached";
 
 /// Validated, versioned planner policy and the declared supply lanes.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -665,6 +667,19 @@ fn decide(
         if !reorder {
             return Ok(Decision::Skipped("suspended"));
         }
+        // The first dispatch after resuming also carries the arrears, so a
+        // resume that cannot stock and pay them would only reserve a period
+        // it cannot ship. Core itself reserves one period.
+        let owed = contract.arrears.checked_add(1);
+        let (Some(goods), Some(pay)) = (
+            owed.and_then(|n| periods(contract.quantity_per_period, n)),
+            owed.and_then(|n| periods(contract.wage_per_period, n)),
+        ) else {
+            return Ok(Decision::Blocked("arithmetic_overflow"));
+        };
+        if let Err(why) = one_period(goods, pay) {
+            return Ok(Decision::Blocked(why));
+        }
         let fund = match one_period(contract.quantity_per_period, contract.wage_per_period) {
             Ok(fund) => fund,
             Err(why) => return Ok(Decision::Blocked(why)),
@@ -688,7 +703,7 @@ fn decide(
             Box::new(ContractCommand::Suspend {
                 by,
                 contract: contract.id,
-                cause: "planner:cover_reached".into(),
+                cause: COVER_REACHED.into(),
             }),
             None,
             None,
@@ -700,26 +715,48 @@ fn decide(
     if let Some(why) = lane_block(observed, contract.quantity_per_period, tick) {
         return Ok(Decision::Blocked(why));
     }
-    // Dispatch releases the period's escrow hold and reserves every due
-    // period plus arrears, as core computes it.
+    // Dispatch releases the period's holds and reserves every due period
+    // plus arrears, as core computes it.
     let due = (tick.get() / contract.period_ticks)
         .checked_sub(contract.next_period)
         .and_then(|n| n.checked_add(1))
-        .and_then(|n| n.checked_add(contract.arrears))
-        .and_then(|n| i64::try_from(n).ok());
-    let need =
-        due.and_then(|n| Quantity::from_scaled(contract.wage_per_period.scaled().checked_mul(n)?));
-    let held = contract
-        .payment_reservation
-        .and_then(|id| economy.reservations.get(&id))
-        .map_or(Quantity::ZERO, |r| r.quantity);
-    let covered = available(world, lane.escrow, lane.payment_resource).checked_add(held);
-    let (Some(need), Some(covered)) = (need, covered) else {
+        .and_then(|n| n.checked_add(contract.arrears));
+    let hold = |id: Option<ReservationId>| {
+        id.and_then(|id| economy.reservations.get(&id))
+            .map_or(Quantity::ZERO, |r| r.quantity)
+    };
+    let goods = due.and_then(|n| periods(contract.quantity_per_period, n));
+    let stocked = available(world, lane.provider, lane.resource)
+        .checked_add(hold(contract.goods_reservation));
+    let need = due.and_then(|n| periods(contract.wage_per_period, n));
+    let covered = available(world, lane.escrow, lane.payment_resource)
+        .checked_add(hold(contract.payment_reservation));
+    let (Some(goods), Some(stocked), Some(need), Some(covered)) = (goods, stocked, need, covered)
+    else {
         return Ok(Decision::Blocked("arithmetic_overflow"));
     };
-    let fund = match funding(world, lane, need, covered) {
+    // A due period that cannot be stocked or paid is suspended with that
+    // reason: core keeps it as arrears and releases the standing holds, which
+    // would otherwise stay reserved while the debt grows each period.
+    let unpayable = if stocked < goods {
+        Err("provider_stock_unavailable")
+    } else {
+        funding(world, lane, need, covered)
+    };
+    let fund = match unpayable {
         Ok(fund) => fund,
-        Err(why) => return Ok(Decision::Blocked(why)),
+        Err(why) => {
+            return Ok(Decision::Act(
+                "suspend",
+                Box::new(ContractCommand::Suspend {
+                    by,
+                    contract: contract.id,
+                    cause: format!("{PLANNER_INPUT_PREFIX}{why}"),
+                }),
+                None,
+                None,
+            ));
+        }
     };
     let evidence = observed
         .ok_or(RuntimeError::InvalidSnapshot)?
@@ -734,6 +771,11 @@ fn decide(
         fund,
         None,
     ))
+}
+
+/// `quantity` over `count` periods.
+fn periods(quantity: Quantity, count: u64) -> Option<Quantity> {
+    Quantity::from_scaled(quantity.scaled().checked_mul(i64::try_from(count).ok()?)?)
 }
 
 /// Active or suspended, and not failed: the lane's commitment still holds.
@@ -820,6 +862,12 @@ pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
             entry["quantity"] = serde_json::to_value(quantity)?;
             entry["price"] = serde_json::to_value(price)?;
             entry["target"] = serde_json::to_value(target)?;
+        }
+        if let Decision::Act("suspend", command, ..) = &decided
+            && let ContractCommand::Suspend { cause, .. } = &**command
+            && cause != COVER_REACHED
+        {
+            entry["cause"] = cause.clone().into();
         }
         match decided {
             Decision::Skipped(why) => {

@@ -272,3 +272,26 @@ Mirrors slice 5a (`SetTravelPolicy`) for the planner configuration.
   name `/runtime/config/planner/...` and every dropped `/runtime/planner/<map>/<lane>`.
   Replay reapplies the logged command, so saves and resets reproduce the revision.
 
+
+## Slice 6g — unpayable due periods release their holds (2026-11-23)
+
+Closes the stuck hold found by the 2026-11-22 funding probe. Recovery packet §C allows
+"suspend/defer/cancel only with a typed cause and preserved arrears".
+
+- **Dispatch:** before dispatching a due period the planner checks what core will reserve
+  for `n = due periods + arrears`: goods `quantity × n` against the provider's available
+  plus the contract's goods hold, then `price × n` against the escrow's available plus its
+  hold (topped up by the funder as in 6b). If either fails, the planner suspends the
+  commitment (`Suspend`, cause `planner:<reason>` with `provider_stock_unavailable`,
+  `escrow_unfunded`, `customer_funds_unavailable` or `wage_reserve_protected`). Core keeps
+  the due periods as arrears and releases both holds. The decision is an applied
+  `planner_order` with verb `suspend` and a `cause` field; a cover suspension has no
+  `cause` field, as before. No cooldown is recorded.
+- **Resume:** a suspended commitment resumes on reorder only when `1 + arrears` periods can
+  be stocked and paid (same reasons, `planner_blocked`, cooldown as in 6b). Core still
+  reserves one period, and the transfer is still that one period's shortfall.
+- **Unchanged:** a dispatch blocked by its lane evidence keeps its holds (the goods are
+  committed and wait for the lane); arithmetic and core refusals block as before.
+- **Known limits:** arrears are never written off, so a lane whose arrears outgrow its
+  funding stays suspended until a host cancels the contract or funds arrive; the planner
+  does not cancel and re-order a smaller quantity.
