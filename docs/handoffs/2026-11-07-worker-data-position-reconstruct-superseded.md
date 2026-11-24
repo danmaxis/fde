@@ -3,7 +3,9 @@
 Status: not merged. The coordinator stopped this task on 2026-11-07 and replaced
 the replay-based reconstruction with a compact anchor history (see
 `docs/plans/2026-11-07-gap-round.md`, section 6.3). The branch
-`Danilo/data-position-reconstruct` (tip `f918c8e`) keeps the code for reference.
+`Danilo/data-position-reconstruct` (tip `f918c8e`) kept the code for reference; on
+2026-11-23 it was replaced by the local tag `archive/data-position-reconstruct` at the
+same commit.
 
 Why:
 
