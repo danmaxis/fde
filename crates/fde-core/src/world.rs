@@ -49,7 +49,7 @@ pub use crate::economy::{CargoLine, CargoStatus, CarriedCargo};
 use actions::PendingAction;
 pub use actions::{
     ActionBinding, ActionOutcome, ActionTransition, ActorBinding, BoundActionResult,
-    ProgressedAction, Provision, SettlementReceipt,
+    DeferredPayout, ProgressedAction, Provision, SettlementReceipt,
 };
 use capacity::CapacityStore;
 pub use capacity::{CapacityPoolInput, CapacityReceipt};
@@ -89,6 +89,7 @@ pub use native::{NativeConfirmationInput, NativeConfirmationReceipt};
 pub use obligations::{
     InterestRule, Obligation, ObligationCommand, ObligationId, ObligationInput, ObligationKind,
     ObligationOutcome, ObligationOwed, ObligationReceipt, ObligationStatus, ObligationTerms,
+    WageDeferral, WageDeferralInput, WageDeferralRecord,
 };
 pub use offers::{OfferCommand, OfferInput, OfferReceipt};
 pub use operations::{

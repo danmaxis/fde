@@ -81,12 +81,27 @@ itself; only a payment does, as a real ledger transfer.
 
 ### Slice 13 — deferred wage payout (core)
 
-`PaymentFlow` gains `deferral: Option<WageDeferral { due_after_ticks, interest }>`
-(absent = today's behaviour, serialized only when present). When the payer cannot
-reserve the wage and the flow is deferrable, the action is still feasible; at
-completion the unpaid amount becomes a `wage` obligation from the payer account to the
-worker's wallet, linked from the settlement receipt. A funded payer always pays in
-cash; deferral is never chosen when cash is available.
+Deferral is declared per payer account, not per template, so it is an employer's
+standing position and the action machinery's intents and proofs keep their bytes.
+
+- `World::set_wage_deferral(WageDeferralInput { input_id, observed_at, source, proof, by,
+  account, terms: Option<WageDeferral { due_after_ticks, interest }> })`: `by` owns the
+  account; `None` withdraws. Records are append-only in the obligation journal.
+- When work starts and the payer account cannot cover a payout, a declared deferral
+  makes the work feasible anyway: nothing is reserved for that payout and the pending
+  action carries `deferred: [{ payout, policy }]`. A payer that can cover the payout
+  always pays in cash. Work in progress keeps the terms it started under.
+- At settlement each deferred payout moves nothing and creates a `wage` obligation from
+  the payer account to the worker's wallet (principal = the payout, due
+  `due_after_ticks` later, the declared interest), linked from the settlement receipt
+  (`deferred: [{ payout, policy, obligation }]`). Its input id (`action:…`) and source
+  (`core.action`) are reserved: a host cannot author one.
+- Validation: a deferred payout must cite a deferral declared for its payer when the
+  work started; the obligation must be exactly the one those terms produce; every
+  action-sourced obligation belongs to exactly one receipt.
+- Known limit: validation does not re-prove that the payer was short when the work
+  started (a consistent rewrite from cash to debt is not detected by replay of the
+  World alone; the runtime's input replay does detect it).
 
 ### Slice 14 — issuer (core)
 

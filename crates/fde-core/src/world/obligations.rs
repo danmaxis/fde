@@ -17,9 +17,13 @@ use super::logistics::{ensure, max_ownership_sequence, well_formed};
 use super::split::AvailableSweep;
 use super::{World, WorldError};
 use crate::economy::{AccountId, AccountOwner, LedgerId, LedgerMovement};
-use crate::people::LifeState;
+use crate::people::{IntentId, LifeState};
 
 const PPM: i128 = 1_000_000;
+/// Source of an obligation created by a deferred wage. Reserved to core.
+const ACTION_SOURCE: &str = "core.action";
+const ACTION_PREFIX: &str = "action:";
+const DEFERRED_WAGE_CAUSE: &str = "deferred_wage";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -168,16 +172,51 @@ pub struct ObligationReceipt {
     pub ownership_sequence: u64,
 }
 
+/// Terms on which an employer account may leave a wage unpaid: the wage
+/// becomes a `wage` obligation due `due_after_ticks` after the work settles.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WageDeferral {
+    pub due_after_ticks: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interest: Option<InterestRule>,
+}
+
+/// Declares (`terms`) or withdraws (`None`) wage deferral for one payer
+/// account. `by` must own the account.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WageDeferralInput {
+    pub input_id: String,
+    pub observed_at: Tick,
+    pub source: String,
+    pub proof: String,
+    pub by: AccountOwner,
+    pub account: AccountId,
+    pub terms: Option<WageDeferral>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WageDeferralRecord {
+    pub sequence: u64,
+    pub input: WageDeferralInput,
+    pub tick: Tick,
+    pub ownership_sequence: u64,
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ObligationStore {
     obligations: Vec<Obligation>,
     receipts: Vec<ObligationReceipt>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    deferrals: Vec<WageDeferralRecord>,
 }
 
 impl ObligationStore {
     pub(super) fn is_empty(&self) -> bool {
-        self.obligations.is_empty() && self.receipts.is_empty()
+        self.obligations.is_empty() && self.receipts.is_empty() && self.deferrals.is_empty()
     }
 
     pub(super) fn ledger_ids(&self) -> impl Iterator<Item = u64> + '_ {
@@ -288,6 +327,58 @@ fn input_shape_ok(input: &ObligationInput) -> bool {
         .all(|text| well_formed(text))
 }
 
+fn interest_ok(rule: Option<InterestRule>) -> bool {
+    rule.is_none_or(|rule| (1..=1_000_000).contains(&rule.rate_ppm) && rule.period_ticks > 0)
+}
+
+fn deferral_shape_ok(input: &WageDeferralInput) -> bool {
+    [&input.input_id, &input.source, &input.proof]
+        .into_iter()
+        .all(|text| well_formed(text))
+        && input.source != ACTION_SOURCE
+        && !input.input_id.starts_with(ACTION_PREFIX)
+        && input.terms.is_none_or(|terms| interest_ok(terms.interest))
+}
+
+fn action_input_id(intent: IntentId, payout: usize) -> String {
+    format!(
+        "{ACTION_PREFIX}{}:{}:{}:{payout}",
+        intent.actor.0,
+        intent.tick.get(),
+        intent.action_id
+    )
+}
+
+/// One payout an action leaves unpaid under a wage deferral.
+#[derive(Clone, Copy)]
+pub(super) struct DeferredWage {
+    pub(super) intent: IntentId,
+    pub(super) payout: usize,
+    pub(super) deferral: WageDeferral,
+    pub(super) payer: AccountId,
+    pub(super) wallet: AccountId,
+    pub(super) resource: ResourceId,
+    pub(super) amount: Quantity,
+}
+
+impl DeferredWage {
+    /// The obligation this payout becomes when its work settles at `tick`.
+    fn terms(&self, tick: Tick) -> Result<ObligationTerms, WorldError> {
+        Ok(ObligationTerms {
+            kind: ObligationKind::Wage,
+            debtor: self.payer,
+            creditor: self.wallet,
+            resource: self.resource,
+            principal: self.amount,
+            due_at: tick
+                .checked_add(self.deferral.due_after_ticks)
+                .ok_or(WorldError::Overflow)?,
+            interest: self.deferral.interest,
+            cause: DEFERRED_WAGE_CAUSE.into(),
+        })
+    }
+}
+
 impl World {
     pub fn obligations(&self) -> &[Obligation] {
         &self.obligation_journal.obligations
@@ -352,9 +443,7 @@ impl World {
                 && terms.debtor != terms.creditor
                 && terms.principal > Quantity::ZERO
                 && terms.due_at >= self.tick
-                && terms.interest.is_none_or(|rule| {
-                    (1..=1_000_000).contains(&rule.rate_ppm) && rule.period_ticks > 0
-                }),
+                && interest_ok(terms.interest),
             WorldError::InvalidBinding,
         )?;
         self.economy
@@ -382,7 +471,167 @@ impl World {
                 Err(WorldError::ConflictingInput)
             };
         }
+        ensure(
+            input.source != ACTION_SOURCE
+                && !input.input_id.starts_with(ACTION_PREFIX)
+                && !self.obligation_input_used(&input.input_id),
+            WorldError::ConflictingInput,
+        )?;
         self.transaction(|world| world.apply_obligation_inner(input))
+    }
+
+    fn obligation_input_used(&self, input_id: &str) -> bool {
+        let store = &self.obligation_journal;
+        store.receipts.iter().any(|r| r.input.input_id == input_id)
+            || store.deferrals.iter().any(|r| r.input.input_id == input_id)
+    }
+
+    pub fn wage_deferrals(&self) -> &[WageDeferralRecord] {
+        &self.obligation_journal.deferrals
+    }
+
+    /// Declare or withdraw wage deferral for a payer account. Work already
+    /// started keeps the terms it started under.
+    pub fn set_wage_deferral(
+        &mut self,
+        input: WageDeferralInput,
+    ) -> Result<WageDeferralRecord, WorldError> {
+        if let Some(previous) = self
+            .obligation_journal
+            .deferrals
+            .iter()
+            .find(|previous| previous.input.input_id == input.input_id)
+        {
+            return if previous.input == input {
+                Ok(previous.clone())
+            } else {
+                Err(WorldError::ConflictingInput)
+            };
+        }
+        ensure(
+            !self.obligation_input_used(&input.input_id),
+            WorldError::ConflictingInput,
+        )?;
+        self.transaction(|world| {
+            ensure(
+                deferral_shape_ok(&input) && input.observed_at == world.tick,
+                WorldError::InvalidObservation,
+            )?;
+            let owner = world
+                .economy
+                .account(input.account)
+                .map_err(WorldError::Economy)?
+                .owner;
+            ensure(
+                owner == input.by && world.obligation_party_present(owner),
+                WorldError::InvalidBinding,
+            )?;
+            let sequence = u64::try_from(world.obligation_journal.deferrals.len())
+                .ok()
+                .and_then(|count| count.checked_add(1))
+                .ok_or(WorldError::Overflow)?;
+            let record = WageDeferralRecord {
+                sequence,
+                input,
+                tick: world.tick,
+                ownership_sequence: max_ownership_sequence(&world.economy),
+            };
+            world.obligation_journal.deferrals.push(record.clone());
+            Ok(record)
+        })
+    }
+
+    fn wage_deferral_record(&self, sequence: u64) -> Option<&WageDeferralRecord> {
+        sequence
+            .checked_sub(1)
+            .and_then(|index| usize::try_from(index).ok())
+            .and_then(|index| self.obligation_journal.deferrals.get(index))
+    }
+
+    /// The deferral now declared for `account`: its record and terms.
+    pub(super) fn active_wage_deferral(&self, account: AccountId) -> Option<(u64, WageDeferral)> {
+        let record = self
+            .obligation_journal
+            .deferrals
+            .iter()
+            .rfind(|record| record.input.account == account)?;
+        record.input.terms.map(|terms| (record.sequence, terms))
+    }
+
+    /// The terms of deferral record `policy`, if it was the one declared for
+    /// `account` when work started at `started`: no later record for the
+    /// account precedes that tick.
+    pub(super) fn wage_deferral_in_force(
+        &self,
+        policy: u64,
+        account: AccountId,
+        started: Tick,
+    ) -> Option<WageDeferral> {
+        let record = self.wage_deferral_record(policy)?;
+        let superseded = self.obligation_journal.deferrals.iter().any(|later| {
+            later.sequence > policy && later.input.account == account && later.tick < started
+        });
+        (record.input.account == account && record.tick <= started && !superseded)
+            .then_some(record.input.terms)
+            .flatten()
+    }
+
+    /// Record the wage a settled action left unpaid. Runs inside the action's
+    /// own transaction.
+    pub(super) fn create_deferred_wage(
+        &mut self,
+        wage: DeferredWage,
+    ) -> Result<ObligationId, WorldError> {
+        let by = self
+            .economy
+            .account(wage.payer)
+            .map_err(WorldError::Economy)?
+            .owner;
+        let terms = wage.terms(self.tick)?;
+        let input_id = action_input_id(wage.intent, wage.payout);
+        ensure(
+            !self.obligation_input_used(&input_id),
+            WorldError::ConflictingInput,
+        )?;
+        self.apply_obligation_inner(ObligationInput {
+            proof: input_id.clone(),
+            input_id,
+            observed_at: self.tick,
+            source: ACTION_SOURCE.into(),
+            command: ObligationCommand::Create { by, terms },
+        })
+        .map(|receipt| receipt.obligation)
+    }
+
+    /// Whether `obligation` is exactly the debt `wage` must have created when
+    /// its action settled at `settled_at`.
+    pub(super) fn deferred_wage_matches(
+        &self,
+        obligation: ObligationId,
+        wage: DeferredWage,
+        settled_at: Tick,
+    ) -> bool {
+        let Ok(expected) = wage.terms(settled_at) else {
+            return false;
+        };
+        let input_id = action_input_id(wage.intent, wage.payout);
+        self.obligation_journal.receipts.iter().any(|receipt| {
+            receipt.obligation == obligation
+                && receipt.tick == settled_at
+                && receipt.input.input_id == input_id
+                && receipt.input.source == ACTION_SOURCE
+                && matches!(&receipt.input.command,
+                    ObligationCommand::Create { terms, .. } if *terms == expected)
+        })
+    }
+
+    /// Obligations created by deferred wages.
+    pub(super) fn deferred_wage_count(&self) -> usize {
+        self.obligation_journal
+            .receipts
+            .iter()
+            .filter(|receipt| receipt.input.source == ACTION_SOURCE)
+            .count()
     }
 
     fn apply_obligation_inner(
@@ -509,6 +758,26 @@ impl World {
             return Ok(());
         }
         let invalid = WorldError::InvalidReceipt;
+        let mut deferral_tick = Tick::ZERO;
+        let mut deferral_ownership = 0u64;
+        let mut deferral_inputs = BTreeSet::new();
+        for (index, record) in store.deferrals.iter().enumerate() {
+            let sequence = u64::try_from(index).ok().and_then(|n| n.checked_add(1));
+            ensure(
+                sequence == Some(record.sequence)
+                    && deferral_shape_ok(&record.input)
+                    && deferral_inputs.insert(record.input.input_id.as_str())
+                    && record.input.observed_at == record.tick
+                    && (deferral_tick..=self.tick).contains(&record.tick)
+                    && (deferral_ownership..=max_ownership_sequence(&self.economy))
+                        .contains(&record.ownership_sequence)
+                    && self.owner_at_sequence(record.input.account, record.ownership_sequence)?
+                        == record.input.by,
+                invalid.clone(),
+            )?;
+            deferral_tick = record.tick;
+            deferral_ownership = record.ownership_sequence;
+        }
         let ledger = &self.economy.ledger;
         let tail = ledger.iter().map(|entry| entry.id.0).max().unwrap_or(0);
         let top_ownership = max_ownership_sequence(&self.economy);
@@ -524,6 +793,11 @@ impl World {
                 sequence == Some(receipt.sequence)
                     && input_shape_ok(&receipt.input)
                     && inputs.insert(receipt.input.input_id.as_str())
+                    && !deferral_inputs.contains(receipt.input.input_id.as_str())
+                    && (receipt.input.source == ACTION_SOURCE)
+                        == receipt.input.input_id.starts_with(ACTION_PREFIX)
+                    && (receipt.input.source != ACTION_SOURCE
+                        || matches!(receipt.input.command, ObligationCommand::Create { .. }))
                     && receipt.input.observed_at == receipt.tick
                     && (last_tick..=self.tick).contains(&receipt.tick)
                     && (last_ledger..=tail).contains(&receipt.ledger_before)
@@ -547,9 +821,7 @@ impl World {
                             && terms.debtor != terms.creditor
                             && terms.principal > Quantity::ZERO
                             && terms.due_at >= receipt.tick
-                            && terms.interest.is_none_or(|rule| {
-                                (1..=1_000_000).contains(&rule.rate_ppm) && rule.period_ticks > 0
-                            })
+                            && interest_ok(terms.interest)
                             && self
                                 .economy
                                 .catalogue

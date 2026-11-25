@@ -1076,3 +1076,27 @@ plan.
   obligation to a justice case; a dead person's debts can be forgiven by the creditor
   but not paid from the estate; merger and dissolution are covered only by the
   "follows its accounts" rule, not by a dedicated test.
+
+## Slice 13 — deferred wage payout in core (coordinator, 2026-11-25)
+
+- **Contract:** plan, slice 13. `World::set_wage_deferral` / `wage_deferrals()` (declared
+  per payer account, append-only records in the obligation journal);
+  `SettlementReceipt.deferred` and the pending action's `deferred` (serialized only when
+  non-empty, so existing saves and hashes are unchanged); a deferred payout reserves and
+  moves nothing and becomes a `wage` obligation at settlement; `action:` input ids and
+  the `core.action` source are reserved to core.
+- **RED:** `cargo test -p fde-core --test world_deferred_wages` failed to compile
+  (unresolved `DeferredPayout`, `WageDeferral`, `WageDeferralInput`; no method
+  `set_wage_deferral`, `wage_deferrals`; no field `deferred` on `SettlementReceipt`).
+- **GREEN:** `world_deferred_wages` 8 passed, `world_obligations` 15 passed; full
+  `bash scripts/verify.sh` exit 0, 2,653 passed, 0 failed, 7 ignored (a first run
+  stopped on clippy `too_many_arguments`; the arguments became `DeferredWage`).
+- **Rule-breaking check:** 8 rules disabled one at a time. Caught at once: obligation
+  terms comparison, cash-before-deferral. Survived, then killed by an added assertion: a
+  pending action claiming a debt before settling. Survive because a second rule
+  enforces the same thing: reserved source (live check and replay), deferral owner (live
+  and replay), receipt tick (the due date is derived from it), action-obligation count
+  (the live reservation refuses first), withdrawn-terms lookup (terms then mismatch).
+- **Known gaps:** replay of the World alone does not re-prove the payer was short when
+  the work started; no test forges a superseded deferral record; interruption and resume
+  of deferred work (detention) is implemented but has no dedicated test.
