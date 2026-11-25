@@ -118,6 +118,27 @@ plus a price configuration. `daily_life` and `daily_life_planner` keep their exa
 - **Characterization:** the ignored 1,000-tick test gains the regional kind and counts
   `price_changed` events per market and the closing multipliers.
 
+## Slice 8d — audited price revisions
+
+Mirrors `SetPlanner` (Wave 2 slice 6f).
+
+- **`CommandPayload::SetPrices { revision, config }`**, valid only when the run declared
+  prices, with `revision` exactly one past the canonical `prices_revision` (omitted from
+  saves and hashes while zero) and a config that passes the structural validation.
+- **Invariants a revision cannot change:** the set of markets and, per market, `id`,
+  `stock`, `resource`, `buy_action`, `work_action` (so a wage that follows keeps
+  following). Revisable: `period_ticks`, `burn_per_period`, `base_price`, `base_wage` and
+  the bands.
+- **Effect:** applied at once. Each market keeps its journal multiplier when the revised
+  market still declares it, otherwise it returns to 100 %; its buy (and work) action is
+  repriced to the revised base at that multiplier. The next price phase then decides
+  normally.
+- **Audit:** the `command_applied` result carries `revision`, `before`, `after`; effects
+  name `/runtime/config/prices/...` and `/runtime/prices/<market>`. Replay reapplies the
+  logged command.
+- **Server:** the command route admits `set_prices`; `scenario.configuration.prices` =
+  `{revision, config, multipliers}` (`config: null` = not declared).
+
 ## Slice 9 — planner remittance (decision 8)
 
 Contract to be fixed before the slice starts. Outline: a lane may declare a remittance

@@ -814,6 +814,7 @@ fn host_payload(value: &Value) -> Option<CommandPayload> {
         "observe_lane",
         "set_travel_policy",
         "set_planner",
+        "set_prices",
         "start_travel",
         "contract",
     ]
@@ -830,6 +831,7 @@ fn host_payload(value: &Value) -> Option<CommandPayload> {
         | CommandPayload::ObserveLane { .. }
         | CommandPayload::SetTravelPolicy { .. }
         | CommandPayload::SetPlanner { .. }
+        | CommandPayload::SetPrices { .. }
         | CommandPayload::StartTravel { .. } => true,
         CommandPayload::Contract { input } => serde_json::to_value(&input.command)
             .ok()

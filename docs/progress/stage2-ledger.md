@@ -816,3 +816,41 @@ Base `166189b`. Contract: slice 8c in
   `tests/runtime_backend.rs`, `tests/host_controls.rs`.
 - **Open for the user:** decision 9 (wages follow prices) neutralizes the rebalance, and
   with market account 2 at 0 credits a corridor remittance (slice 9) has nothing to send.
+
+## Slice 8d — audited price revisions over the runtime and HTTP (coordinator, 2026-11-25)
+
+Base `bba175d`. Contract: slice 8d in
+`docs/plans/2026-11-24-stage2-regional-prices-settlement.md`.
+
+- **Contract:** `CommandPayload::SetPrices { revision, config }` for runs that declared
+  prices; markets keep `id`, `stock`, `resource`, `buy_action`, `work_action`; every
+  market is repriced at once at the revised base and its kept (or reset) multiplier.
+  Canonical `prices_revision` (omitted while zero). The server command route admits
+  `set_prices`; `scenario.configuration.prices = {revision, config, multipliers}`.
+  `docs/g07-live-protocol.md` now lists the admitted command kinds and
+  `scenario.configuration` (its "six kinds" text was stale).
+- **RED:** `cargo test -p fde-runtime --test regional_prices` failed to compile (`E0599`
+  no variant `SetPrices`, 3 × no method `prices_revision`); `cargo test -p fde-server
+  --test host_controls a_price_revision`: 1 failed (`configuration.prices` absent).
+- **GREEN:** `regional_prices` 9 passed; `host_controls` 21 passed; full `bash
+  scripts/verify.sh` exit 0, 2,590 passed, 0 failed, 7 ignored. No mutation run.
+- **Changed files:** `crates/fde-runtime/src/lib.rs`, `src/prices.rs`,
+  `tests/regional_prices.rs`; `crates/fde-server/src/lib.rs`, `src/main.rs`,
+  `src/runtime_backend.rs`, `tests/host_controls.rs`; `docs/g07-live-protocol.md`.
+
+## Fixed-wage probe for the regional kind (coordinator, 2026-11-25, no source change)
+
+The regional 1,000-tick characterization with every market's `work_action` and
+`base_wage` removed through a temporary environment switch in the test (reverted).
+
+- Market food first reaches 0 at tick 690 (wages following: 688); satiety 0 by tick 800 in
+  both; wallets close at 2,313.5 credits in both; 7 dispatches (8); store 95 keeps 621
+  food (557); `PurchaseFood` 1,419 (1,483), `Work` 4,293 (3,497).
+- **Reading:** whether wages follow prices does not decide the outcome. Food is finite
+  and never produced (3,000 for 30 people), and the market starves while 621 food stays at
+  store 95 and 960 at court store 96. All planner blocks are `wage_reserve_protected`:
+  store 95 holds about 323 credits against its declared reserve of 500, so it cannot front
+  the escrow although the payment returns to it; store 96 has no lane. Market account 2
+  closes at 0.5 credits, so a corridor remittance (slice 9) would have little to send.
+- **Open for the user:** a court-store lane and a reserve that follows the store's real
+  wage need, measured before slice 9.

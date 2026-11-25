@@ -328,12 +328,14 @@ impl LabBackend for RuntimeBackend {
                 "clock":clock,
                 "assumptions":runtime.scenario().assumptions,
                 // Read-only Stage 2 configuration and revision counters, so a
-                // client can build the next audited `set_travel_policy` or
-                // `set_planner` revision. `null` means not declared.
+                // client can build the next audited `set_travel_policy`,
+                // `set_planner` or `set_prices` revision. `null` means not
+                // declared. `multipliers` lists only markets off their base.
                 "configuration":{
                     "pipeline_version":runtime.pipeline_version(),
                     "travel":{"revision":runtime.travel_revision(),"policy":runtime.config().travel},
                     "planner":{"revision":runtime.planner_revision(),"config":runtime.config().planner},
+                    "prices":{"revision":runtime.prices_revision(),"config":runtime.config().prices,"multipliers":runtime.price_multipliers()},
                 },
                 "population":runtime.world().people().len(),
                 "map":self.laboratory_map.as_ref().map(LabWorld::snapshot_view),

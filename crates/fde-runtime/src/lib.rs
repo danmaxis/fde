@@ -366,6 +366,14 @@ pub enum CommandPayload {
         revision: u64,
         config: PlannerConfig,
     },
+    /// Audited price revision. Valid only in a run that declared prices, with
+    /// `revision` exactly one past the current price revision. Markets keep
+    /// their identity; bases, burn, bands and the period are revisable, and
+    /// every market is repriced at once.
+    SetPrices {
+        revision: u64,
+        config: PriceConfig,
+    },
     ResumeAction {
         actor: PersonId,
     },
@@ -524,6 +532,9 @@ struct Canonical {
     /// Applied `SetPlanner` revisions; omitted while zero.
     #[serde(default, skip_serializing_if = "is_zero")]
     planner_revision: u64,
+    /// Applied `SetPrices` revisions; omitted while zero.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    prices_revision: u64,
     world: World,
     config: RuntimeConfig,
     inputs: Vec<InputRecord>,
@@ -670,6 +681,7 @@ impl Runtime {
                 needs_revision: 0,
                 travel_revision: 0,
                 planner_revision: 0,
+                prices_revision: 0,
                 world: scenario.world.clone(),
                 config: scenario.config.clone(),
                 inputs: vec![],
@@ -725,6 +737,14 @@ impl Runtime {
     }
     pub fn planner_revision(&self) -> u64 {
         self.canonical.planner_revision
+    }
+    pub fn prices_revision(&self) -> u64 {
+        self.canonical.prices_revision
+    }
+    /// Each market's current price multiplier in percent; a market at its
+    /// base price has no entry.
+    pub fn price_multipliers(&self) -> &BTreeMap<String, u32> {
+        &self.canonical.prices
     }
     pub fn needs_revision(&self) -> u64 {
         self.canonical.needs_revision
@@ -1989,7 +2009,9 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
     let mut needs_revision = c.needs_revision;
     let mut travel_revision = c.travel_revision;
     let mut planner_revision = c.planner_revision;
+    let mut prices_revision = c.prices_revision;
     let mut journal = None;
+    let mut price_journal = None;
     let mut dispatched = None;
     let mut lane = None;
     let mut justice_due = None;
@@ -2082,6 +2104,22 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
                 planner_revision = *revision;
                 serde_json::json!({"revision":revision,"before":before,"after":planner})
             }
+            CommandPayload::SetPrices {
+                revision,
+                config: prices,
+            } => {
+                if *revision
+                    != prices_revision
+                        .checked_add(1)
+                        .ok_or(RuntimeError::Overflow)?
+                {
+                    return Err(RuntimeError::InvalidCommand);
+                }
+                price_journal = Some(prices::revise(c, &mut world, prices)?);
+                let before = config.prices.replace(prices.clone());
+                prices_revision = *revision;
+                serde_json::json!({"revision":revision,"before":before,"after":prices})
+            }
             CommandPayload::ResumeAction { actor } => {
                 serde_json::to_value(world.resume_action(*actor)?)?
             }
@@ -2146,6 +2184,19 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
                 &serde_json::to_value(&c.config.planner)?,
                 &serde_json::to_value(&config.planner)?,
             ));
+            effects.extend(changes(
+                "/runtime/config/prices",
+                &serde_json::to_value(&c.config.prices)?,
+                &serde_json::to_value(&config.prices)?,
+            ));
+            if let Some(journal) = price_journal {
+                effects.extend(changes(
+                    "/runtime/prices",
+                    &serde_json::to_value(&c.prices)?,
+                    &serde_json::to_value(&journal)?,
+                ));
+                c.prices = journal;
+            }
             if let Some(journal) = journal {
                 effects.extend(changes(
                     "/runtime/planner",
@@ -2168,6 +2219,7 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
             c.needs_revision = needs_revision;
             c.travel_revision = travel_revision;
             c.planner_revision = planner_revision;
+            c.prices_revision = prices_revision;
             (
                 CommandStatus::Applied,
                 ReasonCode::Applied,
@@ -2493,6 +2545,9 @@ fn hash(
     }
     if !canonical.prices.is_empty() {
         field!("prices", &canonical.prices);
+    }
+    if canonical.prices_revision != 0 {
+        field!("prices_revision", canonical.prices_revision);
     }
     field!("scenario", scenario);
     field!("schema_version", canonical.schema_version);

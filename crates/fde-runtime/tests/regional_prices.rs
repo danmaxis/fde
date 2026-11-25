@@ -392,3 +392,187 @@ fn the_budget_names_the_price_phase() {
     );
     assert_eq!(budget.phases[2].events, 1, "at most one event per market");
 }
+
+fn revise(runtime: &mut Runtime, id: &str, revision: u64, config: PriceConfig) {
+    let command = Command::new(id, runtime, CommandPayload::SetPrices { revision, config });
+    runtime.enqueue(command).unwrap();
+}
+
+fn status(runtime: &Runtime, id: &str) -> CommandStatus {
+    runtime
+        .input_log()
+        .iter()
+        .find(|record| record.command.command_id == id)
+        .unwrap()
+        .outcome
+        .status
+}
+
+fn config_of(runtime: &Runtime) -> PriceConfig {
+    runtime.config().prices.clone().unwrap()
+}
+
+/// A revision applies at once: the market keeps its multiplier when the
+/// revised bands still declare it, and is repriced at the revised base.
+#[test]
+fn a_price_revision_is_audited_and_reprices_at_once() {
+    let f = fixture(60);
+    let mut runtime = Runtime::new(f.scenario.clone()).unwrap();
+    runtime.step_n(4).unwrap();
+    assert_eq!(journal(&runtime), json!({ID: 150}));
+    assert_eq!(runtime.prices_revision(), 0);
+    let unrevised: Value = serde_json::from_str(&runtime.save_json().unwrap()).unwrap();
+    assert!(unrevised["canonical"].get("prices_revision").is_none());
+
+    let mut revised = config_of(&runtime);
+    revised.markets[0].base_price = q(2);
+    revised.markets[0].base_wage = Some(q(4));
+    revised.markets[0].burn_per_period = q(50);
+    revise(&mut runtime, "dearer", 1, revised.clone());
+    runtime.step().unwrap();
+    assert_eq!(status(&runtime, "dearer"), CommandStatus::Applied);
+    assert_eq!(runtime.prices_revision(), 1);
+    assert_eq!(config_of(&runtime), revised);
+    assert_eq!(prices(&runtime), (q(3), q(6)), "the new bases at 150 %");
+    assert_eq!(journal(&runtime), json!({ID: 150}));
+    let applied = runtime
+        .events()
+        .iter()
+        .find(|event| event.kind == "command_applied" && event.inputs["result"]["revision"] == 1)
+        .expect("the revision is an audited event");
+    let result = &applied.inputs["result"];
+    assert_eq!(
+        result["before"]["markets"][0]["base_price"],
+        serde_json::to_value(q(1)).unwrap()
+    );
+    assert_eq!(
+        result["after"]["markets"][0]["base_price"],
+        serde_json::to_value(q(2)).unwrap()
+    );
+    assert!(
+        applied
+            .effects
+            .iter()
+            .any(|change| change.path == "/runtime/config/prices/markets/0/burn_per_period")
+    );
+
+    // Dropping the 150 % band returns the market to its base at once.
+    let mut flat = revised.clone();
+    flat.markets[0].bands.truncate(1);
+    revise(&mut runtime, "flat", 2, flat);
+    runtime.step().unwrap();
+    assert_eq!(status(&runtime, "flat"), CommandStatus::Applied);
+    assert_eq!(prices(&runtime), (q(2), q(4)));
+    assert_eq!(journal(&runtime), Value::Null);
+    let flattened = runtime
+        .events()
+        .iter()
+        .find(|event| event.kind == "command_applied" && event.inputs["result"]["revision"] == 2)
+        .unwrap();
+    assert!(
+        flattened
+            .effects
+            .iter()
+            .any(|change| change.path == format!("/runtime/prices/{ID}"))
+    );
+
+    let save: Value = serde_json::from_str(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(save["canonical"]["prices_revision"], 2);
+    let mut restored = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    runtime.step_n(4).unwrap();
+    restored.step_n(4).unwrap();
+    assert_eq!(
+        restored.state_hash().unwrap(),
+        runtime.state_hash().unwrap()
+    );
+}
+
+#[test]
+fn invalid_price_revisions_are_rejected_without_change() {
+    let f = fixture(60);
+    let mut runtime = Runtime::new(f.scenario.clone()).unwrap();
+    runtime.step_n(4).unwrap();
+    let current = config_of(&runtime);
+    let edit = |change: &dyn Fn(&mut PriceConfig)| {
+        let mut config = current.clone();
+        change(&mut config);
+        config
+    };
+    let cases: Vec<(&str, u64, PriceConfig)> = vec![
+        ("skipped revision", 2, current.clone()),
+        ("stale revision", 0, current.clone()),
+        ("invalid config", 1, edit(&|c| c.period_ticks = 0)),
+        (
+            "invalid band",
+            1,
+            edit(&|c| c.markets[0].bands[0].multiplier_percent = 100),
+        ),
+        (
+            "a market cannot be removed",
+            1,
+            edit(&|c| c.markets.clear()),
+        ),
+        (
+            "a market cannot be renamed",
+            1,
+            edit(&|c| c.markets[0].id = "other".into()),
+        ),
+        (
+            "the shelf is fixed",
+            1,
+            edit(&|c| c.markets[0].stock = f.pantry),
+        ),
+        (
+            "the buy action is fixed",
+            1,
+            edit(&|c| c.markets[0].buy_action = 4),
+        ),
+        (
+            "the wage keeps following",
+            1,
+            edit(&|c| {
+                c.markets[0].work_action = None;
+                c.markets[0].base_wage = None;
+            }),
+        ),
+    ];
+    for (index, (name, revision, config)) in cases.into_iter().enumerate() {
+        let before = runtime.state_hash().unwrap();
+        let world = runtime.world().clone();
+        let id = format!("bad-{index}");
+        revise(&mut runtime, &id, revision, config);
+        runtime.step().unwrap();
+        assert_eq!(status(&runtime, &id), CommandStatus::Rejected, "{name}");
+        assert_eq!(config_of(&runtime), current, "{name}");
+        assert_eq!(runtime.prices_revision(), 0, "{name}");
+        assert_eq!(
+            prices(&runtime),
+            (
+                Quantity::from_scaled(1_500).unwrap(),
+                Quantity::from_scaled(1_500).unwrap()
+            )
+        );
+        assert_eq!(
+            runtime.world().rules_revision(),
+            world.rules_revision(),
+            "{name}"
+        );
+        assert_ne!(
+            runtime.state_hash().unwrap(),
+            before,
+            "the rejection is audited"
+        );
+    }
+}
+
+#[test]
+fn a_run_without_prices_cannot_adopt_them() {
+    let mut f = fixture(60);
+    let config = f.scenario.config.prices.take().unwrap();
+    let mut runtime = Runtime::new(f.scenario).unwrap();
+    assert_eq!(runtime.pipeline_version(), 1);
+    revise(&mut runtime, "adopt", 1, config);
+    runtime.step().unwrap();
+    assert_eq!(status(&runtime, "adopt"), CommandStatus::Rejected);
+    assert!(runtime.config().prices.is_none());
+}

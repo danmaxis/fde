@@ -172,6 +172,47 @@ async fn configuration_revisions_are_audited_host_commands() {
 }
 
 #[tokio::test]
+async fn a_price_revision_applies_over_http() {
+    let plain = Client::fde15(6).await;
+    let prices = &plain.snapshot["scenario"]["configuration"]["prices"];
+    assert_eq!(prices["config"], Value::Null, "not declared");
+    assert_eq!(prices["revision"], 0);
+    let mut client = Client::spatial_fde15(8).await;
+    client
+        .post(
+            "reset",
+            "daily-life-regional",
+            json!({"seed": 1517, "population": 8, "kind": "daily_life_regional"}),
+        )
+        .await;
+    let prices = client.snapshot["scenario"]["configuration"]["prices"].clone();
+    assert_eq!(prices["revision"], 0);
+    assert_eq!(prices["multipliers"], json!({}), "every market at its base");
+    let mut config = prices["config"].clone();
+    assert_eq!(config["markets"][2]["id"], "market");
+    // A band that the full market shelf is already below: 300 % at once.
+    config["markets"][2]["bands"] = json!([{"below_periods": 64, "multiplier_percent": 300}]);
+    config["markets"][2]["burn_per_period"] = json!(900_000);
+    let revise = json!({"payload": {"kind": "set_prices", "revision": 1, "config": config}});
+    client.post("command", "prices-1", revise.clone()).await;
+    client.step(1).await;
+    assert_eq!(client.events("command_applied").len(), 1);
+    assert_eq!(
+        client.snapshot["scenario"]["configuration"]["prices"]["revision"],
+        1
+    );
+    client.step(4).await;
+    assert_eq!(
+        client.snapshot["scenario"]["configuration"]["prices"]["multipliers"],
+        json!({"market": 300})
+    );
+    // A stale revision is an audited rejection decided by the runtime.
+    client.post("command", "prices-1-again", revise).await;
+    client.step(1).await;
+    assert_eq!(client.events("command_rejected").len(), 1);
+}
+
+#[tokio::test]
 async fn a_travel_policy_revision_applies_over_http() {
     let plain = Client::fde15(6).await;
     let configuration = &plain.snapshot["scenario"]["configuration"];

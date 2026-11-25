@@ -462,10 +462,29 @@ does not establish a passing scenario.
 
 ### Host commands: `POST /simulation/command`
 
-`payload` is required and is one of six kinds: `inject`, `status`, `justice`,
-`route`, `start_travel`, or `contract`. `contract.input.command.kind` is limited
-to `create_remote` and `dispatch_period`; arrival and local-period settlement
-remain scheduler-owned. Any other kind or contract subcommand (including
+`payload` is required and is one of these kinds: `inject`, `status`, `justice`,
+`route`, `observe_lane`, `start_travel`, `contract`, and the audited
+configuration revisions `set_travel_policy`, `set_planner` and `set_prices`.
+`contract.input.command.kind` is limited to `create_remote` and
+`dispatch_period`; arrival and local-period settlement remain scheduler-owned.
+
+A configuration revision carries `revision` (exactly one past the current
+counter) and the full typed configuration. The transport only checks the shape;
+the runtime validates the revision when it applies the command and audits it as
+`command_applied` or `command_rejected`. The current settings and counters are in
+the snapshot at `scenario.configuration`:
+
+```json
+{"pipeline_version":2,
+ "travel":{"revision":0,"policy":null},
+ "planner":{"revision":1,"config":{"version":1,"period_ticks":4,"lanes":[]}},
+ "prices":{"revision":0,"config":null,"multipliers":{}}}
+```
+
+`null` means the run did not declare that configuration, and a run cannot adopt
+one it did not declare. `prices.multipliers` lists, in percent, only the markets
+whose price is off its base. `scenario.configuration` is presentation, not
+canonical state. Any other kind or contract subcommand (including
 relocation, transfer, needs rules and resume) is `400 INVALID_CONTROL` with no
 mutation; unknown fields anywhere in the body or
 the payload are refused (`400`). Known optional members may be omitted or `null`; an unknown member is refused even when its value is `null`.
@@ -533,7 +552,7 @@ implementation ceilings (`version`, budgets, population, seed, actors,
 schedules) are never listed.
 
 `POST /simulation/tuning` is a separate explicit contract; `/command` keeps its
-six-kind domain subset and continues to refuse `set_needs`. The envelope is
+domain subset above and continues to refuse `set_needs`. The envelope is
 the same one above plus:
 
 | Field | Behavior |

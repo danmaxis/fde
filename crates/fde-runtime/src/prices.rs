@@ -128,18 +128,29 @@ impl Market {
     /// The template amount is the base at one of this market's multipliers,
     /// which holds at construction (base) and after any repricing.
     fn carries(&self, world: &World, current: (ResourceId, Quantity), base: Quantity) -> bool {
-        base > Quantity::ZERO
-            && self
-                .multipliers()
-                .any(|percent| priced(world, current.0, base, percent) == Some(current.1))
+        self.multipliers()
+            .any(|percent| priced(world, current.0, base, percent) == Some(current.1))
+    }
+
+    /// The live templates carry this market's bases at one of its
+    /// multipliers. A revision reprices instead of requiring this.
+    fn carried(&self, world: &World) -> bool {
+        single_cost(world, self.buy_action)
+            .is_some_and(|current| self.carries(world, current, self.base_price))
+            && match (self.work_action, self.base_wage) {
+                (Some(action), Some(base)) => single_payout(world, action)
+                    .is_some_and(|current| self.carries(world, current, base)),
+                _ => true,
+            }
     }
 
     fn is_valid(&self, world: &World) -> bool {
         let economy = world.economy();
         let wage = match (self.work_action, self.base_wage) {
             (None, None) => true,
-            (Some(action), Some(base)) => single_payout(world, action)
-                .is_some_and(|current| self.carries(world, current, base)),
+            (Some(action), Some(base)) => {
+                base > Quantity::ZERO && single_payout(world, action).is_some()
+            }
             _ => false,
         };
         valid_id(&self.id)
@@ -149,8 +160,8 @@ impl Market {
                 .is_some_and(|account| account.location.is_some())
             && economy.catalogue.get(self.resource).is_some()
             && self.burn_per_period > Quantity::ZERO
-            && single_cost(world, self.buy_action)
-                .is_some_and(|current| self.carries(world, current, self.base_price))
+            && self.base_price > Quantity::ZERO
+            && single_cost(world, self.buy_action).is_some()
             && wage
             && (1..=MAX_PRICE_BANDS).contains(&self.bands.len())
             && self.bands.iter().all(|band| {
@@ -166,7 +177,12 @@ impl Market {
 }
 
 impl PriceConfig {
+    /// Structurally valid and consistent with the live templates.
     pub(crate) fn is_valid(&self, world: &World) -> bool {
+        self.shape_is_valid(world) && self.markets.iter().all(|market| market.carried(world))
+    }
+
+    fn shape_is_valid(&self, world: &World) -> bool {
         let mut actions = BTreeSet::new();
         self.version == PRICES_VERSION
             && (1..=MAX_PRICE_PERIOD).contains(&self.period_ticks)
@@ -179,6 +195,66 @@ impl PriceConfig {
                 .flat_map(|market| std::iter::once(market.buy_action).chain(market.work_action))
                 .all(|action| actions.insert(action))
     }
+}
+
+/// Validate an audited price revision and apply it to `world`: every market
+/// keeps its identity, keeps its multiplier when the revised bands still
+/// declare it (else returns to the base) and is repriced at the revised
+/// bases. Returns the journal the revision leaves.
+pub(crate) fn revise(
+    c: &Canonical,
+    world: &mut World,
+    revised: &PriceConfig,
+) -> Result<PriceState, RuntimeError> {
+    // Declared prices imply pipeline v2, which a run cannot switch.
+    let current = c
+        .config
+        .prices
+        .as_ref()
+        .ok_or(RuntimeError::InvalidCommand)?;
+    let identity = |market: &Market| {
+        (
+            market.id.clone(),
+            market.stock,
+            market.resource,
+            market.buy_action,
+            market.work_action,
+        )
+    };
+    if !revised.shape_is_valid(world)
+        || !revised
+            .markets
+            .iter()
+            .map(identity)
+            .eq(current.markets.iter().map(identity))
+    {
+        return Err(RuntimeError::InvalidCommand);
+    }
+    let mut state = PriceState::new();
+    for market in &revised.markets {
+        let multiplier = c
+            .prices
+            .get(&market.id)
+            .copied()
+            .filter(|kept| market.multipliers().any(|declared| declared == *kept))
+            .unwrap_or(BASE_MULTIPLIER);
+        let (resource, _) =
+            single_cost(world, market.buy_action).ok_or(RuntimeError::InvalidSnapshot)?;
+        let price = priced(world, resource, market.base_price, multiplier)
+            .ok_or(RuntimeError::InvalidCommand)?;
+        world.reprice_action(market.buy_action, &[price], &[])?;
+        if let (Some(action), Some(base)) = (market.work_action, market.base_wage) {
+            let (resource, _) =
+                single_payout(world, action).ok_or(RuntimeError::InvalidSnapshot)?;
+            let wage =
+                priced(world, resource, base, multiplier).ok_or(RuntimeError::InvalidCommand)?;
+            world.reprice_action(action, &[], &[wage])?;
+        }
+        if multiplier != BASE_MULTIPLIER {
+            state.insert(market.id.clone(), multiplier);
+        }
+    }
+    Ok(state)
 }
 
 /// Run the price phase if this tick is due. Returns the markets examined.
