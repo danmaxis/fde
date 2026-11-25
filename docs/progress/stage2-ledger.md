@@ -1007,3 +1007,26 @@ Base `67adc54`.
   took 1,356 s with identical results (1,543 s for slice 8e on an idle machine; the 8f
   figure is not comparable).
 - **Open:** incremental validation and an incremental state hash (plan, slice 11).
+
+## Slice 11b — tick cost: production replay reads the ledger once (coordinator, 2026-11-25)
+
+User instruction: "Do it" (deeper tick-cost work), base `80a178b`.
+
+- **Measurement first** (live run, ticks 241–256, temporary timers removed afterwards):
+  tick 498 ms; validation 137 ms (5.6 per tick at 25 ms, production replay 13 ms of it),
+  state hash 66, canonical clone 42, world view and diff 36, publication up to 94. The
+  table is in the plan, slice 11.
+- **Change:** `AvailableSweep` in `world/split/history.rs` answers the production
+  replay's historical input stock in one forward pass; out-of-order ledgers and
+  backward boundaries fall back to `ledger_available_at`. New core cost counter
+  `availability_rows_scanned`.
+- **RED:** `cargo test -p fde-core --test world_production validation_reads`: 1 failed
+  ("four production receipts read 36 ledger rows of 9"). **GREEN:** `world_production`
+  22 passed, `world_cost` 10 passed; full `bash scripts/verify.sh` exit 0, 2,607 passed,
+  0 failed, 7 ignored. No mutation run.
+- **Equivalence:** the 240-tick regional CLI save (seed 1517) is byte-identical before
+  and after (state hash `b0948a95…85ee`).
+- **Effect:** validation 25 ms → 15 ms; live tick 498 ms → 457 ms at tick 240.
+- **Decision not to build the validated-prefix watermark**, and the checkpoint proposal
+  that replaces it, are recorded in the plan (slice 11) for the user.
+- **User answers on the economy direction** recorded as decisions 16–23 in the plan.

@@ -24,6 +24,7 @@ use fde_types::{Quantity, Tick};
 use serde::{Deserialize, Serialize};
 
 use super::logistics::{ensure, max_ownership_sequence, well_formed};
+use super::split::AvailableSweep;
 use super::{World, WorldError};
 use crate::economy::{
     AccountId, AccountOwner, Economy, EconomyError, LedgerId, LedgerMovement, ProductionPlan,
@@ -846,6 +847,8 @@ struct ProductionReplay<'a> {
     usage: BTreeMap<(RecipeId, Tick), (Quantity, Quantity)>,
     claimed: BTreeSet<u64>,
     foreign: BTreeSet<u64>,
+    /// Input stock at each receipt's ledger boundary, read in one pass.
+    available: AvailableSweep,
     phases: BTreeSet<usize>,
     /// Retry keys must be journal-unique, or a retry cannot be resolved.
     input_ids: BTreeSet<String>,
@@ -869,6 +872,7 @@ impl<'a> ProductionReplay<'a> {
             usage: BTreeMap::new(),
             claimed: BTreeSet::new(),
             foreign: foreign_ledger_ids(world),
+            available: AvailableSweep::new(world),
             phases: BTreeSet::new(),
             input_ids: BTreeSet::new(),
             next_recipe: None,
@@ -1115,8 +1119,8 @@ impl<'a> ProductionReplay<'a> {
         )?;
         let mut bottlenecks = requirement_bottlenecks(&recipe, evidence);
         let available = self
-            .world
-            .ledger_available_at(&[plan.account], r.ledger_before)?;
+            .available
+            .available_at(self.world, plan.account, r.ledger_before)?;
         bottlenecks.extend(
             input_shortages(&recipe, plan, &available).map_err(|_| WorldError::InvalidReceipt)?,
         );

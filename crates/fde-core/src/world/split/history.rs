@@ -588,6 +588,7 @@ impl World {
         accounts: &[AccountId],
         boundary: u64,
     ) -> Result<Vec<(ResourceId, Quantity)>, WorldError> {
+        crate::cost::record_availability_rows(self.economy.ledger.len() as u64);
         let mut totals = BTreeMap::<ResourceId, i128>::new();
         for entry in self
             .economy
@@ -595,23 +596,7 @@ impl World {
             .iter()
             .filter(|entry| entry.id.0 <= boundary)
         {
-            let (debit, credit) = match entry.operation.as_str() {
-                "initialization" | "production" | "import" | "reserved_transfer" | "arrival" => {
-                    (false, true)
-                }
-                "consume" | "reserve" | "dispatch" | "access_block" | "cargo_depart" => {
-                    (true, false)
-                }
-                "release" | "shipment_cancel" | "access_restore" => (false, true),
-                // A departed purse leaves `in_transit`; only the receiving
-                // account's `available` changes.
-                "cargo_arrival" | "cargo_recovery" | "cargo_reclaim" | "cargo_reclaim_local" => {
-                    (false, true)
-                }
-                "transfer" => (true, true),
-                "settlement" | "loss" | "cargo_retain" => (false, false),
-                _ => return Err(WorldError::InvalidReference),
-            };
+            let (debit, credit) = available_effect(&entry.operation)?;
             let selected = |account: Option<AccountId>| {
                 account.is_some_and(|account| accounts.binary_search(&account).is_ok())
             };
@@ -625,11 +610,7 @@ impl World {
         totals
             .into_iter()
             .filter(|(_, amount)| *amount != 0)
-            .map(|(resource, amount)| {
-                let amount = i64::try_from(amount).map_err(|_| WorldError::Overflow)?;
-                let quantity = Quantity::from_scaled(amount).ok_or(WorldError::InvalidReference)?;
-                Ok((resource, quantity))
-            })
+            .map(|(resource, amount)| available_quantity(resource, amount))
             .collect()
     }
 
@@ -684,6 +665,91 @@ impl World {
                     Quantity::from_scaled(scaled).ok_or(WorldError::Overflow)?,
                 ))
             })
+            .collect()
+    }
+}
+
+/// Whether a ledger operation debits its `from` and credits its `to` in the
+/// available bucket.
+fn available_effect(operation: &str) -> Result<(bool, bool), WorldError> {
+    Ok(match operation {
+        "initialization" | "production" | "import" | "reserved_transfer" | "arrival" => {
+            (false, true)
+        }
+        "consume" | "reserve" | "dispatch" | "access_block" | "cargo_depart" => (true, false),
+        "release" | "shipment_cancel" | "access_restore" => (false, true),
+        // A departed purse leaves `in_transit`; only the receiving
+        // account's `available` changes.
+        "cargo_arrival" | "cargo_recovery" | "cargo_reclaim" | "cargo_reclaim_local" => {
+            (false, true)
+        }
+        "transfer" => (true, true),
+        "settlement" | "loss" | "cargo_retain" => (false, false),
+        _ => return Err(WorldError::InvalidReference),
+    })
+}
+
+fn available_quantity(
+    resource: ResourceId,
+    amount: i128,
+) -> Result<(ResourceId, Quantity), WorldError> {
+    let amount = i64::try_from(amount).map_err(|_| WorldError::Overflow)?;
+    let quantity = Quantity::from_scaled(amount).ok_or(WorldError::InvalidReference)?;
+    Ok((resource, quantity))
+}
+
+/// [`World::ledger_available_at`] for one account at boundaries that only move
+/// forward: the ledger is read once in total instead of once per question.
+/// Every answer and error equals the per-question derivation; a ledger out of
+/// id order or a boundary that moves back is answered by that derivation.
+pub(in crate::world) struct AvailableSweep {
+    in_order: bool,
+    next: usize,
+    boundary: u64,
+    totals: BTreeMap<(AccountId, ResourceId), i128>,
+}
+
+impl AvailableSweep {
+    pub(in crate::world) fn new(world: &World) -> Self {
+        let ledger = &world.economy.ledger;
+        Self {
+            in_order: ledger.windows(2).all(|pair| pair[0].id < pair[1].id),
+            next: 0,
+            boundary: 0,
+            totals: BTreeMap::new(),
+        }
+    }
+
+    pub(in crate::world) fn available_at(
+        &mut self,
+        world: &World,
+        account: AccountId,
+        boundary: u64,
+    ) -> Result<Vec<(ResourceId, Quantity)>, WorldError> {
+        if !self.in_order || boundary < self.boundary {
+            return world.ledger_available_at(&[account], boundary);
+        }
+        self.boundary = boundary;
+        let ledger = &world.economy.ledger;
+        let start = self.next;
+        while let Some(entry) = ledger.get(self.next).filter(|e| e.id.0 <= boundary) {
+            let (debit, credit) = available_effect(&entry.operation)?;
+            let amount = i128::from(entry.quantity.scaled());
+            for (applies, holder, sign) in [(debit, entry.from, -1), (credit, entry.to, 1)] {
+                if let Some(holder) = holder.filter(|_| applies) {
+                    let total = self.totals.entry((holder, entry.resource)).or_default();
+                    *total = total
+                        .checked_add(sign * amount)
+                        .ok_or(WorldError::Overflow)?;
+                }
+            }
+            self.next += 1;
+        }
+        crate::cost::record_availability_rows((self.next - start) as u64);
+        self.totals
+            .range((account, ResourceId(0))..=(account, ResourceId(u64::MAX)))
+            .filter(|(_, amount)| **amount != 0)
+            .map(|((_, resource), amount)| available_quantity(*resource, *amount))
             .collect()
     }
 }

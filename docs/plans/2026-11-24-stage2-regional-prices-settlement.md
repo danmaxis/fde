@@ -231,11 +231,88 @@ ms and is built once per tick; an uncached state hash takes 230 ms.
   quadratic in history. It now searches the id-ordered ledger and falls back to the scan
   only for a miss on an out-of-order ledger, so every answer is unchanged. Regression:
   core cost counter `ledger_rows_scanned` stays zero during validation.
-- **Open, needs a decision:** validation still replays every action receipt and the
-  production journal on each transaction, and each tick re-serializes and re-hashes the
-  whole world and event history. Removing that needs incremental validation (a
-  validated-prefix watermark inside core) and an incremental state hash; both change
-  what a single validation re-proves and must be designed with the user.
+- **11b (user: "Do it", 2026-11-25):** the production replay re-derived each receipt's
+  input stock with `ledger_available_at`, a whole-ledger pass per production receipt.
+  `AvailableSweep` reads the ledger once for all receipts (their boundaries only move
+  forward); a ledger out of id order or a boundary that moves back is answered by the
+  per-question derivation, so every answer and error is unchanged. Regression: core cost
+  counter `availability_rows_scanned` during validation is at most the ledger length.
+- **Live-run measurement** (release, regional kind with the farm, ticks 241–256, 23,297
+  retained events; temporary timers, not committed). After 11a a tick took 498 ms:
+
+  | Part of a tick | ms | Grows with |
+  |---|---|---|
+  | `World::validate`, 5.6 per tick at 25 ms (production replay 13, economy 4.4, actions 3, assets 2.6) | 137 | receipts, ledger |
+  | State hash (every retained event and the world) | 66 | events, world |
+  | Clone of the canonical state at tick start | 42 | events, world |
+  | Whole-world JSON view and its diff | 36 | world |
+  | Publishing the tick (event JSON, result, drops) | up to 94 | events |
+  | World clones inside core transactions (3.9 per tick) | 16 | world |
+
+  After 11b: validation 15 ms, tick 457 ms; the 240-tick save is byte-identical.
+  Correction of the earlier estimate: validation was about a quarter of a live tick, not
+  half (the "five validations at 40 ms" figure came from a freshly loaded save).
+- **Finding:** both large validation costs were accidental quadratic scans and were
+  removed exactly, with no change to what a validation proves. A validated-prefix
+  watermark (the originally proposed "incremental validation") would now save at most
+  about 70 ms of 457 and would stop re-proving earlier rows between loads, so it is not
+  built. What remains grows because the live state carries the whole history: hash,
+  clone, view and publication are each proportional to retained events and receipts.
+- **Next step, needs a decision — history checkpoints:** at a declared cadence, fold the
+  validated history older than a retention window into a checkpoint: a digest chained
+  into the state hash plus the summary state each replay needs to continue (balances,
+  allocator positions, per-actor last settlement). The live World then carries only the
+  tail, so every per-tick cost is bounded by the window instead of the run length. It is
+  a save-schema and hash-version change: receipts and events older than the window are
+  served from an archive, not from the live state. Open: what must stay queryable live,
+  whether the archive travels with the save, and the window size.
+
+## Economy direction — user answers of 2026-11-25
+
+Asked as eight interactive questions; answers are binding direction, not yet contracts.
+
+16. **Money supply:** an issuer is standard — every world has a monetary authority.
+17. **Return flows from people to organizations:** all four — more things to buy, taxes
+    and fees, savings and deposits, spending that rises with wealth.
+18. **Wages:** employer policy within scenario bounds (base, floor, ceiling), adjusted by
+    rule from the employer's own funds and staffing need, audited.
+19. **Insolvency (user's words):** "a more set of rules that will depend on government
+    type, authority and some leader personality influence: democracies have more flexible
+    manners and autocracies can do more resolute measures. We can have some production
+    shrinkage, some work could go unpaid but could resort to legal measures and interest,
+    employer could shrink and fire people, also go bankrupt and end. Also an authocratic
+    leader could have means to prevent and fix some insolvencies through inconventional
+    means (government institutions and heavy related ones arent profit first in some
+    governments)."
+20. **Issuer rule:** a mix of all four — declared rule per regime, leader discretion,
+    resource backing, bank credit.
+21. **Debt:** a general obligations ledger first (who owes whom, how much, due when,
+    interest rule, status); unpaid wages, loans, taxes due and contract arrears are all
+    obligations, enforced through the existing justice system.
+22. **Regime rules:** policy tables in configuration. Core offers a fixed menu of
+    receipted measures; a versioned table per regime says which are allowed, in what
+    order and within what limits; leader traits weight the choice deterministically.
+23. **Success test:** regimes feel different, and shocks propagate and recover.
+
+Coordinator reading (to be confirmed with the user before any contract is written):
+
+- Answers 19, 20 and 22 are one pattern: a closed menu of audited primitives in core,
+  selected by versioned regime tables in the host/runtime, with leader traits as
+  fixed-point weights and a declared tie-break. That keeps authority and precedence out
+  of core, as `AGENTS.md` requires.
+- "Issuer is standard" is kept compatible with the conservation invariant by making it
+  "credits change in total only through a receipted issue or retirement by a declared
+  issuer". Core does not require an issuer; the standard scenarios declare one. The
+  "mix" is a list of bounded channels on that issuer, of which bank credit depends on
+  the obligations ledger and therefore comes last.
+- Answer 19 settles the deferred arrears review in principle: arrears become
+  obligations with interest and legal recovery.
+- Shrinking and firing need employment to exist as state (positions held by people),
+  which today is only an action template; that is a new contract.
+- The chosen success tests cannot be observed while money pools in wallets (measured:
+  wallets 2,297 credits, market account 3). Circulation is therefore a gate on the way,
+  even though it was not chosen as a goal. Comparing regimes needs many runs, so run
+  cost matters for the same reason.
 
 ## Slice 10 — configuration metadata and the editing form (decision 10)
 

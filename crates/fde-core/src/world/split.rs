@@ -32,6 +32,7 @@ const GROUP_RECEIPT_PREFIX: &str = "world_internal_group_created:";
 #[cfg(test)]
 mod available_history_tests;
 mod history;
+pub(in crate::world) use history::AvailableSweep;
 mod validation;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

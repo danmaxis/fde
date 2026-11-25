@@ -2033,3 +2033,31 @@ fn nested_plan_and_recipe_reject_unknown_keys_everywhere() {
     // The genuine world still roundtrips after all of that.
     roundtrip(&w);
 }
+
+/// Validation re-derives the input stock every production receipt saw. The
+/// receipts are in ledger order, so that is one pass over the ledger, not one
+/// whole-ledger pass per receipt (which made validation quadratic in history).
+#[test]
+fn validation_reads_the_ledger_once_for_all_production_receipts() {
+    let mut w = fixture(false);
+    let recipe = mill(&mut w, "register", "mill");
+    for (index, id) in ["p1", "p2", "p3"].into_iter().enumerate() {
+        let r = w
+            .apply_production(produce(id, 0, owner(1), plan(A, recipe, 1000, 1000)))
+            .unwrap();
+        assert_eq!(r.outcome, ProductionOutcome::Completed, "produce {index}");
+    }
+    // A fourth attempt in the same tick is refused for capacity and still receipted.
+    let refused = w
+        .apply_production(produce("p4", 0, owner(1), plan(A, recipe, 1000, 1000)))
+        .unwrap();
+    assert!(!blocked(&refused).is_empty());
+    let rows = w.economy().ledger.len() as u64;
+    fde_core::cost::reset();
+    w.validate().unwrap();
+    let scanned = fde_core::cost::snapshot().availability_rows_scanned;
+    assert!(
+        scanned <= rows,
+        "four production receipts read {scanned} ledger rows of {rows}"
+    );
+}
