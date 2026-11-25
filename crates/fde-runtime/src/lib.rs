@@ -970,7 +970,11 @@ impl Runtime {
 
     /// Re-align the event JSON cache with the committed canonical history.
     fn refresh_event_json(&mut self) -> Result<(), RuntimeError> {
-        let missing = self.canonical.events.as_slice()[self.event_json_count..].to_vec();
+        let missing = self
+            .canonical
+            .events
+            .suffix(self.event_json_count)
+            .ok_or(RuntimeError::InvalidSnapshot)?;
         self.append_event_json(&missing)
     }
 
@@ -1249,6 +1253,17 @@ impl Runtime {
         candidate
             .world
             .advance_needs_batch(&needs_work, &candidate.config.needs)?;
+        // This tick's events are the tail of the history, and the events this
+        // loop emits are not command applications, so one read serves everyone.
+        let mut command_causes: Vec<u64> = candidate
+            .events
+            .iter()
+            .rev()
+            .take_while(|e| e.tick == next)
+            .filter(|e| e.rule_id == "runtime.command.apply.v1")
+            .map(|e| e.id)
+            .collect();
+        command_causes.reverse();
         for (actor, activity) in needs_work {
             let before = &needs_before[&actor];
             let effects = changes(
@@ -1256,12 +1271,7 @@ impl Runtime {
                 before,
                 &serde_json::to_value(&candidate.world.people()[&actor])?,
             );
-            let mut causes: Vec<_> = candidate
-                .events
-                .iter()
-                .filter(|e| e.tick == next && e.rule_id == "runtime.command.apply.v1")
-                .map(|e| e.id)
-                .collect();
+            let mut causes = command_causes.clone();
             if activity == ActivityKind::Traveling {
                 causes.extend(candidate.travel_causes.get(&actor).copied());
                 causes.sort_unstable();
@@ -1575,7 +1585,7 @@ impl Runtime {
         // Commit: publish the validated candidate, then refresh the
         // noncanonical views from it. The previous canonical state becomes the
         // reusable spare buffer, so the next tick reuses these allocations.
-        self.append_event_json(&candidate.events.as_slice()[event_start..])?;
+        self.append_event_json(&result.events)?;
         let previous = std::mem::replace(&mut self.canonical, candidate);
         self.spare_canonical = Some(previous);
         self.world_view = Some(after_world);

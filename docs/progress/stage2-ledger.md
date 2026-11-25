@@ -1030,3 +1030,49 @@ User instruction: "Do it" (deeper tick-cost work), base `80a178b`.
 - **Decision not to build the validated-prefix watermark**, and the checkpoint proposal
   that replaces it, are recorded in the plan (slice 11) for the user.
 - **User answers on the economy direction** recorded as decisions 16–23 in the plan.
+
+## User order of 2026-11-25 (coordinator)
+
+"Go with option 3, and do the history checkpoints. Then go for circulation". Plan:
+`docs/plans/2026-11-25-insolvency-shock-checkpoints-circulation.md`. Three read-only
+inventories preceded it (design docs and core for debt/regimes; wages and the regional
+money loop; every growing history and its readers); their binding findings are in the
+plan.
+
+## Slice 17a — tick cost: publish and needs read only the tick's tail (coordinator, 2026-11-25)
+
+- **Change:** `Runtime::step` rendered its new events from `History::as_slice`, which
+  copies every retained event after each push; it now uses the suffix already built for
+  the step result (`refresh_event_json` likewise, and returns `InvalidSnapshot` instead
+  of panicking on a cache longer than the history). The needs phase read every retained
+  event once per person to find this tick's command causes; it now reads the tick's
+  tail once. New runtime cost counter `history_events_copied`.
+- **RED:** `cargo test -p fde-runtime --test tick_cost`: 1 failed (`left: 3060, right: 0`,
+  "a tick publishes its new events without copying the retained history").
+  **GREEN:** `tick_cost` 2 passed. The needs change is a refactor checked by equivalence.
+- **Equivalence and effect:** the 240-tick regional CLI save (seed 1517) is
+  byte-identical to the one taken before slices 11b and 17a; the run takes 42.5 s
+  instead of 52.7 s.
+
+## Slice 12 — obligations ledger in core (coordinator, 2026-11-25)
+
+- **Contract:** plan, slice 12. `World::apply_obligation` with `create`, `pay`,
+  `default`, `write_off`; `obligations()`, `obligation_receipts()`,
+  `obligation_owed(id, tick)`; store `obligation_journal`, empty by default and
+  serialized only when used, so World schema 12, existing saves and hashes are unchanged.
+  Payment rows join the ledger rows production may not claim.
+- **Process deviation:** the 14 tests and the implementation were written back to back;
+  the tests were first run with the implementation present (14 passed), so no RED run
+  exists (it would have been unresolved imports). To check the tests instead, 13
+  validation and transition rules were disabled one at a time: 8 failed a test at once;
+  2 (payment row amount, payment row parties) survived and are now killed by the added
+  test `a_payment_cannot_claim_an_unrelated_transfer`; 3 survive because another rule
+  makes them redundant (the live `by` checks are repeated by replay; a row cannot be
+  claimed twice because claims must strictly ascend).
+- **GREEN:** `world_obligations` 15 passed; full `bash scripts/verify.sh` exit 0, 2,637
+  passed, 0 failed, 7 ignored (clean rerun; an earlier run overlapped these edits and is
+  discarded).
+- **Known gaps:** no title imposed by an authority (tax, judgment) yet; no link from an
+  obligation to a justice case; a dead person's debts can be forgiven by the creditor
+  but not paid from the estate; merger and dissolution are covered only by the
+  "follows its accounts" rule, not by a dedicated test.

@@ -20,6 +20,8 @@ pub struct RuntimeCostSnapshot {
     pub event_views_built: u64,
     /// Core transactions driven by pending-activity progress.
     pub progress_transactions: u64,
+    /// Retained events copied into a contiguous read view of the whole history.
+    pub history_events_copied: u64,
 }
 
 impl RuntimeCostSnapshot {
@@ -38,6 +40,9 @@ impl RuntimeCostSnapshot {
             progress_transactions: self
                 .progress_transactions
                 .saturating_sub(earlier.progress_transactions),
+            history_events_copied: self
+                .history_events_copied
+                .saturating_sub(earlier.history_events_copied),
         }
     }
 }
@@ -48,6 +53,7 @@ thread_local! {
         world_views_built: 0,
         event_views_built: 0,
         progress_transactions: 0,
+        history_events_copied: 0,
     }) };
 }
 
@@ -79,6 +85,12 @@ pub(crate) fn record_world_view() {
 
 pub(crate) fn record_event_view() {
     update(|cost| cost.event_views_built = cost.event_views_built.saturating_add(1));
+}
+
+pub(crate) fn record_history_copy(events: usize) {
+    update(|cost| {
+        cost.history_events_copied = cost.history_events_copied.saturating_add(events as u64);
+    });
 }
 
 pub(crate) fn record_progress_transaction() {

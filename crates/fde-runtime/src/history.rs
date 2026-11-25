@@ -54,7 +54,10 @@ impl<T: Clone> History<T> {
             .chain(self.tail.iter())
     }
     pub(crate) fn as_slice(&self) -> &[T] {
-        self.flat.get_or_init(|| self.iter().cloned().collect())
+        self.flat.get_or_init(|| {
+            crate::cost::record_history_copy(self.length);
+            self.iter().cloned().collect()
+        })
     }
     pub(crate) fn get(&self, index: usize) -> Option<&T> {
         if index >= self.length {
