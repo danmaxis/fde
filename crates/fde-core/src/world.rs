@@ -34,6 +34,7 @@ mod lifecycle;
 mod logistics;
 mod movement;
 mod native;
+mod obligations;
 mod offers;
 mod operations;
 mod production;
@@ -85,6 +86,10 @@ pub use movement::{
     TravelJourney, TravelOutcome, TravelReceipt,
 };
 pub use native::{NativeConfirmationInput, NativeConfirmationReceipt};
+pub use obligations::{
+    InterestRule, Obligation, ObligationCommand, ObligationId, ObligationInput, ObligationKind,
+    ObligationOutcome, ObligationOwed, ObligationReceipt, ObligationStatus, ObligationTerms,
+};
 pub use offers::{OfferCommand, OfferInput, OfferReceipt};
 pub use operations::{
     AssetRole, Bottleneck, CapabilityObservation, CapabilityState, CapabilityStatus,
@@ -202,6 +207,11 @@ pub struct World {
         skip_serializing_if = "destination::DestinationStore::is_empty"
     )]
     destination_decisions: destination::DestinationStore,
+    #[serde(
+        default,
+        skip_serializing_if = "obligations::ObligationStore::is_empty"
+    )]
+    obligation_journal: obligations::ObligationStore,
 }
 
 impl World {
@@ -297,6 +307,7 @@ impl World {
             service_store: services::ServiceStore::default(),
             knowledge: knowledge::KnowledgeStore::default(),
             destination_decisions: destination::DestinationStore::default(),
+            obligation_journal: obligations::ObligationStore::default(),
         };
         world.refresh_resources()?;
         world.initialize_case_authority_history()?;
@@ -359,6 +370,7 @@ impl World {
         self.validate_contracts()?;
         self.validate_logistics()?;
         self.validate_finance()?;
+        self.validate_obligations()?;
         self.validate_production()?;
         self.validate_offers()?;
         self.validate_actions()
