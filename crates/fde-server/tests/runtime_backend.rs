@@ -890,6 +890,8 @@ fn the_regime_kinds_start_up_to_binding() {
     for kind in [
         "daily_life_regional_flexible",
         "daily_life_regional_resolute",
+        "daily_life_circulation_flexible",
+        "daily_life_circulation_resolute",
     ] {
         assert!(help.contains(kind), "{help}");
         let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();

@@ -138,3 +138,39 @@ fn a_resize_regenerates_the_table_and_a_run_replays() {
         runtime.step_n(4).unwrap();
     }
 }
+
+/// Part C: the circulation kinds are the regime kinds plus a declared wealth
+/// rule in the decision weights, and nothing else.
+#[test]
+fn the_circulation_kinds_add_only_a_wealth_rule() {
+    for (kind, base) in [
+        (
+            LaboratoryKind::DailyLifeCirculationFlexible,
+            LaboratoryKind::DailyLifeRegionalFlexible,
+        ),
+        (
+            LaboratoryKind::DailyLifeCirculationResolute,
+            LaboratoryKind::DailyLifeRegionalResolute,
+        ),
+    ] {
+        let (scenario, base) = (build(kind, 8), build(base, 8));
+        assert_eq!(scenario.config, base.config, "{kind:?}");
+        assert_eq!(scenario.world.economy(), base.world.economy());
+        assert_eq!(base.world.decision_config().weights.wealth, None);
+        let rule = scenario
+            .world
+            .decision_config()
+            .weights
+            .wealth
+            .expect("a declared wealth rule");
+        assert_eq!(rule.resource, CREDITS);
+        // Comfortable is twice the ten credits a person opens with.
+        assert_eq!(rule.comfortable.scaled(), 20_000);
+        assert_eq!(rule.earning_relief_percent, 100);
+        assert_eq!(rule.cost_relief_percent, 50);
+        let mut runtime = Runtime::new(scenario).unwrap();
+        runtime.step_n(8).unwrap();
+        let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+        assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+    }
+}

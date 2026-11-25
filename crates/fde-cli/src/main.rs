@@ -33,7 +33,8 @@ Options:
   --spatial                 Host-declared initial logical locations (run only)
   --laboratory-kind <KIND>  standard|fuel_shortage|fde15|daily_life|daily_life_planner|
                             daily_life_regional|daily_life_regional_flexible|
-                            daily_life_regional_resolute
+                            daily_life_regional_resolute|daily_life_circulation_flexible|
+                            daily_life_circulation_resolute
                             (run only; default standard; supports --spatial; the
                             daily-life kinds imply it)
   --max-people <N>          Optional host population ceiling; no default ceiling
@@ -227,11 +228,14 @@ fn parse(args: Vec<OsString>) -> Result<Option<Options>, CliError> {
         Some("daily_life_regional") => LaboratoryKind::DailyLifeRegional,
         Some("daily_life_regional_flexible") => LaboratoryKind::DailyLifeRegionalFlexible,
         Some("daily_life_regional_resolute") => LaboratoryKind::DailyLifeRegionalResolute,
+        Some("daily_life_circulation_flexible") => LaboratoryKind::DailyLifeCirculationFlexible,
+        Some("daily_life_circulation_resolute") => LaboratoryKind::DailyLifeCirculationResolute,
         _ => {
             return Err(usage(
                 "--laboratory-kind must be standard, fuel_shortage, fde15, daily_life, \
-                 daily_life_planner, daily_life_regional, daily_life_regional_flexible or \
-                 daily_life_regional_resolute",
+                 daily_life_planner, daily_life_regional, daily_life_regional_flexible, \
+                 daily_life_regional_resolute, daily_life_circulation_flexible or \
+                 daily_life_circulation_resolute",
             ));
         }
     };

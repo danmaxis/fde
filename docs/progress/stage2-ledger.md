@@ -1196,3 +1196,40 @@ plan.
 - **Measured after (regional, population 30, 240 ticks, seal every 8, keep 16):**
   stepping 40.7 s to 32.0 s; save 22.1 MB to 6.3 MB; identical Worlds and events.
 - **Gaps:** server and CLI do not declare retention or keep the archive.
+
+## ADR-0007 proposed — core history checkpoints (coordinator, 2026-11-25)
+
+`docs/decisions/0007-core-history-checkpoints.md`: proposed, not approved. Slice 17c
+waits for the user's decision on its three questions.
+
+## Slice 18 — wealth-sensitive decisions (coordinator, 2026-11-25)
+
+- **Contract:** `DecisionWeights.wealth: Option<WealthRule { resource, comfortable,
+  earning_relief_percent, cost_relief_percent }>`, omitted while undeclared (decision
+  config stays version 1, existing bytes unchanged). As the actor's known holding rises
+  from nothing to `comfortable`, a positive economic value paid in that resource and the
+  weight of a cost in it fall linearly by the declared percentages. An unknown holding
+  changes nothing. Kinds `daily_life_circulation_flexible` and
+  `daily_life_circulation_resolute` are the two regime kinds plus the rule (comfortable
+  20 credits, earning relief 100%, cost relief 50%).
+- **RED:** `people_wealth` failed to compile (no `WealthRule`, no `wealth`); the kind
+  test failed on "a declared wealth rule". Two cases of mine were invalid fixtures (a
+  negative quantity, a purchase without a cost) and were removed.
+- **GREEN:** `people_wealth` 6 passed, `regime_scenarios` 5 passed; full
+  `bash scripts/verify.sh` exit 0, 2,699 passed, 0 failed, 12 ignored.
+- **Rule-breaking check:** 6 rules disabled one at a time, all caught.
+- **Measured (1,000 ticks; archived as
+  `2026-11-25-daily-life-circulation-{flexible,resolute}-1000-characterization.json`),
+  against the regime runs of slice 16:**
+
+  | | flexible | + wealth rule | resolute | + wealth rule |
+  |---|---|---|---|---|
+  | PurchaseFood | 2,095 | 2,670 | 2,025 | 2,547 |
+  | Work | 4,247 | 4,795 | 4,914 | 5,369 |
+  | credits in wallets at the end | 2,307.5 | 2,285 | 3,163.75 | 3,160.75 |
+  | wage debt repaid | 0 | 0 | 0 | 0 |
+
+- **Result: the rule works and does not restore circulation.** Spending on food rises
+  about 27%. Work does not fall: people take it mostly for its wellbeing relief, not
+  for the pay, so easing the pull of pay changes little, and the extra spending is paid
+  straight back out as wages. Wallets still drain the organizations.

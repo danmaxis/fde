@@ -308,6 +308,8 @@ describe('audited configuration revisions', () => {
   it('advertises the two regime laboratory kinds', () => {
     expect(isLabKind('daily_life_regional_flexible')).toBe(true)
     expect(isLabKind('daily_life_regional_resolute')).toBe(true)
+    expect(isLabKind('daily_life_circulation_flexible')).toBe(true)
+    expect(isLabKind('daily_life_circulation_resolute')).toBe(true)
   })
 
   it('recognizes only the three configuration commands for the configuration view', () => {

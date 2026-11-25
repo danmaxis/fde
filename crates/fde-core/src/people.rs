@@ -730,6 +730,41 @@ pub struct DecisionWeights {
     pub principles: i32,
     /// Converts each resource's fixed-point amount into comparable utility units.
     pub resource_cost: BTreeMap<ResourceId, i32>,
+    /// How an actor's own holding of one resource eases earning and
+    /// spending. Omitted while undeclared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wealth: Option<WealthRule>,
+}
+
+/// As the actor's known holding of `resource` rises from nothing to
+/// `comfortable`, the pull of being paid in it falls by up to
+/// `earning_relief_percent` and the weight of paying in it falls by up to
+/// `cost_relief_percent`, linearly. An unknown holding changes nothing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WealthRule {
+    pub resource: ResourceId,
+    pub comfortable: Quantity,
+    pub earning_relief_percent: u8,
+    pub cost_relief_percent: u8,
+}
+
+impl WealthRule {
+    fn is_valid(&self) -> bool {
+        self.comfortable > Quantity::ZERO
+            && self.earning_relief_percent <= 100
+            && self.cost_relief_percent <= 100
+    }
+
+    /// `amount` eased by `relief_percent` in proportion to how full the
+    /// holding is. Exact integer arithmetic, rounded toward zero.
+    fn eased(&self, amount: i64, held: Quantity, relief_percent: u8) -> Option<i64> {
+        let comfortable = i128::from(self.comfortable.scaled());
+        let held = i128::from(held.scaled()).clamp(0, comfortable);
+        let whole = comfortable.checked_mul(100)?;
+        let kept = whole.checked_sub(held.checked_mul(i128::from(relief_percent))?)?;
+        i64::try_from(i128::from(amount).checked_mul(kept)? / whole).ok()
+    }
 }
 impl Default for DecisionWeights {
     fn default() -> Self {
@@ -742,6 +777,7 @@ impl Default for DecisionWeights {
             risk: 1,
             principles: 1,
             resource_cost: BTreeMap::new(),
+            wealth: None,
         }
     }
 }
@@ -774,6 +810,7 @@ impl DecisionConfig {
             .into_iter()
             .any(|x| x.unsigned_abs() > 10_000)
             || w.resource_cost.values().any(|v| !(0..=10_000).contains(v))
+            || w.wealth.is_some_and(|rule| !rule.is_valid())
         {
             Err(PeopleError::InvalidConfig)
         } else {
@@ -2111,28 +2148,45 @@ impl Individual {
                 });
                 continue;
             }
+            // The actor's known holding of the wealth rule's resource.
+            let wealth = w
+                .wealth
+                .and_then(|rule| Some((rule, *c.available.get(&rule.resource)?)));
             let cost_score = cost_by_resource
                 .iter()
                 .try_fold(0i64, |sum, (resource, amount)| {
-                    sum.checked_add(amount.checked_mul(i64::from(
+                    let weighed = amount.checked_mul(i64::from(
                         w.resource_cost.get(resource).copied().unwrap_or(1),
-                    ))?)
+                    ))?;
+                    sum.checked_add(match wealth {
+                        Some((rule, held)) if rule.resource == *resource => {
+                            rule.eased(weighed, held, rule.cost_relief_percent)?
+                        }
+                        _ => weighed,
+                    })
                 })
                 .ok_or(PeopleError::ArithmeticOverflow)?;
+            let economic = i64::from(c.economic_value)
+                * i64::from(w.economic)
+                * i64::from(100 + self.traits.opportunism)
+                / 100;
+            // Only a good prospect paid in that resource is eased.
+            let economic = match wealth {
+                Some((rule, held))
+                    if economic > 0 && c.payouts.iter().any(|p| p.resource == rule.resource) =>
+                {
+                    rule.eased(economic, held, rule.earning_relief_percent)
+                        .ok_or(PeopleError::ArithmeticOverflow)?
+                }
+                _ => economic,
+            };
             let need_gain = Need::ALL
                 .into_iter()
                 .map(|n| i64::from(c.relief.get(n)) * i64::from(100 - self.needs[&n].get()))
                 .sum::<i64>();
             let score = need_gain
                 .checked_mul(i64::from(w.need))
-                .and_then(|x| {
-                    x.checked_add(
-                        i64::from(c.economic_value)
-                            * i64::from(w.economic)
-                            * i64::from(100 + self.traits.opportunism)
-                            / 100,
-                    )
-                })
+                .and_then(|x| x.checked_add(economic))
                 .and_then(|x| {
                     x.checked_add(
                         i64::from(c.commitment)

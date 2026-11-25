@@ -82,6 +82,20 @@ fn money(runtime: &Runtime) -> (i64, i64, i64) {
     (all, wallets, owed)
 }
 
+/// Part C: the flexible regime with wealth-sensitive decisions.
+#[test]
+#[ignore = "explicit 1000-tick flexible-regime circulation characterization"]
+fn daily_life_circulation_flexible_thousand_tick_characterization() {
+    characterize(LaboratoryKind::DailyLifeCirculationFlexible);
+}
+
+/// Part C: the resolute regime with wealth-sensitive decisions.
+#[test]
+#[ignore = "explicit 1000-tick resolute-regime circulation characterization"]
+fn daily_life_circulation_resolute_thousand_tick_characterization() {
+    characterize(LaboratoryKind::DailyLifeCirculationResolute);
+}
+
 fn characterize(kind: LaboratoryKind) {
     let space = LaboratorySpace {
         source: "generated.v1".into(),

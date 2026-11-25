@@ -668,6 +668,16 @@ fn the_regime_kinds_declare_their_table_and_replay() {
             vec!["rescue", "defer_wages"],
             true,
         ),
+        (
+            "daily_life_circulation_flexible",
+            vec!["defer_wages"],
+            false,
+        ),
+        (
+            "daily_life_circulation_resolute",
+            vec!["rescue", "defer_wages"],
+            true,
+        ),
     ] {
         assert!(help.contains(kind), "{help}");
         let snapshot = path(&format!("{kind}-snapshot"));

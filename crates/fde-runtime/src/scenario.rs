@@ -10,7 +10,7 @@ use fde_core::{
     people::{
         ActionCapability, ActionCost, ActionKind, ActionTemplate, ActionTemplateConfig,
         ActivityKind, DecisionConfig, Individual, Need, NeedConfig, NeedRelief, NeedValue,
-        PaymentFlow,
+        PaymentFlow, WealthRule,
     },
     resources::{Catalogue, ProductionAuthority, ResourceDefinition},
     world::{
@@ -144,6 +144,10 @@ pub enum LaboratoryKind {
     /// The regional variant under a regime table that first rescues the
     /// market employer through a declared court issuer.
     DailyLifeRegionalResolute,
+    /// The flexible regime plus wealth-sensitive decisions.
+    DailyLifeCirculationFlexible,
+    /// The resolute regime plus wealth-sensitive decisions.
+    DailyLifeCirculationResolute,
 }
 
 impl LaboratoryKind {
@@ -161,7 +165,9 @@ impl LaboratoryKind {
             | Self::DailyLifePlanner
             | Self::DailyLifeRegional
             | Self::DailyLifeRegionalFlexible
-            | Self::DailyLifeRegionalResolute => 3,
+            | Self::DailyLifeRegionalResolute
+            | Self::DailyLifeCirculationFlexible
+            | Self::DailyLifeCirculationResolute => 3,
         }
     }
 
@@ -178,6 +184,25 @@ impl LaboratoryKind {
             Self::DailyLifeRegional
                 | Self::DailyLifeRegionalFlexible
                 | Self::DailyLifeRegionalResolute
+                | Self::DailyLifeCirculationFlexible
+                | Self::DailyLifeCirculationResolute
+        )
+    }
+
+    /// The regime table of the kind: `Some(true)` rescues through an issuer.
+    fn regime_rescues(self) -> Option<bool> {
+        match self {
+            Self::DailyLifeRegionalFlexible | Self::DailyLifeCirculationFlexible => Some(false),
+            Self::DailyLifeRegionalResolute | Self::DailyLifeCirculationResolute => Some(true),
+            _ => None,
+        }
+    }
+
+    /// Whether people's decisions are wealth-sensitive.
+    fn circulation(self) -> bool {
+        matches!(
+            self,
+            Self::DailyLifeCirculationFlexible | Self::DailyLifeCirculationResolute
         )
     }
 
@@ -357,7 +382,9 @@ impl Scenario {
             | LaboratoryKind::DailyLifePlanner
             | LaboratoryKind::DailyLifeRegional
             | LaboratoryKind::DailyLifeRegionalFlexible
-            | LaboratoryKind::DailyLifeRegionalResolute => {
+            | LaboratoryKind::DailyLifeRegionalResolute
+            | LaboratoryKind::DailyLifeCirculationFlexible
+            | LaboratoryKind::DailyLifeCirculationResolute => {
                 Self::build_daily_life_laboratory(seed, options, space, kind)
             }
         }
@@ -1211,7 +1238,7 @@ impl Scenario {
         });
         // The resolute regime's issuer: an empty court account beside the
         // market, appended last so every other account keeps its id.
-        let issuer_index = (kind == LaboratoryKind::DailyLifeRegionalResolute).then(|| {
+        let issuer_index = (kind.regime_rescues() == Some(true)).then(|| {
             openings.push(OpeningAccount {
                 owner: AccountOwner::Organization(FDE15_COURT),
                 location: Some(StockLocation(FDE15_MARKET_SITE.0)),
@@ -1517,6 +1544,16 @@ impl Scenario {
             version: 1,
             templates,
         };
+        let mut decisions = DecisionConfig::default();
+        if kind.circulation() {
+            // Comfortable is twice a person's opening credits.
+            decisions.weights.wealth = Some(WealthRule {
+                resource: credits,
+                comfortable: quantity(20_000)?,
+                earning_relief_percent: 100,
+                cost_relief_percent: 50,
+            });
+        }
         let world = if space.is_some() {
             World::new_with_assets(
                 Tick::ZERO,
@@ -1525,7 +1562,7 @@ impl Scenario {
                 institutions,
                 justice,
                 action_config,
-                DecisionConfig::default(),
+                decisions,
                 service_assets,
             )?
         } else {
@@ -1536,7 +1573,7 @@ impl Scenario {
                 institutions,
                 justice,
                 action_config,
-                DecisionConfig::default(),
+                decisions,
             )?
         };
         let world = if let Some(space) = &space {
@@ -1838,15 +1875,13 @@ impl Scenario {
                         .ok_or(RuntimeError::InvalidScenario)?,
                     accounts[index],
                 )?;
-                let regime = match kind {
-                    LaboratoryKind::DailyLifeRegionalFlexible => {
-                        Some(daily_life_regime(&prices, None)?)
-                    }
-                    LaboratoryKind::DailyLifeRegionalResolute => Some(daily_life_regime(
+                let regime = match kind.regime_rescues() {
+                    Some(false) => Some(daily_life_regime(&prices, None)?),
+                    Some(true) => Some(daily_life_regime(
                         &prices,
                         Some(accounts[issuer_index.ok_or(RuntimeError::InvalidScenario)?]),
                     )?),
-                    _ => None,
+                    None => None,
                 };
                 RuntimeConfig {
                     planner: Some(planner),
@@ -1929,6 +1964,11 @@ impl Scenario {
             } else {
                 "The flexible regime creates no credit: every four ticks an employer holding less than its declared payroll of 0.5 credit per resident defers the wages it cannot pay as debts due after 24 ticks at 1% simple interest per 24 ticks, up to eight payrolls owed, and repays them oldest first with what it holds above one payroll".into()
             });
+        }
+        if kind.circulation() {
+            assumptions.push(
+                "The circulation variant makes decisions wealth-sensitive: as a person's own credits rise from nothing to 20, the pull of paid work falls linearly to nothing and the weight of a price in credits falls to half".into(),
+            );
         }
         let scenario = Self {
             schema_version: SCHEMA_VERSION,
