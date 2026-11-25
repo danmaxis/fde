@@ -174,3 +174,60 @@ fn the_circulation_kinds_add_only_a_wealth_rule() {
         assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
     }
 }
+
+/// Part C, slice 19: in the circulation kinds the three facility services
+/// carry a declared fee paid to the site's cooperative account, the account
+/// that sells food and pays wages there.
+#[test]
+fn the_circulation_kinds_charge_a_fee_for_facility_services() {
+    let base = build(LaboratoryKind::DailyLifeRegionalFlexible, 8);
+    let scenario = build(LaboratoryKind::DailyLifeCirculationFlexible, 8);
+    let fee = |s: &Scenario, action: u64| {
+        s.world
+            .action_config()
+            .templates
+            .iter()
+            .find(|t| t.action_id == action)
+            .unwrap()
+            .costs
+            .clone()
+    };
+    for action in [6, 7, 8] {
+        assert!(fee(&base, action).is_empty());
+        let costs = fee(&scenario, action);
+        assert_eq!(costs.len(), 1, "service {action}");
+        assert_eq!(costs[0].resource, CREDITS);
+        assert_eq!(costs[0].amount.scaled(), 250, "a quarter credit");
+    }
+    // Resting and socializing stay free.
+    for action in [4, 5] {
+        assert!(fee(&scenario, action).is_empty());
+    }
+    // The fee reaches the same account the person buys food from.
+    let bindings = scenario.world.action_bindings();
+    for actor in 1..=8 {
+        let of = |pick: &dyn Fn(&&fde_core::world::ActionBinding) -> bool| {
+            bindings
+                .iter()
+                .find(|b| b.actor == PersonId(actor) && pick(b))
+                .map(|b| b.cost_destinations.clone())
+        };
+        let shop = of(&|b| !b.provisions.is_empty()).expect("a food shop");
+        assert!(shop[0].is_some());
+        for action in [6, 7, 8] {
+            assert_eq!(of(&|b| b.action_id == action), Some(shop.clone()));
+        }
+    }
+    // Fees are real transfers: money returns to the cooperative accounts.
+    let mut runtime = Runtime::new(scenario).unwrap();
+    runtime.step_n(12).unwrap();
+    let paid = runtime
+        .world()
+        .receipts()
+        .iter()
+        .filter(|r| (6..=8).contains(&r.intent.action_id) && !r.intent.costs.is_empty())
+        .count();
+    assert!(paid > 0);
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+}

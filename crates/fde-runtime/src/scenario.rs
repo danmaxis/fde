@@ -75,6 +75,8 @@ const DAILY_LIFE_FUEL_OPENING: i64 = 60_000;
 const DAILY_LIFE_PARTS_OPENING: i64 = 120_000;
 /// Planner variant: declared market food burn per person per period (scaled).
 const DAILY_LIFE_PLANNER_BURN_PER_PERSON: i64 = 400;
+/// The circulation kinds' fee for one use of a facility service: 0.25 credit.
+const DAILY_LIFE_SERVICE_FEE: i64 = 250;
 /// Scaled food the regional kind's farm yields per person and run (every
 /// four ticks); measured purchases were about 0.27 per person and period.
 const DAILY_LIFE_FARM_PER_PERSON: i64 = 300;
@@ -1524,6 +1526,15 @@ impl Scenario {
             wellbeing
                 .required_capabilities
                 .push(ActionCapability::SocialContact);
+            if kind.circulation() {
+                // The cooperative that runs the site charges for its services.
+                for service in [&mut safety, &mut comfort, &mut wellbeing] {
+                    service.costs.push(ActionCost {
+                        resource: credits,
+                        amount: quantity(DAILY_LIFE_SERVICE_FEE)?,
+                    });
+                }
+            }
             templates.extend([safety, comfort, wellbeing]);
         }
         // A template is global to its action id, so a per-site price needs a
@@ -1666,6 +1677,7 @@ impl Scenario {
                     cost_destinations: match action_id {
                         1 => vec![None],
                         2 => vec![Some(local_market)],
+                        6..=8 if kind.circulation() => vec![Some(local_market)],
                         _ => vec![],
                     },
                     provisions: if action_id == 2 {
@@ -1968,6 +1980,9 @@ impl Scenario {
         if kind.circulation() {
             assumptions.push(
                 "The circulation variant makes decisions wealth-sensitive: as a person's own credits rise from nothing to 20, the pull of paid work falls linearly to nothing and the weight of a price in credits falls to half".into(),
+            );
+            assumptions.push(
+                "The circulation variant charges 0.25 credit for each use of a facility service (shelter, comfort, recreation), paid to the cooperative account of the person's home site, the account that sells food and pays wages there; resting and socializing stay free".into(),
             );
         }
         let scenario = Self {

@@ -1233,3 +1233,38 @@ waits for the user's decision on its three questions.
   about 27%. Work does not fall: people take it mostly for its wellbeing relief, not
   for the pay, so easing the pull of pay changes little, and the extra spending is paid
   straight back out as wages. Wallets still drain the organizations.
+
+## Slice 19 — priced facility services (coordinator, 2026-11-25)
+
+- **Contract:** scenario configuration only; core already lets any action carry a cost
+  with a destination. In the two circulation kinds, each use of a facility service
+  (actions 6, 7, 8: shelter, comfort, recreation) costs 0.25 credit, paid to the
+  cooperative account of the person's home site. Resting and socializing stay free.
+- **RED:** `regime_scenarios::the_circulation_kinds_charge_a_fee_for_facility_services`
+  failed ("service 6": 0 costs, expected 1). My first version read bindings from a JSON
+  key that does not exist; it now uses `World::action_bindings()`.
+- **GREEN:** `regime_scenarios` 6 passed; full `bash scripts/verify.sh` exit 0, 2,700
+  passed, 0 failed, 12 ignored.
+- **Measured (1,000 ticks; archived as
+  `2026-11-25-daily-life-circulation-fee-{flexible,resolute}-1000-characterization.json`;
+  the slice 18 archives are the same kinds before the fee):**
+
+  | flexible regime | no rule | + wealth rule | + service fee |
+  |---|---|---|---|
+  | Work completed | 4,247 | 4,795 | 5,818 |
+  | facility service uses | 11,736 | 10,767 | 8,904 |
+  | credits in wallets at the end | 2,307.5 | 2,285 | 2,219.5 |
+  | wage debt repaid | 0 | 0 | 0 |
+  | periods in distress with no measure left | 217 | 215 | 212 |
+
+  Minimum needs are unchanged in every run.
+- **Result: circulation is still not restored, and the cause is on the employer side.**
+  Every credit that returns to a cooperative account is paid out again as wages, because
+  an employer buys all the work people choose to do while it has funds. Closing balances
+  show where the money sits: three residents of the two small sites hold about 320
+  credits each (their employers opened with 1,000 credits for one or two residents);
+  the market site, 27 residents on the same 1,000 credits, is the one in permanent
+  distress.
+- **Next (not built):** a bound on how much work an employer buys per period
+  (decision 18, "employer policy within bounds"), declared per employer in the regime
+  table; then tax or fee as an authority-imposed obligation, and deposits.
