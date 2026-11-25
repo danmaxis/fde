@@ -31,7 +31,8 @@ Replay targets obey the scenario's validated runtime tick limit (at most 10000).
 Options:
   --population <N>          Positive laboratory population (run only; default 30)
   --spatial                 Host-declared initial logical locations (run only)
-  --laboratory-kind <KIND>  standard|fuel_shortage|fde15|daily_life|daily_life_planner
+  --laboratory-kind <KIND>  standard|fuel_shortage|fde15|daily_life|daily_life_planner|
+                            daily_life_regional
                             (run only; default standard; supports --spatial; the
                             daily-life kinds imply it)
   --max-people <N>          Optional host population ceiling; no default ceiling
@@ -222,10 +223,11 @@ fn parse(args: Vec<OsString>) -> Result<Option<Options>, CliError> {
         Some("fde15") => LaboratoryKind::Fde15,
         Some("daily_life") => LaboratoryKind::DailyLife,
         Some("daily_life_planner") => LaboratoryKind::DailyLifePlanner,
+        Some("daily_life_regional") => LaboratoryKind::DailyLifeRegional,
         _ => {
             return Err(usage(
-                "--laboratory-kind must be standard, fuel_shortage, fde15, daily_life or \
-                 daily_life_planner",
+                "--laboratory-kind must be standard, fuel_shortage, fde15, daily_life, \
+                 daily_life_planner or daily_life_regional",
             ));
         }
     };
@@ -336,7 +338,9 @@ fn execute(options: Options) -> Result<(), CliError> {
             let seed = u64::from(seed);
             let daily_life = matches!(
                 options.kind,
-                LaboratoryKind::DailyLife | LaboratoryKind::DailyLifePlanner
+                LaboratoryKind::DailyLife
+                    | LaboratoryKind::DailyLifePlanner
+                    | LaboratoryKind::DailyLifeRegional
             );
             let scenario = if options.spatial || daily_life {
                 Scenario::laboratory_of_kind(

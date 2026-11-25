@@ -657,3 +657,37 @@ fn daily_life_planner_kind_runs_pipeline_v2_and_replays() {
         &success(&["replay", "--input-log", log.to_str().unwrap()]),
     );
 }
+
+#[test]
+fn daily_life_regional_kind_declares_prices_and_replays() {
+    let help = String::from_utf8(cli(&["--help"]).stdout).unwrap();
+    assert!(help.contains("daily_life_regional"), "{help}");
+    let snapshot = path("daily-regional-snapshot");
+    let log = path("daily-regional-log");
+    // The connected space is implied, as for daily_life.
+    let run = success(&[
+        "run",
+        "--laboratory-kind",
+        "daily_life_regional",
+        "--population",
+        "8",
+        "--ticks",
+        "4",
+        "--save",
+        snapshot.to_str().unwrap(),
+        "--export-input-log",
+        log.to_str().unwrap(),
+    ]);
+    let save: Value = serde_json::from_slice(&fs::read(&snapshot).unwrap()).unwrap();
+    assert_eq!(save["scenario"]["laboratory_kind"], "daily_life_regional");
+    assert_eq!(save["canonical"]["pipeline_version"], 2);
+    let markets = save["scenario"]["config"]["prices"]["markets"]
+        .as_array()
+        .unwrap();
+    let ids: Vec<_> = markets.iter().map(|m| m["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["court", "generator", "market"]);
+    same(
+        &run,
+        &success(&["replay", "--input-log", log.to_str().unwrap()]),
+    );
+}

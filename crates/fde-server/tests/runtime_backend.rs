@@ -847,3 +847,34 @@ fn the_planner_daily_life_kind_starts_up_to_binding() {
     assert!(!output.status.success());
     assert!(stderr.contains("BIND_ERROR"), "{stderr}");
 }
+
+#[test]
+fn the_regional_daily_life_kind_starts_up_to_binding() {
+    let binary = env!("CARGO_BIN_EXE_fde-server");
+    let help = std::process::Command::new(binary)
+        .arg("--help")
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8(help.stdout)
+            .unwrap()
+            .contains("daily_life_regional")
+    );
+    // Hold a port so construction succeeds and only the bind fails.
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port_number = port.local_addr().unwrap().port().to_string();
+    let output = std::process::Command::new(binary)
+        .args([
+            "--laboratory-kind",
+            "daily_life_regional",
+            "--population",
+            "8",
+            "--port",
+            &port_number,
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success());
+    assert!(stderr.contains("BIND_ERROR"), "{stderr}");
+}

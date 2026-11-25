@@ -1,0 +1,180 @@
+//! Stage 2 slice 8c: the regional daily-life kind. It is the planner variant
+//! plus a price configuration with one market per inhabited site, each with
+//! its own buy and work action templates. The other kinds are untouched.
+use fde_core::economy::AccountId;
+use fde_runtime::{Band, LaboratoryKind, LaboratoryOptions, Runtime, Scenario};
+use fde_types::{PersonId, Quantity, ResourceId};
+use serde_json::Value;
+
+const FOOD: ResourceId = ResourceId(2);
+
+fn scenario(kind: LaboratoryKind, population: usize) -> Scenario {
+    Scenario::laboratory_of_kind(kind, 1517, LaboratoryOptions { population }, None).unwrap()
+}
+
+fn q(scaled: i64) -> Quantity {
+    Quantity::from_scaled(scaled).unwrap()
+}
+
+/// `(buy cost, work payout)` amounts of one template pair.
+fn pair(scenario: &Scenario, buy: u64, work: u64) -> (Quantity, Quantity) {
+    let templates = &scenario.world.action_config().templates;
+    let of = |id: u64| templates.iter().find(|t| t.action_id == id).unwrap();
+    (of(buy).costs[0].amount, of(work).payouts[0].amount)
+}
+
+fn bound(scenario: &Scenario, person: u64) -> Vec<u64> {
+    scenario
+        .world
+        .action_bindings()
+        .iter()
+        .filter(|binding| binding.actor == PersonId(person))
+        .map(|binding| binding.action_id)
+        .collect()
+}
+
+#[test]
+fn the_regional_kind_declares_one_market_per_site() {
+    let planned = scenario(LaboratoryKind::DailyLifePlanner, 30);
+    let regional = scenario(LaboratoryKind::DailyLifeRegional, 30);
+    assert_eq!(
+        regional.world.economy().accounts,
+        planned.world.economy().accounts,
+        "the same accounts as the planner variant"
+    );
+    assert_eq!(regional.config.planner, planned.config.planner);
+
+    let prices = regional.config.prices.as_ref().expect("a price config");
+    assert_eq!((prices.version, prices.period_ticks), (1, 4));
+    let declared: Vec<_> = prices
+        .markets
+        .iter()
+        .map(|m| {
+            (
+                m.id.as_str(),
+                m.stock,
+                m.buy_action,
+                m.work_action,
+                m.burn_per_period,
+            )
+        })
+        .collect();
+    // Daily life homes persons 1 and 2 at the generator, 4 at the court and
+    // the other 27 at the market; burn is 0.4 food per resident and period.
+    assert_eq!(
+        declared,
+        vec![
+            ("court", AccountId(96), 11, Some(12), q(400)),
+            ("generator", AccountId(95), 9, Some(10), q(800)),
+            ("market", AccountId(2), 2, Some(3), q(10_800)),
+        ]
+    );
+    for market in &prices.markets {
+        assert_eq!(market.resource, FOOD);
+        assert_eq!(
+            (market.base_price, market.base_wage),
+            (q(1_000), Some(q(1_000)))
+        );
+        assert_eq!(
+            market.bands,
+            vec![
+                Band {
+                    below_periods: 4,
+                    multiplier_percent: 300
+                },
+                Band {
+                    below_periods: 16,
+                    multiplier_percent: 200
+                },
+                Band {
+                    below_periods: 48,
+                    multiplier_percent: 150
+                },
+            ]
+        );
+    }
+    for (buy, work) in [(2, 3), (9, 10), (11, 12)] {
+        assert_eq!(pair(&regional, buy, work), (q(1_000), q(1_000)));
+    }
+    // Each person is bound to the pair of their home site only.
+    assert_eq!(bound(&regional, 1), vec![1, 4, 5, 6, 7, 8, 9, 10]);
+    assert_eq!(bound(&regional, 3), vec![1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(bound(&regional, 4), vec![1, 4, 5, 6, 7, 8, 11, 12]);
+    let buy_at = |person: u64, action: u64| {
+        regional
+            .world
+            .action_bindings()
+            .iter()
+            .find(|b| b.actor == PersonId(person) && b.action_id == action)
+            .unwrap()
+            .cost_destinations
+            .clone()
+    };
+    assert_eq!(buy_at(1, 9), vec![Some(AccountId(95))]);
+    assert_eq!(buy_at(4, 11), vec![Some(AccountId(96))]);
+}
+
+#[test]
+fn the_other_daily_life_kinds_declare_no_prices() {
+    for kind in [LaboratoryKind::DailyLife, LaboratoryKind::DailyLifePlanner] {
+        let scenario = scenario(kind, 30);
+        assert!(scenario.config.prices.is_none());
+        assert!(
+            scenario
+                .world
+                .action_config()
+                .templates
+                .iter()
+                .all(|t| t.action_id <= 8)
+        );
+        assert_eq!(bound(&scenario, 1), vec![1, 2, 3, 4, 5, 6, 7, 8]);
+        let json: Value = serde_json::to_value(&scenario).unwrap();
+        assert!(json["config"].get("prices").is_none());
+    }
+}
+
+#[test]
+fn the_regional_kind_runs_replays_and_resets() {
+    let mut runtime = Runtime::new(scenario(LaboratoryKind::DailyLifeRegional, 8)).unwrap();
+    assert_eq!(runtime.pipeline_version(), 2);
+    runtime.step_n(40).unwrap();
+    // People at the generator site act through their own site's pair.
+    let acted: std::collections::BTreeSet<u64> = runtime
+        .world()
+        .receipts()
+        .iter()
+        .filter(|receipt| receipt.intent.actor == PersonId(1))
+        .map(|receipt| receipt.intent.action_id)
+        .collect();
+    assert!(
+        acted.contains(&10),
+        "person 1 works at the generator: {acted:?}"
+    );
+    assert!(!acted.contains(&2) && !acted.contains(&3));
+    let save: Value = serde_json::from_str(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(save["scenario"]["laboratory_kind"], "daily_life_regional");
+    let mut restored = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    runtime.step_n(8).unwrap();
+    restored.step_n(8).unwrap();
+    assert_eq!(
+        restored.state_hash().unwrap(),
+        runtime.state_hash().unwrap()
+    );
+
+    // A resize rebuilds the markets for the new population.
+    runtime
+        .reset_laboratory_kind(LaboratoryKind::DailyLifeRegional, 1517, 30, None)
+        .unwrap();
+    let market = |runtime: &Runtime| {
+        let prices = runtime.config().prices.clone().unwrap();
+        prices
+            .markets
+            .into_iter()
+            .find(|m| m.id == "market")
+            .unwrap()
+    };
+    assert_eq!(market(&runtime).burn_per_period, q(10_800));
+    runtime.reset(1518).unwrap();
+    assert_eq!(market(&runtime).burn_per_period, q(10_800));
+    assert_eq!(market(&runtime).stock, AccountId(2));
+}

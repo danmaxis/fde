@@ -17,7 +17,8 @@ const HELP: &str = "FDE local simulation laboratory (real synchronous runtime)
 Usage: fde-server [--port PORT] [--seed SEED] [--population N] [--max-people N]
                   [--max-snapshot-bytes N] [--max-history-bytes N] [--tailnet IPV4]
                   [--static-root DIRECTORY] [--tiled-map FILE]
-                  [--laboratory-kind standard|fuel_shortage|fde15|daily_life|daily_life_planner]
+                  [--laboratory-kind standard|fuel_shortage|fde15|daily_life|daily_life_planner|
+                                     daily_life_regional]
   --port                  Unprivileged port 1024..65535 (default 4173)
   --seed                  Integer 0..4294967295 (default 42011)
   --population            Positive laboratory population (default 30)
@@ -27,7 +28,8 @@ Usage: fde-server [--port PORT] [--seed SEED] [--population N] [--max-people N]
   --tailnet               Optional exact 100.64.0.0/10 IPv4 listener; never a wildcard
   --static-root           Explicit built UI/replay asset directory (Linux only)
   --tiled-map             Optional authored map geometry (16 MiB input budget)
-  --laboratory-kind       standard|fuel_shortage|fde15|daily_life|daily_life_planner
+  --laboratory-kind       standard|fuel_shortage|fde15|daily_life|daily_life_planner|
+                          daily_life_regional
                           (default standard).
                           fde15 and both daily-life kinds need population >= 5 and use three
                           connected faction sites; authored maps must match them
@@ -47,7 +49,9 @@ scenario.configuration (current settings and revision counters).
 Daily life offers local needs services; fde15 keeps deliberate finite fuel/parts
 shortages. Neither kind autonomously dispatches or constructs buildings yet;
 daily_life_planner adds the organization planner, which orders and dispatches
-its one declared supply lane from host-observed lane evidence.
+its one declared supply lane from host-observed lane evidence;
+daily_life_regional adds per-site food prices and wages that step between
+declared scarcity bands computed from each site's shelf stock.
 Events in live snapshots are a recent window.
 Ctrl-C / SIGTERM: graceful shutdown, then force-close after 5 seconds if SSE
 clients remain. Runtime cadence errors stop the server and exit unsuccessfully.
@@ -181,11 +185,12 @@ fn parse_args() -> Result<Option<Args>, BackendError> {
                     "fde15" => LaboratoryKind::Fde15,
                     "daily_life" => LaboratoryKind::DailyLife,
                     "daily_life_planner" => LaboratoryKind::DailyLifePlanner,
+                    "daily_life_regional" => LaboratoryKind::DailyLifeRegional,
                     _ => {
                         return Err(failure(
                             "INVALID_ARGUMENT",
-                            "Laboratory kind must be standard, fuel_shortage, fde15, daily_life \
-                             or daily_life_planner",
+                            "Laboratory kind must be standard, fuel_shortage, fde15, daily_life, \
+                             daily_life_planner or daily_life_regional",
                         ));
                     }
                 }

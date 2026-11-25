@@ -67,6 +67,24 @@ async fn the_planner_daily_life_kind_is_a_reset_choice() {
 }
 
 #[tokio::test]
+async fn the_regional_daily_life_kind_is_a_reset_choice() {
+    let mut client = Client::spatial_fde15(8).await;
+    client
+        .post(
+            "reset",
+            "daily-life-regional",
+            json!({"seed": 1517, "population": 8, "kind": "daily_life_regional"}),
+        )
+        .await;
+    assert_eq!(
+        client.snapshot["scenario"]["id"],
+        "laboratory-daily-life-regional"
+    );
+    client.step(4).await;
+    assert_eq!(client.tick(), 4);
+}
+
+#[tokio::test]
 async fn a_host_lane_observation_reaches_the_planner_journal() {
     let mut client = Client::spatial_fde15(8).await;
     client

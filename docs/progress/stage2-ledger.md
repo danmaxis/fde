@@ -778,3 +778,41 @@ Base `2e1d90e`. Contract: slice 8b in
 - **Known gaps:** no laboratory kind declares prices yet (8c); no `SetPrices` revision, no
   server snapshot field and no UI (8d, 10); bands have no hysteresis, so a shelf hovering
   at a threshold can reprice every period.
+
+## Slice 8c — regional daily-life kind and its characterization (coordinator, 2026-11-24)
+
+Base `166189b`. Contract: slice 8c in
+`docs/plans/2026-11-24-stage2-regional-prices-settlement.md`.
+
+- **Contract:** `LaboratoryKind::DailyLifeRegional` (`daily_life_regional`) is the planner
+  variant plus a price configuration: markets `court` (store 96, actions 11/12),
+  `generator` (store 95, actions 9/10) and `market` (account 2, actions 2/3), burn 0.4 food
+  per resident and period, bands below 4/16/48 periods at 300/200/150 %. A person the
+  space does not place counts at the market, where the builder already binds them.
+  Selectable on the CLI, the server and the reset route; server scenario id
+  `laboratory-daily-life-regional`.
+- **RED:** `cargo test -p fde-runtime --test daily_life_regional` failed to compile (3 ×
+  `E0599 no variant DailyLifeRegional`); then `the_regional_kind_runs_replays_and_resets`
+  failed (burn 2,000 instead of 10,800 after a resize, which exposed the unplaced-resident
+  rule above). Host tests: `fde-cli` `daily_life_regional_kind_declares_prices_and_replays`
+  and `fde-server` `the_regional_daily_life_kind_starts_up_to_binding` failed on the help
+  text; the reset-route test passed before any host change and pins existing behaviour.
+- **GREEN:** `daily_life_regional` 3 passed; full `bash scripts/verify.sh` exit 0, 2,586
+  passed, 0 failed, 7 ignored. No mutation run this slice.
+- **1,000-tick characterization** (seed 1517, population 30, release, 1 passed, 1,309 s;
+  `docs/handoffs/2026-11-24-daily-life-regional-1000-characterization.json`):
+  - Only the market site reprices: 150 % at tick 252, 200 % at 396, 300 % at 460, then it
+    alternates 200/300 % every delivery until 664 (17 changes; no hysteresis).
+  - It does not rebalance. Market food still first reaches 0 at tick 688 and satiety is 0
+    by tick 800. Personal wallets end at 2,313 credits, as in the planner run; market
+    account 2 ends with 0.5 credits. Wages follow prices (decision 9), so a resident of
+    the dear site is paid as much more as food costs more.
+  - Fewer deliveries: 8 dispatches (planner variant: 18); store 95 keeps 557 food (219).
+    `PurchaseFood` 1,483 (1,821), `Work` 3,497 (3,835). All 83 planner blocks are
+    `wage_reserve_protected`.
+- **Changed files:** `crates/fde-runtime/src/scenario.rs`, `tests/daily_life_regional.rs`
+  (new), `tests/daily_life_characterization.rs`; `crates/fde-cli/src/main.rs`,
+  `tests/cli.rs`; `crates/fde-server/src/main.rs`, `src/runtime_backend.rs`,
+  `tests/runtime_backend.rs`, `tests/host_controls.rs`.
+- **Open for the user:** decision 9 (wages follow prices) neutralizes the rebalance, and
+  with market account 2 at 0 credits a corridor remittance (slice 9) has nothing to send.

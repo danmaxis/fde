@@ -38,6 +38,13 @@ fn daily_life_planner_thousand_tick_characterization() {
     characterize(LaboratoryKind::DailyLifePlanner);
 }
 
+/// The planner run with stepped regional prices and wages (slice 8c).
+#[test]
+#[ignore = "explicit 1000-tick regional-price daily-life characterization"]
+fn daily_life_regional_thousand_tick_characterization() {
+    characterize(LaboratoryKind::DailyLifeRegional);
+}
+
 fn characterize(kind: LaboratoryKind) {
     let space = LaboratorySpace {
         source: "generated.v1".into(),
@@ -73,6 +80,8 @@ fn characterize(kind: LaboratoryKind) {
         .map(|p| p.lanes[0].clone());
     let mut planner = BTreeMap::<String, usize>::new();
     let mut customer_minimum: Option<(i64, u64)> = None;
+    // `(tick, market, multiplier after)` of every price change.
+    let mut price_changes = Vec::<(u64, String, u64)>::new();
     for tick in 1..=1000 {
         let result = runtime
             .step()
@@ -103,6 +112,13 @@ fn characterize(kind: LaboratoryKind) {
                         event.inputs["verb"].as_str().unwrap_or("?")
                     ))
                     .or_default() += 1;
+            }
+            if event.kind == "price_changed" {
+                price_changes.push((
+                    tick,
+                    event.inputs["market"].as_str().unwrap_or("?").to_owned(),
+                    event.inputs["multiplier_after"].as_u64().unwrap_or(0),
+                ));
             }
             if event.kind == "planner_blocked" {
                 *planner
@@ -145,6 +161,7 @@ fn characterize(kind: LaboratoryKind) {
             "opening_available_scaled_by_account_resource": opening_available_scaled,
             "kind": format!("{kind:?}"),
             "planner_events": planner,
+            "price_changes": price_changes,
             "customer_minimum_available_scaled_at": customer_minimum,
             "shipments": runtime.world().economy().shipments.len(),
             "closing_available_scaled_by_account_resource": available_stocks(&runtime),

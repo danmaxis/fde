@@ -26,8 +26,9 @@ use sha2::{Digest, Sha256};
 
 use crate::budget::laboratory_default_events;
 use crate::{
-    LaneFunding, LaneTier, MaintenanceSchedule, OpeningLane, PlannerConfig, ProductionSchedule,
-    RuntimeConfig, RuntimeError, SCHEMA_VERSION, SupplyLane,
+    Band, LaneFunding, LaneTier, MaintenanceSchedule, Market, OpeningLane, PRICES_VERSION,
+    PlannerConfig, PriceConfig, ProductionSchedule, RuntimeConfig, RuntimeError, SCHEMA_VERSION,
+    SupplyLane,
 };
 
 /// Stable factions and cast of the integrated FDE-15 fixture. They are fixed
@@ -72,6 +73,10 @@ const DAILY_LIFE_FUEL_OPENING: i64 = 60_000;
 const DAILY_LIFE_PARTS_OPENING: i64 = 120_000;
 /// Planner variant: declared market food burn per person per period (scaled).
 const DAILY_LIFE_PLANNER_BURN_PER_PERSON: i64 = 400;
+/// The regional variant's own `(site, buy action, work action)` pairs; the
+/// market site keeps actions 2 and 3.
+const REGIONAL_SITE_ACTIONS: [(LocationId, u64, u64); 2] =
+    [(FDE15_GENERATOR_SITE, 9, 10), (FDE15_COURT_SITE, 11, 12)];
 
 /// Canonical generation options, preserved across resets and input replay.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -126,6 +131,9 @@ pub enum LaboratoryKind {
     DailyLife,
     /// Daily life with the Stage 2 organization planner (pipeline v2).
     DailyLifePlanner,
+    /// The planner variant plus stepped regional prices, one market per
+    /// inhabited site with its own buy and work templates (pipeline v2).
+    DailyLifeRegional,
 }
 
 impl LaboratoryKind {
@@ -138,14 +146,17 @@ impl LaboratoryKind {
     fn organizations(self) -> usize {
         match self {
             Self::Standard | Self::FuelShortage => 1,
-            Self::Fde15 | Self::DailyLife | Self::DailyLifePlanner => 3,
+            Self::Fde15 | Self::DailyLife | Self::DailyLifePlanner | Self::DailyLifeRegional => 3,
         }
     }
 
     /// The connected FDE-15 family: the three-faction graph, stable cast and
     /// logical sites (FDE-15, daily life and its planner variant).
     pub fn is_fde15_family(self) -> bool {
-        matches!(self, Self::Fde15 | Self::DailyLife | Self::DailyLifePlanner)
+        matches!(
+            self,
+            Self::Fde15 | Self::DailyLife | Self::DailyLifePlanner | Self::DailyLifeRegional
+        )
     }
 
     /// Whether the kind declares the scarcity catalogue (fuel, spare parts and
@@ -320,7 +331,9 @@ impl Scenario {
             LaboratoryKind::Standard => Self::build_laboratory(seed, options, space, false),
             LaboratoryKind::FuelShortage => Self::build_laboratory(seed, options, space, true),
             LaboratoryKind::Fde15 => Self::build_fde15_laboratory(seed, options, space),
-            LaboratoryKind::DailyLife | LaboratoryKind::DailyLifePlanner => {
+            LaboratoryKind::DailyLife
+            | LaboratoryKind::DailyLifePlanner
+            | LaboratoryKind::DailyLifeRegional => {
                 Self::build_daily_life_laboratory(seed, options, space, kind)
             }
         }
@@ -378,6 +391,7 @@ impl Scenario {
         let generated_budget = rebuilt.config.max_events;
         // The variant's lane names account ids that move with the population.
         let generated_planner = rebuilt.config.planner.clone();
+        let generated_prices = rebuilt.config.prices.clone();
         let original_default_budget = laboratory_default_events(options.population)?;
         rebuilt.config = self.config.clone();
         for (kind, activity) in generated_activity_mapping {
@@ -387,8 +401,15 @@ impl Scenario {
                 .entry(kind)
                 .or_insert(activity);
         }
-        if self.laboratory_kind == LaboratoryKind::DailyLifePlanner {
+        if matches!(
+            self.laboratory_kind,
+            LaboratoryKind::DailyLifePlanner | LaboratoryKind::DailyLifeRegional
+        ) {
             rebuilt.config.planner = generated_planner;
+        }
+        // The markets name accounts and resident counts of the population.
+        if self.laboratory_kind == LaboratoryKind::DailyLifeRegional {
+            rebuilt.config.prices = generated_prices;
         }
         rebuilt.actor_selection_explicit = self.explicit_actor_selection();
         rebuilt.config.actors = if rebuilt.actor_selection_explicit {
@@ -904,9 +925,12 @@ impl Scenario {
     ) -> Result<Self, RuntimeError> {
         let daily_life = matches!(
             kind,
-            LaboratoryKind::DailyLife | LaboratoryKind::DailyLifePlanner
+            LaboratoryKind::DailyLife
+                | LaboratoryKind::DailyLifePlanner
+                | LaboratoryKind::DailyLifeRegional
         );
-        let planned = kind == LaboratoryKind::DailyLifePlanner;
+        let regional = kind == LaboratoryKind::DailyLifeRegional;
+        let planned = regional || kind == LaboratoryKind::DailyLifePlanner;
         if options.population < FDE15_MIN_POPULATION {
             return Err(RuntimeError::InvalidScenario);
         }
@@ -1404,6 +1428,18 @@ impl Scenario {
                 .push(ActionCapability::SocialContact);
             templates.extend([safety, comfort, wellbeing]);
         }
+        // A template is global to its action id, so a per-site price needs a
+        // per-site pair: the generator and the court get their own copies of
+        // buy and work; the market site keeps actions 2 and 3.
+        if regional {
+            for (_, buy_id, work_id) in REGIONAL_SITE_ACTIONS {
+                let mut buy = templates[1].clone();
+                buy.action_id = buy_id;
+                let mut work = templates[2].clone();
+                work.action_id = work_id;
+                templates.extend([buy, work]);
+            }
+        }
         let institutions = Institutions::new([generator_org, market_org, court])
             .map_err(|_| RuntimeError::InvalidScenario)?;
         let action_config = ActionTemplateConfig {
@@ -1480,6 +1516,14 @@ impl Scenario {
                 .and_then(|site| site_accounts.get(&site).copied())
                 .unwrap_or(market_account);
             let local_employer = local_market;
+            let site_pair = home_site
+                .filter(|_| regional)
+                .and_then(|home| {
+                    REGIONAL_SITE_ACTIONS
+                        .into_iter()
+                        .find(|(site, _, _)| *site == home)
+                })
+                .map_or((2, 3), |(_, buy, work)| (buy, work));
             for action_id in 1..=if space.is_some() { 8 } else { 5 } {
                 if action_id >= 6
                     && home_site.is_none_or(|site| !service_ids.contains_key(&(site, action_id)))
@@ -1488,7 +1532,11 @@ impl Scenario {
                 }
                 action_bindings.push(ActionBinding {
                     actor,
-                    action_id,
+                    action_id: match action_id {
+                        2 => site_pair.0,
+                        3 => site_pair.1,
+                        other => other,
+                    },
                     cost_destinations: match action_id {
                         1 => vec![None],
                         2 => vec![Some(local_market)],
@@ -1663,6 +1711,18 @@ impl Scenario {
             },
             None => config,
         };
+        let config = if regional {
+            RuntimeConfig {
+                prices: Some(daily_life_prices(
+                    population,
+                    space.as_ref().ok_or(RuntimeError::InvalidScenario)?,
+                    &site_accounts,
+                )?),
+                ..config
+            }
+        } else {
+            config
+        };
         let mut assumptions = vec![
             if space.is_some() {
                 format!(
@@ -1713,6 +1773,11 @@ impl Scenario {
         if planned {
             assumptions.push(
                 "The planner variant appends one market escrow at the generator site; every four ticks the organization planner may supply the market from the generator store's finite food, funded from the store above a declared reserve; lane evidence is declared at tick zero like a host observation".into(),
+            );
+        }
+        if regional {
+            assumptions.push(
+                "The regional variant gives each inhabited site its own buy and work actions; every four ticks a site's food price and wage step between declared scarcity bands computed from the food on that site's shelf, and no credit is created".into(),
             );
         }
         let scenario = Self {
@@ -1766,6 +1831,71 @@ impl Scenario {
         };
         Self::build_fde15_laboratory_kind(seed, options, space, kind)
     }
+}
+
+/// The regional variant's markets: one per inhabited site, on that site's
+/// store account, with burn at the planner's declared 0.4 food per resident
+/// and period, base price and wage of one credit, and three scarcity bands.
+fn daily_life_prices(
+    population: u64,
+    space: &LaboratorySpace,
+    site_accounts: &BTreeMap<LocationId, AccountId>,
+) -> Result<PriceConfig, RuntimeError> {
+    let quantity = |n: i64| Quantity::from_scaled(n).ok_or(RuntimeError::InvalidScenario);
+    let sites = [
+        ("court", FDE15_COURT_SITE),
+        ("generator", FDE15_GENERATOR_SITE),
+        ("market", FDE15_MARKET_SITE),
+    ];
+    let mut markets = Vec::new();
+    for (id, site) in sites {
+        // A person the space does not place shops and works at the market.
+        let residents = (1..=population)
+            .filter(|id| {
+                space
+                    .locations
+                    .get(&PersonId(*id))
+                    .copied()
+                    .unwrap_or(FDE15_MARKET_SITE)
+                    == site
+            })
+            .count();
+        if residents == 0 {
+            continue;
+        }
+        let burn = i64::try_from(residents)
+            .ok()
+            .and_then(|n| n.checked_mul(DAILY_LIFE_PLANNER_BURN_PER_PERSON))
+            .ok_or(RuntimeError::InvalidScenario)?;
+        let (buy_action, work_action) = REGIONAL_SITE_ACTIONS
+            .into_iter()
+            .find(|(home, _, _)| *home == site)
+            .map_or((2, 3), |(_, buy, work)| (buy, work));
+        markets.push(Market {
+            id: id.into(),
+            stock: *site_accounts
+                .get(&site)
+                .ok_or(RuntimeError::InvalidScenario)?,
+            resource: ResourceId(2),
+            burn_per_period: quantity(burn)?,
+            buy_action,
+            base_price: quantity(Quantity::SCALE)?,
+            work_action: Some(work_action),
+            base_wage: Some(quantity(Quantity::SCALE)?),
+            bands: [(4, 300), (16, 200), (48, 150)]
+                .into_iter()
+                .map(|(below_periods, multiplier_percent)| Band {
+                    below_periods,
+                    multiplier_percent,
+                })
+                .collect(),
+        });
+    }
+    Ok(PriceConfig {
+        version: PRICES_VERSION,
+        period_ticks: 4,
+        markets,
+    })
 }
 
 /// The planner variant's single essentials lane: the generator store's
