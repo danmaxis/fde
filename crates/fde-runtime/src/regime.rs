@@ -1,0 +1,650 @@
+//! The regime phase (pipeline v2). Runtime-owned policy: core only validates
+//! each act (a wage deferral, an issue, a transfer, a payment) as its own
+//! receipted input.
+//!
+//! A regime is nothing but its table. Every `period_ticks`, after prices and
+//! before the actors decide, each declared employer compares what it holds
+//! with its declared payroll need. In distress it applies the first measure of
+//! its table that is allowed and within its limits; out of distress it ends
+//! its wage deferral and pays its open wage debts, oldest first, with what it
+//! holds above the payroll need.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use fde_core::{
+    economy::{AccountId, AccountOwner},
+    world::{
+        InterestRule, IssuerChannel, IssuerCommand, IssuerInput, ObligationCommand, ObligationId,
+        ObligationInput, ObligationKind, ObligationOutcome, ObligationStatus, WageDeferral,
+        WageDeferralInput, World, WorldError,
+    },
+};
+use fde_types::{PersonId, Quantity, ResourceId, Tick};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::{
+    Canonical, EventSpec, ReasonCode, RuntimeError, TRAVEL_PIPELINE_VERSION, emit,
+    is_fatal_scheduled,
+};
+
+pub const REGIME_VERSION: u32 = 1;
+pub const MAX_REGIME_PERIOD: u64 = 64;
+pub const MAX_REGIME_EMPLOYERS: usize = 16;
+pub const MAX_REGIME_MEASURES: usize = 8;
+pub const MAX_REGIME_DUE_TICKS: u64 = 10_000;
+/// Wage debts one employer pays per period.
+pub const MAX_REGIME_REPAYMENTS: usize = 16;
+pub(crate) const REGIME_RULE: &str = "runtime.regime.v1";
+const SOURCE: &str = "runtime.regime";
+
+/// Validated, versioned regime table.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegimeConfig {
+    pub version: u32,
+    pub period_ticks: u64,
+    /// Sorted and unique by `id`; each account appears once.
+    pub employers: Vec<Employer>,
+}
+
+/// One paying account and what it may do when it cannot meet its payroll.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Employer {
+    pub id: String,
+    /// The organization account wages are paid from.
+    pub account: AccountId,
+    pub resource: ResourceId,
+    /// Holding less than this is distress.
+    pub payroll_per_period: Quantity,
+    /// Whose traits the measures' leader gates read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leader: Option<PersonId>,
+    /// Tried in order while in distress; the first that applies ends the turn.
+    pub measures: Vec<Measure>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Measure {
+    /// The declared issuer creates the shortfall and passes it on.
+    Rescue {
+        /// The declared issuer account of the resource, at the employer's site.
+        issuer: AccountId,
+        channel: IssuerChannel,
+        max_per_period: Quantity,
+        max_total: Quantity,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        leader_gate: Option<LeaderGate>,
+    },
+    /// Unfunded wages become debts on these terms while the employer's open
+    /// wage debt is below `max_owed`.
+    DeferWages {
+        max_owed: Quantity,
+        due_after_ticks: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        interest: Option<InterestRule>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        leader_gate: Option<LeaderGate>,
+    },
+}
+
+impl Measure {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Rescue { .. } => "rescue",
+            Self::DeferWages { .. } => "defer_wages",
+        }
+    }
+
+    fn gate(&self) -> Option<LeaderGate> {
+        match self {
+            Self::Rescue { leader_gate, .. } | Self::DeferWages { leader_gate, .. } => *leader_gate,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LeaderTrait {
+    RiskAversion,
+    Altruism,
+    Discipline,
+    Opportunism,
+}
+
+/// The measure applies only while the employer's living leader has the trait
+/// within the declared bounds. An employer without one fails every gate.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LeaderGate {
+    pub leader_trait: LeaderTrait,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_least: Option<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_most: Option<i16>,
+}
+
+impl LeaderGate {
+    fn is_valid(&self) -> bool {
+        let bound = |value: Option<i16>| value.is_none_or(|v| (-100..=100).contains(&v));
+        (self.at_least.is_some() || self.at_most.is_some())
+            && bound(self.at_least)
+            && bound(self.at_most)
+            && self
+                .at_least
+                .zip(self.at_most)
+                .is_none_or(|(low, high)| low <= high)
+    }
+
+    fn admits(&self, world: &World, leader: Option<PersonId>) -> bool {
+        let Some(person) = leader.and_then(|id| world.people().get(&id)) else {
+            return false;
+        };
+        if person.life != fde_core::people::LifeState::Alive {
+            return false;
+        }
+        let value = match self.leader_trait {
+            LeaderTrait::RiskAversion => person.traits.risk_aversion,
+            LeaderTrait::Altruism => person.traits.altruism,
+            LeaderTrait::Discipline => person.traits.discipline,
+            LeaderTrait::Opportunism => person.traits.opportunism,
+        };
+        self.at_least.is_none_or(|low| value >= low)
+            && self.at_most.is_none_or(|high| value <= high)
+    }
+}
+
+/// Canonical regime journal: what each employer has been rescued with so far.
+/// Omitted from saves and hashes while empty.
+pub(crate) type RegimeState = BTreeMap<String, Quantity>;
+
+fn valid_id(id: &str) -> bool {
+    (1..=32).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
+fn interest_ok(rule: Option<InterestRule>) -> bool {
+    rule.is_none_or(|rule| (1..=1_000_000).contains(&rule.rate_ppm) && rule.period_ticks > 0)
+}
+
+impl Employer {
+    fn is_valid(&self, world: &World) -> bool {
+        let economy = world.economy();
+        let Some(account) = economy.accounts.get(&self.account) else {
+            return false;
+        };
+        valid_id(&self.id)
+            && matches!(account.owner, AccountOwner::Organization(_))
+            && economy
+                .catalogue
+                .validate_transfer(self.resource, self.payroll_per_period)
+                .is_ok()
+            && self.payroll_per_period > Quantity::ZERO
+            && self
+                .leader
+                .is_none_or(|id| world.people().contains_key(&id))
+            && (1..=MAX_REGIME_MEASURES).contains(&self.measures.len())
+            && self.measures.iter().all(|measure| {
+                measure.gate().is_none_or(|gate| gate.is_valid())
+                    && match measure {
+                        Measure::Rescue {
+                            issuer,
+                            max_per_period,
+                            max_total,
+                            ..
+                        } => {
+                            *issuer != self.account
+                                && world.issuer(self.resource) == Some(*issuer)
+                                && economy
+                                    .accounts
+                                    .get(issuer)
+                                    .is_some_and(|held| held.location == account.location)
+                                && *max_per_period > Quantity::ZERO
+                                && max_total >= max_per_period
+                                && [max_per_period, max_total].into_iter().all(|amount| {
+                                    economy
+                                        .catalogue
+                                        .validate_transfer(self.resource, *amount)
+                                        .is_ok()
+                                })
+                        }
+                        Measure::DeferWages {
+                            max_owed,
+                            due_after_ticks,
+                            interest,
+                            ..
+                        } => {
+                            *max_owed > Quantity::ZERO
+                                && *due_after_ticks <= MAX_REGIME_DUE_TICKS
+                                && interest_ok(*interest)
+                        }
+                    }
+            })
+    }
+}
+
+impl RegimeConfig {
+    /// Structurally valid and consistent with the world's accounts and issuer.
+    pub(crate) fn is_valid(&self, world: &World) -> bool {
+        let mut accounts = BTreeSet::new();
+        self.version == REGIME_VERSION
+            && (1..=MAX_REGIME_PERIOD).contains(&self.period_ticks)
+            && (1..=MAX_REGIME_EMPLOYERS).contains(&self.employers.len())
+            && self
+                .employers
+                .windows(2)
+                .all(|pair| pair[0].id < pair[1].id)
+            && self
+                .employers
+                .iter()
+                .all(|employer| employer.is_valid(world) && accounts.insert(employer.account))
+    }
+}
+
+/// The open wage debts of `account` in `resource`, oldest first.
+fn open_wage_debts(world: &World, account: AccountId, resource: ResourceId) -> Vec<ObligationId> {
+    world
+        .obligations()
+        .iter()
+        .filter(|debt| {
+            debt.terms.debtor == account
+                && debt.terms.resource == resource
+                && debt.terms.kind == ObligationKind::Wage
+                && matches!(
+                    debt.status,
+                    ObligationStatus::Open | ObligationStatus::Defaulted
+                )
+        })
+        .map(|debt| debt.id)
+        .collect()
+}
+
+fn active_deferral(world: &World, account: AccountId) -> Option<WageDeferral> {
+    world
+        .wage_deferrals()
+        .iter()
+        .rfind(|record| record.input.account == account)
+        .and_then(|record| record.input.terms)
+}
+
+fn add(a: Quantity, b: Quantity) -> Result<Quantity, RuntimeError> {
+    a.checked_add(b).ok_or(RuntimeError::Overflow)
+}
+
+struct Turn<'a> {
+    employer: &'a Employer,
+    by: AccountOwner,
+    tick: Tick,
+    inputs: Value,
+}
+
+impl Turn<'_> {
+    fn input_id(&self, what: &str) -> String {
+        format!("regime:{}:{}:{what}", self.employer.id, self.tick.get())
+    }
+
+    fn event(
+        &self,
+        c: &mut Canonical,
+        kind: &'static str,
+        extra: Value,
+        reason: ReasonCode,
+        message: String,
+    ) -> Result<(), RuntimeError> {
+        let mut inputs = self.inputs.clone();
+        if let (Value::Object(base), Value::Object(extra)) = (&mut inputs, extra) {
+            base.extend(extra);
+        }
+        emit(
+            c,
+            EventSpec {
+                kind,
+                actor: None,
+                causes: vec![],
+                rule: REGIME_RULE,
+                inputs,
+                effects: vec![],
+                reason,
+                message,
+            },
+        )?;
+        Ok(())
+    }
+
+    /// Declare (`Some`) or withdraw (`None`) the employer's wage deferral.
+    fn set_deferral(
+        &self,
+        c: &mut Canonical,
+        what: &str,
+        terms: Option<WageDeferral>,
+    ) -> Result<(), WorldError> {
+        c.world
+            .set_wage_deferral(WageDeferralInput {
+                input_id: self.input_id(what),
+                observed_at: self.tick,
+                source: SOURCE.into(),
+                proof: REGIME_RULE.into(),
+                by: self.by,
+                account: self.employer.account,
+                terms,
+            })
+            .map(|_| ())
+    }
+
+    fn withdraw(
+        &self,
+        c: &mut Canonical,
+        reason: &str,
+        owed: Quantity,
+    ) -> Result<(), RuntimeError> {
+        match self.set_deferral(c, "withdraw", None) {
+            Ok(()) => self.event(
+                c,
+                "regime_deferral",
+                json!({"action": "withdrawn", "reason": reason, "owed": owed}),
+                ReasonCode::Applied,
+                format!(
+                    "Employer {} stops deferring wages: {reason}",
+                    self.employer.id
+                ),
+            ),
+            Err(error) if is_fatal_scheduled(&error) => Err(RuntimeError::World(error)),
+            Err(error) => self.event(
+                c,
+                "regime_blocked",
+                json!({"blocked": "withdrawal_refused", "error": format!("{error:?}")}),
+                ReasonCode::DomainRejected,
+                format!("Employer {} could not end its deferral", self.employer.id),
+            ),
+        }
+    }
+}
+
+/// Run the regime phase if this tick is due. Returns the employers examined.
+pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
+    let Some(config) = c.config.regime.clone() else {
+        return Ok(0);
+    };
+    if c.pipeline_version != TRAVEL_PIPELINE_VERSION {
+        return Err(RuntimeError::InvalidSnapshot);
+    }
+    if tick.get() == 0 || !tick.get().is_multiple_of(config.period_ticks) {
+        return Ok(0);
+    }
+    for employer in &config.employers {
+        let account = c
+            .world
+            .economy()
+            .accounts
+            .get(&employer.account)
+            .ok_or(RuntimeError::InvalidSnapshot)?;
+        let by = account.owner;
+        let available = account
+            .balances
+            .get(&employer.resource)
+            .map_or(Quantity::ZERO, |balance| balance.available);
+        let debts = open_wage_debts(&c.world, employer.account, employer.resource);
+        let mut owed = Quantity::ZERO;
+        for id in &debts {
+            let debt = c.world.obligation_owed(*id, tick)?;
+            owed = add(owed, add(debt.principal, debt.interest)?)?;
+        }
+        let deferring = active_deferral(&c.world, employer.account);
+        let turn = Turn {
+            employer,
+            by,
+            tick,
+            inputs: json!({
+                "employer": employer.id,
+                "config_version": config.version,
+                "available": available,
+                "payroll_per_period": employer.payroll_per_period,
+                "owed": owed,
+            }),
+        };
+        if available >= employer.payroll_per_period {
+            if deferring.is_some() {
+                turn.withdraw(c, "recovered", owed)?;
+            }
+            repay(c, &turn, &debts, available)?;
+            continue;
+        }
+        let mut skipped = Vec::new();
+        let mut applied = false;
+        for measure in &employer.measures {
+            if measure
+                .gate()
+                .is_some_and(|gate| !gate.admits(&c.world, employer.leader))
+            {
+                skipped.push(json!({"measure": measure.name(), "reason": "leader_gate"}));
+                continue;
+            }
+            match measure {
+                Measure::Rescue {
+                    issuer,
+                    channel,
+                    max_per_period,
+                    max_total,
+                    ..
+                } => {
+                    let rescued = c
+                        .regime
+                        .get(&employer.id)
+                        .copied()
+                        .unwrap_or(Quantity::ZERO);
+                    let amount = employer
+                        .payroll_per_period
+                        .checked_sub(available)
+                        .zip(max_total.checked_sub(rescued))
+                        .map(|(shortfall, left)| shortfall.min(*max_per_period).min(left))
+                        .ok_or(RuntimeError::Overflow)?;
+                    if amount <= Quantity::ZERO {
+                        skipped.push(json!({"measure": "rescue", "reason": "limit_reached"}));
+                        continue;
+                    }
+                    let issuer_owner = c
+                        .world
+                        .economy()
+                        .accounts
+                        .get(issuer)
+                        .ok_or(RuntimeError::InvalidSnapshot)?
+                        .owner;
+                    let snapshot = c.world.clone();
+                    let issued = c
+                        .world
+                        .apply_issuer(IssuerInput {
+                            input_id: turn.input_id("issue"),
+                            observed_at: tick,
+                            source: SOURCE.into(),
+                            proof: REGIME_RULE.into(),
+                            by: issuer_owner,
+                            command: IssuerCommand::Issue {
+                                resource: employer.resource,
+                                amount,
+                                channel: *channel,
+                            },
+                        })
+                        .and_then(|_| {
+                            c.world.transfer_resource(
+                                *issuer,
+                                employer.account,
+                                employer.resource,
+                                amount,
+                            )
+                        });
+                    match issued {
+                        Ok(_) => {
+                            let total = add(rescued, amount)?;
+                            c.regime.insert(employer.id.clone(), total);
+                            turn.event(
+                                c,
+                                "regime_rescue",
+                                json!({
+                                    "issued": amount,
+                                    "issuer": issuer,
+                                    "channel": channel,
+                                    "rescued_total": total,
+                                    "skipped": skipped,
+                                }),
+                                ReasonCode::Applied,
+                                format!("Employer {} was rescued by the issuer", employer.id),
+                            )?;
+                            applied = true;
+                            break;
+                        }
+                        Err(error) if is_fatal_scheduled(&error) => {
+                            return Err(RuntimeError::World(error));
+                        }
+                        Err(error) => {
+                            c.world = snapshot;
+                            skipped.push(json!({
+                                "measure": "rescue",
+                                "reason": "refused",
+                                "error": format!("{error:?}"),
+                            }));
+                        }
+                    }
+                }
+                Measure::DeferWages {
+                    max_owed,
+                    due_after_ticks,
+                    interest,
+                    ..
+                } => {
+                    if owed >= *max_owed {
+                        skipped.push(json!({"measure": "defer_wages", "reason": "debt_ceiling"}));
+                        continue;
+                    }
+                    let terms = WageDeferral {
+                        due_after_ticks: *due_after_ticks,
+                        interest: *interest,
+                    };
+                    if deferring == Some(terms) {
+                        applied = true;
+                        break;
+                    }
+                    match turn.set_deferral(c, "defer", Some(terms)) {
+                        Ok(()) => {
+                            turn.event(
+                                c,
+                                "regime_deferral",
+                                json!({
+                                    "action": "declared",
+                                    "max_owed": max_owed,
+                                    "due_after_ticks": due_after_ticks,
+                                    "interest": interest,
+                                    "skipped": skipped,
+                                }),
+                                ReasonCode::Applied,
+                                format!("Employer {} defers the wages it cannot pay", employer.id),
+                            )?;
+                            applied = true;
+                            break;
+                        }
+                        Err(error) if is_fatal_scheduled(&error) => {
+                            return Err(RuntimeError::World(error));
+                        }
+                        Err(error) => skipped.push(json!({
+                            "measure": "defer_wages",
+                            "reason": "refused",
+                            "error": format!("{error:?}"),
+                        })),
+                    }
+                }
+            }
+        }
+        if applied {
+            continue;
+        }
+        // No measure stands behind a deferral any more: it ends.
+        if active_deferral(&c.world, employer.account).is_some() {
+            let reason = if skipped
+                .iter()
+                .any(|entry| entry["reason"] == "debt_ceiling")
+            {
+                "debt_ceiling"
+            } else {
+                "no_measure_applies"
+            };
+            turn.withdraw(c, reason, owed)?;
+        }
+        turn.event(
+            c,
+            "regime_blocked",
+            json!({"blocked": "no_measure_applies", "skipped": skipped}),
+            ReasonCode::InsufficientResources,
+            format!(
+                "Employer {} is in distress and no measure applies",
+                employer.id
+            ),
+        )?;
+    }
+    Ok(config.employers.len() as u64)
+}
+
+/// Pay open wage debts, oldest first, with what is held above the payroll need.
+fn repay(
+    c: &mut Canonical,
+    turn: &Turn<'_>,
+    debts: &[ObligationId],
+    available: Quantity,
+) -> Result<(), RuntimeError> {
+    let mut spare = available
+        .checked_sub(turn.employer.payroll_per_period)
+        .ok_or(RuntimeError::Overflow)?;
+    let mut paid = Vec::new();
+    for id in debts.iter().take(MAX_REGIME_REPAYMENTS) {
+        if spare <= Quantity::ZERO {
+            break;
+        }
+        let debt = c.world.obligation_owed(*id, turn.tick)?;
+        let amount = add(debt.principal, debt.interest)?.min(spare);
+        let receipt = c.world.apply_obligation(ObligationInput {
+            input_id: turn.input_id(&format!("pay:{}", id.0)),
+            observed_at: turn.tick,
+            source: SOURCE.into(),
+            proof: REGIME_RULE.into(),
+            command: ObligationCommand::Pay {
+                by: turn.by,
+                obligation: *id,
+                amount,
+            },
+        });
+        match receipt {
+            Ok(receipt) => {
+                if let ObligationOutcome::Paid {
+                    principal,
+                    interest,
+                } = receipt.outcome
+                {
+                    spare = spare
+                        .checked_sub(add(principal, interest)?)
+                        .ok_or(RuntimeError::Overflow)?;
+                    paid.push(json!({
+                        "obligation": id.0,
+                        "principal": principal,
+                        "interest": interest,
+                    }));
+                } else {
+                    break;
+                }
+            }
+            Err(error) if is_fatal_scheduled(&error) => return Err(RuntimeError::World(error)),
+            Err(_) => break,
+        }
+    }
+    if paid.is_empty() {
+        return Ok(());
+    }
+    turn.event(
+        c,
+        "regime_repayment",
+        json!({"paid": paid}),
+        ReasonCode::Applied,
+        format!("Employer {} pays wage debts", turn.employer.id),
+    )
+}

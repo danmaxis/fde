@@ -31,6 +31,7 @@ fn inputs() -> BudgetInputs {
         planner_lanes: 0,
         planner_remittances: 0,
         price_markets: 0,
+        regime_employers: 0,
     }
 }
 

@@ -39,6 +39,7 @@ mod maintenance;
 mod operations;
 mod planner;
 mod prices;
+mod regime;
 mod scenario;
 mod travel;
 pub mod tuning;
@@ -63,6 +64,11 @@ pub use planner::{
 pub use prices::{
     BASE_MULTIPLIER, Band, MAX_BAND_PERIODS, MAX_PRICE_BANDS, MAX_PRICE_MARKETS,
     MAX_PRICE_MULTIPLIER, MAX_PRICE_PERIOD, Market, PRICES_VERSION, PriceConfig,
+};
+pub use regime::{
+    Employer, LeaderGate, LeaderTrait, MAX_REGIME_DUE_TICKS, MAX_REGIME_EMPLOYERS,
+    MAX_REGIME_MEASURES, MAX_REGIME_PERIOD, MAX_REGIME_REPAYMENTS, Measure, REGIME_VERSION,
+    RegimeConfig,
 };
 pub use scenario::{LaboratoryKind, LaboratoryOptions, LaboratorySpace, Scenario};
 pub use travel::{MAX_DESTINATION_COOLDOWN, TRAVEL_POLICY_VERSION, TravelPolicy, TravelWallet};
@@ -166,6 +172,9 @@ pub struct RuntimeConfig {
     /// Pipeline v2: regional prices. Omitted when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prices: Option<PriceConfig>,
+    /// Pipeline v2: the regime table. Omitted when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regime: Option<RegimeConfig>,
 }
 
 /// One recurring abstract-producer run, due at `first_tick + k * every`. Each
@@ -215,7 +224,11 @@ impl RuntimeConfig {
     /// The pipeline this configuration runs under, fixed for the whole run.
     fn pipeline_version(&self) -> u32 {
         // Pipeline v2 is the Stage 2 phases; each runs only when declared.
-        if self.travel.is_some() || self.planner.is_some() || self.prices.is_some() {
+        if self.travel.is_some()
+            || self.planner.is_some()
+            || self.prices.is_some()
+            || self.regime.is_some()
+        {
             TRAVEL_PIPELINE_VERSION
         } else {
             PIPELINE_VERSION
@@ -234,6 +247,10 @@ impl RuntimeConfig {
                 .prices
                 .as_ref()
                 .is_some_and(|prices| !prices.is_valid(world))
+            || self
+                .regime
+                .as_ref()
+                .is_some_and(|regime| !regime.is_valid(world))
             || self.actors.windows(2).any(|pair| pair[0] >= pair[1])
             || self
                 .actors
@@ -563,6 +580,9 @@ struct Canonical {
     /// Pipeline v2: each market's price multiplier while not the base.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     prices: prices::PriceState,
+    /// Pipeline v2: what each employer has been rescued with so far.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    regime: regime::RegimeState,
     /// The runtime event that dispatched each pending contract shipment. Omitted
     /// when empty so scenarios without contracts keep their exact wire form.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -699,6 +719,7 @@ impl Runtime {
                 travel_episodes: BTreeMap::new(),
                 planner: planner::PlannerState::opening(scenario.config.planner.as_ref()),
                 prices: prices::PriceState::new(),
+                regime: regime::RegimeState::new(),
                 shipment_causes: BTreeMap::new(),
                 justice_pending: BTreeMap::new(),
                 operation_pending: BTreeMap::new(),
@@ -1203,6 +1224,13 @@ impl Runtime {
             let start = self.profiler.start();
             let examined = prices::run(&mut candidate, next)?;
             self.profiler.finish("prices", next.get(), start, examined);
+        }
+        if candidate.pipeline_version == TRAVEL_PIPELINE_VERSION
+            && candidate.config.regime.is_some()
+        {
+            let start = self.profiler.start();
+            let examined = regime::run(&mut candidate, next)?;
+            self.profiler.finish("regime", next.get(), start, examined);
         }
 
         let actors = candidate.config.actors.clone();
@@ -2564,6 +2592,9 @@ fn hash(
     }
     if canonical.prices_revision != 0 {
         field!("prices_revision", canonical.prices_revision);
+    }
+    if !canonical.regime.is_empty() {
+        field!("regime", &canonical.regime);
     }
     field!("scenario", scenario);
     field!("schema_version", canonical.schema_version);

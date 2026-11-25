@@ -1116,3 +1116,23 @@ plan.
   after a declaration, row amount, replayed owner, sequence. Survive: one issuer per
   resource and the live owner check (replay enforces both again); row holder and row
   cause (after a declaration no other import of the resource can exist to be claimed).
+
+## Slice 15 — regime phase in the runtime (coordinator, 2026-11-25)
+
+- **Contract:** plan, slice 15. Phase `runtime.regime.v1` after prices; `RuntimeConfig.regime`
+  (`RegimeConfig`, `Employer`, `Measure::{Rescue, DeferWages}`, `LeaderGate`); journal
+  `regime` (total rescued per employer), hashed and saved only when used; budget phase
+  `regime` (two events per employer).
+- **RED:** `cargo test -p fde-runtime --test regime_phase` failed to compile (unresolved
+  `Employer`, `LeaderGate`, `LeaderTrait`, `Measure`, `RegimeConfig`; no field `regime`).
+- **GREEN:** `regime_phase` 8 passed; full `bash scripts/verify.sh` exit 0, 2,673 passed,
+  0 failed, 7 ignored.
+- **Test timing corrected, assertions kept:** the first deferred wage settles at tick 13
+  (measured), so two tests wait 20 ticks instead of 12. The recovery test's refund was
+  sized from measured figures so the employer is above its payroll need at its next turn
+  and cannot pay the whole debt.
+- **Rule-breaking check:** 10 rules disabled one at a time; after adding three cases
+  (payment only above the payroll need, a rescue without a declared issuer, two rows for
+  one account) every one fails a test.
+- **Not in this slice:** `SetRegime` revision, configuration metadata and server snapshot
+  (15b); shrinking positions, default and claim, winding up.

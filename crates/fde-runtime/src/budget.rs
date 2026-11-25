@@ -62,6 +62,8 @@ pub struct BudgetInputs {
     pub planner_remittances: usize,
     /// Markets the pipeline v2 price phase examines (zero without prices).
     pub price_markets: usize,
+    /// Employers the pipeline v2 regime phase examines (zero without one).
+    pub regime_employers: usize,
 }
 
 impl BudgetInputs {
@@ -86,6 +88,7 @@ impl BudgetInputs {
                 p.lanes.iter().filter(|l| l.remittance.is_some()).count()
             }),
             price_markets: config.prices.as_ref().map_or(0, |p| p.markets.len()),
+            regime_employers: config.regime.as_ref().map_or(0, |r| r.employers.len()),
         }
     }
 }
@@ -180,6 +183,13 @@ impl TickBudget {
             let markets = n(i.price_markets)?;
             let at = if i.planner_lanes > 0 { 3 } else { 2 };
             phases.insert(at, phase("prices", markets, markets));
+        }
+        // Pipeline v2 regime, after prices: per employer at most one deferral
+        // change and one of rescue, repayment or blocked.
+        if i.regime_employers > 0 {
+            let employers = n(i.regime_employers)?;
+            let at = 2 + usize::from(i.planner_lanes > 0) + usize::from(i.price_markets > 0);
+            phases.insert(at, phase("regime", mul(2, employers)?, employers));
         }
         let sum = |pick: fn(&PhaseBound) -> u64| {
             phases.iter().try_fold(0_u64, |acc, p| add(acc, pick(p)))
