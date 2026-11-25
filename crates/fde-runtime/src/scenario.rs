@@ -1169,6 +1169,16 @@ impl Scenario {
             });
             openings.len() - 1
         });
+        // The regional kind also supplies the market from the court store,
+        // through a second market-owned escrow at the court site.
+        let court_escrow_index = regional.then(|| {
+            openings.push(OpeningAccount {
+                owner: AccountOwner::Organization(FDE15_MARKET),
+                location: Some(StockLocation(FDE15_COURT_SITE.0)),
+                stock: vec![],
+            });
+            openings.len() - 1
+        });
         let (mut economy, accounts) = Economy::new(catalogue)
             .with_opening_accounts(openings)
             .map_err(|_| RuntimeError::InvalidScenario)?;
@@ -1711,17 +1721,29 @@ impl Scenario {
             },
             None => config,
         };
-        let config = if regional {
-            RuntimeConfig {
-                prices: Some(daily_life_prices(
+        let config = match court_escrow_index {
+            Some(index) => {
+                let prices = daily_life_prices(
                     population,
                     space.as_ref().ok_or(RuntimeError::InvalidScenario)?,
                     &site_accounts,
-                )?),
-                ..config
+                )?;
+                let mut planner = config.planner.ok_or(RuntimeError::InvalidScenario)?;
+                daily_life_regional_supply(
+                    &mut planner,
+                    &prices,
+                    *site_accounts
+                        .get(&FDE15_COURT_SITE)
+                        .ok_or(RuntimeError::InvalidScenario)?,
+                    accounts[index],
+                )?;
+                RuntimeConfig {
+                    planner: Some(planner),
+                    prices: Some(prices),
+                    ..config
+                }
             }
-        } else {
-            config
+            None => config,
         };
         let mut assumptions = vec![
             if space.is_some() {
@@ -1778,6 +1800,9 @@ impl Scenario {
         if regional {
             assumptions.push(
                 "The regional variant gives each inhabited site its own buy and work actions; every four ticks a site's food price and wage step between declared scarcity bands computed from the food on that site's shelf, and no credit is created".into(),
+            );
+            assumptions.push(
+                "The regional variant supplies the market from both site stores, the court store through a second market escrow at the court site; each store funds its lane above a declared payroll reserve of 16 periods at 0.5 credit per resident".into(),
             );
         }
         let scenario = Self {
@@ -1962,6 +1987,73 @@ fn daily_life_planner(
         }],
         ..PlannerConfig::default()
     })
+}
+
+/// Payroll reserve of a regional site store: 16 periods at a declared 0.5
+/// credit per resident and period. A site market's burn is 0.4 food per
+/// resident and period, so the reserve is 20 times its scaled burn.
+const DAILY_LIFE_PAYROLL_RESERVE_PER_BURN: i64 = 20;
+
+/// The regional kind's supply: a second lane from the court store beside the
+/// planner variant's generator lane, and for each lane a funder reserve that
+/// follows its site's payroll instead of half the store's opening credits.
+fn daily_life_regional_supply(
+    planner: &mut PlannerConfig,
+    prices: &PriceConfig,
+    court_store: AccountId,
+    court_escrow: AccountId,
+) -> Result<(), RuntimeError> {
+    let generator = planner
+        .lanes
+        .first()
+        .cloned()
+        .ok_or(RuntimeError::InvalidScenario)?;
+    let mut evidence = planner
+        .opening_lanes
+        .first()
+        .map(|opening| opening.evidence.clone())
+        .ok_or(RuntimeError::InvalidScenario)?;
+    evidence.route.locations = vec![
+        StockLocation(FDE15_COURT_SITE.0),
+        StockLocation(FDE15_MARKET_SITE.0),
+    ];
+    let lane_id = "food-court-market";
+    planner.lanes.insert(
+        0,
+        SupplyLane {
+            id: lane_id.into(),
+            provider: court_store,
+            escrow: court_escrow,
+            funding: Some(LaneFunding {
+                account: court_store,
+                reserve: Quantity::ZERO,
+            }),
+            ..generator
+        },
+    );
+    planner.opening_lanes.insert(
+        0,
+        OpeningLane {
+            lane_id: lane_id.into(),
+            input_id: format!("scenario.daily_life.lane:{lane_id}"),
+            evidence,
+        },
+    );
+    for lane in &mut planner.lanes {
+        let funding = lane.funding.as_mut().ok_or(RuntimeError::InvalidScenario)?;
+        let burn = prices
+            .markets
+            .iter()
+            .find(|market| market.stock == funding.account)
+            .ok_or(RuntimeError::InvalidScenario)?
+            .burn_per_period;
+        funding.reserve = burn
+            .scaled()
+            .checked_mul(DAILY_LIFE_PAYROLL_RESERVE_PER_BURN)
+            .and_then(Quantity::from_scaled)
+            .ok_or(RuntimeError::InvalidScenario)?;
+    }
+    Ok(())
 }
 
 /// Fixture-declared logical corridors of the connected FDE-15 form. Each is an

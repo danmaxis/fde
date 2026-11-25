@@ -139,6 +139,25 @@ Mirrors `SetPlanner` (Wave 2 slice 6f).
 - **Server:** the command route admits `set_prices`; `scenario.configuration.prices` =
   `{revision, config, multipliers}` (`config: null` = not declared).
 
+## Slice 8e — regional supply: a court lane and payroll reserves (2026-11-25)
+
+Evidence (ledger, slice 8c and the fixed-wage probe): the market starves while food
+stays at both site stores; every planner block is `wage_reserve_protected` and the court
+store has no lane. The user accepted measuring this before slice 9. Scenario
+configuration of the `daily_life_regional` kind only; no rule changes, and the
+`daily_life_planner` kind keeps its bytes as the comparison baseline.
+
+- **Accounts:** the regional kind appends a second market-owned escrow at the court site
+  after the generator escrow (ids 97 and 98 with the standard cast).
+- **Lanes:** `food-court-market` (provider court store, escrow 98, funder court store)
+  beside `food-generator-market`; same resource, unit price, burn and four-period offer
+  ceiling; its opening evidence is the declared court→market corridor.
+- **Reserve:** each lane's funder keeps 16 periods of its site's payroll, declared at
+  0.5 credit per resident and period (8 credits per resident), instead of half its
+  opening credits.
+- **Acceptance:** the 1,000-tick regional characterization is rerun and recorded; no
+  outcome is promised.
+
 ## Slice 9 — planner remittance (decision 8)
 
 Contract to be fixed before the slice starts. Outline: a lane may declare a remittance

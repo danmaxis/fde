@@ -902,3 +902,37 @@ Report: `docs/handoffs/2026-11-25-worker-ui-configuration-form.md`.
 - **Known gaps:** interactive behaviour is covered by model tests and server-rendered
   markup tests only (the suite has no DOM); the form has not been exercised in a browser
   against a running server.
+
+## Slice 8e — regional supply: court lane and payroll reserves (coordinator, 2026-11-25)
+
+Base `50539d1`. Contract: slice 8e in
+`docs/plans/2026-11-24-stage2-regional-prices-settlement.md`. Only the
+`daily_life_regional` scenario changes; no rule changed.
+
+- **Contract:** a second market-owned escrow at the court site (account 98) and a lane
+  `food-court-market` beside `food-generator-market`; each lane's funder reserve is 16
+  periods of payroll at 0.5 credit per resident (generator 16 credits, court 8, at
+  population 30) instead of 500.
+- **RED:** `cargo test -p fde-runtime --test daily_life_regional`: 1 failed
+  (`the_regional_kind_declares_one_market_per_site`, accounts 97 instead of 98).
+- **GREEN:** 3 passed; full `bash scripts/verify.sh` exit 0, 2,595 passed, 0 failed, 7
+  ignored. No mutation run.
+- **1,000-tick characterization** (seed 1517, population 30, release, 1 passed, 1,543 s;
+  `docs/handoffs/2026-11-25-daily-life-regional-supply-1000-characterization.json`):
+  - Nobody starves: minimum satiety 35 for the whole run (before: 0 by tick 800). Market
+    food never reaches 0; its minimum is 11 at tick 532 (before: 0 at tick 688).
+  - 19 dispatches (8), 2 creates, 30 resumes, 32 suspends; 8 planner blocks (83): 6
+    `customer_funds_unavailable`, 2 `wage_reserve_protected`. `PurchaseFood` 2,024
+    (1,483), `Work` 4,032 (3,497).
+  - Supply is lopsided: the court store ends with 50 food of 960 while the generator
+    store still holds 895. About 976 food remains in total and none is produced, so the
+    run only postpones exhaustion.
+  - Prices: the market still reaches 300 % at tick 460 and then alternates 200/300 % on
+    every delivery to the end (39 changes; no hysteresis). Wallets close at 2,295.5
+    credits, market account 2 at 3.5, generator escrow 97 at 26.
+- **Changed files:** `crates/fde-runtime/src/scenario.rs`,
+  `tests/daily_life_regional.rs`.
+- **Execution profile** (release, 240 ticks, same scenario before this slice): 53 s on one
+  core, 755 MB resident, 21.9 MB save; 0.42 s per tick near tick 240 and 1.3–1.5 s
+  averaged over 1,000. Each tick serializes, validates, diffs and hashes the whole world
+  (27 % of a tick in `validation_hash_diff`); planner and price phases are negligible.

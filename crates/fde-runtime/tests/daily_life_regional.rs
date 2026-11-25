@@ -37,12 +37,87 @@ fn bound(scenario: &Scenario, person: u64) -> Vec<u64> {
 fn the_regional_kind_declares_one_market_per_site() {
     let planned = scenario(LaboratoryKind::DailyLifePlanner, 30);
     let regional = scenario(LaboratoryKind::DailyLifeRegional, 30);
+    // The planner variant's accounts plus one market-owned escrow at the court.
+    let accounts = &regional.world.economy().accounts;
+    assert_eq!(accounts.len(), planned.world.economy().accounts.len() + 1);
+    for (id, account) in &planned.world.economy().accounts {
+        assert_eq!(accounts.get(id), Some(account), "{id:?}");
+    }
+    let court_escrow = &accounts[&AccountId(98)];
     assert_eq!(
-        regional.world.economy().accounts,
-        planned.world.economy().accounts,
-        "the same accounts as the planner variant"
+        (court_escrow.owner, court_escrow.location),
+        (
+            accounts[&AccountId(97)].owner,
+            accounts[&AccountId(96)].location
+        )
     );
-    assert_eq!(regional.config.planner, planned.config.planner);
+    assert_ne!(court_escrow.location, accounts[&AccountId(97)].location);
+
+    // Two supply lanes into the market, each funded by its own site store
+    // above 16 periods of payroll at 0.5 credit per resident and period.
+    let planner = regional.config.planner.as_ref().unwrap();
+    let baseline = &planned.config.planner.as_ref().unwrap().lanes[0];
+    let lanes: Vec<_> = planner
+        .lanes
+        .iter()
+        .map(|lane| {
+            let funding = lane.funding.as_ref().unwrap();
+            (
+                lane.id.as_str(),
+                lane.customer,
+                lane.provider,
+                lane.escrow,
+                funding.account,
+                funding.reserve,
+            )
+        })
+        .collect();
+    assert_eq!(
+        lanes,
+        vec![
+            (
+                "food-court-market",
+                AccountId(2),
+                AccountId(96),
+                AccountId(98),
+                AccountId(96),
+                q(8_000)
+            ),
+            (
+                "food-generator-market",
+                AccountId(2),
+                AccountId(95),
+                AccountId(97),
+                AccountId(95),
+                q(16_000)
+            ),
+        ]
+    );
+    for lane in &planner.lanes {
+        assert_eq!(
+            (
+                lane.quantity_per_period,
+                lane.price_per_period,
+                lane.burn_per_period,
+                lane.price_per_unit,
+                lane.tier
+            ),
+            (
+                baseline.quantity_per_period,
+                baseline.price_per_period,
+                baseline.burn_per_period,
+                baseline.price_per_unit,
+                baseline.tier
+            )
+        );
+    }
+    let opened: Vec<_> = planner
+        .opening_lanes
+        .iter()
+        .map(|lane| lane.lane_id.as_str())
+        .collect();
+    assert_eq!(opened, ["food-court-market", "food-generator-market"]);
+    assert_eq!(baseline.funding.as_ref().unwrap().reserve, q(500_000));
 
     let prices = regional.config.prices.as_ref().expect("a price config");
     assert_eq!((prices.version, prices.period_ticks), (1, 4));
