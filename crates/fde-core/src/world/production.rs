@@ -544,6 +544,7 @@ fn foreign_ledger_ids(world: &World) -> BTreeSet<u64> {
         ids.extend(receipt.ledger_ids.iter().map(|id| id.0));
     }
     ids.extend(world.obligation_journal.ledger_ids());
+    ids.extend(world.issuer_journal.ledger_ids());
     ids
 }
 

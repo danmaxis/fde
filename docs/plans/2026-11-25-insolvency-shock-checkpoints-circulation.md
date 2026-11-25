@@ -105,34 +105,53 @@ standing position and the action machinery's intents and proofs keep their bytes
 
 ### Slice 14 — issuer (core)
 
-Total credits change only through a receipted act of a declared issuer.
+A world needs no issuer. Once one is declared for a resource, new units of it enter the
+world only through that issuer's receipted acts.
 
-- `World::declare_issuer { organization, account, resource }` (at most one per
-  resource; core does not require one).
-- `issue { amount, to }` and `retire { amount, from }` as new ledger operations
-  (`issue` = Source, `retire` = Sink), each claimed by one `IssuerReceipt` carrying the
-  issuer's governance authorization and a declared channel label
-  (`rule | discretion | reserve | credit`). Channels and their limits are host policy;
-  core checks only authorization, the claim and the arithmetic.
+- `World::apply_issuer(IssuerInput { input_id, observed_at, source, proof, by, command })`
+  with `declare { account, resource }` (once per resource, `by` an undissolved
+  organization that owns the account), `issue { resource, amount, channel }` (one
+  `import` source row with cause `issue` on the issuer account) and
+  `retire { resource, amount, channel }` (one `consume` sink row from it). `channel`
+  (`rule | discretion | reserve | credit`) is recorded, never interpreted: which channels
+  exist and their limits are host policy.
+- Store `issuer_journal`, empty by default and serialized only when used.
+- Invariants: each issue or retirement is exactly one ledger row claimed by one receipt;
+  after a declaration, any other `import` of that resource is refused (a host injection
+  of an issued resource fails validation); issued units circulate by ordinary transfers.
+- Not covered: retirement is the issuer's choice, so other sinks of the resource (case
+  costs, consumption) remain as they were.
 
 ### Slice 15 — regime phase (runtime)
 
-Phase `runtime.regime.v1`, declared and revisable like prices (`SetRegime`), journaled,
-hashed, described in configuration metadata.
+Phase `runtime.regime.v1`, after prices and before decisions, every `period_ticks`.
+Declared in the scenario configuration (pipeline 2), journaled and hashed only when
+declared.
 
-- **Policy table** (configuration): per employer, ordered measures with limits:
-  `shrink_wage { floor_percent }`, `defer_wages { max_owed, due_after_ticks, interest }`,
-  `rescue { issuer_channel, max_per_period, max_total }`, `default_and_claim`,
-  `wind_up { successor }`. A regime profile is a named table; nothing in the runtime
-  branches on the name.
-- **Trigger:** each period, an employer whose available funds are below its declared
-  payroll need is in distress; the phase applies the first allowed measure whose limits
-  hold. A leader trait weight (the office holder's `discipline` / `altruism` /
-  `opportunism`, fixed-point) may reorder measures inside a declared band; ties resolve
-  by table order. Every choice is an event with the inputs that decided it.
-- Each measure is an existing or new receipted core act: `reprice_action`, switching the
-  work binding's deferral, `issue` + transfer, obligation `default`, organization
-  dissolution to a successor.
+- **Configuration** `RegimeConfig { version, period_ticks, employers }`, each
+  `Employer { id, account, resource, payroll_per_period, leader: Option<PersonId>,
+  measures }`. A regime is nothing but this table; the runtime never branches on a name.
+- **Measures**, tried in table order while the employer is in distress (its available
+  funds are below `payroll_per_period`); the first that applies ends the period's turn:
+  - `rescue { issuer, channel, max_per_period, max_total }`: the issuer account (same
+    site as the employer account) issues `min(shortfall, max_per_period, what is left of
+    max_total)` and transfers it to the employer.
+  - `defer_wages { max_owed, due_after_ticks, interest }`: while the employer's open
+    wage debt is below `max_owed`, its wage deferral is declared on these terms; at the
+    ceiling the deferral is withdrawn and the next measure is tried.
+  - Each measure may carry `leader_gate { trait, at_least | at_most }`: it applies only
+    while the employer's leader has that trait in range. An employer without a living
+    leader fails every gate.
+- **Recovery:** an employer that is not in distress withdraws its deferral and pays its
+  open wage debts, oldest first, with what it holds above `payroll_per_period`.
+- **Journal:** per employer, the total rescued so far. **Events:** `regime_rescue`,
+  `regime_deferral` (declared / withdrawn), `regime_repayment`, `regime_blocked`
+  (distress and no measure applied), each with the figures that decided it.
+- **15b (after the acceptance run):** `SetRegime` revision command, configuration
+  metadata section and server snapshot, so the form can edit the table.
+- Later measures (shrinking positions, default and claim through justice, winding up to
+  a successor) need employment state and a claimant in justice; they are not in this
+  slice.
 
 ### Slice 16 — two regimes, one shock
 

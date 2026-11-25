@@ -28,6 +28,7 @@ mod destination;
 mod finance;
 mod groups;
 mod integrity;
+mod issuer;
 mod knowledge;
 mod legal;
 mod lifecycle;
@@ -71,6 +72,7 @@ pub use finance::{
     FundingRegistration, FundingSettlementReceipt, FundingSettlementRequest,
 };
 pub use groups::{InternalGroupFormationRequest, InternalGroupReceipt};
+pub use issuer::{IssuerChannel, IssuerCommand, IssuerInput, IssuerReceipt};
 pub use knowledge::{
     OpportunityKind, OpportunityKnowledge, OpportunityRecord, RecordedAvailability,
 };
@@ -213,6 +215,8 @@ pub struct World {
         skip_serializing_if = "obligations::ObligationStore::is_empty"
     )]
     obligation_journal: obligations::ObligationStore,
+    #[serde(default, skip_serializing_if = "issuer::IssuerStore::is_empty")]
+    issuer_journal: issuer::IssuerStore,
 }
 
 impl World {
@@ -309,6 +313,7 @@ impl World {
             knowledge: knowledge::KnowledgeStore::default(),
             destination_decisions: destination::DestinationStore::default(),
             obligation_journal: obligations::ObligationStore::default(),
+            issuer_journal: issuer::IssuerStore::default(),
         };
         world.refresh_resources()?;
         world.initialize_case_authority_history()?;
@@ -372,6 +377,7 @@ impl World {
         self.validate_logistics()?;
         self.validate_finance()?;
         self.validate_obligations()?;
+        self.validate_issuer()?;
         self.validate_production()?;
         self.validate_offers()?;
         self.validate_actions()

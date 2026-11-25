@@ -15,9 +15,9 @@ use super::{
     ActionBinding, ActorBinding, CapabilityObservation, ConflictReceipt, LifecycleJournalEntry,
     LifecyclePolicy, NativeConfirmationReceipt, OperationReceipt, OperationalConfig, PendingAction,
     RulesSnapshot, SettlementReceipt, SplitReceipt, World, capacity::CapacityStore, cases,
-    contracts::ContractStore, departure, destination, finance::FinanceStore, groups, knowledge,
-    legal::StatusStore, logistics::LogisticsStore, movement::MovementStore, obligations, offers,
-    production, rules, services, social,
+    contracts::ContractStore, departure, destination, finance::FinanceStore, groups, issuer,
+    knowledge, legal::StatusStore, logistics::LogisticsStore, movement::MovementStore, obligations,
+    offers, production, rules, services, social,
 };
 use crate::{
     assets::AssetRegistry,
@@ -96,6 +96,8 @@ struct WorldWire {
     destination_decisions: Option<destination::DestinationStore>,
     #[serde(default, deserialize_with = "explicit")]
     obligation_journal: Option<obligations::ObligationStore>,
+    #[serde(default, deserialize_with = "explicit")]
+    issuer_journal: Option<issuer::IssuerStore>,
 }
 
 /// Preserve field presence only at ingress so legacy defaults cannot erase
@@ -327,6 +329,7 @@ impl<'de> Deserialize<'de> for World {
             knowledge: wire.knowledge.unwrap_or_default(),
             destination_decisions: wire.destination_decisions.unwrap_or_default(),
             obligation_journal: wire.obligation_journal.unwrap_or_default(),
+            issuer_journal: wire.issuer_journal.unwrap_or_default(),
         };
         world.migrate_legacy_schema(has_assets && has_asset_bootstrap)?;
         world.rebuild_settlement_index();

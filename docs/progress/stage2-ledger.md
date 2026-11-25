@@ -1100,3 +1100,19 @@ plan.
 - **Known gaps:** replay of the World alone does not re-prove the payer was short when
   the work started; no test forges a superseded deferral record; interruption and resume
   of deferred work (detention) is implemented but has no dedicated test.
+
+## Slice 14 — issuer in core (coordinator, 2026-11-25)
+
+- **Contract:** plan, slice 14. `World::apply_issuer` (`declare`, `issue`, `retire`),
+  `issuer(resource)`, `issuer_receipts()`; store `issuer_journal`, empty by default and
+  serialized only when used.
+- **RED:** `cargo test -p fde-core --test world_issuer` failed to compile (unresolved
+  `IssuerChannel`, `IssuerCommand`, `IssuerInput`, `IssuerReceipt`; no method
+  `apply_issuer`, `issuer`). One test of mine indexed the journal as an object; it is a
+  list, and the test was corrected and extended with two owner forgeries.
+- **GREEN:** `world_issuer` 6 passed; full `bash scripts/verify.sh` exit 0, 2,665 passed,
+  0 failed, 7 ignored.
+- **Rule-breaking check:** 8 rules disabled one at a time. Caught: unclaimed import
+  after a declaration, row amount, replayed owner, sequence. Survive: one issuer per
+  resource and the live owner check (replay enforces both again); row holder and row
+  cause (after a declaration no other import of the resource can exist to be claimed).
