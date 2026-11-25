@@ -18,7 +18,8 @@ Usage: fde-server [--port PORT] [--seed SEED] [--population N] [--max-people N]
                   [--max-snapshot-bytes N] [--max-history-bytes N] [--tailnet IPV4]
                   [--static-root DIRECTORY] [--tiled-map FILE]
                   [--laboratory-kind standard|fuel_shortage|fde15|daily_life|daily_life_planner|
-                                     daily_life_regional]
+                                     daily_life_regional|daily_life_regional_flexible|
+                                     daily_life_regional_resolute]
   --port                  Unprivileged port 1024..65535 (default 4173)
   --seed                  Integer 0..4294967295 (default 42011)
   --population            Positive laboratory population (default 30)
@@ -29,7 +30,8 @@ Usage: fde-server [--port PORT] [--seed SEED] [--population N] [--max-people N]
   --static-root           Explicit built UI/replay asset directory (Linux only)
   --tiled-map             Optional authored map geometry (16 MiB input budget)
   --laboratory-kind       standard|fuel_shortage|fde15|daily_life|daily_life_planner|
-                          daily_life_regional
+                          daily_life_regional|daily_life_regional_flexible|
+                          daily_life_regional_resolute
                           (default standard).
                           fde15 and both daily-life kinds need population >= 5 and use three
                           connected faction sites; authored maps must match them
@@ -51,7 +53,10 @@ shortages. Neither kind autonomously dispatches or constructs buildings yet;
 daily_life_planner adds the organization planner, which orders and dispatches
 its one declared supply lane from host-observed lane evidence;
 daily_life_regional adds per-site food prices and wages that step between
-declared scarcity bands computed from each site's shelf stock.
+declared scarcity bands computed from each site's shelf stock;
+daily_life_regional_flexible and daily_life_regional_resolute add a regime table
+for an employer that cannot meet its payroll: the first defers unpaid wages as
+debts with interest, the second first rescues the market through a court issuer.
 Events in live snapshots are a recent window.
 Ctrl-C / SIGTERM: graceful shutdown, then force-close after 5 seconds if SSE
 clients remain. Runtime cadence errors stop the server and exit unsuccessfully.
@@ -186,11 +191,14 @@ fn parse_args() -> Result<Option<Args>, BackendError> {
                     "daily_life" => LaboratoryKind::DailyLife,
                     "daily_life_planner" => LaboratoryKind::DailyLifePlanner,
                     "daily_life_regional" => LaboratoryKind::DailyLifeRegional,
+                    "daily_life_regional_flexible" => LaboratoryKind::DailyLifeRegionalFlexible,
+                    "daily_life_regional_resolute" => LaboratoryKind::DailyLifeRegionalResolute,
                     _ => {
                         return Err(failure(
                             "INVALID_ARGUMENT",
                             "Laboratory kind must be standard, fuel_shortage, fde15, daily_life, \
-                             daily_life_planner or daily_life_regional",
+                             daily_life_planner, daily_life_regional, \
+                             daily_life_regional_flexible or daily_life_regional_resolute",
                         ));
                     }
                 }

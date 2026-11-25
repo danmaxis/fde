@@ -45,6 +45,43 @@ fn daily_life_regional_thousand_tick_characterization() {
     characterize(LaboratoryKind::DailyLifeRegional);
 }
 
+/// Slice 16: the regional shock under the flexible regime table.
+#[test]
+#[ignore = "explicit 1000-tick flexible-regime daily-life characterization"]
+fn daily_life_regional_flexible_thousand_tick_characterization() {
+    characterize(LaboratoryKind::DailyLifeRegionalFlexible);
+}
+
+/// Slice 16: the regional shock under the resolute regime table.
+#[test]
+#[ignore = "explicit 1000-tick resolute-regime daily-life characterization"]
+fn daily_life_regional_resolute_thousand_tick_characterization() {
+    characterize(LaboratoryKind::DailyLifeRegionalResolute);
+}
+
+/// `(credits in all accounts, credits in personal wallets, open wage debt)`.
+fn money(runtime: &Runtime) -> (i64, i64, i64) {
+    let credits = fde_types::ResourceId(1);
+    let (mut all, mut wallets) = (0, 0);
+    for account in runtime.world().economy().accounts.values() {
+        let held = account
+            .balances
+            .get(&credits)
+            .map_or(0, |b| b.available.scaled() + b.reserved.scaled());
+        all += held;
+        if matches!(account.owner, fde_core::economy::AccountOwner::Person(_)) {
+            wallets += held;
+        }
+    }
+    let owed = runtime
+        .world()
+        .obligations()
+        .iter()
+        .map(|debt| debt.principal_outstanding.scaled() + debt.interest_outstanding.scaled())
+        .sum();
+    (all, wallets, owed)
+}
+
 fn characterize(kind: LaboratoryKind) {
     let space = LaboratorySpace {
         source: "generated.v1".into(),
@@ -82,6 +119,13 @@ fn characterize(kind: LaboratoryKind) {
     let mut customer_minimum: Option<(i64, u64)> = None;
     // `(tick, market, multiplier after)` of every price change.
     let mut price_changes = Vec::<(u64, String, u64)>::new();
+    let mut regime = BTreeMap::<String, usize>::new();
+    let (mut issued, mut repaid) = (0_i64, 0_i64);
+    // Every 100 ticks: credits everywhere, in wallets, owed as wages, issued,
+    // work completed and work blocked for want of funds in the window.
+    let mut series = Vec::new();
+    let mut work_seen = 0_usize;
+    let mut over_budget = 0_usize;
     for tick in 1..=1000 {
         let result = runtime
             .step()
@@ -120,6 +164,29 @@ fn characterize(kind: LaboratoryKind) {
                     event.inputs["multiplier_after"].as_u64().unwrap_or(0),
                 ));
             }
+            if event.kind.starts_with("regime_") {
+                let detail = event.inputs["action"]
+                    .as_str()
+                    .or(event.inputs["blocked"].as_str())
+                    .unwrap_or("");
+                *regime
+                    .entry(format!(
+                        "{}:{}:{detail}",
+                        event.kind,
+                        event.inputs["employer"].as_str().unwrap_or("?")
+                    ))
+                    .or_default() += 1;
+                issued += event.inputs["issued"].as_i64().unwrap_or(0);
+                for paid in event.inputs["paid"].as_array().into_iter().flatten() {
+                    repaid += paid["principal"].as_i64().unwrap_or(0)
+                        + paid["interest"].as_i64().unwrap_or(0);
+                }
+            }
+            if event.reason_code == fde_runtime::ReasonCode::InsufficientResources
+                && !event.kind.starts_with("regime_")
+            {
+                over_budget += 1;
+            }
             if event.kind == "planner_blocked" {
                 *planner
                     .entry(format!(
@@ -135,6 +202,23 @@ fn characterize(kind: LaboratoryKind) {
             }
         }
         if tick % 100 == 0 {
+            let done = runtime
+                .world()
+                .receipts()
+                .iter()
+                .filter(|r| format!("{:?}", r.intent.kind) == "Work")
+                .count();
+            let work_done = done - work_seen;
+            work_seen = done;
+            let (all, wallets, owed) = money(&runtime);
+            series.push(serde_json::json!({
+                "tick": tick, "credits": all, "in_wallets": wallets, "wages_owed": owed,
+                "issued_so_far": issued, "repaid_so_far": repaid,
+                "work_completed_in_window": work_done,
+                "insufficient_resources_in_window": over_budget,
+                "obligations": runtime.world().obligations().len(),
+            }));
+            over_budget = 0;
             println!(
                 "{}",
                 serde_json::json!({
@@ -160,6 +244,17 @@ fn characterize(kind: LaboratoryKind) {
             "ledger_entries": runtime.world().economy().ledger.len(),
             "opening_available_scaled_by_account_resource": opening_available_scaled,
             "kind": format!("{kind:?}"),
+            "regime_events": regime,
+            "credits_issued_scaled": issued,
+            "wage_debt_repaid_scaled": repaid,
+            "money_and_work_every_100_ticks": series,
+            "obligations_by_status": runtime.world().obligations().iter().fold(
+                BTreeMap::<String, usize>::new(),
+                |mut by, debt| {
+                    *by.entry(format!("{:?}", debt.status)).or_default() += 1;
+                    by
+                },
+            ),
             "planner_events": planner,
             "price_changes": price_changes,
             "customer_minimum_available_scaled_at": customer_minimum,

@@ -15,9 +15,10 @@ use fde_core::{
     resources::{Catalogue, ProductionAuthority, ResourceDefinition},
     world::{
         ActionBinding, ActorBinding, AssetRole, ContractCommand, ContractInput, CurrentPosition,
-        OperationalConfig, ProductionAvailability, Provision, RelocationObservation,
-        RouteAvailability, RouteEvidence, RouteObservation, ServiceBinding, ServiceCapacity,
-        ServiceDefinition, ServiceId, ServiceStaffing, World,
+        InterestRule, IssuerChannel, IssuerCommand, IssuerInput, OperationalConfig,
+        ProductionAvailability, Provision, RelocationObservation, RouteAvailability, RouteEvidence,
+        RouteObservation, ServiceBinding, ServiceCapacity, ServiceDefinition, ServiceId,
+        ServiceStaffing, World,
     },
 };
 use fde_types::{LocationId, OfficeId, OrganizationId, PersonId, Quantity, ResourceId, Tick};
@@ -26,9 +27,10 @@ use sha2::{Digest, Sha256};
 
 use crate::budget::laboratory_default_events;
 use crate::{
-    Band, LaneFunding, LaneRemittance, LaneTier, MaintenanceSchedule, Market, OpeningLane,
-    PRICES_VERSION, PlannerConfig, PriceConfig, ProductionSchedule, RuntimeConfig, RuntimeError,
-    SCHEMA_VERSION, SupplyLane,
+    Band, Employer, LaneFunding, LaneRemittance, LaneTier, LeaderGate, LeaderTrait,
+    MaintenanceSchedule, Market, Measure, OpeningLane, PRICES_VERSION, PlannerConfig, PriceConfig,
+    ProductionSchedule, REGIME_VERSION, RegimeConfig, RuntimeConfig, RuntimeError, SCHEMA_VERSION,
+    SupplyLane,
 };
 
 /// Stable factions and cast of the integrated FDE-15 fixture. They are fixed
@@ -137,6 +139,11 @@ pub enum LaboratoryKind {
     /// The planner variant plus stepped regional prices, one market per
     /// inhabited site with its own buy and work templates (pipeline v2).
     DailyLifeRegional,
+    /// The regional variant under a regime table that defers unpaid wages.
+    DailyLifeRegionalFlexible,
+    /// The regional variant under a regime table that first rescues the
+    /// market employer through a declared court issuer.
+    DailyLifeRegionalResolute,
 }
 
 impl LaboratoryKind {
@@ -149,16 +156,28 @@ impl LaboratoryKind {
     fn organizations(self) -> usize {
         match self {
             Self::Standard | Self::FuelShortage => 1,
-            Self::Fde15 | Self::DailyLife | Self::DailyLifePlanner | Self::DailyLifeRegional => 3,
+            Self::Fde15
+            | Self::DailyLife
+            | Self::DailyLifePlanner
+            | Self::DailyLifeRegional
+            | Self::DailyLifeRegionalFlexible
+            | Self::DailyLifeRegionalResolute => 3,
         }
     }
 
     /// The connected FDE-15 family: the three-faction graph, stable cast and
     /// logical sites (FDE-15, daily life and its planner variant).
     pub fn is_fde15_family(self) -> bool {
+        matches!(self, Self::Fde15 | Self::DailyLife | Self::DailyLifePlanner) || self.is_regional()
+    }
+
+    /// The regional-price family: the regional variant and its regime forms.
+    pub fn is_regional(self) -> bool {
         matches!(
             self,
-            Self::Fde15 | Self::DailyLife | Self::DailyLifePlanner | Self::DailyLifeRegional
+            Self::DailyLifeRegional
+                | Self::DailyLifeRegionalFlexible
+                | Self::DailyLifeRegionalResolute
         )
     }
 
@@ -336,7 +355,9 @@ impl Scenario {
             LaboratoryKind::Fde15 => Self::build_fde15_laboratory(seed, options, space),
             LaboratoryKind::DailyLife
             | LaboratoryKind::DailyLifePlanner
-            | LaboratoryKind::DailyLifeRegional => {
+            | LaboratoryKind::DailyLifeRegional
+            | LaboratoryKind::DailyLifeRegionalFlexible
+            | LaboratoryKind::DailyLifeRegionalResolute => {
                 Self::build_daily_life_laboratory(seed, options, space, kind)
             }
         }
@@ -395,6 +416,7 @@ impl Scenario {
         // The variant's lane names account ids that move with the population.
         let generated_planner = rebuilt.config.planner.clone();
         let generated_prices = rebuilt.config.prices.clone();
+        let generated_regime = rebuilt.config.regime.clone();
         let generated_production = rebuilt.config.production.clone();
         let original_default_budget = laboratory_default_events(options.population)?;
         rebuilt.config = self.config.clone();
@@ -405,14 +427,15 @@ impl Scenario {
                 .entry(kind)
                 .or_insert(activity);
         }
-        if matches!(
-            self.laboratory_kind,
-            LaboratoryKind::DailyLifePlanner | LaboratoryKind::DailyLifeRegional
-        ) {
+        if self.laboratory_kind == LaboratoryKind::DailyLifePlanner
+            || self.laboratory_kind.is_regional()
+        {
             rebuilt.config.planner = generated_planner;
         }
         // The markets name accounts and resident counts of the population.
-        if self.laboratory_kind == LaboratoryKind::DailyLifeRegional {
+        if self.laboratory_kind.is_regional() {
+            // The table names the market accounts and the issuer.
+            rebuilt.config.regime = generated_regime;
             rebuilt.config.prices = generated_prices;
             // The farm names the court store and scales with the population.
             rebuilt.config.production = generated_production;
@@ -930,13 +953,12 @@ impl Scenario {
         space: Option<LaboratorySpace>,
         kind: LaboratoryKind,
     ) -> Result<Self, RuntimeError> {
-        let daily_life = matches!(
-            kind,
-            LaboratoryKind::DailyLife
-                | LaboratoryKind::DailyLifePlanner
-                | LaboratoryKind::DailyLifeRegional
-        );
-        let regional = kind == LaboratoryKind::DailyLifeRegional;
+        let regional = kind.is_regional();
+        let daily_life = regional
+            || matches!(
+                kind,
+                LaboratoryKind::DailyLife | LaboratoryKind::DailyLifePlanner
+            );
         let planned = regional || kind == LaboratoryKind::DailyLifePlanner;
         if options.population < FDE15_MIN_POPULATION {
             return Err(RuntimeError::InvalidScenario);
@@ -1182,6 +1204,16 @@ impl Scenario {
             openings.push(OpeningAccount {
                 owner: AccountOwner::Organization(FDE15_MARKET),
                 location: Some(StockLocation(FDE15_COURT_SITE.0)),
+                stock: vec![],
+            });
+            openings.len() - 1
+        });
+        // The resolute regime's issuer: an empty court account beside the
+        // market, appended last so every other account keeps its id.
+        let issuer_index = (kind == LaboratoryKind::DailyLifeRegionalResolute).then(|| {
+            openings.push(OpeningAccount {
+                owner: AccountOwner::Organization(FDE15_COURT),
+                location: Some(StockLocation(FDE15_MARKET_SITE.0)),
                 stock: vec![],
             });
             openings.len() - 1
@@ -1524,6 +1556,24 @@ impl Scenario {
         } else {
             world
         };
+        let world = match issuer_index {
+            Some(index) => {
+                let mut world = world;
+                world.apply_issuer(IssuerInput {
+                    input_id: "fde15:issuer:credits".into(),
+                    observed_at: Tick::ZERO,
+                    source: "scenario".into(),
+                    proof: "resolute regime: the court issues credits".into(),
+                    by: AccountOwner::Organization(FDE15_COURT),
+                    command: IssuerCommand::Declare {
+                        account: accounts[index],
+                        resource: credits,
+                    },
+                })?;
+                world
+            }
+            None => world,
+        };
         let mut actor_bindings = Vec::new();
         let mut action_bindings = Vec::new();
         let mut service_bindings = Vec::new();
@@ -1786,9 +1836,20 @@ impl Scenario {
                         .ok_or(RuntimeError::InvalidScenario)?,
                     accounts[index],
                 )?;
+                let regime = match kind {
+                    LaboratoryKind::DailyLifeRegionalFlexible => {
+                        Some(daily_life_regime(&prices, None)?)
+                    }
+                    LaboratoryKind::DailyLifeRegionalResolute => Some(daily_life_regime(
+                        &prices,
+                        Some(accounts[issuer_index.ok_or(RuntimeError::InvalidScenario)?]),
+                    )?),
+                    _ => None,
+                };
                 RuntimeConfig {
                     planner: Some(planner),
                     prices: Some(prices),
+                    regime,
                     ..config
                 }
             }
@@ -1859,6 +1920,13 @@ impl Scenario {
             assumptions.push(
                 "The regional variant grows food at the court store: a scheduled abstract producer without inputs yields 0.3 food per person every four ticks as receipted production runs".into(),
             );
+        }
+        if config.regime.is_some() {
+            assumptions.push(if issuer_index.is_some() {
+                "The resolute regime declares a court account beside the market as the issuer of credits: every four ticks a market employer holding less than its declared payroll of 0.5 credit per resident is rescued with newly issued credits, at most one payroll per period and 64 in total, while the judge's risk aversion is at most 50; past that, and at the other sites, unpaid wages are deferred as for the flexible regime".into()
+            } else {
+                "The flexible regime creates no credit: every four ticks an employer holding less than its declared payroll of 0.5 credit per resident defers the wages it cannot pay as debts due after 24 ticks at 1% simple interest per 24 ticks, up to eight payrolls owed, and repays them oldest first with what it holds above one payroll".into()
+            });
         }
         let scenario = Self {
             schema_version: SCHEMA_VERSION,
@@ -1983,6 +2051,72 @@ fn daily_life_prices(
         version: PRICES_VERSION,
         period_ticks: 4,
         markets,
+    })
+}
+
+/// The regime table of the regional variant: one employer per market, paying
+/// from the market's own account, with a declared payroll of half a base wage
+/// per resident per period (the burn of 0.4 food per resident, rounded up to
+/// the wage). With an issuer, the employer beside it is rescued first.
+fn daily_life_regime(
+    prices: &PriceConfig,
+    issuer: Option<AccountId>,
+) -> Result<RegimeConfig, RuntimeError> {
+    let quantity = |n: i64| Quantity::from_scaled(n).ok_or(RuntimeError::InvalidScenario);
+    let mut employers = Vec::new();
+    for market in &prices.markets {
+        // Burn is 0.4 food per resident; the payroll is 0.5 credit per resident.
+        let payroll = market
+            .burn_per_period
+            .scaled()
+            .checked_mul(5)
+            .map(|n| n / 4)
+            .ok_or(RuntimeError::InvalidScenario)?;
+        let times = |n: i64| {
+            payroll
+                .checked_mul(n)
+                .ok_or(RuntimeError::InvalidScenario)
+                .and_then(quantity)
+        };
+        let defer = Measure::DeferWages {
+            max_owed: times(8)?,
+            due_after_ticks: 24,
+            interest: Some(InterestRule {
+                rate_ppm: 10_000,
+                period_ticks: 24,
+            }),
+            leader_gate: None,
+        };
+        let rescue = issuer.filter(|_| market.id == "market");
+        employers.push(Employer {
+            id: market.id.clone(),
+            account: market.stock,
+            resource: ResourceId(1),
+            payroll_per_period: times(1)?,
+            leader: rescue.map(|_| FDE15_JUDGE),
+            measures: match rescue {
+                Some(issuer) => vec![
+                    Measure::Rescue {
+                        issuer,
+                        channel: IssuerChannel::Discretion,
+                        max_per_period: times(1)?,
+                        max_total: times(64)?,
+                        leader_gate: Some(LeaderGate {
+                            leader_trait: LeaderTrait::RiskAversion,
+                            at_least: None,
+                            at_most: Some(50),
+                        }),
+                    },
+                    defer,
+                ],
+                None => vec![defer],
+            },
+        });
+    }
+    Ok(RegimeConfig {
+        version: REGIME_VERSION,
+        period_ticks: 4,
+        employers,
     })
 }
 

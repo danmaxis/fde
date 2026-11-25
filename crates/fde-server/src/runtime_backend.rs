@@ -49,6 +49,8 @@ fn scenario_id(kind: LaboratoryKind, spatial: bool) -> &'static str {
         (LaboratoryKind::DailyLife, _) => "laboratory-daily-life",
         (LaboratoryKind::DailyLifePlanner, _) => "laboratory-daily-life-planner",
         (LaboratoryKind::DailyLifeRegional, _) => "laboratory-daily-life-regional",
+        (LaboratoryKind::DailyLifeRegionalFlexible, _) => "laboratory-daily-life-regional-flexible",
+        (LaboratoryKind::DailyLifeRegionalResolute, _) => "laboratory-daily-life-regional-resolute",
     }
 }
 

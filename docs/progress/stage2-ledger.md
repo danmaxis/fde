@@ -1136,3 +1136,41 @@ plan.
   one account) every one fails a test.
 - **Not in this slice:** `SetRegime` revision, configuration metadata and server snapshot
   (15b); shrinking positions, default and claim, winding up.
+
+## Slice 16 — two regimes, one shock (coordinator, 2026-11-25)
+
+- **Contract:** plan, slice 16. Kinds `daily_life_regional_flexible` (defer wages: due 24
+  ticks, 1% simple interest per 24 ticks, ceiling eight payrolls) and
+  `daily_life_regional_resolute` (a court account beside the market is the declared
+  issuer of credits; the market employer is rescued with at most one payroll per period
+  and 64 in total while the judge's risk aversion is at most 50; then deferral). Payroll
+  is declared as 0.5 credit per resident per period. Selectable in CLI, server and UI.
+- **RED:** `cargo test -p fde-runtime --test regime_scenarios` failed to compile (no
+  variants `DailyLifeRegionalFlexible`, `DailyLifeRegionalResolute`). One assertion of
+  mine compared a resized run with a freshly built scenario of another space; it now
+  checks the table against the resized markets and the per-resident payroll.
+- **Process deviation:** the CLI, server and UI kind-name tests were written after the
+  wiring; no RED run for those three.
+- **GREEN:** `regime_scenarios` 4 passed; full `bash scripts/verify.sh` exit 0, 2,679
+  passed, 0 failed, 9 ignored (two new 1,000-tick characterizations).
+- **Measured (1,000 ticks, seed 1517, population 30; archived in `docs/handoffs/`
+  `2026-11-25-daily-life-regional-{baseline,flexible-regime,resolute-regime}-1000-characterization.json`):**
+
+  | | baseline | flexible | resolute |
+  |---|---|---|---|
+  | credits at tick 1,000 | 3,316 | 3,316 | 4,180 |
+  | credits issued | 0 | 0 | 864 in 68 rescues, limit reached before tick 400 |
+  | Work completed | 4,089 | 4,247 | 4,914 |
+  | wage debts open at the end | – | 139 (139 credits) | 108 (162 credits) |
+  | wage debt repaid | – | 0 | 0 |
+  | periods in distress with no measure left | – | 217 | 150 |
+  | credits in wallets at the end | 2,297 | 2,307.5 | 3,163.75 |
+
+  Minimum needs are identical in the three runs.
+- **Acceptance of Part A: half met.** The two tables give different, audited outcomes.
+  Neither run recovers: after the ceiling or the rescue limit the market employer stays
+  in distress and repays nothing, because wages still pool in wallets and do not return
+  to the employer. Recovery depends on Part C (circulation); these three runs are its
+  baseline.
+- **Open:** 15b (`SetRegime`, configuration metadata, server snapshot section) so the
+  form can edit the table.

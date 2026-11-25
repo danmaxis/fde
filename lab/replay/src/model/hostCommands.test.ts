@@ -305,6 +305,11 @@ describe('audited configuration revisions', () => {
     expect(isLabKind('daily_life-regional')).toBe(false)
   })
 
+  it('advertises the two regime laboratory kinds', () => {
+    expect(isLabKind('daily_life_regional_flexible')).toBe(true)
+    expect(isLabKind('daily_life_regional_resolute')).toBe(true)
+  })
+
   it('recognizes only the three configuration commands for the configuration view', () => {
     for (const payload of revisions) expect(isConfigurationCommandKind(payload.kind)).toBe(true)
     for (const kind of ['inject', 'status', 'justice', 'route', 'start_travel', 'contract', 'tuning'])

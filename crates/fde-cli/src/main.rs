@@ -32,7 +32,8 @@ Options:
   --population <N>          Positive laboratory population (run only; default 30)
   --spatial                 Host-declared initial logical locations (run only)
   --laboratory-kind <KIND>  standard|fuel_shortage|fde15|daily_life|daily_life_planner|
-                            daily_life_regional
+                            daily_life_regional|daily_life_regional_flexible|
+                            daily_life_regional_resolute
                             (run only; default standard; supports --spatial; the
                             daily-life kinds imply it)
   --max-people <N>          Optional host population ceiling; no default ceiling
@@ -224,10 +225,13 @@ fn parse(args: Vec<OsString>) -> Result<Option<Options>, CliError> {
         Some("daily_life") => LaboratoryKind::DailyLife,
         Some("daily_life_planner") => LaboratoryKind::DailyLifePlanner,
         Some("daily_life_regional") => LaboratoryKind::DailyLifeRegional,
+        Some("daily_life_regional_flexible") => LaboratoryKind::DailyLifeRegionalFlexible,
+        Some("daily_life_regional_resolute") => LaboratoryKind::DailyLifeRegionalResolute,
         _ => {
             return Err(usage(
                 "--laboratory-kind must be standard, fuel_shortage, fde15, daily_life, \
-                 daily_life_planner or daily_life_regional",
+                 daily_life_planner, daily_life_regional, daily_life_regional_flexible or \
+                 daily_life_regional_resolute",
             ));
         }
     };
@@ -338,10 +342,8 @@ fn execute(options: Options) -> Result<(), CliError> {
             let seed = u64::from(seed);
             let daily_life = matches!(
                 options.kind,
-                LaboratoryKind::DailyLife
-                    | LaboratoryKind::DailyLifePlanner
-                    | LaboratoryKind::DailyLifeRegional
-            );
+                LaboratoryKind::DailyLife | LaboratoryKind::DailyLifePlanner
+            ) || options.kind.is_regional();
             let scenario = if options.spatial || daily_life {
                 Scenario::laboratory_of_kind(
                     options.kind,

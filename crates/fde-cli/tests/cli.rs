@@ -659,6 +659,57 @@ fn daily_life_planner_kind_runs_pipeline_v2_and_replays() {
 }
 
 #[test]
+fn the_regime_kinds_declare_their_table_and_replay() {
+    let help = String::from_utf8(cli(&["--help"]).stdout).unwrap();
+    for (kind, measures, issuer) in [
+        ("daily_life_regional_flexible", vec!["defer_wages"], false),
+        (
+            "daily_life_regional_resolute",
+            vec!["rescue", "defer_wages"],
+            true,
+        ),
+    ] {
+        assert!(help.contains(kind), "{help}");
+        let snapshot = path(&format!("{kind}-snapshot"));
+        let log = path(&format!("{kind}-log"));
+        let run = success(&[
+            "run",
+            "--laboratory-kind",
+            kind,
+            "--population",
+            "8",
+            "--ticks",
+            "4",
+            "--save",
+            snapshot.to_str().unwrap(),
+            "--export-input-log",
+            log.to_str().unwrap(),
+        ]);
+        let save: Value = serde_json::from_slice(&fs::read(&snapshot).unwrap()).unwrap();
+        assert_eq!(save["scenario"]["laboratory_kind"], kind);
+        let employers = save["scenario"]["config"]["regime"]["employers"]
+            .as_array()
+            .unwrap();
+        let market = employers.iter().find(|e| e["id"] == "market").unwrap();
+        let kinds: Vec<_> = market["measures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(kinds, measures);
+        assert_eq!(
+            save["scenario"]["world"].get("issuer_journal").is_some(),
+            issuer
+        );
+        same(
+            &run,
+            &success(&["replay", "--input-log", log.to_str().unwrap()]),
+        );
+    }
+}
+
+#[test]
 fn daily_life_regional_kind_declares_prices_and_replays() {
     let help = String::from_utf8(cli(&["--help"]).stdout).unwrap();
     assert!(help.contains("daily_life_regional"), "{help}");
