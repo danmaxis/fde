@@ -213,6 +213,67 @@ async fn a_price_revision_applies_over_http() {
 }
 
 #[tokio::test]
+async fn the_snapshot_describes_the_revisable_configuration() {
+    let plain = Client::fde15(6).await;
+    let metadata = &plain.snapshot["scenario"]["configuration"]["metadata"];
+    assert_eq!(metadata["schema_version"], 1);
+    for section in metadata["sections"].as_array().unwrap() {
+        assert_eq!(section["declared"], false);
+        assert_eq!(section["parameters"], json!([]));
+    }
+    let mut client = Client::spatial_fde15(8).await;
+    client
+        .post(
+            "reset",
+            "daily-life-regional",
+            json!({"seed": 1517, "population": 8, "kind": "daily_life_regional"}),
+        )
+        .await;
+    let configuration = client.snapshot["scenario"]["configuration"].clone();
+    let sections = configuration["metadata"]["sections"].as_array().unwrap();
+    let ids: Vec<_> = sections.iter().map(|s| s["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["travel", "planner", "prices"]);
+    let prices = &sections[2];
+    assert_eq!(
+        (&prices["command"], &prices["body"], &prices["declared"]),
+        (&json!("set_prices"), &json!("config"), &json!(true))
+    );
+    // Every parameter points at the value the snapshot shows.
+    for parameter in prices["parameters"].as_array().unwrap() {
+        let pointer = parameter["pointer"].as_str().unwrap();
+        assert_eq!(
+            configuration["prices"]["config"].pointer(pointer),
+            Some(&parameter["value"]),
+            "{pointer}"
+        );
+    }
+    // A revision built only from the metadata: the period at its listed maximum.
+    let period = prices["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["pointer"] == "/period_ticks")
+        .unwrap();
+    let mut config = configuration["prices"]["config"].clone();
+    config["period_ticks"] = period["max"].clone();
+    let revise = json!({"payload": {
+        "kind": prices["command"],
+        "revision": prices["revision"].as_u64().unwrap() + 1,
+        prices["body"].as_str().unwrap(): config,
+    }});
+    client.post("command", "prices-1", revise).await;
+    client.step(1).await;
+    assert_eq!(client.events("command_applied").len(), 1);
+    let prices = &client.snapshot["scenario"]["configuration"]["metadata"]["sections"][2];
+    assert_eq!(prices["revision"], 1);
+    let period = &prices["parameters"][0];
+    assert_eq!(
+        (&period["value"], &period["default"]),
+        (&json!(64), &json!(4))
+    );
+}
+
+#[tokio::test]
 async fn a_travel_policy_revision_applies_over_http() {
     let plain = Client::fde15(6).await;
     let configuration = &plain.snapshot["scenario"]["configuration"];

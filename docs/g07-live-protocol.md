@@ -481,6 +481,29 @@ the snapshot at `scenario.configuration`:
  "prices":{"revision":0,"config":null,"multipliers":{}}}
 ```
 
+`scenario.configuration.metadata` describes what a client may revise, so it
+hard-codes no range:
+
+```json
+{"schema_version":1,"sections":[
+ {"id":"prices","command":"set_prices","body":"config","revision":0,"declared":true,
+  "parameters":[
+   {"pointer":"/period_ticks","group":"cadence","type":"integer","unit":"ticks",
+    "min":1,"max":64,"value":4,"default":4}],
+  "rules":["Within a market, bands are ordered by strictly rising below_periods…"]}]}
+```
+
+Sections are `travel`, `planner` and `prices`, in that order. `command` and
+`body` name the host command and the member that carries the configuration.
+`pointer` is a JSON pointer into that section's configuration as shown beside
+it; `type` is `integer`, `quantity` (a scaled integer, 1/1000 of a unit),
+`boolean` or `choice` (with `choices`). `min` and `max` are inclusive and
+absolute: a value outside them is always rejected. `rules` state, in words, the
+relations between fields that the runtime also enforces. `default` is the value
+in the run's opening scenario. Identities (accounts, resources, actions, ids,
+versions, opening lanes) are not parameters and must be sent back unchanged. An
+undeclared section has `declared: false` and no parameters.
+
 `null` means the run did not declare that configuration, and a run cannot adopt
 one it did not declare. `prices.multipliers` lists, in percent, only the markets
 whose price is off its base. `scenario.configuration` is presentation, not

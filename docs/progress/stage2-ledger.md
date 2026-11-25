@@ -854,3 +854,29 @@ The regional 1,000-tick characterization with every market's `work_action` and
   closes at 0.5 credits, so a corridor remittance (slice 9) would have little to send.
 - **Open for the user:** a court-store lane and a reserve that follows the store's real
   wage need, measured before slice 9.
+
+## Slice 10a — configuration metadata (coordinator, 2026-11-25)
+
+Base `a72ec54`. Contract: slice 10a in
+`docs/plans/2026-11-24-stage2-regional-prices-settlement.md`.
+
+- **Contract:** `fde_runtime::describe_configuration(&Runtime)` lists every revisable
+  scalar of the travel policy, planner and prices with its JSON pointer, type, unit,
+  inclusive absolute bounds, live value and opening default, plus the relations between
+  fields as `rules`. The server shows it at `scenario.configuration.metadata`;
+  `docs/g07-live-protocol.md` documents it. `MAX_PLANNER_COVER_PERIODS` (64) now names
+  the literal the planner validation used.
+- **RED:** `cargo test -p fde-runtime --test configuration_metadata` failed to compile
+  (`E0432 unresolved import fde_runtime::describe_configuration`); `cargo test -p
+  fde-server --test host_controls the_snapshot_describes`: 1 failed (`metadata` absent).
+- **GREEN:** `configuration_metadata` 4 passed; `host_controls` 22 passed; full `bash
+  scripts/verify.sh` exit 0, 2,595 passed, 0 failed, 7 ignored. No mutation run.
+- **Known gap:** every listed bound is proven not too tight for the fields the
+  reachability test sets and never too loose only where that test reaches the bound
+  (all travel bounds; planner cover, cooldown and order ends; price period maximum and
+  band ends). A bound listed looser than validation elsewhere (planner `period_ticks`,
+  quantities' minimum of one scaled unit) would not fail a test.
+- **Changed files:** `crates/fde-runtime/src/configuration.rs` (new), `src/lib.rs`,
+  `src/planner.rs`, `tests/configuration_metadata.rs` (new);
+  `crates/fde-server/src/runtime_backend.rs`, `tests/host_controls.rs`;
+  `docs/g07-live-protocol.md`.

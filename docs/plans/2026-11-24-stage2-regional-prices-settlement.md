@@ -150,11 +150,28 @@ characterization.
 
 ## Slice 10 — configuration metadata and the editing form (decision 10)
 
-- **10a (server):** a runtime-derived descriptor of every revisable scalar of
-  `TravelPolicy`, `PlannerConfig` (and `PriceConfig`) with type, bounds, default and the
-  relational rules, exposed in the snapshot beside `scenario.configuration`; bounds pinned
-  to the validation code by tests. Fix the stale "six kinds" text in
-  `docs/g07-live-protocol.md`.
+- **10a (runtime and server):** `fde_runtime::describe_configuration(&Runtime) ->
+  ConfigurationMetadata`, exposed as `scenario.configuration.metadata`.
+
+  ```text
+  ConfigurationMetadata { schema_version: 1, sections: Vec<Section> }
+  Section { id: "travel" | "planner" | "prices", command, body, revision, declared,
+            parameters: Vec<Parameter>, rules: Vec<String> }
+  Parameter { pointer, group, type: "integer" | "quantity" | "boolean" | "choice",
+              unit, min?, max?, choices?, value, default? }
+  ```
+
+  `command` and `body` name the host command and its configuration member
+  (`set_travel_policy`/`policy`, `set_planner`/`config`, `set_prices`/`config`). `pointer`
+  is a JSON pointer into that section's configuration as the snapshot shows it. Only
+  revisable scalars are listed: identities (lane and market accounts, resources, actions,
+  ids, opening lanes, versions) are not. `min`/`max` are inclusive and absolute: a value
+  outside them is always rejected; `rules` state the relations between fields in words
+  (threshold order, order caps, unit-price consistency, band order), which the runtime
+  still decides. A quantity is a scaled integer (1/1000) with no upper bound listed.
+  `default` is the value at the same pointer in the run's opening scenario. An undeclared
+  section has `declared: false` and no parameters. Tests pin every bound to the runtime's
+  own validation by submitting revisions one step outside it.
 - **10b (UI, worker):** typed `scenario.configuration`, `set_travel_policy`/`set_planner`
   host payloads, a draft-and-diff form that queues revision N+1 and reports
   applied/rejected from audit events. The browser hard-codes no range.

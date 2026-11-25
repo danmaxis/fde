@@ -30,6 +30,7 @@
 //! from the immutable scenario, then compare the entire typed canonical state
 //! and SHA256 hash. This is validation/continuation, not event-log playback.
 mod budget;
+mod configuration;
 pub mod cost;
 mod history;
 mod institutions;
@@ -45,14 +46,18 @@ pub use budget::{
     BUDGET_ESTIMATOR_VERSION, BudgetError, BudgetInputs, PhaseBound, TickBudget,
     estimate_tick_budget,
 };
+pub use configuration::{
+    CONFIGURATION_METADATA_VERSION, ConfigurationKind, ConfigurationMetadata,
+    ConfigurationParameter, ConfigurationSection, describe_configuration,
+};
 use history::History;
 pub use institutions::{InstitutionCommand, InstitutionInput};
 pub use justice::{JusticeCommand, JusticeInput};
 pub use maintenance::MaintenanceSchedule;
 pub use operations::{OperationCommand, OperationInput};
 pub use planner::{
-    LaneFunding, LaneTier, MAX_PLANNER_COOLDOWN, MAX_PLANNER_ORDERS, MAX_PLANNER_PERIOD,
-    OpeningLane, PLANNER_VERSION, PlannerConfig, SupplyLane,
+    LaneFunding, LaneTier, MAX_PLANNER_COOLDOWN, MAX_PLANNER_COVER_PERIODS, MAX_PLANNER_ORDERS,
+    MAX_PLANNER_PERIOD, OpeningLane, PLANNER_VERSION, PlannerConfig, SupplyLane,
 };
 pub use prices::{
     BASE_MULTIPLIER, Band, MAX_BAND_PERIODS, MAX_PRICE_BANDS, MAX_PRICE_MARKETS,

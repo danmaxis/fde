@@ -27,6 +27,8 @@ pub const PLANNER_VERSION: u32 = 1;
 pub const MAX_PLANNER_PERIOD: u64 = 64;
 pub const MAX_PLANNER_COOLDOWN: u64 = 256;
 pub const MAX_PLANNER_ORDERS: u32 = 256;
+/// `reorder_periods` and `target_periods` share this ceiling.
+pub const MAX_PLANNER_COVER_PERIODS: u32 = 64;
 pub(crate) const PLANNER_RULE: &str = "runtime.planner.v1";
 /// Reserved for planner contract inputs; host inputs may not use it.
 pub(crate) const PLANNER_INPUT_PREFIX: &str = "planner:";
@@ -221,8 +223,8 @@ impl PlannerConfig {
         };
         self.version == PLANNER_VERSION
             && (1..=MAX_PLANNER_PERIOD).contains(&self.period_ticks)
-            && (1..=64).contains(&self.reorder_periods)
-            && (1..=64).contains(&self.target_periods)
+            && (1..=MAX_PLANNER_COVER_PERIODS).contains(&self.reorder_periods)
+            && (1..=MAX_PLANNER_COVER_PERIODS).contains(&self.target_periods)
             && (1..=MAX_PLANNER_COOLDOWN).contains(&self.blocked_cooldown_ticks)
             && (1..=MAX_PLANNER_ORDERS).contains(&self.max_orders_per_run)
             && (1..=self.max_orders_per_run).contains(&self.max_orders_per_org)
