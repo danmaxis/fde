@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { BrowserProfile, metricText, parseLiveSnapshot } from './live'
+import { clone, liveConfigurationFixture, undeclaredLiveConfigurationFixture } from './testFixture'
 import { LiveClient, type StreamLike } from './liveClient'
 
 export function snapshot(version = 0, instance = 'epoch-a') {
@@ -562,5 +563,86 @@ describe('live client controls and synchronization', () => {
     expect(bad.error).not.toBeNull()
     expect(bad.canControl).toBe(false)
     bad.dispose()
+  })
+})
+
+describe('typed Stage 2 scenario configuration', () => {
+  const withConfiguration = (configuration: unknown) => ({
+    ...snapshot(),
+    scenario: { id: 'lab', title: 'Laboratory', configuration },
+  })
+
+  it('still loads a snapshot that predates the additive configuration member', () => {
+    const parsed = parseLiveSnapshot(snapshot())
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) throw new Error(parsed.error)
+    expect(parsed.snapshot.scenario.configuration).toBeUndefined()
+    expect(Object.hasOwn(parsed.snapshot.scenario, 'configuration')).toBe(false)
+  })
+
+  it('parses the live configurations and the metadata that describes them', () => {
+    const raw = liveConfigurationFixture()
+    const parsed = parseLiveSnapshot(withConfiguration(raw))
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) throw new Error(parsed.error)
+    const configuration = parsed.snapshot.scenario.configuration
+    expect(configuration?.pipeline_version).toBe(2)
+    expect(configuration?.travel.revision).toBe(0)
+    expect(configuration?.planner.config?.period_ticks).toBe(4)
+    expect(configuration?.prices.multipliers).toEqual({ market: 300 })
+    const prices = configuration?.metadata.sections.find((section) => section.id === 'prices')
+    expect(prices?.command).toBe('set_prices')
+    expect(prices?.body).toBe('config')
+    expect(prices?.declared).toBe(true)
+    expect(prices?.parameters[0]).toMatchObject({ pointer: '/period_ticks', type: 'integer', min: 1, max: 64, value: 4, default: 4 })
+    expect(prices?.rules.length).toBeGreaterThan(0)
+  })
+
+  it('accepts an undeclared section as declared false with no parameters', () => {
+    const parsed = parseLiveSnapshot(withConfiguration(undeclaredLiveConfigurationFixture()))
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) throw new Error(parsed.error)
+    for (const section of parsed.snapshot.scenario.configuration?.metadata.sections ?? []) {
+      expect(section.declared).toBe(false)
+      expect(section.parameters).toEqual([])
+    }
+  })
+
+  const mutate = (change: (raw: any) => void) => {
+    const raw: any = clone(liveConfigurationFixture())
+    change(raw)
+    return raw
+  }
+  const section = (raw: any, id: string) =>
+    raw.metadata.sections.find((candidate: any) => candidate.id === id)
+
+  const invalidCases: Array<[string, unknown]> = [
+    ['null member', null],
+    ['empty object', {}],
+    ['fractional pipeline version', { ...liveConfigurationFixture(), pipeline_version: 1.5 }],
+    ['travel without policy', { ...liveConfigurationFixture(), travel: { revision: 0 } }],
+    ['planner config is an array', { ...liveConfigurationFixture(), planner: { revision: 0, config: [] } }],
+    ['negative multiplier', { ...liveConfigurationFixture(), prices: { revision: 0, config: null, multipliers: { market: -1 } } }],
+    ['metadata schema 2', mutate((raw) => { raw.metadata.schema_version = 2 })],
+    ['duplicate section id', mutate((raw) => { raw.metadata.sections[1].id = 'travel' })],
+    ['fractional revision', mutate((raw) => { section(raw, 'travel').revision = 1.5 })],
+    ['relative pointer', mutate((raw) => { section(raw, 'travel').parameters[0].pointer = 'urgency_threshold' })],
+    ['unknown type', mutate((raw) => { section(raw, 'travel').parameters[0].type = 'float' })],
+    ['min above max', mutate((raw) => { section(raw, 'travel').parameters[0].min = 99 })],
+    ['default outside bounds', mutate((raw) => { section(raw, 'travel').parameters[1].default = 101 })],
+    ['fractional integer value', mutate((raw) => { section(raw, 'travel').parameters[2].value = 4.5 })],
+    ['boolean sent as text', mutate((raw) => { section(raw, 'travel').parameters[4].value = 'true' })],
+    ['duplicate pointer', mutate((raw) => { section(raw, 'travel').parameters.push({ ...section(raw, 'travel').parameters[0] }) })],
+    ['empty choices', mutate((raw) => { section(raw, 'planner').parameters[7].choices = [] })],
+    ['value outside choices', mutate((raw) => { section(raw, 'planner').parameters[7].value = 'gold' })],
+    ['undeclared with parameters', mutate((raw) => { section(raw, 'planner').declared = false })],
+    ['quantity below min', mutate((raw) => { section(raw, 'prices').parameters[1].min = 5_000 })],
+    ['rules not text', mutate((raw) => { section(raw, 'prices').rules = [1] })],
+  ]
+  it.each(invalidCases)('rejects a malformed present configuration instead of treating it as absent: %s', (_label, configuration) => {
+    const parsed = parseLiveSnapshot(withConfiguration(configuration))
+    expect(parsed.ok).toBe(false)
+    if (parsed.ok) throw new Error('Invalid configuration was accepted')
+    expect(parsed.error.length).toBeGreaterThan(0)
   })
 })

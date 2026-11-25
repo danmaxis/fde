@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import {
-  LAB_KINDS, contractPayload, injectPayload, isLabKind, justicePayload, parseContractInput,
-  parseJusticeInput, parseRouteObservation, resolveHostCommands, routePayload, startTravelPayload,
-  statusPayload, summarizeHostPayload,
+  LAB_KINDS, contractPayload, injectPayload, isLabKind, isConfigurationCommandKind, justicePayload,
+  parseContractInput, parseJusticeInput, parseRouteObservation, resolveHostCommands, routePayload,
+  startTravelPayload, statusPayload, summarizeHostPayload, validateHostPayload,
 } from './hostCommands'
 import { LiveClient } from './liveClient'
 import { parseWholeUnits } from './quantity'
@@ -287,5 +287,62 @@ describe('input helpers', () => {
     expect(parseWholeUnits('12.5', 1000)).toBe(12500)
     for (const text of ['', '-1', '1.0005', 'abc', '1e3', ' 2', '9007199254741'])
       expect(parseWholeUnits(text, 1000)).toBeNull()
+  })
+})
+
+describe('audited configuration revisions', () => {
+  const revisions = [
+    { kind: 'set_travel_policy', revision: 1, policy: { version: 1, urgency_threshold: 30 } },
+    { kind: 'set_planner', revision: 2, config: { version: 1, period_ticks: 4 } },
+    { kind: 'set_prices', revision: 3, config: { version: 1, period_ticks: 4 } },
+  ] as const
+
+  it('advertises the planner and regional laboratory kinds', () => {
+    expect(LAB_KINDS).toContain('daily_life_planner')
+    expect(LAB_KINDS).toContain('daily_life_regional')
+    expect(isLabKind('daily_life_planner')).toBe(true)
+    expect(isLabKind('daily_life_regional')).toBe(true)
+    expect(isLabKind('daily_life-regional')).toBe(false)
+  })
+
+  it('recognizes only the three configuration commands for the configuration view', () => {
+    for (const payload of revisions) expect(isConfigurationCommandKind(payload.kind)).toBe(true)
+    for (const kind of ['inject', 'status', 'justice', 'route', 'start_travel', 'contract', 'tuning'])
+      expect(isConfigurationCommandKind(kind)).toBe(false)
+  })
+
+  it('accepts the three typed payloads and summarizes the requested revision', () => {
+    for (const payload of revisions) expect(() => validateHostPayload(payload)).not.toThrow()
+    expect(summarizeHostPayload(revisions[0])).toBe('travel policy revision 1')
+    expect(summarizeHostPayload(revisions[1])).toBe('planner revision 2')
+    expect(summarizeHostPayload(revisions[2])).toBe('prices revision 3')
+  })
+
+  it.each([
+    { kind: 'set_planner', revision: 0, config: {} },
+    { kind: 'set_planner', revision: 1.5, config: {} },
+    { kind: 'set_planner', revision: 1 },
+    { kind: 'set_planner', revision: 1, config: [] },
+    { kind: 'set_planner', revision: 1, config: { period_ticks: 1.5 } },
+    { kind: 'set_travel_policy', revision: 1, config: {} },
+    { kind: 'set_travel_policy', revision: 1, policy: [] },
+    { kind: 'set_travel_policy', revision: 1, policy: {}, config: {} },
+    { kind: 'set_prices', revision: 1, config: {}, policy: {} },
+    { kind: 'set_prices', revision: 1, config: { multipliers: { market: -1 } } },
+  ])('refuses a malformed revision before any POST: %j', async (payload) => {
+    const { client, fetcher } = await ready()
+    await expect(client.command(payload as never)).rejects.toThrow()
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    expect(client.commands).toEqual([])
+    client.dispose()
+  })
+
+  it('sends a configuration revision through the existing command route', async () => {
+    const { client, fetcher } = await ready(respond(snapshot(1)))
+    await client.command({ kind: 'set_planner', revision: 2, config: { version: 1, period_ticks: 8 } })
+    expect(fetcher.mock.calls[1]?.[0]).toBe('/api/v1/simulation/command')
+    expect(postBody(fetcher)).toBe(`{${envelope('r1')},"payload":{"kind":"set_planner","revision":2,"config":{"version":1,"period_ticks":8}}}`)
+    expect(client.commands[0]).toMatchObject({ kind: 'set_planner', summary: 'planner revision 2' })
+    client.dispose()
   })
 })
