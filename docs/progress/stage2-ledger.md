@@ -1174,3 +1174,25 @@ plan.
   baseline.
 - **Open:** 15b (`SetRegime`, configuration metadata, server snapshot section) so the
   form can edit the table.
+
+## Slice 17b — sealed event segments (coordinator, 2026-11-25)
+
+- **Contract:** plan, slice 17b (as built: a declared pipeline 2 feature, not a third
+  pipeline). `RuntimeConfig.retention`, `StepResult.sealed`, `Runtime::sealed()`,
+  `seal_digest`.
+- **Measured first:** at tick 240 a regional tick takes about 258 ms; hashing the 18.8 MB
+  of retained events is about 9 ms of it. The save is 18.8 MB of events and 5.5 MB of
+  World.
+- **RED:** `cargo test -p fde-runtime --test event_sealing` failed to compile (unresolved
+  `Retention`, `SealedSegment`, `seal_digest`; no `sealed`, no `retention`).
+- **GREEN:** `event_sealing` 6 passed, internal `seal_tests` 1 passed; full
+  `bash scripts/verify.sh` exit 0, 2,686 passed, 0 failed, 9 ignored.
+- **Rule-breaking check:** 7 rules disabled one at a time. Caught: digest chain, cut
+  tick, id offset, hash covering the digest (internal test added for it), causes
+  stopping at the window. Survive: the two cache guards on a sealing tick (the hash
+  already ignores a cache longer than the window and the next tick rebuilds a
+  mismatched cache; the guards cover the case where a tick seals fewer events than it
+  emits, which no test reaches).
+- **Measured after (regional, population 30, 240 ticks, seal every 8, keep 16):**
+  stepping 40.7 s to 32.0 s; save 22.1 MB to 6.3 MB; identical Worlds and events.
+- **Gaps:** server and CLI do not declare retention or keep the archive.

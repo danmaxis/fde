@@ -78,6 +78,13 @@ impl<T: Clone> History<T> {
             .map(|index| self.get(index).cloned())
             .collect()
     }
+    /// Remove and return the first `count` values (all of them when fewer).
+    pub(crate) fn drain_front(&mut self, count: usize) -> Vec<T> {
+        let mut front: Vec<T> = self.iter().cloned().collect();
+        let rest = front.split_off(count.min(front.len()));
+        *self = Self::from(rest);
+        front
+    }
     pub(crate) fn push(&mut self, value: T) -> Result<(), ()> {
         let next = self.length.checked_add(1).ok_or(())?;
         self.flat.take();

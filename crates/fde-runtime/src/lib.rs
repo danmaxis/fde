@@ -175,6 +175,64 @@ pub struct RuntimeConfig {
     /// Pipeline v2: the regime table. Omitted when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub regime: Option<RegimeConfig>,
+    /// Pipeline v2: event retention. Omitted when `None` (every event is
+    /// retained).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention: Option<Retention>,
+}
+
+pub const MAX_RETENTION_TICKS: u64 = 10_000;
+
+/// Every `seal_every_ticks`, events older than `keep_ticks` leave the retained
+/// history as one sealed segment handed to the host. Nothing is discarded:
+/// the canonical state keeps a digest chained over every sealed segment.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Retention {
+    pub seal_every_ticks: u64,
+    pub keep_ticks: u64,
+}
+
+impl Retention {
+    fn is_valid(&self) -> bool {
+        (1..=MAX_RETENTION_TICKS).contains(&self.seal_every_ticks)
+            && (1..=MAX_RETENTION_TICKS).contains(&self.keep_ticks)
+    }
+}
+
+/// What has left the retained history so far.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sealed {
+    /// Events sealed so far; also the id of the first retained event.
+    pub events: u64,
+    pub through_tick: Tick,
+    /// `seal_digest` chained over every segment, lowercase hex.
+    pub digest: String,
+}
+
+/// One sealed run of events, in id order, for the host's archive.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SealedSegment {
+    pub first_event: u64,
+    pub events: Vec<CausalEvent>,
+    pub through_tick: Tick,
+    pub digest: String,
+}
+
+/// The digest of a segment: SHA-256 over the previous segment's digest (none
+/// for the first) and the segment's events in the value-ordered JSON the state
+/// hash uses, comma separated.
+pub fn seal_digest(previous: Option<&str>, events: &[CausalEvent]) -> Result<String, RuntimeError> {
+    let mut out = HashWriter(Sha256::new());
+    out.put(previous.unwrap_or_default().as_bytes());
+    for (index, event) in events.iter().enumerate() {
+        if index > 0 {
+            out.put(b",");
+        }
+        serde_json::to_writer(&mut out, &serde_json::to_value(event)?)?;
+    }
+    Ok(format!("{:x}", out.0.finalize()))
 }
 
 /// One recurring abstract-producer run, due at `first_tick + k * every`. Each
@@ -228,6 +286,7 @@ impl RuntimeConfig {
             || self.planner.is_some()
             || self.prices.is_some()
             || self.regime.is_some()
+            || self.retention.is_some()
         {
             TRAVEL_PIPELINE_VERSION
         } else {
@@ -251,6 +310,9 @@ impl RuntimeConfig {
                 .regime
                 .as_ref()
                 .is_some_and(|regime| !regime.is_valid(world))
+            || self
+                .retention
+                .is_some_and(|retention| !retention.is_valid())
             || self.actors.windows(2).any(|pair| pair[0] >= pair[1])
             || self
                 .actors
@@ -538,6 +600,9 @@ pub struct StepResult {
     pub events: Vec<CausalEvent>,
     pub changes: Vec<StateChange>,
     pub state_hash: String,
+    /// The events this tick sealed out of the retained history, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed: Option<SealedSegment>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -583,6 +648,9 @@ struct Canonical {
     /// Pipeline v2: what each employer has been rescued with so far.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     regime: regime::RegimeState,
+    /// Pipeline v2: what retention has sealed out of `events`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sealed: Option<Sealed>,
     /// The runtime event that dispatched each pending contract shipment. Omitted
     /// when empty so scenarios without contracts keep their exact wire form.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -720,6 +788,7 @@ impl Runtime {
                 planner: planner::PlannerState::opening(scenario.config.planner.as_ref()),
                 prices: prices::PriceState::new(),
                 regime: regime::RegimeState::new(),
+                sealed: None,
                 shipment_causes: BTreeMap::new(),
                 justice_pending: BTreeMap::new(),
                 operation_pending: BTreeMap::new(),
@@ -776,6 +845,11 @@ impl Runtime {
     pub fn needs_revision(&self) -> u64 {
         self.canonical.needs_revision
     }
+    /// What retention has sealed so far; `None` before the first segment.
+    pub fn sealed(&self) -> Option<&Sealed> {
+        self.canonical.sealed.as_ref()
+    }
+    /// The retained events: all of them, or the window after the sealed ones.
     pub fn events(&self) -> &[CausalEvent] {
         self.canonical.events.as_slice()
     }
@@ -1588,21 +1662,27 @@ impl Runtime {
             &config_before,
             &serde_json::to_value(&candidate.config)?,
         ));
+        let tick_events = candidate
+            .events
+            .suffix(event_start)
+            .ok_or(RuntimeError::InvalidSnapshot)?;
+        let sealed = seal(&mut candidate, next)?;
         let state_hash = hash(
             &self.original,
             &candidate,
             &after_world,
-            Some((&self.event_json, self.event_json_count)),
+            // A sealing tick re-renders the shortened window.
+            sealed
+                .is_none()
+                .then_some((&self.event_json[..], self.event_json_count)),
         )?;
         let result = StepResult {
             tick: next,
             state_version: candidate.state_version,
-            events: candidate
-                .events
-                .suffix(event_start)
-                .ok_or(RuntimeError::InvalidSnapshot)?,
+            events: tick_events,
             changes: delta,
             state_hash,
+            sealed,
         };
         self.profiler.finish(
             "validation_hash_diff",
@@ -1613,7 +1693,14 @@ impl Runtime {
         // Commit: publish the validated candidate, then refresh the
         // noncanonical views from it. The previous canonical state becomes the
         // reusable spare buffer, so the next tick reuses these allocations.
-        self.append_event_json(&result.events)?;
+        if result.sealed.is_some() {
+            self.event_json.clear();
+            self.event_json_count = 0;
+            let window: Vec<_> = candidate.events.iter().cloned().collect();
+            self.append_event_json(&window)?;
+        } else {
+            self.append_event_json(&result.events)?;
+        }
         let previous = std::mem::replace(&mut self.canonical, candidate);
         self.spare_canonical = Some(previous);
         self.world_view = Some(after_world);
@@ -1697,27 +1784,28 @@ impl Runtime {
     /// Transitive causal ancestry, in stable event-ID order. Roots legitimately
     /// have no causes; every non-root reference points strictly backward.
     pub fn causes(&self, id: u64) -> Result<Vec<&CausalEvent>, RuntimeError> {
+        // Sealed ancestors are the archive's to answer; the walk stops there.
+        let first = self.canonical.sealed.as_ref().map_or(0, |s| s.events);
+        let at = |id: u64| {
+            id.checked_sub(first)
+                .and_then(|index| usize::try_from(index).ok())
+                .and_then(|index| self.canonical.events.get(index))
+                .filter(|e| e.id == id)
+                .ok_or(RuntimeError::InvalidSnapshot)
+        };
         let mut stack = vec![id];
         let mut seen = BTreeSet::new();
         while let Some(current) = stack.pop() {
-            let e = self
-                .events()
-                .get(usize::try_from(current).map_err(|_| RuntimeError::InvalidSnapshot)?)
-                .filter(|e| e.id == current)
-                .ok_or(RuntimeError::InvalidSnapshot)?;
-            for &cause in &e.caused_by {
+            for &cause in &at(current)?.caused_by {
                 if cause >= current {
                     return Err(RuntimeError::InvalidSnapshot);
                 }
-                if seen.insert(cause) {
+                if cause >= first && seen.insert(cause) {
                     stack.push(cause);
                 }
             }
         }
-        Ok(seen
-            .into_iter()
-            .map(|i| &self.events()[i as usize])
-            .collect())
+        seen.into_iter().map(at).collect()
     }
 }
 
@@ -1995,11 +2083,57 @@ struct EventSpec<'a> {
     reason: ReasonCode,
     message: String,
 }
+/// Seal the events older than the retention window, if this tick is due.
+fn seal(c: &mut Canonical, tick: Tick) -> Result<Option<SealedSegment>, RuntimeError> {
+    let Some(retention) = c.config.retention else {
+        return Ok(None);
+    };
+    let Some(through) = tick.get().checked_sub(retention.keep_ticks) else {
+        return Ok(None);
+    };
+    if !tick.get().is_multiple_of(retention.seal_every_ticks) {
+        return Ok(None);
+    }
+    let count = c
+        .events
+        .iter()
+        .take_while(|event| event.tick.get() <= through)
+        .count();
+    if count == 0 {
+        return Ok(None);
+    }
+    let events = c.events.drain_front(count);
+    let first_event = c.sealed.as_ref().map_or(0, |sealed| sealed.events);
+    let digest = seal_digest(
+        c.sealed.as_ref().map(|sealed| sealed.digest.as_str()),
+        &events,
+    )?;
+    let through_tick = Tick::new(through);
+    c.sealed = Some(Sealed {
+        events: u64::try_from(count)
+            .ok()
+            .and_then(|count| first_event.checked_add(count))
+            .ok_or(RuntimeError::Overflow)?,
+        through_tick,
+        digest: digest.clone(),
+    });
+    Ok(Some(SealedSegment {
+        first_event,
+        events,
+        through_tick,
+        digest,
+    }))
+}
+
 fn emit(c: &mut Canonical, mut e: EventSpec<'_>) -> Result<u64, RuntimeError> {
-    if c.events.len() >= c.config.max_events {
+    // Event ids are dense over the whole run, sealed events included.
+    let id = u64::try_from(c.events.len())
+        .ok()
+        .and_then(|live| live.checked_add(c.sealed.as_ref().map_or(0, |s| s.events)))
+        .ok_or(RuntimeError::Overflow)?;
+    if usize::try_from(id).map_or(true, |total| total >= c.config.max_events) {
         return Err(RuntimeError::LimitExceeded);
     }
-    let id = u64::try_from(c.events.len()).map_err(|_| RuntimeError::Overflow)?;
     e.causes.sort_unstable();
     e.causes.dedup();
     if e.causes.iter().any(|&cause| cause >= id) {
@@ -2598,6 +2732,9 @@ fn hash(
     }
     field!("scenario", scenario);
     field!("schema_version", canonical.schema_version);
+    if let Some(sealed) = &canonical.sealed {
+        field!("sealed", sealed);
+    }
     field!("seed", canonical.seed);
     field!("seed_strategy_version", canonical.seed_strategy_version);
     if !canonical.shipment_causes.is_empty() {
@@ -2653,5 +2790,27 @@ fn changes(path: &str, before: &Value, after: &Value) -> Vec<StateChange> {
             before: before.clone(),
             after: after.clone(),
         }]
+    }
+}
+
+#[cfg(test)]
+mod seal_tests {
+    use super::*;
+
+    /// Sealed events are no longer in the hashed window, so the hash must
+    /// cover their digest instead.
+    #[test]
+    fn the_state_hash_covers_the_sealed_digest() {
+        let mut scenario = Scenario::laboratory(7).unwrap();
+        scenario.config.retention = Some(Retention {
+            seal_every_ticks: 2,
+            keep_ticks: 1,
+        });
+        let mut runtime = Runtime::new(scenario).unwrap();
+        runtime.step_n(4).unwrap();
+        let before = runtime.state_hash().unwrap();
+        let sealed = runtime.canonical.sealed.as_mut().expect("sealed by tick 4");
+        sealed.digest = "0".repeat(64);
+        assert_ne!(runtime.state_hash().unwrap(), before);
     }
 }

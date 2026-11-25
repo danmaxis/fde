@@ -183,24 +183,29 @@ Publishing a tick copied every retained event (`History::as_slice`), and the nee
 phase scanned every retained event once per person. Both now read only the tick's own
 tail. Regression: runtime cost counter `history_events_copied` is zero in steady state.
 
-### Slice 17b — sealed event segments (runtime, pipeline 3, opt-in)
+### Slice 17b — sealed event segments (runtime, declared, opt-in)
+
+As built (2026-11-25). Retention is a declared pipeline 2 feature like the planner,
+prices and regime: nothing changes for a run that does not declare it, so no third
+pipeline version was needed.
 
 - `RuntimeConfig.retention: Option<Retention { seal_every_ticks, keep_ticks }>`.
-  Declaring it selects pipeline 3.
-- At each sealing tick, events older than `keep_ticks` leave the live history as one
-  segment. Canonical state keeps `sealed: { events, through_tick, digest }`, where
-  `digest = sha256(previous digest ‖ segment bytes)` over the same value-ordered event
-  JSON the hash uses today. Event ids stay global and dense.
-- The state hash of pipeline 3 covers the digest and the live tail, so hashing is
-  bounded by the window. Pipelines 1 and 2 hash exactly as before.
-- Sealed segments are handed to the host in the step result (`sealed_segment`) and are
-  included in a save's optional `archive`; `replay` regenerates and checks every digest.
-  The server keeps the archive beside its event API so paging and cause walks by id
-  keep working; a cause older than the window is resolved from the archive.
-- Invariants: sealing changes no domain outcome (a pipeline-3 run and a pipeline-2 run
-  of the same inputs have identical Worlds and identical event sequences); nothing is
-  sealed that a pending cause map still needs to cite without the archive being able
-  to answer it; a save whose archive does not match its digest is refused.
+- At each sealing tick, events with `tick <= now - keep_ticks` leave the retained
+  history as one `SealedSegment { first_event, events, through_tick, digest }` returned
+  in that tick's `StepResult.sealed`. Canonical state keeps
+  `sealed: { events, through_tick, digest }`; `seal_digest(previous, events)` is SHA-256
+  over the previous digest and the segment's events in the value-ordered JSON the state
+  hash uses. Event ids stay global and dense; `max_events` counts sealed events too.
+- The state hash covers the digest and the retained window. A save holds only the
+  window; loading replays from tick 0 and regenerates every digest.
+- `Runtime::causes` answers within the window and stops at sealed ancestors, which the
+  host's archive answers by id.
+- Invariant, tested: a run with retention and a run without have identical Worlds and
+  publish identical events; archive plus window is the whole history.
+- Measured (regional, population 30, 240 ticks, seal every 8, keep 16): 40.7 s to
+  32.0 s; save 22.1 MB to 6.3 MB; 1,456 events retained, 20,384 archived.
+- Not built: the server and CLI do not declare retention or keep an archive yet, so
+  the live UI still retains everything.
 
 ### Slice 17c — core history checkpoints (needs its own decision record)
 
