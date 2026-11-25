@@ -880,3 +880,25 @@ Base `a72ec54`. Contract: slice 10a in
   `src/planner.rs`, `tests/configuration_metadata.rs` (new);
   `crates/fde-server/src/runtime_backend.rs`, `tests/host_controls.rs`;
   `docs/g07-live-protocol.md`.
+
+## Slice 10b — configuration editing form (worker `ui-configuration-form`, 2026-11-25)
+
+Base `a51c5cb`. Worker: opencode, Synthetic DeepSeek-V4.1-Flash, one fresh worktree.
+Report: `docs/handoffs/2026-11-25-worker-ui-configuration-form.md`.
+
+- **Delivered:** strict typed parsing of `scenario.configuration` and its metadata
+  (absent on an older server = absent, not an error); `model/configuration.ts` (JSON
+  pointer read/set on copies, validation from the metadata, draft and diff, revision
+  payload); `set_travel_policy` / `set_planner` / `set_prices` host payloads;
+  `daily_life_planner` and `daily_life_regional` in `LAB_KINDS`; `ConfigurationTab.vue`
+  beside "Scenario tuning". No range, pointer or field name is hard-coded in the browser.
+- **Coordinator review fix (test-first):** a quantity of 1,000 units or more opened its
+  draft as `10,800.000`, which the input parser refuses, so the regional market's burn was
+  invalid from the start and blocked every price revision. RED: `expected '10,800.000' to
+  be '10800.000'` (1 failed, 23 passed). GREEN after dropping digit grouping from the
+  draft text.
+- **Verification:** `npm test` 66 files, 881 passed, 2 skipped; `npm run typecheck` exit
+  0; `npm run build` built. No Rust file changed since the 10a verification.
+- **Known gaps:** interactive behaviour is covered by model tests and server-rendered
+  markup tests only (the suite has no DOM); the form has not been exercised in a browser
+  against a running server.

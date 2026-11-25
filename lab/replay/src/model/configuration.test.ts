@@ -369,3 +369,20 @@ describe('strict parameter shapes used by the parser tests', () => {
     expect(parameterBoundsText(view.parameters[0] as ConfigurationParameter)).toBe('≥ 0.001')
   })
 })
+
+describe('large quantities', () => {
+  // The regional market burns 10,800 food per period at population 30.
+  const burn = custom({ type: 'quantity', unit: 'scaled 1/1000', min: 1, max: undefined, value: 10_800_000, default: 10_800_000 })
+  const view: ConfigurationSection = {
+    id: 'prices', command: 'set_prices', body: 'config', revision: 0, declared: true,
+    parameters: [burn], rules: [],
+  }
+
+  it('opens a draft whose text is valid input and unchanged', () => {
+    const texts = initialDraftTexts(view)
+    expect(texts['/value']).toBe('10800.000')
+    const draft = readConfigurationDraft(view, texts)
+    expect(draft.valid).toBe(true)
+    expect(draft.changed).toEqual([])
+  })
+})

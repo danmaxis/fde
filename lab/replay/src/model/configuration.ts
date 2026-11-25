@@ -174,7 +174,8 @@ export function formatParameterValue(
   value: ConfigurationScalar,
 ): string {
   if (parameter.type === 'quantity' && typeof value === 'number') {
-    return formatQuantity(value, CANONICAL_QUANTITY_SCALE)
+    // The same text opens the draft input, so it must parse back: no digit grouping.
+    return formatQuantity(value, CANONICAL_QUANTITY_SCALE).replace(/,/g, '')
   }
   if (parameter.type === 'boolean') return value === true ? 'true' : 'false'
   return String(value)
