@@ -52,6 +52,12 @@ describe('LiveRuntimeMenu', () => {
     expect(html).toContain('Cancel')
   })
 
+  it('offers the planner and regional laboratory kinds', async () => {
+    const html = await render({ open: true })
+    expect(html).toContain('daily_life_planner')
+    expect(html).toContain('daily_life_regional')
+  })
+
   it('names the chosen laboratory kind in the confirmation', async () => {
     const app = createSSRApp({
       render: () => h(LiveRuntimeMenu, {

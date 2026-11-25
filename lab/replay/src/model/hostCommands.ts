@@ -7,7 +7,9 @@
  */
 import { boundedInteger, isRecord } from './live'
 
-export const LAB_KINDS = ['standard', 'fuel_shortage', 'fde15', 'daily_life'] as const
+export const LAB_KINDS = [
+  'standard', 'fuel_shortage', 'fde15', 'daily_life', 'daily_life_planner', 'daily_life_regional',
+] as const
 export type LabKind = typeof LAB_KINDS[number]
 export const isLabKind = (value: unknown): value is LabKind =>
   typeof value === 'string' && (LAB_KINDS as readonly string[]).includes(value)
@@ -114,7 +116,32 @@ export interface ContractInputRecord {
 export interface RoutePayload { readonly kind: 'route'; readonly observation: RouteObservationInput }
 export interface StartTravelPayload { readonly kind: 'start_travel'; readonly actor: number; readonly route_id: string }
 export interface ContractPayload { readonly kind: 'contract'; readonly input: ContractInputRecord }
-export type HostPayload = InjectPayload | StatusPayload | JusticePayload | RoutePayload | StartTravelPayload | ContractPayload
+
+/** The audited configuration revisions; the runtime applies or rejects them later. */
+export const CONFIGURATION_COMMAND_KINDS = ['set_travel_policy', 'set_planner', 'set_prices'] as const
+export type ConfigurationCommandKind = typeof CONFIGURATION_COMMAND_KINDS[number]
+export const isConfigurationCommandKind = (value: unknown): value is ConfigurationCommandKind =>
+  typeof value === 'string' && (CONFIGURATION_COMMAND_KINDS as readonly string[]).includes(value)
+export interface SetTravelPolicyPayload {
+  readonly kind: 'set_travel_policy'
+  readonly revision: number
+  readonly policy: Readonly<Record<string, unknown>>
+}
+export interface SetPlannerPayload {
+  readonly kind: 'set_planner'
+  readonly revision: number
+  readonly config: Readonly<Record<string, unknown>>
+}
+export interface SetPricesPayload {
+  readonly kind: 'set_prices'
+  readonly revision: number
+  readonly config: Readonly<Record<string, unknown>>
+}
+export type ConfigurationRevisionPayload = SetTravelPolicyPayload | SetPlannerPayload | SetPricesPayload
+
+export type HostPayload =
+  | InjectPayload | StatusPayload | JusticePayload | RoutePayload | StartTravelPayload | ContractPayload
+  | ConfigurationRevisionPayload
 
 export function injectPayload(fields: { account: number; resource: number; amount: number; cause: string }): InjectPayload {
   return { kind: 'inject', account: fields.account, resource: fields.resource, amount: fields.amount, cause: fields.cause }
@@ -146,6 +173,14 @@ const safeIntegers = (value: unknown): boolean => {
   if (typeof value === 'number') return Number.isSafeInteger(value)
   if (Array.isArray(value)) return value.every(safeIntegers)
   if (isRecord(value)) return Object.values(value).every(safeIntegers)
+  return true
+}
+
+/** Configuration numbers are canonical nonnegative counts and scaled integers. */
+const nonnegativeIntegers = (value: unknown): boolean => {
+  if (typeof value === 'number') return Number.isSafeInteger(value) && value >= 0
+  if (Array.isArray(value)) return value.every(nonnegativeIntegers)
+  if (isRecord(value)) return Object.values(value).every(nonnegativeIntegers)
   return true
 }
 
@@ -268,6 +303,36 @@ export function parseContractInput(text: string): ContractParse {
   return { ok: true, input: raw as unknown as ContractInputRecord }
 }
 
+const CONFIGURATION_MEMBERS: Record<ConfigurationCommandKind, string> = {
+  set_travel_policy: 'policy',
+  set_planner: 'config',
+  set_prices: 'config',
+}
+
+/**
+ * Shape only: a positive next revision and exactly the one configuration member
+ * that command carries. Bounds and relations stay the runtime's decision.
+ */
+export function configurationRevisionError(
+  kind: ConfigurationCommandKind,
+  payload: unknown,
+): string | null {
+  if (!isRecord(payload)) return 'Configuration revision payload must be an object'
+  if (!boundedInteger(payload.revision, 1, Number.MAX_SAFE_INTEGER)) {
+    return 'Configuration revision must be a positive integer'
+  }
+  const member = CONFIGURATION_MEMBERS[kind]
+  if (!isRecord(payload[member])) return `Configuration revision requires a ${member} object`
+  const members = Object.keys(payload).filter((key) => key !== 'kind' && key !== 'revision')
+  if (members.length !== 1 || members[0] !== member) {
+    return `Configuration revision ${kind} accepts only ${member} beside kind and revision`
+  }
+  if (!nonnegativeIntegers(payload[member])) {
+    return `Configuration revision ${SCALED_INTEGERS}; quantities and counts cannot be negative`
+  }
+  return null
+}
+
 /** Shape-only check before sending; the server and runtime stay authoritative. */
 export function validateHostPayload(payload: unknown): asserts payload is HostPayload {
   if (!isRecord(payload)) throw new Error('Host command payload must be an object')
@@ -294,8 +359,11 @@ export function validateHostPayload(payload: unknown): asserts payload is HostPa
     if (!isRecord(payload.input)) throw new Error('Contract input must be a JSON object')
     const parsed = parseContractInput(JSON.stringify(payload.input))
     if (!parsed.ok) throw new Error(parsed.error)
+  } else if (isConfigurationCommandKind(payload.kind)) {
+    const problem = configurationRevisionError(payload.kind, payload)
+    if (problem !== null) throw new Error(problem)
   } else {
-    throw new Error('Host command kind must be inject, status, justice, route, start_travel or supported contract')
+    throw new Error('Host command kind must be inject, status, justice, route, start_travel, a supported contract or a configuration revision')
   }
 }
 
@@ -332,6 +400,9 @@ export function summarizeHostPayload(payload: HostPayload): string {
       return `contract create_remote (${payload.input.input_id}) customer ${command.customer} ← provider ${command.provider}`
     return `contract dispatch_period (${payload.input.input_id}) contract ${command.contract}`
   }
+  if (payload.kind === 'set_travel_policy') return `travel policy revision ${payload.revision}`
+  if (payload.kind === 'set_planner') return `planner revision ${payload.revision}`
+  if (payload.kind === 'set_prices') return `prices revision ${payload.revision}`
   const command = isRecord(payload.input.command) ? String(payload.input.command.kind) : 'input'
   return `justice ${command} (${String(payload.input.input_id ?? 'unnamed')})`
 }
