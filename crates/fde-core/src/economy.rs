@@ -742,8 +742,22 @@ impl Economy {
             .ownership_history
             .get(&account)
             .ok_or(EconomyError::UnknownAccount)?;
-        if !self.ledger.iter().any(|entry| entry.id == ledger) {
-            return Err(EconomyError::UnknownLedger);
+        // The ledger is appended in id order, so the row is found by search.
+        // A hit is a real row whatever the order; only a miss falls back to
+        // the scan, so an out-of-order ledger still answers as before.
+        if self
+            .ledger
+            .binary_search_by_key(&ledger, |entry| entry.id)
+            .is_err()
+        {
+            let in_order = self.ledger.windows(2).all(|pair| pair[0].id < pair[1].id);
+            if in_order {
+                return Err(EconomyError::UnknownLedger);
+            }
+            crate::cost::record_ledger_rows(self.ledger.len() as u64);
+            if !self.ledger.iter().any(|entry| entry.id == ledger) {
+                return Err(EconomyError::UnknownLedger);
+            }
         }
         let initial = history.first().ok_or(EconomyError::InvalidState)?;
         if ledger.0 <= initial.ledger_boundary.0 {

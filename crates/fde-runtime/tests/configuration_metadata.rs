@@ -134,6 +134,7 @@ fn every_section_describes_its_live_configuration() {
         "/lanes/0/price_per_unit",
         "/lanes/0/tier",
         "/lanes/0/funding/reserve",
+        "/lanes/0/remittance/keep",
     ] {
         assert!(planner.contains(&expected.to_owned()), "{expected}");
     }
@@ -149,7 +150,8 @@ fn every_section_describes_its_live_configuration() {
         "/markets/2/base_price",
         "/markets/2/base_wage",
         "/markets/2/bands/0/below_periods",
-        "/markets/2/bands/2/multiplier_percent",
+        "/markets/2/bands/5/multiplier_percent",
+        "/markets/2/hysteresis_periods",
     ] {
         assert!(prices.contains(&expected.to_owned()), "{expected}");
     }
@@ -274,9 +276,9 @@ fn the_listed_bounds_are_reachable() {
             vec![
                 ("/period_ticks", "max"),
                 ("/markets/2/bands/0/below_periods", "min"),
-                ("/markets/2/bands/2/below_periods", "max"),
+                ("/markets/2/bands/5/below_periods", "max"),
                 ("/markets/2/bands/0/multiplier_percent", "max"),
-                ("/markets/2/bands/2/multiplier_percent", "min"),
+                ("/markets/2/bands/5/multiplier_percent", "min"),
             ],
         ),
     ] {

@@ -16,9 +16,9 @@ use fde_core::{
     world::{ContractCommand, ContractInput, RouteAvailability, RouteEvidence, World},
 };
 use fde_runtime::{
-    CausalEvent, Command, CommandPayload, CommandStatus, LaboratoryOptions, LaneFunding, LaneTier,
-    MAX_PLANNER_COOLDOWN, MAX_PLANNER_ORDERS, OpeningLane, PlannerConfig, ReasonCode, Runtime,
-    RuntimeError, Scenario, SupplyLane, TravelPolicy,
+    CausalEvent, Command, CommandPayload, CommandStatus, LaboratoryOptions, LaneFunding,
+    LaneRemittance, LaneTier, MAX_PLANNER_COOLDOWN, MAX_PLANNER_ORDERS, OpeningLane, PlannerConfig,
+    ReasonCode, Runtime, RuntimeError, Scenario, SupplyLane, TravelPolicy,
 };
 use fde_types::{OrganizationId, Quantity, ResourceId, Tick};
 
@@ -44,6 +44,8 @@ struct Setup {
     provider_credits: i64,
     /// A market-owned purse at the provider's site.
     funder_credits: i64,
+    /// Credits in the market's pantry account at its own site.
+    pantry_credits: i64,
 }
 
 impl Default for Setup {
@@ -55,6 +57,7 @@ impl Default for Setup {
             provider_owner: FARM,
             provider_credits: 0,
             funder_credits: 0,
+            pantry_credits: 0,
         }
     }
 }
@@ -104,7 +107,7 @@ fn fixture(setup: Setup) -> Fixture {
             ),
             open(MARKET, 2, 0, setup.customer_food),
             open(MARKET, 1, setup.escrow_credits, 0),
-            open(MARKET, 2, 0, 0),
+            open(MARKET, 2, setup.pantry_credits, 0),
             open(FARM, 1, 0, 0),
             open(MARKET, 1, setup.funder_credits, 0),
         ])
@@ -150,6 +153,7 @@ fn fixture(setup: Setup) -> Fixture {
             tier: LaneTier::Replenishment,
             price_per_unit: None,
             funding: None,
+            remittance: None,
         }],
         ..PlannerConfig::default()
     });
@@ -2153,4 +2157,295 @@ fn an_ended_contract_pins_nothing() {
         journal(&runtime),
         json!({"rotation_cursor": {"kind": "organization", "id": 3}})
     );
+}
+
+// ---------------------------------------------------------------------------
+// Slice 9: planner remittance. Credits ride the corridor from a declared
+// source at the customer's site to the lane's funder, as a real shipment.
+// ---------------------------------------------------------------------------
+
+const RETURN: &str = "credits-2-1";
+
+/// The reverse corridor: from the market's site back to the farm's.
+fn return_evidence(duration: u64) -> RouteEvidence {
+    let mut evidence = evidence(duration);
+    evidence.route.locations.reverse();
+    evidence
+}
+
+/// An empty escrow, a funder holding exactly its reserve of 5, and a pantry
+/// with `pantry` credits that keeps 20; the return route takes two ticks.
+fn remitting(pantry: i64) -> Fixture {
+    let mut f = fixture(Setup {
+        escrow_credits: 0,
+        funder_credits: 5,
+        pantry_credits: pantry,
+        ..Setup::default()
+    });
+    let lane = &mut f.scenario.config.planner.as_mut().unwrap().lanes[0];
+    lane.funding = Some(LaneFunding {
+        account: f.funder,
+        reserve: q(5),
+    });
+    lane.remittance = Some(LaneRemittance {
+        source: f.pantry,
+        keep: q(20),
+        lane_id: RETURN.into(),
+    });
+    f
+}
+
+fn observed_both(f: &Fixture) -> Runtime {
+    let mut runtime = Runtime::new(f.scenario.clone()).unwrap();
+    observe(&mut runtime, "lane-1", LANE, evidence(1));
+    observe(&mut runtime, "return-1", RETURN, return_evidence(2));
+    runtime.step().unwrap();
+    assert_eq!(outcome(&runtime, "lane-1").0, CommandStatus::Applied);
+    assert_eq!(outcome(&runtime, "return-1").0, CommandStatus::Applied);
+    runtime
+}
+
+/// The remittance decisions recorded by the run at `tick`.
+fn remittances(runtime: &Runtime, tick: u64) -> Value {
+    of_kind(runtime, "planner_run")
+        .into_iter()
+        .find(|e| e.tick.get() == tick)
+        .unwrap()
+        .inputs
+        .get("remittances")
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+#[test]
+fn a_short_funder_is_remitted_credits_over_the_return_route() {
+    let f = remitting(100);
+    let credits = total(&f.scenario.world, CREDITS);
+    let mut runtime = observed_both(&f);
+    runtime.step_n(3).unwrap();
+    // Tick 4: the funder holds 5, below reserve 5 + one period's price 10.
+    assert_eq!(of_kind(&runtime, "planner_remittance").len(), 1);
+    let sent = of_kind(&runtime, "planner_remittance")[0].clone();
+    let inputs = &sent.inputs;
+    assert_eq!(sent.tick.get(), 4);
+    assert_eq!(sent.rule_id, "runtime.planner.v1");
+    assert_eq!(inputs["lane"], LANE);
+    assert_eq!(inputs["return_lane"], RETURN);
+    assert_eq!(inputs["amount"], qv(10));
+    assert_eq!(inputs["keep"], qv(20));
+    assert_eq!(inputs["funder_balance"], qv(5));
+    assert_eq!(inputs["level"], qv(15));
+    assert_eq!(inputs["input_id"], format!("planner:{LANE}:4:remit"));
+    let run = of_kind(&runtime, "planner_run")[0];
+    assert!(run.caused_by.contains(&sent.id));
+    assert_eq!(remittances(&runtime, 4)[0]["outcome"], "remitted");
+    // In transit: gone from the pantry, not yet at the funder.
+    assert_eq!(bucket(&runtime, f.pantry, CREDITS).0, q(90));
+    assert_eq!(bucket(&runtime, f.funder, CREDITS).0, q(5));
+    assert_eq!(total(runtime.world(), CREDITS), credits);
+    // The order itself still waits: the funder holds less than the period.
+    assert_eq!(
+        blocked(&runtime),
+        vec![(4, "customer_funds_unavailable".into())]
+    );
+    let shipment = inputs["shipment"].clone();
+    assert_eq!(journal(&runtime)["remittances"], json!({LANE: shipment}));
+
+    let mut restored = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    runtime.step_n(2).unwrap();
+    restored.step_n(2).unwrap();
+    assert_eq!(
+        restored.state_hash().unwrap(),
+        runtime.state_hash().unwrap()
+    );
+    // Tick 6: two ticks of travel later the credits land at the funder.
+    let landed = of_kind(&runtime, "planner_remittance_arrived");
+    assert_eq!(landed.len(), 1);
+    assert_eq!(landed[0].tick.get(), 6);
+    assert_eq!(landed[0].inputs["shipment"], shipment);
+    assert_eq!(landed[0].caused_by, vec![sent.id]);
+    assert_eq!(bucket(&runtime, f.funder, CREDITS).0, q(15));
+    assert!(journal(&runtime).get("remittances").is_none());
+    // Tick 8: the funder can now front the period above its reserve, and it
+    // is at the level again, so nothing more is sent.
+    runtime.step_n(2).unwrap();
+    assert_eq!(verbs(&runtime), vec![(8, "create".to_owned())]);
+    assert_eq!(decision(&runtime, 8)["funded"], qv(10));
+    assert_eq!(of_kind(&runtime, "planner_remittance").len(), 1);
+    assert_eq!(remittances(&runtime, 8), Value::Null);
+    assert_eq!(total(runtime.world(), CREDITS), credits);
+    // Deterministic.
+    let mut again = observed_both(&f);
+    again.step_n(7).unwrap();
+    assert_eq!(again.state_hash().unwrap(), runtime.state_hash().unwrap());
+}
+
+#[test]
+fn a_remittance_respects_the_source_floor_and_one_in_transit() {
+    // 25 in the pantry and 20 kept: only 5 can go.
+    let f = remitting(25);
+    let mut runtime = observed_both(&f);
+    runtime.step_n(3).unwrap();
+    assert_eq!(
+        of_kind(&runtime, "planner_remittance")[0].inputs["amount"],
+        qv(5)
+    );
+    assert_eq!(bucket(&runtime, f.pantry, CREDITS).0, q(20));
+    // Tick 8: the first landed at 6 (funder 10, still short); the source is
+    // at its floor, so nothing is sent.
+    runtime.step_n(4).unwrap();
+    assert_eq!(of_kind(&runtime, "planner_remittance").len(), 1);
+    let skipped = &remittances(&runtime, 8)[0];
+    assert_eq!(
+        (&skipped["outcome"], &skipped["skipped"]),
+        (&json!("skipped"), &json!("source_at_keep"))
+    );
+
+    // A slow return route: the second period finds the first still travelling.
+    let f = remitting(100);
+    let mut runtime = Runtime::new(f.scenario.clone()).unwrap();
+    observe(&mut runtime, "lane-1", LANE, evidence(1));
+    observe(&mut runtime, "return-1", RETURN, return_evidence(6));
+    runtime.step_n(8).unwrap();
+    assert_eq!(of_kind(&runtime, "planner_remittance").len(), 1);
+    let waiting = &remittances(&runtime, 8)[0];
+    assert_eq!(
+        (&waiting["outcome"], &waiting["skipped"]),
+        (&json!("skipped"), &json!("in_transit"))
+    );
+    runtime.step_n(2).unwrap();
+    assert_eq!(
+        of_kind(&runtime, "planner_remittance_arrived")[0]
+            .tick
+            .get(),
+        10
+    );
+}
+
+#[test]
+fn a_remittance_needs_usable_return_evidence() {
+    let f = remitting(100);
+    // No return observation at all.
+    let (mut runtime, _) = {
+        let mut runtime = Runtime::new(f.scenario.clone()).unwrap();
+        observe(&mut runtime, "lane-1", LANE, evidence(1));
+        runtime.step_n(4).unwrap();
+        (runtime, ())
+    };
+    assert!(of_kind(&runtime, "planner_remittance").is_empty());
+    let unknown = &remittances(&runtime, 4)[0];
+    assert_eq!(
+        (&unknown["outcome"], &unknown["blocked"]),
+        (&json!("blocked"), &json!("remit_lane_unknown"))
+    );
+    assert_eq!(bucket(&runtime, f.pantry, CREDITS).0, q(100));
+    // The supply lane's own direction is not return evidence, and the supply
+    // lane does not accept the return direction.
+    observe(&mut runtime, "wrong-way", RETURN, evidence(1));
+    observe(&mut runtime, "wrong-lane", LANE, return_evidence(1));
+    runtime.step().unwrap();
+    assert_eq!(outcome(&runtime, "wrong-way").0, CommandStatus::Rejected);
+    assert_eq!(outcome(&runtime, "wrong-lane").0, CommandStatus::Rejected);
+    // Blocked, then too small, then open.
+    let mut closed = return_evidence(2);
+    closed.availability = RouteAvailability::Blocked;
+    observe(&mut runtime, "closed", RETURN, closed);
+    runtime.step_n(3).unwrap();
+    assert_eq!(
+        remittances(&runtime, 8)[0]["blocked"],
+        "remit_lane_temporarily_unavailable"
+    );
+    let mut narrow = return_evidence(2);
+    narrow.route.capacity = q(9);
+    observe(&mut runtime, "narrow", RETURN, narrow);
+    runtime.step_n(4).unwrap();
+    assert_eq!(
+        remittances(&runtime, 12)[0]["blocked"],
+        "remit_lane_capacity_exhausted"
+    );
+    observe(&mut runtime, "open", RETURN, return_evidence(2));
+    runtime.step_n(4).unwrap();
+    assert_eq!(of_kind(&runtime, "planner_remittance")[0].tick.get(), 16);
+}
+
+#[test]
+fn invalid_remittance_declarations_are_refused() {
+    let base = remitting(100);
+    type Change = Box<dyn Fn(&Fixture, &mut SupplyLane)>;
+    let cases: Vec<(&str, Change)> = vec![
+        ("without funding", Box::new(|_, lane| lane.funding = None)),
+        (
+            "the source is the funder",
+            Box::new(|f, lane| lane.remittance.as_mut().unwrap().source = f.funder),
+        ),
+        (
+            "the source is not at the customer's site",
+            Box::new(|f, lane| lane.remittance.as_mut().unwrap().source = f.escrow),
+        ),
+        (
+            "the source belongs to someone else",
+            Box::new(|f, lane| lane.remittance.as_mut().unwrap().source = f.till),
+        ),
+        (
+            "the return id is the lane id",
+            Box::new(|_, lane| lane.remittance.as_mut().unwrap().lane_id = LANE.into()),
+        ),
+        (
+            "the return id is not an id",
+            Box::new(|_, lane| lane.remittance.as_mut().unwrap().lane_id = "Not An Id".into()),
+        ),
+    ];
+    for (name, change) in cases {
+        let mut scenario = base.scenario.clone();
+        change(
+            &base,
+            &mut scenario.config.planner.as_mut().unwrap().lanes[0],
+        );
+        assert_eq!(
+            Runtime::new(scenario).err(),
+            Some(RuntimeError::InvalidConfig),
+            "{name}"
+        );
+    }
+    // Absent, it leaves no trace in the configuration.
+    let plain = fixture(Setup::default());
+    let json = serde_json::to_value(&plain.scenario.config.planner).unwrap();
+    assert!(json["lanes"][0].get("remittance").is_none());
+    // An opening observation may name the return route.
+    let mut scenario = base.scenario.clone();
+    scenario.config.planner.as_mut().unwrap().opening_lanes = vec![OpeningLane {
+        lane_id: RETURN.into(),
+        input_id: "scenario.return".into(),
+        evidence: return_evidence(2),
+    }];
+    let mut runtime = Runtime::new(scenario).unwrap();
+    observe(&mut runtime, "lane-1", LANE, evidence(1));
+    runtime.step_n(4).unwrap();
+    assert_eq!(of_kind(&runtime, "planner_remittance").len(), 1);
+}
+
+#[test]
+fn a_revision_keeps_a_travelling_remittance_declared() {
+    let f = remitting(100);
+    let mut runtime = Runtime::new(f.scenario.clone()).unwrap();
+    observe(&mut runtime, "lane-1", LANE, evidence(1));
+    observe(&mut runtime, "return-1", RETURN, return_evidence(6));
+    runtime.step_n(4).unwrap();
+    assert_eq!(of_kind(&runtime, "planner_remittance").len(), 1);
+    // While the credits travel, the floor may change but the declaration stays.
+    let mut dropped = planner_of(&runtime);
+    dropped.lanes[0].remittance = None;
+    revise(&mut runtime, "drop", 1, dropped.clone());
+    assert_eq!(outcome(&runtime, "drop").0, CommandStatus::Rejected);
+    let mut floor = planner_of(&runtime);
+    floor.lanes[0].remittance.as_mut().unwrap().keep = q(50);
+    revise(&mut runtime, "floor", 1, floor);
+    assert_eq!(outcome(&runtime, "floor").0, CommandStatus::Applied);
+    assert!(journal(&runtime).get("remittances").is_some());
+    // Once it has landed the declaration can go, and its observation with it.
+    runtime.step_n(5).unwrap();
+    assert_eq!(of_kind(&runtime, "planner_remittance_arrived").len(), 1);
+    revise(&mut runtime, "drop-later", 2, dropped);
+    assert_eq!(outcome(&runtime, "drop-later").0, CommandStatus::Applied);
+    assert!(journal(&runtime)["lanes"].get(RETURN).is_none());
 }

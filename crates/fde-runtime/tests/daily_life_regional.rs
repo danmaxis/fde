@@ -2,7 +2,7 @@
 //! plus a price configuration with one market per inhabited site, each with
 //! its own buy and work action templates. The other kinds are untouched.
 use fde_core::economy::AccountId;
-use fde_runtime::{Band, LaboratoryKind, LaboratoryOptions, Runtime, Scenario};
+use fde_runtime::{LaboratoryKind, LaboratoryOptions, Runtime, Scenario};
 use fde_types::{PersonId, Quantity, ResourceId};
 use serde_json::Value;
 
@@ -116,7 +116,37 @@ fn the_regional_kind_declares_one_market_per_site() {
         .iter()
         .map(|lane| lane.lane_id.as_str())
         .collect();
-    assert_eq!(opened, ["food-court-market", "food-generator-market"]);
+    assert_eq!(
+        opened,
+        [
+            "credits-market-court",
+            "credits-market-generator",
+            "food-court-market",
+            "food-generator-market"
+        ]
+    );
+    // Slice 9: each store is replenished from the market's own account,
+    // which keeps 16 periods of the market site's payroll (27 residents).
+    let remittances: Vec<_> = planner
+        .lanes
+        .iter()
+        .map(|lane| {
+            let remittance = lane.remittance.as_ref().unwrap();
+            (
+                remittance.lane_id.as_str(),
+                remittance.source,
+                remittance.keep,
+            )
+        })
+        .collect();
+    assert_eq!(
+        remittances,
+        vec![
+            ("credits-market-court", AccountId(2), q(216_000)),
+            ("credits-market-generator", AccountId(2), q(216_000)),
+        ]
+    );
+    assert!(baseline.remittance.is_none());
     assert_eq!(baseline.funding.as_ref().unwrap().reserve, q(500_000));
 
     let prices = regional.config.prices.as_ref().expect("a price config");
@@ -150,23 +180,24 @@ fn the_regional_kind_declares_one_market_per_site() {
             (market.base_price, market.base_wage),
             (q(1_000), Some(q(1_000)))
         );
+        // Six bands, and one period of hysteresis before a price falls.
+        let bands: Vec<_> = market
+            .bands
+            .iter()
+            .map(|band| (band.below_periods, band.multiplier_percent))
+            .collect();
         assert_eq!(
-            market.bands,
+            bands,
             vec![
-                Band {
-                    below_periods: 4,
-                    multiplier_percent: 300
-                },
-                Band {
-                    below_periods: 16,
-                    multiplier_percent: 200
-                },
-                Band {
-                    below_periods: 48,
-                    multiplier_percent: 150
-                },
+                (2, 300),
+                (4, 250),
+                (8, 200),
+                (16, 175),
+                (32, 150),
+                (48, 125)
             ]
         );
+        assert_eq!(market.hysteresis_periods, 1);
     }
     for (buy, work) in [(2, 3), (9, 10), (11, 12)] {
         assert_eq!(pair(&regional, buy, work), (q(1_000), q(1_000)));
@@ -252,4 +283,59 @@ fn the_regional_kind_runs_replays_and_resets() {
     runtime.reset(1518).unwrap();
     assert_eq!(market(&runtime).burn_per_period, q(10_800));
     assert_eq!(market(&runtime).stock, AccountId(2));
+    // The farm is rebuilt for the new population too.
+    let farm = runtime.config().production[0].clone();
+    assert_eq!((farm.id.as_str(), farm.quantity), ("farm", q(9_000)));
+}
+
+/// Slice 8f: the regional kind grows food at the court store, 0.3 food per
+/// person every four ticks, as receipted production runs.
+#[test]
+fn the_regional_kind_grows_food_at_the_court_store() {
+    let regional = scenario(LaboratoryKind::DailyLifeRegional, 30);
+    let farm = regional
+        .config
+        .production
+        .iter()
+        .find(|schedule| schedule.id == "farm")
+        .expect("a farm schedule");
+    assert_eq!(
+        (
+            farm.account,
+            farm.quantity,
+            farm.labor,
+            farm.first_tick,
+            farm.every
+        ),
+        (AccountId(96), q(9_000), q(9_000), 4, 4)
+    );
+    assert_eq!(
+        farm.by,
+        regional.world.economy().accounts[&AccountId(96)].owner
+    );
+    let recipe = &regional.world.economy().recipes[&farm.recipe];
+    assert_eq!(
+        (recipe.source.as_str(), recipe.output, recipe.inputs.len()),
+        ("lab_farm", FOOD, 0)
+    );
+    for kind in [LaboratoryKind::DailyLife, LaboratoryKind::DailyLifePlanner] {
+        let other = scenario(kind, 30);
+        assert!(other.config.production.iter().all(|s| s.id != "farm"));
+        assert_eq!(
+            other.world.economy().recipes.len() + 1,
+            regional.world.economy().recipes.len()
+        );
+    }
+
+    let mut runtime = Runtime::new(scenario(LaboratoryKind::DailyLifeRegional, 8)).unwrap();
+    runtime.step_n(13).unwrap();
+    let runs: Vec<_> = runtime
+        .events()
+        .iter()
+        .filter(|event| {
+            event.kind == "production_completed" && event.message == "Scheduled production farm"
+        })
+        .map(|event| event.tick.get())
+        .collect();
+    assert_eq!(runs, vec![4, 8, 12]);
 }

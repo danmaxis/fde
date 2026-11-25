@@ -8,11 +8,17 @@
 //! cover, resume on the next shortfall. The planner never synthesizes lane
 //! evidence, never injects stock and never counts reserved stock as cover.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use fde_core::{
-    economy::{AccountId, AccountOwner, ContractId, ReservationId, ShipmentStatus, SupplyContract},
-    world::{ContractCommand, ContractInput, RouteAvailability, RouteEvidence, World, WorldError},
+    economy::{
+        AccountId, AccountOwner, ContractId, ReservationId, ShipmentId, ShipmentStatus,
+        SupplyContract, TariffSettlement,
+    },
+    world::{
+        ContractCommand, ContractInput, LogisticsCommand, LogisticsInput, RouteAvailability,
+        RouteEvidence, World, WorldError,
+    },
 };
 use fde_types::{Quantity, ResourceId, Tick};
 use serde::{Deserialize, Serialize};
@@ -124,6 +130,21 @@ pub struct SupplyLane {
     /// Where an escrow shortfall is drawn from, if anywhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub funding: Option<LaneFunding>,
+    /// Where the funder is replenished from when it runs short.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remittance: Option<LaneRemittance>,
+}
+
+/// Credits ride the corridor: when the lane's funder cannot front one period
+/// above its reserve, the planner ships payment resource to it from `source`,
+/// an account of the same owner at the customer's site, never taking it
+/// below `keep`. `lane_id` names the host-observed return route.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LaneRemittance {
+    pub source: AccountId,
+    pub keep: Quantity,
+    pub lane_id: String,
 }
 
 /// Planning tiers, examined in this order each run. A lane with a running
@@ -171,6 +192,9 @@ pub(crate) struct PlannerState {
     /// starts each tier after it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotation_cursor: Option<AccountOwner>,
+    /// The one remittance in transit per supply lane.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub remittances: BTreeMap<String, ShipmentId>,
 }
 
 impl PlannerState {
@@ -202,6 +226,7 @@ impl PlannerState {
             && self.commitments.is_empty()
             && self.cooldowns.is_empty()
             && self.rotation_cursor.is_none()
+            && self.remittances.is_empty()
     }
 }
 
@@ -236,12 +261,19 @@ impl PlannerConfig {
             && self.opening_lanes.iter().all(|opening| {
                 !opening.input_id.is_empty()
                     && !opening.input_id.starts_with(PLANNER_INPUT_PREFIX)
-                    && self
-                        .lanes
-                        .iter()
-                        .find(|lane| lane.id == opening.lane_id)
-                        .is_some_and(|lane| route_fits(world, lane, &opening.evidence))
+                    && self.fits(world, &opening.lane_id, &opening.evidence)
             })
+            && {
+                // Lane ids and return-route ids share one namespace.
+                let mut ids = BTreeSet::new();
+                self.lanes
+                    .iter()
+                    .flat_map(|lane| {
+                        std::iter::once(lane.id.as_str())
+                            .chain(lane.remittance.as_ref().map(|r| r.lane_id.as_str()))
+                    })
+                    .all(|id| ids.insert(id))
+            }
             && self.lanes.iter().all(|lane| {
                 let (Some(customer), Some(provider), Some(escrow)) =
                     (site(lane.customer), site(lane.provider), site(lane.escrow))
@@ -268,8 +300,46 @@ impl PlannerConfig {
                     && lane.funding.as_ref().is_none_or(|funding| {
                         funding.account != lane.escrow && site(funding.account) == Some(escrow)
                     })
+                    && lane.remittance.as_ref().is_none_or(|remittance| {
+                        valid_id(&remittance.lane_id)
+                            && lane.funding.as_ref().is_some_and(|funding| {
+                                remittance.source != funding.account
+                                    && remittance.source != lane.escrow
+                                    && site(remittance.source) == Some((escrow.0, customer.1))
+                            })
+                    })
             })
     }
+
+    /// `evidence` runs along the declared supply lane or return route `id`.
+    fn fits(&self, world: &World, id: &str, evidence: &RouteEvidence) -> bool {
+        self.lanes.iter().any(|lane| {
+            if lane.id == id {
+                route_fits(world, lane, evidence)
+            } else {
+                lane.remittance
+                    .as_ref()
+                    .is_some_and(|r| r.lane_id == id && return_fits(world, lane, r, evidence))
+            }
+        })
+    }
+}
+
+/// The evidence's route runs from the remittance source's site to the funder's.
+fn return_fits(
+    world: &World,
+    lane: &SupplyLane,
+    remittance: &LaneRemittance,
+    evidence: &RouteEvidence,
+) -> bool {
+    let location = |account: AccountId| world.economy().accounts.get(&account)?.location;
+    let locations = &evidence.route.locations;
+    locations.len() >= 2
+        && locations.first().copied() == location(remittance.source)
+        && lane
+            .funding
+            .as_ref()
+            .is_some_and(|funding| locations.last().copied() == location(funding.account))
 }
 
 /// The evidence's route runs from the provider's site to the customer's.
@@ -325,14 +395,36 @@ pub(crate) fn revise(
             return Err(RuntimeError::InvalidCommand);
         }
     }
+    // A remittance in transit keeps its declaration: source, funder, route.
+    let route = |lane: &SupplyLane| {
+        (
+            lane.funding.as_ref().map(|funding| funding.account),
+            lane.remittance
+                .as_ref()
+                .map(|r| (r.source, r.lane_id.clone())),
+        )
+    };
+    for id in c.planner.remittances.keys() {
+        let before = current
+            .lanes
+            .iter()
+            .find(|lane| &lane.id == id)
+            .ok_or(RuntimeError::InvalidSnapshot)?;
+        if declared(id).is_none_or(|after| {
+            after.remittance.is_none()
+                || route(after) != route(before)
+                || after.payment_resource != before.payment_resource
+        }) {
+            return Err(RuntimeError::InvalidCommand);
+        }
+    }
     let state = &c.planner;
     Ok(PlannerState {
+        remittances: state.remittances.clone(),
         lanes: state
             .lanes
             .iter()
-            .filter(|(id, observed)| {
-                declared(id).is_some_and(|lane| route_fits(world, lane, &observed.evidence))
-            })
+            .filter(|(id, observed)| revised.fits(world, id, &observed.evidence))
             .map(|(id, observed)| (id.clone(), observed.clone()))
             .collect(),
         commitments: state
@@ -358,6 +450,7 @@ pub(crate) fn journal_value(state: &PlannerState) -> Result<Value, RuntimeError>
         "commitments": state.commitments,
         "cooldowns": state.cooldowns,
         "rotation_cursor": state.rotation_cursor,
+        "remittances": state.remittances,
     }))
 }
 
@@ -369,14 +462,13 @@ pub(crate) fn observation(
     lane_id: &str,
     evidence: &RouteEvidence,
 ) -> Result<LaneObservation, RuntimeError> {
-    let lane = c
+    if !c
         .config
         .planner
         .as_ref()
         .filter(|_| c.pipeline_version == TRAVEL_PIPELINE_VERSION)
-        .and_then(|planner| planner.lanes.iter().find(|lane| lane.id == lane_id))
-        .ok_or(RuntimeError::InvalidCommand)?;
-    if !route_fits(world, lane, evidence) {
+        .is_some_and(|planner| planner.fits(world, lane_id, evidence))
+    {
         return Err(RuntimeError::InvalidCommand);
     }
     Ok(LaneObservation {
@@ -815,10 +907,13 @@ pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
     if c.pipeline_version != TRAVEL_PIPELINE_VERSION {
         return Err(RuntimeError::InvalidSnapshot);
     }
-    if tick.get() == 0 || !tick.get().is_multiple_of(config.period_ticks) {
+    let due = tick.get() != 0 && tick.get().is_multiple_of(config.period_ticks);
+    land_remittances(c, tick, due)?;
+    if !due {
         return Ok(0);
     }
     let mut acting = Vec::new();
+    let remitted = remit(c, &config, tick, &mut acting)?;
     let mut decisions = Vec::new();
     let mut run_orders = 0u32;
     let mut org_orders: BTreeMap<AccountOwner, u32> = BTreeMap::new();
@@ -989,6 +1084,10 @@ pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
         .commitments
         .retain(|_, id| contracts.get(id).is_some_and(live));
     let examined = decisions.len() as u64;
+    let mut inputs = json!({"config_version": config.version, "decisions": decisions});
+    if !remitted.is_empty() {
+        inputs["remittances"] = remitted.into();
+    }
     emit(
         c,
         EventSpec {
@@ -996,13 +1095,207 @@ pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
             actor: None,
             causes: acting,
             rule: PLANNER_RULE,
-            inputs: json!({"config_version": config.version, "decisions": decisions}),
+            inputs,
             effects: vec![],
             reason: ReasonCode::Applied,
             message: format!("Planner run over {examined} supply lanes"),
         },
     )?;
     Ok(examined)
+}
+
+/// Deliver every journal remittance whose shipment is due. A shipment that
+/// is no longer travelling leaves the journal. A refusal is audited only on
+/// a planner period, so a standing refusal does not emit every tick.
+fn land_remittances(c: &mut Canonical, tick: Tick, audit: bool) -> Result<(), RuntimeError> {
+    for (lane, shipment) in c.planner.remittances.clone() {
+        let Some(travelling) = c
+            .world
+            .economy()
+            .shipments
+            .get(&shipment)
+            .filter(|s| s.status == ShipmentStatus::InTransit)
+        else {
+            c.planner.remittances.remove(&lane);
+            c.shipment_causes.remove(&shipment);
+            continue;
+        };
+        if travelling.arrival_at > tick {
+            continue;
+        }
+        let input_id = format!("{PLANNER_INPUT_PREFIX}{lane}:{}:remit-arrive", tick.get());
+        let entry = json!({"lane": lane, "shipment": shipment, "input_id": input_id});
+        let before = serde_json::to_value(&c.world)?;
+        let input = LogisticsInput {
+            input_id,
+            observed_at: tick,
+            source: PLANNER_RULE.into(),
+            proof: format!("pipeline.v{TRAVEL_PIPELINE_VERSION}"),
+            command: LogisticsCommand::Arrive { shipment },
+        };
+        match c.world.apply_logistics(input) {
+            Ok(_) => {
+                let effects = changes("", &before, &serde_json::to_value(&c.world)?);
+                let causes = c.shipment_causes.remove(&shipment).into_iter().collect();
+                c.planner.remittances.remove(&lane);
+                emit(
+                    c,
+                    EventSpec {
+                        kind: "planner_remittance_arrived",
+                        actor: None,
+                        causes,
+                        rule: PLANNER_RULE,
+                        inputs: entry,
+                        effects,
+                        reason: ReasonCode::Applied,
+                        message: format!("Planner remittance arrived for supply lane {lane}"),
+                    },
+                )?;
+            }
+            Err(error) if is_fatal_scheduled(&error) => return Err(RuntimeError::World(error)),
+            Err(error) => {
+                if audit {
+                    let mut entry = entry;
+                    entry["blocked"] = "remit_arrival_refused".into();
+                    entry["error"] = format!("{error:?}").into();
+                    blocked_event(c, entry, "remit_arrival_refused")?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The remittance pass of one planner period, in lane id order: top a short
+/// funder up to `reserve + price_per_period` from the lane's declared source,
+/// over the observed return route. Returns the audited decisions.
+fn remit(
+    c: &mut Canonical,
+    config: &PlannerConfig,
+    tick: Tick,
+    acting: &mut Vec<u64>,
+) -> Result<Vec<Value>, RuntimeError> {
+    let mut decisions = Vec::new();
+    for lane in &config.lanes {
+        let (Some(funding), Some(remittance)) = (&lane.funding, &lane.remittance) else {
+            continue;
+        };
+        let held = available(&c.world, funding.account, lane.payment_resource);
+        let Some(level) = funding.reserve.checked_add(lane.price_per_period) else {
+            continue;
+        };
+        if held >= level {
+            continue;
+        }
+        let mut entry = json!({
+            "lane": lane.id,
+            "return_lane": remittance.lane_id,
+            "source": remittance.source,
+            "funder": funding.account,
+            "keep": remittance.keep,
+            "funder_balance": held,
+            "level": level,
+        });
+        let skip = |entry: &mut Value, outcome: &str, why: &str| {
+            entry["outcome"] = outcome.into();
+            entry[outcome] = why.into();
+        };
+        if c.planner.remittances.contains_key(&lane.id) {
+            skip(&mut entry, "skipped", "in_transit");
+            decisions.push(entry);
+            continue;
+        }
+        let spare = available(&c.world, remittance.source, lane.payment_resource)
+            .checked_sub(remittance.keep)
+            .unwrap_or(Quantity::ZERO);
+        let amount = spare.min(level.checked_sub(held).unwrap_or(Quantity::ZERO));
+        if amount == Quantity::ZERO {
+            skip(&mut entry, "skipped", "source_at_keep");
+            decisions.push(entry);
+            continue;
+        }
+        entry["amount"] = serde_json::to_value(amount)?;
+        let observed = c.planner.lanes.get(&remittance.lane_id);
+        if let Some(why) = lane_block(observed, amount, tick) {
+            let why = match why {
+                "lane_unknown" => "remit_lane_unknown",
+                "lane_unsupported" => "remit_lane_unsupported",
+                "lane_temporarily_unavailable" => "remit_lane_temporarily_unavailable",
+                "lane_stale" => "remit_lane_stale",
+                _ => "remit_lane_capacity_exhausted",
+            };
+            skip(&mut entry, "blocked", why);
+            decisions.push(entry);
+            continue;
+        }
+        let evidence = observed
+            .ok_or(RuntimeError::InvalidSnapshot)?
+            .evidence
+            .clone();
+        let by = c
+            .world
+            .economy()
+            .accounts
+            .get(&remittance.source)
+            .map(|account| account.owner)
+            .ok_or(RuntimeError::InvalidSnapshot)?;
+        let input_id = format!("{PLANNER_INPUT_PREFIX}{}:{}:remit", lane.id, tick.get());
+        entry["input_id"] = input_id.clone().into();
+        let before = serde_json::to_value(&c.world)?;
+        let input = LogisticsInput {
+            input_id,
+            observed_at: tick,
+            source: PLANNER_RULE.into(),
+            proof: format!("pipeline.v{TRAVEL_PIPELINE_VERSION}"),
+            command: LogisticsCommand::Dispatch {
+                by,
+                from: remittance.source,
+                to: funding.account,
+                resource: lane.payment_resource,
+                quantity: amount,
+                evidence,
+                // No tariff: a zero settlement from the source to itself.
+                tariff: TariffSettlement {
+                    payer: remittance.source,
+                    recipient: remittance.source,
+                    resource: lane.payment_resource,
+                    amount: Quantity::ZERO,
+                },
+            },
+        };
+        match c.world.apply_logistics(input) {
+            Ok(receipt) => {
+                entry["outcome"] = "remitted".into();
+                entry["shipment"] = json!(receipt.shipment);
+                let effects = changes("", &before, &serde_json::to_value(&c.world)?);
+                let id = emit(
+                    c,
+                    EventSpec {
+                        kind: "planner_remittance",
+                        actor: None,
+                        causes: vec![],
+                        rule: PLANNER_RULE,
+                        inputs: entry.clone(),
+                        effects,
+                        reason: ReasonCode::Applied,
+                        message: format!("Planner remittance for supply lane {}", lane.id),
+                    },
+                )?;
+                c.planner
+                    .remittances
+                    .insert(lane.id.clone(), receipt.shipment);
+                c.shipment_causes.insert(receipt.shipment, id);
+                acting.push(id);
+            }
+            Err(error) if is_fatal_scheduled(&error) => return Err(RuntimeError::World(error)),
+            Err(error) => {
+                skip(&mut entry, "blocked", "remit_refused");
+                entry["error"] = format!("{error:?}").into();
+            }
+        }
+        decisions.push(entry);
+    }
+    Ok(decisions)
 }
 
 fn new_commitment(verb: &str) -> bool {

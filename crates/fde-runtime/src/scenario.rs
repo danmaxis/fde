@@ -26,9 +26,9 @@ use sha2::{Digest, Sha256};
 
 use crate::budget::laboratory_default_events;
 use crate::{
-    Band, LaneFunding, LaneTier, MaintenanceSchedule, Market, OpeningLane, PRICES_VERSION,
-    PlannerConfig, PriceConfig, ProductionSchedule, RuntimeConfig, RuntimeError, SCHEMA_VERSION,
-    SupplyLane,
+    Band, LaneFunding, LaneRemittance, LaneTier, MaintenanceSchedule, Market, OpeningLane,
+    PRICES_VERSION, PlannerConfig, PriceConfig, ProductionSchedule, RuntimeConfig, RuntimeError,
+    SCHEMA_VERSION, SupplyLane,
 };
 
 /// Stable factions and cast of the integrated FDE-15 fixture. They are fixed
@@ -73,6 +73,9 @@ const DAILY_LIFE_FUEL_OPENING: i64 = 60_000;
 const DAILY_LIFE_PARTS_OPENING: i64 = 120_000;
 /// Planner variant: declared market food burn per person per period (scaled).
 const DAILY_LIFE_PLANNER_BURN_PER_PERSON: i64 = 400;
+/// Scaled food the regional kind's farm yields per person and run (every
+/// four ticks); measured purchases were about 0.27 per person and period.
+const DAILY_LIFE_FARM_PER_PERSON: i64 = 300;
 /// The regional variant's own `(site, buy action, work action)` pairs; the
 /// market site keeps actions 2 and 3.
 const REGIONAL_SITE_ACTIONS: [(LocationId, u64, u64); 2] =
@@ -392,6 +395,7 @@ impl Scenario {
         // The variant's lane names account ids that move with the population.
         let generated_planner = rebuilt.config.planner.clone();
         let generated_prices = rebuilt.config.prices.clone();
+        let generated_production = rebuilt.config.production.clone();
         let original_default_budget = laboratory_default_events(options.population)?;
         rebuilt.config = self.config.clone();
         for (kind, activity) in generated_activity_mapping {
@@ -410,6 +414,8 @@ impl Scenario {
         // The markets name accounts and resident counts of the population.
         if self.laboratory_kind == LaboratoryKind::DailyLifeRegional {
             rebuilt.config.prices = generated_prices;
+            // The farm names the court store and scales with the population.
+            rebuilt.config.production = generated_production;
         }
         rebuilt.actor_selection_explicit = self.explicit_actor_selection();
         rebuilt.config.actors = if rebuilt.actor_selection_explicit {
@@ -1200,6 +1206,27 @@ impl Scenario {
                 ProductionAuthority::Fde,
             )
             .map_err(|_| RuntimeError::InvalidScenario)?;
+        // The regional kind grows food: an abstract native producer with no
+        // inputs, 0.3 food per person and run.
+        let farm = if regional {
+            let run = i64::try_from(population)
+                .ok()
+                .and_then(|n| n.checked_mul(DAILY_LIFE_FARM_PER_PERSON))
+                .ok_or(RuntimeError::InvalidScenario)?;
+            let recipe = economy
+                .register_recipe(
+                    "lab_farm",
+                    food,
+                    quantity(run)?,
+                    quantity(run)?,
+                    vec![],
+                    ProductionAuthority::Fde,
+                )
+                .map_err(|_| RuntimeError::InvalidScenario)?;
+            Some((recipe, quantity(run)?))
+        } else {
+            None
+        };
         let eligibility = |person: PersonId, organization: OrganizationId| Eligibility {
             person,
             alive: true,
@@ -1723,6 +1750,26 @@ impl Scenario {
         };
         let config = match court_escrow_index {
             Some(index) => {
+                let mut config = config;
+                let (recipe, run) = farm.ok_or(RuntimeError::InvalidScenario)?;
+                // Schedules are declared in ascending id order.
+                config.production.insert(
+                    0,
+                    ProductionSchedule {
+                        id: "farm".into(),
+                        by: AccountOwner::Organization(FDE15_MARKET),
+                        account: *site_accounts
+                            .get(&FDE15_COURT_SITE)
+                            .ok_or(RuntimeError::InvalidScenario)?,
+                        recipe,
+                        quantity: run,
+                        labor: run,
+                        first_tick: 4,
+                        every: 4,
+                        access: ProductionAvailability::Granted,
+                        maintenance: ProductionAvailability::Granted,
+                    },
+                );
                 let prices = daily_life_prices(
                     population,
                     space.as_ref().ok_or(RuntimeError::InvalidScenario)?,
@@ -1803,6 +1850,12 @@ impl Scenario {
             );
             assumptions.push(
                 "The regional variant supplies the market from both site stores, the court store through a second market escrow at the court site; each store funds its lane above a declared payroll reserve of 16 periods at 0.5 credit per resident".into(),
+            );
+            assumptions.push(
+                "The regional variant replenishes each store's funds from the market's own account, which keeps 16 periods of its payroll: credits travel as a shipment over the declared market-to-site corridor and are in no account while in transit".into(),
+            );
+            assumptions.push(
+                "The regional variant grows food at the court store: a scheduled abstract producer without inputs yields 0.3 food per person every four ticks as receipted production runs".into(),
             );
         }
         let scenario = Self {
@@ -1907,13 +1960,21 @@ fn daily_life_prices(
             base_price: quantity(Quantity::SCALE)?,
             work_action: Some(work_action),
             base_wage: Some(quantity(Quantity::SCALE)?),
-            bands: [(4, 300), (16, 200), (48, 150)]
-                .into_iter()
-                .map(|(below_periods, multiplier_percent)| Band {
-                    below_periods,
-                    multiplier_percent,
-                })
-                .collect(),
+            bands: [
+                (2, 300),
+                (4, 250),
+                (8, 200),
+                (16, 175),
+                (32, 150),
+                (48, 125),
+            ]
+            .into_iter()
+            .map(|(below_periods, multiplier_percent)| Band {
+                below_periods,
+                multiplier_percent,
+            })
+            .collect(),
+            hysteresis_periods: 1,
         });
     }
     Ok(PriceConfig {
@@ -1979,6 +2040,7 @@ fn daily_life_planner(
                 account: store,
                 reserve: quantity(store_opening / 2)?,
             }),
+            remittance: None,
         }],
         opening_lanes: vec![OpeningLane {
             lane_id: lane_id.into(),
@@ -2039,20 +2101,54 @@ fn daily_life_regional_supply(
             evidence,
         },
     );
-    for lane in &mut planner.lanes {
-        let funding = lane.funding.as_mut().ok_or(RuntimeError::InvalidScenario)?;
-        let burn = prices
+    let payroll = |account: AccountId| {
+        prices
             .markets
             .iter()
-            .find(|market| market.stock == funding.account)
-            .ok_or(RuntimeError::InvalidScenario)?
-            .burn_per_period;
-        funding.reserve = burn
-            .scaled()
-            .checked_mul(DAILY_LIFE_PAYROLL_RESERVE_PER_BURN)
+            .find(|market| market.stock == account)
+            .and_then(|market| {
+                market
+                    .burn_per_period
+                    .scaled()
+                    .checked_mul(DAILY_LIFE_PAYROLL_RESERVE_PER_BURN)
+            })
             .and_then(Quantity::from_scaled)
+            .ok_or(RuntimeError::InvalidScenario)
+    };
+    // Credits ride the corridor back: each store is replenished from the
+    // market's own account, which keeps its site's payroll reserve, over the
+    // declared market-to-site corridor.
+    let mut returns = Vec::new();
+    for lane in &mut planner.lanes {
+        let funding = lane.funding.as_mut().ok_or(RuntimeError::InvalidScenario)?;
+        funding.reserve = payroll(funding.account)?;
+        let site = if funding.account == court_store {
+            ("court", FDE15_COURT_SITE)
+        } else {
+            ("generator", FDE15_GENERATOR_SITE)
+        };
+        let lane_id = format!("credits-market-{}", site.0);
+        lane.remittance = Some(LaneRemittance {
+            source: lane.customer,
+            keep: payroll(lane.customer)?,
+            lane_id: lane_id.clone(),
+        });
+        let mut evidence = planner
+            .opening_lanes
+            .first()
+            .map(|opening| opening.evidence.clone())
             .ok_or(RuntimeError::InvalidScenario)?;
+        evidence.route.locations =
+            vec![StockLocation(FDE15_MARKET_SITE.0), StockLocation(site.1.0)];
+        returns.push(OpeningLane {
+            input_id: format!("scenario.daily_life.lane:{lane_id}"),
+            lane_id,
+            evidence,
+        });
     }
+    // Opening lanes are declared in ascending id order.
+    returns.append(&mut planner.opening_lanes);
+    planner.opening_lanes = returns;
     Ok(())
 }
 

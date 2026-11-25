@@ -158,14 +158,84 @@ configuration of the `daily_life_regional` kind only; no rule changes, and the
 - **Acceptance:** the 1,000-tick regional characterization is rerun and recorded; no
   outcome is promised.
 
-## Slice 9 — planner remittance (decision 8)
+## User decisions of 2026-11-25
 
-Contract to be fixed before the slice starts. Outline: a lane may declare a remittance
-source (a customer-owned account at the customer's site, a balance to keep there) and the
-host observes the return route; when the funder is short the planner dispatches credits
-from the source to the funder by `World::apply_logistics`, counted once, audited as
-`planner_order` verb `remit`. Arrears handling (decision 11) is revisited after its
-characterization.
+12. **Slice 9 is built as originally decided** (credits ride the corridor), although the
+    characterization shows little money at the market to carry.
+13. **Arrears stay as they are** (kept at suspension, never written off). Review once the
+    economy slices are complete and characterized.
+14. **Prices: twice as many bands, with hysteresis.**
+15. **Food production** in the regional scenario, and **tick cost** is to be reduced.
+
+## Slice 8f — finer bands, hysteresis and food production
+
+- **Hysteresis (rule `runtime.prices.v1`, opt-in):** `Market.hysteresis_periods` (0..=64,
+  omitted while zero, so existing configurations keep their bytes). The band in force
+  holds until the shelf is at least that many periods above its `below_periods`; rising
+  is never delayed. Validation: every band's `below_periods + hysteresis_periods` is
+  strictly below the next band's `below_periods`. `price_changed` inputs carry
+  `hysteresis_periods` when non-zero. Revisable through `set_prices` and listed in the
+  metadata.
+- **Regional kind bands:** below 2/4/8/16/32/48 periods at 300/250/200/175/150/125 %, one
+  period of hysteresis.
+- **Food production (regional kind only):** recipe `lab_farm` (food, no inputs, FDE
+  authority) and schedule `farm` at the court store, owned by the market organization:
+  0.3 food per person every four ticks from tick 4 (9 food per run at population 30;
+  measured purchases were 0.27). Access and maintenance are declared granted. It is an
+  abstract native producer: its output exists only through receipted production runs.
+
+## Slice 9 — planner remittance (decisions 8 and 12)
+
+Runtime-owned, in the planner phase (`runtime.planner.v1`). Core is unchanged: credits
+travel as an ordinary `World::apply_logistics` shipment.
+
+- **Config:** `SupplyLane.remittance: Option<LaneRemittance { source, keep, lane_id }>`
+  (omitted while absent, so existing configurations keep their bytes). `source` is an
+  account of the funder's owner at the customer's site; `keep` is the balance of the
+  payment resource it never goes below; `lane_id` names the return route (a valid id,
+  distinct from every lane id and every other return id). Requires `funding`; `source`
+  differs from the funder and the escrow.
+- **Return-route evidence:** observed by the host like a supply lane, under the return
+  `lane_id`: `ObserveLane` and `opening_lanes` accept it, and its route must run from the
+  source's site to the funder's. The planner never synthesizes it.
+- **Rule, each planner period, before the lane decisions, in lane id order:** a lane
+  remits when (a) no remittance of it is in transit, (b) the funder's available payment
+  resource is below `reserve + price_per_period`, (c) the source holds more than `keep`,
+  and (d) the return evidence is open, unexpired and has capacity for the amount. The
+  amount is `min(source − keep, reserve + price_per_period − funder)`. It is dispatched
+  from the source to the funder with input id `planner:<lane>:<tick>:remit`, without a
+  tariff, and travels for the route's duration. Evidence that cannot carry it is the
+  blocked decision `remit_lane_*` (same reasons as a supply lane), without a cooldown.
+- **Arrival:** every tick the planner phase delivers each journal remittance whose
+  shipment is due (`planner:<lane>:<tick>:remit-arrive`). Money in transit is in no
+  account's available balance, so the funder stays short until it lands.
+- **Journal:** `remittances: lane id → shipment id` (omitted while empty), cleared on
+  arrival. A revision keeps a lane's remittance declaration while its shipment travels.
+- **Audit:** `planner_remittance` (inputs: lane, source, funder, amount, keep, funder
+  balance, level, shipment, input id) and `planner_remittance_arrived`; the dispatch
+  event is a cause of the period's `planner_run`.
+- **Metadata:** `/lanes/<i>/remittance/keep` is a revisable quantity.
+- **Regional kind:** both lanes remit from market account 2, keeping 16 periods of the
+  market site's payroll, over the declared market→court and market→generator corridors.
+- Arrears handling stays as it is (decision 13).
+
+## Slice 11 — tick cost (decision 15)
+
+Measured on the regional scenario at tick 240 (release): a full `World::validate` takes
+about 40 ms and runs about five times per tick (every core transaction validates its
+candidate, plus the step's own closing validation); the whole-world JSON view takes 42
+ms and is built once per tick; an uncached state hash takes 230 ms.
+
+- **11a (done first):** `Economy::owner_at_ledger` scanned the whole ledger for every
+  call and validation calls it for every receipted ledger row, so each validation was
+  quadratic in history. It now searches the id-ordered ledger and falls back to the scan
+  only for a miss on an out-of-order ledger, so every answer is unchanged. Regression:
+  core cost counter `ledger_rows_scanned` stays zero during validation.
+- **Open, needs a decision:** validation still replays every action receipt and the
+  production journal on each transaction, and each tick re-serializes and re-hashes the
+  whole world and event history. Removing that needs incremental validation (a
+  validated-prefix watermark inside core) and an incremental state hash; both change
+  what a single validation re-proves and must be designed with the user.
 
 ## Slice 10 — configuration metadata and the editing form (decision 10)
 

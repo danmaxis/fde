@@ -29,6 +29,7 @@ fn inputs() -> BudgetInputs {
         max_commands: 10_000,
         travel_actors: 0,
         planner_lanes: 0,
+        planner_remittances: 0,
         price_markets: 0,
     }
 }

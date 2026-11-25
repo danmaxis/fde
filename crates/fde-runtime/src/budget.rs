@@ -58,6 +58,8 @@ pub struct BudgetInputs {
     pub travel_actors: usize,
     /// Supply lanes the pipeline v2 planner examines (zero without a planner).
     pub planner_lanes: usize,
+    /// Planner lanes that declare a remittance (zero without one).
+    pub planner_remittances: usize,
     /// Markets the pipeline v2 price phase examines (zero without prices).
     pub price_markets: usize,
 }
@@ -80,6 +82,9 @@ impl BudgetInputs {
                 0
             },
             planner_lanes: config.planner.as_ref().map_or(0, |p| p.lanes.len()),
+            planner_remittances: config.planner.as_ref().map_or(0, |p| {
+                p.lanes.iter().filter(|l| l.remittance.is_some()).count()
+            }),
             price_markets: config.prices.as_ref().map_or(0, |p| p.markets.len()),
         }
     }
@@ -166,7 +171,8 @@ impl TickBudget {
         // per lane. Inserted after travel so the travel index stays fixed.
         if i.planner_lanes > 0 {
             let lanes = n(i.planner_lanes)?;
-            let events = add(lanes, 1)?;
+            // A remitting lane may also land one remittance and send the next.
+            let events = add(add(lanes, 1)?, mul(2, n(i.planner_remittances)?)?)?;
             phases.insert(2, phase("planner", events, lanes));
         }
         // Pipeline v2 prices, after the planner: at most one event per market.

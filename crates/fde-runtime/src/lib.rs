@@ -56,8 +56,9 @@ pub use justice::{JusticeCommand, JusticeInput};
 pub use maintenance::MaintenanceSchedule;
 pub use operations::{OperationCommand, OperationInput};
 pub use planner::{
-    LaneFunding, LaneTier, MAX_PLANNER_COOLDOWN, MAX_PLANNER_COVER_PERIODS, MAX_PLANNER_ORDERS,
-    MAX_PLANNER_PERIOD, OpeningLane, PLANNER_VERSION, PlannerConfig, SupplyLane,
+    LaneFunding, LaneRemittance, LaneTier, MAX_PLANNER_COOLDOWN, MAX_PLANNER_COVER_PERIODS,
+    MAX_PLANNER_ORDERS, MAX_PLANNER_PERIOD, OpeningLane, PLANNER_VERSION, PlannerConfig,
+    SupplyLane,
 };
 pub use prices::{
     BASE_MULTIPLIER, Band, MAX_BAND_PERIODS, MAX_PRICE_BANDS, MAX_PRICE_MARKETS,

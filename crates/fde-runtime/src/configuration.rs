@@ -190,6 +190,7 @@ fn planner(b: &mut Builder) {
             &["essentials", "obligations", "replenishment"],
         );
         b.quantity(&format!("{at}/funding/reserve"), &group, 0);
+        b.quantity(&format!("{at}/remittance/keep"), &group, 0);
     }
 }
 
@@ -201,6 +202,13 @@ fn prices(b: &mut Builder) {
         b.quantity(&format!("{at}/burn_per_period"), &group, 1);
         b.quantity(&format!("{at}/base_price"), &group, 1);
         b.quantity(&format!("{at}/base_wage"), &group, 1);
+        b.integer(
+            &format!("{at}/hysteresis_periods"),
+            &group,
+            "periods",
+            0,
+            MAX_BAND_PERIODS.into(),
+        );
         for band in 0..b.len(&format!("{at}/bands")) {
             let at = format!("{at}/bands/{band}");
             b.integer(
@@ -229,10 +237,12 @@ const PLANNER_RULES: &[&str] = &[
     "max_orders_per_org <= max_orders_per_run.",
     "When a lane has price_per_unit, quantity_per_period x price_per_unit must equal price_per_period.",
     "period_ticks cannot change while any planner contract is live.",
+    "A lane keeps its remittance source and return route while a remittance of it is in transit.",
     "Lanes keep their ids in ascending order; a lane with a live contract keeps its accounts and resources; opening lanes cannot change.",
 ];
 const PRICE_RULES: &[&str] = &[
     "Within a market, bands are ordered by strictly rising below_periods and strictly falling multiplier_percent.",
+    "A band's below_periods plus the market's hysteresis_periods must stay below the next band's below_periods.",
     "A market keeps its id, stock account, resource and actions; markets cannot be added or removed.",
     "A revision reprices every market at once, at its current multiplier when the revised bands still declare it and at 100 % otherwise.",
 ];

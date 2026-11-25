@@ -100,6 +100,7 @@ fn fixture(food: i64) -> Fixture {
                     multiplier_percent: 150,
                 },
             ],
+            hysteresis_periods: 0,
         }],
     });
     Fixture {
@@ -575,4 +576,119 @@ fn a_run_without_prices_cannot_adopt_them() {
     runtime.step().unwrap();
     assert_eq!(status(&runtime, "adopt"), CommandStatus::Rejected);
     assert!(runtime.config().prices.is_none());
+}
+
+/// Bands below 2 and 4 periods with one period of hysteresis: a price rises
+/// as soon as the shelf falls below a band, but falls only once the shelf is
+/// a full period above the band in force.
+fn sticky(food: i64) -> Fixture {
+    let mut f = fixture(food);
+    let market = &mut f.scenario.config.prices.as_mut().unwrap().markets[0];
+    market.bands = vec![
+        Band {
+            below_periods: 2,
+            multiplier_percent: 250,
+        },
+        Band {
+            below_periods: 4,
+            multiplier_percent: 150,
+        },
+    ];
+    market.hysteresis_periods = 1;
+    f
+}
+
+#[test]
+fn a_price_falls_only_past_the_hysteresis_margin() {
+    let f = sticky(300);
+    let mut runtime = Runtime::new(f.scenario).unwrap();
+    let step = |runtime: &mut Runtime, id: &str, from, to, units| {
+        move_food(runtime, id, from, to, units);
+        runtime.step_n(4).unwrap();
+        for record in runtime.input_log() {
+            assert_eq!(record.outcome.status, CommandStatus::Applied);
+        }
+        journal(runtime)
+    };
+    // 79 on the shelf is below two periods.
+    assert_eq!(
+        step(&mut runtime, "open", f.shelf, f.pantry, 221),
+        json!({ID: 250})
+    );
+    // 119: above the band (80) but not a full period above it (120).
+    assert_eq!(
+        step(&mut runtime, "a", f.pantry, f.shelf, 40),
+        json!({ID: 250})
+    );
+    // 120 leaves the 250 % band; below four periods (160) it is 150 %.
+    assert_eq!(
+        step(&mut runtime, "b", f.pantry, f.shelf, 1),
+        json!({ID: 150})
+    );
+    // 199: above 160 but not a full period above it (200).
+    assert_eq!(
+        step(&mut runtime, "c", f.pantry, f.shelf, 79),
+        json!({ID: 150})
+    );
+    assert_eq!(step(&mut runtime, "d", f.pantry, f.shelf, 1), Value::Null);
+    // Rising is never delayed: 159 is below four periods.
+    assert_eq!(
+        step(&mut runtime, "e", f.shelf, f.pantry, 41),
+        json!({ID: 150})
+    );
+    assert_eq!(
+        step(&mut runtime, "f", f.shelf, f.pantry, 80),
+        json!({ID: 250})
+    );
+    // A recovery may skip a band: 200 is past both margins.
+    assert_eq!(step(&mut runtime, "g", f.pantry, f.shelf, 121), Value::Null);
+    let seen: Vec<_> = of_kind(&runtime, "price_changed")
+        .iter()
+        .map(|e| {
+            (
+                e.tick.get(),
+                e.inputs["multiplier_after"].as_u64().unwrap(),
+                e.inputs["hysteresis_periods"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        vec![
+            (4, 250, 1),
+            (12, 150, 1),
+            (20, 100, 1),
+            (24, 150, 1),
+            (28, 250, 1),
+            (32, 100, 1)
+        ]
+    );
+}
+
+#[test]
+fn hysteresis_is_validated_and_absent_while_zero() {
+    let plain = fixture(100);
+    let json = serde_json::to_value(&plain.scenario.config.prices).unwrap();
+    assert!(json["markets"][0].get("hysteresis_periods").is_none());
+    let event_free = {
+        let mut runtime = Runtime::new(fixture(79).scenario).unwrap();
+        runtime.step_n(4).unwrap();
+        of_kind(&runtime, "price_changed")[0].inputs.clone()
+    };
+    assert!(event_free.get("hysteresis_periods").is_none());
+    for (name, margin) in [("reaches the next band", 2), ("past the ceiling", 65)] {
+        let mut f = sticky(100);
+        f.scenario.config.prices.as_mut().unwrap().markets[0].hysteresis_periods = margin;
+        assert!(
+            matches!(Runtime::new(f.scenario), Err(RuntimeError::InvalidConfig)),
+            "{name}"
+        );
+    }
+    // A revision may change the margin.
+    let mut runtime = Runtime::new(sticky(100).scenario).unwrap();
+    let mut revised = config_of(&runtime);
+    revised.markets[0].hysteresis_periods = 0;
+    revise(&mut runtime, "no-margin", 1, revised);
+    runtime.step().unwrap();
+    assert_eq!(status(&runtime, "no-margin"), CommandStatus::Applied);
 }

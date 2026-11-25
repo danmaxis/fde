@@ -936,3 +936,74 @@ Base `50539d1`. Contract: slice 8e in
   core, 755 MB resident, 21.9 MB save; 0.42 s per tick near tick 240 and 1.3–1.5 s
   averaged over 1,000. Each tick serializes, validates, diffs and hashes the whole world
   (27 % of a tick in `validation_hash_diff`); planner and price phases are negligible.
+
+## User decisions of 2026-11-25 (coordinator)
+
+Recorded as decisions 12–15 in
+`docs/plans/2026-11-24-stage2-regional-prices-settlement.md`: build slice 9 as originally
+decided; leave arrears as they are and review once the economy slices are complete; twice
+as many price bands with hysteresis; add food production and reduce tick cost.
+
+## Slice 8f — finer bands, hysteresis and food production (coordinator, 2026-11-25)
+
+Base `67adc54`.
+
+- **Contract:** opt-in `Market.hysteresis_periods` (omitted while zero; the band in force
+  holds until the shelf is that many periods above it; rising is never delayed; a band's
+  exit level stays below the next band). Regional kind: six bands (2/4/8/16/32/48 periods
+  at 300/250/200/175/150/125 %), one period of hysteresis, and a `farm` schedule at the
+  court store yielding 0.3 food per person every four ticks (recipe `lab_farm`, no inputs).
+- **RED:** `regional_prices` failed to compile (`Market` has no field
+  `hysteresis_periods`); `configuration_metadata` 2 failed and `daily_life_regional`
+  failed on the band list; `the_regional_kind_grows_food_at_the_court_store` failed
+  ("a farm schedule"). One fixture mistake of mine in the hysteresis test (an empty
+  pantry) was corrected before GREEN.
+- **GREEN:** `regional_prices` 11 passed, `daily_life_regional` 4 passed,
+  `configuration_metadata` 4 passed; full `bash scripts/verify.sh` exit 0, 2,598 passed,
+  0 failed, 7 ignored (before slice 9 was added to the tree).
+- **1,000-tick characterization** (seed 1517, population 30, 1 passed, 1,975 s with other
+  release builds running;
+  `docs/handoffs/2026-11-25-daily-life-regional-bands-farm-1000-characterization.json`):
+  minimum satiety 35; total food 3,167 at the close (976 before) with 2,211 at the court
+  store; market food minimum 14 at tick 551; 20 dispatches; 61 price changes. The market
+  cycles 200 → 250 → 300 % and back on every delivery: that is the shelf emptying between
+  deliveries of about four periods of sales, which hysteresis does not and should not hide.
+
+## Slice 9 — planner remittance (coordinator, 2026-11-25)
+
+- **Contract:** slice 9 in the plan. `SupplyLane.remittance { source, keep, lane_id }`;
+  host-observed return route under `lane_id`; each planner period a funder below
+  `reserve + price_per_period` is topped up from the source above `keep` by a real
+  `apply_logistics` shipment; arrival is delivered when due; journal `remittances`;
+  events `planner_remittance` and `planner_remittance_arrived`; budget counts two more
+  events per remitting lane; metadata lists `/lanes/<i>/remittance/keep`. Regional kind:
+  both lanes remit from market account 2, which keeps 216 credits.
+- **RED:** `organization_planner` failed to compile (`LaneRemittance` unresolved, no field
+  `remittance`). One expected block reason in my test was wrong
+  (`customer_funds_unavailable`, not `wage_reserve_protected`) and was corrected to the
+  existing rule's answer. Regional declaration and metadata tests failed before the
+  scenario change.
+- **GREEN:** `organization_planner` 45 passed (5 new); full `bash scripts/verify.sh` exit
+  0, 2,605 passed, 0 failed, 7 ignored (a first run stopped on clippy `type_complexity`
+  in the new test; fixed). No mutation run.
+- **1,000-tick characterization** (1 passed, 1,356 s;
+  `docs/handoffs/2026-11-25-daily-life-regional-remittance-1000-characterization.json`):
+  the summarized results are identical to slice 8f. No remittance is ever sent: market
+  account 2 closes at 3 credits and never holds more than the 216 it keeps, while wallets
+  hold 2,297. The mechanism is proven by its tests, not by this scenario.
+
+## Slice 11a — tick cost: historical owner lookup (coordinator, 2026-11-25)
+
+- **Measurement** (release, regional kind, save at tick 240): `World::validate` 39.5 ms,
+  about five per tick; `validate_actions` 26 ms of it, of which 22 ms in
+  `Economy::owner_at_ledger`, which scanned the whole ledger per call. Whole-world JSON
+  view 42 ms, uncached state hash 230 ms, world clone 2–6 ms.
+- **Change:** `owner_at_ledger` searches the id-ordered ledger; a miss on an out-of-order
+  ledger still falls back to the scan, so answers are unchanged. New core cost counter
+  `ledger_rows_scanned`.
+- **RED:** `cargo test -p fde-core --test world_cost historical`: 1 failed (`left: 96,
+  right: 0`). **GREEN:** `world_cost` 10 passed; verification as above.
+- **Effect:** validation 39.5 ms → 16 ms at tick 240; the 1,000-tick characterization
+  took 1,356 s with identical results (1,543 s for slice 8e on an idle machine; the 8f
+  figure is not comparable).
+- **Open:** incremental validation and an incremental state hash (plan, slice 11).

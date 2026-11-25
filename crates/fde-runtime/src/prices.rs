@@ -63,6 +63,14 @@ pub struct Market {
     pub base_wage: Option<Quantity>,
     /// Scarcity bands: cover strictly rising, multiplier strictly falling.
     pub bands: Vec<Band>,
+    /// Extra cover, in periods, the shelf needs above the band in force
+    /// before the price falls. Rising is never delayed. Omitted while zero.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub hysteresis_periods: u32,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 /// Below `below_periods` of cover the price is `multiplier_percent` of base.
@@ -169,8 +177,11 @@ impl Market {
                     && (BASE_MULTIPLIER + 1..=MAX_PRICE_MULTIPLIER)
                         .contains(&band.multiplier_percent)
             })
+            && self.hysteresis_periods <= MAX_BAND_PERIODS
+            // A band's exit level stays below the next band, so every band
+            // remains reachable while the shelf recovers.
             && self.bands.windows(2).all(|pair| {
-                pair[0].below_periods < pair[1].below_periods
+                pair[0].below_periods + self.hysteresis_periods < pair[1].below_periods
                     && pair[0].multiplier_percent > pair[1].multiplier_percent
             })
     }
@@ -286,12 +297,22 @@ pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
             "burn": market.burn_per_period,
             "multiplier_before": before,
         });
-        // The first band whose cover the shelf is strictly below.
+        if market.hysteresis_periods != 0 {
+            inputs["hysteresis_periods"] = market.hysteresis_periods.into();
+        }
+        // The first band whose cover the shelf is strictly below. The band
+        // in force holds until the shelf is the hysteresis margin above it.
         let shelf = i128::from(available.scaled());
         let burn = i128::from(market.burn_per_period.scaled());
         let mut band = Some(None);
         for candidate in &market.bands {
-            match burn.checked_mul(i128::from(candidate.below_periods)) {
+            let margin = if candidate.multiplier_percent == before {
+                market.hysteresis_periods
+            } else {
+                0
+            };
+            let periods = i128::from(candidate.below_periods) + i128::from(margin);
+            match burn.checked_mul(periods) {
                 Some(level) if shelf < level => {
                     band = Some(Some(*candidate));
                     break;
