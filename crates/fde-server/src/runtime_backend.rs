@@ -37,6 +37,9 @@ pub struct RuntimeBackend {
     /// Non-canonical cache of derived region grids. It is pure because
     /// generation is, and it is cleared wherever the rings are cleared.
     local_maps: Mutex<LocalMapCache>,
+    /// In-memory host archive of sealed event segments received from the runtime.
+    /// Preserved across steps and cleared on reset, reseed or resize.
+    archive: Vec<fde_runtime::SealedSegment>,
 }
 
 /// Stable public scenario identity. The standard identities are unchanged.
@@ -152,6 +155,7 @@ impl RuntimeBackend {
             positions: LocalPositionRing::default(),
             history: AnchorHistory::default(),
             local_maps: Mutex::new(LocalMapCache::new()),
+            archive: Vec::new(),
         })
     }
 
@@ -181,6 +185,7 @@ impl RuntimeBackend {
     /// Reset and import start a new epoch: the non-canonical series and the
     /// grids derived from the previous geometry are dropped together.
     fn clear_derived_state(&mut self) -> Result<(), BackendError> {
+        self.archive.clear();
         self.metrics.clear();
         self.positions.clear();
         self.history.clear();
@@ -387,11 +392,12 @@ impl LabBackend for RuntimeBackend {
                     history,
                     laboratory_map,
                     local_maps,
+                    archive,
                     ..
                 } = self;
                 let cache = local_maps.get_mut().map_err(|_| Self::cache_error())?;
                 let mut previous = positions.last().cloned();
-                let (_, samples) = runtime
+                let (results, samples) = runtime
                     .step_n_atomic_sampled(ticks, |world| {
                         let metric = MetricSample::from_world(world);
                         let position = laboratory_map.as_ref().map(|map| {
@@ -401,6 +407,11 @@ impl LabBackend for RuntimeBackend {
                         (metric, position)
                     })
                     .map_err(runtime_error)?;
+                for result in results {
+                    if let Some(sealed) = result.sealed {
+                        archive.push(sealed);
+                    }
+                }
                 for (metric, position) in samples {
                     metrics.push(metric);
                     if let Some(position) = position {
@@ -592,11 +603,12 @@ impl LabBackend for RuntimeBackend {
             history,
             laboratory_map,
             local_maps,
+            archive,
             ..
         } = self;
         let cache = local_maps.get_mut().map_err(|_| Self::cache_error())?;
         let mut previous = positions.last().cloned();
-        runtime
+        let step_result = runtime
             .pump_tick_observed(&mut |world| {
                 metrics.push(MetricSample::from_world(world));
                 if let Some(map) = laboratory_map.as_ref() {
@@ -607,15 +619,24 @@ impl LabBackend for RuntimeBackend {
                     positions.push(sample);
                 }
             })
-            .map(|result| result.is_some())
-            .map_err(runtime_error)
+            .map_err(runtime_error)?;
+        if let Some(step) = step_result {
+            if let Some(sealed) = step.sealed {
+                archive.push(sealed);
+            }
+            Ok(true)
+        } else {
+            Ok(false)
+        }
     }
     /// Read-only export of the runtime's retained causal log (D1). The runtime
-    /// keeps every event; the snapshot window is only the newest 256.
+    /// keeps every event (or recent window if retention is enabled, combined with
+    /// the host archive); the snapshot window is only the newest 256.
     fn event_log(&self) -> Option<crate::EventLog<'_>> {
         Some(crate::EventLog {
             tick: self.runtime.world().tick().get(),
-            events: self.runtime.events(),
+            archive: &self.archive,
+            window: self.runtime.events(),
         })
     }
     /// Read-only export of the bounded per-tick aggregate ring (D3).
@@ -682,6 +703,12 @@ impl LabBackend for RuntimeBackend {
 }
 
 impl RuntimeBackend {
+    /// Test-only hook: sealed event segments the in-memory archive currently retains.
+    #[doc(hidden)]
+    pub fn archived_segments(&self) -> &[fde_runtime::SealedSegment] {
+        &self.archive
+    }
+
     /// Test-only hook: answer a tick through the anchor history even when the
     /// 64-tick ring also holds it. The oracle compares both derivations for the
     /// same tick; it is hidden from the documented transport and never used by
