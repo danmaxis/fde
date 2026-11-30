@@ -325,16 +325,13 @@ fn only_the_account_owner_declares_and_a_resend_is_safe() {
         w.set_wage_allowance(other).unwrap_err(),
         WorldError::ConflictingInput
     );
-    // Unsound terms and unknown resources are refused.
-    for (id, terms, resource) in [("z2", allowance(1_000, 1), ResourceId(9))] {
-        let bad = WageAllowanceInput {
-            input_id: id.into(),
-            terms,
-            resource,
-            ..own.clone()
-        };
-        assert!(w.set_wage_allowance(bad).is_err(), "{id}");
-    }
+    // An unknown resource is refused.
+    let unknown = WageAllowanceInput {
+        input_id: "z2".into(),
+        resource: ResourceId(9),
+        ..own.clone()
+    };
+    assert!(w.set_wage_allowance(unknown).is_err());
 }
 
 #[test]
