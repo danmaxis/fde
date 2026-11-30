@@ -215,6 +215,9 @@ the event window; archive optional on load and checked when supplied. Built one 
 a time (ledger, action and settlement receipts, service usage, journals), each with an
 equivalence test and a summary forgery test.
 
+Finding 2026-11-30 (recorded in the ADR): eighteen core modules replay ledger rows to
+prove their receipts, so the stores fold together at one common boundary. Not started.
+
 ## Part C — circulation (decision 17)
 
 Built and measured (ledger, slices 18 and 19): a declared wealth rule in decision
@@ -235,6 +238,12 @@ because an employer buys all the work people choose to do while it has funds.
 - **Core:** a receipted wage allowance per payer account (an amount and a number of
   payouts the account may still commit). Core enforces that paid work started after the
   declaration stays within it; how the allowance is computed is host policy.
+
+Built 2026-11-30 (ledger, slices 20a and 20b). Measured over 1,000 ticks: wage debts
+are repaid for the first time (flexible table) and the residents' share of the money
+levels off (refusing table), but work contracts through the run because wages follow
+sales and sales follow wages. Open question for the user: what should hold activity up
+(a wage floor from reserves, authority spending, or the tax and deposit flows below).
 
 ### Later
 

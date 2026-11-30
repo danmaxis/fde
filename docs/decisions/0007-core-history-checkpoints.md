@@ -82,3 +82,17 @@ summary.
    is refused as a conflict instead of answered from its receipt.
 3. **Archive on load:** optional, and checked against the stored digests when supplied.
    Loading replays the input log from tick 0 and regenerates everything.
+
+## Implementation finding (coordinator, 2026-11-30)
+
+The recommended order "ledger first, then one store at a time" cannot be built as
+written. Eighteen core modules prove their own receipts by replaying ledger rows
+(contracts, logistics, production, offers, finance, cases, obligations, issuer, actions
+and others), so folding the ledger alone would leave every one of them unable to
+validate, and folding a journal alone would leave ledger rows nothing explains.
+
+The stores therefore fold together at one common boundary (a tick and the last ledger id
+at that tick): each store keeps a summary of what it needs from before the boundary and
+all validators start from it. The decisions above are unchanged. The work is still
+delivered store by store, but behind one switch that only turns on once every store that
+reads the ledger has its summary; until then the checkpoint cannot be declared.
