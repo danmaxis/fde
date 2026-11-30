@@ -1,6 +1,7 @@
 # ADR-0007 — Core history checkpoints
 
-Status: proposed on 2026-11-25; not approved; no code depends on it.
+Status: approved by the user on 2026-11-30 (option A, with the answers recorded under
+"Decisions" below). Proposed on 2026-11-25.
 
 ## Problem
 
@@ -74,11 +75,10 @@ store ships with an equivalence test (a checkpointed run and a plain run publish
 same Worlds outside the folded rows and the same events) and a forgery test of its
 summary.
 
-## Decisions needed from the user
+## Decisions (user, 2026-11-30)
 
-1. Approve option A (or choose B or C).
-2. Retry window: how many ticks an input id stays answerable from its receipt after a
-   checkpoint (proposal: the same `keep_ticks` as event retention).
-3. Whether the archive must be present to load a checkpointed save (proposal: no; the
-   input log replays from tick 0 and regenerates it, and a supplied archive is checked
-   against the digests).
+1. **Approach:** option A, checked summaries.
+2. **Retry window:** the same window as event retention. A resent input older than it
+   is refused as a conflict instead of answered from its receipt.
+3. **Archive on load:** optional, and checked against the stored digests when supplied.
+   Loading replays the input log from tick 0 and regenerates everything.

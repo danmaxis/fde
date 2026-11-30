@@ -207,19 +207,36 @@ pipeline version was needed.
 - Not built: the server and CLI do not declare retention or keep an archive yet, so
   the live UI still retains everything.
 
-### Slice 17c — core history checkpoints (needs its own decision record)
+### Slice 17c — core history checkpoints (ADR-0007, approved 2026-11-30)
 
-Validation, world clones and the world view grow with the core histories (ledger,
-receipts, journals, rule snapshots). Every validator re-derives its facts from row 1,
-and the stores already have per-store import boundaries (`*Bootstrap`) that still
-require the old rows to be present. Folding those rows into a checked summary changes
-what `World::validate` proves and the World schema, so it is written as a decision
-record (`docs/decisions/`) with the per-store summary state before any code, after 17b
-is measured.
+`docs/decisions/0007-core-history-checkpoints.md` is the contract: checked per-store
+summaries with a digest-chained archive, opt-in, World schema 13; retry window equal to
+the event window; archive optional on load and checked when supplied. Built one store at
+a time (ledger, action and settlement receipts, service usage, journals), each with an
+equivalence test and a summary forgery test.
 
 ## Part C — circulation (decision 17)
 
-After A and B, in this order, each a separate slice with its own characterization:
-wealth-sensitive spending in decision scoring; more priced goods and services; a tax or
-fee as an authority-imposed obligation (the extension reserved in slice 12); deposits.
-Contracts are written when Part A's measurements are in.
+Built and measured (ledger, slices 18 and 19): a declared wealth rule in decision
+scoring and a fee on facility services. Both work; neither restores circulation,
+because an employer buys all the work people choose to do while it has funds.
+
+### Slice 20 — employer work bound (user decisions, 2026-11-30)
+
+- **Bound: positions and revenue.** Per employer and period, a declared number of paid
+  positions is the ceiling, and a wage budget of the previous period's revenue plus a
+  declared reserve draw decides how many of them are paid.
+- **Over the limit: the regime table decides.** Each employer's bound declares whether
+  work beyond it is refused (no vacancy this period) or done with the wage deferred as
+  a debt.
+- **Who sets it: the regime table, revisable.** Declared per employer in the regime
+  table and changed only by an audited, replayable revision command (which also
+  delivers slice 15b).
+- **Core:** a receipted wage allowance per payer account (an amount and a number of
+  payouts the account may still commit). Core enforces that paid work started after the
+  declaration stays within it; how the allowance is computed is host policy.
+
+### Later
+
+Tax or fee as an authority-imposed obligation (the extension reserved in slice 12);
+deposits.
