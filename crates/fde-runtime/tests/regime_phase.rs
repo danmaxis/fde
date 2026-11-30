@@ -9,8 +9,9 @@ use fde_core::{
     },
 };
 use fde_runtime::{
-    CausalEvent, Command, CommandPayload, Employer, LaboratoryKind, LaboratoryOptions, LeaderGate,
-    LeaderTrait, Measure, RegimeConfig, Runtime, RuntimeError, Scenario,
+    CausalEvent, Command, CommandPayload, CommandStatus, Employer, LaboratoryKind,
+    LaboratoryOptions, LeaderGate, LeaderTrait, Measure, OverLimit, RegimeConfig, Runtime,
+    RuntimeError, Scenario, WorkBound,
 };
 use fde_types::{OrganizationId, PersonId, Quantity, ResourceId};
 use serde_json::json;
@@ -81,6 +82,7 @@ fn employer(id: &str, account: AccountId, payroll: i64, measures: Vec<Measure>) 
         payroll_per_period: q(payroll),
         leader: None,
         measures,
+        work_bound: None,
     }
 }
 
@@ -488,4 +490,371 @@ fn a_run_with_a_regime_replays_to_the_same_state() {
     runtime.step_n(24).unwrap();
     let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
     assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+}
+
+fn bounded(f: &Fixture, bound: WorkBound, measures: Vec<Measure>) -> Runtime {
+    let mut scenario = f.scenario.clone();
+    let mut market = employer("market", f.market, 2_000, measures);
+    market.work_bound = Some(bound);
+    scenario.config.regime = Some(regime(vec![market]));
+    Runtime::new(scenario).unwrap()
+}
+
+fn bound(positions: u32, draw: i64, floor: i64, over_limit: OverLimit) -> WorkBound {
+    WorkBound {
+        positions,
+        reserve_draw_per_period: q(draw),
+        reserve_floor: q(floor),
+        over_limit,
+    }
+}
+
+/// Credits people paid into `account` in ledger rows after `after`.
+fn sales(runtime: &Runtime, account: AccountId, after: u64) -> (i64, u64) {
+    let economy = runtime.world().economy();
+    let mut total = 0;
+    for row in economy.ledger.iter().filter(|row| row.id.0 > after) {
+        let from_person = row
+            .from
+            .is_some_and(|from| matches!(economy.accounts[&from].owner, AccountOwner::Person(_)));
+        if row.to == Some(account) && row.resource == CREDITS && from_person {
+            total += row.quantity.scaled();
+        }
+    }
+    (total, economy.ledger.last().map_or(0, |row| row.id.0))
+}
+
+#[test]
+fn each_period_the_allowance_is_last_periods_sales_within_the_positions() {
+    let f = fixture();
+    let mut runtime = bounded(&f, bound(2, 0, 0, OverLimit::Refuse), vec![]);
+    let mut mark = 0;
+    for period in 1..=5 {
+        // The phase runs before the tick's decisions: measure what it saw.
+        runtime.step_n(3).unwrap();
+        let (expected, _) = sales(&runtime, f.market, mark);
+        runtime.step_n(1).unwrap();
+        let event = *of_kind(&runtime, "regime_allowance").last().unwrap();
+        assert_eq!(event.rule_id, "runtime.regime.v1");
+        assert_eq!(event.inputs["employer"], "market");
+        assert_eq!(event.inputs["positions"], json!(2));
+        assert_eq!(event.inputs["reserve_draw"], json!(0));
+        let revenue = event.inputs["revenue"].as_i64().unwrap();
+        assert_eq!(event.inputs["amount"], json!(revenue));
+        assert!(
+            revenue >= expected,
+            "period {period}: {revenue} < {expected}"
+        );
+        mark = event.inputs["ledger_mark"].as_u64().unwrap();
+        // Everything it saw up to its mark, and nothing twice.
+        let record = runtime.world().wage_allowances().last().unwrap();
+        assert_eq!(record.input.account, f.market);
+        let terms = record.input.terms.unwrap();
+        assert_eq!((terms.amount.scaled(), terms.payouts), (revenue, 2));
+    }
+    assert_eq!(of_kind(&runtime, "regime_allowance").len(), 5);
+    let total: i64 = of_kind(&runtime, "regime_allowance")
+        .iter()
+        .map(|event| event.inputs["revenue"].as_i64().unwrap())
+        .sum();
+    assert_eq!(
+        total,
+        sales(&runtime, f.market, 0).0 - sales(&runtime, f.market, mark).0
+    );
+    // No period bought more work than its allowance.
+    for record in runtime.world().wage_allowances() {
+        let terms = record.input.terms.unwrap();
+        assert!(record.used_payouts <= terms.payouts);
+        assert!(record.used_amount <= terms.amount);
+    }
+    let save: serde_json::Value = serde_json::from_str(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(save["canonical"]["regime_marks"]["market"], json!(mark));
+}
+
+#[test]
+fn the_reserve_is_drawn_only_above_its_floor() {
+    let f = fixture();
+    let held = f
+        .scenario
+        .world
+        .economy()
+        .try_available(f.market, CREDITS)
+        .unwrap()
+        .scaled();
+    // Three credits per period, but only one credit sits above the floor.
+    let mut runtime = bounded(
+        &f,
+        bound(50, 3_000, held - 1_000, OverLimit::Refuse),
+        vec![],
+    );
+    runtime.step_n(4).unwrap();
+    let event = of_kind(&runtime, "regime_allowance")[0];
+    let available = event.inputs["available"].as_i64().unwrap();
+    let above = (available - (held - 1_000)).max(0);
+    let draw = event.inputs["reserve_draw"].as_i64().unwrap();
+    assert_eq!(draw, above.min(3_000));
+    assert_eq!(
+        event.inputs["amount"].as_i64().unwrap(),
+        event.inputs["revenue"].as_i64().unwrap() + draw
+    );
+}
+
+#[test]
+fn over_the_limit_a_refusing_table_offers_no_work_and_a_deferring_one_owes_it() {
+    let f = fixture();
+    // No positions at all: every job is over the limit.
+    let mut refusing = bounded(&f, bound(0, 0, 0, OverLimit::Refuse), vec![]);
+    refusing.step_n(24).unwrap();
+    assert!(refusing.world().obligations().is_empty());
+    assert!(refusing.world().wage_deferrals().is_empty());
+    let paid = |runtime: &Runtime| {
+        runtime
+            .world()
+            .wage_allowances()
+            .iter()
+            .map(|record| record.used_payouts)
+            .sum::<u32>()
+    };
+    assert_eq!(paid(&refusing), 0);
+
+    let deferring = OverLimit::Defer {
+        max_owed: q(1_000_000),
+        due_after_ticks: 8,
+        interest: None,
+    };
+    let mut owing = bounded(&f, bound(0, 0, 0, deferring), vec![]);
+    owing.step_n(24).unwrap();
+    assert_eq!(paid(&owing), 0);
+    let declared = of_kind(&owing, "regime_deferral");
+    assert_eq!(declared.len(), 1);
+    assert_eq!(declared[0].inputs["action"], "declared");
+    assert_eq!(declared[0].inputs["reason"], "work_bound");
+    assert!(
+        wage_debt(&owing, f.market) > 0,
+        "work over the limit is owed"
+    );
+}
+
+#[test]
+fn a_deferring_bound_stops_at_its_debt_ceiling() {
+    let f = fixture();
+    let deferring = OverLimit::Defer {
+        max_owed: q(2_000),
+        due_after_ticks: 8,
+        interest: None,
+    };
+    let mut runtime = bounded(&f, bound(0, 0, 0, deferring), vec![]);
+    runtime.step_n(40).unwrap();
+    let withdrawn = of_kind(&runtime, "regime_deferral")
+        .into_iter()
+        .find(|event| event.inputs["action"] == "withdrawn")
+        .expect("the ceiling ends the deferral");
+    assert_eq!(withdrawn.inputs["reason"], "debt_ceiling");
+    let owed = wage_debt(&runtime, f.market);
+    runtime.step_n(12).unwrap();
+    assert_eq!(
+        wage_debt(&runtime, f.market),
+        owed,
+        "no new debt past the ceiling"
+    );
+}
+
+#[test]
+fn an_unsound_work_bound_is_refused() {
+    let f = fixture();
+    let refuse = |bound: WorkBound, measures: Vec<Measure>| {
+        let mut scenario = f.scenario.clone();
+        let mut market = employer("market", f.market, 2_000, measures);
+        market.work_bound = Some(bound);
+        scenario.config.regime = Some(regime(vec![market]));
+        assert!(matches!(
+            Runtime::new(scenario),
+            Err(RuntimeError::InvalidConfig)
+        ));
+    };
+    refuse(bound(10_001, 0, 0, OverLimit::Refuse), vec![]);
+    let no_ceiling = OverLimit::Defer {
+        max_owed: Quantity::ZERO,
+        due_after_ticks: 8,
+        interest: None,
+    };
+    refuse(bound(1, 0, 0, no_ceiling), vec![]);
+    // One source of deferral per employer.
+    let deferring = OverLimit::Defer {
+        max_owed: q(1_000),
+        due_after_ticks: 8,
+        interest: None,
+    };
+    refuse(bound(1, 0, 0, deferring), vec![defer(1_000)]);
+    // Without a bound an employer still needs a measure.
+    let mut scenario = f.scenario.clone();
+    scenario.config.regime = Some(regime(vec![employer("market", f.market, 2_000, vec![])]));
+    assert!(matches!(
+        Runtime::new(scenario),
+        Err(RuntimeError::InvalidConfig)
+    ));
+}
+
+#[test]
+fn a_bounded_run_replays_to_the_same_state() {
+    let f = fixture();
+    let mut runtime = bounded(&f, bound(1, 500, 0, OverLimit::Refuse), vec![defer(3_000)]);
+    runtime.step_n(24).unwrap();
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+}
+
+/// Found by the 1,000-tick runs: an employer holding less than its floor
+/// draws nothing; the run does not stop.
+#[test]
+fn an_employer_below_its_reserve_floor_draws_nothing() {
+    let f = fixture();
+    let held = f
+        .scenario
+        .world
+        .economy()
+        .try_available(f.market, CREDITS)
+        .unwrap()
+        .scaled();
+    let mut runtime = bounded(&f, bound(50, 3_000, held * 2, OverLimit::Refuse), vec![]);
+    runtime.step_n(8).unwrap();
+    for event in of_kind(&runtime, "regime_allowance") {
+        assert_eq!(event.inputs["reserve_draw"], json!(0));
+        assert_eq!(event.inputs["amount"], event.inputs["revenue"]);
+    }
+    assert_eq!(of_kind(&runtime, "regime_allowance").len(), 2);
+}
+
+fn revise(runtime: &mut Runtime, id: &str, revision: u64, config: RegimeConfig) {
+    let command = Command::new(id, runtime, CommandPayload::SetRegime { revision, config });
+    runtime.enqueue(command).unwrap();
+}
+
+fn status(runtime: &Runtime, id: &str) -> CommandStatus {
+    runtime
+        .input_log()
+        .iter()
+        .find(|record| record.command.command_id == id)
+        .unwrap()
+        .outcome
+        .status
+}
+
+/// The regime table is revisable only by an audited, replayable command; the
+/// revised table governs from the employer's next turn.
+#[test]
+fn a_regime_revision_is_audited_and_governs_the_next_turn() {
+    let f = fixture();
+    let mut runtime = bounded(&f, bound(2, 0, 0, OverLimit::Refuse), vec![]);
+    runtime.step_n(5).unwrap();
+    assert_eq!(runtime.regime_revision(), 0);
+    let unrevised: serde_json::Value = serde_json::from_str(&runtime.save_json().unwrap()).unwrap();
+    assert!(unrevised["canonical"].get("regime_revision").is_none());
+    assert_eq!(
+        of_kind(&runtime, "regime_allowance").last().unwrap().inputs["positions"],
+        json!(2)
+    );
+
+    let mut revised = runtime.config().regime.clone().unwrap();
+    revised.employers[0].work_bound = Some(bound(1, 750, 0, OverLimit::Refuse));
+    revised.employers[0].payroll_per_period = q(3_000);
+    revise(&mut runtime, "one-position", 1, revised.clone());
+    runtime.step().unwrap();
+    assert_eq!(status(&runtime, "one-position"), CommandStatus::Applied);
+    assert_eq!(runtime.regime_revision(), 1);
+    assert_eq!(runtime.config().regime.as_ref(), Some(&revised));
+    let applied = runtime
+        .events()
+        .iter()
+        .find(|event| event.kind == "command_applied" && event.inputs["result"]["revision"] == 1)
+        .expect("the revision is an audited event");
+    let result = &applied.inputs["result"];
+    assert_eq!(
+        result["before"]["employers"][0]["work_bound"]["positions"],
+        2
+    );
+    assert_eq!(
+        result["after"]["employers"][0]["work_bound"]["positions"],
+        1
+    );
+    assert!(applied.effects.iter().any(|change| {
+        change.path == "/runtime/config/regime/employers/0/work_bound/positions"
+    }));
+
+    let applied_id = applied.id;
+    runtime.step_n(4).unwrap();
+    let turn = of_kind(&runtime, "regime_allowance");
+    assert_eq!(turn.last().unwrap().inputs["positions"], json!(1));
+    assert!(turn.last().unwrap().id > applied_id);
+
+    let save: serde_json::Value = serde_json::from_str(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(save["canonical"]["regime_revision"], 1);
+    let mut restored = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    runtime.step_n(4).unwrap();
+    restored.step_n(4).unwrap();
+    assert_eq!(
+        restored.state_hash().unwrap(),
+        runtime.state_hash().unwrap()
+    );
+}
+
+#[test]
+fn invalid_regime_revisions_are_rejected_without_change() {
+    let f = fixture();
+    let mut runtime = bounded(&f, bound(2, 0, 0, OverLimit::Refuse), vec![]);
+    runtime.step_n(4).unwrap();
+    let current = runtime.config().regime.clone().unwrap();
+    let edit = |change: &dyn Fn(&mut RegimeConfig)| {
+        let mut config = current.clone();
+        change(&mut config);
+        config
+    };
+    let cases: Vec<(&str, u64, RegimeConfig)> = vec![
+        ("skipped revision", 2, current.clone()),
+        ("stale revision", 0, current.clone()),
+        ("invalid period", 1, edit(&|c| c.period_ticks = 0)),
+        (
+            "invalid bound",
+            1,
+            edit(&|c| c.employers[0].work_bound = Some(bound(10_001, 0, 0, OverLimit::Refuse))),
+        ),
+        (
+            "an employer cannot be removed",
+            1,
+            edit(&|c| c.employers.clear()),
+        ),
+        (
+            "an employer cannot be renamed",
+            1,
+            edit(&|c| c.employers[0].id = "other".into()),
+        ),
+        (
+            "the employer account is fixed",
+            1,
+            edit(&|c| c.employers[0].account = f.court),
+        ),
+        (
+            "an employer cannot be added",
+            1,
+            edit(&|c| {
+                c.employers
+                    .push(employer("court", f.court, 2_000, vec![defer(1_000)]))
+            }),
+        ),
+    ];
+    for (index, (name, revision, config)) in cases.into_iter().enumerate() {
+        let id = format!("bad-{index}");
+        revise(&mut runtime, &id, revision, config);
+        runtime.step().unwrap();
+        assert_eq!(status(&runtime, &id), CommandStatus::Rejected, "{name}");
+        assert_eq!(runtime.config().regime.as_ref(), Some(&current), "{name}");
+        assert_eq!(runtime.regime_revision(), 0, "{name}");
+    }
+
+    // A run that declared no regime cannot gain one by revision.
+    let mut plain = Runtime::new(f.scenario.clone()).unwrap();
+    revise(&mut plain, "late", 1, current.clone());
+    plain.step().unwrap();
+    assert_eq!(status(&plain, "late"), CommandStatus::Rejected);
+    assert!(plain.config().regime.is_none());
 }

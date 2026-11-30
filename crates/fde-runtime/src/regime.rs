@@ -15,8 +15,8 @@ use fde_core::{
     economy::{AccountId, AccountOwner},
     world::{
         InterestRule, IssuerChannel, IssuerCommand, IssuerInput, ObligationCommand, ObligationId,
-        ObligationInput, ObligationKind, ObligationOutcome, ObligationStatus, WageDeferral,
-        WageDeferralInput, World, WorldError,
+        ObligationInput, ObligationKind, ObligationOutcome, ObligationStatus, WageAllowance,
+        WageAllowanceInput, WageDeferral, WageDeferralInput, World, WorldError,
     },
 };
 use fde_types::{PersonId, Quantity, ResourceId, Tick};
@@ -33,6 +33,7 @@ pub const MAX_REGIME_PERIOD: u64 = 64;
 pub const MAX_REGIME_EMPLOYERS: usize = 16;
 pub const MAX_REGIME_MEASURES: usize = 8;
 pub const MAX_REGIME_DUE_TICKS: u64 = 10_000;
+pub const MAX_REGIME_POSITIONS: u32 = 10_000;
 /// Wage debts one employer pays per period.
 pub const MAX_REGIME_REPAYMENTS: usize = 16;
 pub(crate) const REGIME_RULE: &str = "runtime.regime.v1";
@@ -63,6 +64,61 @@ pub struct Employer {
     pub leader: Option<PersonId>,
     /// Tried in order while in distress; the first that applies ends the turn.
     pub measures: Vec<Measure>,
+    /// How much work the employer buys per period. Omitted while unbounded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_bound: Option<WorkBound>,
+}
+
+/// Each period the employer commits to at most `positions` wages, totalling
+/// at most what people paid it in the previous period plus a draw of up to
+/// `reserve_draw_per_period` from what it holds above `reserve_floor`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkBound {
+    pub positions: u32,
+    pub reserve_draw_per_period: Quantity,
+    pub reserve_floor: Quantity,
+    pub over_limit: OverLimit,
+}
+
+/// What happens to work beyond the bound.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum OverLimit {
+    /// No vacancy until the next period.
+    Refuse,
+    /// The work is done and the wage is owed, while the employer's open wage
+    /// debt is below `max_owed`.
+    Defer {
+        max_owed: Quantity,
+        due_after_ticks: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        interest: Option<InterestRule>,
+    },
+}
+
+impl WorkBound {
+    fn is_valid(&self) -> bool {
+        self.positions <= MAX_REGIME_POSITIONS
+            && self.reserve_draw_per_period >= Quantity::ZERO
+            && self.reserve_floor >= Quantity::ZERO
+            && match self.over_limit {
+                OverLimit::Refuse => true,
+                OverLimit::Defer {
+                    max_owed,
+                    due_after_ticks,
+                    interest,
+                } => {
+                    max_owed > Quantity::ZERO
+                        && due_after_ticks <= MAX_REGIME_DUE_TICKS
+                        && interest_ok(interest)
+                }
+            }
+    }
+
+    fn defers(&self) -> bool {
+        matches!(self.over_limit, OverLimit::Defer { .. })
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -159,6 +215,8 @@ impl LeaderGate {
 /// Canonical regime journal: what each employer has been rescued with so far.
 /// Omitted from saves and hashes while empty.
 pub(crate) type RegimeState = BTreeMap<String, Quantity>;
+/// Per bounded employer, the last ledger row its revenue was counted through.
+pub(crate) type RegimeMarks = BTreeMap<String, u64>;
 
 fn valid_id(id: &str) -> bool {
     (1..=32).contains(&id.len())
@@ -187,7 +245,17 @@ impl Employer {
             && self
                 .leader
                 .is_none_or(|id| world.people().contains_key(&id))
-            && (1..=MAX_REGIME_MEASURES).contains(&self.measures.len())
+            && self.measures.len() <= MAX_REGIME_MEASURES
+            && (self.work_bound.is_some() || !self.measures.is_empty())
+            && self.work_bound.is_none_or(|bound| {
+                bound.is_valid()
+                    // One source of wage deferral per employer.
+                    && !(bound.defers()
+                        && self
+                            .measures
+                            .iter()
+                            .any(|measure| matches!(measure, Measure::DeferWages { .. })))
+            })
             && self.measures.iter().all(|measure| {
                 measure.gate().is_none_or(|gate| gate.is_valid())
                     && match measure {
@@ -225,6 +293,32 @@ impl Employer {
                     }
             })
     }
+}
+
+/// Check a revised table against the declared one. What was rescued, the
+/// revenue marks and standing deferrals carry over; the phase reconciles
+/// them with the revised table at each employer's next turn.
+pub(crate) fn revise(
+    c: &Canonical,
+    world: &World,
+    revised: &RegimeConfig,
+) -> Result<(), RuntimeError> {
+    let current = c
+        .config
+        .regime
+        .as_ref()
+        .ok_or(RuntimeError::InvalidCommand)?;
+    let identity = |employer: &Employer| (employer.id.clone(), employer.account, employer.resource);
+    if !revised.is_valid(world)
+        || !revised
+            .employers
+            .iter()
+            .map(identity)
+            .eq(current.employers.iter().map(identity))
+    {
+        return Err(RuntimeError::InvalidCommand);
+    }
+    Ok(())
 }
 
 impl RegimeConfig {
@@ -406,8 +500,12 @@ pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
                 "owed": owed,
             }),
         };
+        let bound_defers = employer.work_bound.is_some_and(|bound| bound.defers());
+        if let Some(bound) = employer.work_bound {
+            apply_bound(c, &turn, bound, available, owed, deferring)?;
+        }
         if available >= employer.payroll_per_period {
-            if deferring.is_some() {
+            if deferring.is_some() && !bound_defers {
                 turn.withdraw(c, "recovered", owed)?;
             }
             repay(c, &turn, &debts, available)?;
@@ -561,7 +659,7 @@ pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
             continue;
         }
         // No measure stands behind a deferral any more: it ends.
-        if active_deferral(&c.world, employer.account).is_some() {
+        if !bound_defers && active_deferral(&c.world, employer.account).is_some() {
             let reason = if skipped
                 .iter()
                 .any(|entry| entry["reason"] == "debt_ceiling")
@@ -584,6 +682,137 @@ pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
         )?;
     }
     Ok(config.employers.len() as u64)
+}
+
+/// Declare the period's wage allowance and keep the bound's standing deferral.
+fn apply_bound(
+    c: &mut Canonical,
+    turn: &Turn<'_>,
+    bound: WorkBound,
+    available: Quantity,
+    owed: Quantity,
+    deferring: Option<WageDeferral>,
+) -> Result<(), RuntimeError> {
+    let employer = turn.employer;
+    // Revenue: what people paid into the account since the last turn.
+    let mark = c.regime_marks.get(&employer.id).copied().unwrap_or(0);
+    let economy = c.world.economy();
+    let ledger = &economy.ledger;
+    let in_order = ledger.windows(2).all(|pair| pair[0].id < pair[1].id);
+    let start = if in_order {
+        ledger.partition_point(|row| row.id.0 <= mark)
+    } else {
+        0
+    };
+    let mut revenue = Quantity::ZERO;
+    let mut seen = mark;
+    for row in &ledger[start..] {
+        if row.id.0 <= mark {
+            continue;
+        }
+        seen = seen.max(row.id.0);
+        let from_person = row.from.is_some_and(|from| {
+            economy
+                .accounts
+                .get(&from)
+                .is_some_and(|account| matches!(account.owner, AccountOwner::Person(_)))
+        });
+        if row.to == Some(employer.account) && row.resource == employer.resource && from_person {
+            revenue = add(revenue, row.quantity)?;
+        }
+    }
+    // Below the floor nothing is drawn; a quantity cannot go negative.
+    let draw = if available > bound.reserve_floor {
+        available
+            .checked_sub(bound.reserve_floor)
+            .ok_or(RuntimeError::Overflow)?
+            .min(bound.reserve_draw_per_period)
+    } else {
+        Quantity::ZERO
+    };
+    let amount = add(revenue, draw)?;
+    let declared = c.world.set_wage_allowance(WageAllowanceInput {
+        input_id: turn.input_id("allowance"),
+        observed_at: turn.tick,
+        source: SOURCE.into(),
+        proof: REGIME_RULE.into(),
+        by: turn.by,
+        account: employer.account,
+        resource: employer.resource,
+        terms: Some(WageAllowance {
+            amount,
+            payouts: bound.positions,
+        }),
+    });
+    match declared {
+        Ok(_) => {
+            c.regime_marks.insert(employer.id.clone(), seen);
+            turn.event(
+                c,
+                "regime_allowance",
+                json!({
+                    "revenue": revenue,
+                    "reserve_draw": draw,
+                    "reserve_floor": bound.reserve_floor,
+                    "amount": amount,
+                    "positions": bound.positions,
+                    "ledger_mark": seen,
+                }),
+                ReasonCode::Applied,
+                format!("Employer {} sets its wage allowance", employer.id),
+            )?;
+        }
+        Err(error) if is_fatal_scheduled(&error) => return Err(RuntimeError::World(error)),
+        Err(error) => turn.event(
+            c,
+            "regime_blocked",
+            json!({"blocked": "allowance_refused", "error": format!("{error:?}")}),
+            ReasonCode::DomainRejected,
+            format!("Employer {} could not set its wage allowance", employer.id),
+        )?,
+    }
+    // Work over the limit is owed while the debt is under the ceiling.
+    let OverLimit::Defer {
+        max_owed,
+        due_after_ticks,
+        interest,
+    } = bound.over_limit
+    else {
+        return Ok(());
+    };
+    let wanted = (owed < max_owed).then_some(WageDeferral {
+        due_after_ticks,
+        interest,
+    });
+    if wanted == deferring {
+        return Ok(());
+    }
+    match wanted {
+        None => turn.withdraw(c, "debt_ceiling", owed),
+        Some(terms) => match turn.set_deferral(c, "defer", Some(terms)) {
+            Ok(()) => turn.event(
+                c,
+                "regime_deferral",
+                json!({
+                    "action": "declared",
+                    "reason": "work_bound",
+                    "max_owed": max_owed,
+                    "due_after_ticks": due_after_ticks,
+                    "interest": interest,
+                }),
+                ReasonCode::Applied,
+                format!("Employer {} owes the work beyond its bound", employer.id),
+            ),
+            Err(error) if is_fatal_scheduled(&error) => Err(RuntimeError::World(error)),
+            Err(error) => turn.event(
+                c,
+                "regime_blocked",
+                json!({"blocked": "deferral_refused", "error": format!("{error:?}")}),
+                ReasonCode::DomainRejected,
+                format!("Employer {} could not defer wages", employer.id),
+            ),
+        },
+    }
 }
 
 /// Pay open wage debts, oldest first, with what is held above the payroll need.

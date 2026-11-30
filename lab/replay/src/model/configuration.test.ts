@@ -386,3 +386,45 @@ describe('large quantities', () => {
     expect(draft.changed).toEqual([])
   })
 })
+
+describe('regime revision', () => {
+  // Slice 20: the regime table is a fourth section, revised by set_regime.
+  const table = {
+    version: 1,
+    period_ticks: 4,
+    employers: [{
+      id: 'market', account: 2, resource: 1, payroll_per_period: 4_000,
+      measures: [],
+      work_bound: { positions: 8, reserve_draw_per_period: 2_000, reserve_floor: 64_000, over_limit: { kind: 'refuse' } },
+    }],
+  }
+  const view: ConfigurationSection = {
+    id: 'regime', command: 'set_regime', body: 'config', revision: 2, declared: true,
+    parameters: [{
+      pointer: '/employers/0/work_bound/positions', group: 'employer market', type: 'integer',
+      unit: 'paid jobs per period', min: 0, max: 10_000, value: 8, default: 8,
+    }],
+    rules: [],
+  }
+  const value = { ...configuration(), regime: { revision: 2, config: table } } as unknown as LiveConfiguration
+
+  it('reads the live table from the snapshot', () => {
+    expect(sectionConfiguration(value, view)).toEqual(table)
+  })
+
+  it('builds the next regime revision with identities copied unchanged', () => {
+    const draft = readConfigurationDraft(view, {
+      ...initialDraftTexts(view), '/employers/0/work_bound/positions': '3',
+    })
+    const result = revisionPayload(view, sectionConfiguration(value, view), draft)
+    expect(result.ok).toBe(true)
+    if (!result.ok) throw new Error(result.error)
+    expect(result.payload.kind).toBe('set_regime')
+    expect(result.payload.revision).toBe(3)
+    const config = (result.payload as { config: any }).config
+    expect(config.employers[0].work_bound.positions).toBe(3)
+    expect(config.employers[0].work_bound.over_limit).toEqual({ kind: 'refuse' })
+    expect(config.employers[0].account).toBe(2)
+    expect(config.employers[0].id).toBe('market')
+  })
+})

@@ -580,6 +580,21 @@ describe('typed Stage 2 scenario configuration', () => {
     expect(Object.hasOwn(parsed.snapshot.scenario, 'configuration')).toBe(false)
   })
 
+  it('reads the optional regime table and refuses a malformed one', () => {
+    const table = { version: 1, period_ticks: 4, employers: [] }
+    const parsed = parseLiveSnapshot(withConfiguration({
+      ...liveConfigurationFixture(), regime: { revision: 1, config: table },
+    }))
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) throw new Error(parsed.error)
+    expect(parsed.snapshot.scenario.configuration?.regime).toEqual({ revision: 1, config: table })
+    // A server that predates the regime member still loads.
+    const older = parseLiveSnapshot(withConfiguration(liveConfigurationFixture()))
+    expect(older.ok).toBe(true)
+    for (const regime of [{ revision: -1, config: null }, { revision: 0 }, { revision: 0, config: [] }, 3])
+      expect(parseLiveSnapshot(withConfiguration({ ...liveConfigurationFixture(), regime })).ok).toBe(false)
+  })
+
   it('parses the live configurations and the metadata that describes them', () => {
     const raw = liveConfigurationFixture()
     const parsed = parseLiveSnapshot(withConfiguration(raw))

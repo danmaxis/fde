@@ -232,7 +232,15 @@ async fn the_snapshot_describes_the_revisable_configuration() {
     let configuration = client.snapshot["scenario"]["configuration"].clone();
     let sections = configuration["metadata"]["sections"].as_array().unwrap();
     let ids: Vec<_> = sections.iter().map(|s| s["id"].as_str().unwrap()).collect();
-    assert_eq!(ids, ["travel", "planner", "prices"]);
+    assert_eq!(ids, ["travel", "planner", "prices", "regime"]);
+    assert_eq!(
+        sections[3]["declared"], false,
+        "this kind declares no regime"
+    );
+    assert_eq!(
+        configuration["regime"],
+        json!({"revision": 0, "config": null})
+    );
     let prices = &sections[2];
     assert_eq!(
         (&prices["command"], &prices["body"], &prices["declared"]),
@@ -1376,4 +1384,68 @@ async fn invalid_kind_resets_are_typed_rejections_without_mutation() {
     assert_eq!(error["error"]["code"], "LAB_MAP_MISMATCH");
     imported.refresh().await;
     assert_eq!(imported.snapshot, before);
+}
+
+/// Slice 20: the regime table is shown in the snapshot and revised over HTTP
+/// with a body built from the metadata alone.
+#[tokio::test]
+async fn a_regime_revision_applies_over_http() {
+    let mut client = Client::spatial_fde15(8).await;
+    client
+        .post(
+            "reset",
+            "circulation",
+            json!({"seed": 1517, "population": 8, "kind": "daily_life_circulation_resolute"}),
+        )
+        .await;
+    let configuration = client.snapshot["scenario"]["configuration"].clone();
+    let regime = &configuration["metadata"]["sections"][3];
+    assert_eq!(
+        (
+            &regime["id"],
+            &regime["command"],
+            &regime["body"],
+            &regime["declared"]
+        ),
+        (
+            &json!("regime"),
+            &json!("set_regime"),
+            &json!("config"),
+            &json!(true)
+        )
+    );
+    assert_eq!(configuration["regime"]["revision"], 0);
+    for parameter in regime["parameters"].as_array().unwrap() {
+        let pointer = parameter["pointer"].as_str().unwrap();
+        assert_eq!(
+            configuration["regime"]["config"].pointer(pointer),
+            Some(&parameter["value"]),
+            "{pointer}"
+        );
+    }
+    let mut config = configuration["regime"]["config"].clone();
+    assert_eq!(config["employers"][2]["id"], "market");
+    config["employers"][2]["work_bound"]["positions"] = json!(3);
+    let revise = json!({"payload": {
+        "kind": regime["command"],
+        "revision": regime["revision"].as_u64().unwrap() + 1,
+        regime["body"].as_str().unwrap(): config,
+    }});
+    client.post("command", "regime-1", revise.clone()).await;
+    client.step(1).await;
+    assert_eq!(client.events("command_applied").len(), 1);
+    let regime = &client.snapshot["scenario"]["configuration"]["regime"];
+    assert_eq!(regime["revision"], 1);
+    assert_eq!(
+        regime["config"]["employers"][2]["work_bound"]["positions"],
+        3
+    );
+    assert_eq!(
+        client.snapshot["scenario"]["configuration"]["metadata"]["sections"][3]["revision"],
+        1
+    );
+    // A stale revision is an audited rejection decided by the runtime.
+    client.post("command", "regime-1-again", revise).await;
+    client.step(1).await;
+    assert_eq!(client.events("command_rejected").len(), 1);
 }

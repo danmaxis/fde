@@ -184,12 +184,12 @@ impl TickBudget {
             let at = if i.planner_lanes > 0 { 3 } else { 2 };
             phases.insert(at, phase("prices", markets, markets));
         }
-        // Pipeline v2 regime, after prices: per employer at most one deferral
-        // change and one of rescue, repayment or blocked.
+        // Pipeline v2 regime, after prices: per employer at most one allowance,
+        // one deferral change and one of rescue, repayment or blocked.
         if i.regime_employers > 0 {
             let employers = n(i.regime_employers)?;
             let at = 2 + usize::from(i.planner_lanes > 0) + usize::from(i.price_markets > 0);
-            phases.insert(at, phase("regime", mul(2, employers)?, employers));
+            phases.insert(at, phase("regime", mul(3, employers)?, employers));
         }
         let sum = |pick: fn(&PhaseBound) -> u64| {
             phases.iter().try_fold(0_u64, |acc, p| add(acc, pick(p)))

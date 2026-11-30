@@ -120,7 +120,7 @@ export interface StartTravelPayload { readonly kind: 'start_travel'; readonly ac
 export interface ContractPayload { readonly kind: 'contract'; readonly input: ContractInputRecord }
 
 /** The audited configuration revisions; the runtime applies or rejects them later. */
-export const CONFIGURATION_COMMAND_KINDS = ['set_travel_policy', 'set_planner', 'set_prices'] as const
+export const CONFIGURATION_COMMAND_KINDS = ['set_travel_policy', 'set_planner', 'set_prices', 'set_regime'] as const
 export type ConfigurationCommandKind = typeof CONFIGURATION_COMMAND_KINDS[number]
 export const isConfigurationCommandKind = (value: unknown): value is ConfigurationCommandKind =>
   typeof value === 'string' && (CONFIGURATION_COMMAND_KINDS as readonly string[]).includes(value)
@@ -139,7 +139,13 @@ export interface SetPricesPayload {
   readonly revision: number
   readonly config: Readonly<Record<string, unknown>>
 }
-export type ConfigurationRevisionPayload = SetTravelPolicyPayload | SetPlannerPayload | SetPricesPayload
+export interface SetRegimePayload {
+  readonly kind: 'set_regime'
+  readonly revision: number
+  readonly config: Readonly<Record<string, unknown>>
+}
+export type ConfigurationRevisionPayload =
+  | SetTravelPolicyPayload | SetPlannerPayload | SetPricesPayload | SetRegimePayload
 
 export type HostPayload =
   | InjectPayload | StatusPayload | JusticePayload | RoutePayload | StartTravelPayload | ContractPayload
@@ -309,6 +315,7 @@ const CONFIGURATION_MEMBERS: Record<ConfigurationCommandKind, string> = {
   set_travel_policy: 'policy',
   set_planner: 'config',
   set_prices: 'config',
+  set_regime: 'config',
 }
 
 /**
@@ -405,6 +412,7 @@ export function summarizeHostPayload(payload: HostPayload): string {
   if (payload.kind === 'set_travel_policy') return `travel policy revision ${payload.revision}`
   if (payload.kind === 'set_planner') return `planner revision ${payload.revision}`
   if (payload.kind === 'set_prices') return `prices revision ${payload.revision}`
+  if (payload.kind === 'set_regime') return `regime revision ${payload.revision}`
   const command = isRecord(payload.input.command) ? String(payload.input.command.kind) : 'input'
   return `justice ${command} (${String(payload.input.input_id ?? 'unnamed')})`
 }

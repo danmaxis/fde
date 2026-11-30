@@ -1309,3 +1309,49 @@ and `crates/fde-server`. Not yet reviewed or merged.
 - **Known limit:** validation re-derives usage only for the allowance in force; a
   superseded record's figures are replayed by the runtime's input log, not by the
   World alone.
+
+## Slice 20b — work bound and regime revision (coordinator, 2026-11-30)
+
+- **Contract:** `Employer.work_bound: Option<WorkBound { positions,
+  reserve_draw_per_period, reserve_floor, over_limit: refuse | defer { max_owed,
+  due_after_ticks, interest } }>`. Each period the regime phase declares the employer's
+  wage allowance: `positions` payouts totalling what people paid into its account since
+  its last turn plus a draw, capped per period, from what it holds above the floor.
+  A deferring bound keeps a wage deferral declared while the open wage debt is under
+  `max_owed`. Event `regime_allowance`; canonical `regime_marks` (ledger row counted
+  through), omitted while empty. An employer has one source of deferral.
+- **Revision:** `CommandPayload::SetRegime { revision, config }`, `regime_revision`
+  (omitted while zero), fourth configuration section `regime` / `set_regime`, admitted
+  by the server and shown in the snapshot as `configuration.regime`; the form's command
+  model accepts it. Employers keep id, account and resource.
+- **Scenarios:** the two circulation kinds declare a bound per employer: one position
+  per resident, draw 0.25 credit per resident above sixteen payrolls; flexible defers
+  over the limit (and has no deferral measure), resolute refuses.
+- **RED:** unresolved `OverLimit`/`WorkBound`/`work_bound`; scenario test "a declared
+  work bound"; `SetRegime`/`regime_revision` missing; metadata tests `None` section;
+  server snapshot `Null`; three UI tests. The first two 1,000-tick runs stopped with
+  `Overflow` at ticks 196 and 580: the draw subtracted the floor from a smaller holding.
+  Test `an_employer_below_its_reserve_floor_draws_nothing` reproduced it, then fixed.
+- **GREEN:** `regime_phase` 17, `regime_scenarios` 7, `configuration_metadata` 6,
+  server `host_controls` 23, UI 887 passed; `bash scripts/verify.sh` exit 0 with 2,731
+  passed, 0 failed, 12 ignored.
+- **Test changed, not weakened:** CLI `the_regime_kinds_declare_their_table_and_replay`
+  expected the circulation-flexible market to list `defer_wages`; it now asserts the
+  bound's `over_limit` per kind and that the regional kinds have no bound. The
+  regional-vs-circulation config comparison now excludes the regime table and a new test
+  pins the bound.
+- **Rule-breaking check:** all eight bound rules and five of six revision rules caught.
+  Survivor: the hash field `regime_revision` (the revised table is hashed too, and load
+  replays the counter).
+- **Measured (1,000 ticks, seed 1517, population 30; archived
+  `2026-11-30-daily-life-circulation-bound-{flexible,resolute}-1000-characterization.json`):**
+  flexible: 2,204 wage debts, 2,162 settled, 2,295 credits repaid (before the bound: 0
+  repaid), 42 open, wallets 2,214 of 3,316 and still rising, work per 100 ticks 898 →
+  267. Resolute: no debt, nothing issued (the rescue never applies), wallets level at
+  about 1,070 from tick 600, work per 100 ticks 542 → 149.
+- **Reading:** debts now recover and under refusal the money split stabilises, so the
+  drain into wallets is bounded. Work still contracts through the run: wages follow
+  sales and sales follow wages. Not yet a recovery to a steady level of activity.
+- **Known gaps:** signed leader-gate values are not listed as form parameters; measure
+  and over-limit kinds are revisable by command but not from the form; the form was not
+  exercised in a browser; revenue counts only payments from persons.

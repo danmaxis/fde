@@ -707,7 +707,23 @@ fn the_regime_kinds_declare_their_table_and_replay() {
             .iter()
             .map(|m| m["kind"].as_str().unwrap())
             .collect();
-        assert_eq!(kinds, measures);
+        // Slice 20: the circulation kinds bound the work an employer buys,
+        // and the flexible one defers through that bound, not a measure.
+        let over_limit = &market["work_bound"]["over_limit"]["kind"];
+        match kind {
+            "daily_life_circulation_flexible" => {
+                assert!(kinds.is_empty(), "{kinds:?}");
+                assert_eq!(over_limit, "defer");
+            }
+            "daily_life_circulation_resolute" => {
+                assert_eq!(kinds, measures);
+                assert_eq!(over_limit, "refuse");
+            }
+            _ => {
+                assert_eq!(kinds, measures);
+                assert!(market.get("work_bound").is_none());
+            }
+        }
         assert_eq!(
             save["scenario"]["world"].get("issuer_journal").is_some(),
             issuer

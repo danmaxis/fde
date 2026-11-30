@@ -118,6 +118,8 @@ export interface LiveConfiguration {
     readonly config: JsonRecord | null
     readonly multipliers: Readonly<Record<string, number>>
   }
+  /** Absent from servers that predate the regime table. */
+  readonly regime?: { readonly revision: number, readonly config: JsonRecord | null }
   readonly metadata: ConfigurationMetadata
 }
 
@@ -301,6 +303,7 @@ function isLiveConfiguration(value: unknown): value is LiveConfiguration {
   if (!isRevisionedConfiguration(value.planner, 'config')) return false
   if (!isRevisionedConfiguration(value.prices, 'config')) return false
   if (!isRecord(value.prices) || !isMultiplierMap(value.prices.multipliers)) return false
+  if (value.regime !== undefined && !isRevisionedConfiguration(value.regime, 'config')) return false
   return isConfigurationMetadata(value.metadata)
 }
 

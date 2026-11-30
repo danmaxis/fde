@@ -1,5 +1,5 @@
 //! Read-only descriptor of the revisable Stage 2 configuration (travel
-//! policy, organization planner, regional prices), so a client can build an
+//! policy, organization planner, regional prices, regime table), so a client can build an
 //! audited revision without hard-coding a range.
 //!
 //! Only revisable scalars are listed; identities (accounts, resources,
@@ -13,7 +13,7 @@ use serde_json::Value;
 use crate::{
     BASE_MULTIPLIER, MAX_BAND_PERIODS, MAX_DESTINATION_COOLDOWN, MAX_PLANNER_COOLDOWN,
     MAX_PLANNER_COVER_PERIODS, MAX_PLANNER_ORDERS, MAX_PLANNER_PERIOD, MAX_PRICE_MULTIPLIER,
-    MAX_PRICE_PERIOD, Runtime,
+    MAX_PRICE_PERIOD, MAX_REGIME_DUE_TICKS, MAX_REGIME_PERIOD, MAX_REGIME_POSITIONS, Runtime,
 };
 
 pub const CONFIGURATION_METADATA_VERSION: u32 = 1;
@@ -229,6 +229,58 @@ fn prices(b: &mut Builder) {
     }
 }
 
+/// Debt terms shared by a deferring measure and a deferring work bound.
+fn debt_terms(b: &mut Builder, at: &str, group: &str) {
+    b.quantity(&format!("{at}/max_owed"), group, 1);
+    b.integer(
+        &format!("{at}/due_after_ticks"),
+        group,
+        "ticks",
+        0,
+        MAX_REGIME_DUE_TICKS,
+    );
+    b.integer(
+        &format!("{at}/interest/rate_ppm"),
+        group,
+        "parts per million",
+        1,
+        1_000_000,
+    );
+    b.add(
+        &format!("{at}/interest/period_ticks"),
+        group,
+        ConfigurationKind::Integer,
+        "ticks",
+        (Some(1), None),
+    );
+}
+
+fn regime(b: &mut Builder) {
+    b.integer("/period_ticks", "cadence", "ticks", 1, MAX_REGIME_PERIOD);
+    for employer in 0..b.len("/employers") {
+        let at = format!("/employers/{employer}");
+        let group = format!("employer {}", b.name(&format!("{at}/id")));
+        b.quantity(&format!("{at}/payroll_per_period"), &group, 1);
+        let bound = format!("{at}/work_bound");
+        b.integer(
+            &format!("{bound}/positions"),
+            &group,
+            "paid jobs per period",
+            0,
+            MAX_REGIME_POSITIONS.into(),
+        );
+        b.quantity(&format!("{bound}/reserve_draw_per_period"), &group, 0);
+        b.quantity(&format!("{bound}/reserve_floor"), &group, 0);
+        debt_terms(b, &format!("{bound}/over_limit"), &group);
+        for measure in 0..b.len(&format!("{at}/measures")) {
+            let at = format!("{at}/measures/{measure}");
+            b.quantity(&format!("{at}/max_per_period"), &group, 1);
+            b.quantity(&format!("{at}/max_total"), &group, 1);
+            debt_terms(b, &at, &group);
+        }
+    }
+}
+
 const TRAVEL_RULES: &[&str] = &[
     "0 < emergency_threshold < urgency_threshold < recovery_target <= 100.",
     "A run that declared no travel policy cannot adopt one.",
@@ -245,6 +297,16 @@ const PRICE_RULES: &[&str] = &[
     "A band's below_periods plus the market's hysteresis_periods must stay below the next band's below_periods.",
     "A market keeps its id, stock account, resource and actions; markets cannot be added or removed.",
     "A revision reprices every market at once, at its current multiplier when the revised bands still declare it and at 100 % otherwise.",
+];
+
+const REGIME_RULES: &[&str] = &[
+    "An employer keeps its id, account and resource; employers cannot be added or removed.",
+    "Each period an employer commits to at most `positions` wages, totalling at most what people paid it in the previous period plus up to reserve_draw_per_period taken from what it holds above reserve_floor.",
+    "A rescue's max_total is at least its max_per_period.",
+    "A leader gate's at_least and at_most lie in -100..=100 with at_least <= at_most; being signed, they are not listed as parameters.",
+    "An employer has one source of wage deferral: a deferring work bound or a deferral measure, not both.",
+    "The kind of a measure and of a bound's over_limit, the issuer and the leader are not listed here; a revision may still change them.",
+    "A revision governs from each employer's next turn; debts already owed keep their terms.",
 ];
 
 /// Describe the revisable Stage 2 configuration of `runtime` as it is now.
@@ -314,6 +376,18 @@ pub fn describe_configuration(runtime: &Runtime) -> ConfigurationMetadata {
                 ),
                 prices,
                 PRICE_RULES,
+            ),
+            section(
+                "regime",
+                "set_regime",
+                "config",
+                runtime.regime_revision(),
+                (
+                    value(serde_json::to_value(&live.regime)),
+                    value(serde_json::to_value(&opening.regime)),
+                ),
+                regime,
+                REGIME_RULES,
             ),
         ],
     }

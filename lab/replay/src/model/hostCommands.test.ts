@@ -295,6 +295,7 @@ describe('audited configuration revisions', () => {
     { kind: 'set_travel_policy', revision: 1, policy: { version: 1, urgency_threshold: 30 } },
     { kind: 'set_planner', revision: 2, config: { version: 1, period_ticks: 4 } },
     { kind: 'set_prices', revision: 3, config: { version: 1, period_ticks: 4 } },
+    { kind: 'set_regime', revision: 4, config: { version: 1, period_ticks: 4, employers: [] } },
   ] as const
 
   it('advertises the planner and regional laboratory kinds', () => {
@@ -312,17 +313,18 @@ describe('audited configuration revisions', () => {
     expect(isLabKind('daily_life_circulation_resolute')).toBe(true)
   })
 
-  it('recognizes only the three configuration commands for the configuration view', () => {
+  it('recognizes only the four configuration commands for the configuration view', () => {
     for (const payload of revisions) expect(isConfigurationCommandKind(payload.kind)).toBe(true)
     for (const kind of ['inject', 'status', 'justice', 'route', 'start_travel', 'contract', 'tuning'])
       expect(isConfigurationCommandKind(kind)).toBe(false)
   })
 
-  it('accepts the three typed payloads and summarizes the requested revision', () => {
+  it('accepts the four typed payloads and summarizes the requested revision', () => {
     for (const payload of revisions) expect(() => validateHostPayload(payload)).not.toThrow()
     expect(summarizeHostPayload(revisions[0])).toBe('travel policy revision 1')
     expect(summarizeHostPayload(revisions[1])).toBe('planner revision 2')
     expect(summarizeHostPayload(revisions[2])).toBe('prices revision 3')
+    expect(summarizeHostPayload(revisions[3])).toBe('regime revision 4')
   })
 
   it.each([
@@ -335,6 +337,8 @@ describe('audited configuration revisions', () => {
     { kind: 'set_travel_policy', revision: 1, policy: [] },
     { kind: 'set_travel_policy', revision: 1, policy: {}, config: {} },
     { kind: 'set_prices', revision: 1, config: {}, policy: {} },
+    { kind: 'set_regime', revision: 1, policy: {} },
+    { kind: 'set_regime', revision: 0, config: {} },
     { kind: 'set_prices', revision: 1, config: { multipliers: { market: -1 } } },
   ])('refuses a malformed revision before any POST: %j', async (payload) => {
     const { client, fetcher } = await ready()

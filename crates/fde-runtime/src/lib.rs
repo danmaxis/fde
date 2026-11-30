@@ -67,8 +67,8 @@ pub use prices::{
 };
 pub use regime::{
     Employer, LeaderGate, LeaderTrait, MAX_REGIME_DUE_TICKS, MAX_REGIME_EMPLOYERS,
-    MAX_REGIME_MEASURES, MAX_REGIME_PERIOD, MAX_REGIME_REPAYMENTS, Measure, REGIME_VERSION,
-    RegimeConfig,
+    MAX_REGIME_MEASURES, MAX_REGIME_PERIOD, MAX_REGIME_POSITIONS, MAX_REGIME_REPAYMENTS, Measure,
+    OverLimit, REGIME_VERSION, RegimeConfig, WorkBound,
 };
 pub use scenario::{LaboratoryKind, LaboratoryOptions, LaboratorySpace, Scenario};
 pub use travel::{MAX_DESTINATION_COOLDOWN, TRAVEL_POLICY_VERSION, TravelPolicy, TravelWallet};
@@ -459,6 +459,15 @@ pub enum CommandPayload {
         revision: u64,
         config: PriceConfig,
     },
+    /// Audited regime revision. Valid only in a run that declared a regime,
+    /// with `revision` exactly one past the current regime revision.
+    /// Employers keep their identity (id, account, resource); the period,
+    /// payrolls, leaders, measures and work bounds are revisable and govern
+    /// from each employer's next turn.
+    SetRegime {
+        revision: u64,
+        config: RegimeConfig,
+    },
     ResumeAction {
         actor: PersonId,
     },
@@ -623,6 +632,9 @@ struct Canonical {
     /// Applied `SetPrices` revisions; omitted while zero.
     #[serde(default, skip_serializing_if = "is_zero")]
     prices_revision: u64,
+    /// Applied `SetRegime` revisions; omitted while zero.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    regime_revision: u64,
     world: World,
     config: RuntimeConfig,
     inputs: Vec<InputRecord>,
@@ -648,6 +660,10 @@ struct Canonical {
     /// Pipeline v2: what each employer has been rescued with so far.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     regime: regime::RegimeState,
+    /// Pipeline v2: per bounded employer, the ledger row its revenue was
+    /// counted through.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    regime_marks: regime::RegimeMarks,
     /// Pipeline v2: what retention has sealed out of `events`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sealed: Option<Sealed>,
@@ -776,6 +792,7 @@ impl Runtime {
                 travel_revision: 0,
                 planner_revision: 0,
                 prices_revision: 0,
+                regime_revision: 0,
                 world: scenario.world.clone(),
                 config: scenario.config.clone(),
                 inputs: vec![],
@@ -788,6 +805,7 @@ impl Runtime {
                 planner: planner::PlannerState::opening(scenario.config.planner.as_ref()),
                 prices: prices::PriceState::new(),
                 regime: regime::RegimeState::new(),
+                regime_marks: regime::RegimeMarks::new(),
                 sealed: None,
                 shipment_causes: BTreeMap::new(),
                 justice_pending: BTreeMap::new(),
@@ -836,6 +854,9 @@ impl Runtime {
     }
     pub fn prices_revision(&self) -> u64 {
         self.canonical.prices_revision
+    }
+    pub fn regime_revision(&self) -> u64 {
+        self.canonical.regime_revision
     }
     /// Each market's current price multiplier in percent; a market at its
     /// base price has no entry.
@@ -2188,6 +2209,7 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
     let mut travel_revision = c.travel_revision;
     let mut planner_revision = c.planner_revision;
     let mut prices_revision = c.prices_revision;
+    let mut regime_revision = c.regime_revision;
     let mut journal = None;
     let mut price_journal = None;
     let mut dispatched = None;
@@ -2298,6 +2320,22 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
                 prices_revision = *revision;
                 serde_json::json!({"revision":revision,"before":before,"after":prices})
             }
+            CommandPayload::SetRegime {
+                revision,
+                config: table,
+            } => {
+                if *revision
+                    != regime_revision
+                        .checked_add(1)
+                        .ok_or(RuntimeError::Overflow)?
+                {
+                    return Err(RuntimeError::InvalidCommand);
+                }
+                regime::revise(c, &world, table)?;
+                let before = config.regime.replace(table.clone());
+                regime_revision = *revision;
+                serde_json::json!({"revision":revision,"before":before,"after":table})
+            }
             CommandPayload::ResumeAction { actor } => {
                 serde_json::to_value(world.resume_action(*actor)?)?
             }
@@ -2367,6 +2405,11 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
                 &serde_json::to_value(&c.config.prices)?,
                 &serde_json::to_value(&config.prices)?,
             ));
+            effects.extend(changes(
+                "/runtime/config/regime",
+                &serde_json::to_value(&c.config.regime)?,
+                &serde_json::to_value(&config.regime)?,
+            ));
             if let Some(journal) = price_journal {
                 effects.extend(changes(
                     "/runtime/prices",
@@ -2398,6 +2441,7 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
             c.travel_revision = travel_revision;
             c.planner_revision = planner_revision;
             c.prices_revision = prices_revision;
+            c.regime_revision = regime_revision;
             (
                 CommandStatus::Applied,
                 ReasonCode::Applied,
@@ -2729,6 +2773,12 @@ fn hash(
     }
     if !canonical.regime.is_empty() {
         field!("regime", &canonical.regime);
+    }
+    if !canonical.regime_marks.is_empty() {
+        field!("regime_marks", &canonical.regime_marks);
+    }
+    if canonical.regime_revision != 0 {
+        field!("regime_revision", canonical.regime_revision);
     }
     field!("scenario", scenario);
     field!("schema_version", canonical.schema_version);

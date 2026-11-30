@@ -344,6 +344,7 @@ impl LabBackend for RuntimeBackend {
                     "travel":{"revision":runtime.travel_revision(),"policy":runtime.config().travel},
                     "planner":{"revision":runtime.planner_revision(),"config":runtime.config().planner},
                     "prices":{"revision":runtime.prices_revision(),"config":runtime.config().prices,"multipliers":runtime.price_multipliers()},
+                    "regime":{"revision":runtime.regime_revision(),"config":runtime.config().regime},
                     // Revisable scalars with their bounds and the command
                     // that revises each section; derived by the runtime.
                     "metadata":fde_runtime::describe_configuration(runtime),

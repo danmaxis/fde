@@ -47,9 +47,10 @@ static exposure. The runtime schedules needs, actions, maintenance/production,
 local contract periods, shipment arrivals, travel, operations and institutions.
 Remote dispatch stays a host input. POST /api/v1/simulation/command accepts
 inject, status, justice, route, observe_lane, set_travel_policy, set_planner,
-set_prices, start_travel and contract create_remote or dispatch_period: accepted inputs are applied or rejected with runtime audit at
+set_prices, set_regime, start_travel and contract create_remote or
+dispatch_period: accepted inputs are applied or rejected with runtime audit at
 the next step. Revisioned needs tuning uses /api/v1/simulation/tuning; travel
-policy, planner and price revisions are commands built from the snapshot's
+policy, planner, price and regime revisions are commands built from the snapshot's
 scenario.configuration (current settings and revision counters).
 Daily life offers local needs services; fde15 keeps deliberate finite fuel/parts
 shortages. Neither kind autonomously dispatches or constructs buildings yet;

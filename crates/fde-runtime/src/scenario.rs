@@ -28,9 +28,9 @@ use sha2::{Digest, Sha256};
 use crate::budget::laboratory_default_events;
 use crate::{
     Band, Employer, LaneFunding, LaneRemittance, LaneTier, LeaderGate, LeaderTrait,
-    MaintenanceSchedule, Market, Measure, OpeningLane, PRICES_VERSION, PlannerConfig, PriceConfig,
-    ProductionSchedule, REGIME_VERSION, RegimeConfig, RuntimeConfig, RuntimeError, SCHEMA_VERSION,
-    SupplyLane,
+    MaintenanceSchedule, Market, Measure, OpeningLane, OverLimit, PRICES_VERSION, PlannerConfig,
+    PriceConfig, ProductionSchedule, REGIME_VERSION, RegimeConfig, RuntimeConfig, RuntimeError,
+    SCHEMA_VERSION, SupplyLane, WorkBound,
 };
 
 /// Stable factions and cast of the integrated FDE-15 fixture. They are fixed
@@ -1888,10 +1888,11 @@ impl Scenario {
                     accounts[index],
                 )?;
                 let regime = match kind.regime_rescues() {
-                    Some(false) => Some(daily_life_regime(&prices, None)?),
+                    Some(false) => Some(daily_life_regime(&prices, None, kind.circulation())?),
                     Some(true) => Some(daily_life_regime(
                         &prices,
                         Some(accounts[issuer_index.ok_or(RuntimeError::InvalidScenario)?]),
+                        kind.circulation(),
                     )?),
                     None => None,
                 };
@@ -1980,6 +1981,9 @@ impl Scenario {
         if kind.circulation() {
             assumptions.push(
                 "The circulation variant makes decisions wealth-sensitive: as a person's own credits rise from nothing to 20, the pull of paid work falls linearly to nothing and the weight of a price in credits falls to half".into(),
+            );
+            assumptions.push(
+                "The circulation variant bounds the work each employer buys per four ticks: one position per resident, and wages totalling at most what people paid it in the previous period plus up to 0.25 credit per resident drawn from what it holds above sixteen payrolls; beyond the bound the flexible table owes the wage as a debt up to eight payrolls and the resolute table offers no work".into(),
             );
             assumptions.push(
                 "The circulation variant charges 0.25 credit for each use of a facility service (shelter, comfort, recreation), paid to the cooperative account of the person's home site, the account that sells food and pays wages there; resting and socializing stay free".into(),
@@ -2118,6 +2122,7 @@ fn daily_life_prices(
 fn daily_life_regime(
     prices: &PriceConfig,
     issuer: Option<AccountId>,
+    bounded: bool,
 ) -> Result<RegimeConfig, RuntimeError> {
     let quantity = |n: i64| Quantity::from_scaled(n).ok_or(RuntimeError::InvalidScenario);
     let mut employers = Vec::new();
@@ -2145,6 +2150,33 @@ fn daily_life_regime(
             leader_gate: None,
         };
         let rescue = issuer.filter(|_| market.id == "market");
+        // Circulation: one position per resident; wages from last period's
+        // sales plus a quarter credit per resident drawn from what is held
+        // above sixteen payrolls. Without an issuer the table is the flexible
+        // one and owes the work beyond the bound; with one it refuses it.
+        let work_bound = if bounded {
+            Some(WorkBound {
+                positions: u32::try_from(payroll / 500)
+                    .map_err(|_| RuntimeError::InvalidScenario)?,
+                reserve_draw_per_period: quantity(payroll / 2)?,
+                reserve_floor: times(16)?,
+                over_limit: if issuer.is_some() {
+                    OverLimit::Refuse
+                } else {
+                    OverLimit::Defer {
+                        max_owed: times(8)?,
+                        due_after_ticks: 24,
+                        interest: Some(InterestRule {
+                            rate_ppm: 10_000,
+                            period_ticks: 24,
+                        }),
+                    }
+                },
+            })
+        } else {
+            None
+        };
+        let defers_by_bound = bounded && issuer.is_none();
         employers.push(Employer {
             id: market.id.clone(),
             account: market.stock,
@@ -2166,8 +2198,10 @@ fn daily_life_regime(
                     },
                     defer,
                 ],
+                None if defers_by_bound => vec![],
                 None => vec![defer],
             },
+            work_bound,
         });
     }
     Ok(RegimeConfig {

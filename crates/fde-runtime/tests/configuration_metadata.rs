@@ -38,6 +38,7 @@ fn live(runtime: &Runtime, id: &str) -> Value {
         "travel" => serde_json::to_value(config.travel).unwrap(),
         "planner" => serde_json::to_value(&config.planner).unwrap(),
         "prices" => serde_json::to_value(&config.prices).unwrap(),
+        "regime" => serde_json::to_value(&config.regime).unwrap(),
         other => panic!("unknown section {other}"),
     }
 }
@@ -160,7 +161,7 @@ fn every_section_describes_its_live_configuration() {
 #[test]
 fn an_undeclared_section_has_no_parameters() {
     let runtime = Runtime::new(Scenario::laboratory(7).unwrap()).unwrap();
-    for id in ["travel", "planner", "prices"] {
+    for id in ["travel", "planner", "prices", "regime"] {
         let section = section(&runtime, id);
         assert_eq!(section["declared"], false);
         assert_eq!(section["parameters"], json!([]));
@@ -313,4 +314,145 @@ fn the_listed_bounds_are_reachable() {
         (burn["value"].clone(), burn["default"].clone()),
         (json!(64), json!(4))
     );
+}
+
+fn circulation(kind: LaboratoryKind) -> Runtime {
+    Runtime::new(
+        Scenario::laboratory_of_kind(kind, 1517, LaboratoryOptions { population: 8 }, None)
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+/// Slice 20: the regime table is a fourth section, revised by `set_regime`.
+#[test]
+fn the_regime_section_describes_the_declared_table() {
+    for (kind, expected) in [
+        (
+            LaboratoryKind::DailyLifeCirculationResolute,
+            vec![
+                "/period_ticks",
+                "/employers/0/payroll_per_period",
+                "/employers/0/work_bound/positions",
+                "/employers/0/work_bound/reserve_draw_per_period",
+                "/employers/0/work_bound/reserve_floor",
+                "/employers/2/measures/0/max_per_period",
+                "/employers/2/measures/0/max_total",
+                "/employers/2/measures/1/max_owed",
+                "/employers/2/measures/1/due_after_ticks",
+                "/employers/2/measures/1/interest/rate_ppm",
+            ],
+        ),
+        (
+            LaboratoryKind::DailyLifeCirculationFlexible,
+            vec![
+                "/employers/2/work_bound/over_limit/max_owed",
+                "/employers/2/work_bound/over_limit/due_after_ticks",
+                "/employers/2/work_bound/over_limit/interest/rate_ppm",
+                "/employers/2/work_bound/over_limit/interest/period_ticks",
+            ],
+        ),
+    ] {
+        let runtime = circulation(kind);
+        let section = section(&runtime, "regime");
+        assert_eq!(section["command"], "set_regime");
+        assert_eq!(section["body"], "config");
+        assert_eq!(section["declared"], true);
+        assert_eq!(section["revision"], 0);
+        assert!(!section["rules"].as_array().unwrap().is_empty());
+        let config = live(&runtime, "regime");
+        let parameters = section["parameters"].as_array().unwrap();
+        let mut pointers = std::collections::BTreeSet::new();
+        for parameter in parameters {
+            let pointer = parameter["pointer"].as_str().unwrap();
+            assert!(pointers.insert(pointer.to_owned()), "duplicate {pointer}");
+            assert_eq!(
+                config.pointer(pointer),
+                Some(&parameter["value"]),
+                "{pointer}"
+            );
+            assert_eq!(parameter["default"], parameter["value"], "{pointer}");
+            assert!(
+                parameter["group"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("employer ")
+                    || pointer == "/period_ticks",
+                "{pointer}"
+            );
+        }
+        for pointer in expected {
+            assert!(pointers.contains(pointer), "{kind:?} {pointer}");
+        }
+        assert!(
+            pointers.iter().all(|p| !p.ends_with("/id")
+                && !p.ends_with("/account")
+                && !p.ends_with("/issuer")
+                && !p.ends_with("/kind")
+                && !p.contains("/leader_gate/")
+                && p != "/version"),
+            "identities are not parameters"
+        );
+    }
+}
+
+#[test]
+fn the_regime_bounds_are_enforced_and_reachable() {
+    for kind in [
+        LaboratoryKind::DailyLifeCirculationResolute,
+        LaboratoryKind::DailyLifeCirculationFlexible,
+    ] {
+        let mut runtime = circulation(kind);
+        let described = section(&runtime, "regime");
+        let mut attempts = 0;
+        for parameter in described["parameters"].as_array().unwrap() {
+            let pointer = parameter["pointer"].as_str().unwrap();
+            let outside: Vec<Value> = [
+                parameter["min"].as_i64().map(|min| min - 1),
+                parameter["max"].as_i64().map(|max| max + 1),
+            ]
+            .into_iter()
+            .flatten()
+            .map(Value::from)
+            .collect();
+            assert!(!outside.is_empty(), "{pointer} lists at least one bound");
+            for value in outside {
+                let mut body = live(&runtime, "regime");
+                *body.pointer_mut(pointer).unwrap() = value.clone();
+                attempts += 1;
+                assert_eq!(
+                    submit(&mut runtime, &described, body, &format!("out-{attempts}")),
+                    CommandStatus::Rejected,
+                    "{pointer} = {value}"
+                );
+            }
+        }
+        assert!(attempts > 20, "{attempts}");
+        assert_eq!(runtime.regime_revision(), 0);
+
+        // An unchanged body is the next valid revision, and so is one with
+        // every employer's positions at each listed bound.
+        let body = live(&runtime, "regime");
+        assert_eq!(
+            submit(&mut runtime, &described, body, "same"),
+            CommandStatus::Applied
+        );
+        for side in ["min", "max"] {
+            let described = section(&runtime, "regime");
+            let mut body = live(&runtime, "regime");
+            for parameter in described["parameters"].as_array().unwrap() {
+                let pointer = parameter["pointer"].as_str().unwrap();
+                if pointer.ends_with("/work_bound/positions") {
+                    *body.pointer_mut(pointer).unwrap() = parameter[side].clone();
+                }
+            }
+            assert_eq!(
+                submit(&mut runtime, &described, body, &format!("edge-{side}")),
+                CommandStatus::Applied,
+                "{side}"
+            );
+        }
+        assert_eq!(runtime.regime_revision(), 3);
+        assert_eq!(section(&runtime, "regime")["revision"], 3);
+    }
 }

@@ -2,7 +2,7 @@
 //! from `daily_life_regional` only in the declared table (and, for the
 //! resolute one, a declared issuer beside the market).
 use fde_core::economy::AccountOwner;
-use fde_runtime::{LaboratoryKind, LaboratoryOptions, Measure, Runtime, Scenario};
+use fde_runtime::{LaboratoryKind, LaboratoryOptions, Measure, OverLimit, Runtime, Scenario};
 use fde_types::{OrganizationId, PersonId, ResourceId};
 
 const CREDITS: ResourceId = ResourceId(1);
@@ -140,7 +140,7 @@ fn a_resize_regenerates_the_table_and_a_run_replays() {
 }
 
 /// Part C: the circulation kinds are the regime kinds plus a declared wealth
-/// rule in the decision weights, and nothing else.
+/// rule in the decision weights (and, in the regime table, a work bound).
 #[test]
 fn the_circulation_kinds_add_only_a_wealth_rule() {
     for (kind, base) in [
@@ -154,7 +154,10 @@ fn the_circulation_kinds_add_only_a_wealth_rule() {
         ),
     ] {
         let (scenario, base) = (build(kind, 8), build(base, 8));
-        assert_eq!(scenario.config, base.config, "{kind:?}");
+        // Only the regime table differs (slice 20: the work bound).
+        let mut same = scenario.config.clone();
+        same.regime = base.config.regime.clone();
+        assert_eq!(same, base.config, "{kind:?}");
         assert_eq!(scenario.world.economy(), base.world.economy());
         assert_eq!(base.world.decision_config().weights.wealth, None);
         let rule = scenario
@@ -230,4 +233,61 @@ fn the_circulation_kinds_charge_a_fee_for_facility_services() {
     assert!(paid > 0);
     let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
     assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+}
+
+/// Slice 20: every employer of a circulation kind buys work within a bound:
+/// one position per resident, wages from last period's sales plus a quarter
+/// credit per resident drawn from what it holds above sixteen payrolls.
+#[test]
+fn the_circulation_kinds_bound_the_work_each_employer_buys() {
+    for (kind, base) in [
+        (
+            LaboratoryKind::DailyLifeCirculationFlexible,
+            LaboratoryKind::DailyLifeRegionalFlexible,
+        ),
+        (
+            LaboratoryKind::DailyLifeCirculationResolute,
+            LaboratoryKind::DailyLifeRegionalResolute,
+        ),
+    ] {
+        let (scenario, base) = (build(kind, 8), build(base, 8));
+        let table = scenario.config.regime.as_ref().unwrap();
+        let plain = base.config.regime.as_ref().unwrap();
+        for (employer, before) in table.employers.iter().zip(&plain.employers) {
+            assert!(before.work_bound.is_none());
+            assert_eq!(
+                (&employer.id, employer.account),
+                (&before.id, before.account)
+            );
+            let payroll = employer.payroll_per_period.scaled();
+            let bound = employer.work_bound.expect("a declared work bound");
+            assert_eq!(
+                i64::from(bound.positions),
+                payroll / 500,
+                "one per resident"
+            );
+            assert_eq!(bound.reserve_draw_per_period.scaled(), payroll / 2);
+            assert_eq!(bound.reserve_floor.scaled(), payroll * 16);
+            if kind == LaboratoryKind::DailyLifeCirculationFlexible {
+                // The flexible table owes work beyond the bound, on the terms
+                // its distress deferral had.
+                let OverLimit::Defer {
+                    max_owed,
+                    due_after_ticks,
+                    interest,
+                } = bound.over_limit
+                else {
+                    panic!("flexible defers")
+                };
+                assert_eq!(max_owed.scaled(), payroll * 8);
+                assert_eq!(due_after_ticks, 24);
+                assert!(interest.is_some());
+                assert!(employer.measures.is_empty());
+            } else {
+                // The resolute table offers no work beyond the bound.
+                assert_eq!(bound.over_limit, OverLimit::Refuse);
+                assert_eq!(employer.measures, before.measures);
+            }
+        }
+    }
 }

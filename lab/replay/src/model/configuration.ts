@@ -338,7 +338,8 @@ function typedPayload(
   if (section.command === 'set_travel_policy' && section.body === 'policy') {
     return { kind: 'set_travel_policy', revision, policy: config }
   }
-  if ((section.command === 'set_planner' || section.command === 'set_prices') && section.body === 'config') {
+  if ((section.command === 'set_planner' || section.command === 'set_prices' || section.command === 'set_regime') &&
+    section.body === 'config') {
     return { kind: section.command, revision, config }
   }
   return null
