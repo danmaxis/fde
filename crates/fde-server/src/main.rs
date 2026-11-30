@@ -1,7 +1,7 @@
 //! Opt-in local server executable. Nothing here is run by library construction.
 
 use fde_environment::laboratory::LabWorld;
-use fde_runtime::{ExecutionLimits, LaboratoryKind, LaboratoryOptions};
+use fde_runtime::{ExecutionLimits, LaboratoryKind, LaboratoryOptions, Retention};
 use fde_server::{BackendError, RuntimeBackend, ServerConfig, build_app};
 use std::{
     collections::BTreeSet,
@@ -17,6 +17,7 @@ const HELP: &str = "FDE local simulation laboratory (real synchronous runtime)
 Usage: fde-server [--port PORT] [--seed SEED] [--population N] [--max-people N]
                   [--max-snapshot-bytes N] [--max-history-bytes N] [--tailnet IPV4]
                   [--static-root DIRECTORY] [--tiled-map FILE]
+                  [--seal-every N] [--keep-ticks N]
                   [--laboratory-kind standard|fuel_shortage|fde15|daily_life|daily_life_planner|
                                      daily_life_regional|daily_life_regional_flexible|
                                      daily_life_regional_resolute|
@@ -31,6 +32,8 @@ Usage: fde-server [--port PORT] [--seed SEED] [--population N] [--max-people N]
   --tailnet               Optional exact 100.64.0.0/10 IPv4 listener; never a wildcard
   --static-root           Explicit built UI/replay asset directory (Linux only)
   --tiled-map             Optional authored map geometry (16 MiB input budget)
+  --seal-every            Retention sealing interval in ticks (1..=10000; requires --keep-ticks)
+  --keep-ticks            Retention window in ticks (1..=10000; requires --seal-every)
   --laboratory-kind       standard|fuel_shortage|fde15|daily_life|daily_life_planner|
                           daily_life_regional|daily_life_regional_flexible|
                           daily_life_regional_resolute|daily_life_circulation_flexible|
@@ -79,6 +82,7 @@ struct Args {
     static_root: Option<PathBuf>,
     tiled_map: Option<PathBuf>,
     laboratory_kind: LaboratoryKind,
+    retention: Option<Retention>,
 }
 fn failure(code: &str, message: &str) -> BackendError {
     BackendError::new(code, message)
@@ -96,8 +100,11 @@ fn parse_args() -> Result<Option<Args>, BackendError> {
         static_root: None,
         tiled_map: None,
         laboratory_kind: LaboratoryKind::Standard,
+        retention: None,
     };
     let mut seen = BTreeSet::new();
+    let mut seal_every = None;
+    let mut keep_ticks = None;
     while let Some(name) = args.next() {
         let name = name
             .to_str()
@@ -119,6 +126,8 @@ fn parse_args() -> Result<Option<Args>, BackendError> {
             "--static-root",
             "--tiled-map",
             "--laboratory-kind",
+            "--seal-every",
+            "--keep-ticks",
         ]
         .contains(&name)
             || !seen.insert(name.to_owned())
@@ -172,6 +181,32 @@ fn parse_args() -> Result<Option<Args>, BackendError> {
                                 "Population must be a positive integer fitting usize",
                             )
                         })?;
+            }
+            "--seal-every" => {
+                let ticks = value
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|n| (1..=fde_runtime::MAX_RETENTION_TICKS).contains(n))
+                    .ok_or_else(|| {
+                        failure(
+                            "INVALID_ARGUMENT",
+                            "--seal-every must be an integer in 1..=10000",
+                        )
+                    })?;
+                seal_every = Some(ticks);
+            }
+            "--keep-ticks" => {
+                let ticks = value
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|n| (1..=fde_runtime::MAX_RETENTION_TICKS).contains(n))
+                    .ok_or_else(|| {
+                        failure(
+                            "INVALID_ARGUMENT",
+                            "--keep-ticks must be an integer in 1..=10000",
+                        )
+                    })?;
+                keep_ticks = Some(ticks);
             }
             "--port" => {
                 parsed.port = value.parse().map_err(|_| {
@@ -227,6 +262,19 @@ fn parse_args() -> Result<Option<Args>, BackendError> {
             _ => return Err(failure("INVALID_ARGUMENT", "Unsupported option")),
         }
     }
+    parsed.retention = match (seal_every, keep_ticks) {
+        (Some(seal_every), Some(keep_ticks)) => Some(Retention {
+            seal_every_ticks: seal_every,
+            keep_ticks,
+        }),
+        (None, None) => None,
+        (Some(_), None) | (None, Some(_)) => {
+            return Err(failure(
+                "INVALID_ARGUMENT",
+                "--seal-every and --keep-ticks must be provided together",
+            ));
+        }
+    };
     // Validate the exact address policy before runtime construction or binding.
     ServerConfig::new(parsed.port, "argument-validation", parsed.tailnet)?
         .with_export_limits(parsed.max_snapshot_bytes, parsed.max_history_bytes)?;
@@ -306,7 +354,7 @@ async fn run(args: Args) -> Result<(), BackendError> {
             None => LabWorld::generate(u64::from(args.seed), args.population)
                 .map_err(|_| failure("LAB_MAP_ERROR", "Cannot generate laboratory geometry"))?,
         };
-        let scenario = RuntimeBackend::scenario_for_kind(
+        let mut scenario = RuntimeBackend::scenario_for_kind(
             u64::from(args.seed),
             LaboratoryOptions {
                 population: args.population,
@@ -314,6 +362,7 @@ async fn run(args: Args) -> Result<(), BackendError> {
             args.laboratory_kind,
             &map,
         )?;
+        scenario.config.retention = args.retention;
         let mut backend = RuntimeBackend::new_with_limits(
             scenario,
             ExecutionLimits {

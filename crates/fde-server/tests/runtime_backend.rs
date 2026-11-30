@@ -912,3 +912,148 @@ fn the_regime_kinds_start_up_to_binding() {
         assert!(stderr.contains("BIND_ERROR"), "{kind}: {stderr}");
     }
 }
+
+#[test]
+fn retention_cli_flags_validation_and_help() {
+    let binary = env!("CARGO_BIN_EXE_fde-server");
+    let help_output = std::process::Command::new(binary)
+        .arg("--help")
+        .output()
+        .unwrap();
+    let help = String::from_utf8(help_output.stdout).unwrap();
+    assert!(help.contains("--seal-every"), "{help}");
+    assert!(help.contains("--keep-ticks"), "{help}");
+
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port_str = port.local_addr().unwrap().port().to_string();
+
+    // Both or neither
+    for args in [
+        vec!["--seal-every", "8", "--port", &port_str],
+        vec!["--keep-ticks", "4", "--port", &port_str],
+        vec![
+            "--seal-every",
+            "0",
+            "--keep-ticks",
+            "4",
+            "--port",
+            &port_str,
+        ],
+        vec![
+            "--seal-every",
+            "10001",
+            "--keep-ticks",
+            "4",
+            "--port",
+            &port_str,
+        ],
+        vec![
+            "--seal-every",
+            "8",
+            "--keep-ticks",
+            "0",
+            "--port",
+            &port_str,
+        ],
+        vec![
+            "--seal-every",
+            "8",
+            "--keep-ticks",
+            "10001",
+            "--port",
+            &port_str,
+        ],
+    ] {
+        let output = std::process::Command::new(binary)
+            .args(&args)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(!output.status.success());
+        assert!(stderr.contains("INVALID_ARGUMENT"), "{stderr}");
+    }
+}
+
+#[test]
+fn reset_reseed_and_resize_clear_archive_and_preserve_retention() {
+    let mut scenario = Scenario::laboratory(42011).unwrap();
+    scenario.config.retention = Some(fde_runtime::Retention {
+        seal_every_ticks: 8,
+        keep_ticks: 4,
+    });
+    let mut backend = RuntimeBackend::new(scenario).unwrap();
+
+    // Step 24 ticks to accumulate segments
+    backend.apply_control(Control::Step { ticks: 24 }).unwrap();
+    assert_eq!(backend.archived_segments().len(), 3);
+
+    // Reseed (reset with new seed)
+    backend
+        .apply_control(Control::Reset {
+            seed: 99999,
+            population: None,
+            kind: None,
+        })
+        .unwrap();
+    assert!(
+        backend.archived_segments().is_empty(),
+        "archive cleared on reseed"
+    );
+
+    // Stepping in new epoch produces new segments
+    backend.apply_control(Control::Step { ticks: 16 }).unwrap();
+    assert_eq!(
+        backend.archived_segments().len(),
+        2,
+        "new epoch accumulates segments"
+    );
+
+    // Resize (reset with new population)
+    backend
+        .apply_control(Control::Reset {
+            seed: 99999,
+            population: Some(10),
+            kind: None,
+        })
+        .unwrap();
+    assert!(
+        backend.archived_segments().is_empty(),
+        "archive cleared on resize"
+    );
+
+    // Reset (reset to initial)
+    backend.apply_control(Control::Step { ticks: 8 }).unwrap();
+    assert_eq!(backend.archived_segments().len(), 1);
+    backend
+        .apply_control(Control::Reset {
+            seed: 42011,
+            population: None,
+            kind: None,
+        })
+        .unwrap();
+    assert!(
+        backend.archived_segments().is_empty(),
+        "archive cleared on reset"
+    );
+}
+
+/// Coordinator review: retention is a host setting, so a reset that changes
+/// the laboratory kind keeps it too.
+#[test]
+fn a_kind_change_keeps_retention() {
+    let mut scenario = Scenario::laboratory(42011).unwrap();
+    scenario.config.retention = Some(fde_runtime::Retention {
+        seal_every_ticks: 8,
+        keep_ticks: 4,
+    });
+    let mut backend = RuntimeBackend::new(scenario).unwrap();
+    backend
+        .apply_control(Control::Reset {
+            seed: 7,
+            population: None,
+            kind: Some(fde_runtime::LaboratoryKind::FuelShortage),
+        })
+        .unwrap();
+    backend.apply_control(Control::Step { ticks: 16 }).unwrap();
+    assert_eq!(backend.archived_segments().len(), 2);
+}

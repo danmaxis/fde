@@ -981,7 +981,12 @@ impl Runtime {
                 None => self.original.resize(seed, population)?,
             }
         } else {
-            Scenario::laboratory_of_kind(kind, seed, LaboratoryOptions { population }, space)?
+            // Event retention is a host setting, not part of a kind: it
+            // survives the swap as it survives a reseed or a resize.
+            let mut scenario =
+                Scenario::laboratory_of_kind(kind, seed, LaboratoryOptions { population }, space)?;
+            scenario.config.retention = self.original.config.retention;
+            scenario
         };
         self.reset_scenario(scenario)
     }

@@ -204,7 +204,6 @@ fn page_value(
     query: &EventQuery,
 ) -> Result<Value, BackendError> {
     let matching: Vec<&CausalEvent> = log
-        .events
         .iter()
         .filter(|event| query.matches(event))
         .filter(|event| query.inside_cursors(event))
@@ -222,8 +221,7 @@ fn page_value(
     // `next_after` answers "is there anything newer than this page yet?": it is
     // a forward cursor, so a `before` bound must not hide later retained events.
     let newer = last.is_some_and(|last| {
-        log.events
-            .iter()
+        log.iter()
             .any(|event| event.id > last && query.matches(event))
     });
     let events = page
@@ -260,24 +258,15 @@ pub(crate) async fn events(State(handle): State<LabHandle>, request: Request) ->
     }
 }
 
-/// A recorded event id is `index` when the retained log is dense from zero,
-/// which `Runtime::emit` guarantees; an id past the log is a missing record.
-fn recorded(events: &[CausalEvent], id: u64) -> Option<&CausalEvent> {
-    usize::try_from(id)
-        .ok()
-        .and_then(|index| events.get(index))
-        .filter(|event| event.id == id)
-}
-
 /// Depth-bounded traversal of recorded `caused_by` links. A node at the bound
 /// whose recorded links were not followed marks the result truncated; nothing
 /// is inferred from correlation.
-fn ancestors(events: &[CausalEvent], focus: &CausalEvent, depth: u32) -> (BTreeSet<u64>, bool) {
+fn ancestors(log: EventLog<'_>, focus: &CausalEvent, depth: u32) -> (BTreeSet<u64>, bool) {
     let mut found = BTreeSet::new();
     let mut truncated = false;
     let mut queue: Vec<(u64, u32)> = focus.caused_by.iter().map(|id| (*id, 1)).collect();
     while let Some((id, level)) = queue.pop() {
-        let Some(event) = recorded(events, id) else {
+        let Some(event) = log.get(id) else {
             truncated = true;
             continue;
         };
@@ -295,10 +284,10 @@ fn ancestors(events: &[CausalEvent], focus: &CausalEvent, depth: u32) -> (BTreeS
 
 /// The same walk forwards: events whose recorded `caused_by` cites the focus.
 /// `caused_by` always points strictly backwards, so the graph is acyclic.
-fn descendants(events: &[CausalEvent], focus: &CausalEvent, depth: u32) -> (BTreeSet<u64>, bool) {
+fn descendants(log: EventLog<'_>, focus: &CausalEvent, depth: u32) -> (BTreeSet<u64>, bool) {
     let mut found = BTreeSet::new();
     let mut truncated = false;
-    let mut queue: Vec<(u64, u32)> = events
+    let mut queue: Vec<(u64, u32)> = log
         .iter()
         .filter(|event| event.caused_by.contains(&focus.id))
         .map(|event| (event.id, 1))
@@ -307,7 +296,7 @@ fn descendants(events: &[CausalEvent], focus: &CausalEvent, depth: u32) -> (BTre
         if !found.insert(id) {
             continue;
         }
-        let children: Vec<u64> = events
+        let children: Vec<u64> = log
             .iter()
             .filter(|event| event.caused_by.contains(&id))
             .map(|event| event.id)
@@ -331,16 +320,16 @@ fn causes_value(
     id: u64,
     depth: u32,
 ) -> Result<Option<Value>, BackendError> {
-    let Some(focus) = recorded(log.events, id) else {
+    let Some(focus) = log.get(id) else {
         return Ok(None);
     };
-    let (causes, up_truncated) = ancestors(log.events, focus, depth);
-    let (consequences, down_truncated) = descendants(log.events, focus, depth);
+    let (causes, up_truncated) = ancestors(log, focus, depth);
+    let (consequences, down_truncated) = descendants(log, focus, depth);
     let mut union: BTreeSet<u64> = causes.iter().chain(consequences.iter()).copied().collect();
     union.insert(id);
     let events = union
         .iter()
-        .filter_map(|event_id| recorded(log.events, *event_id))
+        .filter_map(|event_id| log.get(*event_id))
         .map(event_json)
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Some(json!({

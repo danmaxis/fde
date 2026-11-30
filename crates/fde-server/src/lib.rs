@@ -146,12 +146,68 @@ pub enum Control {
 }
 
 /// Read-only view of the backend's retained causal log, oldest first. It is a
-/// transport-neutral export: the events are the runtime's own records, and the
-/// tick is the current simulation tick, never derived from the events.
+/// transport-neutral export: the events are the runtime's own records (including
+/// sealed segments retained in the server archive), and the tick is the current
+/// simulation tick, never derived from the events.
 #[derive(Clone, Copy, Debug)]
 pub struct EventLog<'a> {
     pub tick: u64,
-    pub events: &'a [fde_runtime::CausalEvent],
+    pub archive: &'a [fde_runtime::SealedSegment],
+    pub window: &'a [fde_runtime::CausalEvent],
+}
+
+impl<'a> EventLog<'a> {
+    pub fn get(&self, id: u64) -> Option<&'a fde_runtime::CausalEvent> {
+        if self.archive.is_empty() {
+            return usize::try_from(id)
+                .ok()
+                .and_then(|index| self.window.get(index))
+                .filter(|event| event.id == id);
+        }
+        let window_first_id = match self.window.first() {
+            Some(first) => first.id,
+            None => {
+                if let Some(last_seg) = self.archive.last() {
+                    last_seg.first_event + last_seg.events.len() as u64
+                } else {
+                    0
+                }
+            }
+        };
+        if id >= window_first_id {
+            let offset = usize::try_from(id - window_first_id).ok()?;
+            return self.window.get(offset).filter(|event| event.id == id);
+        }
+        let seg_idx = match self
+            .archive
+            .binary_search_by_key(&id, |seg| seg.first_event)
+        {
+            Ok(idx) => idx,
+            Err(idx) => idx.checked_sub(1)?,
+        };
+        let seg = self.archive.get(seg_idx)?;
+        let offset = usize::try_from(id.checked_sub(seg.first_event)?).ok()?;
+        seg.events.get(offset).filter(|event| event.id == id)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &'a fde_runtime::CausalEvent> {
+        self.archive
+            .iter()
+            .flat_map(|seg| seg.events.iter())
+            .chain(self.window.iter())
+    }
+
+    pub fn len(&self) -> usize {
+        self.archive
+            .iter()
+            .map(|seg| seg.events.len())
+            .sum::<usize>()
+            + self.window.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 }
 
 /// Read-only view of the backend's bounded per-tick metric ring, oldest first.

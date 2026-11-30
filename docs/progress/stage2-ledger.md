@@ -1355,3 +1355,28 @@ and `crates/fde-server`. Not yet reviewed or merged.
 - **Known gaps:** signed leader-gate values are not listed as form parameters; measure
   and over-limit kinds are revisable by command but not from the form; the form was not
   exercised in a browser; revenue counts only payments from persons.
+
+## Worker round closed — event retention in the hosts (2026-11-30)
+
+- **Merged:** branch `Danilo/event-retention-hosts` (Antigravity/Gemini; commits
+  `b2b8539`, `1bb2172`, `d4f969a`, `9c6b6bb`). Report saved as
+  `docs/handoffs/2026-11-30-event-retention-hosts-worker-report.md`.
+- **Delivered:** CLI `run --seal-every/--keep-ticks/--archive` and `verify-archive
+  --archive [--snapshot]`; server `--seal-every/--keep-ticks` with an in-memory archive
+  so event paging and cause walks answer by global id with and without retention.
+- **Coordinator review:** CLI output without the new flags compared byte for byte
+  against the pre-merge binary for five invocations (standard, spatial, spatial with
+  population, fde15, daily_life): identical. Two findings, each fixed test-first:
+  1. `--archive` appended to an existing file, which breaks the chain and differs from
+     every other output. RED: `an_existing_archive_is_never_appended_to` (the run
+     succeeded). Now a new file is required.
+  2. A reset that changes the laboratory kind dropped retention. RED:
+     `a_kind_change_keeps_retention` (0 segments, expected 2). `reset_laboratory_kind`
+     now carries the declared retention.
+- **Report inaccuracies:** it names a `retention` field, `with_retention` and
+  `EventLog::causes` that are not in the code; the code keeps retention in the scenario
+  configuration and walks causes in `events_api.rs`.
+- **GREEN:** `bash scripts/verify.sh` exit 0 with 2,739 passed, 0 failed, 12 ignored.
+- **Known gaps:** `resume` cannot write an archive, so segments sealed after a resume
+  are not exported; a server that loads a save from a sealed run has no archive for the
+  events before its window; the archive is unbounded in server memory.
