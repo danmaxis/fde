@@ -538,7 +538,9 @@ async fn event_endpoints_with_retention_return_identical_pages_and_cause_walks()
     let (_, plain_causes) = get(&plain_app, "/api/v1/events/100/causes").await;
     let (_, retained_causes) = get(&retained_app, "/api/v1/events/100/causes").await;
     assert_eq!(plain_causes["causes"], retained_causes["causes"]);
-    assert_eq!(plain_causes["consequences"], retained_causes["consequences"]);
+    assert_eq!(
+        plain_causes["consequences"],
+        retained_causes["consequences"]
+    );
     assert_eq!(plain_causes["events"], retained_causes["events"]);
 }
-

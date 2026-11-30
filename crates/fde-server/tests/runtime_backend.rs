@@ -931,10 +931,38 @@ fn retention_cli_flags_validation_and_help() {
     for args in [
         vec!["--seal-every", "8", "--port", &port_str],
         vec!["--keep-ticks", "4", "--port", &port_str],
-        vec!["--seal-every", "0", "--keep-ticks", "4", "--port", &port_str],
-        vec!["--seal-every", "10001", "--keep-ticks", "4", "--port", &port_str],
-        vec!["--seal-every", "8", "--keep-ticks", "0", "--port", &port_str],
-        vec!["--seal-every", "8", "--keep-ticks", "10001", "--port", &port_str],
+        vec![
+            "--seal-every",
+            "0",
+            "--keep-ticks",
+            "4",
+            "--port",
+            &port_str,
+        ],
+        vec![
+            "--seal-every",
+            "10001",
+            "--keep-ticks",
+            "4",
+            "--port",
+            &port_str,
+        ],
+        vec![
+            "--seal-every",
+            "8",
+            "--keep-ticks",
+            "0",
+            "--port",
+            &port_str,
+        ],
+        vec![
+            "--seal-every",
+            "8",
+            "--keep-ticks",
+            "10001",
+            "--port",
+            &port_str,
+        ],
     ] {
         let output = std::process::Command::new(binary)
             .args(&args)
@@ -960,32 +988,51 @@ fn reset_reseed_and_resize_clear_archive_and_preserve_retention() {
     assert_eq!(backend.archived_segments().len(), 3);
 
     // Reseed (reset with new seed)
-    backend.apply_control(Control::Reset {
-        seed: 99999,
-        population: None,
-        kind: None,
-    }).unwrap();
-    assert!(backend.archived_segments().is_empty(), "archive cleared on reseed");
+    backend
+        .apply_control(Control::Reset {
+            seed: 99999,
+            population: None,
+            kind: None,
+        })
+        .unwrap();
+    assert!(
+        backend.archived_segments().is_empty(),
+        "archive cleared on reseed"
+    );
 
     // Stepping in new epoch produces new segments
     backend.apply_control(Control::Step { ticks: 16 }).unwrap();
-    assert_eq!(backend.archived_segments().len(), 2, "new epoch accumulates segments");
+    assert_eq!(
+        backend.archived_segments().len(),
+        2,
+        "new epoch accumulates segments"
+    );
 
     // Resize (reset with new population)
-    backend.apply_control(Control::Reset {
-        seed: 99999,
-        population: Some(10),
-        kind: None,
-    }).unwrap();
-    assert!(backend.archived_segments().is_empty(), "archive cleared on resize");
+    backend
+        .apply_control(Control::Reset {
+            seed: 99999,
+            population: Some(10),
+            kind: None,
+        })
+        .unwrap();
+    assert!(
+        backend.archived_segments().is_empty(),
+        "archive cleared on resize"
+    );
 
     // Reset (reset to initial)
     backend.apply_control(Control::Step { ticks: 8 }).unwrap();
     assert_eq!(backend.archived_segments().len(), 1);
-    backend.apply_control(Control::Reset {
-        seed: 42011,
-        population: None,
-        kind: None,
-    }).unwrap();
-    assert!(backend.archived_segments().is_empty(), "archive cleared on reset");
+    backend
+        .apply_control(Control::Reset {
+            seed: 42011,
+            population: None,
+            kind: None,
+        })
+        .unwrap();
+    assert!(
+        backend.archived_segments().is_empty(),
+        "archive cleared on reset"
+    );
 }

@@ -766,25 +766,55 @@ fn retention_flags_validation_and_archive_requirements() {
     failure(&["run", "--keep-ticks", "4"], "seal-every");
 
     // Range 1..=10000
-    failure(&["run", "--seal-every", "0", "--keep-ticks", "4"], "seal-every");
-    failure(&["run", "--seal-every", "10001", "--keep-ticks", "4"], "seal-every");
-    failure(&["run", "--seal-every", "8", "--keep-ticks", "0"], "keep-ticks");
-    failure(&["run", "--seal-every", "8", "--keep-ticks", "10001"], "keep-ticks");
-    failure(&["run", "--seal-every", "abc", "--keep-ticks", "4"], "seal-every");
+    failure(
+        &["run", "--seal-every", "0", "--keep-ticks", "4"],
+        "seal-every",
+    );
+    failure(
+        &["run", "--seal-every", "10001", "--keep-ticks", "4"],
+        "seal-every",
+    );
+    failure(
+        &["run", "--seal-every", "8", "--keep-ticks", "0"],
+        "keep-ticks",
+    );
+    failure(
+        &["run", "--seal-every", "8", "--keep-ticks", "10001"],
+        "keep-ticks",
+    );
+    failure(
+        &["run", "--seal-every", "abc", "--keep-ticks", "4"],
+        "seal-every",
+    );
 
     // --archive without retention is a usage error
     let archive = path("archive-usage-test");
-    failure(&["run", "--archive", archive.to_str().unwrap()], "--archive");
+    failure(
+        &["run", "--archive", archive.to_str().unwrap()],
+        "--archive",
+    );
 
     // Inapplicable commands
     let snapshot = path("retention-inapplicable-snap");
     let log = path("retention-inapplicable-log");
     failure(
-        &["resume", "--snapshot", snapshot.to_str().unwrap(), "--seal-every", "8"],
+        &[
+            "resume",
+            "--snapshot",
+            snapshot.to_str().unwrap(),
+            "--seal-every",
+            "8",
+        ],
         "inapplicable",
     );
     failure(
-        &["replay", "--input-log", log.to_str().unwrap(), "--archive", archive.to_str().unwrap()],
+        &[
+            "replay",
+            "--input-log",
+            log.to_str().unwrap(),
+            "--archive",
+            archive.to_str().unwrap(),
+        ],
         "inapplicable",
     );
 }
@@ -818,14 +848,20 @@ fn sealed_run_archives_segments_and_replays_identically() {
     // Snapshot has canonical.sealed
     let save: Value = serde_json::from_slice(&fs::read(&snapshot).unwrap()).unwrap();
     let sealed = &save["canonical"]["sealed"];
-    assert!(sealed.is_object(), "canonical.sealed must be present: {save:?}");
+    assert!(
+        sealed.is_object(),
+        "canonical.sealed must be present: {save:?}"
+    );
     let sealed_events = sealed["events"].as_u64().unwrap();
     let sealed_digest = sealed["digest"].as_str().unwrap();
     assert_eq!(sealed["through_tick"], 36);
 
     // Archive has lines of JSON
     let archive_content = fs::read_to_string(&archive).unwrap();
-    let lines: Vec<&str> = archive_content.lines().filter(|l| !l.trim().is_empty()).collect();
+    let lines: Vec<&str> = archive_content
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .collect();
     assert_eq!(lines.len(), 5); // 8, 16, 24, 32, 40
     let mut total_events = 0u64;
     for line in &lines {
@@ -916,4 +952,3 @@ fn verify_archive_detects_corrupted_digest_and_tampered_snapshots() {
     // Missing --archive flag
     failure(&["verify-archive"], "archive");
 }
-

@@ -650,8 +650,8 @@ fn execute(options: Options) -> Result<(), CliError> {
             .open(&archive_path)
             .map_err(|e| CliError::Output(format!("{}: {e}", archive_path.display())))?;
         for segment in sealed_segments {
-            let mut line = serde_json::to_vec(&segment)
-                .map_err(|e| CliError::Output(e.to_string()))?;
+            let mut line =
+                serde_json::to_vec(&segment).map_err(|e| CliError::Output(e.to_string()))?;
             line.push(b'\n');
             file.write_all(&line)
                 .map_err(|e| CliError::Output(format!("{}: {e}", archive_path.display())))?;
