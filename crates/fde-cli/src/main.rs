@@ -10,8 +10,8 @@ use std::{
 
 use fde_profiler::ProfilerConfig;
 use fde_runtime::{
-    ExecutionLimits, InputRecord, LaboratoryKind, LaboratoryOptions, LaboratorySpace, Runtime,
-    Scenario,
+    ExecutionLimits, InputRecord, LaboratoryKind, LaboratoryOptions, LaboratorySpace, Retention,
+    Runtime, Scenario, SealedSegment, seal_digest,
 };
 use fde_types::{LocationId, PersonId, Tick};
 use serde::{Deserialize, Serialize};
@@ -24,6 +24,7 @@ Usage:
   fde-cli run [--seed <u32>] [--ticks <0..240>] [OPTIONS]
   fde-cli resume --snapshot <path> [--ticks <0..240>] [OPTIONS]
   fde-cli replay --input-log <path> [OPTIONS]
+  fde-cli verify-archive --archive <path> [--snapshot <path>]
   fde-cli --help
 
 Defaults: seed 42011; ticks 1. Each run/resume batch is at most 240 ticks.
@@ -39,6 +40,10 @@ Options:
                             daily-life kinds imply it)
   --max-people <N>          Optional host population ceiling; no default ceiling
   --max-actors <N>          Optional host automated-actor ceiling
+  --seal-every <N>          Sealing interval in ticks (run only; 1..=10000; requires --keep-ticks)
+  --keep-ticks <M>          Retention window in ticks (run only; 1..=10000; requires --seal-every)
+  --archive <path>          Export sealed segments (run) or verify them (verify-archive)
+  --snapshot <path>         Resume snapshot or optional verify-archive comparison
   --profile                 Export noncanonical runtime diagnostics on stdout
   --process-metrics         Opt-in OS metrics; requires --profile
   --save <path>             Export a validated canonical snapshot
@@ -80,6 +85,10 @@ enum Source {
     Run(u32),
     Resume(PathBuf),
     Replay(PathBuf),
+    VerifyArchive {
+        archive: PathBuf,
+        snapshot: Option<PathBuf>,
+    },
 }
 struct Options {
     source: Source,
@@ -88,6 +97,8 @@ struct Options {
     kind: LaboratoryKind,
     limits: ExecutionLimits,
     ticks: u32,
+    retention: Option<Retention>,
+    archive: Option<PathBuf>,
     profile: bool,
     process_metrics: bool,
     save: Option<PathBuf>,
@@ -129,7 +140,7 @@ fn parse(args: Vec<OsString>) -> Result<Option<Options>, CliError> {
         .first()
         .and_then(|v| v.to_str())
         .ok_or_else(|| usage("expected a command"))?;
-    if !matches!(command, "run" | "resume" | "replay") {
+    if !matches!(command, "run" | "resume" | "replay" | "verify-archive") {
         return Err(usage("unknown command"));
     }
     if args.len() == 2 && args[1] == "--help" {
@@ -142,13 +153,15 @@ fn parse(args: Vec<OsString>) -> Result<Option<Options>, CliError> {
         let takes_value = match flag {
             "--spatial" if command == "run" => false,
             "--laboratory-kind" if command == "run" => true,
-            "--profile" | "--process-metrics" => false,
-            "--save" | "--export-input-log" => true,
-            "--max-people" | "--max-actors" => true,
+            "--profile" | "--process-metrics" if command != "verify-archive" => false,
+            "--save" | "--export-input-log" if command != "verify-archive" => true,
+            "--max-people" | "--max-actors" if command != "verify-archive" => true,
             "--seed" if command == "run" => true,
             "--population" if command == "run" => true,
-            "--ticks" if command != "replay" => true,
-            "--snapshot" if command == "resume" => true,
+            "--seal-every" | "--keep-ticks" if command == "run" => true,
+            "--archive" if matches!(command, "run" | "verify-archive") => true,
+            "--ticks" if matches!(command, "run" | "resume") => true,
+            "--snapshot" if matches!(command, "resume" | "verify-archive") => true,
             "--input-log" if command == "replay" => true,
             _ => return Err(usage(&format!("unknown or inapplicable flag: {flag}"))),
         };
@@ -167,6 +180,27 @@ fn parse(args: Vec<OsString>) -> Result<Option<Options>, CliError> {
             OsString::new()
         };
         flags.insert(flag.to_owned(), value);
+    }
+    if command == "verify-archive" {
+        let archive = flags
+            .get("--archive")
+            .map(PathBuf::from)
+            .ok_or_else(|| usage("required flag: --archive"))?;
+        let snapshot = flags.get("--snapshot").map(PathBuf::from);
+        return Ok(Some(Options {
+            source: Source::VerifyArchive { archive, snapshot },
+            population: 30,
+            spatial: false,
+            kind: LaboratoryKind::Standard,
+            limits: ExecutionLimits::default(),
+            ticks: 0,
+            retention: None,
+            archive: None,
+            profile: false,
+            process_metrics: false,
+            save: None,
+            export: None,
+        }));
     }
     let profile = flags.contains_key("--profile");
     let process_metrics = flags.contains_key("--process-metrics");
@@ -259,8 +293,42 @@ fn parse(args: Vec<OsString>) -> Result<Option<Options>, CliError> {
         max_people: ceiling("--max-people")?,
         max_automated_actors: ceiling("--max-actors")?,
     };
+    let seal_every = flags
+        .get("--seal-every")
+        .map(|v| number(v, "seal-every"))
+        .transpose()?;
+    let keep_ticks = flags
+        .get("--keep-ticks")
+        .map(|v| number(v, "keep-ticks"))
+        .transpose()?;
+    let retention = match (seal_every, keep_ticks) {
+        (Some(s), Some(k)) => {
+            if !(1..=10000).contains(&s) {
+                return Err(usage("seal-every must be an integer in 1..=10000"));
+            }
+            if !(1..=10000).contains(&k) {
+                return Err(usage("keep-ticks must be an integer in 1..=10000"));
+            }
+            Some(Retention {
+                seal_every_ticks: u64::from(s),
+                keep_ticks: u64::from(k),
+            })
+        }
+        (None, None) => None,
+        (Some(_), None) => return Err(usage("--seal-every requires --keep-ticks")),
+        (None, Some(_)) => return Err(usage("--keep-ticks requires --seal-every")),
+    };
+    let archive = flags.get("--archive").map(PathBuf::from);
+    if archive.is_some() && retention.is_none() {
+        return Err(usage(
+            "--archive requires retention (--seal-every and --keep-ticks)",
+        ));
+    }
     let export = flags.get("--export-input-log").map(PathBuf::from);
     if save.is_some() && save == export {
+        return Err(usage("output paths must be distinct"));
+    }
+    if archive.is_some() && (archive == save || archive == export) {
         return Err(usage("output paths must be distinct"));
     }
     Ok(Some(Options {
@@ -270,6 +338,8 @@ fn parse(args: Vec<OsString>) -> Result<Option<Options>, CliError> {
         kind,
         limits,
         ticks,
+        retention,
+        archive,
         profile,
         process_metrics,
         save,
@@ -336,51 +406,153 @@ fn spatial_space(kind: LaboratoryKind, population: usize) -> Result<LaboratorySp
     })
 }
 
+fn verify_archive(archive_path: &Path, snapshot_path: Option<&Path>) -> Result<(), CliError> {
+    let archive_text = read_bounded(archive_path)?;
+    let mut expected_next_id: u64 = 0;
+    let mut previous_digest: Option<String> = None;
+    let mut segment_count = 0;
+
+    for (line_idx, line) in archive_text.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let segment: SealedSegment = serde_json::from_str(trimmed).map_err(|e| {
+            CliError::Validation(format!(
+                "invalid segment JSON at line {}: {e}",
+                line_idx + 1
+            ))
+        })?;
+
+        if segment.first_event != expected_next_id {
+            return Err(CliError::Validation(format!(
+                "segment at line {} has first_event {}, expected {}",
+                line_idx + 1,
+                segment.first_event,
+                expected_next_id
+            )));
+        }
+
+        for event in &segment.events {
+            if event.id != expected_next_id {
+                return Err(CliError::Validation(format!(
+                    "event id {} is not dense from expected {}",
+                    event.id, expected_next_id
+                )));
+            }
+            expected_next_id += 1;
+        }
+
+        let computed_digest = seal_digest(previous_digest.as_deref(), &segment.events)
+            .map_err(|e| CliError::Validation(e.to_string()))?;
+        if computed_digest != segment.digest {
+            return Err(CliError::Validation(format!(
+                "digest mismatch for segment at line {}: computed {}, found {}",
+                line_idx + 1,
+                computed_digest,
+                segment.digest
+            )));
+        }
+        previous_digest = Some(segment.digest);
+        segment_count += 1;
+    }
+
+    if let Some(snapshot_path) = snapshot_path {
+        let snapshot_text = read_bounded(snapshot_path)?;
+        let save: serde_json::Value = serde_json::from_str(&snapshot_text)
+            .map_err(|e| CliError::Validation(e.to_string()))?;
+        let canonical = &save["canonical"];
+        let sealed_val = &canonical["sealed"];
+
+        if sealed_val.is_null() || !sealed_val.is_object() {
+            if expected_next_id != 0 || previous_digest.is_some() {
+                return Err(CliError::Validation(
+                    "archive contains sealed events but snapshot has no sealed history".into(),
+                ));
+            }
+        } else {
+            let snap_events = sealed_val["events"].as_u64().ok_or_else(|| {
+                CliError::Validation("invalid snapshot canonical.sealed.events".into())
+            })?;
+            let snap_digest = sealed_val["digest"].as_str().ok_or_else(|| {
+                CliError::Validation("invalid snapshot canonical.sealed.digest".into())
+            })?;
+            if expected_next_id != snap_events {
+                return Err(CliError::Validation(format!(
+                    "archive event count {expected_next_id} does not match snapshot sealed events {snap_events}"
+                )));
+            }
+            if previous_digest.as_deref() != Some(snap_digest) {
+                return Err(CliError::Validation(format!(
+                    "archive final digest {:?} does not match snapshot sealed digest {snap_digest}",
+                    previous_digest
+                )));
+            }
+        }
+    }
+
+    let output = serde_json::to_vec(&serde_json::json!({
+        "schema_version": 1,
+        "verified": true,
+        "segments": segment_count,
+        "events": expected_next_id,
+        "digest": previous_digest,
+    }))
+    .map_err(|e| CliError::Output(e.to_string()))?;
+
+    let mut stdout = std::io::stdout().lock();
+    stdout
+        .write_all(&output)
+        .and_then(|()| stdout.write_all(b"\n"))
+        .and_then(|()| stdout.flush())
+        .map_err(|e| CliError::Output(e.to_string()))
+}
+
 fn execute(options: Options) -> Result<(), CliError> {
+    if let Source::VerifyArchive { archive, snapshot } = options.source {
+        return verify_archive(&archive, snapshot.as_deref());
+    }
     let replay = matches!(&options.source, Source::Replay(_));
     let mut runtime = match options.source {
-        Source::Run(seed) if options.kind != LaboratoryKind::Standard => {
+        Source::Run(seed) => {
             let laboratory = LaboratoryOptions {
                 population: options.population,
             };
             let seed = u64::from(seed);
-            let daily_life = matches!(
-                options.kind,
-                LaboratoryKind::DailyLife | LaboratoryKind::DailyLifePlanner
-            ) || options.kind.is_regional();
-            let scenario = if options.spatial || daily_life {
-                Scenario::laboratory_of_kind(
+            let mut scenario = if options.kind != LaboratoryKind::Standard {
+                let daily_life = matches!(
                     options.kind,
+                    LaboratoryKind::DailyLife | LaboratoryKind::DailyLifePlanner
+                ) || options.kind.is_regional();
+                if options.spatial || daily_life {
+                    Scenario::laboratory_of_kind(
+                        options.kind,
+                        seed,
+                        laboratory,
+                        Some(spatial_space(options.kind, options.population)?),
+                    )
+                } else {
+                    match options.kind {
+                        LaboratoryKind::FuelShortage => {
+                            Scenario::fuel_shortage_laboratory(seed, laboratory)
+                        }
+                        _ => Scenario::fde15_laboratory(seed, laboratory),
+                    }
+                }
+            } else if options.spatial {
+                Scenario::laboratory_of_kind(
+                    LaboratoryKind::Standard,
                     seed,
                     laboratory,
-                    Some(spatial_space(options.kind, options.population)?),
+                    Some(spatial_space(LaboratoryKind::Standard, options.population)?),
                 )
             } else {
-                match options.kind {
-                    LaboratoryKind::FuelShortage => {
-                        Scenario::fuel_shortage_laboratory(seed, laboratory)
-                    }
-                    _ => Scenario::fde15_laboratory(seed, laboratory),
-                }
+                Scenario::laboratory_with_options(seed, laboratory)
             }
             .map_err(|e| CliError::Runtime(e.to_string()))?;
+            scenario.config.retention = options.retention;
             Runtime::new_with_limits(scenario, options.limits)
                 .map_err(|e| CliError::Runtime(e.to_string()))?
-        }
-        Source::Run(seed) => {
-            let constructor = if options.spatial {
-                Runtime::spatial_laboratory
-            } else {
-                Runtime::laboratory
-            };
-            constructor(
-                u64::from(seed),
-                LaboratoryOptions {
-                    population: options.population,
-                },
-                options.limits,
-            )
-            .map_err(|e| CliError::Runtime(e.to_string()))?
         }
         Source::Resume(path) => Runtime::load_json(&read_bounded(&path)?)
             .map_err(|e| CliError::Validation(e.to_string()))?,
@@ -413,6 +585,7 @@ fn execute(options: Options) -> Result<(), CliError> {
             }
             runtime
         }
+        Source::VerifyArchive { .. } => unreachable!(),
     };
     runtime
         .configure_execution_limits(options.limits)
@@ -424,10 +597,16 @@ fn execute(options: Options) -> Result<(), CliError> {
             ..ProfilerConfig::default()
         })
         .map_err(|e| CliError::Runtime(e.to_string()))?;
+    let mut sealed_segments = Vec::new();
     if !replay && options.ticks > 0 {
-        runtime
+        let results = runtime
             .step_n_atomic(options.ticks)
             .map_err(|e| CliError::Runtime(e.to_string()))?;
+        for result in results {
+            if let Some(sealed) = result.sealed {
+                sealed_segments.push(sealed);
+            }
+        }
     }
     let state_hash = runtime
         .state_hash()
@@ -463,6 +642,22 @@ fn execute(options: Options) -> Result<(), CliError> {
     }
     if let (Some(path), Some(log)) = (options.export, log) {
         create_output(&path, &log)?;
+    }
+    if let Some(archive_path) = options.archive {
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&archive_path)
+            .map_err(|e| CliError::Output(format!("{}: {e}", archive_path.display())))?;
+        for segment in sealed_segments {
+            let mut line = serde_json::to_vec(&segment)
+                .map_err(|e| CliError::Output(e.to_string()))?;
+            line.push(b'\n');
+            file.write_all(&line)
+                .map_err(|e| CliError::Output(format!("{}: {e}", archive_path.display())))?;
+        }
+        file.flush()
+            .map_err(|e| CliError::Output(format!("{}: {e}", archive_path.display())))?;
     }
     let mut stdout = std::io::stdout().lock();
     stdout

@@ -752,3 +752,168 @@ fn daily_life_regional_kind_declares_prices_and_replays() {
         &success(&["replay", "--input-log", log.to_str().unwrap()]),
     );
 }
+
+#[test]
+fn retention_flags_validation_and_archive_requirements() {
+    let help = String::from_utf8(cli(&["--help"]).stdout).unwrap();
+    assert!(help.contains("--seal-every"), "{help}");
+    assert!(help.contains("--keep-ticks"), "{help}");
+    assert!(help.contains("--archive"), "{help}");
+    assert!(help.contains("verify-archive"), "{help}");
+
+    // Both or neither
+    failure(&["run", "--seal-every", "8"], "keep-ticks");
+    failure(&["run", "--keep-ticks", "4"], "seal-every");
+
+    // Range 1..=10000
+    failure(&["run", "--seal-every", "0", "--keep-ticks", "4"], "seal-every");
+    failure(&["run", "--seal-every", "10001", "--keep-ticks", "4"], "seal-every");
+    failure(&["run", "--seal-every", "8", "--keep-ticks", "0"], "keep-ticks");
+    failure(&["run", "--seal-every", "8", "--keep-ticks", "10001"], "keep-ticks");
+    failure(&["run", "--seal-every", "abc", "--keep-ticks", "4"], "seal-every");
+
+    // --archive without retention is a usage error
+    let archive = path("archive-usage-test");
+    failure(&["run", "--archive", archive.to_str().unwrap()], "--archive");
+
+    // Inapplicable commands
+    let snapshot = path("retention-inapplicable-snap");
+    let log = path("retention-inapplicable-log");
+    failure(
+        &["resume", "--snapshot", snapshot.to_str().unwrap(), "--seal-every", "8"],
+        "inapplicable",
+    );
+    failure(
+        &["replay", "--input-log", log.to_str().unwrap(), "--archive", archive.to_str().unwrap()],
+        "inapplicable",
+    );
+}
+
+#[test]
+fn sealed_run_archives_segments_and_replays_identically() {
+    let snapshot = path("sealed-run-snapshot");
+    let log = path("sealed-run-log");
+    let archive = path("sealed-run-archive");
+
+    let run = success(&[
+        "run",
+        "--laboratory-kind",
+        "daily_life_regional",
+        "--population",
+        "8",
+        "--seal-every",
+        "8",
+        "--keep-ticks",
+        "4",
+        "--ticks",
+        "40",
+        "--save",
+        snapshot.to_str().unwrap(),
+        "--export-input-log",
+        log.to_str().unwrap(),
+        "--archive",
+        archive.to_str().unwrap(),
+    ]);
+
+    // Snapshot has canonical.sealed
+    let save: Value = serde_json::from_slice(&fs::read(&snapshot).unwrap()).unwrap();
+    let sealed = &save["canonical"]["sealed"];
+    assert!(sealed.is_object(), "canonical.sealed must be present: {save:?}");
+    let sealed_events = sealed["events"].as_u64().unwrap();
+    let sealed_digest = sealed["digest"].as_str().unwrap();
+    assert_eq!(sealed["through_tick"], 36);
+
+    // Archive has lines of JSON
+    let archive_content = fs::read_to_string(&archive).unwrap();
+    let lines: Vec<&str> = archive_content.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert_eq!(lines.len(), 5); // 8, 16, 24, 32, 40
+    let mut total_events = 0u64;
+    for line in &lines {
+        let seg: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(seg["first_event"], total_events);
+        let count = seg["events"].as_array().unwrap().len() as u64;
+        total_events += count;
+    }
+    assert_eq!(total_events, sealed_events);
+
+    // Replay produces the identical output
+    let replayed = success(&["replay", "--input-log", log.to_str().unwrap()]);
+    same(&run, &replayed);
+
+    // verify-archive succeeds alone
+    let verified_archive = success(&["verify-archive", "--archive", archive.to_str().unwrap()]);
+    assert_eq!(verified_archive["verified"], true);
+    assert_eq!(verified_archive["events"], total_events);
+    assert_eq!(verified_archive["digest"], sealed_digest);
+
+    // verify-archive succeeds with matching snapshot
+    let verified_snap = success(&[
+        "verify-archive",
+        "--archive",
+        archive.to_str().unwrap(),
+        "--snapshot",
+        snapshot.to_str().unwrap(),
+    ]);
+    assert_eq!(verified_snap["verified"], true);
+    assert_eq!(verified_snap["events"], total_events);
+    assert_eq!(verified_snap["digest"], sealed_digest);
+}
+
+#[test]
+fn verify_archive_detects_corrupted_digest_and_tampered_snapshots() {
+    let snapshot = path("verify-err-snapshot");
+    let log = path("verify-err-log");
+    let archive = path("verify-err-archive");
+
+    success(&[
+        "run",
+        "--seal-every",
+        "8",
+        "--keep-ticks",
+        "4",
+        "--ticks",
+        "16",
+        "--save",
+        snapshot.to_str().unwrap(),
+        "--export-input-log",
+        log.to_str().unwrap(),
+        "--archive",
+        archive.to_str().unwrap(),
+    ]);
+
+    // Corrupted archive line (altered digest)
+    let archive_content = fs::read_to_string(&archive).unwrap();
+    let mut lines: Vec<String> = archive_content.lines().map(String::from).collect();
+    let mut seg: Value = serde_json::from_str(&lines[0]).unwrap();
+    seg["digest"] = json!("0000000000000000000000000000000000000000000000000000000000000000");
+    lines[0] = serde_json::to_string(&seg).unwrap();
+    let bad_archive = path("bad-archive");
+    fs::write(&bad_archive, lines.join("\n") + "\n").unwrap();
+
+    failure(
+        &["verify-archive", "--archive", bad_archive.to_str().unwrap()],
+        "validation",
+    );
+
+    // Snapshot mismatch (tampered canonical.sealed in snapshot)
+    let save_content = fs::read_to_string(&snapshot).unwrap();
+    let mut save: Value = serde_json::from_str(&save_content).unwrap();
+    save["canonical"]["sealed"]["events"] = json!(99999);
+    let bad_snapshot = path("bad-snapshot");
+    fs::write(&bad_snapshot, serde_json::to_string(&save).unwrap()).unwrap();
+
+    failure(
+        &[
+            "verify-archive",
+            "--archive",
+            archive.to_str().unwrap(),
+            "--snapshot",
+            bad_snapshot.to_str().unwrap(),
+        ],
+        "validation",
+    );
+
+    // Missing --archive flag
+    failure(&["verify-archive"], "archive");
+}
+
