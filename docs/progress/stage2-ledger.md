@@ -1268,3 +1268,44 @@ waits for the user's decision on its three questions.
 - **Next (not built):** a bound on how much work an employer buys per period
   (decision 18, "employer policy within bounds"), declared per employer in the regime
   table; then tax or fee as an authority-imposed obligation, and deposits.
+
+## User decisions — work bound and ADR-0007 (2026-11-30)
+
+Six answers, recorded in the plan (slice 20) and in ADR-0007: positions and revenue;
+the regime table decides what happens over the limit; the bound lives in the regime
+table and is revisable; checked summaries approved; retry window equal to the event
+window; archive optional on load and checked when supplied.
+
+## Worker round — event retention in the hosts (2026-11-30)
+
+Worktree `event-retention-hosts` from `84fef7a`, agent Antigravity (Gemini), at the
+user's request ("Set some work for gemini"). Brief: CLI flags, archive file and
+`verify-archive`; server flags and in-memory archive; edits limited to `crates/fde-cli`
+and `crates/fde-server`. Not yet reviewed or merged.
+
+## Slice 20a — wage allowance in core (coordinator, 2026-11-30)
+
+- **Contract:** `World::set_wage_allowance(WageAllowanceInput { input_id, observed_at,
+  source, proof, by, account, resource, terms: Option<WageAllowance { amount, payouts }> })`
+  and `wage_allowances()`. From the declaration's tick on, the account commits in cash
+  to at most `payouts` wages totalling at most `amount`; a new declaration replaces the
+  allowance, `None` lifts it, zero means no paid work. Work beyond it is infeasible, or
+  deferred as a wage obligation when the account has a declared deferral. Deferred
+  wages do not use the allowance. Records live in the obligation journal, written only
+  when used.
+- **RED:** `world_wage_allowance` failed to compile (no `WageAllowance`,
+  `WageAllowanceInput`, `set_wage_allowance`, `wage_allowances`). Six tests then failed
+  with `Busy` because my helper started a job in the tick the previous one finished;
+  the helper now advances a tick. The zero-allowance test failed with
+  `InvalidObservation` before zero was admitted.
+- **GREEN:** `world_wage_allowance` 9 passed; `cargo test -p fde-core` all passing; full
+  `bash scripts/verify.sh` exit 0 with 2,716 passed, 0 failed, 12 ignored, run before
+  the zero-allowance change (it runs again with slice 20b).
+- **Rule-breaking check:** the bound is enforced when deciding and again when starting,
+  so each alone can be disabled unnoticed; disabled together with the other layer, the
+  payout count, the amount and the refusal are each caught. Also caught: deferred wages
+  not counted, live owner, replayed owner, re-derived usage, usage counted at
+  declaration.
+- **Known limit:** validation re-derives usage only for the allowance in force; a
+  superseded record's figures are replayed by the runtime's input log, not by the
+  World alone.

@@ -205,6 +205,45 @@ pub struct WageDeferralRecord {
     pub ownership_sequence: u64,
 }
 
+/// How much paid work a payer account will still commit to: at most
+/// `payouts` wages totalling at most `amount`, counted over work started at or
+/// after the tick of the declaration. How it is computed is host policy.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WageAllowance {
+    pub amount: Quantity,
+    pub payouts: u32,
+}
+
+/// Declares (`terms`) or lifts (`None`) the wage allowance of one payer
+/// account in one resource. A new declaration replaces the previous one.
+/// `by` must own the account.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WageAllowanceInput {
+    pub input_id: String,
+    pub observed_at: Tick,
+    pub source: String,
+    pub proof: String,
+    pub by: AccountOwner,
+    pub account: AccountId,
+    pub resource: ResourceId,
+    pub terms: Option<WageAllowance>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WageAllowanceRecord {
+    pub sequence: u64,
+    pub input: WageAllowanceInput,
+    pub tick: Tick,
+    pub ownership_sequence: u64,
+    /// Wages paid in cash for work started since `tick`, while this record
+    /// was the one in force.
+    pub used_amount: Quantity,
+    pub used_payouts: u32,
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ObligationStore {
@@ -212,11 +251,16 @@ pub(super) struct ObligationStore {
     receipts: Vec<ObligationReceipt>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     deferrals: Vec<WageDeferralRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    allowances: Vec<WageAllowanceRecord>,
 }
 
 impl ObligationStore {
     pub(super) fn is_empty(&self) -> bool {
-        self.obligations.is_empty() && self.receipts.is_empty() && self.deferrals.is_empty()
+        self.obligations.is_empty()
+            && self.receipts.is_empty()
+            && self.deferrals.is_empty()
+            && self.allowances.is_empty()
     }
 
     pub(super) fn ledger_ids(&self) -> impl Iterator<Item = u64> + '_ {
@@ -338,6 +382,17 @@ fn deferral_shape_ok(input: &WageDeferralInput) -> bool {
         && input.source != ACTION_SOURCE
         && !input.input_id.starts_with(ACTION_PREFIX)
         && input.terms.is_none_or(|terms| interest_ok(terms.interest))
+}
+
+fn allowance_shape_ok(input: &WageAllowanceInput) -> bool {
+    [&input.input_id, &input.source, &input.proof]
+        .into_iter()
+        .all(|text| well_formed(text))
+        && input.source != ACTION_SOURCE
+        && !input.input_id.starts_with(ACTION_PREFIX)
+        && input
+            .terms
+            .is_none_or(|terms| terms.amount >= Quantity::ZERO)
 }
 
 fn action_input_id(intent: IntentId, payout: usize) -> String {
@@ -484,6 +539,142 @@ impl World {
         let store = &self.obligation_journal;
         store.receipts.iter().any(|r| r.input.input_id == input_id)
             || store.deferrals.iter().any(|r| r.input.input_id == input_id)
+            || store
+                .allowances
+                .iter()
+                .any(|r| r.input.input_id == input_id)
+    }
+
+    pub fn wage_allowances(&self) -> &[WageAllowanceRecord] {
+        &self.obligation_journal.allowances
+    }
+
+    /// Declare, replace or lift the wage allowance of a payer account. Work
+    /// already started at this tick counts against the new allowance.
+    pub fn set_wage_allowance(
+        &mut self,
+        input: WageAllowanceInput,
+    ) -> Result<WageAllowanceRecord, WorldError> {
+        if let Some(previous) = self
+            .obligation_journal
+            .allowances
+            .iter()
+            .find(|previous| previous.input.input_id == input.input_id)
+        {
+            return if previous.input == input {
+                Ok(previous.clone())
+            } else {
+                Err(WorldError::ConflictingInput)
+            };
+        }
+        ensure(
+            !self.obligation_input_used(&input.input_id),
+            WorldError::ConflictingInput,
+        )?;
+        self.transaction(|world| {
+            ensure(
+                allowance_shape_ok(&input) && input.observed_at == world.tick,
+                WorldError::InvalidObservation,
+            )?;
+            let owner = world
+                .economy
+                .account(input.account)
+                .map_err(WorldError::Economy)?
+                .owner;
+            ensure(
+                owner == input.by
+                    && world.obligation_party_present(owner)
+                    && world.economy.catalogue.get(input.resource).is_some()
+                    && input.terms.is_none_or(|terms| {
+                        terms.amount == Quantity::ZERO
+                            || world
+                                .economy
+                                .catalogue
+                                .validate_transfer(input.resource, terms.amount)
+                                .is_ok()
+                    }),
+                WorldError::InvalidBinding,
+            )?;
+            let sequence = u64::try_from(world.obligation_journal.allowances.len())
+                .ok()
+                .and_then(|count| count.checked_add(1))
+                .ok_or(WorldError::Overflow)?;
+            let (used_amount, used_payouts) = if input.terms.is_some() {
+                world.cash_wages_since(input.account, input.resource, world.tick)?
+            } else {
+                (Quantity::ZERO, 0)
+            };
+            let record = WageAllowanceRecord {
+                sequence,
+                tick: world.tick,
+                ownership_sequence: max_ownership_sequence(&world.economy),
+                used_amount,
+                used_payouts,
+                input,
+            };
+            world.obligation_journal.allowances.push(record.clone());
+            Ok(record)
+        })
+    }
+
+    fn active_wage_allowance_index(
+        &self,
+        account: AccountId,
+        resource: ResourceId,
+    ) -> Option<usize> {
+        let index = self
+            .obligation_journal
+            .allowances
+            .iter()
+            .rposition(|record| {
+                record.input.account == account && record.input.resource == resource
+            })?;
+        self.obligation_journal.allowances[index]
+            .input
+            .terms
+            .map(|_| index)
+    }
+
+    /// What `account` may still commit to in cash wages of `resource`:
+    /// `None` without a declared allowance.
+    pub(super) fn wage_allowance_room(
+        &self,
+        account: AccountId,
+        resource: ResourceId,
+    ) -> Option<(Quantity, u32)> {
+        let record = &self.obligation_journal.allowances
+            [self.active_wage_allowance_index(account, resource)?];
+        let terms = record.input.terms?;
+        Some((
+            terms
+                .amount
+                .checked_sub(record.used_amount)
+                .filter(|left| *left > Quantity::ZERO)
+                .unwrap_or(Quantity::ZERO),
+            terms.payouts.saturating_sub(record.used_payouts),
+        ))
+    }
+
+    /// Count one cash wage of started work against the account's allowance.
+    pub(super) fn use_wage_allowance(
+        &mut self,
+        account: AccountId,
+        resource: ResourceId,
+        amount: Quantity,
+    ) -> Result<(), WorldError> {
+        let Some(index) = self.active_wage_allowance_index(account, resource) else {
+            return Ok(());
+        };
+        let record = &mut self.obligation_journal.allowances[index];
+        record.used_amount = record
+            .used_amount
+            .checked_add(amount)
+            .ok_or(WorldError::Overflow)?;
+        record.used_payouts = record
+            .used_payouts
+            .checked_add(1)
+            .ok_or(WorldError::Overflow)?;
+        Ok(())
     }
 
     pub fn wage_deferrals(&self) -> &[WageDeferralRecord] {
@@ -758,6 +949,42 @@ impl World {
             return Ok(());
         }
         let invalid = WorldError::InvalidReceipt;
+        let mut allowance_tick = Tick::ZERO;
+        let mut allowance_ownership = 0u64;
+        let mut allowance_inputs = BTreeSet::new();
+        for (index, record) in store.allowances.iter().enumerate() {
+            let sequence = u64::try_from(index).ok().and_then(|n| n.checked_add(1));
+            ensure(
+                sequence == Some(record.sequence)
+                    && allowance_shape_ok(&record.input)
+                    && allowance_inputs.insert(record.input.input_id.as_str())
+                    && record.input.observed_at == record.tick
+                    && (allowance_tick..=self.tick).contains(&record.tick)
+                    && (allowance_ownership..=max_ownership_sequence(&self.economy))
+                        .contains(&record.ownership_sequence)
+                    && self.owner_at_sequence(record.input.account, record.ownership_sequence)?
+                        == record.input.by
+                    && self.economy.catalogue.get(record.input.resource).is_some()
+                    && (record.input.terms.is_some()
+                        || (record.used_amount == Quantity::ZERO && record.used_payouts == 0)),
+                invalid.clone(),
+            )?;
+            allowance_tick = record.tick;
+            allowance_ownership = record.ownership_sequence;
+            // The record in force must state exactly what it has used.
+            if self.active_wage_allowance_index(record.input.account, record.input.resource)
+                == Some(index)
+            {
+                ensure(
+                    self.cash_wages_since(
+                        record.input.account,
+                        record.input.resource,
+                        record.tick,
+                    )? == (record.used_amount, record.used_payouts),
+                    invalid.clone(),
+                )?;
+            }
+        }
         let mut deferral_tick = Tick::ZERO;
         let mut deferral_ownership = 0u64;
         let mut deferral_inputs = BTreeSet::new();
@@ -767,6 +994,7 @@ impl World {
                 sequence == Some(record.sequence)
                     && deferral_shape_ok(&record.input)
                     && deferral_inputs.insert(record.input.input_id.as_str())
+                    && !allowance_inputs.contains(record.input.input_id.as_str())
                     && record.input.observed_at == record.tick
                     && (deferral_tick..=self.tick).contains(&record.tick)
                     && (deferral_ownership..=max_ownership_sequence(&self.economy))
@@ -794,6 +1022,7 @@ impl World {
                     && input_shape_ok(&receipt.input)
                     && inputs.insert(receipt.input.input_id.as_str())
                     && !deferral_inputs.contains(receipt.input.input_id.as_str())
+                    && !allowance_inputs.contains(receipt.input.input_id.as_str())
                     && (receipt.input.source == ACTION_SOURCE)
                         == receipt.input.input_id.starts_with(ACTION_PREFIX)
                     && (receipt.input.source != ACTION_SOURCE

@@ -613,9 +613,65 @@ impl World {
     /// Which payouts of `intent` would be left unpaid if it started now: the
     /// payer account has a declared wage deferral and cannot cover the payout
     /// after the payouts before it.
+    /// Cash wages `account` committed to in `resource` for work started at
+    /// or after `since`, as `(amount, payouts)`. Derived from the pending
+    /// actions and the settlement receipts.
+    pub(super) fn cash_wages_since(
+        &self,
+        account: AccountId,
+        resource: ResourceId,
+        since: Tick,
+    ) -> Result<(Quantity, u32), WorldError> {
+        let mut used = (Quantity::ZERO, 0u32);
+        let started = self
+            .pending
+            .values()
+            .map(|pending| (&pending.intent, pending.rules_revision, &pending.deferred))
+            .chain(
+                self.receipts
+                    .iter()
+                    .rev()
+                    .take_while(|receipt| receipt.settled_at >= since)
+                    .map(|receipt| (&receipt.intent, receipt.rules_revision, &receipt.deferred)),
+            );
+        for (intent, revision, deferred) in started {
+            if intent.intent_id.tick < since || intent.payouts.is_empty() {
+                continue;
+            }
+            let snapshot = self.rule_snapshot(revision)?;
+            let binding = snapshot
+                .bindings
+                .iter()
+                .find(|binding| {
+                    binding.actor == intent.actor && binding.action_id == intent.action_id
+                })
+                .ok_or(WorldError::InvalidBinding)?;
+            for (index, (payout, payer)) in intent
+                .payouts
+                .iter()
+                .zip(&binding.payout_accounts)
+                .enumerate()
+            {
+                if *payer == account
+                    && payout.resource == resource
+                    && deferred.iter().all(|entry| entry.payout != index)
+                {
+                    used = (
+                        used.0
+                            .checked_add(payout.amount)
+                            .ok_or(WorldError::Overflow)?,
+                        used.1.checked_add(1).ok_or(WorldError::Overflow)?,
+                    );
+                }
+            }
+        }
+        Ok(used)
+    }
+
     fn deferred_now(&self, intent: &CostedIntent) -> Result<Vec<DeferredPayout>, WorldError> {
         let binding = self.binding(intent.actor, intent.action_id)?;
         let mut left = BTreeMap::<(AccountId, ResourceId), Quantity>::new();
+        let mut room = BTreeMap::<(AccountId, ResourceId), Option<(Quantity, u32)>>::new();
         let mut deferred = Vec::new();
         for (index, (payout, payer)) in intent
             .payouts
@@ -630,18 +686,34 @@ impl World {
                     .try_available(*payer, payout.resource)
                     .map_err(WorldError::Economy)?,
             };
+            // A declared wage allowance must also have room for the payout.
+            let allowance = room
+                .entry((*payer, payout.resource))
+                .or_insert_with(|| self.wage_allowance_room(*payer, payout.resource));
+            let allowed = match allowance {
+                None => true,
+                Some((amount, payouts)) => *payouts > 0 && *amount >= payout.amount,
+            };
             match (
                 available.checked_sub(payout.amount),
                 self.active_wage_deferral(*payer),
             ) {
-                (Some(rest), _) if rest >= Quantity::ZERO => {
+                (Some(rest), _) if rest >= Quantity::ZERO && allowed => {
                     left.insert((*payer, payout.resource), rest);
+                    if let Some((amount, payouts)) = allowance {
+                        *amount = amount
+                            .checked_sub(payout.amount)
+                            .ok_or(WorldError::Overflow)?;
+                        *payouts -= 1;
+                    }
                 }
                 (_, Some((policy, _))) => deferred.push(DeferredPayout {
                     payout: index,
                     policy,
                     obligation: None,
                 }),
+                // Beyond the allowance and nothing declared to defer under.
+                _ if !allowed => return Err(WorldError::InfeasibleAction),
                 _ => {}
             }
         }
@@ -1162,6 +1234,18 @@ impl World {
                 .economy
                 .try_available(*account, payout.resource)
                 .map_err(WorldError::Economy)?;
+            // A declared wage allowance bounds what the payer commits to.
+            let needed_here = template
+                .payouts
+                .iter()
+                .zip(&binding.payout_accounts)
+                .filter(|(other, payer)| *payer == account && other.resource == payout.resource)
+                .count();
+            let available = match self.wage_allowance_room(*account, payout.resource) {
+                Some((_, payouts)) if (payouts as usize) < needed_here => Quantity::ZERO,
+                Some((amount, _)) => available.min(amount),
+                None => available,
+            };
             // A payer with a declared wage deferral can always take the work
             // on: what it cannot fund it will owe.
             let available = if self.active_wage_deferral(*account).is_some() {
@@ -1431,6 +1515,12 @@ impl World {
             );
         }
         self.admit_service(actor, &intent, self.rules_revision)?;
+        let payers = self.binding(actor, action)?.payout_accounts.clone();
+        for (index, (payout, payer)) in intent.payouts.iter().zip(&payers).enumerate() {
+            if deferred.iter().all(|entry| entry.payout != index) {
+                self.use_wage_allowance(*payer, payout.resource, payout.amount)?;
+            }
+        }
         let mut pending = PendingAction {
             intent: intent.clone(),
             account,

@@ -91,7 +91,8 @@ pub use native::{NativeConfirmationInput, NativeConfirmationReceipt};
 pub use obligations::{
     InterestRule, Obligation, ObligationCommand, ObligationId, ObligationInput, ObligationKind,
     ObligationOutcome, ObligationOwed, ObligationReceipt, ObligationStatus, ObligationTerms,
-    WageDeferral, WageDeferralInput, WageDeferralRecord,
+    WageAllowance, WageAllowanceInput, WageAllowanceRecord, WageDeferral, WageDeferralInput,
+    WageDeferralRecord,
 };
 pub use offers::{OfferCommand, OfferInput, OfferReceipt};
 pub use operations::{
