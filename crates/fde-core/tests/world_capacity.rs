@@ -646,6 +646,23 @@ fn a_world_with_unsummarized_history_refuses_to_checkpoint() {
     forged["checkpoint"]["through_tick"] = json!(4);
     assert!(serde_json::from_value::<World>(forged).is_err());
 
+    // History that arrives after a fold is still proven, and ends the folding.
+    let mut later = folded.clone();
+    later
+        .register_capacity_pool(registration("register", 4, 7))
+        .unwrap();
+    later
+        .apply_logistics(dispatch("first", 4, vec![claim(2)]))
+        .unwrap();
+    later.validate().unwrap();
+    roundtrip(&later);
+    later.set_tick(Tick::new(6)).unwrap();
+    assert_eq!(
+        later.checkpoint(Tick::new(5)).unwrap_err(),
+        WorldError::ConfigurationLocked
+    );
+    roundtrip(&later);
+
     let mut registered = w.clone();
     registered
         .register_capacity_pool(registration("register", 4, 7))

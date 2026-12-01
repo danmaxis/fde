@@ -221,6 +221,33 @@ Without `--archive-dir` a reset discards the memory archive. On a reset the
 events still in the runtime's window (not yet sealed) are not written to the
 finished epoch's files.
 
+### Folded World rows (ADR-0007)
+
+A run started with `--world-archive-dir` also folds its World behind the
+retention window: at each sealing tick the rows older than `--keep-ticks` leave
+the World (ledger rows, action receipts with each person's intents and finished
+activity, service events, production, obligation and issuer receipts) and the
+World keeps a checked summary in their place. Snapshots, events, changes and
+ids are the same as without folding; the state hash is not, because the World
+it covers is smaller. An input older than the window can no longer be resent:
+it is refused as a conflict instead of answered from its receipt.
+
+| Flag | Behavior |
+|---|---|
+| `--world-archive-dir <directory>` | Declares folding (requires retention) and writes each folded segment to its own file, `world-EEEEEE-SSSSSSSS.json` (epoch, segment sequence). Existing files are never written or removed. |
+| `--max-world-archive-bytes <n>` | Byte budget of the current epoch's folded rows, default 1 GiB, at least 1 MiB; requires the directory. Over it the oldest segments are dropped first; the newest always stays. |
+
+Each file is one `{"segment": …, "digest": …}` object; the digest chains over the
+previous segment's. The files of one epoch, one per line in sequence order, are
+the format `fde-cli run --world-archive` writes and `fde-cli verify-archive
+--world-archive` checks (with `--snapshot`, against the snapshot's
+`canonical.folded`). A reset, reseed or resize starts a new epoch in new files.
+
+No route reads folded rows and no route reports the archive yet. A world whose
+other stores hold history that cannot be folded yet (contracts, logistics,
+offers, capacity, budgets, case costs, splits, lifecycle) is left whole: the
+run goes on unfolded and nothing is written.
+
 ### Metric series (D3)
 
 The runtime keeps one presentation-only sample per committed tick in the host's

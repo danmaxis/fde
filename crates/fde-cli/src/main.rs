@@ -10,8 +10,8 @@ use std::{
 
 use fde_profiler::ProfilerConfig;
 use fde_runtime::{
-    ExecutionLimits, InputRecord, LaboratoryKind, LaboratoryOptions, LaboratorySpace, Retention,
-    Runtime, Scenario, SealedSegment, seal_digest,
+    ExecutionLimits, FoldedSegment, InputRecord, LaboratoryKind, LaboratoryOptions,
+    LaboratorySpace, Retention, Runtime, Scenario, SealedSegment, fold_digest, seal_digest,
 };
 use fde_types::{LocationId, PersonId, Tick};
 use serde::{Deserialize, Serialize};
@@ -24,7 +24,7 @@ Usage:
   fde-cli run [--seed <u32>] [--ticks <0..240>] [OPTIONS]
   fde-cli resume --snapshot <path> [--ticks <0..240>] [OPTIONS]
   fde-cli replay --input-log <path> [OPTIONS]
-  fde-cli verify-archive --archive <path> [--snapshot <path>]
+  fde-cli verify-archive [--archive <path>] [--world-archive <path>] [--snapshot <path>]
   fde-cli --help
 
 Defaults: seed 42011; ticks 1. Each run/resume batch is at most 240 ticks.
@@ -46,6 +46,10 @@ Options:
                             (verify-archive). A server part file verifies too: from
                             event 0, or from the anchor its header states (the answer
                             reports first_event and anchor)
+  --world-archive <path>    Fold the World behind the retention window and export the
+                            folded rows to a new file (run; requires retention; an
+                            input older than the window can then no longer be
+                            resent), or verify such a file (verify-archive)
   --snapshot <path>         Resume snapshot or optional verify-archive comparison
   --profile                 Export noncanonical runtime diagnostics on stdout
   --process-metrics         Opt-in OS metrics; requires --profile
@@ -89,7 +93,8 @@ enum Source {
     Resume(PathBuf),
     Replay(PathBuf),
     VerifyArchive {
-        archive: PathBuf,
+        archive: Option<PathBuf>,
+        world_archive: Option<PathBuf>,
         snapshot: Option<PathBuf>,
     },
 }
@@ -102,6 +107,7 @@ struct Options {
     ticks: u32,
     retention: Option<Retention>,
     archive: Option<PathBuf>,
+    world_archive: Option<PathBuf>,
     profile: bool,
     process_metrics: bool,
     save: Option<PathBuf>,
@@ -162,7 +168,7 @@ fn parse(args: Vec<OsString>) -> Result<Option<Options>, CliError> {
             "--seed" if command == "run" => true,
             "--population" if command == "run" => true,
             "--seal-every" | "--keep-ticks" if command == "run" => true,
-            "--archive" if matches!(command, "run" | "verify-archive") => true,
+            "--archive" | "--world-archive" if matches!(command, "run" | "verify-archive") => true,
             "--ticks" if matches!(command, "run" | "resume") => true,
             "--snapshot" if matches!(command, "resume" | "verify-archive") => true,
             "--input-log" if command == "replay" => true,
@@ -185,13 +191,18 @@ fn parse(args: Vec<OsString>) -> Result<Option<Options>, CliError> {
         flags.insert(flag.to_owned(), value);
     }
     if command == "verify-archive" {
-        let archive = flags
-            .get("--archive")
-            .map(PathBuf::from)
-            .ok_or_else(|| usage("required flag: --archive"))?;
+        let archive = flags.get("--archive").map(PathBuf::from);
+        let world_archive = flags.get("--world-archive").map(PathBuf::from);
+        if archive.is_none() && world_archive.is_none() {
+            return Err(usage("required flag: --archive or --world-archive"));
+        }
         let snapshot = flags.get("--snapshot").map(PathBuf::from);
         return Ok(Some(Options {
-            source: Source::VerifyArchive { archive, snapshot },
+            source: Source::VerifyArchive {
+                archive,
+                world_archive,
+                snapshot,
+            },
             population: 30,
             spatial: false,
             kind: LaboratoryKind::Standard,
@@ -199,6 +210,7 @@ fn parse(args: Vec<OsString>) -> Result<Option<Options>, CliError> {
             ticks: 0,
             retention: None,
             archive: None,
+            world_archive: None,
             profile: false,
             process_metrics: false,
             save: None,
@@ -304,6 +316,7 @@ fn parse(args: Vec<OsString>) -> Result<Option<Options>, CliError> {
         .get("--keep-ticks")
         .map(|v| number(v, "keep-ticks"))
         .transpose()?;
+    let world_archive = flags.get("--world-archive").map(PathBuf::from);
     let retention = match (seal_every, keep_ticks) {
         (Some(s), Some(k)) => {
             if !(1..=10000).contains(&s) {
@@ -315,7 +328,8 @@ fn parse(args: Vec<OsString>) -> Result<Option<Options>, CliError> {
             Some(Retention {
                 seal_every_ticks: u64::from(s),
                 keep_ticks: u64::from(k),
-                fold_world: false,
+                // Folding is declared by naming where the folded rows go.
+                fold_world: world_archive.is_some(),
             })
         }
         (None, None) => None,
@@ -328,11 +342,21 @@ fn parse(args: Vec<OsString>) -> Result<Option<Options>, CliError> {
             "--archive requires retention (--seal-every and --keep-ticks)",
         ));
     }
+    if world_archive.is_some() && retention.is_none() {
+        return Err(usage(
+            "--world-archive requires retention (--seal-every and --keep-ticks)",
+        ));
+    }
     let export = flags.get("--export-input-log").map(PathBuf::from);
     if save.is_some() && save == export {
         return Err(usage("output paths must be distinct"));
     }
     if archive.is_some() && (archive == save || archive == export) {
+        return Err(usage("output paths must be distinct"));
+    }
+    if world_archive.is_some()
+        && (world_archive == save || world_archive == export || world_archive == archive)
+    {
         return Err(usage("output paths must be distinct"));
     }
     Ok(Some(Options {
@@ -344,6 +368,7 @@ fn parse(args: Vec<OsString>) -> Result<Option<Options>, CliError> {
         ticks,
         retention,
         archive,
+        world_archive,
         profile,
         process_metrics,
         save,
@@ -429,7 +454,70 @@ struct ArchivePart {
     previous_digest: Option<String>,
 }
 
-fn verify_archive(archive_path: &Path, snapshot_path: Option<&Path>) -> Result<(), CliError> {
+/// Verify a file of folded World segments: sequences dense from one, each
+/// digest chained over the one before, and the end of the chain equal to the
+/// snapshot's when one is given.
+fn verify_world_archive(
+    archive_path: &Path,
+    snapshot_path: Option<&Path>,
+) -> Result<serde_json::Value, CliError> {
+    let text = read_bounded(archive_path)?;
+    let mut previous: Option<String> = None;
+    let (mut segments, mut through_tick) = (0u64, None);
+    for (index, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let folded: FoldedSegment = serde_json::from_str(line).map_err(|e| {
+            CliError::Validation(format!("invalid folded segment at line {}: {e}", index + 1))
+        })?;
+        let tick = folded.segment.through_tick;
+        if folded.segment.sequence != segments + 1 || through_tick.is_some_and(|last| tick <= last)
+        {
+            return Err(CliError::Validation(format!(
+                "folded segment at line {} does not continue the one before it",
+                index + 1
+            )));
+        }
+        let digest = fold_digest(previous.as_deref(), &folded.segment)
+            .map_err(|e| CliError::Validation(e.to_string()))?;
+        if digest != folded.digest {
+            return Err(CliError::Validation(format!(
+                "digest mismatch for folded segment at line {}: computed {digest}, found {}",
+                index + 1,
+                folded.digest
+            )));
+        }
+        previous = Some(digest);
+        segments += 1;
+        through_tick = Some(tick);
+    }
+    if let Some(snapshot_path) = snapshot_path {
+        let save: serde_json::Value = serde_json::from_str(&read_bounded(snapshot_path)?)
+            .map_err(|e| CliError::Validation(e.to_string()))?;
+        let folded = &save["canonical"]["folded"];
+        let stated = (
+            folded["segments"].as_u64().unwrap_or(0),
+            folded["digest"].as_str().map(str::to_owned),
+        );
+        if stated != (segments, previous.clone()) {
+            return Err(CliError::Validation(format!(
+                "world archive ends at segment {segments} with digest {previous:?}, the snapshot at segment {} with digest {:?}",
+                stated.0, stated.1
+            )));
+        }
+    }
+    Ok(serde_json::json!({
+        "segments": segments,
+        "through_tick": through_tick,
+        "digest": previous,
+    }))
+}
+
+fn verify_archive(
+    archive_path: &Path,
+    snapshot_path: Option<&Path>,
+) -> Result<serde_json::Value, CliError> {
     let archive_text = read_bounded(archive_path)?;
     let mut expected_next_id: u64 = 0;
     let mut previous_digest: Option<String> = None;
@@ -554,7 +642,7 @@ fn verify_archive(archive_path: &Path, snapshot_path: Option<&Path>) -> Result<(
         }
     }
 
-    let output = serde_json::to_vec(&serde_json::json!({
+    Ok(serde_json::json!({
         "schema_version": 1,
         "verified": true,
         "segments": segment_count,
@@ -563,20 +651,31 @@ fn verify_archive(archive_path: &Path, snapshot_path: Option<&Path>) -> Result<(
         "events": expected_next_id,
         "digest": previous_digest,
     }))
-    .map_err(|e| CliError::Output(e.to_string()))?;
-
-    let mut stdout = std::io::stdout().lock();
-    stdout
-        .write_all(&output)
-        .and_then(|()| stdout.write_all(b"\n"))
-        .and_then(|()| stdout.flush())
-        .map_err(|e| CliError::Output(e.to_string()))
 }
 
 fn execute(options: Options) -> Result<(), CliError> {
-    if let Source::VerifyArchive { archive, snapshot } = options.source {
-        return verify_archive(&archive, snapshot.as_deref());
+    if let Source::VerifyArchive {
+        archive,
+        world_archive,
+        snapshot,
+    } = options.source
+    {
+        let mut answer = match &archive {
+            Some(archive) => verify_archive(archive, snapshot.as_deref())?,
+            None => serde_json::json!({"schema_version": 1, "verified": true}),
+        };
+        if let Some(world_archive) = &world_archive {
+            answer["world"] = verify_world_archive(world_archive, snapshot.as_deref())?;
+        }
+        let output = serde_json::to_vec(&answer).map_err(|e| CliError::Output(e.to_string()))?;
+        let mut stdout = std::io::stdout().lock();
+        return stdout
+            .write_all(&output)
+            .and_then(|()| stdout.write_all(b"\n"))
+            .and_then(|()| stdout.flush())
+            .map_err(|e| CliError::Output(e.to_string()));
     }
+    let resume = matches!(&options.source, Source::Resume(_));
     let replay = matches!(&options.source, Source::Replay(_));
     let mut runtime = match options.source {
         Source::Run(seed) => {
@@ -662,7 +761,21 @@ fn execute(options: Options) -> Result<(), CliError> {
             ..ProfilerConfig::default()
         })
         .map_err(|e| CliError::Runtime(e.to_string()))?;
+    // A resume has no archive to continue, and folded rows exist nowhere else.
+    if resume
+        && options.ticks > 0
+        && runtime
+            .scenario()
+            .config
+            .retention
+            .is_some_and(|retention| retention.fold_world)
+    {
+        return Err(CliError::Validation(
+            "this snapshot folds its World and a resume cannot archive the folded rows".into(),
+        ));
+    }
     let mut sealed_segments = Vec::new();
+    let mut folded_segments = Vec::new();
     if !replay && options.ticks > 0 {
         let results = runtime
             .step_n_atomic(options.ticks)
@@ -671,6 +784,7 @@ fn execute(options: Options) -> Result<(), CliError> {
             if let Some(sealed) = result.sealed {
                 sealed_segments.push(sealed);
             }
+            folded_segments.extend(result.folded);
         }
     }
     let state_hash = runtime
@@ -718,6 +832,16 @@ fn execute(options: Options) -> Result<(), CliError> {
             lines.push(b'\n');
         }
         create_output(&archive_path, &lines)?;
+    }
+    if let Some(path) = options.world_archive {
+        // One JSON line per folded segment, a fresh chain from segment 1.
+        let mut lines = Vec::new();
+        for folded in folded_segments {
+            serde_json::to_writer(&mut lines, &folded)
+                .map_err(|e| CliError::Output(e.to_string()))?;
+            lines.push(b'\n');
+        }
+        create_output(&path, &lines)?;
     }
     let mut stdout = std::io::stdout().lock();
     stdout

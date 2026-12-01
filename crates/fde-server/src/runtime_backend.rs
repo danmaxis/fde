@@ -40,6 +40,9 @@ pub struct RuntimeBackend {
     /// Host archive of sealed event segments received from the runtime. A
     /// reset, reseed or resize starts a new epoch in it.
     archive: crate::EventArchive,
+    /// Host archive of the rows a `fold_world` run folds out of its World.
+    /// A reset, reseed or resize starts a new epoch in it.
+    world_archive: crate::WorldArchive,
 }
 
 /// Stable public scenario identity. The standard identities are unchanged.
@@ -156,6 +159,7 @@ impl RuntimeBackend {
             history: AnchorHistory::default(),
             local_maps: Mutex::new(LocalMapCache::new()),
             archive: crate::EventArchive::memory(crate::DEFAULT_ARCHIVE_BYTES),
+            world_archive: crate::WorldArchive::memory(crate::DEFAULT_WORLD_ARCHIVE_BYTES),
         })
     }
 
@@ -186,6 +190,7 @@ impl RuntimeBackend {
     /// grids derived from the previous geometry are dropped together.
     fn clear_derived_state(&mut self) -> Result<(), BackendError> {
         self.archive.rotate()?;
+        self.world_archive.rotate()?;
         self.metrics.clear();
         self.positions.clear();
         self.history.clear();
@@ -394,6 +399,7 @@ impl LabBackend for RuntimeBackend {
                     laboratory_map,
                     local_maps,
                     archive,
+                    world_archive,
                     ..
                 } = self;
                 let cache = local_maps.get_mut().map_err(|_| Self::cache_error())?;
@@ -411,6 +417,9 @@ impl LabBackend for RuntimeBackend {
                 for result in results {
                     if let Some(sealed) = result.sealed {
                         archive.append(sealed);
+                    }
+                    if let Some(folded) = result.folded {
+                        world_archive.append(folded);
                     }
                 }
                 for (metric, position) in samples {
@@ -605,6 +614,7 @@ impl LabBackend for RuntimeBackend {
             laboratory_map,
             local_maps,
             archive,
+            world_archive,
             ..
         } = self;
         let cache = local_maps.get_mut().map_err(|_| Self::cache_error())?;
@@ -624,6 +634,9 @@ impl LabBackend for RuntimeBackend {
         if let Some(step) = step_result {
             if let Some(sealed) = step.sealed {
                 archive.append(sealed);
+            }
+            if let Some(folded) = step.folded {
+                world_archive.append(folded);
             }
             Ok(true)
         } else {
@@ -718,6 +731,27 @@ impl RuntimeBackend {
         }
         self.archive = crate::EventArchive::open(config)?;
         Ok(self)
+    }
+
+    /// Chooses where the host keeps the rows folded out of the World and how
+    /// much. A startup choice: it is refused once anything has been folded.
+    pub fn with_world_archive(
+        mut self,
+        config: crate::WorldArchiveConfig,
+    ) -> Result<Self, BackendError> {
+        if self.world_archive.last().is_some() {
+            return Err(BackendError::new(
+                "WORLD_ARCHIVE_ERROR",
+                "The world archive is configured before anything is folded",
+            ));
+        }
+        self.world_archive = crate::WorldArchive::open(config)?;
+        Ok(self)
+    }
+
+    /// The host archive of folded World segments.
+    pub fn world_archive(&self) -> &crate::WorldArchive {
+        &self.world_archive
     }
 
     /// The host archive of sealed event segments.

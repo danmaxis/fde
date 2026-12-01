@@ -29,6 +29,7 @@ mod metrics;
 mod runtime_backend;
 mod security;
 mod static_files;
+mod world_archive;
 pub use event_archive::{
     ArchiveConfig, ArchiveReader, DEFAULT_ARCHIVE_BYTES, Dropped, EventArchive, SegmentInfo,
 };
@@ -39,6 +40,9 @@ pub use local_api::{
 };
 pub use metrics::{MAX_METRIC_SAMPLES, MetricRing, MetricSample};
 pub use runtime_backend::{MAX_RECENT_EVENTS, RuntimeBackend};
+pub use world_archive::{
+    DEFAULT_WORLD_ARCHIVE_BYTES, FoldedMark, WorldArchive, WorldArchiveConfig,
+};
 
 use axum::{
     Json, Router,

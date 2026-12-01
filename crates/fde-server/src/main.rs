@@ -3,7 +3,8 @@
 use fde_environment::laboratory::LabWorld;
 use fde_runtime::{ExecutionLimits, LaboratoryKind, LaboratoryOptions, Retention};
 use fde_server::{
-    ArchiveConfig, BackendError, DEFAULT_ARCHIVE_BYTES, RuntimeBackend, ServerConfig, build_app,
+    ArchiveConfig, BackendError, DEFAULT_ARCHIVE_BYTES, DEFAULT_WORLD_ARCHIVE_BYTES,
+    RuntimeBackend, ServerConfig, WorldArchiveConfig, build_app,
 };
 use std::{
     collections::BTreeSet,
@@ -43,6 +44,15 @@ Usage: fde-server [--port PORT] [--seed SEED] [--population N] [--max-people N]
   --max-archive-bytes     Byte budget of the sealed-event archive, 1048576 or more
                           (default 1073741824; requires retention). Over it the oldest
                           are dropped first: earlier epochs, then the oldest parts
+  --world-archive-dir     Fold the World behind the retention window and keep the
+                          folded rows in this directory, one file per segment
+                          (requires retention). An input older than the window can
+                          then no longer be resent. Existing files are never written;
+                          a reset starts a new epoch in new files
+  --max-world-archive-bytes
+                          Byte budget of the folded rows of one epoch, 1048576 or more
+                          (default 1073741824; requires --world-archive-dir). Over it
+                          the oldest segments are dropped first
   --laboratory-kind       standard|fuel_shortage|fde15|daily_life|daily_life_planner|
                           daily_life_regional|daily_life_regional_flexible|
                           daily_life_regional_resolute|daily_life_circulation_flexible|
@@ -98,6 +108,8 @@ struct Args {
     retention: Option<Retention>,
     archive_dir: Option<PathBuf>,
     max_archive_bytes: Option<u64>,
+    world_archive_dir: Option<PathBuf>,
+    max_world_archive_bytes: Option<u64>,
 }
 /// The smallest archive budget the flag accepts.
 const MIN_ARCHIVE_BYTES: u64 = 1024 * 1024;
@@ -120,6 +132,8 @@ fn parse_args() -> Result<Option<Args>, BackendError> {
         retention: None,
         archive_dir: None,
         max_archive_bytes: None,
+        world_archive_dir: None,
+        max_world_archive_bytes: None,
     };
     let mut seen = BTreeSet::new();
     let mut seal_every = None;
@@ -148,6 +162,8 @@ fn parse_args() -> Result<Option<Args>, BackendError> {
             "--seal-every",
             "--keep-ticks",
             "--archive-dir",
+            "--world-archive-dir",
+            "--max-world-archive-bytes",
             "--max-archive-bytes",
         ]
         .contains(&name)
@@ -161,14 +177,18 @@ fn parse_args() -> Result<Option<Args>, BackendError> {
         let value = args
             .next()
             .ok_or_else(|| failure("INVALID_ARGUMENT", "Option requires a value; see --help"))?;
-        if name == "--archive-dir" {
+        if name == "--archive-dir" || name == "--world-archive-dir" {
             if value.is_empty() {
                 return Err(failure(
                     "INVALID_ARGUMENT",
-                    "--archive-dir must name a directory",
+                    "--archive-dir and --world-archive-dir must name a directory",
                 ));
             }
-            parsed.archive_dir = Some(PathBuf::from(value));
+            if name == "--archive-dir" {
+                parsed.archive_dir = Some(PathBuf::from(value));
+            } else {
+                parsed.world_archive_dir = Some(PathBuf::from(value));
+            }
             continue;
         }
         if name == "--static-root" || name == "--tiled-map" {
@@ -212,6 +232,20 @@ fn parse_args() -> Result<Option<Args>, BackendError> {
                                 "Population must be a positive integer fitting usize",
                             )
                         })?;
+            }
+            "--max-world-archive-bytes" => {
+                parsed.max_world_archive_bytes = Some(
+                    value
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|bytes| *bytes >= MIN_ARCHIVE_BYTES)
+                        .ok_or_else(|| {
+                            failure(
+                                "INVALID_ARGUMENT",
+                                "--max-world-archive-bytes must be an integer of 1048576 or more",
+                            )
+                        })?,
+                );
             }
             "--max-archive-bytes" => {
                 parsed.max_archive_bytes = Some(
@@ -311,7 +345,8 @@ fn parse_args() -> Result<Option<Args>, BackendError> {
         (Some(seal_every), Some(keep_ticks)) => Some(Retention {
             seal_every_ticks: seal_every,
             keep_ticks,
-            fold_world: false,
+            // Folding is declared by naming where the folded rows go.
+            fold_world: parsed.world_archive_dir.is_some(),
         }),
         (None, None) => None,
         (Some(_), None) | (None, Some(_)) => {
@@ -327,6 +362,18 @@ fn parse_args() -> Result<Option<Args>, BackendError> {
         return Err(failure(
             "INVALID_ARGUMENT",
             "--archive-dir and --max-archive-bytes require retention (--seal-every and --keep-ticks)",
+        ));
+    }
+    if parsed.world_archive_dir.is_some() && parsed.retention.is_none() {
+        return Err(failure(
+            "INVALID_ARGUMENT",
+            "--world-archive-dir requires retention (--seal-every and --keep-ticks)",
+        ));
+    }
+    if parsed.max_world_archive_bytes.is_some() && parsed.world_archive_dir.is_none() {
+        return Err(failure(
+            "INVALID_ARGUMENT",
+            "--max-world-archive-bytes requires --world-archive-dir",
         ));
     }
     // Validate the exact address policy before runtime construction or binding.
@@ -429,6 +476,14 @@ async fn run(args: Args) -> Result<(), BackendError> {
             backend = backend.with_event_archive(ArchiveConfig {
                 directory: args.archive_dir,
                 max_bytes: args.max_archive_bytes.unwrap_or(DEFAULT_ARCHIVE_BYTES),
+            })?;
+        }
+        if args.world_archive_dir.is_some() {
+            backend = backend.with_world_archive(WorldArchiveConfig {
+                directory: args.world_archive_dir,
+                max_bytes: args
+                    .max_world_archive_bytes
+                    .unwrap_or(DEFAULT_WORLD_ARCHIVE_BYTES),
             })?;
         }
         build_app(backend, config)

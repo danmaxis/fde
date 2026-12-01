@@ -1166,3 +1166,147 @@ fn verify_archive_reads_server_part_files() {
         ),
     );
 }
+
+/// Slice 17c: `--world-archive` declares World folding and exports the folded
+/// rows; the run's outcome is the one of a run that keeps every row.
+#[test]
+fn a_folding_run_archives_the_folded_rows_and_changes_no_outcome() {
+    let help = String::from_utf8(cli(&["--help"]).stdout).unwrap();
+    assert!(help.contains("--world-archive"), "{help}");
+    let world_archive = path("fold-world-archive");
+    // Folding needs the retention window it folds behind.
+    failure(
+        &["run", "--world-archive", world_archive.to_str().unwrap()],
+        "--world-archive",
+    );
+    assert!(!world_archive.exists());
+
+    let base = [
+        "run",
+        "--laboratory-kind",
+        "daily_life_regional",
+        "--population",
+        "8",
+        "--seal-every",
+        "8",
+        "--keep-ticks",
+        "4",
+        "--ticks",
+        "40",
+    ];
+    let plain = success(&base);
+    let (snapshot, log) = (path("fold-snapshot"), path("fold-log"));
+    let mut args = base.to_vec();
+    args.extend([
+        "--world-archive",
+        world_archive.to_str().unwrap(),
+        "--save",
+        snapshot.to_str().unwrap(),
+        "--export-input-log",
+        log.to_str().unwrap(),
+    ]);
+    let folding = success(&args);
+    for key in ["tick", "state_version", "events", "input_log"] {
+        assert_eq!(folding[key], plain[key], "{key}");
+    }
+    assert_ne!(folding["state_hash"], plain["state_hash"]);
+
+    let save: Value = serde_json::from_slice(&fs::read(&snapshot).unwrap()).unwrap();
+    let folded = &save["canonical"]["folded"];
+    assert_eq!(folded["segments"], 5);
+    assert_eq!(folded["through_tick"], 36);
+    assert_eq!(save["canonical"]["world"]["schema_version"], 13);
+    let text = fs::read_to_string(&world_archive).unwrap();
+    let lines: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 5);
+    for (index, line) in lines.iter().enumerate() {
+        assert_eq!(line["segment"]["sequence"], index as u64 + 1);
+        assert!(!line["segment"]["ledger"].as_array().unwrap().is_empty());
+    }
+    assert_eq!(lines[4]["digest"], folded["digest"]);
+
+    // The input log replays to the same folded state.
+    same(
+        &folding,
+        &success(&["replay", "--input-log", log.to_str().unwrap()]),
+    );
+
+    // The archive verifies alone and against the snapshot.
+    for with_snapshot in [false, true] {
+        let mut args = vec![
+            "verify-archive",
+            "--world-archive",
+            world_archive.to_str().unwrap(),
+        ];
+        if with_snapshot {
+            args.extend(["--snapshot", snapshot.to_str().unwrap()]);
+        }
+        let verified = success(&args);
+        assert_eq!(verified["verified"], true);
+        assert_eq!(verified["world"]["segments"], 5);
+        assert_eq!(verified["world"]["through_tick"], 36);
+        assert_eq!(verified["world"]["digest"], folded["digest"]);
+    }
+
+    // A changed row, a missing segment or another run's snapshot is refused.
+    let write = |label: &str, lines: &[Value]| {
+        let file = path(label);
+        let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        fs::write(&file, text).unwrap();
+        file
+    };
+    let mut changed = lines.clone();
+    changed[1]["segment"]["ledger"][0]["quantity"] = json!(1);
+    let changed = write("fold-changed", &changed);
+    failure(
+        &[
+            "verify-archive",
+            "--world-archive",
+            changed.to_str().unwrap(),
+        ],
+        "validation",
+    );
+    let gap = write("fold-gap", &[lines[0].clone(), lines[2].clone()]);
+    failure(
+        &["verify-archive", "--world-archive", gap.to_str().unwrap()],
+        "validation",
+    );
+    let short = write("fold-short", &lines[..4]);
+    success(&["verify-archive", "--world-archive", short.to_str().unwrap()]);
+    failure(
+        &[
+            "verify-archive",
+            "--world-archive",
+            short.to_str().unwrap(),
+            "--snapshot",
+            snapshot.to_str().unwrap(),
+        ],
+        "validation",
+    );
+    failure(&["verify-archive"], "archive");
+
+    // A resume has nowhere to put the rows it would fold.
+    failure(
+        &[
+            "resume",
+            "--snapshot",
+            snapshot.to_str().unwrap(),
+            "--ticks",
+            "8",
+        ],
+        "validation",
+    );
+    assert_eq!(
+        success(&[
+            "resume",
+            "--snapshot",
+            snapshot.to_str().unwrap(),
+            "--ticks",
+            "0"
+        ])["tick"],
+        40
+    );
+}

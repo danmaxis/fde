@@ -242,7 +242,33 @@ a time (ledger, action and settlement receipts, service usage, journals), each w
 equivalence test and a summary forgery test.
 
 Finding 2026-11-30 (recorded in the ADR): eighteen core modules replay ledger rows to
-prove their receipts, so the stores fold together at one common boundary. Not started.
+prove their receipts, so the stores fold together at one common boundary.
+
+Built 2026-12-01 (ADR-0007 "As built"; ledger, slice 17c):
+
+- **Core:** `World::checkpoint(through)` folds the ledger, action receipts with each
+  person's intents and finished activity, service events, and production, obligation
+  and issuer receipts at one tick boundary, and returns the rows. Each store keeps a
+  checked summary its validator resumes from. World schema 13 from the first checkpoint
+  on; a World that never took one is byte-identical to before.
+- **Refusals:** a checkpoint at or after the present, or not later than the last one;
+  a World holding history of a store without a summary (`ConfigurationLocked`, nothing
+  changed); a resend observed at or before the boundary (`ConflictingInput`).
+- **Runtime:** `Retention.fold_world` folds at the sealing cadence through
+  `tick - keep_ticks`, returns `StepResult.folded` with a chained digest, and keeps the
+  chain's end in canonical state under the state hash. Published events and changes are
+  those of an unfolded run. Ledger rows a bounded employer has not yet counted stay
+  until its next turn. A World that cannot fold is left whole and the run goes on.
+- **Hosts:** `fde-cli run --world-archive <file>` and `fde-cli verify-archive
+  --world-archive <file> [--snapshot <save>]`; `fde-server --world-archive-dir
+  <directory>` with `--max-world-archive-bytes`. Folding is declared by naming where the
+  folded rows go.
+- **Not built:** summaries for logistics, contracts, offers, capacity, budgets, case
+  costs, splits and lifecycle (a World with that history, such as `fde15`, runs
+  unfolded); folding `service_store.tick_use`, `institutions.history`, the obligation
+  records and the allowance and deferral records; a `resume` that continues a world
+  archive (it is refused); a server route or UI for the world archive; joining an
+  archive back into a World for a full offline audit.
 
 ## Part C — circulation (decision 17)
 

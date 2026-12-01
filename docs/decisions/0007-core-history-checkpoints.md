@@ -96,3 +96,50 @@ at that tick): each store keeps a summary of what it needs from before the bound
 all validators start from it. The decisions above are unchanged. The work is still
 delivered store by store, but behind one switch that only turns on once every store that
 reads the ledger has its summary; until then the checkpoint cannot be declared.
+
+## As built (2026-12-01)
+
+Core (`crates/fde-core/src/world/checkpoint.rs`): `World::checkpoint(through)` folds
+every row at or before one past tick out of the ledger, the action receipts (with each
+person's committed intents and finished activity history), the service events and the
+production, obligation and issuer receipts, and returns the rows as a `HistorySegment`.
+A World that took a checkpoint is schema 13; one that never did serializes as before.
+
+Differences from the text above, each a refinement and none a change of decision:
+
+- **The switch is the state, not a list.** "Only turns on once every store has its
+  summary" is enforced per World: the checkpoint is refused (`ConfigurationLocked`,
+  nothing changed) while a store without a summary holds history. Those stores are
+  logistics, contracts, offers, capacity, funding and budgets, case costs, splits, the
+  lifecycle journal, operation and travel receipts that name ledger rows, and a
+  shipment whose tariff is proven by a ledger row. Of the laboratory kinds only `fde15`
+  holds such history; it runs unfolded. A World that folded and later gains such
+  history stays valid and stops folding.
+- **The digest is the runtime's.** Core does no hashing. The runtime chains
+  `fold_digest` over the segments, keeps the chain's end in canonical state
+  (`canonical.folded`) and covers it with the state hash, as it does for sealed events.
+- **What each summary holds.** Ledger: per account and resource the total and available
+  balance, the last ledger id and tick, and the row count. Actions: the receipt count,
+  the last transaction and each actor's last settlement. People: the folded counts.
+  Services: the stays in progress at the boundary. Production: where the replay
+  resumes and every recipe known at the boundary. Obligations: where the replay
+  resumes, the debts still owed as they stood at the boundary, and the wage-allowance
+  use whose receipts were folded. Issuers: who issues what.
+- **Input ids are not kept.** A resend observed at or before the boundary is refused as
+  `ConflictingInput` by its tick, so no set of ids is stored (production, obligations,
+  issuers).
+- **Not folded:** `service_store.tick_use` (it is not append-only), `institutions.history`
+  (production markers index into it), the obligation records and the wage allowance and
+  deferral records. They still grow, slowly.
+- **Published paths.** A folded store is an array that lost its oldest rows; event
+  effects and tick changes still name a row by its position in the whole history, so a
+  folding run publishes exactly what an unfolded run publishes.
+- **Opt-in.** `Retention.fold_world` in the runtime, declared by `fde-cli run
+  --world-archive <file>` and `fde-server --world-archive-dir <directory>`: folding is
+  declared by naming where the folded rows go. The retry window is `keep_ticks`.
+- **Archive on load.** Loading replays the input log and regenerates every fold.
+  `fde-cli verify-archive --world-archive <file> [--snapshot <save>]` checks a file of
+  folded segments against its own chain and, when given, the snapshot's digest.
+
+Measured on `daily_life_regional`, population 30, seed 1517, release build, event
+retention 8/16 in both runs: see the ledger entry for slice 17c.
