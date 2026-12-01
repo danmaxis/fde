@@ -68,7 +68,7 @@ pub use prices::{
 pub use regime::{
     Employer, LeaderGate, LeaderTrait, MAX_REGIME_DUE_TICKS, MAX_REGIME_EMPLOYERS,
     MAX_REGIME_MEASURES, MAX_REGIME_PERIOD, MAX_REGIME_POSITIONS, MAX_REGIME_REPAYMENTS, Measure,
-    OverLimit, REGIME_VERSION, RegimeConfig, WorkBound,
+    OverLimit, REGIME_VERSION, RegimeConfig, TaxRule, TaxSpending, WorkBound,
 };
 pub use scenario::{LaboratoryKind, LaboratoryOptions, LaboratorySpace, Scenario};
 pub use travel::{MAX_DESTINATION_COOLDOWN, TRAVEL_POLICY_VERSION, TravelPolicy, TravelWallet};
@@ -2228,7 +2228,10 @@ fn fold(c: &mut Canonical, tick: Tick) -> Result<Option<FoldedSegment>, RuntimeE
             .employers
             .iter()
             .filter(|employer| employer.work_bound.is_some())
-            .map(|employer| c.regime_marks.get(&employer.id).copied().unwrap_or(0))
+            .map(|employer| employer.id.as_str())
+            // The tax turn reads wages from the rows after its own mark.
+            .chain(regime.tax.as_ref().map(|_| regime::TAX_MARK))
+            .map(|id| c.regime_marks.get(id).copied().unwrap_or(0))
             .min()
     }) && let Some(row) = c.world.economy().ledger.iter().find(|row| row.id.0 > mark)
     {

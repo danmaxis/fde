@@ -2208,6 +2208,7 @@ fn daily_life_regime(
         version: REGIME_VERSION,
         period_ticks: 4,
         employers,
+        tax: None,
     })
 }
 

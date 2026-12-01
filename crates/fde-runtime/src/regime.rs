@@ -47,7 +47,77 @@ pub struct RegimeConfig {
     pub period_ticks: u64,
     /// Sorted and unique by `id`; each account appears once.
     pub employers: Vec<Employer>,
+    /// The authority's levy on wages. Omitted while there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tax: Option<TaxRule>,
 }
+
+/// Each period every resident owes the authority `rate_ppm` of the cash the
+/// table's employers paid them since the last turn, as a tax debt due
+/// `due_after_ticks` later. Residents pay what they hold, oldest debt first.
+///
+/// Only accounts at one site can pay each other, so the authority collects
+/// and spends site by site, through its `offices`. Wages paid at a site
+/// without an office are not taxed.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaxRule {
+    pub resource: ResourceId,
+    /// Accounts of the owner of the resource's declared issuer, sorted, one
+    /// per site: each is the creditor of the tax levied at its site.
+    pub offices: Vec<AccountId>,
+    pub rate_ppm: u32,
+    pub due_after_ticks: u64,
+    /// Late interest on unpaid tax.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interest: Option<InterestRule>,
+    pub spending: TaxSpending,
+}
+
+/// What the authority does with the tax collected in a turn.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaxSpending {
+    /// It stays with the authority.
+    Hold,
+    /// Paid to the table's employers in proportion to their payroll need; a
+    /// bounded employer counts it as revenue of the period.
+    WageSubsidy,
+    /// Paid to the living residents in equal parts.
+    ResidentTransfer,
+}
+
+impl TaxRule {
+    fn is_valid(&self, world: &World) -> bool {
+        let economy = world.economy();
+        let Some(authority) = world
+            .issuer(self.resource)
+            .and_then(|issuer| economy.accounts.get(&issuer))
+            .map(|issuer| issuer.owner)
+        else {
+            return false;
+        };
+        let mut sites = BTreeSet::new();
+        (1..=1_000_000).contains(&self.rate_ppm)
+            && self.due_after_ticks <= MAX_REGIME_DUE_TICKS
+            && interest_ok(self.interest)
+            && (1..=MAX_TAX_OFFICES).contains(&self.offices.len())
+            && self.offices.windows(2).all(|pair| pair[0] < pair[1])
+            && self.offices.iter().all(|office| {
+                economy.accounts.get(office).is_some_and(|account| {
+                    account.owner == authority
+                        && account.location.is_some_and(|site| sites.insert(site))
+                })
+            })
+    }
+}
+
+pub const MAX_TAX_OFFICES: usize = 16;
+/// Key of the tax turn's ledger mark among the employers' marks; not a valid
+/// employer id.
+pub(crate) const TAX_MARK: &str = "~tax";
+/// Tax debts one resident pays per period.
+pub const MAX_TAX_REPAYMENTS: usize = 16;
 
 /// One paying account and what it may do when it cannot meet its payroll.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -336,6 +406,9 @@ impl RegimeConfig {
                 .employers
                 .iter()
                 .all(|employer| employer.is_valid(world) && accounts.insert(employer.account))
+            && self.tax.as_ref().is_none_or(|rule| {
+                rule.is_valid(world) && rule.offices.iter().all(|office| !accounts.contains(office))
+            })
     }
 }
 
@@ -469,6 +542,14 @@ pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
     if tick.get() == 0 || !tick.get().is_multiple_of(config.period_ticks) {
         return Ok(0);
     }
+    // The tax turn comes first: a subsidy it pays is revenue of this period.
+    let subsidies = match &config.tax {
+        Some(rule) => run_tax(c, tick, &config, rule)?,
+        None => {
+            c.regime_marks.remove(TAX_MARK);
+            BTreeMap::new()
+        }
+    };
     for employer in &config.employers {
         let account = c
             .world
@@ -502,7 +583,11 @@ pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
         };
         let bound_defers = employer.work_bound.is_some_and(|bound| bound.defers());
         if let Some(bound) = employer.work_bound {
-            apply_bound(c, &turn, bound, available, owed, deferring)?;
+            let subsidy = subsidies
+                .get(&employer.id)
+                .copied()
+                .unwrap_or(Quantity::ZERO);
+            apply_bound(c, &turn, bound, available, owed, deferring, subsidy)?;
         }
         if available >= employer.payroll_per_period {
             if deferring.is_some() && !bound_defers {
@@ -692,6 +777,7 @@ fn apply_bound(
     available: Quantity,
     owed: Quantity,
     deferring: Option<WageDeferral>,
+    subsidy: Quantity,
 ) -> Result<(), RuntimeError> {
     let employer = turn.employer;
     // Revenue: what people paid into the account since the last turn.
@@ -704,7 +790,8 @@ fn apply_bound(
     } else {
         0
     };
-    let mut revenue = Quantity::ZERO;
+    // What the authority paid it this turn counts with what people paid.
+    let mut revenue = subsidy;
     let mut seen = mark;
     for row in &ledger[start..] {
         if row.id.0 <= mark {
@@ -876,4 +963,360 @@ fn repay(
         ReasonCode::Applied,
         format!("Employer {} pays wage debts", turn.employer.id),
     )
+}
+
+/// `amount` rounded down to what `resource` can express.
+fn floored(world: &World, resource: ResourceId, amount: i128) -> Result<Quantity, RuntimeError> {
+    let precision = world
+        .economy()
+        .catalogue
+        .get(resource)
+        .ok_or(RuntimeError::InvalidSnapshot)?
+        .precision;
+    let step = 3u32
+        .checked_sub(u32::from(precision))
+        .and_then(|exponent| 10i128.checked_pow(exponent))
+        .ok_or(RuntimeError::InvalidSnapshot)?;
+    i64::try_from(amount - amount.rem_euclid(step))
+        .ok()
+        .and_then(Quantity::from_scaled)
+        .ok_or(RuntimeError::Overflow)
+}
+
+fn held(world: &World, account: AccountId, resource: ResourceId) -> Quantity {
+    world
+        .economy()
+        .accounts
+        .get(&account)
+        .and_then(|account| account.balances.get(&resource))
+        .map_or(Quantity::ZERO, |balance| balance.available)
+}
+
+/// What one office did in a tax turn.
+#[derive(Default)]
+struct Collected {
+    wages: Quantity,
+    levied: Quantity,
+    collected: Quantity,
+    spent: Quantity,
+    taxpayers: u64,
+    blocked: u64,
+}
+
+/// The tax turn. Returns what each employer was paid as a subsidy.
+fn run_tax(
+    c: &mut Canonical,
+    tick: Tick,
+    config: &RegimeConfig,
+    rule: &TaxRule,
+) -> Result<BTreeMap<String, Quantity>, RuntimeError> {
+    let resource = rule.resource;
+    // Wages: what the table's employers paid residents since the last turn,
+    // per site. The first turn of a newly declared tax reads its own period.
+    let mark = c.regime_marks.get(TAX_MARK).copied();
+    let since = tick.get().saturating_sub(config.period_ticks);
+    let mut seen = mark.unwrap_or(0);
+    let mut wages = BTreeMap::<AccountId, Quantity>::new();
+    {
+        let economy = c.world.economy();
+        let payers: BTreeSet<AccountId> = config
+            .employers
+            .iter()
+            .filter(|employer| employer.resource == resource)
+            .map(|employer| employer.account)
+            .collect();
+        for row in &economy.ledger {
+            if mark.is_some_and(|mark| row.id.0 <= mark) {
+                continue;
+            }
+            seen = seen.max(row.id.0);
+            if mark.is_none() && row.tick.get() <= since {
+                continue;
+            }
+            if let (Some(from), Some(to)) = (row.from, row.to)
+                && row.resource == resource
+                && payers.contains(&from)
+                && economy
+                    .accounts
+                    .get(&to)
+                    .is_some_and(|account| matches!(account.owner, AccountOwner::Person(_)))
+            {
+                let paid = wages.entry(to).or_insert(Quantity::ZERO);
+                *paid = add(*paid, row.quantity)?;
+            }
+        }
+    }
+    c.regime_marks.insert(TAX_MARK.into(), seen);
+    let mut subsidies = BTreeMap::new();
+    let mut total = Collected::default();
+    let mut offices = Vec::new();
+    let mut active = false;
+    for office in &rule.offices {
+        let (did, done) = run_office(c, tick, config, rule, *office, &wages, &mut subsidies)?;
+        active |= did;
+        total.wages = add(total.wages, done.wages)?;
+        total.levied = add(total.levied, done.levied)?;
+        total.collected = add(total.collected, done.collected)?;
+        total.spent = add(total.spent, done.spent)?;
+        total.taxpayers += done.taxpayers;
+        total.blocked += done.blocked;
+        offices.push(json!({
+            "office": office,
+            "wages": done.wages,
+            "levied": done.levied,
+            "collected": done.collected,
+            "spent": done.spent,
+        }));
+    }
+    if !active {
+        return Ok(subsidies);
+    }
+    let mut owed = Quantity::ZERO;
+    for debt in c.world.obligations() {
+        if debt.terms.kind == ObligationKind::Tax
+            && rule.offices.contains(&debt.terms.creditor)
+            && matches!(
+                debt.status,
+                ObligationStatus::Open | ObligationStatus::Defaulted
+            )
+        {
+            let now = c.world.obligation_owed(debt.id, tick)?;
+            owed = add(owed, add(now.principal, now.interest)?)?;
+        }
+    }
+    emit(
+        c,
+        EventSpec {
+            kind: "regime_tax",
+            actor: None,
+            causes: vec![],
+            rule: REGIME_RULE,
+            inputs: json!({
+                "config_version": config.version,
+                "rate_ppm": rule.rate_ppm,
+                "wages": total.wages,
+                "levied": total.levied,
+                "taxpayers": total.taxpayers,
+                "collected": total.collected,
+                "owed": owed,
+                "spending": rule.spending,
+                "spent": total.spent,
+                "blocked": total.blocked,
+                "offices": offices,
+                "ledger_mark": seen,
+            }),
+            effects: vec![],
+            reason: ReasonCode::Applied,
+            message: "The authority levies the tax on wages".into(),
+        },
+    )?;
+    Ok(subsidies)
+}
+
+/// One office's part of the turn: impose on the wages paid at its site,
+/// collect, and spend there. Returns whether it had anyone to deal with.
+fn run_office(
+    c: &mut Canonical,
+    tick: Tick,
+    config: &RegimeConfig,
+    rule: &TaxRule,
+    office: AccountId,
+    wages: &BTreeMap<AccountId, Quantity>,
+    subsidies: &mut BTreeMap<String, Quantity>,
+) -> Result<(bool, Collected), RuntimeError> {
+    let resource = rule.resource;
+    let mut done = Collected::default();
+    let (authority, site) = {
+        let account = c
+            .world
+            .economy()
+            .accounts
+            .get(&office)
+            .ok_or(RuntimeError::InvalidSnapshot)?;
+        (account.owner, account.location)
+    };
+    let beside = |world: &World, account: AccountId| {
+        world
+            .economy()
+            .accounts
+            .get(&account)
+            .filter(|held| held.location == site)
+            .map(|held| held.owner)
+    };
+    // Open tax debts to this office, per debtor, oldest first.
+    let mut debts = BTreeMap::<AccountId, Vec<ObligationId>>::new();
+    for debt in c.world.obligations() {
+        if debt.terms.kind == ObligationKind::Tax
+            && debt.terms.creditor == office
+            && debt.terms.resource == resource
+            && matches!(
+                debt.status,
+                ObligationStatus::Open | ObligationStatus::Defaulted
+            )
+        {
+            debts.entry(debt.terms.debtor).or_default().push(debt.id);
+        }
+    }
+    let owners: BTreeMap<AccountId, AccountOwner> = wages
+        .keys()
+        .chain(debts.keys())
+        .filter_map(|account| Some((*account, beside(&c.world, *account)?)))
+        .collect();
+    if owners.is_empty() {
+        return Ok((false, done));
+    }
+    let input_id = |what: &str| format!("regime:tax:{}:{what}", tick.get());
+    for (account, by) in &owners {
+        // This period's levy joins the debts behind the older ones.
+        if let Some(wage) = wages.get(account) {
+            done.wages = add(done.wages, *wage)?;
+            let due = i128::from(wage.scaled()) * i128::from(rule.rate_ppm) / 1_000_000;
+            let due = floored(&c.world, resource, due)?;
+            if due > Quantity::ZERO {
+                let imposed = c.world.apply_obligation(ObligationInput {
+                    input_id: input_id(&format!("impose:{}", account.0)),
+                    observed_at: tick,
+                    source: SOURCE.into(),
+                    proof: REGIME_RULE.into(),
+                    command: ObligationCommand::Impose {
+                        by: authority,
+                        terms: fde_core::world::ObligationTerms {
+                            kind: ObligationKind::Tax,
+                            debtor: *account,
+                            creditor: office,
+                            resource,
+                            principal: due,
+                            due_at: Tick::new(
+                                tick.get()
+                                    .checked_add(rule.due_after_ticks)
+                                    .ok_or(RuntimeError::Overflow)?,
+                            ),
+                            interest: rule.interest,
+                            cause: "tax on wages".into(),
+                        },
+                    },
+                });
+                match imposed {
+                    Ok(receipt) => {
+                        done.levied = add(done.levied, due)?;
+                        done.taxpayers += 1;
+                        debts.entry(*account).or_default().push(receipt.obligation);
+                    }
+                    Err(error) if is_fatal_scheduled(&error) => {
+                        return Err(RuntimeError::World(error));
+                    }
+                    Err(_) => done.blocked += 1,
+                }
+            }
+        }
+        for id in debts
+            .get(account)
+            .into_iter()
+            .flatten()
+            .take(MAX_TAX_REPAYMENTS)
+        {
+            let available = held(&c.world, *account, resource);
+            if available <= Quantity::ZERO {
+                break;
+            }
+            let debt = c.world.obligation_owed(*id, tick)?;
+            let amount = add(debt.principal, debt.interest)?.min(available);
+            let receipt = c.world.apply_obligation(ObligationInput {
+                input_id: input_id(&format!("pay:{}", id.0)),
+                observed_at: tick,
+                source: SOURCE.into(),
+                proof: REGIME_RULE.into(),
+                command: ObligationCommand::Pay {
+                    by: *by,
+                    obligation: *id,
+                    amount,
+                },
+            });
+            match receipt {
+                Ok(receipt) => {
+                    if let ObligationOutcome::Paid {
+                        principal,
+                        interest,
+                    } = receipt.outcome
+                    {
+                        done.collected = add(done.collected, add(principal, interest)?)?;
+                    } else {
+                        break;
+                    }
+                }
+                Err(error) if is_fatal_scheduled(&error) => {
+                    return Err(RuntimeError::World(error));
+                }
+                Err(_) => {
+                    done.blocked += 1;
+                    break;
+                }
+            }
+        }
+    }
+    // Spend what this turn collected, at this site; what cannot be divided
+    // stays with the office.
+    let mut shares: Vec<(AccountId, Quantity, Option<String>)> = Vec::new();
+    match rule.spending {
+        TaxSpending::Hold => {}
+        TaxSpending::WageSubsidy => {
+            let employers: Vec<&Employer> = config
+                .employers
+                .iter()
+                .filter(|employer| {
+                    employer.resource == resource && beside(&c.world, employer.account).is_some()
+                })
+                .collect();
+            let payroll: i128 = employers
+                .iter()
+                .map(|employer| i128::from(employer.payroll_per_period.scaled()))
+                .sum();
+            for employer in employers {
+                let share = i128::from(done.collected.scaled())
+                    * i128::from(employer.payroll_per_period.scaled())
+                    / payroll.max(1);
+                shares.push((
+                    employer.account,
+                    floored(&c.world, resource, share)?,
+                    Some(employer.id.clone()),
+                ));
+            }
+        }
+        TaxSpending::ResidentTransfer => {
+            // One wallet per living resident: the first at this site that
+            // holds the resource.
+            let mut wallets = BTreeMap::<PersonId, AccountId>::new();
+            for account in c.world.economy().accounts.values() {
+                if let AccountOwner::Person(person) = account.owner
+                    && account.location == site
+                    && account.balances.contains_key(&resource)
+                    && c.world
+                        .people()
+                        .get(&person)
+                        .is_some_and(|resident| resident.life == fde_core::people::LifeState::Alive)
+                {
+                    wallets.entry(person).or_insert(account.id);
+                }
+            }
+            let each = i128::from(done.collected.scaled()) / (wallets.len() as i128).max(1);
+            let each = floored(&c.world, resource, each)?;
+            shares.extend(wallets.into_values().map(|wallet| (wallet, each, None)));
+        }
+    }
+    for (to, share, employer) in shares {
+        if share <= Quantity::ZERO {
+            continue;
+        }
+        match c.world.transfer_resource(office, to, resource, share) {
+            Ok(_) => {
+                done.spent = add(done.spent, share)?;
+                if let Some(id) = employer {
+                    subsidies.insert(id, share);
+                }
+            }
+            Err(error) if is_fatal_scheduled(&error) => return Err(RuntimeError::World(error)),
+            Err(_) => done.blocked += 1,
+        }
+    }
+    Ok((true, done))
 }

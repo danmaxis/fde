@@ -91,6 +91,7 @@ fn regime(employers: Vec<Employer>) -> RegimeConfig {
         version: 1,
         period_ticks: 4,
         employers,
+        tax: None,
     }
 }
 

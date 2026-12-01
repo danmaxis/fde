@@ -1562,3 +1562,65 @@ and `crates/fde-server`. Not yet reviewed or merged.
   and lifecycle have no summary; the cost per tick still rises slowly over a long run
   and its source is not yet measured.
 - **Verification:** `bash scripts/verify.sh` exit 0, 2,810 passed, 0 failed, 14 ignored.
+
+## Slice 21 — tax on wages (2026-12-01)
+
+- **Order:** user, 2026-12-01: "Go for circulation Part C", then four decisions: levy on
+  wages received; the regime table decides the spending; unpaid tax is a debt with
+  interest; deposits after the tax is measured.
+- **Built, core:** `ObligationCommand::Impose { by, terms }`. The creditor binds the
+  debtor, only to a `tax`, and only when `by` owns the creditor account and the
+  declared issuer account of the resource; the replay checks the same against the
+  owners at the time and that the issuer was declared by then. No schema change: a
+  World that never imposes serializes as before.
+- **Found while building:** accounts at different sites cannot pay each other
+  (`InvalidLocation`), so residents could not pay a single authority account. The
+  creditor may therefore be any account of the issuer's owner, and the tax rule names
+  one such account per site (`offices`). Collection and spending are per site.
+- **Built, runtime:** `RegimeConfig.tax: Option<TaxRule>` and `TaxSpending`
+  (`hold | wage_subsidy | resident_transfer`), the tax turn in `regime.rs` before the
+  employers' turns, the `regime_tax` event, the tax ledger mark (`~tax`) which the
+  World fold respects. A table without a tax serializes and runs as before.
+- **Defect found and fixed (slice 17c code):** `checkpoint` took the previous summary
+  out of the World while the stores folded, so a second checkpoint could not find the
+  declared issuer and refused a tax imposed after the declaration had been folded
+  (`InvalidReceipt`). Seen failing in `a_checkpoint_carries_an_imposed_tax_still_owed`
+  and in the folded tax run; the previous summary now stays in place until the new one
+  replaces it.
+- **Test order:** core `world_tax.rs` seen failing to compile (no `Impose`) before the
+  code. The runtime `regime_tax.rs` was written before the code but first run after it.
+  The test for collecting through a second account was added with the change it
+  covers. Two runtime tests failed on their first run for fixture reasons (nobody is
+  paid in the first three ticks; debts are imposed office by office) and were
+  corrected; one guessed threshold (more than 10 folds in 40 ticks) was replaced by the
+  pace the tax mark implies (at least 8).
+- **Rule-breaking checks:** 22 rules removed or inverted. 17 caught at once. Five
+  needed better tests: the two core replay rules on who imposes (the forgeries had used
+  a malformed owner and were refused for that), the first-turn window, the mark removed
+  on withdrawal, and the subsidy counted as revenue. All 22 are caught now.
+- **GREEN:** fde-core 1,050 passed; `regime_tax` 8 passed, `regime_phase` 17,
+  `regime_scenarios` 7.
+- **Measured** (`tax_measurement`, circulation resolute, population 30, seed 1517,
+  1,000 ticks, rate 20 %, offices at the market and court sites, World folded). Cash
+  wages paid per 250 ticks, in credits:
+
+  | ticks | no tax | hold | wage subsidy | resident transfer |
+  |---|---|---|---|---|
+  | 1–250 | 1,371 | 1,302 | 1,725 | 1,403 |
+  | 251–500 | 1,305 | 1,170 | 2,006 | 1,439 |
+  | 501–750 | 1,113 | 898 | 1,668 | 1,372 |
+  | 751–1,000 | 816 | 541 | 1,111 | 934 |
+
+  Residents hold 1,072 credits at the end without a tax, 352 with `hold` (725 sit with
+  the authority), 1,081 with the subsidy, 1,075 with the transfer. Unpaid tax stays
+  small (at most 2.3 credits open).
+- **Reading:** a tax that is held makes the contraction worse; it removes money. Passed
+  to employers it raises paid work in every window (36 % more in the last one than
+  without a tax); passed back to residents it raises it less (14 %). In all four runs
+  work still falls over the run: the tax moves the level, not the trend. The generator
+  site has no office, so its wages are untaxed in these runs.
+- **Known gaps:** no laboratory kind or UI control declares a tax; the circulation
+  worlds have no office at the generator site; tax debts are never declared in default,
+  written off or recovered by policy; only cash wages from the table's employers are
+  taxed; one rate and one rule for all sites; the measurement is one seed.
+- **Verification:** `bash scripts/verify.sh` exit 0, 2,832 passed, 0 failed, 15 ignored.

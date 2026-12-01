@@ -300,7 +300,37 @@ levels off (refusing table), but work contracts through the run because wages fo
 sales and sales follow wages. Open question for the user: what should hold activity up
 (a wage floor from reserves, authority spending, or the tax and deposit flows below).
 
+### Slice 21 — tax on wages (user decisions, 2026-12-01)
+
+- **Base: wages received.** Each regime period a resident owes a declared share of the
+  cash the table's employers paid them since the last turn.
+- **Spending: the regime table decides.** The table declares one rule from a fixed
+  menu: `hold`, `wage_subsidy` (to the table's employers by payroll need; a bounded
+  employer counts it as revenue of the period) or `resident_transfer` (equal parts to
+  the living residents). Revisable only by the audited regime revision command.
+- **Unpaid: debt with interest.** What a resident cannot pay stays a tax debt in the
+  obligations ledger on the declared terms and is paid first, oldest first.
+- **Deposits: after the tax is measured.**
+
+Built 2026-12-01 (ledger, slice 21):
+
+- **Core:** `ObligationCommand::Impose { by, terms }` — the extension reserved in
+  slice 12. The creditor binds the debtor, only to a `tax`, and only when `by` owns
+  both the creditor account and the declared issuer account of the resource. After
+  that it is an ordinary debt (interest, payment, default, write-off, checkpoint).
+- **Sites.** Accounts at different sites cannot pay each other, so the authority
+  collects and spends site by site. The creditor is the issuer account or another
+  account of the same owner; the tax rule names these accounts as `offices`, one per
+  site. Wages paid at a site without an office are not taxed.
+- **Runtime:** `RegimeConfig.tax` (`TaxRule { resource, offices, rate_ppm,
+  due_after_ticks, interest, spending }`), run at each regime period before the
+  employers' turns. One `regime_tax` event per turn with the totals and a line per
+  office. A newly declared tax reads the wages of its own period only.
+- **Not built:** a laboratory kind or UI control that declares a tax (it is declared in
+  the scenario's table or by a regime revision); an office at the generator site of
+  the circulation worlds; default, legal recovery or write-off of tax debts by policy;
+  taxing anything but cash wages from the table's employers.
+
 ### Later
 
-Tax or fee as an authority-imposed obligation (the extension reserved in slice 12);
-deposits.
+Deposits; arrears as obligations (review pending).
