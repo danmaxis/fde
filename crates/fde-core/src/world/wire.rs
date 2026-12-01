@@ -98,6 +98,8 @@ struct WorldWire {
     obligation_journal: Option<obligations::ObligationStore>,
     #[serde(default, deserialize_with = "explicit")]
     issuer_journal: Option<issuer::IssuerStore>,
+    #[serde(default, deserialize_with = "explicit")]
+    checkpoint: Option<super::HistoryCheckpoint>,
 }
 
 /// Preserve field presence only at ingress so legacy defaults cannot erase
@@ -330,6 +332,7 @@ impl<'de> Deserialize<'de> for World {
             destination_decisions: wire.destination_decisions.unwrap_or_default(),
             obligation_journal: wire.obligation_journal.unwrap_or_default(),
             issuer_journal: wire.issuer_journal.unwrap_or_default(),
+            checkpoint: wire.checkpoint,
         };
         world.migrate_legacy_schema(has_assets && has_asset_bootstrap)?;
         world.rebuild_settlement_index();
@@ -383,6 +386,9 @@ impl World {
     /// The admission index is derived from settlement receipts and never
     /// serialized.
     fn rebuild_settlement_index(&mut self) {
+        if let Some(record) = &self.checkpoint {
+            self.last_action_settlement = record.actions.last_settlement.clone();
+        }
         for receipt in &self.receipts {
             self.last_action_settlement
                 .entry(receipt.intent.actor)

@@ -91,6 +91,34 @@ pub(super) struct IssuerStore {
     receipts: Vec<IssuerReceipt>,
 }
 
+/// A declared issuer and the ledger boundary of its declaration.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IssuerDeclared {
+    pub account: AccountId,
+    pub ledger_boundary: u64,
+}
+
+/// ADR-0007: what the folded issuer receipts leave behind.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IssuerOpening {
+    /// Receipts folded so far; the next sequence is one more.
+    pub receipts: u64,
+    /// The last folded receipt's position in every replayed order.
+    pub tick: Tick,
+    pub ledger: u64,
+    pub ownership_sequence: u64,
+    /// Every issuer declared by the boundary.
+    pub declared: BTreeMap<ResourceId, IssuerDeclared>,
+}
+
+impl IssuerOpening {
+    pub(super) fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 impl IssuerStore {
     pub(super) fn is_empty(&self) -> bool {
         self.receipts.is_empty()
@@ -116,11 +144,53 @@ impl World {
 
     /// The declared issuer account of `resource`, if any.
     pub fn issuer(&self, resource: ResourceId) -> Option<AccountId> {
-        self.issuer_journal.receipts.iter().find_map(|receipt| {
-            matches!(receipt.input.command, IssuerCommand::Declare { resource: declared, .. }
-                if declared == resource)
-            .then_some(receipt.account)
-        })
+        self.checkpoint
+            .as_ref()
+            .and_then(|record| record.issuers.declared.get(&resource))
+            .map(|declared| declared.account)
+            .or_else(|| {
+                self.issuer_journal.receipts.iter().find_map(|receipt| {
+                    matches!(receipt.input.command, IssuerCommand::Declare { resource: declared, .. }
+                        if declared == resource)
+                    .then_some(receipt.account)
+                })
+            })
+    }
+
+    /// ADR-0007: move every receipt at or before `through` out of the journal
+    /// and record who issues what.
+    pub(super) fn fold_issuer_receipts(
+        &mut self,
+        through: Tick,
+        opening: &mut IssuerOpening,
+    ) -> Result<Vec<IssuerReceipt>, WorldError> {
+        let journal = &mut self.issuer_journal;
+        let count = journal
+            .receipts
+            .partition_point(|receipt| receipt.tick <= through);
+        let receipts: Vec<IssuerReceipt> = journal.receipts.drain(..count).collect();
+        let Some(last) = receipts.last() else {
+            return Ok(receipts);
+        };
+        for receipt in &receipts {
+            if let IssuerCommand::Declare { account, resource } = receipt.input.command {
+                opening.declared.insert(
+                    resource,
+                    IssuerDeclared {
+                        account,
+                        ledger_boundary: receipt.ledger_before,
+                    },
+                );
+            }
+        }
+        opening.receipts = u64::try_from(count)
+            .ok()
+            .and_then(|count| opening.receipts.checked_add(count))
+            .ok_or(WorldError::Overflow)?;
+        opening.tick = last.tick;
+        opening.ledger = last.ledger_ids.last().map_or(last.ledger_before, |id| id.0);
+        opening.ownership_sequence = last.ownership_sequence;
+        Ok(receipts)
     }
 
     /// Apply one issuer command. An identical resend returns the stored
@@ -138,6 +208,14 @@ impl World {
                 Err(WorldError::ConflictingInput)
             };
         }
+        // ADR-0007: a resend from before the checkpoint boundary can no
+        // longer be answered from its receipt, so it is refused, never redone.
+        ensure(
+            self.checkpoint
+                .as_ref()
+                .is_none_or(|record| input.observed_at > record.through_tick),
+            WorldError::ConflictingInput,
+        )?;
         self.transaction(|world| {
             ensure(
                 shape_ok(&input) && input.observed_at == world.tick,
@@ -208,9 +286,14 @@ impl World {
                     == usize::from(!matches!(input.command, IssuerCommand::Declare { .. })),
                 WorldError::InvalidReceipt,
             )?;
+            let folded = world
+                .checkpoint
+                .as_ref()
+                .map_or(0, |record| record.issuers.receipts);
             let sequence = u64::try_from(world.issuer_journal.receipts.len())
                 .ok()
                 .and_then(|count| count.checked_add(1))
+                .and_then(|count| count.checked_add(folded))
                 .ok_or(WorldError::Overflow)?;
             let receipt = IssuerReceipt {
                 sequence,
@@ -230,10 +313,15 @@ impl World {
     /// import of the resource is an issuer receipt's.
     pub(super) fn validate_issuer(&self) -> Result<(), WorldError> {
         let store = &self.issuer_journal;
-        if store.is_empty() {
+        let invalid = WorldError::InvalidReceipt;
+        let folded = self
+            .checkpoint
+            .as_ref()
+            .map(|record| (record.through_tick, &record.issuers))
+            .filter(|(_, opening)| !opening.is_empty());
+        if store.is_empty() && folded.is_none() {
             return Ok(());
         }
-        let invalid = WorldError::InvalidReceipt;
         let ledger = &self.economy.ledger;
         let tail = self.economy.max_ledger_id().0;
         let top_ownership = max_ownership_sequence(&self.economy);
@@ -242,8 +330,43 @@ impl World {
         let mut inputs = BTreeSet::new();
         let mut claimed = BTreeSet::new();
         let (mut last_tick, mut last_ledger, mut last_ownership) = (Tick::ZERO, 0u64, 0u64);
+        let mut before = 0u64;
+        // ADR-0007: after a checkpoint the replay resumes from the issuers
+        // declared by the boundary.
+        if let Some((through, opening)) = folded {
+            ensure(
+                opening.receipts > 0
+                    && !opening.declared.is_empty()
+                    && opening.tick <= through
+                    && opening.ledger <= tail
+                    && opening.ownership_sequence <= top_ownership
+                    && opening.declared.values().all(|declared| {
+                        declared.ledger_boundary <= opening.ledger
+                            && self.economy.accounts.contains_key(&declared.account)
+                    })
+                    && store
+                        .receipts
+                        .first()
+                        .is_none_or(|receipt| receipt.tick > through),
+                invalid.clone(),
+            )?;
+            issuers = opening
+                .declared
+                .iter()
+                .map(|(resource, declared)| {
+                    (*resource, (declared.account, declared.ledger_boundary))
+                })
+                .collect();
+            before = opening.receipts;
+            last_tick = opening.tick;
+            last_ledger = opening.ledger;
+            last_ownership = opening.ownership_sequence;
+        }
         for (index, receipt) in store.receipts.iter().enumerate() {
-            let sequence = u64::try_from(index).ok().and_then(|n| n.checked_add(1));
+            let sequence = u64::try_from(index)
+                .ok()
+                .and_then(|n| n.checked_add(1))
+                .and_then(|n| n.checked_add(before));
             ensure(
                 sequence == Some(receipt.sequence)
                     && shape_ok(&receipt.input)

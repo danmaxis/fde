@@ -21,6 +21,7 @@ mod actions;
 mod assets;
 mod capacity;
 mod cases;
+mod checkpoint;
 mod conflicts;
 mod contracts;
 mod departure;
@@ -58,6 +59,9 @@ pub use cases::{
     CaseCostReceipt, DepartureCaseLink, DeparturePendingFinding, OrderExecutionInput,
     WorldConfirmation,
 };
+pub use checkpoint::{
+    ActionOpening, HistoryCheckpoint, HistorySegment, PersonOpening, ServiceOpening,
+};
 pub use conflicts::{ConflictCommitment, ConflictReceipt, ResolveStrategicConflict};
 use contracts::ContractStore;
 pub use contracts::{ContractCommand, ContractInput, ContractReceipt};
@@ -72,7 +76,9 @@ pub use finance::{
     FundingRegistration, FundingSettlementReceipt, FundingSettlementRequest,
 };
 pub use groups::{InternalGroupFormationRequest, InternalGroupReceipt};
-pub use issuer::{IssuerChannel, IssuerCommand, IssuerInput, IssuerReceipt};
+pub use issuer::{
+    IssuerChannel, IssuerCommand, IssuerDeclared, IssuerInput, IssuerOpening, IssuerReceipt,
+};
 pub use knowledge::{
     OpportunityKind, OpportunityKnowledge, OpportunityRecord, RecordedAvailability,
 };
@@ -89,10 +95,10 @@ pub use movement::{
 };
 pub use native::{NativeConfirmationInput, NativeConfirmationReceipt};
 pub use obligations::{
-    InterestRule, Obligation, ObligationCommand, ObligationId, ObligationInput, ObligationKind,
-    ObligationOutcome, ObligationOwed, ObligationReceipt, ObligationStatus, ObligationTerms,
-    WageAllowance, WageAllowanceInput, WageAllowanceRecord, WageDeferral, WageDeferralInput,
-    WageDeferralRecord,
+    AllowanceUse, InterestRule, Obligation, ObligationCommand, ObligationId, ObligationInput,
+    ObligationKind, ObligationOpening, ObligationOutcome, ObligationOwed, ObligationReceipt,
+    ObligationStatus, ObligationTerms, WageAllowance, WageAllowanceInput, WageAllowanceRecord,
+    WageDeferral, WageDeferralInput, WageDeferralRecord,
 };
 pub use offers::{OfferCommand, OfferInput, OfferReceipt};
 pub use operations::{
@@ -107,8 +113,9 @@ pub use production::{
 };
 pub use rules::RulesSnapshot;
 pub use services::{
-    ServiceAssessment, ServiceAvailability, ServiceBinding, ServiceCapacity, ServiceDefinition,
-    ServiceId, ServiceStaffing, ServiceUnavailableReason,
+    ServiceAssessment, ServiceAvailability, ServiceBinding, ServiceCapacity, ServiceClaim,
+    ServiceDefinition, ServiceEvent, ServiceEventKind, ServiceId, ServiceStaffing,
+    ServiceUnavailableReason,
 };
 pub use social::{SocialCommand, SocialInput, SocialReceipt, SocialState};
 pub use split::{
@@ -218,6 +225,9 @@ pub struct World {
     obligation_journal: obligations::ObligationStore,
     #[serde(default, skip_serializing_if = "issuer::IssuerStore::is_empty")]
     issuer_journal: issuer::IssuerStore,
+    /// ADR-0007: present from the first history checkpoint on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checkpoint: Option<HistoryCheckpoint>,
 }
 
 impl World {
@@ -315,6 +325,7 @@ impl World {
             destination_decisions: destination::DestinationStore::default(),
             obligation_journal: obligations::ObligationStore::default(),
             issuer_journal: issuer::IssuerStore::default(),
+            checkpoint: None,
         };
         world.refresh_resources()?;
         world.initialize_case_authority_history()?;
@@ -325,9 +336,10 @@ impl World {
 
     pub fn validate(&self) -> Result<(), WorldError> {
         crate::cost::record_validation();
-        if self.schema_version != Self::SCHEMA_VERSION || self.rules_revision == 0 {
+        if self.rules_revision == 0 {
             return Err(WorldError::InvalidConfiguration);
         }
+        self.validate_checkpoint()?;
         // The newer offer store cannot predate a newly imported contract
         // bootstrap: intervening rows have no unambiguous cross-store owner.
         // Reject that mixed-era state rather than erase history or widen trust.

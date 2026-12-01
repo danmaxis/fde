@@ -79,8 +79,9 @@ impl ServiceAssessment {
     }
 }
 
+/// One stay at a service: admitted, possibly suspended, not yet finished.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub(super) struct ServiceClaim {
+pub struct ServiceClaim {
     pub service_id: ServiceId,
     pub action_id: u64,
     pub intent_id: crate::people::IntentId,
@@ -98,7 +99,7 @@ pub(super) struct ServiceTickUse {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub(super) struct ServiceEvent {
+pub struct ServiceEvent {
     pub actor: PersonId,
     pub service_id: ServiceId,
     pub action_id: u64,
@@ -111,7 +112,7 @@ pub(super) struct ServiceEvent {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum ServiceEventKind {
+pub enum ServiceEventKind {
     Admitted,
     Suspended,
     Resumed,
@@ -780,6 +781,61 @@ impl World {
         Ok(())
     }
 
+    /// ADR-0007: move every event at or before `through` out of the store and
+    /// carry the stays still in progress in `opening`.
+    pub(super) fn fold_service_events(
+        &mut self,
+        through: Tick,
+        opening: &mut super::ServiceOpening,
+    ) -> Result<Vec<ServiceEvent>, WorldError> {
+        let count = self
+            .service_store
+            .events
+            .partition_point(|event| event.tick <= through);
+        let events: Vec<ServiceEvent> = self.service_store.events.drain(..count).collect();
+        for event in &events {
+            match event.kind {
+                ServiceEventKind::Admitted => {
+                    opening.open.insert(
+                        event.actor,
+                        ServiceClaim {
+                            service_id: event.service_id,
+                            action_id: event.action_id,
+                            intent_id: event.intent_id,
+                            rules_revision: event.rules_revision,
+                            started_at: event.intent_id.tick,
+                            staff: event.staff.clone(),
+                            active: true,
+                        },
+                    );
+                }
+                ServiceEventKind::Suspended | ServiceEventKind::Resumed => {
+                    let claim = opening
+                        .open
+                        .get_mut(&event.actor)
+                        .ok_or(WorldError::InvalidReservation)?;
+                    claim.active = event.kind == ServiceEventKind::Resumed;
+                    claim.staff = if claim.active {
+                        event.staff.clone()
+                    } else {
+                        Vec::new()
+                    };
+                }
+                ServiceEventKind::Completed | ServiceEventKind::Cancelled => {
+                    opening
+                        .open
+                        .remove(&event.actor)
+                        .ok_or(WorldError::InvalidReservation)?;
+                }
+            }
+        }
+        opening.events = u64::try_from(count)
+            .ok()
+            .and_then(|count| opening.events.checked_add(count))
+            .ok_or(WorldError::Overflow)?;
+        Ok(events)
+    }
+
     pub(super) fn validate_services(&self) -> Result<(), WorldError> {
         let store = &self.service_store;
         if store.definitions.windows(2).any(|w| w[0].id >= w[1].id)
@@ -972,8 +1028,18 @@ impl World {
         }) {
             return Err(WorldError::InvalidConfiguration);
         }
+        // ADR-0007: stays in progress at the checkpoint boundary are carried
+        // by its summary; the event replay resumes from them.
+        let folded = self
+            .checkpoint
+            .as_ref()
+            .map(|record| (&record.services, record.through_tick));
         if store.is_empty() {
-            return Ok(());
+            return if folded.is_none_or(|(opening, _)| opening.open.is_empty()) {
+                Ok(())
+            } else {
+                Err(WorldError::InvalidReservation)
+            };
         }
         if self.service_history_validated {
             return Ok(());
@@ -1019,6 +1085,70 @@ impl World {
         }
         if store.events.windows(2).any(|w| w[0].tick > w[1].tick) {
             return Err(WorldError::InvalidReservation);
+        }
+        if let Some((opening, through)) = folded {
+            if store
+                .events
+                .first()
+                .is_some_and(|event| event.tick <= through)
+                || (opening.open.len() as u64) > opening.events
+            {
+                return Err(WorldError::InvalidReservation);
+            }
+            for (actor, claim) in &opening.open {
+                let Some(definition) = store.definition(claim.service_id) else {
+                    return Err(WorldError::InvalidReference);
+                };
+                if claim.intent_id.actor != *actor
+                    || claim.intent_id.action_id != claim.action_id
+                    || claim.started_at != claim.intent_id.tick
+                    || claim.started_at > through
+                    || !self.people.contains_key(actor)
+                    || (claim.active
+                        && claim.staff.len() < usize::from(definition.staffing.minimum))
+                    || (!claim.active && !claim.staff.is_empty())
+                    || claim.staff.windows(2).any(|w| w[0] >= w[1])
+                    || claim.staff.iter().any(|staff| {
+                        !definition.staffing.eligible_staff.contains(staff) || staff == actor
+                    })
+                    || !admitted_intents.insert(claim.intent_id)
+                {
+                    return Err(WorldError::InvalidReservation);
+                }
+                event_state.insert(
+                    *actor,
+                    (
+                        claim.service_id,
+                        claim.action_id,
+                        claim.intent_id,
+                        claim.rules_revision,
+                        claim.active,
+                        claim.staff.clone(),
+                    ),
+                );
+                if !claim.active {
+                    continue;
+                }
+                for staff in &claim.staff {
+                    if historical_staff.insert(*staff, *actor).is_some() {
+                        return Err(WorldError::InvalidReservation);
+                    }
+                }
+                let active = active_service_count.entry(claim.service_id).or_default();
+                *active = active.checked_add(1).ok_or(WorldError::Overflow)?;
+                let facility_active = active_facility_count
+                    .entry(definition.facility.clone())
+                    .or_default();
+                *facility_active = facility_active.checked_add(1).ok_or(WorldError::Overflow)?;
+                if *active > definition.capacity.concurrent
+                    || *facility_active
+                        > *facility_limits
+                            .get(&definition.facility)
+                            .ok_or(WorldError::InvalidReference)?
+                {
+                    return Err(WorldError::InvalidReservation);
+                }
+            }
         }
         for event in &store.events {
             let Some(definition) = store.definition(event.service_id) else {
@@ -1228,17 +1358,18 @@ impl World {
         {
             return Err(WorldError::InvalidReservation);
         }
+        // Admissions at or before the boundary were counted when their
+        // events were folded; only the kept ticks can be recounted.
+        let kept = |tick: Tick| folded.is_none_or(|(_, through)| tick > through);
         if admissions.iter().any(|((id, tick), count)| {
             store
                 .tick_use
                 .iter()
                 .find(|entry| entry.service_id == *id && entry.tick == *tick)
                 .is_none_or(|entry| entry.used != *count)
-        }) || store
-            .tick_use
-            .iter()
-            .any(|entry| admissions.get(&(entry.service_id, entry.tick)) != Some(&entry.used))
-        {
+        }) || store.tick_use.iter().any(|entry| {
+            kept(entry.tick) && admissions.get(&(entry.service_id, entry.tick)) != Some(&entry.used)
+        }) {
             return Err(WorldError::InvalidReservation);
         }
         Ok(())

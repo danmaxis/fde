@@ -629,3 +629,43 @@ fn capacity_input_namespaces_are_independent_and_bootstrap_stays_immutable() {
     assert_eq!(w.contract_receipts().len(), 1);
     roundtrip(&w);
 }
+
+/// ADR-0007: the capacity and logistics replays have no checkpoint summary
+/// yet, so a World holding their history refuses to checkpoint instead of
+/// folding rows those replays still need.
+#[test]
+fn a_world_with_unsummarized_history_refuses_to_checkpoint() {
+    let mut w = fixture(false);
+    w.set_tick(Tick::new(4)).unwrap();
+    // Without such history the same World folds.
+    let mut folded = w.clone();
+    folded.checkpoint(Tick::new(2)).unwrap();
+    // The boundary is always behind the present.
+    let mut forged = serde_json::to_value(&folded).unwrap();
+    serde_json::from_value::<World>(forged.clone()).unwrap();
+    forged["checkpoint"]["through_tick"] = json!(4);
+    assert!(serde_json::from_value::<World>(forged).is_err());
+
+    let mut registered = w.clone();
+    registered
+        .register_capacity_pool(registration("register", 4, 7))
+        .unwrap();
+    let before = registered.clone();
+    assert_eq!(
+        registered.checkpoint(Tick::new(2)).unwrap_err(),
+        WorldError::ConfigurationLocked
+    );
+    assert_eq!(registered, before);
+
+    let mut shipped = fixture(true);
+    shipped.set_tick(Tick::new(4)).unwrap();
+    shipped
+        .apply_logistics(dispatch("first", 4, vec![claim(2)]))
+        .unwrap();
+    let before = shipped.clone();
+    assert_eq!(
+        shipped.checkpoint(Tick::new(2)).unwrap_err(),
+        WorldError::ConfigurationLocked
+    );
+    assert_eq!(shipped, before);
+}

@@ -634,7 +634,10 @@ impl World {
                     .rule_snapshot(boot.rules_revision)
                     .is_ok_and(|s| s.captured_at <= boot.tick)
                 && first.ledger_boundary <= boot.ledger_boundary
+                // ADR-0007: a folded import boundary row was proven when it
+                // left the ledger.
                 && (boot.ledger_boundary == 0
+                    || self.ledger_folded_through(boot.ledger_boundary)
                     || economy
                         .ledger
                         .iter()

@@ -255,6 +255,42 @@ pub(super) struct ObligationStore {
     allowances: Vec<WageAllowanceRecord>,
 }
 
+/// What each wage allowance in force has used, by record sequence.
+pub(super) type AllowanceMarks = Vec<(u64, (Quantity, u32))>;
+
+/// Cash wages an allowance in force paid whose receipts were folded.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AllowanceUse {
+    pub amount: Quantity,
+    pub payouts: u32,
+}
+
+/// ADR-0007: what the folded obligation receipts leave behind.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObligationOpening {
+    /// Receipts folded so far; the next sequence is one more.
+    pub receipts: u64,
+    /// Obligations created by the boundary.
+    pub obligations: u64,
+    /// The last folded receipt's position in every replayed order.
+    pub tick: Tick,
+    pub ledger: u64,
+    pub ownership_sequence: u64,
+    /// Every debt still owed at the boundary, as it stood there.
+    pub open: BTreeMap<ObligationId, Obligation>,
+    /// By allowance record sequence.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub allowance_use: BTreeMap<u64, AllowanceUse>,
+}
+
+impl ObligationOpening {
+    pub(super) fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 impl ObligationStore {
     pub(super) fn is_empty(&self) -> bool {
         self.obligations.is_empty()
@@ -526,6 +562,14 @@ impl World {
                 Err(WorldError::ConflictingInput)
             };
         }
+        // ADR-0007: a resend from before the checkpoint boundary can no
+        // longer be answered from its receipt, so it is refused, never redone.
+        ensure(
+            self.checkpoint
+                .as_ref()
+                .is_none_or(|record| input.observed_at > record.through_tick),
+            WorldError::ConflictingInput,
+        )?;
         ensure(
             input.source != ACTION_SOURCE
                 && !input.input_id.starts_with(ACTION_PREFIX)
@@ -923,9 +967,14 @@ impl World {
                 (*obligation, outcome)
             }
         };
+        let folded = self
+            .checkpoint
+            .as_ref()
+            .map_or(0, |record| record.obligations.receipts);
         let sequence = u64::try_from(self.obligation_journal.receipts.len())
             .ok()
             .and_then(|count| count.checked_add(1))
+            .and_then(|count| count.checked_add(folded))
             .ok_or(WorldError::Overflow)?;
         let receipt = ObligationReceipt {
             sequence,
@@ -945,10 +994,11 @@ impl World {
     /// and each payment row must be exactly what the commands produce.
     pub(super) fn validate_obligations(&self) -> Result<(), WorldError> {
         let store = &self.obligation_journal;
-        if store.is_empty() {
-            return Ok(());
-        }
+        let opening = self.checkpoint.as_ref().map(|record| &record.obligations);
         let invalid = WorldError::InvalidReceipt;
+        if store.is_empty() {
+            return ensure(opening.is_none_or(ObligationOpening::is_empty), invalid);
+        }
         let mut allowance_tick = Tick::ZERO;
         let mut allowance_ownership = 0u64;
         let mut allowance_inputs = BTreeSet::new();
@@ -975,12 +1025,18 @@ impl World {
             if self.active_wage_allowance_index(record.input.account, record.input.resource)
                 == Some(index)
             {
+                // Wages whose receipts a checkpoint folded are in its summary.
+                let folded = opening
+                    .and_then(|opening| opening.allowance_use.get(&record.sequence))
+                    .map_or((Quantity::ZERO, 0), |used| (used.amount, used.payouts));
+                let (amount, payouts) = self.cash_wages_since(
+                    record.input.account,
+                    record.input.resource,
+                    record.tick,
+                )?;
                 ensure(
-                    self.cash_wages_since(
-                        record.input.account,
-                        record.input.resource,
-                        record.tick,
-                    )? == (record.used_amount, record.used_payouts),
+                    amount.checked_add(folded.0) == Some(record.used_amount)
+                        && payouts.checked_add(folded.1) == Some(record.used_payouts),
                     invalid.clone(),
                 )?;
             }
@@ -1006,17 +1062,111 @@ impl World {
             deferral_tick = record.tick;
             deferral_ownership = record.ownership_sequence;
         }
+        if let Some(record) = &self.checkpoint {
+            let through = record.through_tick;
+            ensure(
+                record.obligations.tick <= through
+                    && store
+                        .receipts
+                        .first()
+                        .is_none_or(|receipt| receipt.tick > through)
+                    // Folded use belongs to an allowance still in force that
+                    // was declared by the boundary.
+                    && record.obligations.allowance_use.iter().all(|(sequence, used)| {
+                        used.payouts > 0
+                            && sequence
+                                .checked_sub(1)
+                                .and_then(|at| usize::try_from(at).ok())
+                                .and_then(|at| Some((at, store.allowances.get(at)?)))
+                                .is_some_and(|(at, allowance)| {
+                                    allowance.tick <= through
+                                        && self.active_wage_allowance_index(
+                                            allowance.input.account,
+                                            allowance.input.resource,
+                                        ) == Some(at)
+                                })
+                    }),
+                invalid.clone(),
+            )?;
+        }
+        let records = self.replay_obligations(opening, &store.receipts)?;
+        ensure(records == store.obligations, invalid)
+    }
+
+    /// The obligation records `receipts` produce, starting from `opening`:
+    /// each outcome and each payment row must be exactly what the commands
+    /// produce.
+    fn replay_obligations(
+        &self,
+        opening: Option<&ObligationOpening>,
+        receipts: &[ObligationReceipt],
+    ) -> Result<Vec<Obligation>, WorldError> {
+        let store = &self.obligation_journal;
+        let invalid = WorldError::InvalidReceipt;
+        let deferral_inputs: BTreeSet<&str> = store
+            .deferrals
+            .iter()
+            .map(|record| record.input.input_id.as_str())
+            .collect();
+        let allowance_inputs: BTreeSet<&str> = store
+            .allowances
+            .iter()
+            .map(|record| record.input.input_id.as_str())
+            .collect();
         let ledger = &self.economy.ledger;
         let tail = self.economy.max_ledger_id().0;
         let top_ownership = max_ownership_sequence(&self.economy);
         let mut records: Vec<Obligation> = Vec::new();
+        let (mut last_tick, mut last_ledger, mut last_ownership) = (Tick::ZERO, 0u64, 0u64);
+        let mut folded = 0u64;
+        // ADR-0007: after a checkpoint the replay resumes from the debts as
+        // they stood at the boundary. A debt closed by then never changes
+        // again, so its stored record is its record at the boundary.
+        if let Some(opening) = opening {
+            ensure(
+                (opening.receipts > 0
+                    || (opening.obligations == 0
+                        && opening.tick == Tick::ZERO
+                        && opening.ledger == 0
+                        && opening.ownership_sequence == 0))
+                    && opening.obligations <= opening.receipts
+                    && opening.ledger <= tail
+                    && opening.ownership_sequence <= top_ownership
+                    && opening
+                        .open
+                        .keys()
+                        .all(|id| (1..=opening.obligations).contains(&id.0)),
+                invalid.clone(),
+            )?;
+            for number in 1..=opening.obligations {
+                let id = ObligationId(number);
+                let carried = opening.open.get(&id);
+                let record = match carried {
+                    Some(record) => record,
+                    None => self.obligation(id).map_err(|_| invalid.clone())?,
+                };
+                ensure(
+                    record.id == id
+                        && record.created_at <= opening.tick
+                        && record.status.closed() == carried.is_none(),
+                    invalid.clone(),
+                )?;
+                records.push(record.clone());
+            }
+            folded = opening.receipts;
+            last_tick = opening.tick;
+            last_ledger = opening.ledger;
+            last_ownership = opening.ownership_sequence;
+        }
         let mut sweep = AvailableSweep::new(self);
         let mut inputs = BTreeSet::new();
         let mut claimed = BTreeSet::new();
         let mut steps = BTreeMap::new();
-        let (mut last_tick, mut last_ledger, mut last_ownership) = (Tick::ZERO, 0u64, 0u64);
-        for (index, receipt) in store.receipts.iter().enumerate() {
-            let sequence = u64::try_from(index).ok().and_then(|n| n.checked_add(1));
+        for (index, receipt) in receipts.iter().enumerate() {
+            let sequence = u64::try_from(index)
+                .ok()
+                .and_then(|n| n.checked_add(1))
+                .and_then(|n| n.checked_add(folded));
             ensure(
                 sequence == Some(receipt.sequence)
                     && input_shape_ok(&receipt.input)
@@ -1150,6 +1300,94 @@ impl World {
                 .map_or(receipt.ledger_before, |id| id.0);
             last_ownership = receipt.ownership_sequence;
         }
-        ensure(records == store.obligations, invalid)
+        Ok(records)
+    }
+
+    /// ADR-0007: move every receipt at or before `through` out of the journal
+    /// and record the debts as they stood after the last of them. Runs while
+    /// the ledger rows those receipts claim are still present.
+    pub(super) fn fold_obligation_receipts(
+        &mut self,
+        through: Tick,
+        opening: &mut ObligationOpening,
+    ) -> Result<Vec<ObligationReceipt>, WorldError> {
+        let count = self
+            .obligation_journal
+            .receipts
+            .partition_point(|receipt| receipt.tick <= through);
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        let records =
+            self.replay_obligations(Some(opening), &self.obligation_journal.receipts[..count])?;
+        let receipts: Vec<ObligationReceipt> =
+            self.obligation_journal.receipts.drain(..count).collect();
+        let last = receipts.last().ok_or(WorldError::InvalidReceipt)?;
+        opening.receipts = u64::try_from(count)
+            .ok()
+            .and_then(|count| opening.receipts.checked_add(count))
+            .ok_or(WorldError::Overflow)?;
+        opening.obligations = u64::try_from(records.len()).map_err(|_| WorldError::Overflow)?;
+        opening.tick = last.tick;
+        opening.ledger = last.ledger_ids.last().map_or(last.ledger_before, |id| id.0);
+        opening.ownership_sequence = last.ownership_sequence;
+        opening.open = records
+            .into_iter()
+            .filter(|record| !record.status.closed())
+            .map(|record| (record.id, record))
+            .collect();
+        Ok(receipts)
+    }
+
+    /// What each wage allowance in force has used, by record sequence.
+    pub(super) fn wage_allowance_marks(&self) -> Result<AllowanceMarks, WorldError> {
+        let mut marks = Vec::new();
+        for (index, record) in self.obligation_journal.allowances.iter().enumerate() {
+            let (account, resource) = (record.input.account, record.input.resource);
+            if self.active_wage_allowance_index(account, resource) == Some(index) {
+                marks.push((
+                    record.sequence,
+                    self.cash_wages_since(account, resource, record.tick)?,
+                ));
+            }
+        }
+        Ok(marks)
+    }
+
+    /// ADR-0007: `before` is `wage_allowance_marks` taken before the action
+    /// receipts were folded; what they no longer show is carried by the
+    /// summary.
+    pub(super) fn fold_wage_allowance_use(
+        &self,
+        before: AllowanceMarks,
+        opening: &mut ObligationOpening,
+    ) -> Result<(), WorldError> {
+        let after = self.wage_allowance_marks()?;
+        opening
+            .allowance_use
+            .retain(|sequence, _| after.iter().any(|(kept, _)| kept == sequence));
+        for ((sequence, was), (_, now)) in before.into_iter().zip(after) {
+            let payouts = was.1.checked_sub(now.1).ok_or(WorldError::InvalidReceipt)?;
+            if payouts == 0 {
+                continue;
+            }
+            let amount = was.0.checked_sub(now.0).ok_or(WorldError::InvalidReceipt)?;
+            let used = opening
+                .allowance_use
+                .entry(sequence)
+                .or_insert(AllowanceUse {
+                    amount: Quantity::ZERO,
+                    payouts: 0,
+                });
+            used.amount = used
+                .amount
+                .checked_add(amount)
+                .ok_or(WorldError::Overflow)?;
+            used.payouts = used
+                .payouts
+                .checked_add(payouts)
+                .ok_or(WorldError::Overflow)?;
+        }
+        Ok(())
     }
 }

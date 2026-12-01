@@ -277,7 +277,8 @@ impl World {
     }
 
     fn configuration_open(&self) -> Result<(), WorldError> {
-        if !self.receipts.is_empty() || !self.pending.is_empty() {
+        // Folded receipts are history too.
+        if !self.receipts.is_empty() || !self.pending.is_empty() || self.checkpoint.is_some() {
             Err(WorldError::ConfigurationLocked)
         } else {
             Ok(())
@@ -1007,10 +1008,22 @@ impl World {
             .collect();
         let mut committed = BTreeSet::new();
         let mut deferred_wages = BTreeSet::new();
-        let mut last_settlement = BTreeMap::new();
-        let mut previous = 0;
+        // Folded receipts are answered by the checkpoint: the replay resumes
+        // at its last transaction, after its boundary tick.
+        let folded = self.checkpoint.as_ref().map(|record| {
+            (
+                record.through_tick,
+                record.actions.through_transaction,
+                &record.actions.last_settlement,
+            )
+        });
+        let mut last_settlement = folded.map_or_else(BTreeMap::new, |(_, _, last)| last.clone());
+        let mut previous = folded.map_or(0, |(_, transaction, _)| transaction);
         crate::cost::record_receipt_rows(self.receipts.len() as u64);
         for receipt in &self.receipts {
+            if folded.is_some_and(|(through, _, _)| receipt.settled_at <= through) {
+                return Err(WorldError::InvalidReceipt);
+            }
             last_settlement
                 .entry(receipt.intent.actor)
                 .and_modify(|tick: &mut fde_types::Tick| *tick = (*tick).max(receipt.settled_at))

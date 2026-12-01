@@ -1202,7 +1202,10 @@ impl World {
                     .rule_snapshot(boot.rules_revision)
                     .is_ok_and(|snapshot| snapshot.captured_at <= boot.tick)
                 && boot.ownership_sequence <= max_ownership_sequence(economy)
+                // ADR-0007: evidence at or before a folded import boundary
+                // was proven when its rows left the ledger.
                 && (boot.ledger_boundary == 0
+                    || self.ledger_folded_through(boot.ledger_boundary)
                     || economy
                         .ledger
                         .iter()
@@ -1241,14 +1244,15 @@ impl World {
                         && !referenced(*id)
                         && economy.reservations.get(id) == Some(hold)
                 })
-                && reservation_anchor(economy, boot.ledger_boundary).is_some_and(|anchor| {
-                    imported_allocations_consistent(
-                        economy,
-                        boot.ledger_boundary,
-                        anchor,
-                        &boot.imported_local_holds,
-                    )
-                }),
+                && (self.ledger_folded_through(boot.ledger_boundary)
+                    || reservation_anchor(economy, boot.ledger_boundary).is_some_and(|anchor| {
+                        imported_allocations_consistent(
+                            economy,
+                            boot.ledger_boundary,
+                            anchor,
+                            &boot.imported_local_holds,
+                        )
+                    })),
             WorldError::InvalidConfiguration,
         )
     }

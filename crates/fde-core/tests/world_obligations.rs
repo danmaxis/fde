@@ -573,3 +573,141 @@ fn a_payment_cannot_claim_an_unrelated_transfer() {
         });
     }
 }
+
+/// ADR-0007: a checkpoint folds the old receipts and carries, for every debt
+/// still owed at the boundary, the record as it stood there.
+#[test]
+fn a_checkpoint_folds_obligation_receipts_and_carries_the_open_debts() {
+    let pay_on = |w: &mut World, id: &str, obligation: u64, amount: i64| {
+        w.apply_obligation(input(
+            id,
+            w.tick().get(),
+            ObligationCommand::Pay {
+                by: org(1),
+                obligation: ObligationId(obligation),
+                amount: q(amount),
+            },
+        ))
+    };
+    let mut w = fixture(40_000);
+    create(&mut w, "owe-1", wage_terms());
+    create(&mut w, "owe-2", wage_terms());
+    w.set_tick(Tick::new(6)).unwrap();
+    pay_on(&mut w, "pay-1", 1, 4_000).unwrap();
+    pay_on(&mut w, "pay-2", 2, 20_000).unwrap();
+    w.set_tick(Tick::new(8)).unwrap();
+    let mut later = wage_terms();
+    later.due_at = Tick::new(12);
+    create(&mut w, "owe-3", later);
+    pay_on(&mut w, "pay-3", 1, 1_000).unwrap();
+    w.set_tick(Tick::new(9)).unwrap();
+    let plain = w.clone();
+
+    let segment = w.checkpoint(Tick::new(6)).unwrap();
+    assert_eq!(
+        segment.obligation_receipts,
+        plain.obligation_receipts()[..4]
+    );
+    assert_eq!(w.obligation_receipts(), &plain.obligation_receipts()[4..]);
+    assert_eq!(w.obligations(), plain.obligations());
+    let folded = serde_json::to_value(&w).unwrap();
+    let opening = &folded["checkpoint"]["obligations"];
+    assert_eq!(opening["receipts"], 4);
+    assert_eq!(opening["obligations"], 2);
+    // Debt 2 was settled by the boundary; debt 1 is carried as it stood then.
+    assert_eq!(opening["open"].as_object().unwrap().len(), 1);
+    assert_eq!(opening["open"]["1"]["principal_outstanding"], 6_500);
+    assert_eq!(opening["open"]["1"]["periods_accrued"], 1);
+    roundtrip(&w);
+
+    // The folded World goes on exactly as the plain one.
+    let (mut a, mut b) = (w.clone(), plain.clone());
+    assert_eq!(
+        pay_on(&mut a, "pay-4", 1, 2_000).unwrap(),
+        pay_on(&mut b, "pay-4", 1, 2_000).unwrap()
+    );
+    assert_eq!(a.obligations(), b.obligations());
+    assert_eq!(a.economy().accounts, b.economy().accounts);
+    roundtrip(&a);
+    // A resend from before the boundary can no longer be answered.
+    let before = a.clone();
+    let by = org(1);
+    assert_eq!(
+        a.apply_obligation(input(
+            "owe-1",
+            0,
+            ObligationCommand::Create {
+                by,
+                terms: wage_terms()
+            }
+        ))
+        .unwrap_err(),
+        WorldError::ConflictingInput
+    );
+    assert_eq!(a, before);
+    // A second checkpoint continues the first.
+    a.set_tick(Tick::new(12)).unwrap();
+    let second = a.checkpoint(Tick::new(9)).unwrap();
+    assert_eq!(second.obligation_receipts.len(), 3);
+    let twice = serde_json::to_value(&a).unwrap();
+    assert_eq!(twice["checkpoint"]["obligations"]["receipts"], 7);
+    assert_eq!(twice["checkpoint"]["obligations"]["obligations"], 3);
+    assert_eq!(
+        twice["checkpoint"]["obligations"]["open"]
+            .as_object()
+            .unwrap()
+            .len(),
+        2
+    );
+    roundtrip(&a);
+
+    // What the summary states is checked against what is kept.
+    rejects(&w, |v| {
+        v["checkpoint"]["obligations"]["receipts"] = 3.into()
+    });
+    rejects(&w, |v| {
+        v["checkpoint"]["obligations"]["obligations"] = 3.into()
+    });
+    rejects(&w, |v| {
+        v["checkpoint"]["obligations"]["obligations"] = 1.into()
+    });
+    rejects(&w, |v| {
+        v["checkpoint"]["obligations"]["open"]
+            .as_object_mut()
+            .unwrap()
+            .remove("1");
+    });
+    rejects(&w, |v| {
+        v["checkpoint"]["obligations"]["open"]["1"]["principal_outstanding"] = 6_000.into()
+    });
+    rejects(&w, |v| {
+        v["checkpoint"]["obligations"]["open"]["1"]["periods_accrued"] = 0.into()
+    });
+    rejects(&w, |v| {
+        let settled = v["obligation_journal"]["obligations"][1].clone();
+        v["checkpoint"]["obligations"]["open"]["2"] = settled;
+    });
+    rejects(&w, |v| {
+        let other = v["checkpoint"]["obligations"]["open"]["1"].clone();
+        v["checkpoint"]["obligations"]["open"]["3"] = other;
+    });
+    rejects(&w, |v| v["checkpoint"]["obligations"]["tick"] = 7.into());
+    rejects(&w, |v| v["checkpoint"]["obligations"]["ledger"] = 99.into());
+    rejects(&w, |v| {
+        v["obligation_journal"]["receipts"]
+            .as_array_mut()
+            .unwrap()
+            .remove(0);
+    });
+    rejects(&w, |v| {
+        let row = serde_json::to_value(segment.obligation_receipts.last().unwrap()).unwrap();
+        v["obligation_journal"]["receipts"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, row);
+    });
+    // A debt closed at the boundary cannot come back as owed.
+    rejects(&w, |v| {
+        v["obligation_journal"]["obligations"][1]["status"] = "open".into()
+    });
+}

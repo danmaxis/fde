@@ -298,3 +298,91 @@ fn validation_ties_every_issuer_receipt_to_its_ledger_row() {
         s[journal][1]["input"]["by"] = serde_json::to_value(org(2)).unwrap()
     });
 }
+
+/// ADR-0007: a checkpoint folds the old issuer receipts; who issues what is
+/// carried by the summary.
+#[test]
+fn a_checkpoint_folds_issuer_receipts_and_keeps_the_declaration() {
+    let mut w = fixture();
+    declare(&mut w);
+    act(&mut w, "i-1", org(1), issue(2_500)).unwrap();
+    w.set_tick(Tick::new(3)).unwrap();
+    act(&mut w, "r-1", org(1), retire(500)).unwrap();
+    act(&mut w, "i-2", org(1), issue(700)).unwrap();
+    w.set_tick(Tick::new(5)).unwrap();
+    let plain = w.clone();
+
+    let segment = w.checkpoint(Tick::new(2)).unwrap();
+    assert_eq!(segment.issuer_receipts, plain.issuer_receipts()[..2]);
+    assert_eq!(w.issuer_receipts(), &plain.issuer_receipts()[2..]);
+    assert_eq!(w.issuer(CREDITS), Some(TREASURY));
+    assert_eq!(w.issuer(GRAIN), None);
+    let folded = serde_json::to_value(&w).unwrap();
+    assert_eq!(folded["checkpoint"]["issuers"]["receipts"], 2);
+    roundtrip(&w);
+
+    // The folded World goes on exactly as the plain one.
+    let (mut a, mut b) = (w.clone(), plain.clone());
+    assert_eq!(
+        act(&mut a, "i-3", org(1), issue(100)).unwrap(),
+        act(&mut b, "i-3", org(1), issue(100)).unwrap()
+    );
+    assert_eq!(a.economy().accounts, b.economy().accounts);
+    assert!(
+        act(
+            &mut a,
+            "d-2",
+            org(2),
+            IssuerCommand::Declare {
+                account: SHOP,
+                resource: CREDITS
+            }
+        )
+        .is_err(),
+        "still declared"
+    );
+    roundtrip(&a);
+    // A resend from before the boundary can no longer be answered.
+    let before = a.clone();
+    assert_eq!(
+        a.apply_issuer(IssuerInput {
+            input_id: "declare".into(),
+            observed_at: Tick::ZERO,
+            source: "host".into(),
+            proof: "proof-declare".into(),
+            by: org(1),
+            command: IssuerCommand::Declare {
+                account: TREASURY,
+                resource: CREDITS,
+            },
+        })
+        .unwrap_err(),
+        WorldError::ConflictingInput
+    );
+    assert_eq!(a, before);
+    // Folding everything keeps the issuer.
+    a.set_tick(Tick::new(9)).unwrap();
+    assert_eq!(a.checkpoint(Tick::new(8)).unwrap().issuer_receipts.len(), 3);
+    assert!(a.issuer_receipts().is_empty());
+    assert_eq!(a.issuer(CREDITS), Some(TREASURY));
+    assert_eq!(act(&mut a, "i-4", org(1), issue(100)).unwrap().sequence, 6);
+    roundtrip(&a);
+
+    rejects(&w, |v| v["checkpoint"]["issuers"]["receipts"] = 1.into());
+    rejects(&w, |v| {
+        v["checkpoint"]["issuers"]["declared"] = serde_json::json!({})
+    });
+    rejects(&w, |v| {
+        v["checkpoint"]["issuers"]["declared"]["1"]["account"] = SHOP.0.into()
+    });
+    rejects(&w, |v| v["checkpoint"]["issuers"]["tick"] = 4.into());
+    rejects(&w, |v| v["checkpoint"]["issuers"]["ledger"] = 99.into());
+    rejects(&w, |v| {
+        let row = serde_json::to_value(segment.issuer_receipts.last().unwrap()).unwrap();
+        v["issuer_journal"].as_array_mut().unwrap().insert(0, row);
+    });
+    // An import after the declaration still needs its receipt.
+    rejects(&w, |v| {
+        v["issuer_journal"].as_array_mut().unwrap().remove(1);
+    });
+}

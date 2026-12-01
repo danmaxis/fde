@@ -1606,17 +1606,20 @@ impl World {
                         && !expected_open_holds.contains(id)
                         && !foreign_holds.contains(id)
                 })
-                && reservation_anchor(economy, boot.ledger_boundary).is_some_and(|anchor| {
-                    let mut holds = boot.open_holds.clone();
-                    holds.extend(boot.imported_trade_holds.clone());
-                    holds.len() == boot.open_holds.len() + boot.imported_trade_holds.len()
-                        && imported_holds_consistent(
-                            economy,
-                            boot.ledger_boundary,
-                            anchor,
-                            &holds,
-                        )
-                }),
+                // ADR-0007: evidence at or before a folded import boundary
+                // was proven when its rows left the ledger.
+                && (self.ledger_folded_through(boot.ledger_boundary)
+                    || reservation_anchor(economy, boot.ledger_boundary).is_some_and(|anchor| {
+                        let mut holds = boot.open_holds.clone();
+                        holds.extend(boot.imported_trade_holds.clone());
+                        holds.len() == boot.open_holds.len() + boot.imported_trade_holds.len()
+                            && imported_holds_consistent(
+                                economy,
+                                boot.ledger_boundary,
+                                anchor,
+                                &holds,
+                            )
+                    })),
             WorldError::InvalidConfiguration,
         )
     }
