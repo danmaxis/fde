@@ -146,7 +146,7 @@ impl LogisticsStore {
             bootstrap: LogisticsBootstrap {
                 tick,
                 rules_revision,
-                ledger_boundary: economy.ledger.iter().map(|e| e.id.0).max().unwrap_or(0),
+                ledger_boundary: economy.max_ledger_id().0,
                 event_boundary: economy
                     .shipment_events
                     .iter()
@@ -349,13 +349,7 @@ impl World {
             .ok()
             .and_then(|len| len.checked_add(1))
             .ok_or(WorldError::Overflow)?;
-        let ledger_before = self
-            .economy
-            .ledger
-            .iter()
-            .map(|e| e.id.0)
-            .max()
-            .unwrap_or(0);
+        let ledger_before = self.economy.max_ledger_id().0;
         let (ledger_len, event_len) = (
             self.economy.ledger.len(),
             self.economy.shipment_events.len(),
@@ -757,7 +751,7 @@ impl<'a> Replay<'a> {
                 .filter(|e| e.id.0 > boot.ledger_boundary)
                 .map(|e| (e.id.0, e))
                 .collect(),
-            ledger_tail: economy.ledger.iter().map(|e| e.id.0).max().unwrap_or(0),
+            ledger_tail: economy.max_ledger_id().0,
             events: economy
                 .shipment_events
                 .iter()

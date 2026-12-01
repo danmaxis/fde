@@ -85,7 +85,7 @@ pub(super) fn deserialize_rules_history<'de, D: serde::Deserializer<'de>>(
 
 impl World {
     pub(super) fn capture_rules_snapshot(&mut self) -> Result<(), WorldError> {
-        let ledger_boundary = self.economy.ledger.last().map_or(0, |entry| entry.id.0);
+        let ledger_boundary = self.economy.last_ledger_id().0;
         let ownership_sequence = self
             .economy
             .ownership_history
@@ -315,8 +315,7 @@ impl World {
                     .existing_internal_group_ids
                     .iter()
                     .any(|id| !self.institutions.internal_groups.contains_key(id))
-                || snapshot.ledger_boundary
-                    > self.economy.ledger.last().map_or(0, |entry| entry.id.0)
+                || snapshot.ledger_boundary > self.economy.last_ledger_id().0
                 || snapshot.ownership_sequence
                     > self
                         .economy

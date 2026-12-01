@@ -361,7 +361,7 @@ impl World {
             source_consent,
             beneficiary_consent,
             tick: self.tick,
-            ledger_boundary: self.economy.ledger.last().map_or(0, |e| e.id.0),
+            ledger_boundary: self.economy.last_ledger_id().0,
             ownership_sequence: max_ownership_sequence(&self.economy),
             rules_revision: self.rules_revision,
             next_period: 1,
@@ -461,7 +461,7 @@ impl World {
                 WorldError::InvalidReference,
             )?;
         }
-        let ledger_before = self.economy.ledger.last().map_or(0, |entry| entry.id.0);
+        let ledger_before = self.economy.last_ledger_id().0;
         let ledger_len = self.economy.ledger.len();
         let available = self
             .economy
@@ -783,8 +783,7 @@ impl World {
     fn validate_funding_registration(&self, r: &FundingObligation) -> Result<(), WorldError> {
         let input = &r.registration;
         ensure(
-            input.tick == r.tick
-                && r.ledger_boundary <= self.economy.ledger.last().map_or(0, |e| e.id.0),
+            input.tick == r.tick && r.ledger_boundary <= self.economy.last_ledger_id().0,
             WorldError::InvalidReceipt,
         )?;
         registration_shape(&self.economy, input)?;
@@ -888,7 +887,7 @@ impl World {
                 && r.beneficiary_owner == obligation.beneficiary
                 && r.resource == input.resource
                 && r.amount == input.amount_per_period
-                && r.ledger_before <= self.economy.ledger.last().map_or(0, |e| e.id.0),
+                && r.ledger_before <= self.economy.last_ledger_id().0,
             WorldError::InvalidReceipt,
         )?;
         let after = match &r.outcome {

@@ -265,7 +265,7 @@ impl ProductionStore {
             bootstrap: ProductionBootstrap {
                 tick,
                 rules_revision,
-                ledger_boundary: economy.ledger.iter().map(|e| e.id.0).max().unwrap_or(0),
+                ledger_boundary: economy.max_ledger_id().0,
                 ownership_sequence: max_ownership_sequence(economy),
                 recipes: economy.recipes.clone(),
             },
@@ -613,13 +613,7 @@ impl World {
             .ok()
             .and_then(|len| len.checked_add(1))
             .ok_or(WorldError::Overflow)?;
-        let ledger_before = self
-            .economy
-            .ledger
-            .iter()
-            .map(|e| e.id.0)
-            .max()
-            .unwrap_or(0);
+        let ledger_before = self.economy.max_ledger_id().0;
         let ownership_sequence = max_ownership_sequence(&self.economy);
         let ledger_len = self.economy.ledger.len();
         let (outcome, recipe, owner, ledger_ids, usage_before) =
@@ -813,7 +807,7 @@ impl World {
     fn validate_production_bootstrap(&self) -> Result<(), WorldError> {
         let boot = &self.production_journal.bootstrap;
         let economy = &self.economy;
-        let tail = economy.ledger.iter().map(|e| e.id.0).max().unwrap_or(0);
+        let tail = economy.max_ledger_id().0;
         ensure(
             boot.tick <= self.tick
                 && (1..=self.rules_revision).contains(&boot.rules_revision)
@@ -883,13 +877,7 @@ impl<'a> ProductionReplay<'a> {
             last_ledger: boot.ledger_boundary,
             last_ownership: boot.ownership_sequence,
             last_rules: boot.rules_revision,
-            ledger_tail: world
-                .economy
-                .ledger
-                .iter()
-                .map(|e| e.id.0)
-                .max()
-                .unwrap_or(0),
+            ledger_tail: world.economy.max_ledger_id().0,
         })
     }
 

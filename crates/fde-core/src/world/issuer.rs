@@ -144,7 +144,7 @@ impl World {
                 WorldError::InvalidObservation,
             )?;
             let tick = world.tick;
-            let ledger_before = world.economy.ledger.last().map_or(0, |entry| entry.id.0);
+            let ledger_before = world.economy.last_ledger_id().0;
             let rows = world.economy.ledger.len();
             let declared = world.issuer(input.command.resource());
             let account = match &input.command {
@@ -235,7 +235,7 @@ impl World {
         }
         let invalid = WorldError::InvalidReceipt;
         let ledger = &self.economy.ledger;
-        let tail = ledger.iter().map(|entry| entry.id.0).max().unwrap_or(0);
+        let tail = self.economy.max_ledger_id().0;
         let top_ownership = max_ownership_sequence(&self.economy);
         // Resource -> (issuer account, ledger boundary of the declaration).
         let mut issuers = BTreeMap::<ResourceId, (AccountId, u64)>::new();

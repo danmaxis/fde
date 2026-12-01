@@ -261,6 +261,104 @@ pub struct OwnershipEvent {
     pub new_owner: AccountOwner,
     pub cause: String,
 }
+/// What one account held of one resource when the ledger was folded.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpeningBalance {
+    /// Everything held, in any bucket.
+    pub total: Quantity,
+    /// The spendable part, as the folded rows moved it.
+    pub available: Quantity,
+}
+
+/// ADR-0007: the checked summary that stands for the ledger rows folded out
+/// of the Economy. Later validation starts from it instead of from row one.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LedgerOpening {
+    /// Id of the last folded row.
+    pub through: LedgerId,
+    /// The tick the fold reached; no kept row is earlier.
+    pub tick: Tick,
+    /// Rows folded so far.
+    pub rows: u64,
+    /// Positions at the boundary; a holder of nothing has no entry.
+    pub balances: BTreeMap<AccountId, BTreeMap<ResourceId, OpeningBalance>>,
+}
+
+/// Whether a ledger operation debits its `from` and credits its `to` in the
+/// available bucket; `None` for an operation the ledger does not know.
+pub(crate) fn available_effect(operation: &str) -> Option<(bool, bool)> {
+    Some(match operation {
+        "initialization" | "production" | "import" | "reserved_transfer" | "arrival" => {
+            (false, true)
+        }
+        "consume" | "reserve" | "dispatch" | "access_block" | "cargo_depart" => (true, false),
+        "release" | "shipment_cancel" | "access_restore" => (false, true),
+        // A departed purse leaves `in_transit`; only the receiving
+        // account's `available` changes.
+        "cargo_arrival" | "cargo_recovery" | "cargo_reclaim" | "cargo_reclaim_local" => {
+            (false, true)
+        }
+        "transfer" => (true, true),
+        "settlement" | "loss" | "cargo_retain" => (false, false),
+        _ => return None,
+    })
+}
+
+/// One row's effect on `(total, available)` per holder and resource.
+fn apply_position(
+    positions: &mut BTreeMap<(AccountId, ResourceId), (i128, i128)>,
+    entry: &LedgerEntry,
+) -> Result<(), EconomyError> {
+    let amount = i128::from(entry.quantity.scaled());
+    let (leaves, arrives) = match entry.movement {
+        LedgerMovement::Source => (false, true),
+        LedgerMovement::Sink => (true, false),
+        LedgerMovement::Transfer => (true, true),
+        LedgerMovement::BucketMovement => (false, false),
+    };
+    let (debit, credit) = available_effect(&entry.operation).ok_or(EconomyError::InvalidLedger)?;
+    for (holder, total, available) in [
+        (entry.from, -i128::from(leaves), -i128::from(debit)),
+        (entry.to, i128::from(arrives), i128::from(credit)),
+    ] {
+        let Some(holder) = holder else { continue };
+        if total == 0 && available == 0 {
+            continue;
+        }
+        let position = positions.entry((holder, entry.resource)).or_default();
+        position.0 = position
+            .0
+            .checked_add(total * amount)
+            .ok_or(EconomyError::Overflow)?;
+        position.1 = position
+            .1
+            .checked_add(available * amount)
+            .ok_or(EconomyError::Overflow)?;
+    }
+    Ok(())
+}
+
+/// The opening summary as `(total, available)` per holder and resource.
+fn opening_positions(opening: &LedgerOpening) -> BTreeMap<(AccountId, ResourceId), (i128, i128)> {
+    opening
+        .balances
+        .iter()
+        .flat_map(|(account, held)| {
+            held.iter().map(|(resource, balance)| {
+                (
+                    (*account, *resource),
+                    (
+                        i128::from(balance.total.scaled()),
+                        i128::from(balance.available.scaled()),
+                    ),
+                )
+            })
+        })
+        .collect()
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct OwnershipRemap {
     pub account: AccountId,
@@ -525,6 +623,10 @@ pub struct Economy {
     /// exact bytes; mutated only through `world::travel_cargo`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub travel_cargo: BTreeMap<u64, CarriedCargo>,
+    /// Present once the ledger has been folded; omitted before, so an
+    /// economy that never folded keeps its exact bytes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    opening: Option<LedgerOpening>,
     next_account: u64,
     next_reservation: u64,
     next_shipment: u64,
@@ -583,6 +685,8 @@ struct EconomyWire {
     ownership_history: BTreeMap<AccountId, Vec<OwnershipEvent>>,
     #[serde(default)]
     travel_cargo: BTreeMap<u64, CarriedCargo>,
+    #[serde(default)]
+    opening: Option<LedgerOpening>,
     next_account: u64,
     next_reservation: u64,
     next_shipment: u64,
@@ -620,6 +724,7 @@ impl<'de> Deserialize<'de> for Economy {
             ledger: w.ledger,
             ownership_history: w.ownership_history,
             travel_cargo: w.travel_cargo,
+            opening: w.opening,
             next_account: w.next_account,
             next_reservation: w.next_reservation,
             next_shipment: w.next_shipment,
@@ -703,6 +808,7 @@ impl Economy {
             ledger: vec![],
             ownership_history: BTreeMap::new(),
             travel_cargo: BTreeMap::new(),
+            opening: None,
             next_account: 1,
             next_reservation: 1,
             next_shipment: 1,
@@ -722,10 +828,101 @@ impl Economy {
             .unwrap_or(Tick::ZERO)
     }
     fn last_economy_tick(&self) -> Tick {
-        self.ledger
-            .last()
-            .map_or(Tick::ZERO, |entry| entry.tick)
-            .max(self.last_ownership_tick())
+        self.last_ledger_tick().max(self.last_ownership_tick())
+    }
+    /// The folded ledger's opening summary, once a fold has happened.
+    pub fn opening(&self) -> Option<&LedgerOpening> {
+        self.opening.as_ref()
+    }
+    /// Id of the newest row written, kept or folded; zero before the first.
+    pub fn last_ledger_id(&self) -> LedgerId {
+        self.ledger.last().map_or_else(
+            || self.opening.as_ref().map_or(LedgerId(0), |o| o.through),
+            |entry| entry.id,
+        )
+    }
+    /// The largest row id written, kept or folded; zero before the first.
+    pub fn max_ledger_id(&self) -> LedgerId {
+        let folded = self.opening.as_ref().map_or(0, |o| o.through.0);
+        LedgerId(
+            self.ledger
+                .iter()
+                .map(|e| e.id.0)
+                .max()
+                .unwrap_or(0)
+                .max(folded),
+        )
+    }
+    /// Tick of the newest row written, kept or folded.
+    fn last_ledger_tick(&self) -> Tick {
+        self.ledger.last().map_or_else(
+            || self.opening.as_ref().map_or(Tick::ZERO, |o| o.tick),
+            |entry| entry.tick,
+        )
+    }
+    /// ADR-0007: fold every row at or before `through` into the opening
+    /// summary and hand the rows back for the archive. Balances, reservations
+    /// and allocators are untouched. A fold that reaches no row changes
+    /// nothing; the boundary never moves back.
+    pub fn fold_ledger(&mut self, through: Tick) -> Result<Vec<LedgerEntry>, EconomyError> {
+        if self.opening.as_ref().is_some_and(|o| through < o.tick) {
+            return Err(EconomyError::InvalidState);
+        }
+        let count = self.ledger.partition_point(|entry| entry.tick <= through);
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        // A shipment proves each tariff by its ledger row for as long as the
+        // shipment is recorded, and a fold by tick must also be a fold by id.
+        if self
+            .shipments
+            .values()
+            .any(|s| s.tariffs.iter().any(|t| t.amount != Quantity::ZERO))
+            || self.ledger.windows(2).any(|pair| pair[0].id >= pair[1].id)
+        {
+            return Err(EconomyError::InvalidState);
+        }
+        let mut candidate = self.clone();
+        let rows: Vec<LedgerEntry> = candidate.ledger.drain(..count).collect();
+        let mut opening = candidate.opening.take().unwrap_or(LedgerOpening {
+            through: LedgerId(0),
+            tick: Tick::ZERO,
+            rows: 0,
+            balances: BTreeMap::new(),
+        });
+        let mut positions = opening_positions(&opening);
+        for entry in &rows {
+            apply_position(&mut positions, entry)?;
+        }
+        opening.balances.clear();
+        for ((account, resource), (total, available)) in positions {
+            if total == 0 && available == 0 {
+                continue;
+            }
+            let quantity = |value: i128| {
+                i64::try_from(value)
+                    .ok()
+                    .and_then(Quantity::from_scaled)
+                    .ok_or(EconomyError::InvalidLedger)
+            };
+            opening.balances.entry(account).or_default().insert(
+                resource,
+                OpeningBalance {
+                    total: quantity(total)?,
+                    available: quantity(available)?,
+                },
+            );
+        }
+        opening.through = rows.last().map_or(opening.through, |entry| entry.id);
+        opening.tick = through;
+        opening.rows = opening
+            .rows
+            .checked_add(count as u64)
+            .ok_or(EconomyError::Overflow)?;
+        candidate.opening = Some(opening);
+        candidate.validate()?;
+        *self = candidate;
+        Ok(rows)
     }
     pub fn ownership_history(&self, account: AccountId) -> Result<&[OwnershipEvent], EconomyError> {
         self.ownership_history
@@ -786,7 +983,7 @@ impl Economy {
             return Err(EconomyError::InvalidState);
         }
         let mut candidate = self.clone();
-        let boundary = LedgerId(candidate.ledger.last().map_or(0, |entry| entry.id.0));
+        let boundary = candidate.last_ledger_id();
         let mut seen = std::collections::BTreeSet::new();
         for remap in remaps {
             if !seen.insert(remap.account) {
@@ -883,6 +1080,7 @@ impl Economy {
         let mut max_shipment_event = 0;
         let mut ownership_sequences = std::collections::BTreeSet::new();
         let mut ownership_order = BTreeMap::new();
+        let folded_through = self.opening.as_ref().map_or(LedgerId(0), |o| o.through);
         if self
             .ledger
             .windows(2)
@@ -923,7 +1121,9 @@ impl Economy {
                     || event.previous_owner != owner
                     || (index > 0
                         && (event.tick < prior_tick || event.ledger_boundary < prior_boundary))
-                    || (event.ledger_boundary != LedgerId(0) && boundary_tick.is_none())
+                    // A boundary row that was folded was proven when it left.
+                    || (event.ledger_boundary > folded_through && boundary_tick.is_none())
+                    || event.ledger_boundary.0 >= self.next_ledger
                     || boundary_tick.is_some_and(|ledger_tick| event.tick < ledger_tick)
                     || next_tick.is_some_and(|ledger_tick| event.tick > ledger_tick)
                 {
@@ -1359,9 +1559,46 @@ impl Economy {
         let mut ledger_totals = BTreeMap::<ResourceId, i128>::new();
         let mut account_totals = BTreeMap::<(AccountId, ResourceId), i128>::new();
         let mut previous_ledger_tick = Tick::ZERO;
-        for e in &self.ledger {
-            if seen.insert(e.id, true).is_some() {
+        // What the folded rows left: the replay below starts from it.
+        let mut positions = BTreeMap::<(AccountId, ResourceId), (i128, i128)>::new();
+        if let Some(opening) = &self.opening {
+            if opening.through.0 == 0
+                || opening.rows == 0
+                || opening.rows > opening.through.0
+                || opening.through.0 >= self.next_ledger
+                || opening.balances.values().any(BTreeMap::is_empty)
+            {
                 return Err(EconomyError::InvalidLedger);
+            }
+            for (account, held) in &opening.balances {
+                if !self.accounts.contains_key(account) {
+                    return Err(EconomyError::InvalidLedger);
+                }
+                for (resource, balance) in held {
+                    let def = self
+                        .catalogue
+                        .get(*resource)
+                        .ok_or(EconomyError::UnknownResource)?;
+                    validate_precision(balance.total, def.precision)?;
+                    validate_precision(balance.available, def.precision)?;
+                    if balance.available > balance.total || balance.total == Quantity::ZERO {
+                        return Err(EconomyError::InvalidLedger);
+                    }
+                    let total = i128::from(balance.total.scaled());
+                    account_totals.insert((*account, *resource), total);
+                    let sum = ledger_totals.entry(*resource).or_default();
+                    *sum = sum.checked_add(total).ok_or(EconomyError::Overflow)?;
+                }
+            }
+            positions = opening_positions(opening);
+            previous_ledger_tick = opening.tick;
+        }
+        for e in &self.ledger {
+            if seen.insert(e.id, true).is_some() || e.id <= folded_through {
+                return Err(EconomyError::InvalidLedger);
+            }
+            if self.opening.is_some() {
+                apply_position(&mut positions, e)?;
             }
             max_ledger = max_ledger.max(e.id.0);
             if e.tick < previous_ledger_tick {
@@ -1696,6 +1933,25 @@ impl Economy {
                 }
             }
         }
+        // The opening's spendable part cannot be re-derived from rows that
+        // left, so it is held to the one fact that still can: carried through
+        // the kept rows it must arrive at today's spendable balance.
+        if self.opening.is_some() {
+            for ((account, resource), (_, available)) in &positions {
+                if i128::from(self.balance(*account, *resource).available.scaled()) != *available {
+                    return Err(EconomyError::InvalidLedger);
+                }
+            }
+            for (account, a) in &self.accounts {
+                for (resource, balance) in &a.balances {
+                    if balance.available != Quantity::ZERO
+                        && !positions.contains_key(&(*account, *resource))
+                    {
+                        return Err(EconomyError::InvalidLedger);
+                    }
+                }
+            }
+        }
         Ok(())
     }
     /// Move a new purse from `available` into `in_transit` on its origin.
@@ -1858,6 +2114,7 @@ impl Economy {
     ) -> Result<(Self, Vec<AccountId>), EconomyError> {
         if !self.accounts.is_empty()
             || !self.ledger.is_empty()
+            || self.opening.is_some()
             || !self.ownership_history.is_empty()
         {
             return Err(EconomyError::InvalidState);
@@ -1919,7 +2176,7 @@ impl Economy {
             vec![OwnershipEvent {
                 sequence,
                 tick,
-                ledger_boundary: LedgerId(self.ledger.last().map_or(0, |entry| entry.id.0)),
+                ledger_boundary: self.last_ledger_id(),
                 previous_owner: None,
                 new_owner: owner,
                 cause: cause.into(),
@@ -1984,10 +2241,7 @@ impl Economy {
         self.next_ledger
             .checked_add(entries)
             .ok_or(EconomyError::Overflow)?;
-        if entries > 0
-            && (self.ledger.last().is_some_and(|last| tick < last.tick)
-                || tick < self.last_ownership_tick())
-        {
+        if entries > 0 && (tick < self.last_ledger_tick() || tick < self.last_ownership_tick()) {
             return Err(EconomyError::InvalidState);
         }
         let mut balances = BTreeMap::new();
@@ -2091,7 +2345,7 @@ impl Economy {
         if cause.trim().is_empty() {
             return Err(EconomyError::InvalidReason);
         }
-        if self.ledger.last().is_some_and(|last| t < last.tick) || t < self.last_ownership_tick() {
+        if t < self.last_ledger_tick() || t < self.last_ownership_tick() {
             return Err(EconomyError::InvalidState);
         }
         let id = LedgerId(self.next_ledger);

@@ -675,7 +675,7 @@ impl World {
             let source_accounts: Vec<_> = w.economy.accounts.values().filter(|a| a.owner == AccountOwner::Organization(request.source)).map(|a| (a.id, a.owner)).collect();
             let (transferred_asset_ids, transferred_asset_labels, transferred_contract_labels) = w.capture_asset_transfer_evidence(request.source);
             let remaps: Vec<_> = source_accounts.iter().map(|(account, owner)| OwnershipRemap { account: *account, expected_owner: *owner, new_owner: AccountOwner::Organization(request.successor) }).collect();
-            let ledger_boundary = w.economy.ledger.last().map_or(0, |entry| entry.id.0);
+            let ledger_boundary = w.economy.last_ledger_id().0;
             let economy_before = w.economy.clone();
             if !remaps.is_empty() { w.economy.remap_ownership_batch(&remaps, w.tick, if operation == LifecycleOperation::Merge { "world_merge" } else { "world_dissolve" }).map_err(WorldError::Economy)?; }
             let known: std::collections::BTreeSet<_> = w.institutions.organizations.keys().copied().collect();

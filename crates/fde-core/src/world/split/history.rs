@@ -590,6 +590,21 @@ impl World {
     ) -> Result<Vec<(ResourceId, Quantity)>, WorldError> {
         crate::cost::record_availability_rows(self.economy.ledger.len() as u64);
         let mut totals = BTreeMap::<ResourceId, i128>::new();
+        // Folded rows are answered by the opening; a boundary inside them is
+        // no longer answerable.
+        if let Some(opening) = self.economy.opening() {
+            if boundary < opening.through.0 {
+                return Err(WorldError::InvalidReference);
+            }
+            for account in accounts {
+                for (resource, balance) in opening.balances.get(account).into_iter().flatten() {
+                    let total = totals.entry(*resource).or_default();
+                    *total = total
+                        .checked_add(i128::from(balance.available.scaled()))
+                        .ok_or(WorldError::Overflow)?;
+                }
+            }
+        }
         for entry in self
             .economy
             .ledger
@@ -629,6 +644,16 @@ impl World {
                 .ok_or(WorldError::Overflow)?;
             Ok::<(), WorldError>(())
         };
+        if let Some(opening) = self.economy.opening() {
+            if boundary < opening.through.0 {
+                return Err(WorldError::InvalidReference);
+            }
+            for account in accounts {
+                for (resource, balance) in opening.balances.get(account).into_iter().flatten() {
+                    apply(*resource, balance.total, 1)?;
+                }
+            }
+        }
         for entry in self
             .economy
             .ledger
@@ -669,24 +694,8 @@ impl World {
     }
 }
 
-/// Whether a ledger operation debits its `from` and credits its `to` in the
-/// available bucket.
 fn available_effect(operation: &str) -> Result<(bool, bool), WorldError> {
-    Ok(match operation {
-        "initialization" | "production" | "import" | "reserved_transfer" | "arrival" => {
-            (false, true)
-        }
-        "consume" | "reserve" | "dispatch" | "access_block" | "cargo_depart" => (true, false),
-        "release" | "shipment_cancel" | "access_restore" => (false, true),
-        // A departed purse leaves `in_transit`; only the receiving
-        // account's `available` changes.
-        "cargo_arrival" | "cargo_recovery" | "cargo_reclaim" | "cargo_reclaim_local" => {
-            (false, true)
-        }
-        "transfer" => (true, true),
-        "settlement" | "loss" | "cargo_retain" => (false, false),
-        _ => return Err(WorldError::InvalidReference),
-    })
+    crate::economy::available_effect(operation).ok_or(WorldError::InvalidReference)
 }
 
 fn available_quantity(
@@ -706,6 +715,8 @@ pub(in crate::world) struct AvailableSweep {
     in_order: bool,
     next: usize,
     boundary: u64,
+    /// Rows at or before this id were folded into the opening.
+    floor: u64,
     totals: BTreeMap<(AccountId, ResourceId), i128>,
 }
 
@@ -716,7 +727,21 @@ impl AvailableSweep {
             in_order: ledger.windows(2).all(|pair| pair[0].id < pair[1].id),
             next: 0,
             boundary: 0,
-            totals: BTreeMap::new(),
+            floor: world.economy.opening().map_or(0, |o| o.through.0),
+            totals: world
+                .economy
+                .opening()
+                .into_iter()
+                .flat_map(|opening| &opening.balances)
+                .flat_map(|(account, held)| {
+                    held.iter().map(|(resource, balance)| {
+                        (
+                            (*account, *resource),
+                            i128::from(balance.available.scaled()),
+                        )
+                    })
+                })
+                .collect(),
         }
     }
 
@@ -726,7 +751,7 @@ impl AvailableSweep {
         account: AccountId,
         boundary: u64,
     ) -> Result<Vec<(ResourceId, Quantity)>, WorldError> {
-        if !self.in_order || boundary < self.boundary {
+        if !self.in_order || boundary < self.boundary || boundary < self.floor {
             return world.ledger_available_at(&[account], boundary);
         }
         self.boundary = boundary;

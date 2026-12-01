@@ -834,7 +834,7 @@ impl World {
             WorldError::InvalidObservation,
         )?;
         let tick = self.tick;
-        let ledger_before = self.economy.ledger.last().map_or(0, |entry| entry.id.0);
+        let ledger_before = self.economy.last_ledger_id().0;
         let mut ledger_ids = Vec::new();
         let (id, outcome) = match &input.command {
             ObligationCommand::Create { by, terms } => {
@@ -1007,7 +1007,7 @@ impl World {
             deferral_ownership = record.ownership_sequence;
         }
         let ledger = &self.economy.ledger;
-        let tail = ledger.iter().map(|entry| entry.id.0).max().unwrap_or(0);
+        let tail = self.economy.max_ledger_id().0;
         let top_ownership = max_ownership_sequence(&self.economy);
         let mut records: Vec<Obligation> = Vec::new();
         let mut sweep = AvailableSweep::new(self);

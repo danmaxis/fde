@@ -489,7 +489,7 @@ impl ContractStore {
             bootstrap: ContractBootstrap {
                 tick,
                 rules_revision,
-                ledger_boundary: economy.ledger.iter().map(|e| e.id.0).max().unwrap_or(0),
+                ledger_boundary: economy.max_ledger_id().0,
                 contract_event_boundary: economy.contract_events.len(),
                 ownership_sequence: max_ownership_sequence(economy),
                 contracts: economy.contracts.clone(),
@@ -616,13 +616,7 @@ impl World {
             .ok()
             .and_then(|len| len.checked_add(1))
             .ok_or(WorldError::Overflow)?;
-        let ledger_before = self
-            .economy
-            .ledger
-            .iter()
-            .map(|e| e.id.0)
-            .max()
-            .unwrap_or(0);
+        let ledger_before = self.economy.max_ledger_id().0;
         let (ledger_len, event_len, contract_event_len) = (
             self.economy.ledger.len(),
             self.economy.shipment_events.len(),

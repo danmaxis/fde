@@ -510,7 +510,7 @@ impl World {
                 ));
             }
 
-            let ledger_boundary = world.economy.ledger.last().map_or(0, |entry| entry.id.0);
+            let ledger_boundary = world.economy.last_ledger_id().0;
             let sequence = u64::try_from(world.split_receipts.len())
                 .map_err(|_| WorldError::Overflow)?
                 .checked_add(1)

@@ -254,7 +254,7 @@ impl OfferStore {
             bootstrap: OfferBootstrap {
                 tick,
                 rules_revision,
-                ledger_boundary: economy.ledger.iter().map(|e| e.id.0).max().unwrap_or(0),
+                ledger_boundary: economy.max_ledger_id().0,
                 ownership_sequence: max_ownership_sequence(economy),
                 offers: economy.offers.clone(),
                 open_holds,
@@ -528,13 +528,7 @@ impl<'a> Replay<'a> {
             last_ledger: boot.ledger_boundary,
             last_ownership: boot.ownership_sequence,
             last_rules: boot.rules_revision,
-            ledger_tail: world
-                .economy
-                .ledger
-                .iter()
-                .map(|e| e.id.0)
-                .max()
-                .unwrap_or(0),
+            ledger_tail: world.economy.max_ledger_id().0,
         }
     }
 
@@ -1241,13 +1235,7 @@ impl World {
             .ok()
             .and_then(|len| len.checked_add(1))
             .ok_or(WorldError::Overflow)?;
-        let ledger_before = self
-            .economy
-            .ledger
-            .iter()
-            .map(|e| e.id.0)
-            .max()
-            .unwrap_or(0);
+        let ledger_before = self.economy.max_ledger_id().0;
         let ownership_sequence = max_ownership_sequence(&self.economy);
         let ledger_len = self.economy.ledger.len();
         // Both allocators are read before the Economy call: acceptance allocates
@@ -1523,7 +1511,7 @@ impl World {
     fn validate_offers_bootstrap(&self) -> Result<(), WorldError> {
         let boot = &self.offer_journal.bootstrap;
         let economy = &self.economy;
-        let tail = economy.ledger.iter().map(|e| e.id.0).max().unwrap_or(0);
+        let tail = economy.max_ledger_id().0;
         // A hold cannot be claimed by two lifecycles at import either.
         let mut foreign_holds = BTreeSet::new();
         foreign_holds.extend(self.contract_journal.bootstrap.reservations.keys().copied());

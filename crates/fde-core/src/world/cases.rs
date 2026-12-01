@@ -1656,11 +1656,7 @@ impl World {
                 .flat_map(|events| events.iter().map(|event| event.sequence))
                 .max()
                 .unwrap_or(0);
-            let ledger_boundary = candidate
-                .economy
-                .ledger
-                .last()
-                .map_or(0, |entry| entry.id.0);
+            let ledger_boundary = candidate.economy.last_ledger_id().0;
             let has_scope = candidate.has_current_competency_authority(authority, competency);
             if economic_account.owner != AccountOwner::Organization(authority)
                 || candidate
@@ -2875,8 +2871,7 @@ impl World {
                         .flat_map(|events| events.iter().map(|event| event.sequence))
                         .max()
                         .unwrap_or(0)
-                || binding.ledger_boundary
-                    > self.economy.ledger.last().map_or(0, |entry| entry.id.0)
+                || binding.ledger_boundary > self.economy.last_ledger_id().0
                 || self.owner_at_sequence(binding.account, binding.ownership_sequence)?
                     != AccountOwner::Organization(binding.authority)
                 || {
@@ -2884,7 +2879,7 @@ impl World {
                         .economy
                         .account(binding.account)
                         .map_err(WorldError::Economy)?;
-                    let boundary = self.economy.ledger.last().map_or(0, |entry| entry.id.0);
+                    let boundary = self.economy.last_ledger_id().0;
                     account.owner != AccountOwner::Organization(binding.authority)
                         && !self.lifecycle_novation_allows(
                             binding.account,

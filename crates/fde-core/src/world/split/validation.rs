@@ -7,7 +7,7 @@ impl World {
     /// Cross-check every receipt against the actual state it claims to have
     /// produced, and every split artifact against a receipt.
     pub(in crate::world) fn validate_splits(&self) -> Result<(), WorldError> {
-        let last_ledger = self.economy.ledger.last().map_or(0, |entry| entry.id.0);
+        let last_ledger = self.economy.last_ledger_id().0;
         // Status observations record how many splits preceded them; the
         // witness must agree with the receipts' ticks and never decrease.
         let mut prior_witness = 0usize;
