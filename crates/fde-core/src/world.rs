@@ -64,7 +64,7 @@ pub use checkpoint::{
 };
 pub use conflicts::{ConflictCommitment, ConflictReceipt, ResolveStrategicConflict};
 use contracts::ContractStore;
-pub use contracts::{ContractCommand, ContractInput, ContractReceipt};
+pub use contracts::{ContractBootstrap, ContractCommand, ContractInput, ContractReceipt};
 pub use departure::{DepartureInput, DepartureOfficeOutcome, DepartureReceipt, DepartureService};
 pub use destination::{DestinationDecision, DestinationReason, DestinationReceipt};
 use finance::FinanceStore;
@@ -86,7 +86,9 @@ use legal::StatusStore;
 pub use legal::{LifeChange, StatusObservation};
 pub use lifecycle::{LifecycleJournalEntry, LifecycleOperation, LifecyclePolicy, LifecycleRequest};
 use logistics::LogisticsStore;
-pub use logistics::{LogisticsCommand, LogisticsInput, LogisticsReceipt, RouteEvidence};
+pub use logistics::{
+    LogisticsBootstrap, LogisticsCommand, LogisticsInput, LogisticsReceipt, RouteEvidence,
+};
 use movement::MovementStore;
 pub use movement::{
     CurrentPosition, JourneyStatus, MovementAuthority, PositionEvent, PositionEventKind,

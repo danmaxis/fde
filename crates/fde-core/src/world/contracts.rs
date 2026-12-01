@@ -431,7 +431,7 @@ pub struct ContractReceipt {
 /// Imported baseline is trusted state, not authenticated historical evidence.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct ContractBootstrap {
+pub struct ContractBootstrap {
     pub(super) tick: Tick,
     pub(super) rules_revision: u64,
     pub(super) ledger_boundary: u64,
@@ -459,6 +459,9 @@ pub(super) struct ContractBootstrap {
 pub(super) struct ContractStore {
     pub(super) bootstrap: ContractBootstrap,
     pub(super) receipts: Vec<ContractReceipt>,
+    /// ADR-0007: receipts a checkpoint folded into the baseline.
+    #[serde(default, skip_serializing_if = "super::logistics::is_zero")]
+    pub(super) folded: u64,
 }
 
 impl ContractStore {
@@ -497,6 +500,7 @@ impl ContractStore {
                 imported_local_holds,
             },
             receipts: Vec::new(),
+            folded: 0,
         }
     }
 }
@@ -600,6 +604,15 @@ impl World {
                 Err(WorldError::ConflictingInput)
             };
         }
+        // ADR-0007: a resend from before the checkpoint boundary can no
+        // longer be answered from its receipt, so it is refused, never redone.
+        if self
+            .checkpoint
+            .as_ref()
+            .is_some_and(|record| input.observed_at <= record.through_tick)
+        {
+            return Err(WorldError::ConflictingInput);
+        }
         self.transaction(|world| world.apply_contract_inner(input))
     }
 
@@ -614,6 +627,7 @@ impl World {
         let tick = self.tick;
         let sequence = u64::try_from(self.contract_journal.receipts.len())
             .ok()
+            .and_then(|len| len.checked_add(self.contract_journal.folded))
             .and_then(|len| len.checked_add(1))
             .ok_or(WorldError::Overflow)?;
         let ledger_before = self.economy.max_ledger_id().0;

@@ -2279,6 +2279,8 @@ fn rebase(changes: &mut Vec<StateChange>, world: &World) {
             ("/production_journal/receipts", bases.production_receipts),
             ("/obligation_journal/receipts", bases.obligation_receipts),
             ("/issuer_journal", bases.issuer_receipts),
+            ("/contract_journal/receipts", bases.contract_receipts),
+            ("/logistics/receipts", bases.logistics_receipts),
         ] {
             if path
                 .strip_prefix(store)

@@ -110,7 +110,7 @@ Differences from the text above, each a refinement and none a change of decision
 - **The switch is the state, not a list.** "Only turns on once every store has its
   summary" is enforced per World: the checkpoint is refused (`ConfigurationLocked`,
   nothing changed) while a store without a summary holds history. Those stores are
-  logistics, contracts, offers, capacity, funding and budgets, case costs, splits, the
+  offers, capacity, funding and budgets, case costs, splits, the
   lifecycle journal, operation and travel receipts that name ledger rows, and a
   shipment whose tariff is proven by a ledger row. Of the laboratory kinds only `fde15`
   holds such history; it runs unfolded. A World that folded and later gains such
@@ -140,6 +140,21 @@ Differences from the text above, each a refinement and none a change of decision
 - **Archive on load.** Loading replays the input log and regenerates every fold.
   `fde-cli verify-archive --world-archive <file> [--snapshot <save>]` checks a file of
   folded segments against its own chain and, when given, the snapshot's digest.
+
+- **Contracts and cargo (slice 17d, 2026-12-01).** The contract journal and the
+  logistics store need no new summary type: their validators already start from an
+  imported baseline. A checkpoint replays the receipts at or before the boundary (both
+  stores in the one walk that validates them), makes the state reached the new
+  baseline — contracts and their holds, the contract-event position, shipments, trust,
+  exposures, the last shipment event — and takes the receipts out. Each store keeps a
+  folded count so sequences stay dense, and the logistics store the history position of
+  the last folded phase marker. The segment carries the receipts and the baselines they
+  were replayed from, so putting it back restores the World that never folded. A
+  baseline is state, as the imported one always was: what is checked is that it and the
+  kept receipts give exactly the present economy. Contract events, shipment events and
+  shipments themselves are not folded. A World holding a shipment with a paid tariff
+  still refuses, as does one whose baseline would hold a reservation no contract
+  answers for.
 
 Measured on `daily_life_regional`, population 30, seed 1517, release build, event
 retention 8/16 in both runs: see the ledger entry for slice 17c.

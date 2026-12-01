@@ -263,9 +263,12 @@ Built 2026-12-01 (ADR-0007 "As built"; ledger, slice 17c):
   --world-archive <file> [--snapshot <save>]`; `fde-server --world-archive-dir
   <directory>` with `--max-world-archive-bytes`. Folding is declared by naming where the
   folded rows go.
-- **Not built:** summaries for logistics, contracts, offers, capacity, budgets, case
-  costs, splits and lifecycle (a World with that history, such as `fde15`, runs
-  unfolded); folding `service_store.tick_use`, `institutions.history`, the obligation
+- **Slice 17d (2026-12-01):** contracts and cargo fold too. Their baselines move to the
+  boundary and the segment carries the receipts with the baselines they started from.
+  Regional runs no longer stop folding when the planner signs its first contracts.
+- **Not built:** summaries for offers, capacity, budgets, case costs, splits and
+  lifecycle (a World with that history, such as `fde15`, runs unfolded); folding with a
+  paid shipment tariff; folding contract events, shipment events and shipments; folding `service_store.tick_use`, `institutions.history`, the obligation
   records and the allowance and deferral records; a `resume` that continues a world
   archive (it is refused); a server route or UI for the world archive; joining an
   archive back into a World for a full offline audit.

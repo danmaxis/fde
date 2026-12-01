@@ -28,8 +28,20 @@ pub fn prepend_segment(world: &mut Value, segment: &HistorySegment) {
         (&["production_journal", "receipts"], "production_receipts"),
         (&["obligation_journal", "receipts"], "obligation_receipts"),
         (&["issuer_journal"], "issuer_receipts"),
+        (&["contract_journal", "receipts"], "contract_receipts"),
+        (&["logistics", "receipts"], "logistics_receipts"),
     ] {
         prepend(world, path, &segment[rows]);
+    }
+    // A fold of these two stores moved their baselines; the segment carries
+    // the ones it replaced.
+    for (store, baseline) in [
+        ("contract_journal", "contract_bootstrap"),
+        ("logistics", "logistics_bootstrap"),
+    ] {
+        if !segment[baseline].is_null() {
+            world[store]["bootstrap"] = segment[baseline].clone();
+        }
     }
     for field in ["committed_intents", "activity_history"] {
         for (person, rows) in segment[field].as_object().unwrap() {
@@ -47,6 +59,13 @@ pub fn drop_summaries(world: &mut Value) {
         .as_object_mut()
         .unwrap()
         .remove("opening");
+    for store in ["contract_journal", "logistics"] {
+        world[store].as_object_mut().unwrap().remove("folded");
+    }
+    world["logistics"]
+        .as_object_mut()
+        .unwrap()
+        .remove("last_phase");
     world["schema_version"] = json!(12);
 }
 

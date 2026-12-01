@@ -630,9 +630,9 @@ fn capacity_input_namespaces_are_independent_and_bootstrap_stays_immutable() {
     roundtrip(&w);
 }
 
-/// ADR-0007: the capacity and logistics replays have no checkpoint summary
-/// yet, so a World holding their history refuses to checkpoint instead of
-/// folding rows those replays still need.
+/// ADR-0007: the capacity replay has no checkpoint summary yet, so a World
+/// holding its history refuses to checkpoint instead of folding rows that
+/// replay still needs.
 #[test]
 fn a_world_with_unsummarized_history_refuses_to_checkpoint() {
     let mut w = fixture(false);
@@ -679,10 +679,12 @@ fn a_world_with_unsummarized_history_refuses_to_checkpoint() {
     shipped
         .apply_logistics(dispatch("first", 4, vec![claim(2)]))
         .unwrap();
-    let before = shipped.clone();
-    assert_eq!(
-        shipped.checkpoint(Tick::new(2)).unwrap_err(),
-        WorldError::ConfigurationLocked
-    );
-    assert_eq!(shipped, before);
+    // Cargo history alone folds (slice 17d): the logistics baseline moves to
+    // the boundary with the shipment still holding its capacity claim.
+    shipped.set_tick(Tick::new(6)).unwrap();
+    let segment = shipped.checkpoint(Tick::new(5)).unwrap();
+    assert_eq!(segment.logistics_receipts.len(), 1);
+    assert!(shipped.logistics_receipts().is_empty());
+    shipped.validate().unwrap();
+    roundtrip(&shipped);
 }

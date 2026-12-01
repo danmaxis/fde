@@ -1518,3 +1518,47 @@ and `crates/fde-server`. Not yet reviewed or merged.
   folding snapshot; the server has no route for the world archive, counts only the
   current epoch against its budget and never removes earlier epochs' files; nothing
   joins an archive back into a World for an offline audit.
+
+## Slice 17d — contracts and cargo fold with the ledger (2026-12-01)
+
+- **Order:** user, 2026-12-01: "Go with the summaries first".
+- **Built, core:** `World::fold_logistics` (in `world/logistics.rs`), called first by
+  `checkpoint`. It replays the contract and cargo receipts at or before the boundary in
+  the one walk that validates them, makes the state reached the new baseline of both
+  stores, and takes the receipts out. Each store keeps a `folded` count; the logistics
+  store keeps `last_phase`. `HistorySegment` carries `contract_receipts`,
+  `logistics_receipts` and the two replaced baselines (all absent when empty, so
+  earlier segments keep their bytes and digests). A resend observed at or before the
+  boundary is `ConflictingInput`. The gate no longer refuses contract or cargo history.
+- **Built, runtime:** published paths of `/contract_journal/receipts` and
+  `/logistics/receipts` keep whole-history positions.
+- **RED:** `world_contract_checkpoint.rs` did not compile (no `contract_receipts` /
+  `logistics_receipts` on `HistorySegment`). **GREEN:** 4 tests; fde-core 1,042 passed.
+- **A test changed on purpose:** `a_world_with_unsummarized_history_refuses_to_checkpoint`
+  asserted that cargo history refuses to fold. That is the behaviour this slice
+  replaces; its last case now asserts the fold. Capacity history still refuses there.
+- **A forgery dropped:** "contract further along at the boundary" (`next_period` + 1)
+  is not provable when a kept arrival sets that field again. Replaced by two that are
+  (other terms; contract missing). A baseline is state, as the imported one always was.
+- **Rule-breaking checks:** 16 rules removed or inverted in turn. 13 caught at once;
+  three (last phase is a marker, baseline tick against the boundary, boundary moved
+  over a kept cargo receipt) needed tests, added in
+  `a_baseline_with_nothing_kept_is_still_checked`; all caught on the rerun. Not
+  exercised: the refusal of a baseline holding a reservation no contract answers for
+  (no fixture produces one).
+- **Long run (release, explicit, ignored by default):**
+  `folding_changes_no_outcome_once_contracts_and_cargo_exist`, regional, population 30,
+  560 ticks: 69 segments, 20 contract receipts folded, last boundary 544; events, tick
+  changes and the rejoined World equal the unfolded run's. Population 8 signs no
+  contract within 640 ticks, so the default-population tests do not reach this.
+- **Measured** (regional, population 30, 1,000 ticks, release, retention 8/16):
+  126 s, 124 segments, 388 ledger rows, World 5.8 MB, save 7.2 MB. Slice 17c folding:
+  532 s, 56 segments, 16.6 MB. Unfolded: 912 s, 25.1 MB. The last 16 ticks still mean
+  320 ms against 47 ms at tick 240: what is not folded keeps growing.
+- **Disk:** the projects disk reached 100% during the run; `cargo clean --profile dev`
+  freed 111 GiB.
+- **Known gaps:** contract events, shipment events and shipments are not folded; a paid
+  shipment tariff still blocks folding; offers, capacity, budgets, case costs, splits
+  and lifecycle have no summary; the cost per tick still rises slowly over a long run
+  and its source is not yet measured.
+- **Verification:** `bash scripts/verify.sh` exit 0, 2,810 passed, 0 failed, 14 ignored.

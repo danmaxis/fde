@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 mod capacity_replay;
 mod contract_replay;
 use super::capacity::CAPACITY_PHASE_PREFIX;
-use super::contracts::{CONTRACT_PHASE_PREFIX, ContractReceipt};
+use super::contracts::{CONTRACT_PHASE_PREFIX, ContractBootstrap, ContractReceipt};
 use super::{RouteAvailability, World, WorldError};
 use crate::economy::{
     AccountId, AccountOwner, CapacityClaim, CapacityPool, CapacityPoolId, DeliveryTrust, Economy,
@@ -122,7 +122,7 @@ pub struct LogisticsReceipt {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct LogisticsBootstrap {
+pub struct LogisticsBootstrap {
     tick: Tick,
     rules_revision: u64,
     ledger_boundary: u64,
@@ -138,6 +138,25 @@ pub(super) struct LogisticsBootstrap {
 pub(super) struct LogisticsStore {
     bootstrap: LogisticsBootstrap,
     receipts: Vec<LogisticsReceipt>,
+    /// ADR-0007: receipts a checkpoint folded into the baseline.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    folded: u64,
+    /// History index of the last folded logistics or contract phase marker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_phase: Option<usize>,
+}
+
+pub(super) fn is_zero(count: &u64) -> bool {
+    *count == 0
+}
+
+/// What one checkpoint took out of the contract journal and the logistics
+/// store: the receipts, and the baselines they were replayed from.
+pub(super) struct FoldedLogistics {
+    pub(super) contract_receipts: Vec<ContractReceipt>,
+    pub(super) logistics_receipts: Vec<LogisticsReceipt>,
+    pub(super) contract_bootstrap: Option<ContractBootstrap>,
+    pub(super) logistics_bootstrap: Option<LogisticsBootstrap>,
 }
 
 impl LogisticsStore {
@@ -159,6 +178,8 @@ impl LogisticsStore {
                 risk_exposures: economy.risk_exposures.clone(),
             },
             receipts: Vec::new(),
+            folded: 0,
+            last_phase: None,
         }
     }
 }
@@ -333,6 +354,15 @@ impl World {
                 Err(WorldError::ConflictingInput)
             };
         }
+        // ADR-0007: a resend from before the checkpoint boundary can no
+        // longer be answered from its receipt, so it is refused, never redone.
+        if self
+            .checkpoint
+            .as_ref()
+            .is_some_and(|record| input.observed_at <= record.through_tick)
+        {
+            return Err(WorldError::ConflictingInput);
+        }
         self.transaction(|world| world.apply_logistics_inner(input))
     }
 
@@ -347,6 +377,7 @@ impl World {
         let tick = self.tick;
         let sequence = u64::try_from(self.logistics.receipts.len())
             .ok()
+            .and_then(|len| len.checked_add(self.logistics.folded))
             .and_then(|len| len.checked_add(1))
             .ok_or(WorldError::Overflow)?;
         let ledger_before = self.economy.max_ledger_id().0;
@@ -547,10 +578,142 @@ impl World {
     pub(super) fn validate_logistics(&self) -> Result<(), WorldError> {
         self.validate_capacity_bootstrap()?;
         self.validate_logistics_bootstrap()?;
+        self.validate_logistics_fold()?;
+        self.replay_logistics(
+            &self.logistics.receipts,
+            self.contract_receipts(),
+            self.capacity_receipts(),
+        )?
+        .finish()
+    }
+
+    /// ADR-0007: the folded counts, the last folded phase and the checkpoint
+    /// boundary agree with each other and with the kept receipts.
+    fn validate_logistics_fold(&self) -> Result<(), WorldError> {
+        let store = &self.logistics;
+        let folded = store.folded > 0 || self.contract_journal.folded > 0;
+        let through = self.checkpoint.as_ref().map(|record| record.through_tick);
+        let marker = |at: usize| {
+            self.institutions.history.get(at).is_some_and(|entry| {
+                entry.starts_with(PHASE_PREFIX) || entry.starts_with(CONTRACT_PHASE_PREFIX)
+            })
+        };
+        ensure(
+            folded == store.last_phase.is_some()
+                && store.last_phase.is_none_or(marker)
+                && (!folded
+                    || through.is_some_and(|through| {
+                        store.bootstrap.tick <= through
+                            && self.contract_journal.bootstrap.tick <= through
+                    }))
+                && through.is_none_or(|through| {
+                    store.receipts.first().is_none_or(|r| r.tick > through)
+                        && self
+                            .contract_receipts()
+                            .first()
+                            .is_none_or(|r| r.tick > through)
+                }),
+            WorldError::InvalidConfiguration,
+        )
+    }
+
+    /// ADR-0007: move the baselines of the contract journal and the logistics
+    /// store to `through` and take out the receipts they then cover. Both
+    /// stores are replayed in one walk, so they move together.
+    pub(super) fn fold_logistics(&mut self, through: Tick) -> Result<FoldedLogistics, WorldError> {
+        let plain = self
+            .logistics
+            .receipts
+            .partition_point(|receipt| receipt.tick <= through);
+        let contracts = self
+            .contract_journal
+            .receipts
+            .partition_point(|receipt| receipt.tick <= through);
+        if plain == 0 && contracts == 0 {
+            return Ok(FoldedLogistics {
+                contract_receipts: Vec::new(),
+                logistics_receipts: Vec::new(),
+                contract_bootstrap: None,
+                logistics_bootstrap: None,
+            });
+        }
+        let replay = self.replay_logistics(
+            &self.logistics.receipts[..plain],
+            &self.contract_journal.receipts[..contracts],
+            &[],
+        )?;
+        let floor = replay.floor;
+        let last_phase = replay.phase_last;
+        let (held_contracts, reservations, cursor) = replay.contract_state.into_baseline();
+        let old = &self.contract_journal.bootstrap;
+        // A hold no contract at the boundary answers for has no baseline form.
+        ensure(
+            reservations.keys().all(|id| {
+                held_contracts.values().any(|contract| {
+                    contract.goods_reservation == Some(*id)
+                        || contract.payment_reservation == Some(*id)
+                })
+            }),
+            WorldError::ConfigurationLocked,
+        )?;
+        let contract_bootstrap = ContractBootstrap {
+            tick: through,
+            rules_revision: floor.revision.max(old.rules_revision),
+            ledger_boundary: old.ledger_boundary,
+            contract_event_boundary: cursor,
+            ownership_sequence: floor.ownership.max(old.ownership_sequence),
+            contracts: held_contracts,
+            reservations,
+            imported_local_holds: old.imported_local_holds.clone(),
+        };
+        let logistics_bootstrap = LogisticsBootstrap {
+            tick: through,
+            rules_revision: floor.revision,
+            ledger_boundary: self.logistics.bootstrap.ledger_boundary,
+            event_boundary: floor.event,
+            ownership_sequence: floor.ownership,
+            shipments: replay.shipments,
+            delivery_trust: replay.trust,
+            risk_exposures: replay.exposures,
+        };
+        let count = |total: u64, rows: usize| {
+            u64::try_from(rows)
+                .ok()
+                .and_then(|rows| total.checked_add(rows))
+                .ok_or(WorldError::Overflow)
+        };
+        self.logistics.folded = count(self.logistics.folded, plain)?;
+        self.contract_journal.folded = count(self.contract_journal.folded, contracts)?;
+        self.logistics.last_phase = last_phase;
+        Ok(FoldedLogistics {
+            contract_receipts: self.contract_journal.receipts.drain(..contracts).collect(),
+            logistics_receipts: self.logistics.receipts.drain(..plain).collect(),
+            contract_bootstrap: Some(std::mem::replace(
+                &mut self.contract_journal.bootstrap,
+                contract_bootstrap,
+            )),
+            logistics_bootstrap: Some(std::mem::replace(
+                &mut self.logistics.bootstrap,
+                logistics_bootstrap,
+            )),
+        })
+    }
+
+    /// Rows the logistics store has folded so far.
+    pub(super) fn logistics_folded(&self) -> u64 {
+        self.logistics.folded
+    }
+
+    fn replay_logistics<'a>(
+        &'a self,
+        plain: &'a [LogisticsReceipt],
+        contracts: &'a [ContractReceipt],
+        pools: &'a [super::capacity::CapacityReceipt],
+    ) -> Result<Replay<'a>, WorldError> {
         let mut replay = Replay::new(self);
-        let mut plain = self.logistics.receipts.iter().enumerate().peekable();
-        let mut contracts = self.contract_receipts().iter().enumerate().peekable();
-        let mut pools = self.capacity_receipts().iter().enumerate().peekable();
+        let mut plain = plain.iter().enumerate().peekable();
+        let mut contracts = contracts.iter().enumerate().peekable();
+        let mut pools = pools.iter().enumerate().peekable();
         loop {
             let heads = [
                 plain.peek().map(|(_, r)| r.phase_history_index),
@@ -580,7 +743,7 @@ impl World {
                 }
             }
         }
-        replay.finish()
+        Ok(replay)
     }
 
     fn validate_logistics_bootstrap(&self) -> Result<(), WorldError> {
@@ -773,7 +936,7 @@ impl<'a> Replay<'a> {
             pools: world.capacity_journal.bootstrap_pools.clone(),
             capacity_ids: BTreeSet::new(),
             capacity_phases: BTreeSet::new(),
-            phase_last: None,
+            phase_last: world.logistics.last_phase,
             phases: BTreeSet::new(),
             floor: Floor {
                 tick: boot.tick,
@@ -870,7 +1033,10 @@ impl<'a> Replay<'a> {
             .checked_add(1)
             .and_then(|next| world.rule_snapshot(next).ok())
             .map(|next| next.captured_at);
-        let sequence = u64::try_from(index).ok().and_then(|i| i.checked_add(1));
+        let sequence = u64::try_from(index)
+            .ok()
+            .and_then(|i| i.checked_add(world.logistics.folded))
+            .and_then(|i| i.checked_add(1));
         require(
             sequence == Some(r.sequence)
                 && input_shape_ok(&r.input)
@@ -1292,7 +1458,13 @@ impl<'a> Replay<'a> {
                     .enumerate()
                     .all(|(i, h)| {
                         !(h.starts_with(PHASE_PREFIX) || h.starts_with(CONTRACT_PHASE_PREFIX))
-                            || self.phases.first().is_none_or(|first| i < *first)
+                            // Markers of folded receipts end at the recorded
+                            // phase; without a fold, markers before the first
+                            // receipt belong to an imported history.
+                            || match self.world.logistics.last_phase {
+                                Some(last) => i <= last,
+                                None => self.phases.first().is_none_or(|first| i < *first),
+                            }
                             || self.phases.contains(&i)
                     })
                 && economy.capacity_pools == self.pools

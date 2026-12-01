@@ -15,8 +15,9 @@ use fde_types::{PersonId, Tick};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    IssuerOpening, IssuerReceipt, ObligationOpening, ObligationReceipt, ProductionReceipt,
-    SettlementReceipt, World, WorldError,
+    ContractBootstrap, ContractReceipt, IssuerOpening, IssuerReceipt, LogisticsBootstrap,
+    LogisticsReceipt, ObligationOpening, ObligationReceipt, ProductionReceipt, SettlementReceipt,
+    World, WorldError,
     services::{ServiceClaim, ServiceEvent},
 };
 use crate::{
@@ -84,6 +85,16 @@ pub struct HistorySegment {
     pub production_receipts: Vec<ProductionReceipt>,
     pub obligation_receipts: Vec<ObligationReceipt>,
     pub issuer_receipts: Vec<IssuerReceipt>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contract_receipts: Vec<ContractReceipt>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub logistics_receipts: Vec<LogisticsReceipt>,
+    /// The baselines the folded contract and logistics receipts were replayed
+    /// from, when this checkpoint moved them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract_bootstrap: Option<ContractBootstrap>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logistics_bootstrap: Option<LogisticsBootstrap>,
 }
 
 /// How many rows each folded store has given up so far: the position its
@@ -96,6 +107,8 @@ pub struct HistoryBases {
     pub production_receipts: u64,
     pub obligation_receipts: u64,
     pub issuer_receipts: u64,
+    pub contract_receipts: u64,
+    pub logistics_receipts: u64,
 }
 
 impl World {
@@ -109,6 +122,8 @@ impl World {
             production_receipts: self.production_journal.folded(),
             obligation_receipts: record.obligations.receipts,
             issuer_receipts: record.issuers.receipts,
+            contract_receipts: self.contract_journal.folded,
+            logistics_receipts: self.logistics_folded(),
         })
     }
 
@@ -149,13 +164,11 @@ impl World {
     }
 
     /// Every store that proves its receipts against ledger rows either has a
-    /// summary (actions, services, production, obligations, issuers) or
-    /// holds no history.
+    /// summary (actions, services, production, obligations, issuers), moves
+    /// its baseline (contracts, logistics) or holds no history.
     fn checkpoint_supported(&self) -> bool {
         let no_ledger_rows = |ids: &[crate::economy::LedgerId]| ids.is_empty();
-        self.logistics_receipts().is_empty()
-            && self.contract_receipts().is_empty()
-            && self.offer_receipts().is_empty()
+        self.offer_receipts().is_empty()
             && self.capacity_receipts().is_empty()
             && self.funding_receipts().is_empty()
             && self.budget_commitments().is_empty()
@@ -184,6 +197,9 @@ impl World {
             obligations: ObligationOpening::default(),
             issuers: IssuerOpening::default(),
         });
+        // The contract and logistics replay reads the ledger rows and events
+        // of the receipts it folds, so it runs before anything leaves.
+        let logistics = self.fold_logistics(through)?;
         // The obligation replay reads payment rows and the allowances read
         // action receipts, so both are taken before those leave.
         let obligation_receipts =
@@ -275,6 +291,10 @@ impl World {
             production_receipts,
             obligation_receipts,
             issuer_receipts,
+            contract_receipts: logistics.contract_receipts,
+            logistics_receipts: logistics.logistics_receipts,
+            contract_bootstrap: logistics.contract_bootstrap,
+            logistics_bootstrap: logistics.logistics_bootstrap,
         };
         self.checkpoint = Some(record);
         self.schema_version = Self::CHECKPOINT_SCHEMA_VERSION;

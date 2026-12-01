@@ -12,9 +12,12 @@ mod history_support;
 use history_support::{drop_summaries, prepend_segment};
 
 fn scenario(kind: LaboratoryKind, retention: Retention) -> Scenario {
+    scenario_of(kind, retention, 8)
+}
+
+fn scenario_of(kind: LaboratoryKind, retention: Retention, population: usize) -> Scenario {
     let mut scenario =
-        Scenario::laboratory_of_kind(kind, 1517, LaboratoryOptions { population: 8 }, None)
-            .unwrap();
+        Scenario::laboratory_of_kind(kind, 1517, LaboratoryOptions { population }, None).unwrap();
     scenario.config.retention = Some(retention);
     scenario
 }
@@ -68,8 +71,19 @@ fn same_outcome(
     keep: u64,
     ticks: u32,
 ) -> Vec<FoldedSegment> {
-    let mut plain = Runtime::new(scenario(kind, window(seal_every, keep, false))).unwrap();
-    let mut folding = Runtime::new(scenario(kind, window(seal_every, keep, true))).unwrap();
+    same_outcome_of(kind, seal_every, keep, ticks, 8)
+}
+
+fn same_outcome_of(
+    kind: LaboratoryKind,
+    seal_every: u64,
+    keep: u64,
+    ticks: u32,
+    population: usize,
+) -> Vec<FoldedSegment> {
+    let of = |fold| scenario_of(kind, window(seal_every, keep, fold), population);
+    let mut plain = Runtime::new(of(false)).unwrap();
+    let mut folding = Runtime::new(of(true)).unwrap();
     let kept = run(&mut plain, ticks);
     let folded = run(&mut folding, ticks);
     assert!(kept.folded.is_empty());
@@ -258,6 +272,34 @@ fn a_folded_save_holds_only_the_kept_rows_and_replays() {
     assert!(Runtime::load_json(&forged.to_string()).is_err());
 }
 
+/// Slice 17d: the regional planner signs its contracts and ships late in a
+/// run. Folding goes on through them and changes nothing. Long, so it is run
+/// explicitly in release with the population that reaches them;
+/// `FDE_FOLD_TICKS` (default 560) sets the horizon.
+#[test]
+#[ignore = "long run: contracts and cargo under folding"]
+fn folding_changes_no_outcome_once_contracts_and_cargo_exist() {
+    let ticks: u32 = std::env::var("FDE_FOLD_TICKS")
+        .ok()
+        .and_then(|ticks| ticks.parse().ok())
+        .unwrap_or(560);
+    let segments = same_outcome_of(LaboratoryKind::DailyLifeRegional, 8, 16, ticks, 30);
+    let contracts: usize = segments
+        .iter()
+        .map(|folded| folded.segment.contract_receipts.len())
+        .sum();
+    assert!(contracts > 0, "the run reached its contracts");
+    let last = segments.last().unwrap().segment.through_tick.get();
+    assert!(
+        last + 24 >= u64::from(ticks),
+        "folding went on to the end: last boundary {last}"
+    );
+    println!(
+        "{} segments, {contracts} contract receipts folded, last boundary {last}",
+        segments.len()
+    );
+}
+
 /// Measurement, not a gate: what folding the World saves. `FDE_FOLD_TICKS`
 /// (default 240) and `FDE_FOLD_KIND=circulation` choose the run.
 #[test]
@@ -271,7 +313,11 @@ fn folding_measurement() {
         Ok("circulation") => LaboratoryKind::DailyLifeCirculationResolute,
         _ => LaboratoryKind::DailyLifeRegional,
     };
+    let only_folding = std::env::var("FDE_FOLD_ONLY").is_ok();
     for fold_world in [false, true] {
+        if only_folding && !fold_world {
+            continue;
+        }
         let mut scenario =
             Scenario::laboratory_of_kind(kind, 1517, LaboratoryOptions { population: 30 }, None)
                 .unwrap();

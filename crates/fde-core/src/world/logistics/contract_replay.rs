@@ -76,6 +76,18 @@ impl ContractReplayState {
         }
     }
 
+    /// ADR-0007: the contracts, their holds and the contract-event position
+    /// as the replay left them, for a baseline at that point.
+    pub(super) fn into_baseline(
+        self,
+    ) -> (
+        BTreeMap<ContractId, SupplyContract>,
+        BTreeMap<ReservationId, Reservation>,
+        usize,
+    ) {
+        (self.contracts, self.reservations, self.cursor)
+    }
+
     /// Load the allocator sequence for the receipt about to be replayed. Its
     /// ledger rows are the canonical record of which ids this call was handed:
     /// each post-boundary `reserve` row is one counter step.
@@ -186,7 +198,10 @@ impl<'a> Replay<'a> {
             .checked_add(1)
             .and_then(|next| world.rule_snapshot(next).ok())
             .map(|next| next.captured_at);
-        let sequence = u64::try_from(index).ok().and_then(|n| n.checked_add(1));
+        let sequence = u64::try_from(index)
+            .ok()
+            .and_then(|n| n.checked_add(world.contract_journal.folded))
+            .and_then(|n| n.checked_add(1));
         require(
             sequence == Some(r.sequence)
                 && contract_input_shape_ok(&r.input)
