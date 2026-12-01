@@ -985,7 +985,7 @@ fn reset_reseed_and_resize_clear_archive_and_preserve_retention() {
 
     // Step 24 ticks to accumulate segments
     backend.apply_control(Control::Step { ticks: 24 }).unwrap();
-    assert_eq!(backend.archived_segments().len(), 3);
+    assert_eq!(backend.event_archive().segments().len(), 3);
 
     // Reseed (reset with new seed)
     backend
@@ -996,14 +996,14 @@ fn reset_reseed_and_resize_clear_archive_and_preserve_retention() {
         })
         .unwrap();
     assert!(
-        backend.archived_segments().is_empty(),
+        backend.event_archive().segments().len() == 0,
         "archive cleared on reseed"
     );
 
     // Stepping in new epoch produces new segments
     backend.apply_control(Control::Step { ticks: 16 }).unwrap();
     assert_eq!(
-        backend.archived_segments().len(),
+        backend.event_archive().segments().len(),
         2,
         "new epoch accumulates segments"
     );
@@ -1017,13 +1017,13 @@ fn reset_reseed_and_resize_clear_archive_and_preserve_retention() {
         })
         .unwrap();
     assert!(
-        backend.archived_segments().is_empty(),
+        backend.event_archive().segments().len() == 0,
         "archive cleared on resize"
     );
 
     // Reset (reset to initial)
     backend.apply_control(Control::Step { ticks: 8 }).unwrap();
-    assert_eq!(backend.archived_segments().len(), 1);
+    assert_eq!(backend.event_archive().segments().len(), 1);
     backend
         .apply_control(Control::Reset {
             seed: 42011,
@@ -1032,7 +1032,7 @@ fn reset_reseed_and_resize_clear_archive_and_preserve_retention() {
         })
         .unwrap();
     assert!(
-        backend.archived_segments().is_empty(),
+        backend.event_archive().segments().len() == 0,
         "archive cleared on reset"
     );
 }
@@ -1055,5 +1055,5 @@ fn a_kind_change_keeps_retention() {
         })
         .unwrap();
     backend.apply_control(Control::Step { ticks: 16 }).unwrap();
-    assert_eq!(backend.archived_segments().len(), 2);
+    assert_eq!(backend.event_archive().segments().len(), 2);
 }

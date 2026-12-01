@@ -991,3 +991,178 @@ fn an_existing_archive_is_never_appended_to() {
     );
     assert_eq!(fs::read(&archive).unwrap(), b"user data");
 }
+
+/// The server writes its archive as part files: the CLI's segment lines behind
+/// one header line that states the first event and the digest the part chains
+/// from. A first part verifies from event 0; a later part verifies from its
+/// stated anchor, and the answer says so.
+#[test]
+fn verify_archive_reads_server_part_files() {
+    let snapshot = path("parts-snapshot");
+    let archive = path("parts-archive");
+    success(&[
+        "run",
+        "--seal-every",
+        "8",
+        "--keep-ticks",
+        "4",
+        "--ticks",
+        "40",
+        "--save",
+        snapshot.to_str().unwrap(),
+        "--archive",
+        archive.to_str().unwrap(),
+    ]);
+    let content = fs::read_to_string(&archive).unwrap();
+    let lines: Vec<&str> = content.lines().collect();
+    assert_eq!(lines.len(), 5);
+    let segments: Vec<Value> = lines
+        .iter()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let header = |part: u64, first_event: &Value, previous: &Value| {
+        json!({"archive_part": {
+            "schema_version": 1, "epoch": 1, "part": part,
+            "first_event": first_event, "previous_digest": previous,
+        }})
+        .to_string()
+    };
+    let total: u64 = segments
+        .iter()
+        .map(|segment| segment["events"].as_array().unwrap().len() as u64)
+        .sum();
+    let last_digest = segments[4]["digest"].clone();
+
+    // First part: a header at event 0 with no previous digest.
+    let first = path("parts-first");
+    fs::write(
+        &first,
+        format!(
+            "{}\n{}\n{}\n",
+            header(1, &json!(0), &Value::Null),
+            lines[0],
+            lines[1]
+        ),
+    )
+    .unwrap();
+    let verified = success(&["verify-archive", "--archive", first.to_str().unwrap()]);
+    assert_eq!(verified["verified"], true);
+    assert_eq!(verified["segments"], 2);
+    assert_eq!(verified["first_event"], 0);
+    assert_eq!(verified["anchor"], Value::Null);
+    assert_eq!(verified["events"], segments[2]["first_event"]);
+
+    // A later part: verified from its stated anchor, up to the snapshot.
+    let second = path("parts-second");
+    let second_header = header(2, &segments[2]["first_event"], &segments[1]["digest"]);
+    fs::write(
+        &second,
+        format!(
+            "{second_header}\n{}\n{}\n{}\n",
+            lines[2], lines[3], lines[4]
+        ),
+    )
+    .unwrap();
+    let verified = success(&[
+        "verify-archive",
+        "--archive",
+        second.to_str().unwrap(),
+        "--snapshot",
+        snapshot.to_str().unwrap(),
+    ]);
+    assert_eq!(verified["segments"], 3);
+    assert_eq!(verified["first_event"], segments[2]["first_event"]);
+    assert_eq!(verified["anchor"], segments[1]["digest"]);
+    assert_eq!(verified["events"], total);
+    assert_eq!(verified["digest"], last_digest);
+
+    // Parts joined in order are the whole chain; inner headers must agree.
+    let joined = path("parts-joined");
+    fs::write(
+        &joined,
+        fs::read_to_string(&first).unwrap() + &fs::read_to_string(&second).unwrap(),
+    )
+    .unwrap();
+    let verified = success(&["verify-archive", "--archive", joined.to_str().unwrap()]);
+    assert_eq!(verified["segments"], 5);
+    assert_eq!(verified["first_event"], 0);
+    assert_eq!(verified["anchor"], Value::Null);
+    assert_eq!(verified["digest"], last_digest);
+
+    // The plain CLI archive still answers the same, now with its start stated.
+    let verified = success(&["verify-archive", "--archive", archive.to_str().unwrap()]);
+    assert_eq!(verified["first_event"], 0);
+    assert_eq!(verified["anchor"], Value::Null);
+
+    let refused = |name: &str, text: String| {
+        let file = path(name);
+        fs::write(&file, text).unwrap();
+        failure(
+            &["verify-archive", "--archive", file.to_str().unwrap()],
+            "validation",
+        );
+    };
+    // A wrong anchor does not reproduce the recorded digests.
+    refused(
+        "parts-wrong-anchor",
+        format!(
+            "{}\n{}\n",
+            header(2, &segments[2]["first_event"], &segments[0]["digest"]),
+            lines[2]
+        ),
+    );
+    // A header that disagrees with the segment after it.
+    refused(
+        "parts-wrong-start",
+        format!(
+            "{}\n{}\n",
+            header(2, &segments[3]["first_event"], &segments[1]["digest"]),
+            lines[2]
+        ),
+    );
+    // A later part without its header has no anchor to verify from.
+    refused("parts-no-header", format!("{}\n", lines[2]));
+    // An inner header that disagrees with the chain so far (a part skipped).
+    refused(
+        "parts-gap",
+        format!(
+            "{}\n{}\n{}\n{}\n",
+            header(1, &json!(0), &Value::Null),
+            lines[0],
+            header(3, &segments[3]["first_event"], &segments[2]["digest"]),
+            lines[3]
+        ),
+    );
+    // An inner header that states the right event but the wrong digest.
+    refused(
+        "parts-inner-digest",
+        format!(
+            "{}\n{}\n{}\n{}\n",
+            header(1, &json!(0), &Value::Null),
+            lines[0],
+            header(2, &segments[1]["first_event"], &segments[1]["digest"]),
+            lines[1]
+        ),
+    );
+    // A start past event 0 with no digest to chain from.
+    refused(
+        "parts-no-anchor",
+        format!(
+            "{}\n{}\n",
+            header(2, &segments[2]["first_event"], &Value::Null),
+            lines[2]
+        ),
+    );
+    // An unsupported header version.
+    refused(
+        "parts-version",
+        format!(
+            "{}\n{}\n",
+            json!({"archive_part": {
+                "schema_version": 2, "epoch": 1, "part": 1,
+                "first_event": 0, "previous_digest": null,
+            }}),
+            lines[0]
+        ),
+    );
+}

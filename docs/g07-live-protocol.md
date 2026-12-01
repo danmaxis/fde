@@ -175,6 +175,52 @@ runtime no longer holds — it refuses a tick that would exceed `max_events`
 rather than evicting — is therefore a known absence of that record, not a
 silently complete history.
 
+#### Sealed events and the host archive
+
+With retention (`--seal-every` and `--keep-ticks`) the runtime keeps only a
+recent window and hands older events to the host in sealed, digest-chained
+segments. The server keeps them in an archive outside canonical state, and both
+routes read it together with the runtime's window, so ids and pages are the same
+with and without retention while the archive holds everything.
+
+| Flag | Behavior |
+|---|---|
+| `--archive-dir <directory>` | Segments are appended to part files (`epoch-NNNNNN-part-NNNNNN.jsonl`) and only an index stays in memory. Without it segments stay in memory. Existing files are never written. |
+| `--max-archive-bytes <n>` | Byte budget, default 1 GiB, at least 1 MiB. It counts every part file in the directory, earlier epochs and earlier server runs included. |
+
+A part file is one header line followed by one JSON line per segment (the line
+format `fde-cli run --archive` writes). The header states the first event the
+part holds and the digest it chains from, so `fde-cli verify-archive` checks a
+first part from event 0, a later part from its stated anchor, and parts joined
+in order as one chain. A reset, reseed or resize starts a new epoch in new
+files; the routes answer the current epoch only, and the finished epoch's files
+stay for offline reading until the budget reaches them.
+
+Over the budget the oldest are dropped first: files of earlier epochs, then the
+oldest parts of the current one. The newest segment and the part being written
+are never dropped. Both routes carry an `archive` member:
+
+```json
+"archive":{"storage":"disk","max_bytes":1073741824,"held_bytes":52113004,
+           "held_from":8120,"degraded":false,
+           "no_longer_held":{"events":8120,"through_tick":96,"digest":"…"}}
+```
+
+`held_from` is the id of the oldest sealed event still held. `no_longer_held` is
+`null` until something of the current epoch is dropped; then every event with an
+id below `events` was sealed and is gone, and `digest` is the chain digest the
+oldest held segment continues from. Pages simply start at `held_from`.
+`GET /events/{id}/causes` for a dropped id is `410 EVENT_NO_LONGER_HELD`, never
+`404`: the event existed. A walk that cites a dropped event sets `truncated`.
+`degraded` is `true` once a part file could not be written or removed; a segment
+the disk refused is kept in memory instead, so nothing sealed is lost to the
+failure. `archive` is `null` for a backend that seals nothing. A held segment
+that cannot be read back is `422 EVENT_ARCHIVE_ERROR`.
+
+Without `--archive-dir` a reset discards the memory archive. On a reset the
+events still in the runtime's window (not yet sealed) are not written to the
+finished epoch's files.
+
 ### Metric series (D3)
 
 The runtime keeps one presentation-only sample per committed tick in the host's

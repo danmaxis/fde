@@ -1,26 +1,34 @@
 //! Read-only event-history routes (doc 08 §6, doc 09 §6–§7).
 //!
-//! The runtime retains every `CausalEvent` in memory (bounded by
-//! `RuntimeConfig::max_events`); the snapshot only carries the last
-//! [`crate::MAX_RECENT_EVENTS`] as a presentation window. These routes read the
-//! retained log itself, so an older tick is answered with real records instead
-//! of "outside the window".
+//! The runtime retains its `CausalEvent`s in memory (every one, or with
+//! retention a recent window whose older events are sealed into the host
+//! archive); the snapshot only carries the last [`crate::MAX_RECENT_EVENTS`] as
+//! a presentation window. These routes read the held log itself, archive
+//! included, so an older tick is answered with real records instead of
+//! "outside the window". An event the archive sealed and later dropped under
+//! its byte budget is answered `410 EVENT_NO_LONGER_HELD`.
 //!
 //! Nothing here mutates the backend: no control is applied, no revision is
 //! advanced and no event is appended. Unknown is not zero: an empty page is a
 //! known empty list, a missing backend log is `501`, and an unknown event id is
 //! `404` — never an invented record.
 
-use crate::{BackendError, EventLog, LabHandle, backend_error, error};
+use crate::{
+    ArchiveReader, BackendError, EventArchive, EventLog, LabHandle, SegmentInfo, backend_error,
+    error,
+};
 use axum::{
     Json,
     extract::{Path, Request, State},
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use fde_runtime::CausalEvent;
+use fde_runtime::{CausalEvent, SealedSegment};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 const DEFAULT_LIMIT: usize = 100;
 const MAX_LIMIT: usize = 256;
@@ -196,38 +204,238 @@ fn event_json(event: &CausalEvent) -> Result<Value, BackendError> {
     })
 }
 
-/// One page of retained events, ascending by event id.
+/// How much of one archived segment a query can match.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cover {
+    /// Nothing in the segment can match; it is not read.
+    Nothing,
+    /// Every event matches; it is counted from the index and read only when
+    /// the page shows some of it.
+    Whole,
+    /// Some events may match; it is read.
+    Some,
+}
+
+fn cover(info: &SegmentInfo, query: &EventQuery, cursors: bool) -> Cover {
+    if info.count == 0 {
+        return Cover::Nothing;
+    }
+    let (first, last) = (info.first_event, info.first_event + info.count - 1);
+    let after = query.after.filter(|_| cursors);
+    let before = query.before.filter(|_| cursors);
+    if after.is_some_and(|after| last <= after)
+        || before.is_some_and(|before| first >= before)
+        || query.from_tick.is_some_and(|from| info.last_tick < from)
+        || query.to_tick.is_some_and(|to| info.first_tick > to)
+    {
+        return Cover::Nothing;
+    }
+    if query.actor.is_none()
+        && query.rule.is_none()
+        && after.is_none_or(|after| first > after)
+        && before.is_none_or(|before| last < before)
+        && query.from_tick.is_none_or(|from| info.first_tick >= from)
+        && query.to_tick.is_none_or(|to| info.last_tick <= to)
+    {
+        return Cover::Whole;
+    }
+    Cover::Some
+}
+
+/// The log as one request reads it: archived segments through a reader that
+/// keeps the last few loaded, then the runtime's window.
+struct Scan<'a> {
+    log: EventLog<'a>,
+    reader: Option<ArchiveReader<'a>>,
+}
+
+impl<'a> Scan<'a> {
+    fn new(log: EventLog<'a>) -> Self {
+        Self {
+            log,
+            reader: log.archive.map(EventArchive::reader),
+        }
+    }
+
+    fn segments(&self) -> impl Iterator<Item = &'a SegmentInfo> + use<'a> {
+        self.log
+            .archive
+            .into_iter()
+            .flat_map(EventArchive::segments)
+    }
+
+    fn load(&mut self, info: &SegmentInfo) -> Result<Arc<SealedSegment>, BackendError> {
+        self.reader
+            .as_mut()
+            .ok_or_else(history_unavailable)?
+            .load(info)
+    }
+
+    /// Id of the first event of the runtime's window, or of the next event
+    /// when the window is empty.
+    fn window_start(&self) -> u64 {
+        self.log.window.first().map_or_else(
+            || self.log.archive.map_or(0, EventArchive::sealed_events),
+            |first| first.id,
+        )
+    }
+
+    fn get(&mut self, id: u64) -> Result<Option<CausalEvent>, BackendError> {
+        if let Some(offset) = id.checked_sub(self.window_start()) {
+            return Ok(usize::try_from(offset)
+                .ok()
+                .and_then(|offset| self.log.window.get(offset))
+                .filter(|event| event.id == id)
+                .cloned());
+        }
+        match self.reader.as_mut() {
+            Some(reader) => reader.get(id),
+            None => Ok(None),
+        }
+    }
+
+    /// Visits every held event with an id above `after`, oldest first, until
+    /// `visit` answers `false`.
+    fn each_after(
+        &mut self,
+        after: Option<u64>,
+        mut visit: impl FnMut(&CausalEvent) -> bool,
+    ) -> Result<(), BackendError> {
+        let newer = |event: &&CausalEvent| after.is_none_or(|after| event.id > after);
+        for info in self.segments() {
+            if info.count == 0
+                || after.is_some_and(|after| info.first_event + info.count - 1 <= after)
+            {
+                continue;
+            }
+            let segment = self.load(info)?;
+            for event in segment.events.iter().filter(newer) {
+                if !visit(event) {
+                    return Ok(());
+                }
+            }
+        }
+        for event in self.log.window.iter().filter(newer) {
+            if !visit(event) {
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What the host archive holds and what it has dropped, for a response.
+fn archive_value(log: EventLog<'_>) -> Value {
+    match log.archive {
+        None => Value::Null,
+        Some(archive) => json!({
+            "storage": archive.storage(),
+            "max_bytes": archive.max_bytes(),
+            "held_bytes": archive.held_bytes(),
+            "held_from": archive.held_from(),
+            "no_longer_held": archive.dropped(),
+            "degraded": archive.degraded(),
+        }),
+    }
+}
+
+/// One page of held events, ascending by event id.
 fn page_value(
     instance_id: String,
     state_version: u64,
     log: EventLog<'_>,
     query: &EventQuery,
 ) -> Result<Value, BackendError> {
-    let matching: Vec<&CausalEvent> = log
-        .iter()
-        .filter(|event| query.matches(event))
-        .filter(|event| query.inside_cursors(event))
-        .collect();
-    let total_matching = matching.len();
-    let start = if query.before.is_some() && query.after.is_none() && total_matching > query.limit {
-        // A backward page ends at the requested boundary: dropping the oldest
-        // leftovers keeps "load older" adjacent to what is already loaded.
-        total_matching - query.limit
-    } else {
-        0
-    };
-    let page = &matching[start..(start + query.limit).min(total_matching)];
+    let mut scan = Scan::new(log);
+    let inside = |event: &&CausalEvent| query.matches(event) && query.inside_cursors(event);
+    // First pass: how many events match, segment by segment. A segment the
+    // filters cover whole is counted from the index without being read.
+    let mut counts = Vec::new();
+    let mut total_matching = 0usize;
+    for info in scan.segments() {
+        let count = match cover(info, query, true) {
+            Cover::Nothing => 0,
+            Cover::Whole => usize::try_from(info.count).unwrap_or(usize::MAX),
+            Cover::Some => scan.load(info)?.events.iter().filter(inside).count(),
+        };
+        counts.push(count);
+        total_matching = total_matching.saturating_add(count);
+    }
+    total_matching = total_matching.saturating_add(log.window.iter().filter(inside).count());
+    let mut skip =
+        if query.before.is_some() && query.after.is_none() && total_matching > query.limit {
+            // A backward page ends at the requested boundary: dropping the oldest
+            // leftovers keeps "load older" adjacent to what is already loaded.
+            total_matching - query.limit
+        } else {
+            0
+        };
+    // Second pass: the page itself, reading only the segments it shows.
+    let mut page: Vec<CausalEvent> = Vec::new();
+    for (info, count) in scan.segments().zip(counts) {
+        if page.len() == query.limit {
+            break;
+        }
+        if count <= skip {
+            skip -= count;
+            continue;
+        }
+        let segment = scan.load(info)?;
+        let taken = query.limit - page.len();
+        page.extend(
+            segment
+                .events
+                .iter()
+                .filter(inside)
+                .skip(skip)
+                .take(taken)
+                .cloned(),
+        );
+        skip = 0;
+    }
+    let taken = query.limit - page.len();
+    page.extend(
+        log.window
+            .iter()
+            .filter(inside)
+            .skip(skip)
+            .take(taken)
+            .cloned(),
+    );
     let last = page.last().map(|event| event.id);
     // `next_after` answers "is there anything newer than this page yet?": it is
-    // a forward cursor, so a `before` bound must not hide later retained events.
-    let newer = last.is_some_and(|last| {
-        log.iter()
-            .any(|event| event.id > last && query.matches(event))
-    });
-    let events = page
-        .iter()
-        .map(|event| event_json(event))
-        .collect::<Result<Vec<_>, _>>()?;
+    // a forward cursor, so a `before` bound must not hide later held events.
+    let mut newer = false;
+    if let Some(last) = last {
+        for info in scan.segments() {
+            newer = match cover(
+                info,
+                &EventQuery {
+                    after: Some(last),
+                    before: None,
+                    ..query.clone()
+                },
+                true,
+            ) {
+                Cover::Nothing => false,
+                Cover::Whole => true,
+                Cover::Some => scan
+                    .load(info)?
+                    .events
+                    .iter()
+                    .any(|event| event.id > last && query.matches(event)),
+            };
+            if newer {
+                break;
+            }
+        }
+        newer = newer
+            || log
+                .window
+                .iter()
+                .any(|event| event.id > last && query.matches(event));
+    }
+    let events = page.iter().map(event_json).collect::<Result<Vec<_>, _>>()?;
     Ok(json!({
         "schema_version": 1,
         "instance_id": instance_id,
@@ -236,6 +444,7 @@ fn page_value(
         "events": events,
         "next_after": last.filter(|_| newer),
         "total_matching": total_matching,
+        "archive": archive_value(log),
     }))
 }
 
@@ -259,14 +468,19 @@ pub(crate) async fn events(State(handle): State<LabHandle>, request: Request) ->
 }
 
 /// Depth-bounded traversal of recorded `caused_by` links. A node at the bound
-/// whose recorded links were not followed marks the result truncated; nothing
-/// is inferred from correlation.
-fn ancestors(log: EventLog<'_>, focus: &CausalEvent, depth: u32) -> (BTreeSet<u64>, bool) {
+/// whose recorded links were not followed marks the result truncated, and so
+/// does a cited event that is not held (the archive may have dropped it);
+/// nothing is inferred from correlation.
+fn ancestors(
+    scan: &mut Scan<'_>,
+    focus: &CausalEvent,
+    depth: u32,
+) -> Result<(BTreeSet<u64>, bool), BackendError> {
     let mut found = BTreeSet::new();
     let mut truncated = false;
     let mut queue: Vec<(u64, u32)> = focus.caused_by.iter().map(|id| (*id, 1)).collect();
     while let Some((id, level)) = queue.pop() {
-        let Some(event) = log.get(id) else {
+        let Some(event) = scan.get(id)? else {
             truncated = true;
             continue;
         };
@@ -279,38 +493,46 @@ fn ancestors(log: EventLog<'_>, focus: &CausalEvent, depth: u32) -> (BTreeSet<u6
             truncated = true;
         }
     }
-    (found, truncated)
+    Ok((found, truncated))
 }
 
 /// The same walk forwards: events whose recorded `caused_by` cites the focus.
-/// `caused_by` always points strictly backwards, so the graph is acyclic.
-fn descendants(log: EventLog<'_>, focus: &CausalEvent, depth: u32) -> (BTreeSet<u64>, bool) {
-    let mut found = BTreeSet::new();
+/// `caused_by` always points strictly backwards, so one pass over the later
+/// events in id order finds every consequence at its shortest distance.
+fn descendants(
+    scan: &mut Scan<'_>,
+    focus: &CausalEvent,
+    depth: u32,
+) -> Result<(BTreeSet<u64>, bool), BackendError> {
+    let mut levels: BTreeMap<u64, u32> = BTreeMap::from([(focus.id, 0)]);
     let mut truncated = false;
-    let mut queue: Vec<(u64, u32)> = log
-        .iter()
-        .filter(|event| event.caused_by.contains(&focus.id))
-        .map(|event| (event.id, 1))
-        .collect();
-    while let Some((id, level)) = queue.pop() {
-        if !found.insert(id) {
-            continue;
-        }
-        let children: Vec<u64> = log
+    scan.each_after(Some(focus.id), |event| {
+        let nearest = event
+            .caused_by
             .iter()
-            .filter(|event| event.caused_by.contains(&id))
-            .map(|event| event.id)
-            .collect();
-        if children.is_empty() {
-            continue;
+            .filter_map(|cause| levels.get(cause))
+            .min()
+            .copied();
+        match nearest {
+            Some(level) if level < depth => {
+                levels.insert(event.id, level + 1);
+            }
+            // A consequence at the bound has a consequence of its own.
+            Some(_) => truncated = true,
+            None => {}
         }
-        if level < depth {
-            queue.extend(children.into_iter().map(|child| (child, level + 1)));
-        } else {
-            truncated = true;
-        }
-    }
-    (found, truncated)
+        true
+    })?;
+    levels.remove(&focus.id);
+    Ok((levels.into_keys().collect(), truncated))
+}
+
+/// Why an event id has no record to walk from.
+enum Missing {
+    /// No event with this id was ever recorded.
+    Unknown,
+    /// The event was sealed and the archive has since dropped it.
+    NoLongerHeld,
 }
 
 fn causes_value(
@@ -319,30 +541,41 @@ fn causes_value(
     log: EventLog<'_>,
     id: u64,
     depth: u32,
-) -> Result<Option<Value>, BackendError> {
-    let Some(focus) = log.get(id) else {
-        return Ok(None);
+) -> Result<Result<Value, Missing>, BackendError> {
+    let mut scan = Scan::new(log);
+    let Some(focus) = scan.get(id)? else {
+        let dropped = log
+            .archive
+            .and_then(EventArchive::dropped)
+            .is_some_and(|dropped| id < dropped.events);
+        return Ok(Err(if dropped {
+            Missing::NoLongerHeld
+        } else {
+            Missing::Unknown
+        }));
     };
-    let (causes, up_truncated) = ancestors(log, focus, depth);
-    let (consequences, down_truncated) = descendants(log, focus, depth);
+    let (causes, up_truncated) = ancestors(&mut scan, &focus, depth)?;
+    let (consequences, down_truncated) = descendants(&mut scan, &focus, depth)?;
     let mut union: BTreeSet<u64> = causes.iter().chain(consequences.iter()).copied().collect();
     union.insert(id);
-    let events = union
-        .iter()
-        .filter_map(|event_id| log.get(*event_id))
-        .map(event_json)
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(Some(json!({
+    let mut events = Vec::with_capacity(union.len());
+    for event_id in &union {
+        if let Some(event) = scan.get(*event_id)? {
+            events.push(event_json(&event)?);
+        }
+    }
+    Ok(Ok(json!({
         "schema_version": 1,
         "instance_id": instance_id,
         "state_version": state_version,
         "tick": log.tick,
-        "focus": event_json(focus)?,
+        "focus": event_json(&focus)?,
         "causes": causes,
         "consequences": consequences,
         "events": events,
         "depth": depth,
         "truncated": up_truncated || down_truncated,
+        "archive": archive_value(log),
     })))
 }
 
@@ -388,11 +621,17 @@ pub(crate) async fn causes(
         })
         .await
     {
-        Ok(Some(chain)) => (StatusCode::OK, Json(chain)).into_response(),
-        Ok(None) => error(
+        Ok(Ok(chain)) => (StatusCode::OK, Json(chain)).into_response(),
+        Ok(Err(Missing::Unknown)) => error(
             StatusCode::NOT_FOUND,
             "EVENT_NOT_FOUND",
             "No retained event records this id",
+        ),
+        // Known to have existed: the answer is "gone", never "not found".
+        Ok(Err(Missing::NoLongerHeld)) => error(
+            StatusCode::GONE,
+            "EVENT_NO_LONGER_HELD",
+            "This event was sealed and the archive no longer holds it",
         ),
         Err(e) => backend_response(e),
     }

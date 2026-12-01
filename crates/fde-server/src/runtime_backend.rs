@@ -37,9 +37,9 @@ pub struct RuntimeBackend {
     /// Non-canonical cache of derived region grids. It is pure because
     /// generation is, and it is cleared wherever the rings are cleared.
     local_maps: Mutex<LocalMapCache>,
-    /// In-memory host archive of sealed event segments received from the runtime.
-    /// Preserved across steps and cleared on reset, reseed or resize.
-    archive: Vec<fde_runtime::SealedSegment>,
+    /// Host archive of sealed event segments received from the runtime. A
+    /// reset, reseed or resize starts a new epoch in it.
+    archive: crate::EventArchive,
 }
 
 /// Stable public scenario identity. The standard identities are unchanged.
@@ -155,7 +155,7 @@ impl RuntimeBackend {
             positions: LocalPositionRing::default(),
             history: AnchorHistory::default(),
             local_maps: Mutex::new(LocalMapCache::new()),
-            archive: Vec::new(),
+            archive: crate::EventArchive::memory(crate::DEFAULT_ARCHIVE_BYTES),
         })
     }
 
@@ -185,7 +185,7 @@ impl RuntimeBackend {
     /// Reset and import start a new epoch: the non-canonical series and the
     /// grids derived from the previous geometry are dropped together.
     fn clear_derived_state(&mut self) -> Result<(), BackendError> {
-        self.archive.clear();
+        self.archive.rotate()?;
         self.metrics.clear();
         self.positions.clear();
         self.history.clear();
@@ -410,7 +410,7 @@ impl LabBackend for RuntimeBackend {
                     .map_err(runtime_error)?;
                 for result in results {
                     if let Some(sealed) = result.sealed {
-                        archive.push(sealed);
+                        archive.append(sealed);
                     }
                 }
                 for (metric, position) in samples {
@@ -623,20 +623,20 @@ impl LabBackend for RuntimeBackend {
             .map_err(runtime_error)?;
         if let Some(step) = step_result {
             if let Some(sealed) = step.sealed {
-                archive.push(sealed);
+                archive.append(sealed);
             }
             Ok(true)
         } else {
             Ok(false)
         }
     }
-    /// Read-only export of the runtime's retained causal log (D1). The runtime
-    /// keeps every event (or recent window if retention is enabled, combined with
-    /// the host archive); the snapshot window is only the newest 256.
+    /// Read-only export of the causal log (D1): the runtime's own events, and
+    /// with retention the sealed segments the host archive still holds before
+    /// them. The snapshot window is only the newest 256.
     fn event_log(&self) -> Option<crate::EventLog<'_>> {
         Some(crate::EventLog {
             tick: self.runtime.world().tick().get(),
-            archive: &self.archive,
+            archive: Some(&self.archive),
             window: self.runtime.events(),
         })
     }
@@ -704,9 +704,24 @@ impl LabBackend for RuntimeBackend {
 }
 
 impl RuntimeBackend {
-    /// Test-only hook: sealed event segments the in-memory archive currently retains.
-    #[doc(hidden)]
-    pub fn archived_segments(&self) -> &[fde_runtime::SealedSegment] {
+    /// Chooses where the host archive keeps sealed segments and how much. It
+    /// is a startup choice: it is refused once anything has been sealed.
+    pub fn with_event_archive(
+        mut self,
+        config: crate::ArchiveConfig,
+    ) -> Result<Self, BackendError> {
+        if self.archive.sealed_events() != 0 {
+            return Err(BackendError::new(
+                "EVENT_ARCHIVE_ERROR",
+                "The archive is configured before anything is sealed",
+            ));
+        }
+        self.archive = crate::EventArchive::open(config)?;
+        Ok(self)
+    }
+
+    /// The host archive of sealed event segments.
+    pub fn event_archive(&self) -> &crate::EventArchive {
         &self.archive
     }
 

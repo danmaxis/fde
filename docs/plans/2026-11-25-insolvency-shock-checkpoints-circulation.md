@@ -204,8 +204,34 @@ pipeline version was needed.
   publish identical events; archive plus window is the whole history.
 - Measured (regional, population 30, 240 ticks, seal every 8, keep 16): 40.7 s to
   32.0 s; save 22.1 MB to 6.3 MB; 1,456 events retained, 20,384 archived.
-- Not built: the server and CLI do not declare retention or keep an archive yet, so
-  the live UI still retains everything.
+- Hosts (2026-11-30): the CLI and the server declare retention and keep an archive
+  (worker round, ledger). The server archive is bounded by slice 17d.
+
+### Slice 17d — bounded host archive (user decision, 2026-11-30)
+
+The server's archive of sealed segments grew without limit in memory (about 78 KB per
+tick at population 30). User decision: spill to disk with an in-memory index, a byte
+budget that drops the oldest first, and one set of files per epoch.
+
+- `--archive-dir`: part files `epoch-NNNNNN-part-NNNNNN.jsonl`, each one header line
+  (first event, digest it chains from) and then the CLI's segment lines. Memory holds an
+  index only. Existing files are never written; a restart continues at the next epoch.
+- `--max-archive-bytes` (default 1 GiB): counts every part file in the directory. Over
+  it, earlier epochs go first, then the oldest parts of the current one. The archive
+  records what it dropped (`events`, `through_tick`, chain digest).
+- Routes: pages start at the oldest held event; a dropped id answers
+  `410 EVENT_NO_LONGER_HELD`, distinct from `404`; a walk citing a dropped event is
+  `truncated`; both answers carry an `archive` member.
+- `fde-cli verify-archive` reads part files: a first part from event 0, a later part
+  from its stated anchor, joined parts as one chain.
+- Doc 07 §7 ("domain events are never discarded; a bounded event history on the server
+  with export") is kept in this sense: the canonical state keeps the chain digest, and
+  a replay from the input log regenerates every event. What the budget drops is the
+  host's copy. A host that must keep every copy sets a budget above the run's size or
+  copies finished parts elsewhere; there is no hook for that yet.
+- Not built: pinning a range against the budget; compression; writing the unsealed
+  window to the finished epoch's files on a reset; the UI does not read the `archive`
+  member (it shows the server's error text for a dropped event).
 
 ### Slice 17c — core history checkpoints (ADR-0007, approved 2026-11-30)
 

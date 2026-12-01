@@ -1380,3 +1380,53 @@ and `crates/fde-server`. Not yet reviewed or merged.
 - **Known gaps:** `resume` cannot write an archive, so segments sealed after a resume
   are not exported; a server that loads a save from a sealed run has no archive for the
   events before its window; the archive is unbounded in server memory.
+
+## Slice 17d — bounded host archive (2026-11-30)
+
+- **User decision (2026-11-30):** of the four ways offered to stop the server archive
+  growing without limit, build spill-to-disk with an in-memory index and a byte budget
+  that drops the oldest first, and rotate the files per epoch on a reset.
+- **Built:** `crates/fde-server/src/event_archive.rs` (`EventArchive`, `ArchiveConfig`,
+  `ArchiveReader`); flags `--archive-dir` and `--max-archive-bytes` (default 1 GiB, both
+  require retention); `EventLog` now carries the archive instead of borrowed segments;
+  `GET /events` and `GET /events/{id}/causes` read segments on demand (a segment the
+  filters cover whole is counted from the index without being read), carry an `archive`
+  member, and answer `410 EVENT_NO_LONGER_HELD` for a dropped id;
+  `fde-cli verify-archive` accepts part files (header line, anchored tail, joined
+  parts) and reports `first_event` and `anchor`. Protocol text in
+  `docs/g07-live-protocol.md`; plan slice 17d.
+- **Changed on the way:** consequences are now found in one forward pass at their
+  shortest distance from the focus. The earlier walk rescanned the whole log once per
+  consequence and assigned a distance by visit order. No recorded test expectation
+  changed. The hidden test hook `archived_segments()` became `event_archive()`; the
+  three tests that used it were updated to the new name with the same assertions.
+- **Test order:** the archive module and its first tests were written together, so
+  those tests were not seen failing before the code existed. Seen failing first:
+  the flag test (help text missing), the CLI part-file test (`missing field
+  first_event`). The rule-breaking check below stands in for the rest.
+- **Rule-breaking check:** 16 faults. First run: 13 caught, 3 survived (consequence
+  depth bound; "newer events exist" ignoring `before` on archived segments; an inner
+  part header that disagrees). Tests added for each
+  (`the_causes_route_bounds_consequences_by_distance`, comparison against a run without
+  retention, an inner header with the right event and the wrong digest); all 16 are
+  now caught. One fault (flags accepted without retention) made the test start a real
+  server and hang; the test now passes an occupied port so that case ends in a bind
+  error.
+- **End to end (real binaries):** server with `--archive-dir`, `--max-archive-bytes
+  1048576`, daily life, 120 ticks: one part of 577,533 bytes held, events below 9,774
+  reported as no longer held, `GET /events/0/causes` 410, and `fde-cli verify-archive`
+  on the held part verified 1 segment from its anchor to event 10,498.
+- **Other games (web check, 2026-11-30):** Dwarf Fortress appends every announcement to
+  `gamelog.txt` without rotation (a 1.3 GB file is reported) and caps the in-memory
+  list (3,000 as of 0.31.25, per its bug tracker); it keeps world history for good and
+  culls only "unimportant" historical figures at world generation. RimWorld (decompiled
+  1.0) caps each log and drops the oldest (play log 150 entries, archive 200 unpinned
+  items, battles beyond 20 once older than 7 days), exempts pinned or in-use items, and
+  evicts volatile tales by lowest interest. Pinning is the idea not built here.
+- **Known gaps:** no pinning of a range against the budget; no compression; a reset
+  does not write the unsealed window to the finished epoch's files; without
+  `--archive-dir` a reset still discards the memory archive; a read of a filtered page
+  (actor or rule) or a consequence walk reads every held segment in range while holding
+  the owner lock; part files are not fsynced; the UI does not read the `archive`
+  member; `resume` still cannot write an archive.
+- **GREEN:** `bash scripts/verify.sh` exit 0 with 2,750 passed, 0 failed, 12 ignored.

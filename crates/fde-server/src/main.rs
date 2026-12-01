@@ -2,7 +2,9 @@
 
 use fde_environment::laboratory::LabWorld;
 use fde_runtime::{ExecutionLimits, LaboratoryKind, LaboratoryOptions, Retention};
-use fde_server::{BackendError, RuntimeBackend, ServerConfig, build_app};
+use fde_server::{
+    ArchiveConfig, BackendError, DEFAULT_ARCHIVE_BYTES, RuntimeBackend, ServerConfig, build_app,
+};
 use std::{
     collections::BTreeSet,
     net::{Ipv4Addr, SocketAddrV4},
@@ -18,6 +20,7 @@ Usage: fde-server [--port PORT] [--seed SEED] [--population N] [--max-people N]
                   [--max-snapshot-bytes N] [--max-history-bytes N] [--tailnet IPV4]
                   [--static-root DIRECTORY] [--tiled-map FILE]
                   [--seal-every N] [--keep-ticks N]
+                  [--archive-dir DIRECTORY] [--max-archive-bytes N]
                   [--laboratory-kind standard|fuel_shortage|fde15|daily_life|daily_life_planner|
                                      daily_life_regional|daily_life_regional_flexible|
                                      daily_life_regional_resolute|
@@ -34,6 +37,12 @@ Usage: fde-server [--port PORT] [--seed SEED] [--population N] [--max-people N]
   --tiled-map             Optional authored map geometry (16 MiB input budget)
   --seal-every            Retention sealing interval in ticks (1..=10000; requires --keep-ticks)
   --keep-ticks            Retention window in ticks (1..=10000; requires --seal-every)
+  --archive-dir           Keep sealed events in part files in this directory instead of
+                          memory (requires retention). Existing files are never written;
+                          a reset starts a new epoch in new files
+  --max-archive-bytes     Byte budget of the sealed-event archive, 1048576 or more
+                          (default 1073741824; requires retention). Over it the oldest
+                          are dropped first: earlier epochs, then the oldest parts
   --laboratory-kind       standard|fuel_shortage|fde15|daily_life|daily_life_planner|
                           daily_life_regional|daily_life_regional_flexible|
                           daily_life_regional_resolute|daily_life_circulation_flexible|
@@ -66,7 +75,11 @@ for an employer that cannot meet its payroll: the first defers unpaid wages as
 debts with interest, the second first rescues the market through a court issuer;
 daily_life_circulation_flexible and daily_life_circulation_resolute add
 wealth-sensitive decisions to those two: paid work pulls less as a wallet fills.
-Events in live snapshots are a recent window.
+Events in live snapshots are a recent window. With retention, GET /api/v1/events
+also reads the sealed events the archive still holds; one it has dropped under
+its budget answers 410 EVENT_NO_LONGER_HELD (never 404), and each answer's
+`archive` member states what is held and what was dropped. Part files verify
+with `fde-cli verify-archive`.
 Ctrl-C / SIGTERM: graceful shutdown, then force-close after 5 seconds if SSE
 clients remain. Runtime cadence errors stop the server and exit unsuccessfully.
 ";
@@ -83,7 +96,11 @@ struct Args {
     tiled_map: Option<PathBuf>,
     laboratory_kind: LaboratoryKind,
     retention: Option<Retention>,
+    archive_dir: Option<PathBuf>,
+    max_archive_bytes: Option<u64>,
 }
+/// The smallest archive budget the flag accepts.
+const MIN_ARCHIVE_BYTES: u64 = 1024 * 1024;
 fn failure(code: &str, message: &str) -> BackendError {
     BackendError::new(code, message)
 }
@@ -101,6 +118,8 @@ fn parse_args() -> Result<Option<Args>, BackendError> {
         tiled_map: None,
         laboratory_kind: LaboratoryKind::Standard,
         retention: None,
+        archive_dir: None,
+        max_archive_bytes: None,
     };
     let mut seen = BTreeSet::new();
     let mut seal_every = None;
@@ -128,6 +147,8 @@ fn parse_args() -> Result<Option<Args>, BackendError> {
             "--laboratory-kind",
             "--seal-every",
             "--keep-ticks",
+            "--archive-dir",
+            "--max-archive-bytes",
         ]
         .contains(&name)
             || !seen.insert(name.to_owned())
@@ -140,6 +161,16 @@ fn parse_args() -> Result<Option<Args>, BackendError> {
         let value = args
             .next()
             .ok_or_else(|| failure("INVALID_ARGUMENT", "Option requires a value; see --help"))?;
+        if name == "--archive-dir" {
+            if value.is_empty() {
+                return Err(failure(
+                    "INVALID_ARGUMENT",
+                    "--archive-dir must name a directory",
+                ));
+            }
+            parsed.archive_dir = Some(PathBuf::from(value));
+            continue;
+        }
         if name == "--static-root" || name == "--tiled-map" {
             if name == "--static-root" {
                 parsed.static_root = Some(PathBuf::from(value));
@@ -181,6 +212,20 @@ fn parse_args() -> Result<Option<Args>, BackendError> {
                                 "Population must be a positive integer fitting usize",
                             )
                         })?;
+            }
+            "--max-archive-bytes" => {
+                parsed.max_archive_bytes = Some(
+                    value
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|bytes| *bytes >= MIN_ARCHIVE_BYTES)
+                        .ok_or_else(|| {
+                            failure(
+                                "INVALID_ARGUMENT",
+                                "--max-archive-bytes must be an integer of 1048576 or more",
+                            )
+                        })?,
+                );
             }
             "--seal-every" => {
                 let ticks = value
@@ -275,6 +320,14 @@ fn parse_args() -> Result<Option<Args>, BackendError> {
             ));
         }
     };
+    if parsed.retention.is_none()
+        && (parsed.archive_dir.is_some() || parsed.max_archive_bytes.is_some())
+    {
+        return Err(failure(
+            "INVALID_ARGUMENT",
+            "--archive-dir and --max-archive-bytes require retention (--seal-every and --keep-ticks)",
+        ));
+    }
     // Validate the exact address policy before runtime construction or binding.
     ServerConfig::new(parsed.port, "argument-validation", parsed.tailnet)?
         .with_export_limits(parsed.max_snapshot_bytes, parsed.max_history_bytes)?;
@@ -371,6 +424,12 @@ async fn run(args: Args) -> Result<(), BackendError> {
             },
         )?;
         backend = backend.with_lab_world(map)?;
+        if args.retention.is_some() {
+            backend = backend.with_event_archive(ArchiveConfig {
+                directory: args.archive_dir,
+                max_bytes: args.max_archive_bytes.unwrap_or(DEFAULT_ARCHIVE_BYTES),
+            })?;
+        }
         build_app(backend, config)
     })
     .await

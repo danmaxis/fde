@@ -43,7 +43,9 @@ Options:
   --seal-every <N>          Sealing interval in ticks (run only; 1..=10000; requires --keep-ticks)
   --keep-ticks <M>          Retention window in ticks (run only; 1..=10000; requires --seal-every)
   --archive <path>          Export sealed segments to a new file (run) or verify them
-                            (verify-archive)
+                            (verify-archive). A server part file verifies too: from
+                            event 0, or from the anchor its header states (the answer
+                            reports first_event and anchor)
   --snapshot <path>         Resume snapshot or optional verify-archive comparison
   --profile                 Export noncanonical runtime diagnostics on stdout
   --process-metrics         Opt-in OS metrics; requires --profile
@@ -407,17 +409,76 @@ fn spatial_space(kind: LaboratoryKind, population: usize) -> Result<LaboratorySp
     })
 }
 
+/// The header line a server part file starts with.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArchivePartLine {
+    archive_part: ArchivePart,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArchivePart {
+    schema_version: u32,
+    #[allow(dead_code)]
+    epoch: u64,
+    #[allow(dead_code)]
+    part: u64,
+    first_event: u64,
+    previous_digest: Option<String>,
+}
+
 fn verify_archive(archive_path: &Path, snapshot_path: Option<&Path>) -> Result<(), CliError> {
     let archive_text = read_bounded(archive_path)?;
     let mut expected_next_id: u64 = 0;
     let mut previous_digest: Option<String> = None;
     let mut segment_count = 0;
+    // Where the verified chain starts. A plain archive and a first part start
+    // at event 0; a later server part starts at the anchor its header states.
+    let mut first_event: u64 = 0;
+    let mut anchor: Option<String> = None;
+    let mut started = false;
 
     for (line_idx, line) in archive_text.lines().enumerate() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
+        if trimmed.starts_with("{\"archive_part\":") {
+            let header: ArchivePartLine = serde_json::from_str(trimmed).map_err(|e| {
+                CliError::Validation(format!("invalid part header at line {}: {e}", line_idx + 1))
+            })?;
+            let header = header.archive_part;
+            if header.schema_version != 1 {
+                return Err(CliError::Validation(format!(
+                    "unsupported part header version at line {}",
+                    line_idx + 1
+                )));
+            }
+            if !started {
+                // The file's first line: the chain is verified from here.
+                if (header.first_event == 0) != header.previous_digest.is_none() {
+                    return Err(CliError::Validation(format!(
+                        "part header at line {} must state a previous digest exactly when it starts after event 0",
+                        line_idx + 1
+                    )));
+                }
+                expected_next_id = header.first_event;
+                previous_digest = header.previous_digest.clone();
+                first_event = header.first_event;
+                anchor = header.previous_digest;
+                started = true;
+            } else if header.first_event != expected_next_id
+                || header.previous_digest != previous_digest
+            {
+                return Err(CliError::Validation(format!(
+                    "part header at line {} does not continue the chain before it",
+                    line_idx + 1
+                )));
+            }
+            continue;
+        }
+        started = true;
         let segment: SealedSegment = serde_json::from_str(trimmed).map_err(|e| {
             CliError::Validation(format!(
                 "invalid segment JSON at line {}: {e}",
@@ -496,6 +557,8 @@ fn verify_archive(archive_path: &Path, snapshot_path: Option<&Path>) -> Result<(
         "schema_version": 1,
         "verified": true,
         "segments": segment_count,
+        "first_event": first_event,
+        "anchor": anchor,
         "events": expected_next_id,
         "digest": previous_digest,
     }))

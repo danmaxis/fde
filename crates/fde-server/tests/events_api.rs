@@ -544,3 +544,77 @@ async fn event_endpoints_with_retention_return_identical_pages_and_cause_walks()
     );
     assert_eq!(plain_causes["events"], retained_causes["events"]);
 }
+
+/// Consequences are bounded by distance from the focus: at depth 1 only the
+/// events that cite it directly, at depth 2 those and the events citing them.
+/// The walk is marked truncated exactly when a consequence at the bound is
+/// itself cited.
+#[tokio::test]
+async fn the_causes_route_bounds_consequences_by_distance() {
+    let (app, _handle) = app_after_ticks(6).await;
+    let mut events: Vec<Value> = Vec::new();
+    loop {
+        let after = events
+            .last()
+            .map(|event| format!("&after={}", event["id"]))
+            .unwrap_or_default();
+        let (_, page) = get(&app, &format!("/api/v1/events?limit=256{after}")).await;
+        let batch = page["events"].as_array().unwrap();
+        if batch.is_empty() {
+            break;
+        }
+        events.extend(batch.iter().cloned());
+    }
+    let numbers = |list: &Value| -> Vec<u64> {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|id| id.as_u64().unwrap())
+            .collect()
+    };
+    let citing = |ids: &[u64]| -> Vec<u64> {
+        events
+            .iter()
+            .filter(|event| {
+                event["caused_by"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|cause| ids.contains(&cause.as_u64().unwrap()))
+            })
+            .map(|event| event["id"].as_u64().unwrap())
+            .collect()
+    };
+    // A focus with consequences three links deep.
+    let (focus, first, second) = events
+        .iter()
+        .find_map(|event| {
+            let id = event["id"].as_u64().unwrap();
+            let first = citing(&[id]);
+            let second = citing(&first);
+            (!citing(&second).is_empty()).then_some((id, first, second))
+        })
+        .expect("the laboratory records a three-link chain");
+
+    let (status, chain) = get(&app, &format!("/api/v1/events/{focus}/causes?depth=1")).await;
+    assert_eq!(status, StatusCode::OK, "{chain}");
+    assert_eq!(numbers(&chain["consequences"]), first);
+    assert_eq!(chain["truncated"], true);
+
+    let mut within_two: Vec<u64> = first.iter().chain(second.iter()).copied().collect();
+    within_two.sort_unstable();
+    within_two.dedup();
+    let (_, chain) = get(&app, &format!("/api/v1/events/{focus}/causes?depth=2")).await;
+    assert_eq!(numbers(&chain["consequences"]), within_two);
+    assert_eq!(chain["truncated"], true);
+
+    // A leaf has no consequences and nothing was cut off below it.
+    let leaf = events
+        .iter()
+        .rev()
+        .map(|event| event["id"].as_u64().unwrap())
+        .find(|id| citing(&[*id]).is_empty())
+        .unwrap();
+    let (_, chain) = get(&app, &format!("/api/v1/events/{leaf}/causes?depth=1")).await;
+    assert_eq!(numbers(&chain["consequences"]), Vec::<u64>::new());
+}
