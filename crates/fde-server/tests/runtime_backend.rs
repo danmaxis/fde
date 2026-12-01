@@ -980,6 +980,7 @@ fn reset_reseed_and_resize_clear_archive_and_preserve_retention() {
     scenario.config.retention = Some(fde_runtime::Retention {
         seal_every_ticks: 8,
         keep_ticks: 4,
+        fold_world: false,
     });
     let mut backend = RuntimeBackend::new(scenario).unwrap();
 
@@ -1045,6 +1046,7 @@ fn a_kind_change_keeps_retention() {
     scenario.config.retention = Some(fde_runtime::Retention {
         seal_every_ticks: 8,
         keep_ticks: 4,
+        fold_world: false,
     });
     let mut backend = RuntimeBackend::new(scenario).unwrap();
     backend

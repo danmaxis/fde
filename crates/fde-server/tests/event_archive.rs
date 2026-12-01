@@ -14,6 +14,7 @@ use tower::ServiceExt;
 const RETENTION: Retention = Retention {
     seal_every_ticks: 8,
     keep_ticks: 4,
+    fold_world: false,
 };
 
 /// A fresh directory under the build's own temp directory.

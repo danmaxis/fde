@@ -2,10 +2,13 @@
 //! row at or before a past tick out of the World, at one boundary for all the
 //! stores that read the ledger, and leaves a checked summary each validator
 //! starts from. Nothing is dropped: the rows are handed back for the archive.
-use fde_core::world::{HistorySegment, World, WorldError};
+use fde_core::world::{World, WorldError};
 use fde_runtime::{LaboratoryKind, LaboratoryOptions, Runtime, Scenario};
 use fde_types::Tick;
 use serde_json::{Value, json};
+
+mod history_support;
+use history_support::rejoin;
 
 fn scenario(kind: LaboratoryKind) -> Scenario {
     Scenario::laboratory_of_kind(kind, 1517, LaboratoryOptions { population: 8 }, None).unwrap()
@@ -24,44 +27,6 @@ fn value(world: &World) -> Value {
 
 fn load(world: &Value) -> Result<World, serde_json::Error> {
     serde_json::from_value(world.clone())
-}
-
-fn prepend(kept: &mut Value, folded: &Value) {
-    let mut rows = folded.as_array().cloned().unwrap_or_default();
-    rows.extend(kept.as_array().cloned().unwrap_or_default());
-    *kept = Value::Array(rows);
-}
-
-/// Put a segment's rows back in front of the kept ones and drop the
-/// summaries: what the World would be had it never folded.
-fn rejoin(mut world: Value, segment: &HistorySegment) -> Value {
-    let segment = serde_json::to_value(segment).unwrap();
-    prepend(&mut world["economy"]["ledger"], &segment["ledger"]);
-    prepend(&mut world["receipts"], &segment["receipts"]);
-    prepend(
-        &mut world["service_store"]["events"],
-        &segment["service_events"],
-    );
-    prepend(
-        &mut world["production_journal"]["receipts"],
-        &segment["production_receipts"],
-    );
-    for (field, rows) in [
-        ("committed_intents", &segment["committed_intents"]),
-        ("activity_history", &segment["activity_history"]),
-    ] {
-        for (person, rows) in rows.as_object().unwrap() {
-            prepend(&mut world["people"][person][field], rows);
-        }
-    }
-    world.as_object_mut().unwrap().remove("checkpoint");
-    world["economy"].as_object_mut().unwrap().remove("opening");
-    world["production_journal"]
-        .as_object_mut()
-        .unwrap()
-        .remove("opening");
-    world["schema_version"] = json!(12);
-    world
 }
 
 fn rows(value: &Value) -> usize {

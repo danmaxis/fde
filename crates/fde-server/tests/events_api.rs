@@ -492,6 +492,7 @@ async fn event_endpoints_with_retention_return_identical_pages_and_cause_walks()
         Some(fde_runtime::Retention {
             seal_every_ticks: 8,
             keep_ticks: 4,
+            fold_world: false,
         }),
         40,
     )

@@ -86,7 +86,32 @@ pub struct HistorySegment {
     pub issuer_receipts: Vec<IssuerReceipt>,
 }
 
+/// How many rows each folded store has given up so far: the position its
+/// first kept row has in the whole history.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct HistoryBases {
+    pub ledger: u64,
+    pub receipts: u64,
+    pub service_events: u64,
+    pub production_receipts: u64,
+    pub obligation_receipts: u64,
+    pub issuer_receipts: u64,
+}
+
 impl World {
+    /// `None` until the first checkpoint.
+    pub fn history_bases(&self) -> Option<HistoryBases> {
+        let record = self.checkpoint.as_ref()?;
+        Some(HistoryBases {
+            ledger: self.economy.opening().map_or(0, |opening| opening.rows),
+            receipts: record.actions.receipts,
+            service_events: record.services.events,
+            production_receipts: self.production_journal.folded(),
+            obligation_receipts: record.obligations.receipts,
+            issuer_receipts: record.issuers.receipts,
+        })
+    }
+
     /// World schema once a checkpoint has been taken.
     pub const CHECKPOINT_SCHEMA_VERSION: u32 = 13;
 
@@ -165,10 +190,12 @@ impl World {
             self.fold_obligation_receipts(through, &mut record.obligations)?;
         let issuer_receipts = self.fold_issuer_receipts(through, &mut record.issuers)?;
         let allowance_use = self.wage_allowance_marks()?;
+        // The ledger refuses while a shipment's tariff is proven by one of
+        // its rows: one more store without a summary.
         let ledger = self
             .economy
             .fold_ledger(through)
-            .map_err(WorldError::Economy)?;
+            .map_err(|_| WorldError::ConfigurationLocked)?;
 
         // Action receipts, with the per-person histories they explain.
         let count = self

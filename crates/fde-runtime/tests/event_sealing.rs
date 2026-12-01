@@ -22,6 +22,7 @@ fn scenario(retention: Option<Retention>) -> Scenario {
 const WINDOW: Retention = Retention {
     seal_every_ticks: 8,
     keep_ticks: 4,
+    fold_world: false,
 };
 
 /// Step `ticks`, checking the published hash each tick, and collect what the
@@ -162,6 +163,7 @@ fn an_unsound_retention_is_refused() {
         let retention = Retention {
             seal_every_ticks,
             keep_ticks,
+            fold_world: false,
         };
         assert!(matches!(
             Runtime::new(scenario(Some(retention))),
@@ -196,6 +198,7 @@ fn sealing_measurement_240_ticks() {
         Some(Retention {
             seal_every_ticks: 8,
             keep_ticks: 16,
+            fold_world: false,
         }),
     ] {
         let mut scenario = Scenario::laboratory_of_kind(

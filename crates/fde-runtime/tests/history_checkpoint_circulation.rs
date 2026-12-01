@@ -7,6 +7,9 @@ use fde_runtime::{LaboratoryKind, LaboratoryOptions, Runtime, Scenario};
 use fde_types::Tick;
 use serde_json::{Value, json};
 
+mod history_support;
+use history_support::rejoin;
+
 const TICKS: u32 = 96;
 const THROUGH: u64 = 60;
 
@@ -21,50 +24,6 @@ fn world_after(kind: LaboratoryKind, ticks: u32) -> World {
 
 fn value(world: &World) -> Value {
     serde_json::to_value(world).unwrap()
-}
-
-/// `world[path]` with `folded` in front; a store the World does not carry
-/// stays absent.
-fn prepend(world: &mut Value, path: &[&str], folded: &Value) {
-    let mut rows = folded.as_array().cloned().unwrap_or_default();
-    if rows.is_empty() {
-        return;
-    }
-    let mut kept = world;
-    for key in path {
-        kept = &mut kept[*key];
-    }
-    rows.extend(kept.as_array().cloned().unwrap_or_default());
-    *kept = Value::Array(rows);
-}
-
-/// Put a segment's rows back in front of the kept ones and drop the
-/// summaries: what the World would be had it never folded.
-fn rejoin(mut world: Value, segment: &HistorySegment) -> Value {
-    let segment = serde_json::to_value(segment).unwrap();
-    for (path, rows) in [
-        (&["economy", "ledger"][..], "ledger"),
-        (&["receipts"], "receipts"),
-        (&["service_store", "events"], "service_events"),
-        (&["production_journal", "receipts"], "production_receipts"),
-        (&["obligation_journal", "receipts"], "obligation_receipts"),
-        (&["issuer_journal"], "issuer_receipts"),
-    ] {
-        prepend(&mut world, path, &segment[rows]);
-    }
-    for field in ["committed_intents", "activity_history"] {
-        for (person, rows) in segment[field].as_object().unwrap() {
-            prepend(&mut world, &["people", person, field], rows);
-        }
-    }
-    world.as_object_mut().unwrap().remove("checkpoint");
-    world["economy"].as_object_mut().unwrap().remove("opening");
-    world["production_journal"]
-        .as_object_mut()
-        .unwrap()
-        .remove("opening");
-    world["schema_version"] = json!(12);
-    world
 }
 
 fn folds_and_rejoins(kind: LaboratoryKind) -> (World, HistorySegment) {

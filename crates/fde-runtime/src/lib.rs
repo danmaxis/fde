@@ -90,7 +90,7 @@ use fde_core::{
     },
     people::{ActivityKind, LegalStatus, LifeState, NeedConfig, PeopleError},
     world::{
-        ContractCommand, ContractInput, CurrentPosition, ProductionAvailability,
+        ContractCommand, ContractInput, CurrentPosition, HistorySegment, ProductionAvailability,
         ProductionBottleneck, ProductionCommand, ProductionEvidence, ProductionInput,
         ProductionOutcome, RelocationObservation, RouteEvidence, RouteObservation,
         StatusObservation, TravelOutcome, WorldError,
@@ -191,6 +191,12 @@ pub const MAX_RETENTION_TICKS: u64 = 10_000;
 pub struct Retention {
     pub seal_every_ticks: u64,
     pub keep_ticks: u64,
+    /// ADR-0007: at the same cadence, also checkpoint the World: its rows
+    /// older than `keep_ticks` leave as a folded segment handed to the host,
+    /// and an input older than that can no longer be resent. Omitted while
+    /// false; the World of such a run is never checkpointed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fold_world: bool,
 }
 
 impl Retention {
@@ -209,6 +215,37 @@ pub struct Sealed {
     pub through_tick: Tick,
     /// `seal_digest` chained over every segment, lowercase hex.
     pub digest: String,
+}
+
+/// What has been folded out of the World so far.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Folded {
+    /// Segments folded so far; also the World's checkpoint sequence.
+    pub segments: u64,
+    pub through_tick: Tick,
+    /// `fold_digest` chained over every segment, lowercase hex.
+    pub digest: String,
+}
+
+/// The rows one checkpoint folded out of the World, for the host's archive.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct FoldedSegment {
+    pub segment: HistorySegment,
+    pub digest: String,
+}
+
+/// The digest of a folded segment: SHA-256 over the previous segment's digest
+/// (none for the first) and the segment in the value-ordered JSON the state
+/// hash uses.
+pub fn fold_digest(
+    previous: Option<&str>,
+    segment: &HistorySegment,
+) -> Result<String, RuntimeError> {
+    let mut out = HashWriter(Sha256::new());
+    out.put(previous.unwrap_or_default().as_bytes());
+    serde_json::to_writer(&mut out, &serde_json::to_value(segment)?)?;
+    Ok(format!("{:x}", out.0.finalize()))
 }
 
 /// One sealed run of events, in id order, for the host's archive.
@@ -612,6 +649,9 @@ pub struct StepResult {
     /// The events this tick sealed out of the retained history, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sealed: Option<SealedSegment>,
+    /// The rows this tick folded out of the World, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folded: Option<FoldedSegment>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -667,6 +707,9 @@ struct Canonical {
     /// Pipeline v2: what retention has sealed out of `events`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sealed: Option<Sealed>,
+    /// Pipeline v2: what `fold_world` has folded out of `world`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folded: Option<Folded>,
     /// The runtime event that dispatched each pending contract shipment. Omitted
     /// when empty so scenarios without contracts keep their exact wire form.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -807,6 +850,7 @@ impl Runtime {
                 regime: regime::RegimeState::new(),
                 regime_marks: regime::RegimeMarks::new(),
                 sealed: None,
+                folded: None,
                 shipment_causes: BTreeMap::new(),
                 justice_pending: BTreeMap::new(),
                 operation_pending: BTreeMap::new(),
@@ -869,6 +913,11 @@ impl Runtime {
     /// What retention has sealed so far; `None` before the first segment.
     pub fn sealed(&self) -> Option<&Sealed> {
         self.canonical.sealed.as_ref()
+    }
+    /// What `fold_world` has folded out of the World so far; `None` before
+    /// the first segment.
+    pub fn folded(&self) -> Option<&Folded> {
+        self.canonical.folded.as_ref()
     }
     /// The retained events: all of them, or the window after the sealed ones.
     pub fn events(&self) -> &[CausalEvent] {
@@ -1681,8 +1730,9 @@ impl Runtime {
             .ok_or(RuntimeError::Overflow)?;
         // One World JSON view per tick serves both the delta and the hash.
         cost::record_world_view();
-        let after_world = serde_json::to_value(&candidate.world)?;
+        let mut after_world = serde_json::to_value(&candidate.world)?;
         let mut delta = changes("", &before, &after_world);
+        rebase(&mut delta, &candidate.world);
         delta.extend(changes(
             "/runtime/config",
             &config_before,
@@ -1693,6 +1743,13 @@ impl Runtime {
             .suffix(event_start)
             .ok_or(RuntimeError::InvalidSnapshot)?;
         let sealed = seal(&mut candidate, next)?;
+        // The fold is no change of the tick: it happens after the delta, and
+        // the next tick's delta starts from the folded view.
+        let folded = fold(&mut candidate, next)?;
+        if folded.is_some() {
+            cost::record_world_view();
+            after_world = serde_json::to_value(&candidate.world)?;
+        }
         let state_hash = hash(
             &self.original,
             &candidate,
@@ -1709,6 +1766,7 @@ impl Runtime {
             changes: delta,
             state_hash,
             sealed,
+            folded,
         };
         self.profiler.finish(
             "validation_hash_diff",
@@ -2151,7 +2209,140 @@ fn seal(c: &mut Canonical, tick: Tick) -> Result<Option<SealedSegment>, RuntimeE
     }))
 }
 
+/// Checkpoint the World behind the retention window, if this tick is due and
+/// the run declared `fold_world`. A World that cannot fold yet is left whole.
+fn fold(c: &mut Canonical, tick: Tick) -> Result<Option<FoldedSegment>, RuntimeError> {
+    let Some(retention) = c.config.retention.filter(|retention| retention.fold_world) else {
+        return Ok(None);
+    };
+    let Some(mut through) = tick.get().checked_sub(retention.keep_ticks) else {
+        return Ok(None);
+    };
+    if !tick.get().is_multiple_of(retention.seal_every_ticks) {
+        return Ok(None);
+    }
+    // A bounded employer's revenue is counted from the ledger rows after its
+    // mark, so those rows stay until its next turn has read them.
+    if let Some(mark) = c.config.regime.as_ref().and_then(|regime| {
+        regime
+            .employers
+            .iter()
+            .filter(|employer| employer.work_bound.is_some())
+            .map(|employer| c.regime_marks.get(&employer.id).copied().unwrap_or(0))
+            .min()
+    }) && let Some(row) = c.world.economy().ledger.iter().find(|row| row.id.0 > mark)
+    {
+        let Some(before) = row.tick.get().checked_sub(1) else {
+            return Ok(None);
+        };
+        through = through.min(before);
+    }
+    if c.world
+        .history_checkpoint()
+        .is_some_and(|taken| through <= taken.through_tick.get())
+    {
+        return Ok(None);
+    }
+    let segment = match c.world.checkpoint(Tick::new(through)) {
+        Ok(segment) => segment,
+        Err(WorldError::ConfigurationLocked) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let digest = fold_digest(
+        c.folded.as_ref().map(|folded| folded.digest.as_str()),
+        &segment,
+    )?;
+    c.folded = Some(Folded {
+        segments: segment.sequence,
+        through_tick: segment.through_tick,
+        digest: digest.clone(),
+    });
+    Ok(Some(FoldedSegment { segment, digest }))
+}
+
+/// Folded stores are arrays that lost their oldest rows, so an index into
+/// what is kept is not the row's position in the history. Published paths
+/// name that position: a run that folds publishes what one that does not.
+fn rebase(changes: &mut Vec<StateChange>, world: &World) {
+    let Some(bases) = world.history_bases() else {
+        return;
+    };
+    let people = &world
+        .history_checkpoint()
+        .expect("bases come from the checkpoint")
+        .people;
+    let base_of = |path: &str| -> Option<(usize, u64)> {
+        for (store, base) in [
+            ("/economy/ledger", bases.ledger),
+            ("/receipts", bases.receipts),
+            ("/service_store/events", bases.service_events),
+            ("/production_journal/receipts", bases.production_receipts),
+            ("/obligation_journal/receipts", bases.obligation_receipts),
+            ("/issuer_journal", bases.issuer_receipts),
+        ] {
+            if path
+                .strip_prefix(store)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            {
+                return Some((store.len(), base));
+            }
+        }
+        let rest = path.strip_prefix("/people/")?;
+        let (person, rest) = rest.split_once('/')?;
+        let folded = people.get(&PersonId(person.parse().ok()?))?;
+        for (field, base) in [
+            ("committed_intents", folded.intents),
+            ("activity_history", folded.activity),
+        ] {
+            if rest
+                .strip_prefix(field)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            {
+                return Some(("/people/".len() + person.len() + 1 + field.len(), base));
+            }
+        }
+        None
+    };
+    let mut rebased = Vec::with_capacity(changes.len());
+    for mut change in changes.drain(..) {
+        let Some((store, base)) = base_of(&change.path).filter(|(_, base)| *base > 0) else {
+            rebased.push(change);
+            continue;
+        };
+        if change.path.len() == store {
+            // A store whose every row was folded serializes as absent, so
+            // its next rows arrive as one new array.
+            match (&change.before, change.after) {
+                (Value::Null, Value::Array(rows)) => {
+                    for (index, row) in rows.into_iter().enumerate() {
+                        rebased.push(StateChange {
+                            path: format!("{}/{}", change.path, base + index as u64),
+                            before: Value::Null,
+                            after: row,
+                        });
+                    }
+                }
+                (_, after) => {
+                    change.after = after;
+                    rebased.push(change);
+                }
+            }
+            continue;
+        }
+        let rest = &change.path[store + 1..];
+        let (index, tail) = rest.split_once('/').map_or((rest, ""), |(index, tail)| {
+            (index, &rest[index.len()..][..tail.len() + 1])
+        });
+        if let Ok(index) = index.parse::<u64>() {
+            change.path = format!("{}/{}{}", &change.path[..store], base + index, tail);
+        }
+        rebased.push(change);
+    }
+    *changes = rebased;
+}
+
 fn emit(c: &mut Canonical, mut e: EventSpec<'_>) -> Result<u64, RuntimeError> {
+    rebase(&mut e.effects, &c.world);
     // Event ids are dense over the whole run, sealed events included.
     let id = u64::try_from(c.events.len())
         .ok()
@@ -2748,6 +2939,9 @@ fn hash(
         serde_json::to_writer(&mut out, &serde_json::to_value(event)?)?;
     }
     out.put(b"]");
+    if let Some(folded) = &canonical.folded {
+        field!("folded", folded);
+    }
     field!("inputs", &canonical.inputs);
     if !canonical.institution_pending.is_empty() {
         field!("institution_pending", &canonical.institution_pending);
@@ -2860,6 +3054,7 @@ mod seal_tests {
         scenario.config.retention = Some(Retention {
             seal_every_ticks: 2,
             keep_ticks: 1,
+            fold_world: false,
         });
         let mut runtime = Runtime::new(scenario).unwrap();
         runtime.step_n(4).unwrap();
@@ -2867,5 +3062,68 @@ mod seal_tests {
         let sealed = runtime.canonical.sealed.as_mut().expect("sealed by tick 4");
         sealed.digest = "0".repeat(64);
         assert_ne!(runtime.state_hash().unwrap(), before);
+    }
+
+    fn folding(kind: LaboratoryKind) -> Runtime {
+        let mut scenario =
+            Scenario::laboratory_of_kind(kind, 7, LaboratoryOptions { population: 6 }, None)
+                .unwrap();
+        scenario.config.retention = Some(Retention {
+            seal_every_ticks: 2,
+            keep_ticks: 1,
+            fold_world: true,
+        });
+        let mut runtime = Runtime::new(scenario).unwrap();
+        runtime.step_n(8).unwrap();
+        runtime
+    }
+
+    /// Folded rows are no longer in the hashed World, so the hash must cover
+    /// their digest instead.
+    #[test]
+    fn the_state_hash_covers_the_folded_digest() {
+        let mut runtime = folding(LaboratoryKind::DailyLifeRegional);
+        let before = runtime.state_hash().unwrap();
+        let folded = runtime.canonical.folded.as_mut().expect("folded by tick 8");
+        folded.digest = "0".repeat(64);
+        assert_ne!(runtime.state_hash().unwrap(), before);
+    }
+
+    /// A store whose every row was folded serializes as absent; its next
+    /// rows are published at their place in the whole history.
+    #[test]
+    fn rows_after_a_wholly_folded_store_keep_their_place() {
+        let runtime = folding(LaboratoryKind::DailyLifeCirculationResolute);
+        let world = runtime.world();
+        let bases = world.history_bases().expect("folded by tick 8");
+        assert!(bases.issuer_receipts > 0 && world.issuer_receipts().is_empty());
+        let change = |path: &str, after: Value| StateChange {
+            path: path.into(),
+            before: Value::Null,
+            after,
+        };
+        let mut changes = vec![
+            change("/issuer_journal", serde_json::json!(["a", "b"])),
+            change("/issuer_journal_other", serde_json::json!(["c"])),
+            change("/economy/ledger/3/tick", serde_json::json!(9)),
+            change("/economy/ledgers/3", serde_json::json!(9)),
+            change("/tick", serde_json::json!(9)),
+        ];
+        rebase(&mut changes, world);
+        let first = bases.issuer_receipts;
+        assert_eq!(
+            changes,
+            vec![
+                change(&format!("/issuer_journal/{first}"), "a".into()),
+                change(&format!("/issuer_journal/{}", first + 1), "b".into()),
+                change("/issuer_journal_other", serde_json::json!(["c"])),
+                change(
+                    &format!("/economy/ledger/{}/tick", bases.ledger + 3),
+                    serde_json::json!(9)
+                ),
+                change("/economy/ledgers/3", serde_json::json!(9)),
+                change("/tick", serde_json::json!(9)),
+            ]
+        );
     }
 }

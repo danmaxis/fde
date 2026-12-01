@@ -315,6 +315,7 @@ fn parse(args: Vec<OsString>) -> Result<Option<Options>, CliError> {
             Some(Retention {
                 seal_every_ticks: u64::from(s),
                 keep_ticks: u64::from(k),
+                fold_world: false,
             })
         }
         (None, None) => None,

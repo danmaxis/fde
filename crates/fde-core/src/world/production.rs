@@ -284,6 +284,10 @@ impl ProductionStore {
         self.opening.is_some()
     }
 
+    pub(super) fn folded(&self) -> u64 {
+        self.opening.as_ref().map_or(0, |opening| opening.receipts)
+    }
+
     /// Receipts ever written, kept or folded.
     fn written(&self) -> Option<u64> {
         u64::try_from(self.receipts.len())

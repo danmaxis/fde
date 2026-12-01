@@ -60,7 +60,7 @@ pub use cases::{
     WorldConfirmation,
 };
 pub use checkpoint::{
-    ActionOpening, HistoryCheckpoint, HistorySegment, PersonOpening, ServiceOpening,
+    ActionOpening, HistoryBases, HistoryCheckpoint, HistorySegment, PersonOpening, ServiceOpening,
 };
 pub use conflicts::{ConflictCommitment, ConflictReceipt, ResolveStrategicConflict};
 use contracts::ContractStore;

@@ -311,6 +311,7 @@ fn parse_args() -> Result<Option<Args>, BackendError> {
         (Some(seal_every), Some(keep_ticks)) => Some(Retention {
             seal_every_ticks: seal_every,
             keep_ticks,
+            fold_world: false,
         }),
         (None, None) => None,
         (Some(_), None) | (None, Some(_)) => {
