@@ -1430,3 +1430,91 @@ and `crates/fde-server`. Not yet reviewed or merged.
   the owner lock; part files are not fsynced; the UI does not read the `archive`
   member; `resume` still cannot write an archive.
 - **GREEN:** `bash scripts/verify.sh` exit 0 with 2,750 passed, 0 failed, 12 ignored.
+
+## Slice 17c — core history checkpoints (2026-12-01)
+
+- **Contract:** ADR-0007 (option A, user decisions of 2026-11-30); its "As built"
+  section records where the build refines the text.
+- **Built, core:** `Economy::fold_ledger` with `LedgerOpening` (d96934c);
+  `World::checkpoint(through)` in `world/checkpoint.rs` with summaries for action
+  receipts, per-person histories, service events, production, obligations (open debts
+  at the boundary, folded wage-allowance use) and issuers; World schema 13 only once a
+  checkpoint exists (d8fb995).
+- **Built, runtime:** `Retention.fold_world`, `StepResult.folded`, `fold_digest`,
+  `canonical.folded` under the state hash, published paths rebased to whole-history
+  positions, the regime revenue guard (9a4015c).
+- **Built, hosts:** `fde-cli run --world-archive`, `fde-cli verify-archive
+  --world-archive [--snapshot]`, `fde-server --world-archive-dir` and
+  `--max-world-archive-bytes` (f0b86ec).
+- **Test order:** seen failing before the code: the ledger opening tests, the World
+  checkpoint tests (`history_checkpoint.rs`, no `checkpoint`), the obligation and issuer
+  tests (no `obligation_receipts` / `issuer_receipts`), the folding-run tests (no
+  `fold_world`), the server archive tests (no `WorldArchiveConfig`) and the server
+  positive-path flag test. Not seen failing first: the CLI test (written before the
+  code, first run after it) and the tests added after a rule-breaking check found a
+  gap. Two tests written against the laboratory were moved to core fixtures because the
+  laboratory never produces their case (a service stay across the boundary; a store
+  without a summary), and one planned forgery was dropped before the code existed
+  because it cannot be proven (the count of folded service events is only a position).
+- **Equivalence:** per store, the folded World with its segment put back equals the
+  World that never folded (`history_checkpoint.rs`, `history_checkpoint_circulation.rs`,
+  core tests in `world_obligations.rs`, `world_issuer.rs`, `world_production.rs`,
+  `world_services.rs`); two folds equal one. Per run, a folding run and an unfolded run
+  publish the same events and tick changes on every laboratory kind, including the
+  regime kinds with a one-tick window (`world_checkpoint_run.rs`).
+- **Found by the end-to-end run:** the real server refused `--world-archive-dir` as an
+  unknown option; the flag test only exercised refusals, which any error satisfied. A
+  positive-path case was added (seen failing) and the option list fixed.
+- **Measured** (release, population 30, seed 1517, event retention 8/16 in both runs,
+  machine shared with other builds):
+
+  | run | unfolded | folding |
+  |---|---|---|
+  | regional, 240 ticks | 45.2 s; last ticks 287 ms; World 4.9 MB | 12.2 s; 47 ms; 0.68 MB |
+  | circulation (resolute), 240 ticks | 54.9 s; 645 ms; 5.8 MB | 15.0 s; 63 ms; 0.84 MB |
+  | regional, 1,000 ticks | 912 s; World 25.1 MB | 532 s; World 16.6 MB |
+
+- **Why 1,000 ticks gains less:** the regional planner signs its first contracts near
+  tick 460 (18 contract receipts by tick 520). The contract journal has no summary, so
+  from then on the World refuses to fold (correctly) and grows as before; the last fold
+  is at tick 456. Long regional runs need the contract and logistics summaries.
+- **End to end (real binaries):** `fde-cli run` (circulation resolute, population 12,
+  120 ticks, 8/16) wrote 14 folded segments (1.0 MB) and `verify-archive` checked both
+  archives against the snapshot; `fde-server --world-archive-dir` stepped 40 ticks over
+  HTTP wrote five `world-000001-*.json` files that `fde-cli verify-archive
+  --world-archive` verified joined.
+- **Rule-breaking checks:** each validator rule of the summaries was removed or
+  inverted in turn and the checkpoint tests rerun. The first harness miscounted (a
+  mutant that did not compile looked caught, or looked survived); it was corrected to
+  count only failing tests and the whole set rerun. Gaps found and closed with tests:
+  the last settlement of an actor with no kept receipt, schema 13 without a checkpoint,
+  a boundary at the present tick, one more receipt folded than left, folded recipe
+  registrations, a production resend, kept rows at or before the boundary (production,
+  obligations, issuers), an obligation replay resumed at the wrong ledger row, folded
+  use claimed for a superseded allowance, an obligation summary in a World without
+  obligations. Left uncaught and judged redundant with a neighbouring rule: "last
+  transaction below the next id", "kept action receipt after the boundary" (the id
+  rules already force it), "boot recipes in the production opening", three bounds on
+  the obligation and issuer openings (`count <= receipts`, the ledger and tick bounds,
+  the carried id) that the replay itself enforces, and "issuer declared recorded".
+  Runtime: 10 of 10 caught.
+- **Defect found by those checks and fixed:** after a fold, declaring a new wage
+  allowance for an account whose current allowance had folded use was refused
+  (`InvalidReceipt`), because the summary still named the replaced record. Seen failing
+  in `a_wage_allowance_in_force_across_the_boundary_keeps_its_use`; the replacement now
+  removes that entry. The laboratory did not hit it because allowances are redeclared
+  every 4 ticks and the measured windows keep 16.
+- **Verification:** `bash scripts/verify.sh` exit 0, 2,802 passed, 0 failed, 13 ignored
+  (rerun after the allowance fix: the same).
+- **Patch tool:** many multi-site edits in this slice were applied with scripted exact
+  replacements instead of the patch tool.
+- **Known gaps:** no summary for contracts, logistics, offers, capacity, budgets, case
+  costs, splits or lifecycle (`fde15` never folds; regional kinds stop near tick 460);
+  `service_store.tick_use`, `institutions.history`, the obligation records and the
+  allowance and deferral records are not folded; a bound added to an employer by a
+  regime revision counts its first period's revenue from the kept rows only, where an
+  unfolded run counts from the start; an input id reused after its receipt was folded
+  is not recognised as a duplicate (it is judged by its tick alone); `resume` refuses a
+  folding snapshot; the server has no route for the world archive, counts only the
+  current epoch against its budget and never removes earlier epochs' files; nothing
+  joins an archive back into a World for an offline audit.

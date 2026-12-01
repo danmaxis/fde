@@ -381,6 +381,15 @@ fn a_checkpoint_folds_issuer_receipts_and_keeps_the_declaration() {
         let row = serde_json::to_value(segment.issuer_receipts.last().unwrap()).unwrap();
         v["issuer_journal"].as_array_mut().unwrap().insert(0, row);
     });
+    // The boundary cannot move over a kept receipt.
+    rejects(&w, |v| v["checkpoint"]["through_tick"] = 3.into());
+    // A summary of obligations in a World that has none.
+    rejects(&w, |v| {
+        v["checkpoint"]["obligations"] = serde_json::json!({
+            "receipts": 1, "obligations": 0, "tick": 0, "ledger": 0,
+            "ownership_sequence": 0, "open": {}
+        })
+    });
     // An import after the declaration still needs its receipt.
     rejects(&w, |v| {
         v["issuer_journal"].as_array_mut().unwrap().remove(1);

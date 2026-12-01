@@ -169,8 +169,40 @@ fn a_wage_allowance_in_force_across_the_boundary_keeps_its_use() {
         let used = &mut w["checkpoint"]["obligations"]["allowance_use"][&sequence];
         used["payouts"] = json!(used["payouts"].as_u64().unwrap() + 1);
     });
+    let superseded = before
+        .wage_allowances()
+        .iter()
+        .find(|earlier| {
+            earlier.sequence < record.sequence
+                && earlier.input.account == record.input.account
+                && earlier.input.resource == record.input.resource
+        })
+        .expect("an earlier allowance of the same account")
+        .sequence
+        .to_string();
+    rejects(&world, "use of a superseded allowance", |w| {
+        w["checkpoint"]["obligations"]["allowance_use"][&superseded] =
+            json!({"amount": 1000, "payouts": 1});
+    });
     rejects(&world, "use of an allowance that is not in force", |w| {
         w["checkpoint"]["obligations"]["allowance_use"]["999999"] =
             json!({"amount": 1000, "payouts": 1});
     });
+
+    // Another allowance may replace this one after the fold; the folded use
+    // of the replaced record then has no reader and leaves the summary.
+    let mut input = record.input.clone();
+    input.input_id = "test:replacement".into();
+    input.proof = "test:replacement".into();
+    input.observed_at = world.tick();
+    world.set_wage_allowance(input).unwrap();
+    let replaced = value(&world);
+    assert!(replaced["checkpoint"]["obligations"]["allowance_use"][&sequence].is_null());
+    serde_json::from_value::<World>(replaced).expect("the world loads after the replacement");
+    let next = Tick::new(world.tick().get() + 1);
+    world.set_tick(next).unwrap();
+    world.checkpoint(Tick::new(next.get() - 1)).unwrap();
+    let later = value(&world);
+    assert!(later["checkpoint"]["obligations"]["allowance_use"][&sequence].is_null());
+    serde_json::from_value::<World>(later).expect("the folded world loads");
 }

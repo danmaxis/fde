@@ -656,6 +656,21 @@ impl World {
                 used_payouts,
                 input,
             };
+            // The record this one replaces is no longer checked against its
+            // use, so the use a checkpoint folded for it has no reader left.
+            if let Some(taken) = world.checkpoint.as_mut() {
+                let allowances = &world.obligation_journal.allowances;
+                taken.obligations.allowance_use.retain(|sequence, _| {
+                    sequence
+                        .checked_sub(1)
+                        .and_then(|at| usize::try_from(at).ok())
+                        .and_then(|at| allowances.get(at))
+                        .is_some_and(|earlier| {
+                            earlier.input.account != record.input.account
+                                || earlier.input.resource != record.input.resource
+                        })
+                });
+            }
             world.obligation_journal.allowances.push(record.clone());
             Ok(record)
         })
@@ -1363,9 +1378,6 @@ impl World {
         opening: &mut ObligationOpening,
     ) -> Result<(), WorldError> {
         let after = self.wage_allowance_marks()?;
-        opening
-            .allowance_use
-            .retain(|sequence, _| after.iter().any(|(kept, _)| kept == sequence));
         for ((sequence, was), (_, now)) in before.into_iter().zip(after) {
             let payouts = was.1.checked_sub(now.1).ok_or(WorldError::InvalidReceipt)?;
             if payouts == 0 {

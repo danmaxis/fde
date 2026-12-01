@@ -706,6 +706,13 @@ fn a_checkpoint_folds_obligation_receipts_and_carries_the_open_debts() {
             .unwrap()
             .insert(0, row);
     });
+    // The boundary cannot move over a kept receipt, and the replay resumes
+    // after the last folded row, not before a kept receipt's own position.
+    rejects(&w, |v| v["checkpoint"]["through_tick"] = 8.into());
+    let tail = w.economy().ledger.last().unwrap().id.0;
+    rejects(&w, |v| {
+        v["checkpoint"]["obligations"]["ledger"] = tail.into()
+    });
     // A debt closed at the boundary cannot come back as owed.
     rejects(&w, |v| {
         v["obligation_journal"]["obligations"][1]["status"] = "open".into()
