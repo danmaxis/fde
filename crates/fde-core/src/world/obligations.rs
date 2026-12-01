@@ -111,6 +111,14 @@ pub enum ObligationCommand {
         by: AccountOwner,
         terms: ObligationTerms,
     },
+    /// The authority binds the debtor to a tax. `by` must own the creditor
+    /// account and the declared issuer account of the resource: the creditor
+    /// is the issuer itself or another account of the same owner, because
+    /// only accounts at one site can pay each other.
+    Impose {
+        by: AccountOwner,
+        terms: ObligationTerms,
+    },
     /// Pays `min(amount, owed)`, interest first. `by` must own the debtor account.
     Pay {
         by: AccountOwner,
@@ -358,7 +366,9 @@ fn transition(
     accrue(record, tick, step)?;
     let (principal, interest) = (record.principal_outstanding, record.interest_outstanding);
     match command {
-        ObligationCommand::Create { .. } => Err(WorldError::InvalidReceipt),
+        ObligationCommand::Create { .. } | ObligationCommand::Impose { .. } => {
+            Err(WorldError::InvalidReceipt)
+        }
         ObligationCommand::Pay { amount, .. } => {
             ensure(
                 *amount > Quantity::ZERO && i128::from(amount.scaled()) % step == 0,
@@ -896,7 +906,8 @@ impl World {
         let ledger_before = self.economy.last_ledger_id().0;
         let mut ledger_ids = Vec::new();
         let (id, outcome) = match &input.command {
-            ObligationCommand::Create { by, terms } => {
+            command @ (ObligationCommand::Create { by, terms }
+            | ObligationCommand::Impose { by, terms }) => {
                 self.obligation_terms_ok(terms)?;
                 let debtor = self
                     .economy
@@ -908,8 +919,21 @@ impl World {
                     .account(terms.creditor)
                     .map_err(WorldError::Economy)?
                     .owner;
+                // A debtor binds itself; only the declared issuer binds
+                // another, and only to a tax.
+                let bound = if matches!(command, ObligationCommand::Impose { .. }) {
+                    creditor == *by
+                        && terms.kind == ObligationKind::Tax
+                        && self
+                            .issuer(terms.resource)
+                            .and_then(|issuer| self.economy.account(issuer).ok())
+                            .is_some_and(|issuer| issuer.owner == *by)
+                        && self.obligation_party_present(creditor)
+                } else {
+                    debtor == *by
+                };
                 ensure(
-                    debtor == *by && debtor != creditor && self.obligation_party_present(debtor),
+                    bound && debtor != creditor && self.obligation_party_present(debtor),
                     WorldError::InvalidBinding,
                 )?;
                 let id = u64::try_from(self.obligation_journal.obligations.len())
@@ -1200,7 +1224,21 @@ impl World {
             )?;
             let owner_then = |account| self.owner_at_sequence(account, receipt.ownership_sequence);
             let outcome = match &receipt.input.command {
-                ObligationCommand::Create { by, terms } => {
+                command @ (ObligationCommand::Create { by, terms }
+                | ObligationCommand::Impose { by, terms }) => {
+                    let bound = if matches!(command, ObligationCommand::Impose { .. }) {
+                        // The creditor's owner held the declared issuer by then.
+                        let issuer = self
+                            .issuer_since(terms.resource)
+                            .filter(|(_, tick)| *tick <= receipt.tick)
+                            .ok_or(invalid.clone())?
+                            .0;
+                        owner_then(terms.creditor)? == *by
+                            && terms.kind == ObligationKind::Tax
+                            && owner_then(issuer)? == *by
+                    } else {
+                        owner_then(terms.debtor)? == *by
+                    };
                     let id = u64::try_from(records.len())
                         .ok()
                         .and_then(|count| count.checked_add(1))
@@ -1209,7 +1247,7 @@ impl World {
                         (owner_then(terms.debtor)?, owner_then(terms.creditor)?);
                     ensure(
                         id == Some(receipt.obligation)
-                            && debtor == *by
+                            && bound
                             && debtor != creditor
                             && well_formed(&terms.cause)
                             && terms.debtor != terms.creditor

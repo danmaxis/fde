@@ -188,7 +188,9 @@ impl World {
     }
 
     fn checkpoint_inner(&mut self, through: Tick) -> Result<HistorySegment, WorldError> {
-        let mut record = self.checkpoint.take().unwrap_or(HistoryCheckpoint {
+        // The previous summary stays in place while the stores fold: their
+        // replays still read it (who the declared issuer is, for one).
+        let mut record = self.checkpoint.clone().unwrap_or(HistoryCheckpoint {
             sequence: 0,
             through_tick: Tick::ZERO,
             actions: ActionOpening::default(),

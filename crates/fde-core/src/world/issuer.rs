@@ -157,6 +157,22 @@ impl World {
             })
     }
 
+    /// The declared issuer account of `resource` and a tick by which it was
+    /// declared: the declaration's own tick, or the boundary of the
+    /// checkpoint that folded it.
+    pub(super) fn issuer_since(&self, resource: ResourceId) -> Option<(AccountId, Tick)> {
+        if let Some(record) = &self.checkpoint
+            && let Some(declared) = record.issuers.declared.get(&resource)
+        {
+            return Some((declared.account, record.issuers.tick));
+        }
+        self.issuer_journal.receipts.iter().find_map(|receipt| {
+            matches!(receipt.input.command, IssuerCommand::Declare { resource: declared, .. }
+                if declared == resource)
+            .then_some((receipt.account, receipt.tick))
+        })
+    }
+
     /// ADR-0007: move every receipt at or before `through` out of the journal
     /// and record who issues what.
     pub(super) fn fold_issuer_receipts(
