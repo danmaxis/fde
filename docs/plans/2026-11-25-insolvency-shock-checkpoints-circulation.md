@@ -331,6 +331,37 @@ Built 2026-12-01 (ledger, slice 21):
   the circulation worlds; default, legal recovery or write-off of tax debts by policy;
   taxing anything but cash wages from the table's employers.
 
+### Slice 22 — hiring queue and the exit gate (user order, 2026-12-01)
+
+The user asked for an outside plan to close the phase (GPT Astra through codex,
+read-only; answer in `docs/handoffs/2026-12-01-astra-phase-exit-consultation.md`) and
+then ordered it followed. Its sequence: trace before policy, change one demonstrated
+constraint, gate the candidate, stop at the first failed gate.
+
+- **Trace (no source change).** Per regime turn of the market employer: the allowance
+  and its use, the wage and food price, who was paid, and why the others were not. Cash
+  work is counted from settlement receipts, so a repaid wage debt is not a wage.
+- **Finding.** The allowance amount is exhausted at every turn (never the positions) and
+  work is admitted in ascending person id, so the same workers are hired each period.
+  Food is never unavailable, only unaffordable.
+- **Mechanism: a declared hiring order.** `WorkBound.vacancies`: `stable_order`
+  (default, omitted from saves) or `longest_waiting`. With the latter the runtime asks
+  the employer's workers after the one it hired last first, then the rest; each part is
+  still admitted by core in ascending id against the earlier actors' real writes. The
+  place in the queue is canonical state (`regime_queue`, omitted while empty). Core is
+  unchanged; no schema or pipeline version changes.
+- **Exit gate** (proposed by the consultation, adopted): population 30, seeds 1517,
+  1518 and 1519, 2,000 ticks. *Held-up activity:* in the unshocked run and both shocked
+  runs, each of the last four 250-tick windows has at least 80% of the market cash jobs
+  of the same seed's unchanged run in ticks 251-500; the last window has at least 90% of
+  the fifth's cash jobs and food purchases; the share of resident-ticks at zero satiety
+  does not rise; the input log replays to the same hash. *Recovered shock:* the market
+  employer loses all its cash at tick 100 under both tables; distress is observed; after
+  tick 1,000 it is never rescued or blocked, never holds less than its declared payroll
+  at a regime turn, and has no wage debt past due; debt incurred was repaid in part.
+- **Result:** ledger, slice 22. The activity gate passes on all three seeds and the
+  resolute table recovers; the flexible table fails three recovery conditions.
+
 ### Later
 
 Deposits; arrears as obligations (review pending).

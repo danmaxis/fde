@@ -30,7 +30,7 @@ use crate::{
     Band, Employer, LaneFunding, LaneRemittance, LaneTier, LeaderGate, LeaderTrait,
     MaintenanceSchedule, Market, Measure, OpeningLane, OverLimit, PRICES_VERSION, PlannerConfig,
     PriceConfig, ProductionSchedule, REGIME_VERSION, RegimeConfig, RuntimeConfig, RuntimeError,
-    SCHEMA_VERSION, SupplyLane, WorkBound,
+    SCHEMA_VERSION, SupplyLane, Vacancies, WorkBound,
 };
 
 /// Stable factions and cast of the integrated FDE-15 fixture. They are fixed
@@ -2172,6 +2172,7 @@ fn daily_life_regime(
                         }),
                     }
                 },
+                vacancies: Vacancies::StableOrder,
             })
         } else {
             None

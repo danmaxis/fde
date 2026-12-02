@@ -149,6 +149,27 @@ pub struct WorkBound {
     pub reserve_draw_per_period: Quantity,
     pub reserve_floor: Quantity,
     pub over_limit: OverLimit,
+    /// Who is offered the bounded positions first.
+    #[serde(default, skip_serializing_if = "Vacancies::is_stable")]
+    pub vacancies: Vacancies,
+}
+
+/// The order in which an employer's workers are offered its paid positions.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Vacancies {
+    /// Ascending person id every tick.
+    #[default]
+    StableOrder,
+    /// The workers after the one hired last, in ascending id, then the rest:
+    /// whoever was hired longest ago is asked first.
+    LongestWaiting,
+}
+
+impl Vacancies {
+    fn is_stable(&self) -> bool {
+        *self == Vacancies::StableOrder
+    }
 }
 
 /// What happens to work beyond the bound.
@@ -287,6 +308,70 @@ impl LeaderGate {
 pub(crate) type RegimeState = BTreeMap<String, Quantity>;
 /// Per bounded employer, the last ledger row its revenue was counted through.
 pub(crate) type RegimeMarks = BTreeMap<String, u64>;
+/// Per employer with a declared queue, the worker it hired last.
+pub(crate) type RegimeQueue = BTreeMap<String, PersonId>;
+
+/// The employers that declare a queue, by the account their wages come from.
+fn queues(c: &Canonical) -> BTreeMap<AccountId, &str> {
+    c.config
+        .regime
+        .iter()
+        .flat_map(|regime| &regime.employers)
+        .filter(|employer| {
+            employer
+                .work_bound
+                .is_some_and(|bound| bound.vacancies == Vacancies::LongestWaiting)
+        })
+        .map(|employer| (employer.account, employer.id.as_str()))
+        .collect()
+}
+
+/// The employer with a declared queue that pays `actor`'s work, if any.
+fn queue_of<'a>(
+    world: &World,
+    queues: &BTreeMap<AccountId, &'a str>,
+    actor: PersonId,
+    action: Option<u64>,
+) -> Option<&'a str> {
+    world
+        .action_bindings()
+        .iter()
+        .filter(|binding| binding.actor == actor && action.is_none_or(|id| id == binding.action_id))
+        .flat_map(|binding| &binding.payout_accounts)
+        .find_map(|account| queues.get(account).copied())
+}
+
+/// Split the tick's deciding actors into those asked first and those asked
+/// after them, each in ascending id. Without a declared queue everyone is in
+/// the first part, in the order given.
+pub(crate) fn admission_order(
+    c: &Canonical,
+    eligible: &[PersonId],
+) -> (Vec<PersonId>, Vec<PersonId>) {
+    let queues = queues(c);
+    if queues.is_empty() {
+        return (eligible.to_vec(), Vec::new());
+    }
+    eligible.iter().partition(|actor| {
+        queue_of(&c.world, &queues, **actor, None)
+            .and_then(|employer| c.regime_queue.get(employer))
+            .is_none_or(|last| **actor > *last)
+    })
+}
+
+/// Record the workers hired this tick, in the order they were asked, and
+/// forget the place of an employer that no longer declares a queue.
+pub(crate) fn note_hired(c: &mut Canonical, hired: &[(PersonId, u64)]) {
+    let queues = queues(c);
+    let mut places = c.regime_queue.clone();
+    places.retain(|employer, _| queues.values().any(|id| id == employer));
+    for (actor, action) in hired {
+        if let Some(employer) = queue_of(&c.world, &queues, *actor, Some(*action)) {
+            places.insert(employer.to_owned(), *actor);
+        }
+    }
+    c.regime_queue = places;
+}
 
 fn valid_id(id: &str) -> bool {
     (1..=32).contains(&id.len())

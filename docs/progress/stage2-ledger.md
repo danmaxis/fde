@@ -1624,3 +1624,71 @@ and `crates/fde-server`. Not yet reviewed or merged.
   written off or recovered by policy; only cash wages from the table's employers are
   taxed; one rate and one rule for all sites; the measurement is one seed.
 - **Verification:** `bash scripts/verify.sh` exit 0, 2,832 passed, 0 failed, 15 ignored.
+
+## Slice 22 — hiring queue and the phase exit gate (2026-12-02)
+
+- **Order:** the user asked for an outside plan to finish the phase (GPT Astra,
+  `gpt-6.2-astra`, through codex in read-only mode) and then "Follow Astra's plan". Brief
+  and answer: `docs/handoffs/2026-12-01-astra-phase-exit-consultation.md`. Its claims
+  about the archived run were checked against the archive before acting.
+- **Trace** (`crates/fde-runtime/tests/circulation_trace.rs`, ignored test
+  `circulation_trace`; circulation resolute, population 30, seed 1517, 1,000 ticks): the
+  allowance amount fell short of one more wage at 54 to 62 of 62 turns per 250 ticks,
+  the positions at 0 to 4. Paid workers per window: 27, 20, 17, 16, the low ids at every
+  turn. Work was never outscored once funded; it was refused for the employer's budget
+  about 5,000 times per window. Food purchases refused as over budget rose from 815 to
+  4,317 per window; none was refused as unavailable. At tick 1,000, 19 of 27 market
+  residents held no credits and 18 were at zero satiety; the richest held 243.5.
+- **RED:** `cargo test -p fde-runtime --test regime_phase queue` failed to compile
+  (no `Vacancies`, no field `vacancies`). After the implementation one assertion of mine
+  failed (`left: Some(7), right: Some(6)`): it compared the queue's place, the last
+  worker hired, with the last job settled. The assertion was corrected to "the last one
+  paid, or one still at work".
+- **Not seen red:** `a_repaid_wage_debt_is_not_counted_as_cash_paid_work` (it checks the
+  measurement, which was written with it) and `a_queued_run_resumes_from_a_save`.
+- **GREEN:** `regime_phase queue` 2 passed. Full verification: see the last line.
+- **Changed files:** `crates/fde-runtime/src/regime.rs` (`Vacancies`,
+  `WorkBound.vacancies`, `RegimeQueue`, `admission_order`, `note_hired`),
+  `crates/fde-runtime/src/lib.rs` (`regime_queue` in canonical state and the hash when
+  not empty; the decision phase admits the two parts in turn),
+  `crates/fde-runtime/src/scenario.rs`, `crates/fde-runtime/tests/regime_phase.rs`,
+  `regime_tax.rs`, `circulation_trace.rs` (new).
+- **Gate** (ignored test `circulation_acceptance`, release, one process per seed; the
+  default event budget is quadrupled because it covers about 1,000 ticks). Market cash
+  jobs per 250 ticks, seed 1517:
+
+  | run | 1-250 | 251-500 | 1,001-1,250 | 1,751-2,000 | zero satiety at the end |
+  |---|---|---|---|---|---|
+  | stable order, no shock | 1,256 | 831 | 240 | 153 | 77% of resident-ticks |
+  | queue, no shock | 1,398 | 1,056 | 921 | 890 | 3% |
+  | queue, shock, resolute | 1,209 | 852 | 805 | 804 | 3% |
+  | queue, shock, flexible | 1,030 | 859 | 806 | 800 | 0% |
+  | stable order, shock, resolute | 1,027 | 342 | 69 | 49 | 87% |
+  | stable order, shock, flexible | 1,021 | 579 | 102 | 69 | 82% |
+  | no regime table, shock | 1,624 | 932 | 874 | 870 | 0% |
+
+  - Stable order fails 24 conditions on seed 1517 (the unchanged candidate, seen failing).
+  - With the queue, every held-up-activity condition passes on seeds 1517, 1518 and
+    1519, in the unshocked run and both shocked runs; all 27 market workers earn in
+    every window; every run replays to its own hash.
+  - Resolute, shocked: passes. 5, 2 and 2 rescues, the last at ticks 128, 104 and 108.
+  - Flexible, shocked: **fails** on all three seeds. After tick 1,000 it holds less than
+    its payroll at 249, 247 and 248 of 250 turns, is blocked with no measure left, and
+    always has wage debt past due. It repaid 1,350, 1,320 and 1,276 credits; its open
+    debt stays between 96 and 198 credits.
+- **Reading:** the 3% is one resident of thirty at zero satiety in the queued resolute
+  runs (not investigated). The no-regime control holds up without any queue, so the
+  contraction measured in slices 20 and 21 came from the work bound with id-order
+  admission, not from money leaving circulation.
+- **Decisions:** the circulation kinds still declare `stable_order`; the gate sets the
+  queue on its own tables. The shock is a transfer of the employer's cash to the first
+  market resident's wallet at tick 100.
+- **Stopped at the failed gate, as the plan requires.** Open for the user: let the
+  flexible employer retain part of its revenue until it holds its payroll, accept the
+  standing debt as the finding, or judge the flexible table after the arrears work
+  (approved 2026-12-02: arrears onto the obligations ledger, then a recovery ladder).
+- **Known gaps:** no laboratory kind or UI control declares the queue; one shock design;
+  the gate takes about 45 minutes per seed in release.
+
+- **Verification:** `bash scripts/verify.sh` exit 0, 2,835 passed, 0 failed, 17 ignored
+  (the two new ignored tests are the trace and the gate).

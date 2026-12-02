@@ -68,7 +68,7 @@ pub use prices::{
 pub use regime::{
     Employer, LeaderGate, LeaderTrait, MAX_REGIME_DUE_TICKS, MAX_REGIME_EMPLOYERS,
     MAX_REGIME_MEASURES, MAX_REGIME_PERIOD, MAX_REGIME_POSITIONS, MAX_REGIME_REPAYMENTS, Measure,
-    OverLimit, REGIME_VERSION, RegimeConfig, TaxRule, TaxSpending, WorkBound,
+    OverLimit, REGIME_VERSION, RegimeConfig, TaxRule, TaxSpending, Vacancies, WorkBound,
 };
 pub use scenario::{LaboratoryKind, LaboratoryOptions, LaboratorySpace, Scenario};
 pub use travel::{MAX_DESTINATION_COOLDOWN, TRAVEL_POLICY_VERSION, TravelPolicy, TravelWallet};
@@ -704,6 +704,9 @@ struct Canonical {
     /// counted through.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     regime_marks: regime::RegimeMarks,
+    /// Pipeline v2: per employer with a declared queue, the worker hired last.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    regime_queue: regime::RegimeQueue,
     /// Pipeline v2: what retention has sealed out of `events`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sealed: Option<Sealed>,
@@ -849,6 +852,7 @@ impl Runtime {
                 prices: prices::PriceState::new(),
                 regime: regime::RegimeState::new(),
                 regime_marks: regime::RegimeMarks::new(),
+                regime_queue: regime::RegimeQueue::new(),
                 sealed: None,
                 folded: None,
                 shipment_causes: BTreeMap::new(),
@@ -1484,9 +1488,23 @@ impl Runtime {
                     && !busy.contains(actor)
             })
             .collect();
-        let admissions: BTreeMap<_, _> = candidate
-            .world
-            .admit_bound_actions(&eligible)?
+        // A declared hiring queue asks the workers who waited longest first;
+        // each part is still admitted in ascending id against the earlier
+        // actors' actual writes.
+        let (first, after) = regime::admission_order(&candidate, &eligible);
+        let mut admitted = candidate.world.admit_bound_actions(&first)?;
+        if !after.is_empty() {
+            admitted.extend(candidate.world.admit_bound_actions(&after)?);
+        }
+        let hired: Vec<_> = admitted
+            .iter()
+            .filter(|record| record.transition.is_some())
+            .filter_map(|record| record.decision.selected.as_ref())
+            .filter(|intent| intent.kind == fde_core::people::ActionKind::Work)
+            .map(|intent| (intent.actor, intent.action_id))
+            .collect();
+        regime::note_hired(&mut candidate, &hired);
+        let admissions: BTreeMap<_, _> = admitted
             .into_iter()
             .map(|record| (record.actor, record))
             .collect();
@@ -2980,6 +2998,9 @@ fn hash(
     }
     if !canonical.regime_marks.is_empty() {
         field!("regime_marks", &canonical.regime_marks);
+    }
+    if !canonical.regime_queue.is_empty() {
+        field!("regime_queue", &canonical.regime_queue);
     }
     if canonical.regime_revision != 0 {
         field!("regime_revision", canonical.regime_revision);

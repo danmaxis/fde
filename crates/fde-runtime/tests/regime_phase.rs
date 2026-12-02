@@ -11,7 +11,7 @@ use fde_core::{
 use fde_runtime::{
     CausalEvent, Command, CommandPayload, CommandStatus, Employer, LaboratoryKind,
     LaboratoryOptions, LeaderGate, LeaderTrait, Measure, OverLimit, RegimeConfig, Runtime,
-    RuntimeError, Scenario, WorkBound,
+    RuntimeError, Scenario, Vacancies, WorkBound,
 };
 use fde_types::{OrganizationId, PersonId, Quantity, ResourceId};
 use serde_json::json;
@@ -507,7 +507,120 @@ fn bound(positions: u32, draw: i64, floor: i64, over_limit: OverLimit) -> WorkBo
         reserve_draw_per_period: q(draw),
         reserve_floor: q(floor),
         over_limit,
+        vacancies: Vacancies::StableOrder,
     }
+}
+
+/// The workers the market paid in cash, one entry per job, as settled.
+fn hired(runtime: &Runtime, f: &Fixture) -> Vec<PersonId> {
+    let world = runtime.world();
+    world
+        .receipts()
+        .iter()
+        .filter(|receipt| {
+            receipt.intent.kind == fde_core::people::ActionKind::Work
+                && receipt.deferred.is_empty()
+                && world.action_bindings().iter().any(|binding| {
+                    binding.actor == receipt.intent.actor
+                        && binding.action_id == receipt.intent.action_id
+                        && binding.payout_accounts.contains(&f.market)
+                })
+        })
+        .map(|receipt| receipt.intent.actor)
+        .collect()
+}
+
+fn jobs_per_worker(hired: &[PersonId]) -> std::collections::BTreeMap<PersonId, usize> {
+    let mut jobs = std::collections::BTreeMap::new();
+    for worker in hired {
+        *jobs.entry(*worker).or_default() += 1;
+    }
+    jobs
+}
+
+/// One funded position per period. In stable order the same worker takes it
+/// whenever willing; with the declared queue the one who waited longest does.
+#[test]
+fn a_declared_queue_gives_the_vacancy_to_whoever_waited_longest() {
+    let f = fixture();
+    let one = bound(1, 50_000, 0, OverLimit::Refuse);
+    let mut stable = bounded(&f, one, vec![]);
+    let mut queued = bounded(
+        &f,
+        WorkBound {
+            vacancies: Vacancies::LongestWaiting,
+            ..one
+        },
+        vec![],
+    );
+    stable.step_n(120).unwrap();
+    queued.step_n(120).unwrap();
+    let (stable_jobs, queued_jobs) = (
+        jobs_per_worker(&hired(&stable, &f)),
+        jobs_per_worker(&hired(&queued, &f)),
+    );
+    let total = |jobs: &std::collections::BTreeMap<PersonId, usize>| jobs.values().sum::<usize>();
+    assert!(total(&queued_jobs) >= 10, "{queued_jobs:?}");
+    let spread = |jobs: &std::collections::BTreeMap<PersonId, usize>| {
+        jobs.values().max().unwrap() - jobs.values().min().unwrap()
+    };
+    assert!(
+        stable_jobs.len() < queued_jobs.len() || spread(&stable_jobs) > spread(&queued_jobs),
+        "stable {stable_jobs:?}, queued {queued_jobs:?}"
+    );
+    assert!(queued_jobs.len() >= 4, "{queued_jobs:?}");
+    assert!(spread(&queued_jobs) <= 2, "{queued_jobs:?}");
+    // Nobody is hired again while a colleague hired longer ago was passed over
+    // by more than one round.
+    let order = hired(&queued, &f);
+    for window in order.windows(queued_jobs.len()) {
+        let distinct: std::collections::BTreeSet<_> = window.iter().collect();
+        assert!(
+            distinct.len() + 1 >= window.len(),
+            "a round repeats workers: {window:?}"
+        );
+    }
+    // The queue's place is canonical state, absent when no queue is declared.
+    let save = |runtime: &Runtime| -> serde_json::Value {
+        serde_json::from_str(&runtime.save_json().unwrap()).unwrap()
+    };
+    assert!(save(&stable)["canonical"].get("regime_queue").is_none());
+    let place = &save(&queued)["canonical"]["regime_queue"]["market"];
+    // It names the worker hired last: the last one paid, or one still at work.
+    let place = PersonId(place.as_u64().expect("a place in the queue"));
+    assert!(
+        order.last() == Some(&place) || queued.world().people()[&place].activity.is_some(),
+        "{place:?} after {order:?}"
+    );
+    assert_eq!(
+        save(&queued)["canonical"]["config"]["regime"]["employers"][0]["work_bound"]["vacancies"],
+        json!("longest_waiting")
+    );
+    assert!(
+        save(&stable)["canonical"]["config"]["regime"]["employers"][0]["work_bound"]
+            .get("vacancies")
+            .is_none()
+    );
+}
+
+/// A run with a queue continues from a save exactly as it would have run on.
+#[test]
+fn a_queued_run_resumes_from_a_save() {
+    let f = fixture();
+    let queue = WorkBound {
+        vacancies: Vacancies::LongestWaiting,
+        ..bound(1, 50_000, 0, OverLimit::Refuse)
+    };
+    let mut straight = bounded(&f, queue, vec![]);
+    straight.step_n(40).unwrap();
+    let mut resumed = Runtime::load_json(&straight.save_json().unwrap()).unwrap();
+    straight.step_n(40).unwrap();
+    resumed.step_n(40).unwrap();
+    assert_eq!(
+        straight.state_hash().unwrap(),
+        resumed.state_hash().unwrap()
+    );
+    assert_eq!(hired(&straight, &f), hired(&resumed, &f));
 }
 
 /// Credits people paid into `account` in ledger rows after `after`.
