@@ -292,6 +292,7 @@ fn civil(f: &Fixture) -> RecoveryProfile {
         issuer: court,
         executor: court,
         jurisdiction: "district".into(),
+        employers: vec![],
         steps: vec![RecoveryStep {
             after_ticks: 4,
             kind: RecoveryKind::Garnish {
@@ -976,4 +977,181 @@ fn a_late_borrower_is_expelled_from_their_faction_and_still_owes() {
     assert_eq!(total_credits(&runtime), total_credits(&unrecovered));
     let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
     assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+}
+
+/// The market employs on deferred wages and never holds its declared payroll,
+/// so it never repays them by itself.
+fn firm(f: &Fixture, recovery: Vec<RecoveryProfile>) -> Scenario {
+    let mut scenario = f.scenario.clone();
+    scenario.config.regime = Some(RegimeConfig {
+        version: 1,
+        period_ticks: 4,
+        employers: vec![Employer {
+            id: "market".into(),
+            account: f.market,
+            resource: CREDITS,
+            payroll_per_period: q(900_000_000),
+            leader: None,
+            measures: vec![Measure::DeferWages {
+                max_owed: q(900_000_000),
+                due_after_ticks: 8,
+                interest: None,
+                leader_gate: None,
+            }],
+            work_bound: None,
+        }],
+        tax: None,
+        lenders: vec![],
+        recovery,
+    });
+    scenario
+}
+
+fn wage_debt(runtime: &Runtime) -> i64 {
+    let world = runtime.world();
+    world
+        .obligations()
+        .iter()
+        .filter(|debt| debt.terms.kind == ObligationKind::Wage)
+        .map(|debt| {
+            let owed = world.obligation_owed(debt.id, world.tick()).unwrap();
+            owed.principal.scaled() + owed.interest.scaled()
+        })
+        .sum()
+}
+
+/// An organization as debtor: wages 4 ticks late are garnished from the
+/// employer's account under a seizure order against the organization.
+#[test]
+fn an_employer_s_late_wages_are_garnished_under_an_order_against_the_organization() {
+    let f = fixture();
+    // The market's money is moved to a resident at its site, so it cannot
+    // fund wages; 5 credits come back at tick 28, far below its payroll.
+    let go = |recovery: Vec<RecoveryProfile>| {
+        let mut runtime = Runtime::new(firm(&f, recovery)).unwrap();
+        let economy = runtime.world().economy();
+        let site = economy.accounts[&f.market].location;
+        let wallet = economy
+            .accounts
+            .values()
+            .find(|account| {
+                account.location == site && matches!(account.owner, AccountOwner::Person(_))
+            })
+            .unwrap()
+            .id;
+        let all = economy.try_available(f.market, CREDITS).unwrap();
+        let drain = Command::new(
+            "drain",
+            &runtime,
+            CommandPayload::Transfer {
+                from: f.market,
+                to: wallet,
+                resource: CREDITS,
+                amount: all,
+            },
+        );
+        runtime.enqueue(drain).unwrap();
+        runtime.step_n(27).unwrap();
+        let back = Command::new(
+            "back",
+            &runtime,
+            CommandPayload::Transfer {
+                from: wallet,
+                to: f.market,
+                resource: CREDITS,
+                amount: q(5_000),
+            },
+        );
+        runtime.enqueue(back).unwrap();
+        runtime.step_n(13).unwrap();
+        runtime
+    };
+    let unrecovered = go(vec![]);
+    assert!(wage_debt(&unrecovered) > 0, "the market owes late wages");
+    let mut profile = civil(&f);
+    profile.employers = vec!["market".into()];
+    profile.steps[0].kind = RecoveryKind::Garnish {
+        share_ppm: 1_000_000,
+        protected: q(1_000),
+    };
+    let runtime = go(vec![profile.clone()]);
+    let world = runtime.world();
+    let market_org = match world.economy().accounts[&f.market].owner {
+        AccountOwner::Organization(id) => id,
+        AccountOwner::Person(_) => panic!("the market is an organization"),
+    };
+    let taken: Vec<_> = runtime
+        .events()
+        .iter()
+        .filter(|event| event.kind == "regime_recovery" && event.inputs["employer"] == "market")
+        .flat_map(|event| {
+            event.inputs["garnished"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .collect();
+    assert!(!taken.is_empty(), "nothing was garnished");
+    let mut total = 0;
+    for entry in &taken {
+        let field = |name: &str| entry[name].as_i64().unwrap();
+        assert!(field("taken") > 0);
+        assert!(
+            field("held") - field("taken") >= 1_000,
+            "the protected balance"
+        );
+        total += field("taken");
+        let debt = world
+            .obligations()
+            .iter()
+            .find(|debt| debt.id.0 == entry["obligation"].as_u64().unwrap())
+            .unwrap();
+        assert_eq!(debt.terms.kind, ObligationKind::Wage);
+        assert_eq!(debt.terms.debtor, f.market);
+        assert!(field("tick") as u64 >= debt.terms.due_at.get() + 4);
+        let order = world
+            .justice()
+            .orders
+            .iter()
+            .find(|order| order.id == entry["order"].as_u64().unwrap())
+            .unwrap();
+        assert_eq!(
+            (order.action, order.against),
+            (OrderAction::Seizure, Some(market_org))
+        );
+    }
+    // One standing order against the organization.
+    assert_eq!(
+        world
+            .justice()
+            .orders
+            .iter()
+            .filter(|order| order.against == Some(market_org))
+            .count(),
+        1
+    );
+    let mut receipted = 0;
+    for receipt in world.obligation_receipts() {
+        if let (
+            ObligationCommand::Garnish { .. },
+            fde_core::world::ObligationOutcome::Paid {
+                principal,
+                interest,
+            },
+        ) = (&receipt.input.command, receipt.outcome.clone())
+        {
+            receipted += principal.scaled() + interest.scaled();
+        }
+    }
+    assert_eq!(receipted, total);
+    assert!(wage_debt(&runtime) < wage_debt(&unrecovered));
+    assert_eq!(total_credits(&runtime), total_credits(&unrecovered));
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+    // A profile cannot name an employer the table does not declare.
+    profile.employers = vec!["nobody".into()];
+    assert!(matches!(
+        Runtime::new(firm(&f, vec![profile])),
+        Err(RuntimeError::InvalidConfig)
+    ));
 }

@@ -77,6 +77,11 @@ pub struct RecoveryProfile {
     pub issuer: OrganizationId,
     pub executor: OrganizationId,
     pub jurisdiction: String,
+    /// Employers of the table whose late wage debts this profile recovers
+    /// for their workers. Only the steps that take money or goods apply to
+    /// an organization. Sorted and unique.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub employers: Vec<String>,
     /// In ascending `after_ticks`.
     pub steps: Vec<RecoveryStep>,
 }
@@ -707,7 +712,14 @@ impl RegimeConfig {
             })
             && self.recovery.len() <= MAX_REGIME_RECOVERY_PROFILES
             && self.recovery.windows(2).all(|pair| pair[0].id < pair[1].id)
-            && self.recovery.iter().all(|profile| profile.is_valid(world))
+            && self.recovery.iter().all(|profile| {
+                profile.is_valid(world)
+                    && profile.employers.windows(2).all(|pair| pair[0] < pair[1])
+                    && profile
+                        .employers
+                        .iter()
+                        .all(|id| self.employers.iter().any(|employer| employer.id == *id))
+            })
     }
 }
 
@@ -1068,6 +1080,13 @@ pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
     for lender in &config.lenders {
         run_lender(c, tick, &config, lender)?;
     }
+    for profile in &config.recovery {
+        for id in &profile.employers {
+            if let Some(employer) = config.employers.iter().find(|employer| employer.id == *id) {
+                recover_wages(c, tick, employer, profile)?;
+            }
+        }
+    }
     Ok(config.employers.len() as u64)
 }
 
@@ -1092,6 +1111,231 @@ fn wallets(
         }
     }
     wallets
+}
+
+/// The profile's standing seizure order against `organization`, issued now
+/// and served on its first living member if there is none. `None` when there
+/// is nobody to serve it on or core refuses to issue it.
+fn standing_order_against(
+    c: &mut Canonical,
+    profile: &RecoveryProfile,
+    organization: OrganizationId,
+) -> Result<Option<u64>, RuntimeError> {
+    let standing = c
+        .world
+        .justice()
+        .orders
+        .iter()
+        .find(|order| {
+            order.action == OrderAction::Seizure
+                && order.against == Some(organization)
+                && order.issuer == profile.issuer
+                && order.jurisdiction == profile.jurisdiction
+                && order.expiry.is_none()
+        })
+        .map(|order| order.id);
+    if standing.is_some() {
+        return Ok(standing);
+    }
+    let people = c.world.people();
+    let Some(served_on) = c
+        .world
+        .institutions()
+        .organizations
+        .get(&organization)
+        .and_then(|organization| {
+            organization
+                .members
+                .iter()
+                .filter(|row| row.left.is_none())
+                .map(|row| row.person)
+                .filter(|person| {
+                    people
+                        .get(person)
+                        .is_some_and(|p| p.life == fde_core::people::LifeState::Alive)
+                })
+                .min()
+        })
+    else {
+        return Ok(None);
+    };
+    match c.world.issue_seizure_order_against(
+        profile.issuer,
+        organization,
+        served_on,
+        &profile.jurisdiction,
+        None,
+    ) {
+        Ok(order) => Ok(Some(order)),
+        Err(error) if is_fatal_scheduled(&error) => Err(RuntimeError::World(error)),
+        Err(_) => Ok(None),
+    }
+}
+
+/// Recover an employer's late wage debts for its workers, oldest first, with
+/// the profile's latest reached step that takes money or goods.
+fn recover_wages(
+    c: &mut Canonical,
+    tick: Tick,
+    employer: &Employer,
+    profile: &RecoveryProfile,
+) -> Result<(), RuntimeError> {
+    let Some(AccountOwner::Organization(organization)) = c
+        .world
+        .economy()
+        .accounts
+        .get(&employer.account)
+        .map(|account| account.owner)
+    else {
+        return Ok(());
+    };
+    let resource = employer.resource;
+    let input_id = |what: &str| {
+        format!(
+            "regime:recovery:wages:{}:{}:{what}",
+            employer.id,
+            tick.get()
+        )
+    };
+    let mut garnished = Vec::new();
+    let mut seized = Vec::new();
+    let mut blocked = 0u64;
+    for id in open_wage_debts(&c.world, employer.account, resource) {
+        if garnished.len() + seized.len() >= MAX_REGIME_LOANS {
+            break;
+        }
+        let Some(debt) = c.world.obligations().iter().find(|debt| debt.id == id) else {
+            continue;
+        };
+        let grace = debt.terms.arrears.map_or(0, |terms| terms.grace_ticks);
+        let late = tick
+            .get()
+            .saturating_sub(debt.terms.due_at.get().saturating_add(grace));
+        let creditor = debt.terms.creditor;
+        let Some(step) = profile.steps.iter().rfind(|step| {
+            late > 0
+                && step.after_ticks <= late
+                && matches!(
+                    step.kind,
+                    RecoveryKind::Garnish { .. } | RecoveryKind::Seize { .. }
+                )
+        }) else {
+            continue;
+        };
+        let Some(order) = standing_order_against(c, profile, organization)? else {
+            blocked += 1;
+            break;
+        };
+        match step.kind {
+            RecoveryKind::Garnish {
+                share_ppm,
+                protected,
+            } => {
+                let has = held(&c.world, employer.account, resource);
+                let Some(free) = has.checked_sub(protected).filter(|q| *q > Quantity::ZERO) else {
+                    break;
+                };
+                let owed = c.world.obligation_owed(id, tick)?;
+                let share = floored(
+                    &c.world,
+                    resource,
+                    i128::from(free.scaled()) * i128::from(share_ppm) / 1_000_000,
+                )?;
+                let amount = add(owed.principal, owed.interest)?.min(share);
+                if amount <= Quantity::ZERO {
+                    break;
+                }
+                let receipt = c.world.apply_obligation(ObligationInput {
+                    input_id: input_id(&format!("garnish:{}", id.0)),
+                    observed_at: tick,
+                    source: SOURCE.into(),
+                    proof: REGIME_RULE.into(),
+                    command: ObligationCommand::Garnish {
+                        executor: profile.executor,
+                        order,
+                        obligation: id,
+                        amount,
+                        protected,
+                    },
+                });
+                match receipt {
+                    Ok(receipt) => {
+                        if let ObligationOutcome::Paid {
+                            principal,
+                            interest,
+                        } = receipt.outcome
+                        {
+                            garnished.push(json!({
+                                "obligation": id.0,
+                                "creditor": creditor,
+                                "order": order,
+                                "held": has,
+                                "taken": add(principal, interest)?,
+                                "tick": tick,
+                            }));
+                        }
+                    }
+                    Err(error) if is_fatal_scheduled(&error) => {
+                        return Err(RuntimeError::World(error));
+                    }
+                    Err(_) => blocked += 1,
+                }
+            }
+            RecoveryKind::Seize {
+                good,
+                buyer,
+                unit_price,
+                custody,
+            } => {
+                let sale = Sale {
+                    executor: profile.executor,
+                    order,
+                    obligation: id,
+                    wallet: employer.account,
+                    resource,
+                    good,
+                    buyer,
+                    unit_price,
+                    custody,
+                };
+                match seize_and_sell(c, tick, &sale, &input_id)? {
+                    Some(Ok(entry)) => seized.push(entry),
+                    Some(Err(())) => blocked += 1,
+                    None => {}
+                }
+            }
+            RecoveryKind::Prosecute { .. } | RecoveryKind::Kill | RecoveryKind::Exile => {}
+        }
+    }
+    if garnished.is_empty() && seized.is_empty() && blocked == 0 {
+        return Ok(());
+    }
+    emit(
+        c,
+        EventSpec {
+            kind: "regime_recovery",
+            actor: None,
+            causes: vec![],
+            rule: REGIME_RULE,
+            inputs: json!({
+                "employer": employer.id,
+                "organization": organization,
+                "profile": profile.id,
+                "issuer": profile.issuer,
+                "executor": profile.executor,
+                "garnished": garnished,
+                "seized": seized,
+                "blocked": blocked,
+            }),
+            effects: vec![],
+            reason: ReasonCode::Applied,
+            message: format!(
+                "Late wages of employer {} are recovered under profile {}",
+                employer.id, profile.id
+            ),
+        },
+    )?;
+    Ok(())
 }
 
 /// The profile's standing seizure order against `person`, issued now if there

@@ -2626,9 +2626,57 @@ impl World {
         jurisdiction: &str,
         expiry: Option<Tick>,
     ) -> Result<u64, WorldError> {
+        self.issue_order_inner(issuer, target, action, jurisdiction, expiry, None)
+    }
+
+    /// A seizure order against an organization: it reaches the accounts of
+    /// `organization`. It is served on `served_on`, a living member, whose
+    /// own accounts it does not reach.
+    pub fn issue_seizure_order_against(
+        &mut self,
+        issuer: OrganizationId,
+        organization: OrganizationId,
+        served_on: PersonId,
+        jurisdiction: &str,
+        expiry: Option<Tick>,
+    ) -> Result<u64, WorldError> {
+        self.issue_order_inner(
+            issuer,
+            served_on,
+            OrderAction::Seizure,
+            jurisdiction,
+            expiry,
+            Some(organization),
+        )
+    }
+
+    fn issue_order_inner(
+        &mut self,
+        issuer: OrganizationId,
+        target: PersonId,
+        action: OrderAction,
+        jurisdiction: &str,
+        expiry: Option<Tick>,
+        against: Option<OrganizationId>,
+    ) -> Result<u64, WorldError> {
         self.transaction(|candidate| {
             if !candidate.people.contains_key(&target) {
                 return Err(WorldError::MissingPerson(target));
+            }
+            if let Some(organization) = against {
+                let served = candidate
+                    .institutions
+                    .organizations
+                    .get(&organization)
+                    .ok_or(WorldError::MissingOrganization(organization))?;
+                let member = candidate.people[&target].life == LifeState::Alive
+                    && served
+                        .members
+                        .iter()
+                        .any(|row| row.person == target && row.left.is_none());
+                if served.dissolved || !member {
+                    return Err(WorldError::InvalidLegalOrder);
+                }
             }
             let lifecycle_sequence = candidate.current_authority_sequence();
             if !candidate.has_current_operational_authority(
@@ -2638,10 +2686,25 @@ impl World {
             ) {
                 return Err(WorldError::InvalidLegalOrder);
             }
-            let order = candidate
-                .justice
-                .issue_order(issuer, target, action, jurisdiction, candidate.tick, expiry)
-                .map_err(|_| WorldError::InvalidLegalOrder)?;
+            let order = match against {
+                Some(organization) => candidate.justice.issue_seizure_against(
+                    issuer,
+                    organization,
+                    target,
+                    jurisdiction,
+                    candidate.tick,
+                    expiry,
+                ),
+                None => candidate.justice.issue_order(
+                    issuer,
+                    target,
+                    action,
+                    jurisdiction,
+                    candidate.tick,
+                    expiry,
+                ),
+            }
+            .map_err(|_| WorldError::InvalidLegalOrder)?;
             candidate
                 .cases
                 .order_authority_sequences

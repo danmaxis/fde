@@ -307,6 +307,11 @@ pub struct LegalOrder {
     pub executed_at: Option<Tick>,
     pub executor: Option<OrganizationId>,
     pub virtual_only: bool,
+    /// A seizure order against an organization: it reaches the
+    /// organization's accounts, not those of `target`, the member it was
+    /// served on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub against: Option<OrganizationId>,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExecutionConfirmation {
@@ -506,6 +511,7 @@ impl Justice {
                 o.id == 0
                     || o.jurisdiction.is_empty()
                     || o.virtual_only != (o.action == OrderAction::VirtualRestriction)
+                    || (o.against.is_some() && o.action != OrderAction::Seizure)
                     || o.expiry.is_some_and(|expiry| expiry < o.issued)
                     || o.executed != o.executed_at.is_some()
                     || o.executed != o.executor.is_some()
@@ -1234,11 +1240,32 @@ impl Justice {
             executed_at: None,
             executor: None,
             virtual_only: action == OrderAction::VirtualRestriction,
+            against: None,
         };
         self.orders.push(o.clone());
         self.next_order = next;
         self.history.push(format!("order_issued:{}", o.id));
         Ok(o)
+    }
+    /// Issue a seizure order against `organization`, served on `target`.
+    pub fn issue_seizure_against(
+        &mut self,
+        actor: OrganizationId,
+        organization: OrganizationId,
+        target: PersonId,
+        jurisdiction: &str,
+        t: Tick,
+        expiry: Option<Tick>,
+    ) -> Result<LegalOrder, String> {
+        let issued =
+            self.issue_order(actor, target, OrderAction::Seizure, jurisdiction, t, expiry)?;
+        let order = self
+            .orders
+            .iter_mut()
+            .find(|order| order.id == issued.id)
+            .ok_or("issued order missing")?;
+        order.against = Some(organization);
+        Ok(order.clone())
     }
     pub fn confirm_execution(
         &mut self,

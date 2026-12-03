@@ -2067,3 +2067,37 @@ and `crates/fde-server`. Not yet reviewed or merged.
   count, not by a shared history marker; a split or merge after a joining is covered
   only by the existing suites, not by a test written for it; no UI entry.
 - **Verification:** first run failed with "No space left on device" (target/ at 129G); after `cargo clean --profile dev`, `bash scripts/verify.sh` exit 0, 2915 passed, 0 failed, 17 ignored.
+
+## Arrears A6 (first half) — organizations as debtors: garnish and seize (2026-12-03)
+
+- **Plan:** arrears plan, slice A6. Dissolution as the last step is not built yet.
+- **RED (core):** `cargo test -p fde-core --test world_garnish` failed to compile (no
+  `World::issue_seizure_order_against`, no `LegalOrder.against`).
+- **GREEN (core):** 10 passed. A seizure order may name an organization (`against`),
+  served on a living member of it. Such an order reaches the organization's accounts
+  and not the member's; an order against a person, even a member, does not reach the
+  organization. Only seizure orders may name an organization. Garnish, seize and remit
+  work unchanged on top of it, and validation rechecks the order's reach.
+- **RED (runtime):** `cargo test -p fde-runtime --test regime_lending` failed to compile
+  (no `RecoveryProfile.employers`). On behaviour the new test first failed on its own
+  setup, not on the code: the market I declared as employer could fund its wages, so
+  it had no late wage debts. The test now moves the market's money to a resident at
+  its site at tick 0 and returns 5 credits at tick 28.
+- **GREEN (runtime):** 16 passed. A recovery profile may list employers of the table;
+  their late wage debts are then recovered for the workers, oldest first, under one
+  standing seizure order against the employer's organization, with the garnish and
+  seize steps. Steps against a person (prosecute, kill, exile) do not apply.
+- **Measured (regional world, seed 1517, population 8, 40 ticks, garnish all above 1
+  credit, 4 ticks late):** 5 credits taken in 5 takings; the market's wage debt ended
+  at 36 credits against 37 without recovery. Money taken for old wages is not there
+  for the next ones, which are deferred in turn: garnishing mostly changes which
+  wages are unpaid, not how much.
+- **Changed files:** `crates/fde-core/src/justice.rs`,
+  `crates/fde-core/src/world/cases.rs`, `crates/fde-core/src/world/obligations.rs`,
+  `crates/fde-core/tests/world_garnish.rs`, `crates/fde-runtime/src/regime.rs`,
+  `crates/fde-runtime/tests/regime_lending.rs`.
+- **Known gaps:** no dissolution; an organization with no living member cannot be
+  served and so cannot be reached; seizing an organization's stock is implemented but
+  has no test of its own; only wage debts of declared employers are covered, not an
+  organization's loans or supply debts.
+- **Verification:** `bash scripts/verify.sh` exit 0, 2922 passed, 0 failed, 17 ignored.

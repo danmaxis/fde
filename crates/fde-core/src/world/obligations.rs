@@ -744,7 +744,10 @@ impl World {
         self.justice.orders.iter().find(|candidate| {
             candidate.id == order
                 && candidate.action == OrderAction::Seizure
-                && AccountOwner::Person(candidate.target) == debtor
+                && match candidate.against {
+                    Some(organization) => AccountOwner::Organization(organization) == debtor,
+                    None => AccountOwner::Person(candidate.target) == debtor,
+                }
                 && candidate.issued <= tick
                 && candidate.expiry.is_none_or(|expiry| tick <= expiry)
         })

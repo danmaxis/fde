@@ -31,6 +31,8 @@ const DEBTOR: PersonId = PersonId(9);
 const OTHER: PersonId = PersonId(10);
 const LENDER_ORG: OrganizationId = OrganizationId(1);
 const COURT: OrganizationId = OrganizationId(7);
+const FIRM_ORG: OrganizationId = OrganizationId(8);
+const FIRM: AccountId = AccountId(4);
 
 fn q(n: i64) -> Quantity {
     Quantity::from_scaled(n).unwrap()
@@ -63,7 +65,12 @@ fn fixture() -> World {
     economy
         .initialize(CUSTODY, CREDITS, q(4_000), "seed")
         .unwrap();
-    let organizations = [LENDER_ORG, COURT].map(|id| {
+    // A firm holding 6 credits, with one member.
+    economy
+        .create_account(AccountOwner::Organization(FIRM_ORG), None)
+        .unwrap();
+    economy.initialize(FIRM, CREDITS, q(6_000), "seed").unwrap();
+    let mut organizations = [LENDER_ORG, COURT, FIRM_ORG].map(|id| {
         Organization::new(
             id,
             "organization",
@@ -71,6 +78,7 @@ fn fixture() -> World {
         )
         .unwrap()
     });
+    organizations[2].add_member(OTHER, Tick::ZERO).unwrap();
     let mut justice = Justice::new(LegalProfile::default()).unwrap();
     justice
         .register_authority(AuthorityGrant {
@@ -79,7 +87,13 @@ fn fixture() -> World {
             jurisdictions: vec!["district".into()],
         })
         .unwrap();
-    let people = [DEBTOR, OTHER].map(|id| (id, Individual::new(id, "person")));
+    let people = [DEBTOR, OTHER].map(|id| {
+        let mut person = Individual::new(id, "person");
+        if id == OTHER {
+            person.relations.membership = Some(FIRM_ORG);
+        }
+        (id, person)
+    });
     let mut w = World::new(
         Tick::ZERO,
         BTreeMap::from(people),
@@ -403,4 +417,145 @@ fn validation_rechecks_a_seizure() {
     rejects(&|s| receipt(s)["input"]["command"]["amount"] = json!(1_000));
     rejects(&|s| receipt(s)["outcome"]["amount"] = json!(1_000));
     rejects(&|s| receipt(s)["ledger_ids"] = json!([]));
+}
+
+/// The firm owes the person 5 credits of wages, due at tick 4.
+fn firm_owes(w: &mut World) -> ObligationId {
+    let terms = ObligationTerms {
+        kind: ObligationKind::Wage,
+        debtor: FIRM,
+        creditor: WALLET,
+        resource: CREDITS,
+        principal: q(5_000),
+        due_at: Tick::new(4),
+        interest: None,
+        index: None,
+        arrears: None,
+        cause: "wages".into(),
+    };
+    let input = command(
+        w,
+        "owe-firm",
+        ObligationCommand::Create {
+            by: AccountOwner::Organization(FIRM_ORG),
+            terms,
+        },
+    );
+    w.apply_obligation(input).unwrap().obligation
+}
+
+fn garnish_debt(
+    w: &mut World,
+    id: &str,
+    order: u64,
+    obligation: ObligationId,
+    protected: i64,
+) -> Result<ObligationReceipt, WorldError> {
+    let input = command(
+        w,
+        id,
+        ObligationCommand::Garnish {
+            executor: COURT,
+            order,
+            obligation,
+            amount: q(99_000),
+            protected: q(protected),
+        },
+    );
+    w.apply_obligation(input)
+}
+
+#[test]
+fn a_seizure_order_against_an_organization_lets_its_late_debt_be_garnished() {
+    let mut w = fixture();
+    let wages = firm_owes(&mut w);
+    let against_firm = w
+        .issue_seizure_order_against(COURT, FIRM_ORG, OTHER, "district", None)
+        .unwrap();
+    let issued = w
+        .justice()
+        .orders
+        .iter()
+        .find(|o| o.id == against_firm)
+        .unwrap();
+    assert_eq!(
+        (issued.action, issued.target, issued.against),
+        (OrderAction::Seizure, OTHER, Some(FIRM_ORG))
+    );
+    w.set_tick(Tick::new(7)).unwrap();
+    let receipt = garnish_debt(&mut w, "garnish-firm", against_firm, wages, 2_000).unwrap();
+    assert_eq!(
+        receipt.outcome,
+        ObligationOutcome::Paid {
+            principal: q(4_000),
+            interest: Quantity::ZERO
+        }
+    );
+    assert_eq!((held(&w, FIRM), held(&w, WALLET)), (2_000, 12_000));
+    w.validate().unwrap();
+    let decoded: World = serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap();
+    assert_eq!(decoded, w);
+}
+
+#[test]
+fn an_order_reaches_only_the_debtor_it_names() {
+    let mut w = fixture();
+    let wages = firm_owes(&mut w);
+    let against_person = order(&mut w, DEBTOR, OrderAction::Seizure, None);
+    let against_member = order(&mut w, OTHER, OrderAction::Seizure, None);
+    let against_firm = w
+        .issue_seizure_order_against(COURT, FIRM_ORG, OTHER, "district", None)
+        .unwrap();
+    w.set_tick(Tick::new(7)).unwrap();
+    // Neither an order against a person, nor one against the firm's own
+    // member, reaches the firm.
+    for (id, order) in [("a", against_person), ("b", against_member)] {
+        assert_eq!(
+            garnish_debt(&mut w, id, order, wages, 0),
+            Err(WorldError::InvalidLegalOrder)
+        );
+    }
+    // An order against the firm does not reach the person it was served on,
+    // nor anyone else.
+    assert_eq!(
+        garnish_debt(&mut w, "c", against_firm, ObligationId(1), 0),
+        Err(WorldError::InvalidLegalOrder)
+    );
+    assert_eq!((held(&w, FIRM), held(&w, WALLET)), (6_000, 8_000));
+    // It is served on a living member of the organization.
+    assert_eq!(
+        w.issue_seizure_order_against(COURT, FIRM_ORG, DEBTOR, "district", None),
+        Err(WorldError::InvalidLegalOrder)
+    );
+    assert!(matches!(
+        w.issue_seizure_order_against(COURT, OrganizationId(99), OTHER, "district", None),
+        Err(WorldError::MissingOrganization(_))
+    ));
+    assert_eq!(
+        w.issue_seizure_order_against(LENDER_ORG, FIRM_ORG, OTHER, "district", None),
+        Err(WorldError::InvalidLegalOrder)
+    );
+    w.validate().unwrap();
+}
+
+#[test]
+fn validation_rejects_a_garnishment_of_an_organization_under_an_order_against_a_person() {
+    let mut w = fixture();
+    let wages = firm_owes(&mut w);
+    let against_firm = w
+        .issue_seizure_order_against(COURT, FIRM_ORG, OTHER, "district", None)
+        .unwrap();
+    w.set_tick(Tick::new(7)).unwrap();
+    garnish_debt(&mut w, "garnish-firm", against_firm, wages, 0).unwrap();
+    let mut json = serde_json::to_value(&w).unwrap();
+    let orders = json["justice"]["orders"].as_array_mut().unwrap();
+    let forged = orders
+        .iter_mut()
+        .find(|o| o["against"] == FIRM_ORG.0)
+        .expect("the order names the firm");
+    forged.as_object_mut().unwrap().remove("against");
+    let rejected = serde_json::from_value::<World>(json)
+        .map_err(|_| ())
+        .and_then(|world| world.validate().map_err(|_| ()));
+    assert!(rejected.is_err());
 }
