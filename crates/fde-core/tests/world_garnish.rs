@@ -10,13 +10,14 @@ use std::collections::BTreeMap;
 
 use fde_core::{
     economy::{AccountId, AccountOwner, Economy},
-    institutions::{GovernancePolicy, Institutions, Organization},
+    institutions::{GovernancePolicy, Institutions, LifecycleMode, Organization},
     justice::{AuthorityGrant, Competency, Justice, LegalProfile, OrderAction},
     people::{ActionTemplateConfig, DecisionConfig, Individual},
     resources::{Catalogue, ResourceDefinition},
     world::{
-        ArrearsTerms, ObligationCommand, ObligationId, ObligationInput, ObligationKind,
-        ObligationOutcome, ObligationReceipt, ObligationStatus, ObligationTerms, World, WorldError,
+        ArrearsTerms, DissolutionWarrant, LifecycleRequest, ObligationCommand, ObligationId,
+        ObligationInput, ObligationKind, ObligationOutcome, ObligationReceipt, ObligationStatus,
+        ObligationTerms, World, WorldError,
     },
 };
 use fde_types::{OrganizationId, PersonId, Quantity, ResourceId, Tick};
@@ -33,6 +34,7 @@ const LENDER_ORG: OrganizationId = OrganizationId(1);
 const COURT: OrganizationId = OrganizationId(7);
 const FIRM_ORG: OrganizationId = OrganizationId(8);
 const FIRM: AccountId = AccountId(4);
+const RECEIVER: PersonId = PersonId(11);
 
 fn q(n: i64) -> Quantity {
     Quantity::from_scaled(n).unwrap()
@@ -79,6 +81,10 @@ fn fixture() -> World {
         .unwrap()
     });
     organizations[2].add_member(OTHER, Tick::ZERO).unwrap();
+    // The scenario marks the firm as dissolvable; the lender is not.
+    organizations[2].set_lifecycle_mode(LifecycleMode::Dynamic);
+    organizations[2].capacities = vec![("operating".into(), 1)];
+    organizations[0].add_member(RECEIVER, Tick::ZERO).unwrap();
     let mut justice = Justice::new(LegalProfile::default()).unwrap();
     justice
         .register_authority(AuthorityGrant {
@@ -87,11 +93,13 @@ fn fixture() -> World {
             jurisdictions: vec!["district".into()],
         })
         .unwrap();
-    let people = [DEBTOR, OTHER].map(|id| {
+    let people = [DEBTOR, OTHER, RECEIVER].map(|id| {
         let mut person = Individual::new(id, "person");
-        if id == OTHER {
-            person.relations.membership = Some(FIRM_ORG);
-        }
+        person.relations.membership = match id {
+            OTHER => Some(FIRM_ORG),
+            RECEIVER => Some(LENDER_ORG),
+            _ => None,
+        };
         (id, person)
     });
     let mut w = World::new(
@@ -558,4 +566,130 @@ fn validation_rejects_a_garnishment_of_an_organization_under_an_order_against_a_
         .map_err(|_| ())
         .and_then(|world| world.validate().map_err(|_| ()));
     assert!(rejected.is_err());
+}
+
+/// A dissolution of `source` into the lender's organization that `source`
+/// itself has not authorized: the named actor is no member of it.
+fn forced(w: &World, source: OrganizationId, order: Option<u64>) -> LifecycleRequest {
+    let mut request = LifecycleRequest::dissolve(source, LENDER_ORG, RECEIVER, w.tick());
+    request.source_authorization.actor = DEBTOR;
+    request.warrant = order.map(|order| DissolutionWarrant {
+        order,
+        executor: COURT,
+    });
+    request
+}
+
+#[test]
+fn a_court_s_dissolution_order_dissolves_a_dissolvable_organization_without_its_consent() {
+    let mut w = fixture();
+    firm_owes(&mut w);
+    // Without an order the firm's own consent is needed.
+    let unordered = forced(&w, FIRM_ORG, None);
+    assert!(w.dissolve_organization(unordered).is_err());
+    let order = w
+        .issue_dissolution_order(COURT, FIRM_ORG, OTHER, "district", None)
+        .unwrap();
+    let request = forced(&w, FIRM_ORG, Some(order));
+    w.dissolve_organization(request).unwrap();
+    assert!(w.institutions().organizations[&FIRM_ORG].dissolved);
+    // Its account, with what it holds and owes, passes to the successor.
+    assert_eq!(
+        w.economy().accounts[&FIRM].owner,
+        AccountOwner::Organization(LENDER_ORG)
+    );
+    assert_eq!(held(&w, FIRM), 6_000);
+    assert_eq!(w.obligations()[1].status, ObligationStatus::Open);
+    let entry = w.lifecycle_journal().last().unwrap();
+    assert_eq!(
+        entry
+            .warrant
+            .as_ref()
+            .map(|warrant| (warrant.order, warrant.executor)),
+        Some((order, COURT))
+    );
+    w.validate().unwrap();
+    let decoded: World = serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap();
+    assert_eq!(decoded, w);
+}
+
+#[test]
+fn a_dissolution_order_must_stand_against_that_organization_and_respect_its_mark() {
+    let mut w = fixture();
+    let seizure = w
+        .issue_seizure_order_against(COURT, FIRM_ORG, OTHER, "district", None)
+        .unwrap();
+    let against_lender = w
+        .issue_dissolution_order(COURT, LENDER_ORG, RECEIVER, "district", None)
+        .unwrap();
+    let against_firm = w
+        .issue_dissolution_order(COURT, FIRM_ORG, OTHER, "district", None)
+        .unwrap();
+    // A seizure order, or an order against someone else, dissolves nothing.
+    for order in [seizure, against_lender, 99] {
+        let request = forced(&w, FIRM_ORG, Some(order));
+        assert_eq!(
+            w.dissolve_organization(request),
+            Err(WorldError::InvalidLegalOrder)
+        );
+    }
+    // The executor needs the authority.
+    let mut request = forced(&w, FIRM_ORG, Some(against_firm));
+    request.warrant.as_mut().unwrap().executor = LENDER_ORG;
+    assert_eq!(
+        w.dissolve_organization(request),
+        Err(WorldError::InvalidLegalOrder)
+    );
+    // A warrant dissolves; it does not merge.
+    let mut request = forced(&w, FIRM_ORG, Some(against_firm));
+    request.dissolve = false;
+    assert!(w.merge_organizations(request).is_err());
+    // An organization the scenario did not mark as dissolvable stays.
+    let mut request = LifecycleRequest::dissolve(LENDER_ORG, FIRM_ORG, OTHER, w.tick());
+    request.source_authorization.actor = DEBTOR;
+    request.warrant = Some(DissolutionWarrant {
+        order: against_lender,
+        executor: COURT,
+    });
+    assert!(matches!(
+        w.dissolve_organization(request),
+        Err(WorldError::Institution(_))
+    ));
+    assert!(
+        w.institutions()
+            .organizations
+            .values()
+            .all(|o| !o.dissolved)
+    );
+    // Only orders of that kind name an organization this way.
+    assert!(matches!(
+        w.issue_dissolution_order(COURT, OrganizationId(99), OTHER, "district", None),
+        Err(WorldError::MissingOrganization(_))
+    ));
+    w.validate().unwrap();
+}
+
+#[test]
+fn validation_rejects_a_forced_dissolution_whose_order_does_not_stand() {
+    let mut w = fixture();
+    let seizure = w
+        .issue_seizure_order_against(COURT, FIRM_ORG, OTHER, "district", None)
+        .unwrap();
+    let order = w
+        .issue_dissolution_order(COURT, FIRM_ORG, OTHER, "district", None)
+        .unwrap();
+    let request = forced(&w, FIRM_ORG, Some(order));
+    w.dissolve_organization(request).unwrap();
+    let json = serde_json::to_value(&w).unwrap();
+    let forge = |change: &dyn Fn(&mut Value)| {
+        let mut forged = json.clone();
+        change(&mut forged["lifecycle_journal"][0]["warrant"]);
+        serde_json::from_value::<World>(forged)
+            .map_err(|_| ())
+            .and_then(|world| world.validate().map_err(|_| ()))
+    };
+    assert!(forge(&|_| {}).is_ok());
+    assert!(forge(&|warrant| warrant["order"] = json!(seizure)).is_err());
+    assert!(forge(&|warrant| warrant["executor"] = json!(LENDER_ORG.0)).is_err());
+    assert!(forge(&|warrant| warrant["order"] = json!(99)).is_err());
 }

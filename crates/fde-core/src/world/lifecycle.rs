@@ -63,6 +63,27 @@ pub struct LifecycleRequest {
     #[serde(default)]
     pub authority_successions: Vec<AuthorityScope>,
     pub dissolve: bool,
+    /// A court's dissolution order against `source`, carried out by
+    /// `executor`. It replaces `source_authorization`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warrant: Option<DissolutionWarrant>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DissolutionWarrant {
+    pub order: u64,
+    pub executor: OrganizationId,
+}
+
+/// The warrant a dissolution was carried out under, with the authority
+/// sequence it was checked at.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutedWarrant {
+    pub order: u64,
+    pub executor: OrganizationId,
+    pub authority_sequence: u64,
 }
 
 impl LifecycleRequest {
@@ -88,6 +109,7 @@ impl LifecycleRequest {
             successor_authorization: authorization(actor),
             authority_successions: Vec::new(),
             dissolve: false,
+            warrant: None,
         }
     }
     pub fn dissolve(
@@ -111,6 +133,9 @@ pub enum LifecycleOperation {
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
 pub struct LifecycleJournalEntry {
+    /// The court order a forced dissolution was carried out under.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warrant: Option<ExecutedWarrant>,
     pub sequence: u64,
     pub operation: LifecycleOperation,
     pub source: OrganizationId,
@@ -206,6 +231,10 @@ impl Serialize for LifecycleJournalEntry {
             rules_revision_after,
             explanation,
         );
+        // Present only for a court-ordered dissolution.
+        if self.warrant.is_some() {
+            fields!(warrant);
+        }
         state.end()
     }
 }
@@ -629,6 +658,17 @@ impl World {
             {
                 return Err(WorldError::InvalidLegalOrder);
             }
+            let warrant = match request.warrant {
+                Some(warrant) => {
+                    let authority_sequence = w.current_authority_sequence();
+                    let executed = ExecutedWarrant { order: warrant.order, executor: warrant.executor, authority_sequence };
+                    if operation != LifecycleOperation::Dissolve || !w.dissolution_warrant_stands(&executed, request.source, w.tick) {
+                        return Err(WorldError::InvalidLegalOrder);
+                    }
+                    Some(executed)
+                }
+                None => None,
+            };
             let source = w.institutions.organizations.get(&request.source).ok_or(WorldError::MissingOrganization(request.source))?.clone();
             let successor = w.institutions.organizations.get(&request.successor).ok_or(WorldError::MissingOrganization(request.successor))?.clone();
             if source.dissolved || successor.dissolved || source.lifecycle_mode != LifecycleMode::Dynamic {
@@ -640,9 +680,11 @@ impl World {
                 || actor_eligibility.support < w.lifecycle_policy.minimum_support as i32 {
                 return Err(WorldError::Institution("lifecycle actor must be alive, free and an active successor member".into()));
             }
-            let source_auth = w.institutions.organizations.get_mut(&request.source).unwrap().authorize(request.source_authorization.clone(), &eligibility).map_err(WorldError::Institution)?;
+            // A standing court order stands in for the source's own consent.
+            let source_allowed = warrant.is_some()
+                || w.institutions.organizations.get_mut(&request.source).unwrap().authorize(request.source_authorization.clone(), &eligibility).map_err(WorldError::Institution)?.allowed;
             let target_auth = w.institutions.organizations.get_mut(&request.successor).unwrap().authorize(request.successor_authorization.clone(), &eligibility).map_err(WorldError::Institution)?;
-            if !source_auth.allowed || !target_auth.allowed { return Err(WorldError::Institution("source and successor governance authorization required".into())); }
+            if !source_allowed || !target_auth.allowed { return Err(WorldError::Institution("source and successor governance authorization required".into())); }
             let mut available = BTreeMap::<ResourceId, Quantity>::new();
             for account in w.economy.accounts.values().filter(|a| a.owner == AccountOwner::Organization(request.source) || a.owner == AccountOwner::Organization(request.successor)) {
                 for (rid, balance) in &account.balances { let value = available.entry(*rid).or_insert(Quantity::ZERO); *value = value.checked_add(balance.available).ok_or(WorldError::Overflow)?; }
@@ -747,16 +789,52 @@ impl World {
             let rules_revision_before = w.rules_revision;
             w.rules_revision = w.rules_revision.checked_add(1).ok_or(WorldError::Overflow)?;
             let seq = u64::try_from(w.lifecycle_journal.len()).map_err(|_| WorldError::Overflow)?.checked_add(1).ok_or(WorldError::Overflow)?;
-            w.lifecycle_journal.push(LifecycleJournalEntry { sequence: seq, operation, source: request.source, successor: request.successor, tick: w.tick, ledger_boundary, old_owners: source_accounts, transferred_asset_ids, transferred_asset_labels, transferred_contract_labels, new_owner: AccountOwner::Organization(request.successor), moved_capacity, successor_capacity_before: Some(successor_capacity_before), office_remaps, authority_successions: request.authority_successions, max_issued_order_id, case_filing_lengths, justice_effect_length, existing_order_input_ids, existing_internal_group_ids, existing_legal_bindings, rules_revision_before, rules_revision_after: w.rules_revision, explanation: "Both organizations authorized; canonical resources and capacity checked from World state".into() });
+            w.lifecycle_journal.push(LifecycleJournalEntry { warrant, sequence: seq, operation, source: request.source, successor: request.successor, tick: w.tick, ledger_boundary, old_owners: source_accounts, transferred_asset_ids, transferred_asset_labels, transferred_contract_labels, new_owner: AccountOwner::Organization(request.successor), moved_capacity, successor_capacity_before: Some(successor_capacity_before), office_remaps, authority_successions: request.authority_successions, max_issued_order_id, case_filing_lengths, justice_effect_length, existing_order_input_ids, existing_internal_group_ids, existing_legal_bindings, rules_revision_before, rules_revision_after: w.rules_revision, explanation: "Both organizations authorized; canonical resources and capacity checked from World state".into() });
             w.interrupt_operations_after_transform(request.source, request.successor, seq);
             w.capture_rules_snapshot()?;
             Ok(())
         })
     }
 
+    /// The warrant names a dissolution order against `source` that stood at
+    /// `tick`, and an executor with the authority to carry it out.
+    fn dissolution_warrant_stands(
+        &self,
+        warrant: &ExecutedWarrant,
+        source: OrganizationId,
+        tick: Tick,
+    ) -> bool {
+        self.justice
+            .orders
+            .iter()
+            .find(|order| order.id == warrant.order)
+            .is_some_and(|order| {
+                order.action == crate::justice::OrderAction::Dissolution
+                    && order.against == Some(source)
+                    && order.issued <= tick
+                    && order.expiry.is_none_or(|expiry| tick <= expiry)
+                    && self.authority_sequence_matches_tick(warrant.authority_sequence, tick)
+                    && self.has_operational_authority_at(
+                        warrant.executor,
+                        Competency::ExecuteOrder,
+                        &order.jurisdiction,
+                        warrant.authority_sequence,
+                    )
+            })
+    }
+
     pub(super) fn validate_lifecycle(&self) -> Result<(), WorldError> {
         self.lifecycle_policy.validate()?;
         self.validate_authority_successions()?;
+        for entry in &self.lifecycle_journal {
+            if let Some(warrant) = &entry.warrant
+                && (entry.operation != LifecycleOperation::Dissolve
+                    || warrant.authority_sequence.checked_add(1) != Some(entry.sequence)
+                    || !self.dissolution_warrant_stands(warrant, entry.source, entry.tick))
+            {
+                return Err(WorldError::InvalidLegalOrder);
+            }
+        }
         if self
             .lifecycle_journal
             .windows(2)

@@ -1155,3 +1155,201 @@ fn an_employer_s_late_wages_are_garnished_under_an_order_against_the_organizatio
         Err(RuntimeError::InvalidConfig)
     ));
 }
+
+/// The last step for an organization: under a court's dissolution order its
+/// holdings pay the wages it owes, oldest first, the workers write off the
+/// rest, and the organization is dissolved into the declared successor.
+#[test]
+fn an_indebted_employer_is_liquidated_and_dissolved_under_a_court_order() {
+    let f = fixture();
+    let court = f.scenario.world.justice().authorities[0].organization;
+    let market_org = match f.scenario.world.economy().accounts[&f.market].owner {
+        AccountOwner::Organization(id) => id,
+        AccountOwner::Person(_) => panic!("the market is an organization"),
+    };
+    let judge = f.scenario.world.institutions().organizations[&court]
+        .members
+        .first()
+        .unwrap()
+        .person;
+    let go = |dissolvable: bool| {
+        let mut profile = civil(&f);
+        profile.employers = vec!["market".into()];
+        profile.steps[0].kind = RecoveryKind::Dissolve {
+            successor: court,
+            receiver: judge,
+        };
+        let mut scenario = firm(&f, vec![profile]);
+        if dissolvable {
+            // The scenario marks the market as dissolvable.
+            let mut world = serde_json::to_value(&scenario.world).unwrap();
+            let organizations = world["institutions"]["organizations"]
+                .as_object_mut()
+                .unwrap();
+            let market = organizations
+                .values_mut()
+                .find(|org| org["id"] == market_org.0)
+                .unwrap();
+            market["lifecycle_mode"] = json!("dynamic");
+            market["capacities"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(["operating", 1]));
+            scenario.world = serde_json::from_value(world).unwrap();
+        }
+        let mut runtime = Runtime::new(scenario).unwrap();
+        let economy = runtime.world().economy();
+        let site = economy.accounts[&f.market].location;
+        let wallet = economy
+            .accounts
+            .values()
+            .find(|account| {
+                account.location == site && matches!(account.owner, AccountOwner::Person(_))
+            })
+            .unwrap()
+            .id;
+        let all = economy.try_available(f.market, CREDITS).unwrap();
+        let drain = Command::new(
+            "drain",
+            &runtime,
+            CommandPayload::Transfer {
+                from: f.market,
+                to: wallet,
+                resource: CREDITS,
+                amount: all,
+            },
+        );
+        runtime.enqueue(drain).unwrap();
+        runtime.step_n(26).unwrap();
+        // 5 credits come back just before the step is reached.
+        let back = Command::new(
+            "back",
+            &runtime,
+            CommandPayload::Transfer {
+                from: wallet,
+                to: f.market,
+                resource: CREDITS,
+                amount: q(5_000),
+            },
+        );
+        runtime.enqueue(back).unwrap();
+        runtime.step_n(14).unwrap();
+        runtime
+    };
+    let dissolved_entries = |runtime: &Runtime| -> Vec<serde_json::Value> {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_recovery")
+            .flat_map(|event| {
+                event.inputs["dissolved"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+            })
+            .collect()
+    };
+    // A market the scenario did not mark stays, and nothing is taken from it
+    // under this step.
+    let fixed = go(false);
+    assert!(dissolved_entries(&fixed).is_empty());
+    assert!(!fixed.world().institutions().organizations[&market_org].dissolved);
+    assert!(
+        fixed
+            .events()
+            .iter()
+            .any(|event| event.kind == "regime_recovery"
+                && event.inputs["blocked"].as_u64().unwrap() > 0)
+    );
+    assert!(fixed.world().obligation_receipts().iter().all(|receipt| {
+        !matches!(
+            receipt.input.command,
+            ObligationCommand::Garnish { .. } | ObligationCommand::WriteOff { .. }
+        )
+    }));
+
+    let runtime = go(true);
+    let world = runtime.world();
+    let entries = dissolved_entries(&runtime);
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    let entry = &entries[0];
+    let field = |name: &str| entry[name].as_i64().unwrap();
+    assert!(world.institutions().organizations[&market_org].dissolved);
+    assert_eq!(
+        world.economy().accounts[&f.market].owner,
+        AccountOwner::Organization(court)
+    );
+    assert_eq!(entry["organization"], market_org.0);
+    assert_eq!(entry["successor"], court.0);
+    assert!(
+        field("collected") > 0 && field("written_off") > 0,
+        "{entry}"
+    );
+    let order = world
+        .justice()
+        .orders
+        .iter()
+        .find(|order| order.id == entry["order"].as_u64().unwrap())
+        .unwrap();
+    assert_eq!(
+        (order.action, order.against),
+        (OrderAction::Dissolution, Some(market_org))
+    );
+    let journal = world.lifecycle_journal().last().unwrap();
+    assert_eq!(journal.warrant.map(|warrant| warrant.order), Some(order.id));
+    // Every wage debt that existed at the dissolution is closed on the record.
+    let at = fde_types::Tick::new(entry["tick"].as_u64().unwrap());
+    let (mut paid, mut written) = (0, 0);
+    for debt in world.obligations() {
+        if debt.terms.kind == ObligationKind::Wage && debt.terms.due_at.get() <= at.get() + 8 {
+            let created_before = world
+                .obligation_receipts()
+                .iter()
+                .any(|receipt| receipt.obligation == debt.id && receipt.tick < at);
+            if created_before {
+                assert!(
+                    matches!(
+                        debt.status,
+                        ObligationStatus::Settled | ObligationStatus::WrittenOff
+                    ),
+                    "{:?}",
+                    debt.status
+                );
+            }
+        }
+    }
+    for receipt in world.obligation_receipts() {
+        if receipt.tick != at {
+            continue;
+        }
+        match (&receipt.input.command, receipt.outcome.clone()) {
+            (
+                ObligationCommand::Garnish { .. },
+                fde_core::world::ObligationOutcome::Paid {
+                    principal,
+                    interest,
+                },
+            ) => paid += principal.scaled() + interest.scaled(),
+            (
+                ObligationCommand::WriteOff { .. },
+                fde_core::world::ObligationOutcome::WrittenOff {
+                    principal,
+                    interest,
+                },
+            ) => written += principal.scaled() + interest.scaled(),
+            _ => {}
+        }
+    }
+    assert_eq!((paid, written), (field("collected"), field("written_off")));
+    // The successor keeps the market's scheduled production going.
+    assert!(
+        runtime
+            .events()
+            .iter()
+            .any(|event| event.kind == "production_completed" && event.tick > at),
+        "no production after the dissolution"
+    );
+    assert_eq!(total_credits(&runtime), total_credits(&fixed));
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+}

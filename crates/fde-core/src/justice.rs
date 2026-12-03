@@ -243,6 +243,9 @@ pub enum OrderAction {
     /// Expulsion: executing the order ends its target's membership of their
     /// organization. The person stays in the world, unfactioned.
     Exile,
+    /// A court's order to dissolve an organization. It names the
+    /// organization and stands in for that organization's own consent.
+    Dissolution,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -511,7 +514,9 @@ impl Justice {
                 o.id == 0
                     || o.jurisdiction.is_empty()
                     || o.virtual_only != (o.action == OrderAction::VirtualRestriction)
-                    || (o.against.is_some() && o.action != OrderAction::Seizure)
+                    || (o.against.is_some()
+                        && !matches!(o.action, OrderAction::Seizure | OrderAction::Dissolution))
+                    || (o.against.is_none() && o.action == OrderAction::Dissolution)
                     || o.expiry.is_some_and(|expiry| expiry < o.issued)
                     || o.executed != o.executed_at.is_some()
                     || o.executed != o.executor.is_some()
@@ -1247,18 +1252,23 @@ impl Justice {
         self.history.push(format!("order_issued:{}", o.id));
         Ok(o)
     }
-    /// Issue a seizure order against `organization`, served on `target`.
-    pub fn issue_seizure_against(
+    /// Issue a seizure or dissolution order against `organization`, served
+    /// on `target`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn issue_order_against(
         &mut self,
         actor: OrganizationId,
         organization: OrganizationId,
         target: PersonId,
+        action: OrderAction,
         jurisdiction: &str,
         t: Tick,
         expiry: Option<Tick>,
     ) -> Result<LegalOrder, String> {
-        let issued =
-            self.issue_order(actor, target, OrderAction::Seizure, jurisdiction, t, expiry)?;
+        if !matches!(action, OrderAction::Seizure | OrderAction::Dissolution) {
+            return Err("this order cannot name an organization".into());
+        }
+        let issued = self.issue_order(actor, target, action, jurisdiction, t, expiry)?;
         let order = self
             .orders
             .iter_mut()
@@ -1298,7 +1308,8 @@ impl Justice {
             | OrderAction::Seizure
             | OrderAction::Protection
             | OrderAction::Death
-            | OrderAction::Exile => {
+            | OrderAction::Exile
+            | OrderAction::Dissolution => {
                 let cap = capability.ok_or("physical custody capability confirmation required")?;
                 if cap.order_id != o.id
                     || cap.target != o.target

@@ -326,7 +326,8 @@ fn order_status_change(action: OrderAction) -> Option<LifeChange> {
         OrderAction::VirtualRestriction
         | OrderAction::Seizure
         | OrderAction::Protection
-        | OrderAction::Exile => None,
+        | OrderAction::Exile
+        | OrderAction::Dissolution => None,
     }
 }
 
@@ -2650,6 +2651,27 @@ impl World {
         )
     }
 
+    /// A court's order to dissolve `organization`, served on `served_on`, a
+    /// living member. It lets `dissolve_organization` proceed without the
+    /// organization's own authorization.
+    pub fn issue_dissolution_order(
+        &mut self,
+        issuer: OrganizationId,
+        organization: OrganizationId,
+        served_on: PersonId,
+        jurisdiction: &str,
+        expiry: Option<Tick>,
+    ) -> Result<u64, WorldError> {
+        self.issue_order_inner(
+            issuer,
+            served_on,
+            OrderAction::Dissolution,
+            jurisdiction,
+            expiry,
+            Some(organization),
+        )
+    }
+
     fn issue_order_inner(
         &mut self,
         issuer: OrganizationId,
@@ -2662,6 +2684,9 @@ impl World {
         self.transaction(|candidate| {
             if !candidate.people.contains_key(&target) {
                 return Err(WorldError::MissingPerson(target));
+            }
+            if action == OrderAction::Dissolution && against.is_none() {
+                return Err(WorldError::InvalidLegalOrder);
             }
             if let Some(organization) = against {
                 let served = candidate
@@ -2687,10 +2712,11 @@ impl World {
                 return Err(WorldError::InvalidLegalOrder);
             }
             let order = match against {
-                Some(organization) => candidate.justice.issue_seizure_against(
+                Some(organization) => candidate.justice.issue_order_against(
                     issuer,
                     organization,
                     target,
+                    action,
                     jurisdiction,
                     candidate.tick,
                     expiry,
@@ -2760,9 +2786,11 @@ impl World {
                 .find(|order| order.id == input.order_id)
                 .cloned()
                 .ok_or(WorldError::InvalidLegalOrder)?;
+            // A dissolution order is carried out by dissolving, not here.
             if order.target != input.target
                 || order.action != input.action
                 || order.issued > input.observed_at
+                || order.action == OrderAction::Dissolution
             {
                 return Err(WorldError::InvalidLegalOrder);
             }

@@ -86,7 +86,10 @@ pub use knowledge::{
 };
 use legal::StatusStore;
 pub use legal::{LifeChange, StatusObservation};
-pub use lifecycle::{LifecycleJournalEntry, LifecycleOperation, LifecyclePolicy, LifecycleRequest};
+pub use lifecycle::{
+    DissolutionWarrant, ExecutedWarrant, LifecycleJournalEntry, LifecycleOperation,
+    LifecyclePolicy, LifecycleRequest,
+};
 use logistics::LogisticsStore;
 pub use logistics::{
     LogisticsBootstrap, LogisticsCommand, LogisticsInput, LogisticsReceipt, RouteEvidence,

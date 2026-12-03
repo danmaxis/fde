@@ -2101,3 +2101,51 @@ and `crates/fde-server`. Not yet reviewed or merged.
   has no test of its own; only wage debts of declared employers are covered, not an
   organization's loans or supply debts.
 - **Verification:** `bash scripts/verify.sh` exit 0, 2922 passed, 0 failed, 17 ignored.
+
+## Arrears A6 (second half) — court-ordered dissolution (2026-12-03)
+
+- **Plan:** arrears plan, slice A6, as decided by the user on 2026-12-03: "Court-ordered,
+  respect the mark".
+- **RED (core):** `cargo test -p fde-core --test world_garnish` failed to compile (no
+  `DissolutionWarrant`, `LifecycleRequest.warrant`, `World::issue_dissolution_order`).
+  After the first implementation one test failed on behaviour: the world was not equal
+  to its own reload, because the lifecycle journal entry has a hand-written serializer
+  that did not write the warrant.
+- **GREEN (core):** 13 passed. A legal order of kind `dissolution` names an
+  organization and is served on a living member. `dissolve_organization` accepts a
+  warrant (that order and its executor) in place of the source's own authorization;
+  the successor still authorizes, and the source must still be marked dynamic and meet
+  the lifecycle policy. The journal entry records the warrant and the authority
+  sequence, and validation rechecks the order, its target and the executor's authority.
+  A dissolution order cannot be "executed" as a plain order, and a warrant cannot merge.
+- **RED (runtime):** `cargo test -p fde-runtime --test regime_lending` failed to compile
+  (no `RecoveryKind::Dissolve`). On behaviour the new test then failed twice:
+  1. every tick after the dissolution failed with `World(InvalidReference)`: the
+     market's production schedule still named the dissolved organization. This defect
+     was already there for any dissolution or merger of an organization with a
+     production schedule. Fixed in `lib.rs` (`run_production`): a schedule follows its
+     account to whoever it passed to.
+  2. my setup left the market nothing to collect (collected 0); the test now returns
+     5 credits to the market just before the step is reached.
+- **GREEN (runtime):** 17 passed. Recovery step `dissolve { successor, receiver }` for
+  an employer: a dissolution order is issued, what the organization holds pays its late
+  wage debts oldest first, the workers write off the rest, and the organization is
+  dissolved into the successor. All or nothing: where core refuses (an organization
+  not marked dynamic), the world is restored and the attempt is recorded as blocked.
+- **Measured (regional world, seed 1517, population 8, 40 ticks, market marked dynamic,
+  step 4 ticks late):** dissolved at tick 28 with 21 wage debts open: 2 credits
+  collected, 19 written off. The court took over the market's account and its food
+  production went on.
+- **Changed files:** `crates/fde-core/src/justice.rs`,
+  `crates/fde-core/src/world.rs`, `crates/fde-core/src/world/cases.rs`,
+  `crates/fde-core/src/world/lifecycle.rs`, `crates/fde-core/tests/world_garnish.rs`,
+  `crates/fde-runtime/src/lib.rs`, `crates/fde-runtime/src/regime.rs`,
+  `crates/fde-runtime/tests/regime_lending.rs`, the plan.
+- **Known gaps:** no shipped scenario marks an organization dynamic, so the step is
+  refused everywhere outside this test; the stock of the dissolved organization is not
+  sold, it passes to the successor with the account; wage debts not yet late are
+  written off too, not collected; a dead worker's debt blocks the whole step; the
+  employer entry keeps running under the successor, which becomes the next debtor;
+  other schedules (maintenance, contracts) naming a dissolved organization were not
+  checked.
+- **Verification:** `bash scripts/verify.sh` exit 0, 2929 passed, 0 failed, 17 ignored.

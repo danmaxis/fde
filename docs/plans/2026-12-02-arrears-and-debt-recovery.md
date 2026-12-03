@@ -179,12 +179,23 @@ creates or destroys money or goods.
 Where a table makes a step unlawful, using it is an offence that the justice system can
 prosecute, so a civil regime with a loan shark inside it is expressible.
 
+**Decided by the user on 2026-12-03:** core allows force without legal authority,
+recorded as an offence ("Allow, as an offence"). This overrides the "Authority" line
+under "Fixed whatever the regime": an act without a standing order from a competent
+organization is possible, conserves money and goods, and leaves an offence on the
+record naming who did what to whom.
+
 ### A6 — organizations as debtors
 
 The same ladder for an organization ends differently: after garnish and seizure of
 stock, the last step dissolves it. Its remaining holdings pay its creditors in order of
 due date, the rest of its debts are written off, and its accounts pass to the declared
 successor. The flexible employer of the circulation phase is the first test case.
+
+**Decided by the user on 2026-12-03:** dissolution is court-ordered: a court's
+dissolution order replaces the indebted organization's own consent, the receiving
+organization still consents, and only organizations a scenario marks as dissolvable can
+be dissolved ("Court-ordered, respect the mark").
 
 ### A7 — deterrence (decision scoring)
 

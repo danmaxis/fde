@@ -17,10 +17,10 @@ use fde_core::{
     people::LegalStatus,
     world::WorldConfirmation,
     world::{
-        ArrearsTerms, InterestRule, IssuerChannel, IssuerCommand, IssuerInput, ObligationCommand,
-        ObligationId, ObligationInput, ObligationKind, ObligationOutcome, ObligationStatus,
-        OfferCommand, OfferInput, WageAllowance, WageAllowanceInput, WageDeferral,
-        WageDeferralInput, World, WorldError,
+        ArrearsTerms, DissolutionWarrant, InterestRule, IssuerChannel, IssuerCommand, IssuerInput,
+        LifecycleRequest, ObligationCommand, ObligationId, ObligationInput, ObligationKind,
+        ObligationOutcome, ObligationStatus, OfferCommand, OfferInput, WageAllowance,
+        WageAllowanceInput, WageDeferral, WageDeferralInput, World, WorldError,
     },
 };
 use fde_types::{OrganizationId, PersonId, Quantity, ResourceId, Tick};
@@ -124,6 +124,16 @@ pub enum RecoveryKind {
     /// debtor with no organization is left alone. Money is still taken by
     /// the other steps.
     Exile,
+    /// For an organization only. Under a court's dissolution order what it
+    /// holds pays the wages it owes, oldest first, the workers write off the
+    /// rest, and the organization is dissolved into `successor`, with
+    /// `receiver`, a member of the successor, accepting it. All of it or
+    /// none: core refuses to dissolve an organization the scenario has not
+    /// marked as dissolvable.
+    Dissolve {
+        successor: OrganizationId,
+        receiver: PersonId,
+    },
 }
 
 impl RecoveryKind {
@@ -156,6 +166,13 @@ impl RecoveryProfile {
                             (1..=1_000_000).contains(&term_ticks)
                         }
                         RecoveryKind::Kill | RecoveryKind::Exile => true,
+                        RecoveryKind::Dissolve {
+                            successor,
+                            receiver,
+                        } => {
+                            organizations.contains_key(&successor)
+                                && world.people().contains_key(&receiver)
+                        }
                         RecoveryKind::Seize {
                             good,
                             buyer,
@@ -1172,6 +1189,158 @@ fn standing_order_against(
     }
 }
 
+struct Heir {
+    organization: OrganizationId,
+    successor: OrganizationId,
+    receiver: PersonId,
+}
+
+/// Pay the employer's wage debts from what it holds, oldest first, have the
+/// workers write off the rest, and dissolve its organization into the
+/// successor under a court's dissolution order. `None`, with the world as it
+/// was, when core refuses any part.
+fn liquidate_and_dissolve(
+    c: &mut Canonical,
+    tick: Tick,
+    employer: &Employer,
+    profile: &RecoveryProfile,
+    heir: &Heir,
+    input_id: &dyn Fn(&str) -> String,
+) -> Result<Option<Value>, RuntimeError> {
+    let snapshot = c.world.clone();
+    let organization = heir.organization;
+    let done = (|| -> Result<Option<Value>, RuntimeError> {
+        let Some(seizure) = standing_order_against(c, profile, organization)? else {
+            return Ok(None);
+        };
+        let served_on = c
+            .world
+            .justice()
+            .orders
+            .iter()
+            .find(|order| order.id == seizure)
+            .map(|order| order.target)
+            .ok_or(RuntimeError::InvalidSnapshot)?;
+        let order = match c.world.issue_dissolution_order(
+            profile.issuer,
+            organization,
+            served_on,
+            &profile.jurisdiction,
+            None,
+        ) {
+            Ok(order) => order,
+            Err(error) if is_fatal_scheduled(&error) => return Err(RuntimeError::World(error)),
+            Err(_) => return Ok(None),
+        };
+        let apply = |world: &mut World, what: &str, command: ObligationCommand| {
+            world.apply_obligation(ObligationInput {
+                input_id: input_id(what),
+                observed_at: tick,
+                source: SOURCE.into(),
+                proof: REGIME_RULE.into(),
+                command,
+            })
+        };
+        let refused = |error: WorldError| {
+            if is_fatal_scheduled(&error) {
+                Err(RuntimeError::World(error))
+            } else {
+                Ok(None)
+            }
+        };
+        let (mut collected, mut written_off, mut debts) = (Quantity::ZERO, Quantity::ZERO, 0u64);
+        for id in open_wage_debts(&c.world, employer.account, employer.resource) {
+            let owed = c.world.obligation_owed(id, tick)?;
+            let owed = add(owed.principal, owed.interest)?;
+            let has = held(&c.world, employer.account, employer.resource);
+            let late =
+                c.world.obligations().iter().any(|debt| {
+                    debt.id == id
+                        && tick.get()
+                            > debt.terms.due_at.get().saturating_add(
+                                debt.terms.arrears.map_or(0, |terms| terms.grace_ticks),
+                            )
+                });
+            let mut left = owed;
+            // Only a late debt can be taken by force; the rest is forgiven.
+            if late && has > Quantity::ZERO && owed > Quantity::ZERO {
+                let receipt = match apply(
+                    &mut c.world,
+                    &format!("liquidate:{}", id.0),
+                    ObligationCommand::Garnish {
+                        executor: profile.executor,
+                        order: seizure,
+                        obligation: id,
+                        amount: owed.min(has),
+                        protected: Quantity::ZERO,
+                    },
+                ) {
+                    Ok(receipt) => receipt,
+                    Err(error) => return refused(error),
+                };
+                if let ObligationOutcome::Paid {
+                    principal,
+                    interest,
+                } = receipt.outcome
+                {
+                    let paid = add(principal, interest)?;
+                    collected = add(collected, paid)?;
+                    left = owed.checked_sub(paid).ok_or(RuntimeError::Overflow)?;
+                }
+            }
+            if left > Quantity::ZERO {
+                let Some(by) = c
+                    .world
+                    .obligations()
+                    .iter()
+                    .find(|debt| debt.id == id)
+                    .and_then(|debt| c.world.economy().accounts.get(&debt.terms.creditor))
+                    .map(|account| account.owner)
+                else {
+                    return Ok(None);
+                };
+                match apply(
+                    &mut c.world,
+                    &format!("forgive:{}", id.0),
+                    ObligationCommand::WriteOff { by, obligation: id },
+                ) {
+                    Ok(_) => written_off = add(written_off, left)?,
+                    Err(error) => return refused(error),
+                }
+            }
+            debts += 1;
+        }
+        let mut request =
+            LifecycleRequest::dissolve(organization, heir.successor, heir.receiver, tick);
+        request.warrant = Some(DissolutionWarrant {
+            order,
+            executor: profile.executor,
+        });
+        match c.world.dissolve_organization(request) {
+            Ok(()) => {}
+            Err(error) => return refused(error),
+        }
+        Ok(Some(json!({
+            "organization": organization,
+            "successor": heir.successor,
+            "receiver": heir.receiver,
+            "order": order,
+            "debts": debts,
+            "collected": collected,
+            "written_off": written_off,
+            "tick": tick,
+        })))
+    })();
+    match done {
+        Ok(Some(entry)) => Ok(Some(entry)),
+        Ok(None) => {
+            c.world = snapshot;
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// Recover an employer's late wage debts for its workers, oldest first, with
 /// the profile's latest reached step that takes money or goods.
 fn recover_wages(
@@ -1199,6 +1368,7 @@ fn recover_wages(
     };
     let mut garnished = Vec::new();
     let mut seized = Vec::new();
+    let mut dissolved = Vec::new();
     let mut blocked = 0u64;
     for id in open_wage_debts(&c.world, employer.account, resource) {
         if garnished.len() + seized.len() >= MAX_REGIME_LOANS {
@@ -1217,11 +1387,29 @@ fn recover_wages(
                 && step.after_ticks <= late
                 && matches!(
                     step.kind,
-                    RecoveryKind::Garnish { .. } | RecoveryKind::Seize { .. }
+                    RecoveryKind::Garnish { .. }
+                        | RecoveryKind::Seize { .. }
+                        | RecoveryKind::Dissolve { .. }
                 )
         }) else {
             continue;
         };
+        if let RecoveryKind::Dissolve {
+            successor,
+            receiver,
+        } = step.kind
+        {
+            let heir = Heir {
+                organization,
+                successor,
+                receiver,
+            };
+            match liquidate_and_dissolve(c, tick, employer, profile, &heir, &input_id)? {
+                Some(entry) => dissolved.push(entry),
+                None => blocked += 1,
+            }
+            break;
+        }
         let Some(order) = standing_order_against(c, profile, organization)? else {
             blocked += 1;
             break;
@@ -1304,10 +1492,13 @@ fn recover_wages(
                     None => {}
                 }
             }
-            RecoveryKind::Prosecute { .. } | RecoveryKind::Kill | RecoveryKind::Exile => {}
+            RecoveryKind::Prosecute { .. }
+            | RecoveryKind::Kill
+            | RecoveryKind::Exile
+            | RecoveryKind::Dissolve { .. } => {}
         }
     }
-    if garnished.is_empty() && seized.is_empty() && blocked == 0 {
+    if garnished.is_empty() && seized.is_empty() && dissolved.is_empty() && blocked == 0 {
         return Ok(());
     }
     emit(
@@ -1325,6 +1516,7 @@ fn recover_wages(
                 "executor": profile.executor,
                 "garnished": garnished,
                 "seized": seized,
+                "dissolved": dissolved,
                 "blocked": blocked,
             }),
             effects: vec![],
@@ -1576,11 +1768,12 @@ fn recover(
             let late = tick
                 .get()
                 .saturating_sub(due_at.get().saturating_add(grace));
-            let Some(step) = profile
-                .steps
-                .iter()
-                .rfind(|step| late > 0 && step.after_ticks <= late && !step.kind.prosecutes())
-            else {
+            let Some(step) = profile.steps.iter().rfind(|step| {
+                late > 0
+                    && step.after_ticks <= late
+                    && !step.kind.prosecutes()
+                    && !matches!(step.kind, RecoveryKind::Dissolve { .. })
+            }) else {
                 continue;
             };
             let order = match standing_order(c, profile, person)? {
@@ -1595,7 +1788,9 @@ fn recover(
                     share_ppm,
                     protected,
                 } => (share_ppm, protected),
-                RecoveryKind::Prosecute { .. } | RecoveryKind::Exile => continue,
+                RecoveryKind::Prosecute { .. }
+                | RecoveryKind::Exile
+                | RecoveryKind::Dissolve { .. } => continue,
                 RecoveryKind::Kill => {
                     let target = Target {
                         person,

@@ -1922,13 +1922,31 @@ fn run_production(
     maintenance_causes: Vec<u64>,
 ) -> Result<(), RuntimeError> {
     let input_id = format!("schedule:{}:{}", schedule.id, tick.get());
+    // A schedule follows its account: once the organization it names is
+    // dissolved, whoever the account passed to runs it.
+    let by = match schedule.by {
+        AccountOwner::Organization(id)
+            if c.world
+                .institutions()
+                .organizations
+                .get(&id)
+                .is_some_and(|organization| organization.dissolved) =>
+        {
+            c.world
+                .economy()
+                .accounts
+                .get(&schedule.account)
+                .map_or(schedule.by, |account| account.owner)
+        }
+        by => by,
+    };
     let input = ProductionInput {
         input_id: input_id.clone(),
         observed_at: tick,
         source: "runtime.schedule.v1".into(),
         proof: format!("config.v{}", c.config.version),
         command: ProductionCommand::Produce {
-            by: schedule.by,
+            by,
             plan: ProductionPlan {
                 account: schedule.account,
                 recipe: schedule.recipe,
