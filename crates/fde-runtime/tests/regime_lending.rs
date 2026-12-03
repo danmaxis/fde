@@ -891,3 +891,89 @@ fn what_the_dead_cannot_cover_is_written_off() {
     let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
     assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
 }
+
+/// Exile: a late borrower who belongs to a faction is expelled from it under
+/// the court's order. They stay alive, unfactioned and still owing; a
+/// borrower with no faction has nothing to be expelled from.
+#[test]
+fn a_late_borrower_is_expelled_from_their_faction_and_still_owes() {
+    let f = fixture();
+    let mut shark = lender(&f, 1_000_000, 0);
+    let unrecovered = run(&f, vec![shark.clone()], 24).unwrap();
+    shark.recovery = Some("civil".into());
+    let mut profile = civil(&f);
+    profile.steps[0].kind = RecoveryKind::Exile;
+    let runtime = run_with(&f, vec![shark], vec![profile], 24).unwrap();
+    let world = runtime.world();
+    let exiled: Vec<_> = runtime
+        .events()
+        .iter()
+        .filter(|event| event.kind == "regime_recovery")
+        .flat_map(|event| {
+            event.inputs["exiled"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .collect();
+    assert!(!exiled.is_empty(), "nobody was expelled");
+    let membership = |runtime: &Runtime, person: u64| {
+        runtime
+            .world()
+            .people()
+            .iter()
+            .find(|(id, _)| id.0 == person)
+            .map(|(_, p)| (p.relations.membership, p.life == LifeState::Alive))
+            .unwrap()
+    };
+    for entry in &exiled {
+        let person = entry["debtor"].as_u64().unwrap();
+        assert!(entry["tick"].as_u64().unwrap() >= 16);
+        let (before, _) = membership(&unrecovered, person);
+        assert_eq!(
+            before.map(|org| org.0),
+            entry["organization"].as_u64(),
+            "expelled from the faction they belonged to"
+        );
+        assert_eq!(membership(&runtime, person), (None, true));
+        let order = world
+            .justice()
+            .orders
+            .iter()
+            .find(|order| order.id == entry["order"].as_u64().unwrap())
+            .unwrap();
+        assert_eq!((order.action, order.executed), (OrderAction::Exile, true));
+        let debt = world
+            .obligations()
+            .iter()
+            .find(|debt| debt.id.0 == entry["obligation"].as_u64().unwrap())
+            .unwrap();
+        assert_eq!(debt.status, ObligationStatus::Open);
+    }
+    // Only members were expelled, each once, and nobody else changed faction.
+    let mut people: Vec<_> = exiled
+        .iter()
+        .map(|entry| entry["debtor"].as_u64())
+        .collect();
+    people.sort();
+    people.dedup();
+    assert_eq!(people.len(), exiled.len());
+    for (id, person) in unrecovered.world().people() {
+        if !people.contains(&Some(id.0)) {
+            assert_eq!(
+                membership(&runtime, id.0).0,
+                person.relations.membership,
+                "person {}",
+                id.0
+            );
+        }
+    }
+    assert_eq!(
+        world.departure_receipts().len(),
+        exiled.len(),
+        "every expulsion is a recorded departure"
+    );
+    assert_eq!(total_credits(&runtime), total_credits(&unrecovered));
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+}

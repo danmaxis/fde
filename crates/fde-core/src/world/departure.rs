@@ -548,7 +548,7 @@ impl World {
         self.transaction(|world| world.record_departure_in(input))
     }
 
-    fn record_departure_in(
+    pub(super) fn record_departure_in(
         &mut self,
         input: DepartureInput,
     ) -> Result<DepartureReceipt, WorldError> {

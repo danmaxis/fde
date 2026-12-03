@@ -144,6 +144,15 @@ unexplained death observation. In both cases the remaining debt is first collect
 from what the person leaves at the site (seizure, as A3), and the rest is written off
 with the cause.
 
+**Exile, decided by the user on 2026-12-03:** "we could leave the individual to be
+released from its current faction. In a way he could join other afterwards or remain
+unfactioned". Exile is therefore not a new status: an executed exile order ends the
+person's membership of their current organization through the existing departure
+(offices go through succession or cover). The person stays in the world, so the debt
+stays owed and collectable; it is not written off. Death is built as first described.
+Joining another organization afterwards needs a plain "join" command that core does
+not have yet.
+
 ### A5b — harms outside civil law
 
 Further recovery steps, available only to profiles whose table declares them. Each is a

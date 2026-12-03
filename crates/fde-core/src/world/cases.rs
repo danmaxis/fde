@@ -323,7 +323,10 @@ fn order_status_change(action: OrderAction) -> Option<LifeChange> {
     match action {
         OrderAction::Custody => Some(LifeChange::Detained),
         OrderAction::Death => Some(LifeChange::Dead),
-        OrderAction::VirtualRestriction | OrderAction::Seizure | OrderAction::Protection => None,
+        OrderAction::VirtualRestriction
+        | OrderAction::Seizure
+        | OrderAction::Protection
+        | OrderAction::Exile => None,
     }
 }
 
@@ -2737,6 +2740,18 @@ impl World {
                     .sort_by(|a, b| a.input_id.cmp(&b.input_id));
                 return Ok(false);
             }
+            // Only a member can be expelled.
+            let expelled_from = if order.action == OrderAction::Exile {
+                Some(
+                    candidate
+                        .people
+                        .get(&order.target)
+                        .and_then(|person| person.relations.membership)
+                        .ok_or(WorldError::InvalidLegalOrder)?,
+                )
+            } else {
+                None
+            };
             let capability = CapabilityConfirmation::verified(
                 order.id,
                 order.target,
@@ -2764,6 +2779,21 @@ impl World {
                     source: input.source.clone(),
                     proof: input.proof.clone(),
                 })?;
+            }
+            if let Some(organization) = expelled_from {
+                candidate
+                    .record_departure_in(super::DepartureInput {
+                        input_id: format!("legal-order:{}", input.input_id),
+                        subject: order.target,
+                        organization,
+                        observed_at: candidate.tick,
+                        source: input.source.clone(),
+                        proof: input.proof.clone(),
+                    })
+                    .map_err(|error| match error {
+                        WorldError::Overflow => error,
+                        _ => WorldError::InvalidLegalOrder,
+                    })?;
             }
             candidate.cases.order_inputs.insert(
                 input.input_id.clone(),
@@ -3643,6 +3673,19 @@ impl World {
                 });
                 if !effect_matches {
                     return Err(WorldError::InvalidLegalOrder);
+                }
+                if input.action == OrderAction::Exile {
+                    let wanted = format!("legal-order:{id}");
+                    let departed = self.departure_receipts().iter().any(|receipt| {
+                        receipt.input.input_id == wanted
+                            && receipt.input.subject == input.target
+                            && receipt.input.observed_at == input.observed_at
+                            && receipt.input.source == input.source
+                            && receipt.input.proof == input.proof
+                    });
+                    if !departed {
+                        return Err(WorldError::InvalidLegalOrder);
+                    }
                 }
                 if let Some(change) = order_status_change(input.action) {
                     let status = self

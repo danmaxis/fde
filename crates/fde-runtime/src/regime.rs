@@ -114,11 +114,17 @@ pub enum RecoveryKind {
     /// executor carries out. What they held pays the debt as far as it goes
     /// and the creditor writes off the rest.
     Kill,
+    /// The debtor is expelled from the organization they belong to, under an
+    /// exile order. They stay in the world, unfactioned, and still owe. A
+    /// debtor with no organization is left alone. Money is still taken by
+    /// the other steps.
+    Exile,
 }
 
 impl RecoveryKind {
+    /// A step against the person that does not replace the taking of money.
     fn prosecutes(&self) -> bool {
-        matches!(self, Self::Prosecute { .. })
+        matches!(self, Self::Prosecute { .. } | Self::Exile)
     }
 }
 
@@ -144,7 +150,7 @@ impl RecoveryProfile {
                         RecoveryKind::Prosecute { term_ticks } => {
                             (1..=1_000_000).contains(&term_ticks)
                         }
-                        RecoveryKind::Kill => true,
+                        RecoveryKind::Kill | RecoveryKind::Exile => true,
                         RecoveryKind::Seize {
                             good,
                             buyer,
@@ -1345,7 +1351,7 @@ fn recover(
                     share_ppm,
                     protected,
                 } => (share_ppm, protected),
-                RecoveryKind::Prosecute { .. } => continue,
+                RecoveryKind::Prosecute { .. } | RecoveryKind::Exile => continue,
                 RecoveryKind::Kill => {
                     let target = Target {
                         person,
@@ -1444,10 +1450,13 @@ fn recover(
         &mut prosecuted,
         &mut blocked,
     )?;
+    let mut exiled = Vec::new();
+    exile(c, tick, profile, open, &mut exiled, &mut blocked)?;
     if garnished.is_empty()
         && seized.is_empty()
         && killed.is_empty()
         && prosecuted.is_empty()
+        && exiled.is_empty()
         && blocked == 0
     {
         return Ok(());
@@ -1468,6 +1477,7 @@ fn recover(
                 "seized": seized,
                 "prosecuted": prosecuted,
                 "killed": killed,
+                "exiled": exiled,
                 "blocked": blocked,
             }),
             effects: vec![],
@@ -1478,6 +1488,132 @@ fn recover(
             ),
         },
     )?;
+    Ok(())
+}
+
+/// Expel from their organization each debtor with a late loan whose exile
+/// step is reached.
+fn exile(
+    c: &mut Canonical,
+    tick: Tick,
+    profile: &RecoveryProfile,
+    open: &BTreeMap<AccountId, Vec<(ObligationId, Tick)>>,
+    acts: &mut Vec<Value>,
+    blocked: &mut u64,
+) -> Result<(), RuntimeError> {
+    let Some(after) = profile
+        .steps
+        .iter()
+        .rev()
+        .find(|step| matches!(step.kind, RecoveryKind::Exile))
+        .map(|step| step.after_ticks)
+    else {
+        return Ok(());
+    };
+    for (wallet, debts) in open {
+        let Some(AccountOwner::Person(person)) = c
+            .world
+            .economy()
+            .accounts
+            .get(wallet)
+            .map(|account| account.owner)
+        else {
+            continue;
+        };
+        // The first late debt that reached the step is the one named.
+        let reached = debts.iter().find(|(id, due_at)| {
+            c.world
+                .obligations()
+                .iter()
+                .find(|debt| debt.id == *id)
+                .is_some_and(|debt| {
+                    let grace = debt.terms.arrears.map_or(0, |terms| terms.grace_ticks);
+                    let late = tick
+                        .get()
+                        .saturating_sub(due_at.get().saturating_add(grace));
+                    late > 0
+                        && after <= late
+                        && matches!(
+                            debt.status,
+                            ObligationStatus::Open | ObligationStatus::Defaulted
+                        )
+                })
+        });
+        let Some((id, _)) = reached else {
+            continue;
+        };
+        let member = c.world.people().get(&person).and_then(|p| {
+            (p.life == fde_core::people::LifeState::Alive)
+                .then_some(p.relations.membership)
+                .flatten()
+        });
+        let Some(organization) = member else {
+            continue;
+        };
+        if acts.len() >= MAX_REGIME_LOANS {
+            break;
+        }
+        let pending = |world: &World| {
+            world
+                .justice()
+                .orders
+                .iter()
+                .rev()
+                .find(|order| {
+                    order.action == OrderAction::Exile
+                        && order.target == person
+                        && order.issuer == profile.issuer
+                        && order.jurisdiction == profile.jurisdiction
+                        && !order.executed
+                })
+                .map(|order| order.id)
+        };
+        let act = format!("exile:{}", id.0);
+        if pending(&c.world).is_none()
+            && !super::justice::apply_for_regime(
+                c,
+                &act,
+                &JusticeCommand::IssueOrder {
+                    issuer: profile.issuer,
+                    target: person,
+                    action: OrderAction::Exile,
+                    jurisdiction: profile.jurisdiction.clone(),
+                    expiry: None,
+                },
+                tick,
+            )?
+        {
+            *blocked += 1;
+            continue;
+        }
+        let Some(order_id) = pending(&c.world) else {
+            *blocked += 1;
+            continue;
+        };
+        if !super::justice::apply_for_regime(
+            c,
+            &act,
+            &JusticeCommand::ExecuteOrder {
+                order_id,
+                target: person,
+                action: OrderAction::Exile,
+                executor: profile.executor,
+                confirmation: WorldConfirmation::Confirmed,
+            },
+            tick,
+        )? {
+            *blocked += 1;
+            continue;
+        }
+        acts.push(json!({
+            "obligation": id.0,
+            "wallet": wallet,
+            "debtor": person,
+            "organization": organization,
+            "order": order_id,
+            "tick": tick,
+        }));
+    }
     Ok(())
 }
 

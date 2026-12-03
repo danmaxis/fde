@@ -1999,3 +1999,37 @@ and `crates/fde-server`. Not yet reviewed or merged.
   order; what the dead held beyond the debt stays in their account for ever; the
   effect of the deaths on work and the market was not measured.
 - **Verification:** `bash scripts/verify.sh` exit 0, 2899 passed, 0 failed, 17 ignored.
+
+## Arrears A5 (second half) — exile as expulsion from the faction (2026-12-03)
+
+- **Plan:** arrears plan, slice A5, as changed by the user on 2026-12-03: exile ends
+  the person's membership of their current faction; they may join another later or
+  stay unfactioned.
+- **RED (core):** `cargo test -p fde-core --test world_penalty_orders` failed to compile
+  (no `OrderAction::Exile`).
+- **GREEN (core):** 6 passed. A legal order of kind `exile`, executed and confirmed by
+  an organization with the competency, records the target's departure from the
+  organization they belong to, through the existing departure (succession and cover of
+  offices included), under the input id `legal-order:<execution input>`. Someone with
+  no organization cannot be expelled: the execution is refused and the order stays
+  unexecuted. Validation requires the departure record for every executed exile order.
+- **RED (runtime):** `cargo test -p fde-runtime --test regime_lending` failed to compile
+  (no `RecoveryKind::Exile`). Not seen failing on behaviour: the new test passed at the
+  first run after the implementation.
+- **GREEN (runtime):** 15 passed. Recovery step `exile`: the issuer issues the order and
+  the executor carries it out against a late debtor who belongs to an organization. It
+  runs beside the taking of money, like prosecution. The debt stays open.
+- **Measured (regional world, seed 1517, population 8, 24 ticks, step 4 ticks late):**
+  one expulsion at tick 16: person 3, the market's steward, from the market
+  cooperative, which is also the lender. The four other late borrowers have no
+  organization and were left alone.
+- **Changed files:** `crates/fde-core/src/justice.rs`,
+  `crates/fde-core/src/world/cases.rs`, `crates/fde-core/src/world/departure.rs`
+  (visibility of one function), `crates/fde-core/tests/world_penalty_orders.rs`,
+  `crates/fde-runtime/src/regime.rs`, `crates/fde-runtime/tests/regime_lending.rs`,
+  the plan.
+- **Known gaps:** no plain command for a person to join an organization, so nobody can
+  join another faction afterwards; core records the expulsion in the person's
+  desertion history, under that name; most residents are unfactioned, so the step
+  rarely has a subject; what the market does without its steward was not examined.
+- **Verification:** `bash scripts/verify.sh` exit 0, 2906 passed, 0 failed, 17 ignored.

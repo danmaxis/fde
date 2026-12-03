@@ -240,6 +240,9 @@ pub enum OrderAction {
     Protection,
     /// Death as a penalty: executing the order kills its target.
     Death,
+    /// Expulsion: executing the order ends its target's membership of their
+    /// organization. The person stays in the world, unfactioned.
+    Exile,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1267,7 +1270,8 @@ impl Justice {
             OrderAction::Custody
             | OrderAction::Seizure
             | OrderAction::Protection
-            | OrderAction::Death => {
+            | OrderAction::Death
+            | OrderAction::Exile => {
                 let cap = capability.ok_or("physical custody capability confirmation required")?;
                 if cap.order_id != o.id
                     || cap.target != o.target
