@@ -1,6 +1,16 @@
 # Arrears and debt recovery
 
-**Status:** proposed 2026-12-02. No code yet. Three decisions marked **(user)** are open.
+**Status:** decided 2026-12-03. No code yet.
+
+**User decisions, 2026-12-03:**
+
+1. Indexation is upward only: prices can raise a debt, never shrink it.
+2. Exile and death are built in this phase, and so are the other harmful consequences
+   of debt found outside civil law: "when cartels go for family members, life sentence,
+   slavery work to pay debts, etc".
+3. How arrears work "depends on type of contract. Borrowing money from banks have
+   different arrear mechanisms than loan sharks". The arrears terms therefore belong to
+   each debt, set by its creditor, not to one global rule.
 
 **Order:** on 2026-12-02 the user approved moving contract arrears onto the obligations
 ledger and adding a regime-declared recovery ladder for overdue debts, with two
@@ -52,7 +62,7 @@ Each is test-first, with the full verification before its commit.
 
 ### A1 — amount owed: indexation beside interest (core)
 
-**Proposed rule (user):** an obligation may declare `indexed: true` at creation. Core
+**Rule (decided):** an obligation may declare `indexed: true` at creation. Core
 gains a price level per site and resource, an integer percent set by the host as an
 ordered, audited input (the runtime sets it from the market multiplier it already
 keeps). The obligation records the level at creation. At any tick:
@@ -65,6 +75,32 @@ keeps). The obligation records the level at creation. At any tick:
 
 Without `indexed` a debt behaves as today. A site with no level set is "unknown", not
 100: an indexed debt cannot be created there.
+
+### A1b — arrears terms belong to the debt (core)
+
+Each obligation carries its own arrears terms, declared by the creditor when the debt is
+made and fixed for its life:
+
+- **grace:** ticks after the due tick before anything but interest happens;
+- **interest:** simple (as today) or compound, with its rate and period; a one-time late
+  fee; indexed or not (A1);
+- **acceleration:** whether one missed instalment makes the whole remaining loan due;
+- **collateral:** goods or an asset pledged at creation, which the creditor may take
+  first and without a court where the regime allows it;
+- **recovery profile:** which ladder the creditor uses, by id, from those the regime
+  table declares.
+
+The regime table declares the recovery profiles and, for each, who may use it and
+whether it is lawful. Two are enough to show the difference the user named:
+
+| | bank loan | loan shark |
+|---|---|---|
+| interest | simple, moderate, indexed | compound, high |
+| on a missed instalment | grace, late fee, then acceleration | no grace, the debt grows |
+| first recourse | collateral, then the lawful ladder through an order | private enforcement by the creditor's own organization |
+| lawful | yes | only where the table says so; elsewhere the lender itself can be prosecuted |
+
+Wage debts, tax debts and supply contracts get profiles the same way (A8).
 
 ### A2 — garnish (core command, runtime step)
 
@@ -88,7 +124,7 @@ through the existing case stages; a guilty finding allows a custody order for a
 declared term. A detained debtor's debt stays owed and garnishable; release ends the
 custody, not the debt.
 
-### A5 — exile and death (user)
+### A5 — exile and death
 
 Steps `exile` and `kill`, for tables that declare them. Both need new core state:
 exile is a legal status that removes the person from the site's work, trade and
@@ -96,6 +132,32 @@ residence; death as a penalty is an executed order linked to its case, unlike to
 unexplained death observation. In both cases the remaining debt is first collected
 from what the person leaves at the site (seizure, as A3), and the rest is written off
 with the cause.
+
+### A5b — harms outside civil law
+
+Further recovery steps, available only to profiles whose table declares them. Each is a
+recorded act by a named organization against a named person, for a named debt; none
+creates or destroys money or goods.
+
+- **Debt bondage:** the debtor is bound to work for the creditor. The work is real work
+  with real output; the wage is credited against the debt at a declared rate, which may
+  be set below the interest so the debt never ends. The person cannot leave the site or
+  choose other work while bound.
+- **Kin liability:** the debt, or a declared share, is extended to the debtor's
+  household or kin, who become debtors on the record. It also passes to them when the
+  debtor dies, flees or is exiled.
+- **Harm to kin:** a relative is taken hostage (detained by the creditor's
+  organization, not by a court), injured or killed to force payment. Injury lowers the
+  victim's capacity to work; it never reduces the debt.
+- **Life custody:** custody with no term, by court order or by the creditor.
+- **Violence against the debtor:** injury as a warning, before killing.
+- **Stripping:** everything the debtor holds is taken, with no protected balance, and
+  kept by the creditor instead of being auctioned.
+- **Flight:** not a step but a response. A debtor facing these steps may leave the
+  site; the debt stays open against them and, with kin liability, falls on who remains.
+
+Where a table makes a step unlawful, using it is an offence that the justice system can
+prosecute, so a civil regime with a loan shark inside it is expressible.
 
 ### A6 — organizations as debtors
 
@@ -112,9 +174,9 @@ severity the table declares for its next recovery step. Nobody chooses to defaul
 today, so deterrence acts through earning and spending, not through a "pay or not"
 choice.
 
-### A8 — contract arrears (user)
+### A8 — contract arrears by contract type
 
-**Proposed scope:** an active contract keeps its catch-up count, which works and is
+Supply contracts get their own arrears terms, like any other debt. An active contract keeps its catch-up count, which works and is
 mirrored in the replay. What changes is the end of a contract: when it is cancelled or
 fails with periods outstanding, each outstanding period becomes an obligation of the
 side that fell short (goods owed by the provider, pay owed by the customer), and the
@@ -130,6 +192,10 @@ person and one debtor organization pushed past due:
   recovered or written off on the record; nobody is exiled or killed.
 - **Harsh table** (garnish, then seize, then exile or kill): the debt is closed sooner
   and at least one debtor leaves or dies.
+- **Lender comparison:** in one world, the same sum borrowed from a bank profile and
+  from a loan-shark profile and then missed. The amounts owed diverge, the bank takes
+  its collateral through an order, the shark's organization binds the debtor to work or
+  reaches the kin, and under a civil table the shark's acts are recorded as offences.
 - In both: money and goods are conserved at every tick, every taking names its order
   and obligation, no step runs before its declared delay, and each run replays to its
   hash. The two tables differ in recovered amount, time to close and people lost.
@@ -138,5 +204,6 @@ person and one debtor organization pushed past due:
 
 ## Left out
 
-Inheritance and estates beyond what the debtor holds at the site; secured loans and
-collateral; compound interest; courts' fees; a UI for the ladder.
+Banks as institutions that take deposits (a lender here is any organization with money
+to lend); estates beyond what the debtor holds at the site and what kin liability
+covers; courts' fees; a UI for the ladder.
