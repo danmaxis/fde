@@ -13,13 +13,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use fde_core::{
     economy::{AccountId, AccountOwner},
+    justice::OrderAction,
     world::{
         ArrearsTerms, InterestRule, IssuerChannel, IssuerCommand, IssuerInput, ObligationCommand,
         ObligationId, ObligationInput, ObligationKind, ObligationOutcome, ObligationStatus,
         WageAllowance, WageAllowanceInput, WageDeferral, WageDeferralInput, World, WorldError,
     },
 };
-use fde_types::{PersonId, Quantity, ResourceId, Tick};
+use fde_types::{OrganizationId, PersonId, Quantity, ResourceId, Tick};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -53,6 +54,66 @@ pub struct RegimeConfig {
     /// Who lends to residents short of money. Sorted and unique by `id`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lenders: Vec<Lender>,
+    /// What may be done about a late debt. Sorted and unique by `id`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recovery: Vec<RecoveryProfile>,
+}
+
+pub const MAX_REGIME_RECOVERY_PROFILES: usize = 8;
+pub const MAX_REGIME_RECOVERY_STEPS: usize = 8;
+
+/// The steps a creditor that names this profile may have taken against a
+/// debtor, each once the debt is `after_ticks` past its due tick and grace.
+/// `issuer` issues the legal orders and `executor` carries them out, in
+/// `jurisdiction`; core checks that they hold the authority.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoveryProfile {
+    pub id: String,
+    pub issuer: OrganizationId,
+    pub executor: OrganizationId,
+    pub jurisdiction: String,
+    /// In ascending `after_ticks`.
+    pub steps: Vec<RecoveryStep>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoveryStep {
+    pub after_ticks: u64,
+    pub kind: RecoveryKind,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RecoveryKind {
+    /// Each period, `share_ppm` of what the debtor holds above `protected`
+    /// pays the debt, under a seizure order.
+    Garnish { share_ppm: u32, protected: Quantity },
+}
+
+impl RecoveryProfile {
+    fn is_valid(&self, world: &World) -> bool {
+        let organizations = &world.institutions().organizations;
+        valid_id(&self.id)
+            && organizations.contains_key(&self.issuer)
+            && organizations.contains_key(&self.executor)
+            && !self.jurisdiction.trim().is_empty()
+            && self.jurisdiction.len() <= 64
+            && (1..=MAX_REGIME_RECOVERY_STEPS).contains(&self.steps.len())
+            && self
+                .steps
+                .windows(2)
+                .all(|pair| pair[0].after_ticks < pair[1].after_ticks)
+            && self.steps.iter().all(|step| {
+                step.after_ticks <= MAX_REGIME_DUE_TICKS
+                    && match step.kind {
+                        RecoveryKind::Garnish { share_ppm, .. } => {
+                            (1..=1_000_000).contains(&share_ppm)
+                        }
+                    }
+            })
+    }
 }
 
 pub const MAX_REGIME_LENDERS: usize = 8;
@@ -82,6 +143,9 @@ pub struct Lender {
     pub index: Option<AccountId>,
     pub max_open: u32,
     pub reserve: Quantity,
+    /// The recovery profile used for its late loans, by id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<String>,
 }
 
 impl Lender {
@@ -576,7 +640,16 @@ impl RegimeConfig {
             })
             && self.lenders.len() <= MAX_REGIME_LENDERS
             && self.lenders.windows(2).all(|pair| pair[0].id < pair[1].id)
-            && self.lenders.iter().all(|lender| lender.is_valid(world))
+            && self.lenders.iter().all(|lender| {
+                lender.is_valid(world)
+                    && lender
+                        .recovery
+                        .as_ref()
+                        .is_none_or(|id| self.recovery.iter().any(|profile| profile.id == *id))
+            })
+            && self.recovery.len() <= MAX_REGIME_RECOVERY_PROFILES
+            && self.recovery.windows(2).all(|pair| pair[0].id < pair[1].id)
+            && self.recovery.iter().all(|profile| profile.is_valid(world))
     }
 }
 
@@ -963,6 +1036,169 @@ fn wallets(
     wallets
 }
 
+/// Apply the lender's recovery profile to its loans that are late enough:
+/// the step reached is the last one whose delay has passed.
+fn recover(
+    c: &mut Canonical,
+    tick: Tick,
+    lender: &Lender,
+    profile: &RecoveryProfile,
+    open: &BTreeMap<AccountId, Vec<(ObligationId, Tick)>>,
+) -> Result<(), RuntimeError> {
+    let resource = lender.resource;
+    let input_id = |what: &str| format!("regime:recovery:{}:{}:{what}", lender.id, tick.get());
+    let mut garnished = Vec::new();
+    let mut blocked = 0u64;
+    for (wallet, debts) in open {
+        let Some(AccountOwner::Person(person)) = c
+            .world
+            .economy()
+            .accounts
+            .get(wallet)
+            .map(|account| account.owner)
+        else {
+            continue;
+        };
+        for (id, due_at) in debts {
+            if garnished.len() >= MAX_REGIME_LOANS {
+                break;
+            }
+            let Some(debt) = c.world.obligations().iter().find(|debt| debt.id == *id) else {
+                continue;
+            };
+            if !matches!(
+                debt.status,
+                ObligationStatus::Open | ObligationStatus::Defaulted
+            ) {
+                continue;
+            }
+            let grace = debt.terms.arrears.map_or(0, |terms| terms.grace_ticks);
+            let late = tick
+                .get()
+                .saturating_sub(due_at.get().saturating_add(grace));
+            let Some(step) = profile
+                .steps
+                .iter()
+                .rfind(|step| late > 0 && step.after_ticks <= late)
+            else {
+                continue;
+            };
+            let RecoveryKind::Garnish {
+                share_ppm,
+                protected,
+            } = step.kind;
+            let has = held(&c.world, *wallet, resource);
+            let Some(free) = has.checked_sub(protected).filter(|q| *q > Quantity::ZERO) else {
+                continue;
+            };
+            let owed = c.world.obligation_owed(*id, tick)?;
+            let share = floored(
+                &c.world,
+                resource,
+                i128::from(free.scaled()) * i128::from(share_ppm) / 1_000_000,
+            )?;
+            let amount = add(owed.principal, owed.interest)?.min(share);
+            if amount <= Quantity::ZERO {
+                continue;
+            }
+            // One standing order per debtor.
+            let standing = c
+                .world
+                .justice()
+                .orders
+                .iter()
+                .find(|order| {
+                    order.action == OrderAction::Seizure
+                        && order.target == person
+                        && order.issuer == profile.issuer
+                        && order.jurisdiction == profile.jurisdiction
+                        && order.expiry.is_none()
+                })
+                .map(|order| order.id);
+            let order = match standing {
+                Some(order) => order,
+                None => match c.world.issue_legal_order(
+                    profile.issuer,
+                    person,
+                    OrderAction::Seizure,
+                    &profile.jurisdiction,
+                    None,
+                ) {
+                    Ok(order) => order,
+                    Err(error) if is_fatal_scheduled(&error) => {
+                        return Err(RuntimeError::World(error));
+                    }
+                    Err(_) => {
+                        blocked += 1;
+                        break;
+                    }
+                },
+            };
+            let receipt = c.world.apply_obligation(ObligationInput {
+                input_id: input_id(&format!("garnish:{}", id.0)),
+                observed_at: tick,
+                source: SOURCE.into(),
+                proof: REGIME_RULE.into(),
+                command: ObligationCommand::Garnish {
+                    executor: profile.executor,
+                    order,
+                    obligation: *id,
+                    amount,
+                    protected,
+                },
+            });
+            match receipt {
+                Ok(receipt) => {
+                    if let ObligationOutcome::Paid {
+                        principal,
+                        interest,
+                    } = receipt.outcome
+                    {
+                        garnished.push(json!({
+                            "obligation": id.0,
+                            "wallet": wallet,
+                            "debtor": person,
+                            "order": order,
+                            "held": has,
+                            "taken": add(principal, interest)?,
+                            "tick": tick,
+                        }));
+                    }
+                }
+                Err(error) if is_fatal_scheduled(&error) => return Err(RuntimeError::World(error)),
+                Err(_) => blocked += 1,
+            }
+        }
+    }
+    if garnished.is_empty() && blocked == 0 {
+        return Ok(());
+    }
+    emit(
+        c,
+        EventSpec {
+            kind: "regime_recovery",
+            actor: None,
+            causes: vec![],
+            rule: REGIME_RULE,
+            inputs: json!({
+                "lender": lender.id,
+                "profile": profile.id,
+                "issuer": profile.issuer,
+                "executor": profile.executor,
+                "garnished": garnished,
+                "blocked": blocked,
+            }),
+            effects: vec![],
+            reason: ReasonCode::Applied,
+            message: format!(
+                "Late loans of lender {} are recovered under profile {}",
+                lender.id, profile.id
+            ),
+        },
+    )?;
+    Ok(())
+}
+
 /// A lender's turn: borrowers repay due loans from what they hold above the
 /// threshold, then residents short of money borrow.
 fn run_lender(
@@ -1059,6 +1295,13 @@ fn run_lender(
                 }
             }
         }
+    }
+    if let Some(profile) = lender
+        .recovery
+        .as_ref()
+        .and_then(|id| config.recovery.iter().find(|profile| profile.id == *id))
+    {
+        recover(c, tick, lender, profile, &open)?;
     }
     let mut lent = Vec::new();
     for (person, wallet) in &residents {

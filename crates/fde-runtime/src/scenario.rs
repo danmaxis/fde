@@ -2213,6 +2213,7 @@ fn daily_life_regime(
         employers,
         tax: None,
         lenders: vec![],
+        recovery: vec![],
     })
 }
 

@@ -1867,3 +1867,33 @@ and `crates/fde-server`. Not yet reviewed or merged.
 - **Known gaps:** no scenario or UI declares a lender; the configuration editor does
   not list the new fields; no recovery steps yet, so an unpaid loan only grows.
 - **Verification:** the first run failed on two clippy errors in the new test file (a needless lifetime and `>= x + 1`), no test failures; after fixing them, `bash scripts/verify.sh` exit 0, 2877 passed, 0 failed, 17 ignored.
+
+## Arrears A2 (runtime half) — recovery profiles, garnish step (2026-12-03)
+
+- **Plan:** arrears plan, slices A1b (recovery profile named by the creditor) and A2.
+- **RED:** `cargo test -p fde-runtime --test regime_lending` failed to compile; with the
+  types and validation in place and no behaviour,
+  `a_late_loan_is_garnished_under_an_order_once_its_step_is_reached` failed with
+  "nothing was recovered".
+- **Two mistakes of mine in the test, corrected before GREEN:** it named the market
+  organization as issuer, which holds no legal authority, so core refused every order
+  (5 blocked, nothing taken); that case was kept as its own test. And it expected the
+  open debt to fall by exactly the sum taken, but a borrower whose loan is settled
+  borrows again (left 3,310, right 11,000); the test now checks the sums against core's
+  receipts and only the direction of the debt.
+- **GREEN:** 7 passed.
+- **What it does:** `RegimeConfig.recovery` (profiles, omitted when empty): issuer,
+  executor, jurisdiction and steps in ascending delay; `Lender.recovery` names one. In
+  the lender's turn, after voluntary repayments, each of its open loans whose delay
+  past the due tick and grace has reached a step is garnished: the issuer issues one
+  standing seizure order per debtor, and the executor takes the declared share of what
+  the debtor holds above the protected balance, through core's `Garnish`. One
+  `regime_recovery` event per lender turn, with what was taken and what core refused.
+- **Changed files:** `crates/fde-runtime/src/regime.rs`, `src/lib.rs` (exports),
+  `src/scenario.rs`, `tests/regime_lending.rs`, `tests/regime_phase.rs`,
+  `regime_tax.rs`, `circulation_trace.rs` (`recovery: vec![]`).
+- **Known gaps:** garnish is the only step; the executor is an organization, not yet a
+  named person (plan A9); only lenders name a profile, so wage and tax creditors cannot
+  use one; a regime revision is validated but the reconciliation of standing orders
+  with a revised table is untested; no scenario, editor entry or UI declares any of it.
+- **Verification:** `bash scripts/verify.sh` exit 0, 2880 passed, 0 failed, 17 ignored.

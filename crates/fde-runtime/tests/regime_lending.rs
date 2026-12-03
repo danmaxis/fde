@@ -4,11 +4,12 @@
 
 use fde_core::{
     economy::{AccountId, AccountOwner},
-    world::{ArrearsTerms, InterestRule, ObligationKind, ObligationStatus},
+    justice::OrderAction,
+    world::{ArrearsTerms, InterestRule, ObligationCommand, ObligationKind, ObligationStatus},
 };
 use fde_runtime::{
-    CausalEvent, Employer, LaboratoryKind, LaboratoryOptions, Lender, Measure, RegimeConfig,
-    Runtime, RuntimeError, Scenario,
+    CausalEvent, Employer, LaboratoryKind, LaboratoryOptions, Lender, Measure, RecoveryKind,
+    RecoveryProfile, RecoveryStep, RegimeConfig, Runtime, RuntimeError, Scenario,
 };
 use fde_types::{Quantity, ResourceId};
 use serde_json::json;
@@ -64,10 +65,20 @@ fn lender(f: &Fixture, below: i64, reserve: i64) -> Lender {
         index: None,
         max_open: 1,
         reserve: q(reserve),
+        recovery: None,
     }
 }
 
 fn run(f: &Fixture, lenders: Vec<Lender>, ticks: u32) -> Result<Runtime, RuntimeError> {
+    run_with(f, lenders, vec![], ticks)
+}
+
+fn run_with(
+    f: &Fixture,
+    lenders: Vec<Lender>,
+    recovery: Vec<RecoveryProfile>,
+    ticks: u32,
+) -> Result<Runtime, RuntimeError> {
     let mut scenario = f.scenario.clone();
     scenario.config.regime = Some(RegimeConfig {
         version: 1,
@@ -88,6 +99,7 @@ fn run(f: &Fixture, lenders: Vec<Lender>, ticks: u32) -> Result<Runtime, Runtime
         }],
         tax: None,
         lenders,
+        recovery,
     });
     let mut runtime = Runtime::new(scenario)?;
     if ticks > 0 {
@@ -266,5 +278,161 @@ fn an_unsound_lender_is_refused() {
     assert_eq!(
         save(&lending)["canonical"]["config"]["regime"]["lenders"][0]["id"],
         json!("market-loans")
+    );
+}
+
+/// The court garnishes half of what a debtor holds above half a credit, once
+/// a loan is 4 ticks late.
+fn civil(f: &Fixture) -> RecoveryProfile {
+    let court = f.scenario.world.justice().authorities[0].organization;
+    RecoveryProfile {
+        id: "civil".into(),
+        issuer: court,
+        executor: court,
+        jurisdiction: "district".into(),
+        steps: vec![RecoveryStep {
+            after_ticks: 4,
+            kind: RecoveryKind::Garnish {
+                share_ppm: 500_000,
+                protected: q(500),
+            },
+        }],
+    }
+}
+
+fn loan_debt(runtime: &Runtime) -> i64 {
+    let world = runtime.world();
+    world
+        .obligations()
+        .iter()
+        .filter(|debt| debt.terms.kind == ObligationKind::Loan)
+        .map(|debt| {
+            let owed = world.obligation_owed(debt.id, world.tick()).unwrap();
+            owed.principal.scaled() + owed.interest.scaled()
+        })
+        .sum()
+}
+
+#[test]
+fn a_late_loan_is_garnished_under_an_order_once_its_step_is_reached() {
+    let f = fixture();
+    let mut shark = lender(&f, 1_000_000, 0);
+    let unrecovered = run(&f, vec![shark.clone()], 24).unwrap();
+    shark.recovery = Some("civil".into());
+    let runtime = run_with(&f, vec![shark], vec![civil(&f)], 24).unwrap();
+    let world = runtime.world();
+    let recoveries: Vec<_> = runtime
+        .events()
+        .iter()
+        .filter(|event| event.kind == "regime_recovery")
+        .collect();
+    // Lent at tick 4, due at 12, the step is reached at 16.
+    assert!(!recoveries.is_empty(), "nothing was recovered");
+    let mut total = 0;
+    for event in &recoveries {
+        assert_eq!(event.inputs["lender"], "market-loans");
+        assert_eq!(event.inputs["profile"], "civil");
+        for taken in event.inputs["garnished"].as_array().unwrap() {
+            let field = |name: &str| taken[name].as_i64().unwrap();
+            assert!(field("tick") >= 16);
+            assert!(field("taken") > 0);
+            assert!(field("taken") <= (field("held") - 500) / 2);
+            total += field("taken");
+        }
+    }
+    assert!(total > 0, "{:?}", recoveries[0].inputs);
+    // Core receipted each taking under the court's order, for the same sums.
+    let mut receipted = 0;
+    for receipt in world.obligation_receipts() {
+        if let ObligationCommand::Garnish { executor, .. } = receipt.input.command {
+            assert_eq!(executor, civil(&f).executor);
+            if let fde_core::world::ObligationOutcome::Paid {
+                principal,
+                interest,
+            } = receipt.outcome
+            {
+                receipted += principal.scaled() + interest.scaled();
+            }
+        }
+    }
+    assert_eq!(receipted, total);
+    // A repaid borrower may borrow again, so only the direction is compared.
+    assert!(loan_debt(&runtime) < loan_debt(&unrecovered));
+    // One standing order per debtor, not one per turn.
+    let orders = &world.justice().orders;
+    assert!(!orders.is_empty());
+    assert!(
+        orders
+            .iter()
+            .all(|order| order.action == OrderAction::Seizure)
+    );
+    let debtors: std::collections::BTreeSet<_> = orders.iter().map(|order| order.target).collect();
+    assert_eq!(debtors.len(), orders.len());
+    assert_eq!(total_credits(&runtime), total_credits(&unrecovered));
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+}
+
+/// An organization without legal authority takes nothing: core refuses its
+/// orders and the attempt is reported.
+#[test]
+fn a_profile_without_authority_recovers_nothing() {
+    let f = fixture();
+    let AccountOwner::Organization(market) = f.scenario.world.economy().accounts[&f.market].owner
+    else {
+        panic!("the market account belongs to an organization")
+    };
+    let mut private = civil(&f);
+    private.issuer = market;
+    private.executor = market;
+    let mut shark = lender(&f, 1_000_000, 0);
+    shark.recovery = Some("civil".into());
+    let runtime = run_with(&f, vec![shark.clone()], vec![private], 24).unwrap();
+    shark.recovery = None;
+    assert_eq!(
+        loan_debt(&runtime),
+        loan_debt(&run(&f, vec![shark], 24).unwrap())
+    );
+    assert!(runtime.world().justice().orders.is_empty());
+    let blocked: u64 = runtime
+        .events()
+        .iter()
+        .filter(|event| event.kind == "regime_recovery")
+        .map(|event| event.inputs["blocked"].as_u64().unwrap())
+        .sum();
+    assert!(blocked > 0);
+}
+
+#[test]
+fn an_unsound_recovery_profile_is_refused() {
+    let f = fixture();
+    let refuse = |lenders: Vec<Lender>, profiles: Vec<RecoveryProfile>| {
+        assert!(matches!(
+            run_with(&f, lenders, profiles, 0),
+            Err(RuntimeError::InvalidConfig)
+        ));
+    };
+    let mut named = lender(&f, 1_000, 0);
+    named.recovery = Some("civil".into());
+    refuse(vec![named.clone()], vec![]);
+    let mut none = civil(&f);
+    none.steps.clear();
+    refuse(vec![named.clone()], vec![none]);
+    let mut nothing = civil(&f);
+    nothing.steps[0].kind = RecoveryKind::Garnish {
+        share_ppm: 0,
+        protected: q(500),
+    };
+    refuse(vec![named.clone()], vec![nothing]);
+    let mut nowhere = civil(&f);
+    nowhere.jurisdiction = String::new();
+    refuse(vec![named.clone()], vec![nowhere]);
+    refuse(vec![named], vec![civil(&f), civil(&f)]);
+    let save: serde_json::Value =
+        serde_json::from_str(&run(&f, vec![], 0).unwrap().save_json().unwrap()).unwrap();
+    assert!(
+        save["canonical"]["config"]["regime"]
+            .get("recovery")
+            .is_none()
     );
 }

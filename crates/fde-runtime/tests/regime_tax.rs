@@ -80,6 +80,7 @@ fn regime(employers: Vec<Employer>) -> RegimeConfig {
         employers,
         tax: None,
         lenders: vec![],
+        recovery: vec![],
     }
 }
 
