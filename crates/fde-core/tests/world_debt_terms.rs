@@ -1,6 +1,8 @@
-//! Indexed debts (arrears plan, slice A1): a debt may follow a price level
-//! published by an account both parties name. Prices raise what is owed and
-//! never shrink it; late interest runs on the indexed principal.
+//! Terms a debt carries for its own arrears (arrears plan, slices A1 and
+//! A1b). A debt may follow a price level published by an account both parties
+//! name: prices raise what is owed and never shrink it, and late interest
+//! runs on the indexed principal. It may also declare a grace period, a late
+//! fee and compound interest.
 
 use std::collections::BTreeMap;
 
@@ -11,9 +13,9 @@ use fde_core::{
     people::{ActionTemplateConfig, DecisionConfig, Individual},
     resources::{Catalogue, ResourceDefinition},
     world::{
-        InterestRule, ObligationCommand, ObligationId, ObligationInput, ObligationKind,
-        ObligationOutcome, ObligationReceipt, ObligationStatus, ObligationTerms, PriceLevelInput,
-        World, WorldError,
+        ArrearsTerms, InterestRule, ObligationCommand, ObligationId, ObligationInput,
+        ObligationKind, ObligationOutcome, ObligationReceipt, ObligationStatus, ObligationTerms,
+        PriceLevelInput, World, WorldError,
     },
 };
 use fde_types::{OrganizationId, PersonId, Quantity, ResourceId, Tick};
@@ -107,6 +109,7 @@ fn terms() -> ObligationTerms {
             period_ticks: 2,
         }),
         index: Some(MARKET),
+        arrears: None,
         cause: "unpaid work".into(),
     }
 }
@@ -329,4 +332,126 @@ fn a_plain_debt_is_stored_exactly_as_before() {
     assert!(journal["obligations"][0].get("index_base").is_none());
     assert!(journal["obligations"][0]["terms"].get("index").is_none());
     assert_eq!(owed(&w, 6), (10_000, 500));
+}
+
+/// The same debt, not indexed, 10 % per 2 ticks late, on the given terms.
+fn plain(arrears: ArrearsTerms) -> World {
+    let mut w = fixture();
+    let mut terms = terms();
+    terms.index = None;
+    terms.interest = Some(InterestRule {
+        rate_ppm: 100_000,
+        period_ticks: 2,
+    });
+    terms.arrears = Some(arrears);
+    create(&mut w, terms).unwrap();
+    w
+}
+
+fn arrears(grace_ticks: u64, late_fee: i64, compound: bool) -> ArrearsTerms {
+    ArrearsTerms {
+        grace_ticks,
+        late_fee: q(late_fee),
+        compound,
+    }
+}
+
+#[test]
+fn compound_interest_is_charged_on_what_is_owed_with_its_interest() {
+    let w = plain(arrears(0, 0, true));
+    assert_eq!(owed(&w, 5), (10_000, 0));
+    assert_eq!(owed(&w, 6), (10_000, 1_000));
+    assert_eq!(owed(&w, 8), (10_000, 2_100));
+    assert_eq!(owed(&w, 10), (10_000, 3_310));
+    // The same debt at simple interest.
+    assert_eq!(owed(&plain(arrears(0, 0, false)), 10), (10_000, 3_000));
+}
+
+#[test]
+fn compound_interest_is_the_same_however_often_the_debt_is_touched() {
+    let mut w = plain(arrears(0, 0, true));
+    at(&mut w, 8);
+    // Paying part of the interest leaves the rest to compound.
+    pay(&mut w, "pay-1", 100);
+    assert_eq!(owed(&w, 8), (10_000, 2_000));
+    assert_eq!(owed(&w, 10), (10_000, 3_200));
+    w.validate().unwrap();
+}
+
+#[test]
+fn a_late_fee_is_charged_once_when_the_grace_ends() {
+    let w = plain(arrears(3, 700, false));
+    // Due at tick 4, grace through tick 7.
+    assert_eq!(
+        owed(&w, 7),
+        (10_000, 1_000),
+        "interest runs from the due tick"
+    );
+    assert_eq!(owed(&w, 8), (10_000, 2_700));
+    assert_eq!(owed(&w, 12), (10_000, 4_700), "charged once");
+    // With compounding the fee is part of what is owed from then on.
+    let w = plain(arrears(3, 700, true));
+    assert_eq!(owed(&w, 6), (10_000, 1_000));
+    // Period ending at tick 8: the fee was charged first.
+    assert_eq!(owed(&w, 8), (10_000, 1_000 + 700 + 1_170));
+}
+
+#[test]
+fn a_paid_late_fee_does_not_return() {
+    let mut w = plain(arrears(0, 700, false));
+    at(&mut w, 5);
+    assert_eq!(owed(&w, 5), (10_000, 700));
+    let receipt = pay(&mut w, "pay-1", 700);
+    assert_eq!(
+        receipt.outcome,
+        ObligationOutcome::Paid {
+            principal: Quantity::ZERO,
+            interest: q(700)
+        }
+    );
+    assert_eq!(owed(&w, 5), (10_000, 0));
+    assert_eq!(owed(&w, 6), (10_000, 1_000));
+    w.validate().unwrap();
+    rejects(&w, |s| {
+        s["obligation_journal"]["obligations"][0]["fee_charged"] = json!(false)
+    });
+}
+
+#[test]
+fn default_can_be_declared_only_after_the_grace() {
+    let mut w = plain(arrears(3, 0, false));
+    let default = |w: &mut World, id: &str| {
+        let input = command(
+            w,
+            id,
+            ObligationCommand::Default {
+                by: AccountOwner::Person(WORKER),
+                obligation: ObligationId(1),
+            },
+        );
+        w.apply_obligation(input)
+    };
+    at(&mut w, 7);
+    assert_eq!(default(&mut w, "late-1"), Err(WorldError::InvalidReference));
+    at(&mut w, 8);
+    assert_eq!(
+        default(&mut w, "late-2").unwrap().outcome,
+        ObligationOutcome::Defaulted
+    );
+}
+
+#[test]
+fn unsound_arrears_terms_are_refused_and_plain_ones_are_not_stored() {
+    let mut w = fixture();
+    // Compounding needs an interest rule.
+    let mut bad = terms();
+    bad.index = None;
+    bad.interest = None;
+    bad.arrears = Some(arrears(0, 0, true));
+    assert_eq!(create(&mut w, bad), Err(WorldError::InvalidBinding));
+    let w = plain(arrears(0, 0, true));
+    let json = serde_json::to_value(&w).unwrap();
+    let record = &json["obligation_journal"]["obligations"][0];
+    assert_eq!(record["terms"]["arrears"], json!({"compound": true}));
+    assert!(record.get("fee_charged").is_none());
 }

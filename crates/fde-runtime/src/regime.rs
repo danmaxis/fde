@@ -1323,6 +1323,7 @@ fn run_office(
                             ),
                             interest: rule.interest,
                             index: None,
+                            arrears: None,
                             cause: "tax on wages".into(),
                         },
                     },

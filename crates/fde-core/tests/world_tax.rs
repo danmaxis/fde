@@ -103,6 +103,7 @@ fn tax() -> ObligationTerms {
             period_ticks: 2,
         }),
         index: None,
+        arrears: None,
         cause: "levy on wages".into(),
     }
 }

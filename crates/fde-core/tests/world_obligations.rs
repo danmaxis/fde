@@ -100,6 +100,7 @@ fn wage_terms() -> ObligationTerms {
             period_ticks: 2,
         }),
         index: None,
+        arrears: None,
         cause: "unpaid work".into(),
     }
 }

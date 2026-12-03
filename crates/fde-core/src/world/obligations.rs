@@ -65,7 +65,39 @@ pub struct ObligationTerms {
     /// what is owed and never shrink it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub index: Option<AccountId>,
+    /// What being late costs beyond the interest rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrears: Option<ArrearsTerms>,
     pub cause: String,
+}
+
+/// A debt's own terms for being late, fixed when it is made.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArrearsTerms {
+    /// Ticks after the due tick before the late fee is charged and default
+    /// can be declared. Interest runs from the due tick regardless.
+    #[serde(default, skip_serializing_if = "is_zero_ticks")]
+    pub grace_ticks: u64,
+    /// Added once to the interest owed when the grace ends.
+    #[serde(default, skip_serializing_if = "is_zero_quantity")]
+    pub late_fee: Quantity,
+    /// Each period's interest is charged on the principal and the interest
+    /// and fee already owed, not on the principal alone.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub compound: bool,
+}
+
+fn is_zero_ticks(value: &u64) -> bool {
+    *value == 0
+}
+
+fn is_zero_quantity(value: &Quantity) -> bool {
+    *value == Quantity::ZERO
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// The highest price level an account may publish, in percent.
@@ -128,6 +160,9 @@ pub struct Obligation {
     /// The level in force when an indexed debt was created.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub index_base: Option<u32>,
+    /// The late fee has been added to `interest_outstanding`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fee_charged: bool,
 }
 
 /// What is owed at a tick, including interest not yet added to the record
@@ -398,7 +433,20 @@ fn indexed(principal: Quantity, factor: (i128, i128), step: i128) -> Result<i128
         * step)
 }
 
-/// Adds the interest of every whole period elapsed up to `tick`. Each period
+/// Interest and fees stop growing here, far below what a quantity can hold.
+const MAX_INTEREST: i128 = (i64::MAX / 4) as i128;
+
+fn add_interest(record: &mut Obligation, added: i128, step: i128) -> Result<(), WorldError> {
+    let total = i128::from(record.interest_outstanding.scaled())
+        .checked_add(added)
+        .ok_or(WorldError::Overflow)?
+        .min(MAX_INTEREST / step * step);
+    record.interest_outstanding = quantity(total)?;
+    Ok(())
+}
+
+/// Adds the late fee once the grace has ended and the interest of every
+/// whole period elapsed up to `tick`, in the order they fall due. Each period
 /// of an indexed debt is charged at the level in force when it ended.
 fn accrue(
     record: &mut Obligation,
@@ -406,62 +454,68 @@ fn accrue(
     step: i128,
     levels: &[PriceLevelRecord],
 ) -> Result<(), WorldError> {
-    let Some(rule) = record.terms.interest else {
-        return Ok(());
-    };
     if record.status.closed() {
         return Ok(());
     }
+    let arrears = record.terms.arrears.unwrap_or_default();
     let due = record.terms.due_at.get();
-    let late = tick.get().saturating_sub(due);
-    let periods = late / rule.period_ticks;
-    if periods <= record.periods_accrued {
-        return Ok(());
+    let grace_ends = due.saturating_add(arrears.grace_ticks);
+    let charge_fee = |record: &mut Obligation| {
+        if record.fee_charged || arrears.late_fee == Quantity::ZERO {
+            return Ok(());
+        }
+        record.fee_charged = true;
+        add_interest(record, i128::from(arrears.late_fee.scaled()), step)
+    };
+    if let Some(rule) = record.terms.interest {
+        let periods = tick.get().saturating_sub(due) / rule.period_ticks;
+        let mut next = record.periods_accrued + 1;
+        while next <= periods {
+            let ends = next
+                .checked_mul(rule.period_ticks)
+                .and_then(|ticks| ticks.checked_add(due))
+                .ok_or(WorldError::Overflow)?;
+            if ends > grace_ends {
+                charge_fee(record)?;
+            }
+            // The periods up to the next published level share this one;
+            // compound interest is charged one period at a time.
+            let last = match record.terms.index {
+                _ if arrears.compound => next,
+                Some(account) => levels
+                    .iter()
+                    .find(|level| {
+                        level.tick.get() >= ends
+                            && level.input.account == account
+                            && level.input.resource == record.terms.resource
+                    })
+                    .map_or(periods, |level| {
+                        ((level.tick.get() - due) / rule.period_ticks).min(periods)
+                    }),
+                None => periods,
+            };
+            let level = factor(record, levels, Tick::new(ends));
+            let mut base = indexed(record.principal_outstanding, level, step)?;
+            if arrears.compound {
+                base += i128::from(record.interest_outstanding.scaled());
+            }
+            let per_period = base
+                .checked_mul(i128::from(rule.rate_ppm))
+                .ok_or(WorldError::Overflow)?
+                / PPM
+                / step
+                * step;
+            let added = per_period
+                .checked_mul(i128::from(last - next + 1))
+                .ok_or(WorldError::Overflow)?;
+            add_interest(record, added, step)?;
+            next = last + 1;
+        }
+        record.periods_accrued = record.periods_accrued.max(periods);
     }
-    let mut added = 0i128;
-    let mut next = record.periods_accrued + 1;
-    while next <= periods {
-        let ends = next
-            .checked_mul(rule.period_ticks)
-            .and_then(|ticks| ticks.checked_add(due))
-            .map(Tick::new)
-            .ok_or(WorldError::Overflow)?;
-        // The periods up to the next published level share this one.
-        let last = match record.terms.index {
-            Some(account) => levels
-                .iter()
-                .find(|level| {
-                    level.tick >= ends
-                        && level.input.account == account
-                        && level.input.resource == record.terms.resource
-                })
-                .map_or(periods, |level| {
-                    ((level.tick.get() - due) / rule.period_ticks).min(periods)
-                }),
-            None => periods,
-        };
-        let per_period = indexed(
-            record.principal_outstanding,
-            factor(record, levels, ends),
-            step,
-        )?
-        .checked_mul(i128::from(rule.rate_ppm))
-        .ok_or(WorldError::Overflow)?
-            / PPM
-            / step
-            * step;
-        added = per_period
-            .checked_mul(i128::from(last - next + 1))
-            .and_then(|interest| interest.checked_add(added))
-            .ok_or(WorldError::Overflow)?;
-        next = last + 1;
+    if tick.get() > grace_ends {
+        charge_fee(record)?;
     }
-    record.interest_outstanding = quantity(
-        i128::from(record.interest_outstanding.scaled())
-            .checked_add(added)
-            .ok_or(WorldError::Overflow)?,
-    )?;
-    record.periods_accrued = periods;
     Ok(())
 }
 
@@ -519,8 +573,10 @@ fn transition(
             })
         }
         ObligationCommand::Default { .. } => {
+            let grace = record.terms.arrears.map_or(0, |terms| terms.grace_ticks);
             ensure(
-                record.status == ObligationStatus::Open && tick > record.terms.due_at,
+                record.status == ObligationStatus::Open
+                    && tick.get() > record.terms.due_at.get().saturating_add(grace),
                 WorldError::InvalidReference,
             )?;
             record.status = ObligationStatus::Defaulted;
@@ -555,6 +611,22 @@ fn input_shape_ok(input: &ObligationInput) -> bool {
 
 fn interest_ok(rule: Option<InterestRule>) -> bool {
     rule.is_none_or(|rule| (1..=1_000_000).contains(&rule.rate_ppm) && rule.period_ticks > 0)
+}
+
+impl World {
+    /// The debt's own arrears terms are sound: a fee the resource can
+    /// express, and compounding only of an interest rule.
+    fn arrears_ok(&self, terms: &ObligationTerms) -> bool {
+        terms.arrears.is_none_or(|arrears| {
+            (!arrears.compound || terms.interest.is_some())
+                && (arrears.late_fee == Quantity::ZERO
+                    || self
+                        .economy
+                        .catalogue
+                        .validate_transfer(terms.resource, arrears.late_fee)
+                        .is_ok())
+        })
+    }
 }
 
 fn deferral_shape_ok(input: &WageDeferralInput) -> bool {
@@ -612,6 +684,7 @@ impl DeferredWage {
                 .ok_or(WorldError::Overflow)?,
             interest: self.deferral.interest,
             index: None,
+            arrears: None,
             cause: DEFERRED_WAGE_CAUSE.into(),
         })
     }
@@ -683,7 +756,8 @@ impl World {
                 && terms.debtor != terms.creditor
                 && terms.principal > Quantity::ZERO
                 && terms.due_at >= self.tick
-                && interest_ok(terms.interest),
+                && interest_ok(terms.interest)
+                && self.arrears_ok(terms),
             WorldError::InvalidBinding,
         )?;
         self.economy
@@ -1163,6 +1237,7 @@ impl World {
                     interest_outstanding: Quantity::ZERO,
                     periods_accrued: 0,
                     index_base,
+                    fee_charged: false,
                 });
                 (id, ObligationOutcome::Created)
             }
@@ -1502,6 +1577,7 @@ impl World {
                             && terms.principal > Quantity::ZERO
                             && terms.due_at >= receipt.tick
                             && interest_ok(terms.interest)
+                            && self.arrears_ok(terms)
                             && self
                                 .economy
                                 .catalogue
@@ -1527,6 +1603,7 @@ impl World {
                         interest_outstanding: Quantity::ZERO,
                         periods_accrued: 0,
                         index_base,
+                        fee_charged: false,
                     });
                     ObligationOutcome::Created
                 }

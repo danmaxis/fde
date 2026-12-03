@@ -1787,3 +1787,29 @@ and `crates/fde-server`. Not yet reviewed or merged.
   yet; wage deferrals and taxes cannot be declared indexed; published levels grow
   without folding.
 - **Verification:** `bash scripts/verify.sh` exit 0, 2,853 passed, 0 failed, 17 ignored.
+
+## Arrears A1b (first part) — grace, late fee, compound interest (2026-12-03)
+
+- **Plan:** arrears plan, slice A1b. User decision: how arrears work depends on the
+  type of contract and lender, so the terms belong to each debt.
+- **RED:** `cargo test -p fde-core --test world_debt_terms` failed to compile (no
+  `ArrearsTerms`, no `ObligationTerms.arrears`). The file is the former
+  `world_indexed_debts.rs`, renamed.
+- **GREEN:** 14 passed. One case of mine was removed before the pass: a negative late
+  fee cannot be written at all, because a quantity cannot be negative.
+- **What it does:** `ObligationTerms.arrears` (omitted when absent): `grace_ticks`
+  (before the late fee and before default can be declared; interest still runs from the
+  due tick), `late_fee` (added once to the interest owed when the grace ends) and
+  `compound` (each period's interest is charged on the principal with the interest and
+  fee already owed). The record notes `fee_charged`. Fee and periods are applied in the
+  order they fall due, so the figures do not depend on when the debt is read or paid.
+  Interest and fees stop growing at a quarter of the largest quantity, so a debt left
+  to compound cannot stop a run with an overflow.
+- **Changed files:** `crates/fde-core/src/world/obligations.rs`, `src/world.rs`,
+  `tests/world_debt_terms.rs`, `tests/world_obligations.rs`, `tests/world_tax.rs`,
+  `crates/fde-runtime/src/regime.rs` (`arrears: None`).
+- **Not done from A1b:** acceleration, collateral and the recovery profile; they need
+  the loan and the ladder (A2 onward).
+- **Known gaps:** compound interest is computed one period at a time, so reading a debt
+  many periods late costs time in proportion; no scenario uses these terms yet.
+- **Verification:** `bash scripts/verify.sh` exit 0, 2865 passed, 0 failed, 17 ignored.
