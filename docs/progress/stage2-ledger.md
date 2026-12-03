@@ -1813,3 +1813,29 @@ and `crates/fde-server`. Not yet reviewed or merged.
 - **Known gaps:** compound interest is computed one period at a time, so reading a debt
   many periods late costs time in proportion; no scenario uses these terms yet.
 - **Verification:** `bash scripts/verify.sh` exit 0, 2865 passed, 0 failed, 17 ignored.
+
+## Arrears A2 (core half) — garnish under a seizure order (2026-12-03)
+
+- **Plan:** arrears plan, slice A2.
+- **RED:** `cargo test -p fde-core --test world_garnish` failed to compile (no
+  `ObligationCommand::Garnish`, no `ObligationReceipt.authority_sequence`).
+- **GREEN:** 4 passed; `world_debt_terms` 14, `world_obligations` 16, `world_tax` 7 and
+  `world_deferred_wages` 8 still pass.
+- **What it does:** `ObligationCommand::Garnish { executor, order, obligation, amount,
+  protected }` pays a debt from the debtor's account without the debtor's consent. Core
+  requires a seizure order naming the debtor (a person) and in force at the tick, an
+  executor holding the execute-order competency in the order's jurisdiction, and a debt
+  past its due tick and grace. It takes at most what the debtor holds above `protected`;
+  with nothing above it the receipt is `short` and nothing moves. The payment is the
+  same single transfer row as a voluntary one, interest first. The receipt records the
+  authority position it was authorized at, and validation rechecks the order, the
+  debtor and the executor's authority at that position.
+- **Decisions:** one seizure order covers every late debt of the person it names, in
+  its jurisdiction, until it expires; the order does not name a debt. Garnishing a dead
+  debtor's account is allowed (what the person leaves pays the debt).
+- **Changed files:** `crates/fde-core/src/world/obligations.rs`,
+  `crates/fde-core/tests/world_garnish.rs` (new).
+- **Known gaps:** legal orders name people only, so an organization cannot be
+  garnished yet (slice A6); no regime table declares recovery steps and the runtime's
+  tax collection still pays on the resident's behalf (runtime half of A2).
+- **Verification:** `bash scripts/verify.sh` exit 0, 2873 passed, 0 failed, 17 ignored.

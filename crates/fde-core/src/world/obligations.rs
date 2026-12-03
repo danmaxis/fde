@@ -10,13 +10,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use fde_types::{Quantity, ResourceId, Tick};
+use fde_types::{OrganizationId, Quantity, ResourceId, Tick};
 use serde::{Deserialize, Serialize};
 
 use super::logistics::{ensure, max_ownership_sequence, well_formed};
 use super::split::AvailableSweep;
 use super::{World, WorldError};
 use crate::economy::{AccountId, AccountOwner, LedgerId, LedgerMovement};
+use crate::justice::{Competency, OrderAction};
 use crate::people::{IntentId, LifeState};
 
 const PPM: i128 = 1_000_000;
@@ -195,6 +196,16 @@ pub enum ObligationCommand {
         obligation: ObligationId,
         amount: Quantity,
     },
+    /// The executor of a standing seizure order against the debtor pays
+    /// `min(amount, owed)` of a debt past its grace from the debtor's account,
+    /// as far as it holds more than `protected`. The debtor does not consent.
+    Garnish {
+        executor: OrganizationId,
+        order: u64,
+        obligation: ObligationId,
+        amount: Quantity,
+        protected: Quantity,
+    },
     /// The creditor declares a late debt in default.
     Default {
         by: AccountOwner,
@@ -248,6 +259,9 @@ pub struct ObligationReceipt {
     pub ledger_ids: Vec<LedgerId>,
     pub ledger_before: u64,
     pub ownership_sequence: u64,
+    /// The authority history position a garnishment was authorized at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authority_sequence: Option<u64>,
 }
 
 /// Terms on which an employer account may leave a wage unpaid: the wage
@@ -539,13 +553,28 @@ fn transition(
         ObligationCommand::Create { .. } | ObligationCommand::Impose { .. } => {
             Err(WorldError::InvalidReceipt)
         }
-        ObligationCommand::Pay { amount, .. } => {
+        ObligationCommand::Pay { amount, .. } | ObligationCommand::Garnish { amount, .. } => {
             ensure(
                 *amount > Quantity::ZERO && i128::from(amount.scaled()) % step == 0,
                 WorldError::InvalidBinding,
             )?;
             let owed = principal + i128::from(interest.scaled());
-            let paying = i128::from(amount.scaled()).min(owed);
+            let mut paying = i128::from(amount.scaled()).min(owed);
+            if let ObligationCommand::Garnish { protected, .. } = command {
+                let grace = record.terms.arrears.map_or(0, |terms| terms.grace_ticks);
+                ensure(
+                    tick.get() > record.terms.due_at.get().saturating_add(grace),
+                    WorldError::InvalidReference,
+                )?;
+                // A garnishment takes what there is above the protected balance.
+                let free = (i128::from(available.scaled()) - i128::from(protected.scaled())).max(0)
+                    / step
+                    * step;
+                paying = paying.min(free);
+                if paying == 0 {
+                    return Ok(ObligationOutcome::Short { available });
+                }
+            }
             if i128::from(available.scaled()) < paying {
                 return Ok(ObligationOutcome::Short { available });
             }
@@ -614,6 +643,23 @@ fn interest_ok(rule: Option<InterestRule>) -> bool {
 }
 
 impl World {
+    /// The standing seizure order `order` names the person `debtor` and was
+    /// in force at `tick`.
+    fn seizure_order_stands(
+        &self,
+        order: u64,
+        debtor: AccountOwner,
+        tick: Tick,
+    ) -> Option<&crate::justice::LegalOrder> {
+        self.justice.orders.iter().find(|candidate| {
+            candidate.id == order
+                && candidate.action == OrderAction::Seizure
+                && AccountOwner::Person(candidate.target) == debtor
+                && candidate.issued <= tick
+                && candidate.expiry.is_none_or(|expiry| tick <= expiry)
+        })
+    }
+
     /// The debt's own arrears terms are sound: a fee the resource can
     /// express, and compounding only of an interest rule.
     fn arrears_ok(&self, terms: &ObligationTerms) -> bool {
@@ -1177,6 +1223,7 @@ impl World {
         let tick = self.tick;
         let ledger_before = self.economy.last_ledger_id().0;
         let mut ledger_ids = Vec::new();
+        let mut authority_sequence = None;
         let (id, outcome) = match &input.command {
             command @ (ObligationCommand::Create { by, terms }
             | ObligationCommand::Impose { by, terms }) => {
@@ -1241,24 +1288,53 @@ impl World {
                 });
                 (id, ObligationOutcome::Created)
             }
-            ObligationCommand::Pay { by, obligation, .. }
-            | ObligationCommand::Default { by, obligation }
-            | ObligationCommand::WriteOff { by, obligation } => {
+            ObligationCommand::Pay { obligation, .. }
+            | ObligationCommand::Garnish { obligation, .. }
+            | ObligationCommand::Default { obligation, .. }
+            | ObligationCommand::WriteOff { obligation, .. } => {
                 let mut record = self.obligation(*obligation)?.clone();
                 let terms = record.terms.clone();
-                let acting = match input.command {
-                    ObligationCommand::Pay { .. } => terms.debtor,
-                    _ => terms.creditor,
+                let owner_of = |account| {
+                    self.economy
+                        .account(account)
+                        .map(|account| account.owner)
+                        .map_err(WorldError::Economy)
                 };
-                let owner = self
-                    .economy
-                    .account(acting)
-                    .map_err(WorldError::Economy)?
-                    .owner;
-                ensure(
-                    owner == *by && self.obligation_party_present(owner),
-                    WorldError::InvalidBinding,
-                )?;
+                match &input.command {
+                    ObligationCommand::Garnish {
+                        executor, order, ..
+                    } => {
+                        let debtor = owner_of(terms.debtor)?;
+                        let standing = self
+                            .seizure_order_stands(*order, debtor, tick)
+                            .ok_or(WorldError::InvalidLegalOrder)?;
+                        ensure(
+                            self.has_current_operational_authority(
+                                *executor,
+                                Competency::ExecuteOrder,
+                                &standing.jurisdiction,
+                            ),
+                            WorldError::InvalidLegalOrder,
+                        )?;
+                        authority_sequence = Some(self.current_authority_sequence());
+                    }
+                    ObligationCommand::Pay { by, .. }
+                    | ObligationCommand::Default { by, .. }
+                    | ObligationCommand::WriteOff { by, .. } => {
+                        let acting = match input.command {
+                            ObligationCommand::Pay { .. } => terms.debtor,
+                            _ => terms.creditor,
+                        };
+                        let owner = owner_of(acting)?;
+                        ensure(
+                            owner == *by && self.obligation_party_present(owner),
+                            WorldError::InvalidBinding,
+                        )?;
+                    }
+                    ObligationCommand::Create { .. } | ObligationCommand::Impose { .. } => {
+                        return Err(WorldError::InvalidReceipt);
+                    }
+                }
                 let step = self.obligation_step(terms.resource)?;
                 let available = self
                     .economy
@@ -1318,6 +1394,7 @@ impl World {
             ledger_ids,
             ledger_before,
             ownership_sequence: max_ownership_sequence(&self.economy),
+            authority_sequence,
         };
         self.obligation_journal.receipts.push(receipt.clone());
         Ok(receipt)
@@ -1607,9 +1684,10 @@ impl World {
                     });
                     ObligationOutcome::Created
                 }
-                command @ (ObligationCommand::Pay { by, obligation, .. }
-                | ObligationCommand::Default { by, obligation }
-                | ObligationCommand::WriteOff { by, obligation }) => {
+                command @ (ObligationCommand::Pay { obligation, .. }
+                | ObligationCommand::Garnish { obligation, .. }
+                | ObligationCommand::Default { obligation, .. }
+                | ObligationCommand::WriteOff { obligation, .. }) => {
                     let record = obligation
                         .0
                         .checked_sub(1)
@@ -1617,12 +1695,39 @@ impl World {
                         .and_then(|at| records.get_mut(at))
                         .ok_or(invalid.clone())?;
                     let terms = record.terms.clone();
-                    let acting = match command {
-                        ObligationCommand::Pay { .. } => terms.debtor,
-                        _ => terms.creditor,
+                    let authorized = match command {
+                        ObligationCommand::Garnish {
+                            executor, order, ..
+                        } => {
+                            let debtor = owner_then(terms.debtor)?;
+                            receipt.authority_sequence.is_some_and(|sequence| {
+                                self.authority_sequence_matches_tick(sequence, receipt.tick)
+                                    && self
+                                        .seizure_order_stands(*order, debtor, receipt.tick)
+                                        .is_some_and(|standing| {
+                                            self.has_operational_authority_at(
+                                                *executor,
+                                                Competency::ExecuteOrder,
+                                                &standing.jurisdiction,
+                                                sequence,
+                                            )
+                                        })
+                            })
+                        }
+                        ObligationCommand::Pay { by, .. } => owner_then(terms.debtor)? == *by,
+                        ObligationCommand::Default { by, .. }
+                        | ObligationCommand::WriteOff { by, .. } => {
+                            owner_then(terms.creditor)? == *by
+                        }
+                        ObligationCommand::Create { .. } | ObligationCommand::Impose { .. } => {
+                            false
+                        }
                     };
                     ensure(
-                        *obligation == receipt.obligation && owner_then(acting)? == *by,
+                        *obligation == receipt.obligation
+                            && authorized
+                            && receipt.authority_sequence.is_some()
+                                == matches!(command, ObligationCommand::Garnish { .. }),
                         invalid.clone(),
                     )?;
                     let step = match steps.get(&terms.resource) {
@@ -1682,6 +1787,8 @@ impl World {
             };
             ensure(
                 outcome == receipt.outcome
+                    && receipt.authority_sequence.is_some()
+                        == matches!(receipt.input.command, ObligationCommand::Garnish { .. })
                     && (matches!(outcome, ObligationOutcome::Paid { .. })
                         || receipt.ledger_ids.is_empty()),
                 invalid.clone(),
