@@ -318,6 +318,15 @@ pub enum WorldConfirmation {
     Confirmed,
 }
 
+/// What executing an order of this kind does to its target's life or liberty.
+fn order_status_change(action: OrderAction) -> Option<LifeChange> {
+    match action {
+        OrderAction::Custody => Some(LifeChange::Detained),
+        OrderAction::Death => Some(LifeChange::Dead),
+        OrderAction::VirtualRestriction | OrderAction::Seizure | OrderAction::Protection => None,
+    }
+}
+
 fn legal_stage_order(stage: CaseStage) -> u8 {
     match stage {
         CaseStage::Investigating => 0,
@@ -2746,12 +2755,12 @@ impl World {
                     Some(&capability),
                 )
                 .map_err(|_| WorldError::InvalidLegalOrder)?;
-            if order.action == OrderAction::Custody {
+            if let Some(change) = order_status_change(order.action) {
                 candidate.apply_status_inner(StatusObservation {
                     input_id: format!("legal-order:{}", input.input_id),
                     subject: order.target,
                     observed_at: candidate.tick,
-                    change: LifeChange::Detained,
+                    change,
                     source: input.source.clone(),
                     proof: input.proof.clone(),
                 })?;
@@ -3635,13 +3644,13 @@ impl World {
                 if !effect_matches {
                     return Err(WorldError::InvalidLegalOrder);
                 }
-                if input.action == OrderAction::Custody {
+                if let Some(change) = order_status_change(input.action) {
                     let status = self
                         .status_observation(&format!("legal-order:{id}"))
                         .ok_or(WorldError::InvalidLegalOrder)?;
                     if status.subject != input.target
                         || status.observed_at != input.observed_at
-                        || status.change != LifeChange::Detained
+                        || status.change != change
                         || status.source != input.source
                         || status.proof != input.proof
                     {

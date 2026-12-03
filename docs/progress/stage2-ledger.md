@@ -1966,3 +1966,36 @@ and `crates/fde-server`. Not yet reviewed or merged.
   about food and work was not examined; the finding rule (guilty if still owed) is
   fixed in the runtime, not declared in the table.
 - **Verification:** `bash scripts/verify.sh` exit 0, 2891 passed, 0 failed, 17 ignored.
+
+## Arrears A5 (first half) — death as a penalty (2026-12-03)
+
+- **Plan:** arrears plan, slice A5. Exile is not built yet.
+- **RED (core):** `cargo test -p fde-core --test world_penalty_orders` failed to compile
+  (no `OrderAction::Death`).
+- **GREEN (core):** 3 passed. A legal order of kind `death`, executed and confirmed by
+  an organization with the competency, kills its target through the same status path
+  as an observed death, under the input id `legal-order:<execution input>`. Validation
+  requires that death record for every executed death order, as it does for custody.
+  Core checks authority only: whether a society may kill for a debt is the table's
+  matter.
+- **RED (runtime):** `cargo test -p fde-runtime --test regime_lending` failed to compile
+  (no `RecoveryKind::Kill`). Not seen failing on behaviour: both new tests passed at
+  the first run after the implementation.
+- **GREEN (runtime):** 14 passed. Recovery step `kill`: the issuer issues a death order,
+  the executor carries it out, what the dead held pays the debt as far as it goes
+  (garnishment under the standing seizure order, nothing protected), and the creditor
+  writes off the rest.
+- **Measured (regional world, seed 1517, population 8, 24 ticks, step 4 ticks late):**
+  5 borrowers killed at tick 16, each owing 2.2 credits and holding 13; all five debts
+  were collected in full and nothing was written off. They could have paid: the test
+  lender's threshold keeps borrowers from repaying voluntarily, which is what makes
+  the loans late. With a late fee of 100 credits, each owed more than they held,
+  everything held was collected and the rest written off (second test).
+- **Changed files:** `crates/fde-core/src/justice.rs`,
+  `crates/fde-core/src/world/cases.rs`, `crates/fde-core/tests/world_penalty_orders.rs`,
+  `crates/fde-runtime/src/regime.rs`, `crates/fde-runtime/tests/regime_lending.rs`.
+- **Known gaps:** a write-off carries no cause in core (the cause is in the recovery
+  event only); nothing passes to kin; no case or finding is required before a death
+  order; what the dead held beyond the debt stays in their account for ever; the
+  effect of the deaths on work and the market was not measured.
+- **Verification:** `bash scripts/verify.sh` exit 0, 2899 passed, 0 failed, 17 ignored.

@@ -5,7 +5,7 @@
 use fde_core::{
     economy::{AccountId, AccountOwner},
     justice::{CaseStage, Finding, OrderAction},
-    people::LegalStatus,
+    people::{LegalStatus, LifeState},
     world::{ArrearsTerms, InterestRule, ObligationCommand, ObligationKind, ObligationStatus},
 };
 use fde_runtime::{
@@ -755,4 +755,139 @@ fn a_prosecution_step_needs_a_term() {
         run_with(&f, vec![shark], vec![prosecuting(&f, 0)], 0),
         Err(RuntimeError::InvalidConfig)
     ));
+}
+
+/// A harsh table: 4 ticks late, the borrower is killed under the court's
+/// order. What they held pays the debt as far as it goes and the rest is
+/// written off; nothing is created or destroyed.
+#[test]
+fn a_late_borrower_is_killed_and_the_debt_is_collected_from_what_they_leave_then_written_off() {
+    let f = fixture();
+    let mut shark = lender(&f, 1_000_000, 0);
+    let unrecovered = run(&f, vec![shark.clone()], 24).unwrap();
+    shark.recovery = Some("civil".into());
+    let mut profile = civil(&f);
+    profile.steps[0].kind = RecoveryKind::Kill;
+    let runtime = run_with(&f, vec![shark], vec![profile], 24).unwrap();
+    let world = runtime.world();
+    let killed: Vec<_> = runtime
+        .events()
+        .iter()
+        .filter(|event| event.kind == "regime_recovery")
+        .flat_map(|event| {
+            event.inputs["killed"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .collect();
+    assert!(!killed.is_empty(), "nobody was killed");
+    let was_alive = |person: u64| {
+        unrecovered
+            .world()
+            .people()
+            .iter()
+            .any(|(id, p)| id.0 == person && p.life == LifeState::Alive)
+    };
+    for entry in &killed {
+        let field = |name: &str| entry[name].as_i64().unwrap();
+        assert!(field("tick") >= 16);
+        let person = entry["debtor"].as_u64().unwrap();
+        assert!(was_alive(person), "they live where nobody collects");
+        let (id, dead) = world
+            .people()
+            .iter()
+            .find(|(id, _)| id.0 == person)
+            .unwrap();
+        assert!(matches!(dead.life, LifeState::Dead { .. }));
+        // The death names its order, issued and executed by the court.
+        let order = world
+            .justice()
+            .orders
+            .iter()
+            .find(|order| order.id == entry["death_order"].as_u64().unwrap())
+            .unwrap();
+        assert_eq!(
+            (order.action, order.target, order.executed),
+            (OrderAction::Death, *id, true)
+        );
+        // The debt is closed on the record: collected, then written off.
+        let debt = world
+            .obligations()
+            .iter()
+            .find(|debt| debt.id.0 == entry["obligation"].as_u64().unwrap())
+            .unwrap();
+        assert!(
+            matches!(
+                debt.status,
+                ObligationStatus::Settled | ObligationStatus::WrittenOff
+            ),
+            "{:?}",
+            debt.status
+        );
+        assert!(field("collected") >= 0 && field("written_off") >= 0);
+        assert!(field("collected") + field("written_off") > 0);
+        assert_eq!(field("collected"), field("held").min(field("owed")));
+        assert_eq!(field("written_off"), field("owed") - field("collected"));
+    }
+    // Each person dies once.
+    let mut people: Vec<_> = killed
+        .iter()
+        .map(|entry| entry["debtor"].as_u64())
+        .collect();
+    people.sort();
+    people.dedup();
+    assert_eq!(people.len(), killed.len());
+    assert_eq!(total_credits(&runtime), total_credits(&unrecovered));
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+}
+
+/// With a late fee far above what a borrower holds, the dead leave less than
+/// they owe: all of it is collected and the rest is written off.
+#[test]
+fn what_the_dead_cannot_cover_is_written_off() {
+    let f = fixture();
+    let mut shark = lender(&f, 1_000_000, 0);
+    shark.arrears = Some(ArrearsTerms {
+        late_fee: q(100_000),
+        compound: true,
+        ..ArrearsTerms::default()
+    });
+    shark.recovery = Some("civil".into());
+    let mut profile = civil(&f);
+    profile.steps[0].kind = RecoveryKind::Kill;
+    let runtime = run_with(&f, vec![shark], vec![profile], 24).unwrap();
+    let world = runtime.world();
+    let killed: Vec<_> = runtime
+        .events()
+        .iter()
+        .filter(|event| event.kind == "regime_recovery")
+        .flat_map(|event| {
+            event.inputs["killed"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .collect();
+    assert!(!killed.is_empty());
+    for entry in &killed {
+        let field = |name: &str| entry[name].as_i64().unwrap();
+        assert!(field("owed") > 100_000);
+        assert_eq!(field("collected"), field("held"));
+        assert!(field("written_off") > 0);
+        let debt = world
+            .obligations()
+            .iter()
+            .find(|debt| debt.id.0 == entry["obligation"].as_u64().unwrap())
+            .unwrap();
+        assert_eq!(debt.status, ObligationStatus::WrittenOff);
+        let wallet = AccountId(entry["wallet"].as_u64().unwrap());
+        assert_eq!(
+            world.economy().try_available(wallet, CREDITS).unwrap(),
+            q(0)
+        );
+    }
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
 }

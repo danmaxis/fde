@@ -110,6 +110,10 @@ pub enum RecoveryKind {
     /// `term_ticks`; otherwise innocent. Release ends the custody, not the
     /// debt, and money is still taken by the other steps meanwhile.
     Prosecute { term_ticks: u64 },
+    /// The debtor is killed under a death order the issuer issues and the
+    /// executor carries out. What they held pays the debt as far as it goes
+    /// and the creditor writes off the rest.
+    Kill,
 }
 
 impl RecoveryKind {
@@ -140,6 +144,7 @@ impl RecoveryProfile {
                         RecoveryKind::Prosecute { term_ticks } => {
                             (1..=1_000_000).contains(&term_ticks)
                         }
+                        RecoveryKind::Kill => true,
                         RecoveryKind::Seize {
                             good,
                             buyer,
@@ -1292,6 +1297,7 @@ fn recover(
     let input_id = |what: &str| format!("regime:recovery:{}:{}:{what}", lender.id, tick.get());
     let mut garnished = Vec::new();
     let mut seized = Vec::new();
+    let mut killed = Vec::new();
     let mut blocked = 0u64;
     for (wallet, debts) in open {
         let Some(AccountOwner::Person(person)) = c
@@ -1304,7 +1310,7 @@ fn recover(
             continue;
         };
         for (id, due_at) in debts {
-            if garnished.len() + seized.len() >= MAX_REGIME_LOANS {
+            if garnished.len() + seized.len() + killed.len() >= MAX_REGIME_LOANS {
                 break;
             }
             let Some(debt) = c.world.obligations().iter().find(|debt| debt.id == *id) else {
@@ -1340,6 +1346,19 @@ fn recover(
                     protected,
                 } => (share_ppm, protected),
                 RecoveryKind::Prosecute { .. } => continue,
+                RecoveryKind::Kill => {
+                    let target = Target {
+                        person,
+                        wallet: *wallet,
+                        obligation: *id,
+                        order,
+                    };
+                    match kill_and_settle(c, tick, lender, profile, &target, &input_id)? {
+                        Some(entry) => killed.push(entry),
+                        None => blocked += 1,
+                    }
+                    continue;
+                }
                 RecoveryKind::Seize {
                     good,
                     buyer,
@@ -1425,7 +1444,12 @@ fn recover(
         &mut prosecuted,
         &mut blocked,
     )?;
-    if garnished.is_empty() && seized.is_empty() && prosecuted.is_empty() && blocked == 0 {
+    if garnished.is_empty()
+        && seized.is_empty()
+        && killed.is_empty()
+        && prosecuted.is_empty()
+        && blocked == 0
+    {
         return Ok(());
     }
     emit(
@@ -1443,6 +1467,7 @@ fn recover(
                 "garnished": garnished,
                 "seized": seized,
                 "prosecuted": prosecuted,
+                "killed": killed,
                 "blocked": blocked,
             }),
             effects: vec![],
@@ -1454,6 +1479,167 @@ fn recover(
         },
     )?;
     Ok(())
+}
+
+/// One debtor and one of their late debts, with the standing seizure order.
+struct Target {
+    person: PersonId,
+    wallet: AccountId,
+    obligation: ObligationId,
+    order: u64,
+}
+
+/// Kill the debtor under a death order, pay the debt from what they held and
+/// write off the rest. `None` when core refused a part of it; a debtor already
+/// dead is only collected from.
+fn kill_and_settle(
+    c: &mut Canonical,
+    tick: Tick,
+    lender: &Lender,
+    profile: &RecoveryProfile,
+    target: &Target,
+    input_id: &dyn Fn(&str) -> String,
+) -> Result<Option<Value>, RuntimeError> {
+    let person = target.person;
+    let id = target.obligation;
+    let alive = |world: &World| {
+        world
+            .people()
+            .get(&person)
+            .is_some_and(|p| p.life == fde_core::people::LifeState::Alive)
+    };
+    let death_order = |world: &World, executed: bool| {
+        world
+            .justice()
+            .orders
+            .iter()
+            .rev()
+            .find(|order| {
+                order.action == OrderAction::Death
+                    && order.target == person
+                    && order.issuer == profile.issuer
+                    && order.jurisdiction == profile.jurisdiction
+                    && order.executed == executed
+            })
+            .map(|order| order.id)
+    };
+    if alive(&c.world) {
+        let act = format!("kill:{}", id.0);
+        if death_order(&c.world, false).is_none()
+            && !super::justice::apply_for_regime(
+                c,
+                &act,
+                &JusticeCommand::IssueOrder {
+                    issuer: profile.issuer,
+                    target: person,
+                    action: OrderAction::Death,
+                    jurisdiction: profile.jurisdiction.clone(),
+                    expiry: None,
+                },
+                tick,
+            )?
+        {
+            return Ok(None);
+        }
+        let Some(order_id) = death_order(&c.world, false) else {
+            return Ok(None);
+        };
+        if !super::justice::apply_for_regime(
+            c,
+            &act,
+            &JusticeCommand::ExecuteOrder {
+                order_id,
+                target: person,
+                action: OrderAction::Death,
+                executor: profile.executor,
+                confirmation: WorldConfirmation::Confirmed,
+            },
+            tick,
+        )? || alive(&c.world)
+        {
+            return Ok(None);
+        }
+    }
+    let Some(order) = death_order(&c.world, true) else {
+        // Dead of something else: nothing here killed them.
+        return Ok(None);
+    };
+    let owed = c.world.obligation_owed(id, tick)?;
+    let owed = add(owed.principal, owed.interest)?;
+    let has = held(&c.world, target.wallet, lender.resource);
+    let mut collected = Quantity::ZERO;
+    let snapshot = c.world.clone();
+    let apply = |world: &mut World, what: &str, command: ObligationCommand| {
+        world.apply_obligation(ObligationInput {
+            input_id: input_id(&format!("{what}:{}", id.0)),
+            observed_at: tick,
+            source: SOURCE.into(),
+            proof: REGIME_RULE.into(),
+            command,
+        })
+    };
+    let done = (|| -> Result<bool, WorldError> {
+        let amount = owed.min(has);
+        if amount > Quantity::ZERO {
+            let receipt = apply(
+                &mut c.world,
+                "estate",
+                ObligationCommand::Garnish {
+                    executor: profile.executor,
+                    order: target.order,
+                    obligation: id,
+                    amount,
+                    protected: Quantity::ZERO,
+                },
+            )?;
+            if let ObligationOutcome::Paid {
+                principal,
+                interest,
+            } = receipt.outcome
+            {
+                collected = principal
+                    .checked_add(interest)
+                    .ok_or(WorldError::Overflow)?;
+            }
+        }
+        if collected < owed {
+            let by = c
+                .world
+                .economy()
+                .accounts
+                .get(&lender.account)
+                .ok_or(WorldError::InvalidBinding)?
+                .owner;
+            let receipt = apply(
+                &mut c.world,
+                "write-off",
+                ObligationCommand::WriteOff { by, obligation: id },
+            )?;
+            return Ok(matches!(
+                receipt.outcome,
+                ObligationOutcome::WrittenOff { .. }
+            ));
+        }
+        Ok(true)
+    })();
+    match done {
+        Ok(true) => Ok(Some(json!({
+            "obligation": id.0,
+            "wallet": target.wallet,
+            "debtor": person,
+            "death_order": order,
+            "owed": owed,
+            "held": has,
+            "collected": collected,
+            "written_off": owed.checked_sub(collected).ok_or(RuntimeError::Overflow)?,
+            "tick": tick,
+        }))),
+        Err(error) if is_fatal_scheduled(&error) => Err(RuntimeError::World(error)),
+        Ok(false) | Err(_) => {
+            c.world = snapshot;
+            Ok(None)
+        }
+    }
 }
 
 /// The allegation of every case the regime opens for a late debt.

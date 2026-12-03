@@ -238,6 +238,8 @@ pub enum OrderAction {
     VirtualRestriction,
     Seizure,
     Protection,
+    /// Death as a penalty: executing the order kills its target.
+    Death,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1262,7 +1264,10 @@ impl Justice {
             return Err("already executed".into());
         }
         let effect = match current.action {
-            OrderAction::Custody | OrderAction::Seizure | OrderAction::Protection => {
+            OrderAction::Custody
+            | OrderAction::Seizure
+            | OrderAction::Protection
+            | OrderAction::Death => {
                 let cap = capability.ok_or("physical custody capability confirmation required")?;
                 if cap.order_id != o.id
                     || cap.target != o.target
