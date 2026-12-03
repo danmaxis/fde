@@ -10,8 +10,8 @@ use fde_core::{
     people::{ActionTemplateConfig, DecisionConfig, Individual, LifeState},
     resources::{Catalogue, ResourceDefinition},
     world::{
-        ArrearsTerms, ObligationCommand, ObligationInput, ObligationKind, ObligationTerms,
-        OrderExecutionInput, World, WorldConfirmation, WorldError,
+        ArrearsTerms, JoinInput, ObligationCommand, ObligationInput, ObligationKind,
+        ObligationTerms, OrderExecutionInput, World, WorldConfirmation, WorldError,
     },
 };
 use fde_types::{OrganizationId, PersonId, Quantity, ResourceId, Tick};
@@ -361,6 +361,134 @@ fn validation_rejects_an_exile_order_marked_executed_without_the_departure() {
     assert!(text.contains("legal-order:expel"));
     let forged = text.replace("legal-order:expel", "legal-order:other");
     let rejected = serde_json::from_str::<World>(&forged)
+        .map_err(|_| ())
+        .and_then(|world| world.validate().map_err(|_| ()));
+    assert!(rejected.is_err());
+}
+
+fn join(w: &mut World, id: &str, person: PersonId, organization: OrganizationId) -> JoinInput {
+    JoinInput {
+        input_id: id.into(),
+        subject: person,
+        organization,
+        observed_at: w.tick(),
+        source: "host".into(),
+        proof: format!("proof-{id}"),
+    }
+}
+
+#[test]
+fn an_unfactioned_person_joins_an_organization() {
+    let mut w = fixture();
+    w.set_tick(Tick::new(3)).unwrap();
+    let input = join(&mut w, "join-1", DEBTOR, LENDER_ORG);
+    let receipt = w.record_joining(input.clone()).unwrap();
+    assert_eq!(receipt.input, input);
+    assert_eq!(member_of(&w, DEBTOR), Some(LENDER_ORG));
+    let org = &w.institutions().organizations[&LENDER_ORG];
+    assert!(
+        org.members
+            .iter()
+            .any(|m| m.person == DEBTOR && m.joined == Tick::new(3) && m.left.is_none())
+    );
+    assert_eq!(w.join_receipts(), std::slice::from_ref(&receipt));
+    w.validate().unwrap();
+    // The same input again changes nothing; another under its id is refused.
+    assert_eq!(w.record_joining(input).unwrap(), receipt);
+    assert_eq!(w.join_receipts().len(), 1);
+    let other = join(&mut w, "join-1", OTHER, LENDER_ORG);
+    assert_eq!(w.record_joining(other), Err(WorldError::ConflictingInput));
+    let back: World = serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap();
+    back.validate().unwrap();
+    assert_eq!(back.join_receipts().len(), 1);
+}
+
+#[test]
+fn joining_needs_a_living_unfactioned_person_and_a_real_organization() {
+    let mut w = fixture_with(true);
+    w.set_tick(Tick::new(3)).unwrap();
+    // Already a member of one organization.
+    let input = join(&mut w, "join-1", DEBTOR, COURT);
+    assert_eq!(w.record_joining(input), Err(WorldError::InvalidReference));
+    let input = join(&mut w, "join-2", OTHER, OrganizationId(99));
+    assert!(matches!(
+        w.record_joining(input),
+        Err(WorldError::MissingOrganization(_))
+    ));
+    let mut stale = join(&mut w, "join-3", OTHER, COURT);
+    stale.observed_at = Tick::new(2);
+    assert_eq!(w.record_joining(stale), Err(WorldError::InvalidObservation));
+    // The dead join nothing.
+    let id = order(&mut w, OTHER, OrderAction::Death, None);
+    w.execute_legal_order(
+        OrderExecutionInput {
+            input_id: "kill-other".into(),
+            order_id: id,
+            target: OTHER,
+            action: OrderAction::Death,
+            observed_at: w.tick(),
+            confirmation: WorldConfirmation::Confirmed,
+            source: "host".into(),
+            proof: "proof".into(),
+        },
+        COURT,
+    )
+    .unwrap();
+    let input = join(&mut w, "join-4", OTHER, COURT);
+    assert_eq!(w.record_joining(input), Err(WorldError::InvalidReference));
+    assert!(w.join_receipts().is_empty());
+    w.validate().unwrap();
+}
+
+#[test]
+fn an_exiled_person_joins_another_faction_and_can_be_expelled_again() {
+    let mut w = fixture_with(true);
+    let expel = |w: &mut World, id: &str| {
+        let order_id = order(w, DEBTOR, OrderAction::Exile, None);
+        execute_as(
+            w,
+            id,
+            order_id,
+            COURT,
+            WorldConfirmation::Confirmed,
+            OrderAction::Exile,
+        )
+        .unwrap()
+    };
+    w.set_tick(Tick::new(2)).unwrap();
+    assert!(expel(&mut w, "expel-1"));
+    w.validate().unwrap();
+    w.set_tick(Tick::new(5)).unwrap();
+    let input = join(&mut w, "join-court", DEBTOR, COURT);
+    w.record_joining(input).unwrap();
+    assert_eq!(member_of(&w, DEBTOR), Some(COURT));
+    w.validate().unwrap();
+    w.set_tick(Tick::new(9)).unwrap();
+    assert!(expel(&mut w, "expel-2"));
+    assert_eq!(member_of(&w, DEBTOR), None);
+    assert_eq!(w.departure_receipts().len(), 2);
+    assert_eq!(w.departure_receipts()[1].joined_at, Tick::new(5));
+    w.validate().unwrap();
+    // And back to the first faction.
+    w.set_tick(Tick::new(12)).unwrap();
+    let input = join(&mut w, "join-back", DEBTOR, LENDER_ORG);
+    w.record_joining(input).unwrap();
+    w.validate().unwrap();
+    let back: World = serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap();
+    back.validate().unwrap();
+}
+
+#[test]
+fn validation_rejects_a_join_receipt_without_its_membership() {
+    let mut w = fixture();
+    w.set_tick(Tick::new(3)).unwrap();
+    let input = join(&mut w, "join-1", DEBTOR, LENDER_ORG);
+    w.record_joining(input).unwrap();
+    let mut json = serde_json::to_value(&w).unwrap();
+    let receipt = &mut json["join_journal"]["receipts"][0];
+    assert_eq!(receipt["input"]["organization"], 1);
+    receipt["input"]["organization"] = 7.into();
+    let rejected = serde_json::from_value::<World>(json)
         .map_err(|_| ())
         .and_then(|world| world.validate().map_err(|_| ()));
     assert!(rejected.is_err());

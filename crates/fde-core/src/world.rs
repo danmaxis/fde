@@ -30,6 +30,7 @@ mod finance;
 mod groups;
 mod integrity;
 mod issuer;
+mod joining;
 mod knowledge;
 mod legal;
 mod lifecycle;
@@ -79,6 +80,7 @@ pub use groups::{InternalGroupFormationRequest, InternalGroupReceipt};
 pub use issuer::{
     IssuerChannel, IssuerCommand, IssuerDeclared, IssuerInput, IssuerOpening, IssuerReceipt,
 };
+pub use joining::{JoinInput, JoinReceipt};
 pub use knowledge::{
     OpportunityKind, OpportunityKnowledge, OpportunityRecord, RecordedAvailability,
 };
@@ -228,6 +230,8 @@ pub struct World {
     obligation_journal: obligations::ObligationStore,
     #[serde(default, skip_serializing_if = "issuer::IssuerStore::is_empty")]
     issuer_journal: issuer::IssuerStore,
+    #[serde(default, skip_serializing_if = "joining::JoinStore::is_empty")]
+    join_journal: joining::JoinStore,
     /// ADR-0007: present from the first history checkpoint on.
     #[serde(skip_serializing_if = "Option::is_none")]
     checkpoint: Option<HistoryCheckpoint>,
@@ -328,6 +332,7 @@ impl World {
             destination_decisions: destination::DestinationStore::default(),
             obligation_journal: obligations::ObligationStore::default(),
             issuer_journal: issuer::IssuerStore::default(),
+            join_journal: joining::JoinStore::default(),
             checkpoint: None,
         };
         world.refresh_resources()?;
@@ -376,6 +381,7 @@ impl World {
         self.validate_social()?;
         self.validate_status()?;
         self.validate_departures()?;
+        self.validate_joinings()?;
         self.validate_cases()?;
         self.validate_movement()?;
         self.validate_travel_cargo()?;

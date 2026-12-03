@@ -99,6 +99,8 @@ struct WorldWire {
     #[serde(default, deserialize_with = "explicit")]
     issuer_journal: Option<issuer::IssuerStore>,
     #[serde(default, deserialize_with = "explicit")]
+    join_journal: Option<super::joining::JoinStore>,
+    #[serde(default, deserialize_with = "explicit")]
     checkpoint: Option<super::HistoryCheckpoint>,
 }
 
@@ -332,6 +334,7 @@ impl<'de> Deserialize<'de> for World {
             destination_decisions: wire.destination_decisions.unwrap_or_default(),
             obligation_journal: wire.obligation_journal.unwrap_or_default(),
             issuer_journal: wire.issuer_journal.unwrap_or_default(),
+            join_journal: wire.join_journal.unwrap_or_default(),
             checkpoint: wire.checkpoint,
         };
         world.migrate_legacy_schema(has_assets && has_asset_bootstrap)?;

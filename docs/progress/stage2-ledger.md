@@ -2033,3 +2033,37 @@ and `crates/fde-server`. Not yet reviewed or merged.
   desertion history, under that name; most residents are unfactioned, so the step
   rarely has a subject; what the market does without its steward was not examined.
 - **Verification:** `bash scripts/verify.sh` exit 0, 2906 passed, 0 failed, 17 ignored.
+
+## Arrears A5 follow-up — joining an organization (2026-12-03)
+
+- **Why:** the user's exile leaves the person free to "join other afterwards or remain
+  unfactioned"; core had no way for a person to join an organization outside a split,
+  merge or formation.
+- **RED (core):** `cargo test -p fde-core --test world_penalty_orders` failed to compile
+  (no `JoinInput`, no `World::record_joining`). After a first implementation one test
+  failed on behaviour: joining after an expulsion was rejected with `InvalidReceipt`,
+  because the membership replay (`world/split/history.rs`) treated a departure as the
+  end of a person's memberships for ever.
+- **GREEN (core):** 10 passed; the whole core suite 1,081 passed, 0 failed. New
+  `World::record_joining`: a living person with no organization becomes a member from
+  this tick, with a receipt that records its position among lifecycle entries, splits
+  and departures. The membership replay now takes joinings as hops (departure `n` at
+  position `2n`, a joining after `n` departures at `2n + 1`) and admits a person who
+  began with no organization. Validation checks each receipt against its membership
+  row and its order against the departures.
+- **RED (runtime):** `cargo test -p fde-runtime --test institutions_schedule` failed to
+  compile (no `InstitutionCommand::Join`). Not seen failing on behaviour.
+- **GREEN (runtime):** 22 passed. Host command `join { subject, organization }`,
+  immediate or scheduled, through the existing institution input path.
+- **Changed files:** `crates/fde-core/src/world/joining.rs` (new),
+  `crates/fde-core/src/world.rs`, `crates/fde-core/src/world/wire.rs`,
+  `crates/fde-core/src/world/split/history.rs`,
+  `crates/fde-core/tests/world_penalty_orders.rs`,
+  `crates/fde-runtime/src/institutions.rs`,
+  `crates/fde-runtime/tests/institutions_schedule.rs`.
+- **Known gaps:** nobody in the simulation decides to join: it is a host command only;
+  the organization's consent is the host's matter, core does not check it; a joining
+  and a departure of the same person in the same tick are ordered by the departure
+  count, not by a shared history marker; a split or merge after a joining is covered
+  only by the existing suites, not by a test written for it; no UI entry.
+- **Verification:** first run failed with "No space left on device" (target/ at 129G); after `cargo clean --profile dev`, `bash scripts/verify.sh` exit 0, 2915 passed, 0 failed, 17 ignored.

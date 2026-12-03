@@ -1244,3 +1244,60 @@ fn a_rejected_scheduled_conflict_open_preserves_all_domain_stores() {
     assert_eq!(untimed(&runtime), before);
     assert!(runtime.world().conflict_receipts().is_empty());
 }
+
+/// After leaving one organization a person can join another; someone who is
+/// still a member of one cannot.
+#[test]
+fn a_person_who_left_an_organization_can_join_another() {
+    let fx = fixture(10, 2);
+    let mut runtime = Runtime::new(fx.scenario).unwrap();
+    let join = |subject, organization| InstitutionCommand::Join {
+        subject,
+        organization,
+    };
+    send(
+        &mut runtime,
+        "leave",
+        input(
+            "leave",
+            1,
+            Some(2),
+            InstitutionCommand::Depart {
+                subject: SEL,
+                organization: SRC,
+            },
+        ),
+    );
+    send(
+        &mut runtime,
+        "join",
+        input("join", 1, Some(4), join(SEL, THIRD)),
+    );
+    // Still a member of the source organization when this fires.
+    send(
+        &mut runtime,
+        "early",
+        input("early", 1, Some(3), join(RET, THIRD)),
+    );
+    runtime.step_n(2).unwrap();
+    let refused = runtime.step().unwrap();
+    assert_eq!(named(&refused.events, "institution_join_rejected").len(), 1);
+    let result = runtime.step().unwrap();
+    let fired = named(&result.events, "institution_join_applied");
+    assert_eq!(fired.len(), 1);
+    assert_eq!(fired[0].inputs["input_id"], "institution:join:join:4");
+    let world = runtime.world();
+    assert_eq!(world.people()[&SEL].relations.membership, Some(THIRD));
+    assert_eq!(world.people()[&RET].relations.membership, Some(SRC));
+    assert!(
+        organization(&runtime, THIRD)
+            .members
+            .iter()
+            .any(|m| m.person == SEL && m.joined == Tick::new(4) && m.left.is_none())
+    );
+    assert_eq!(world.join_receipts().len(), 1);
+    assert_eq!(world.departure_receipts().len(), 1);
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+    runtime.step_n(3).unwrap();
+}

@@ -160,12 +160,14 @@ impl World {
         split_floor: usize,
         departure_floor: usize,
     ) -> Option<MembershipReplay> {
-        // Departure is a terminal membership hop, not an office relocation.
-        // At equal L/S positions its journal sequence orders the terminal hop.
+        // Departure ends a membership and a joining begins one; neither is an
+        // office relocation. At equal L/S positions the departure journal
+        // sequence orders them: departure `n` sits at `2n`, and a joining made
+        // after `n` departures at `2n + 1`.
         let mut timeline: Vec<_> = self
             .lifecycle_timeline()
             .into_iter()
-            .map(|(key, hop)| ((key.0, key.1, 0), Some(hop), None))
+            .map(|(key, hop)| ((key.0, key.1, 0), Some(hop), None, None))
             .collect();
         timeline.extend(
             self.departure_receipts()
@@ -176,15 +178,33 @@ impl World {
                         (
                             r.lifecycle_entries_before as u64,
                             r.split_receipts_before,
-                            index + 1,
+                            2 * (index + 1),
                         ),
+                        None,
+                        Some(r),
+                        None,
+                    )
+                }),
+        );
+        timeline.extend(
+            self.join_receipts()
+                .iter()
+                .filter(|r| r.input.subject == person)
+                .map(|r| {
+                    (
+                        (
+                            r.lifecycle_entries_before as u64,
+                            r.split_receipts_before,
+                            2 * r.departures_before + 1,
+                        ),
+                        None,
                         None,
                         Some(r),
                     )
                 }),
         );
-        timeline.sort_by_key(|(key, _, _)| *key);
-        let Some((_, first, departure)) = timeline.first() else {
+        timeline.sort_by_key(|(key, _, _, _)| *key);
+        let Some((_, first, departure, joining)) = timeline.first() else {
             let matches = self
                 .institutions
                 .organizations
@@ -205,7 +225,11 @@ impl World {
         let first_tick = match first {
             Some(Hop::Journal(entry)) => entry.tick,
             Some(Hop::Split(receipt)) => receipt.request.tick,
-            None => departure.expect("departure hop").input.observed_at,
+            None => match (departure, joining) {
+                (Some(departure), _) => departure.input.observed_at,
+                (None, Some(joining)) => joining.input.observed_at,
+                (None, None) => return None,
+            },
         };
         let rows: Vec<_> = self
             .institutions
@@ -218,20 +242,39 @@ impl World {
                     .map(move |row| (*id, row.joined, row.left))
             })
             .collect();
-        let phase = (lifecycle_sequence, split_floor, departure_floor);
+        let phase = (lifecycle_sequence, split_floor, 2 * departure_floor + 1);
         let mut best: Option<(usize, MembershipReplay)> = None;
-        for &(initial, joined, left) in &rows {
-            if joined > first_tick || left.is_some_and(|left| left < first_tick) {
+        // Someone who joined may have begun with no organization at all.
+        let unfactioned = timeline
+            .iter()
+            .any(|(_, _, _, joining)| joining.is_some())
+            .then_some(None);
+        for initial in rows.iter().copied().map(Some).chain(unfactioned) {
+            if let Some((_, joined, left)) = initial
+                && (joined > first_tick || left.is_some_and(|left| left < first_tick))
+            {
                 continue;
             }
             let mut remaining = rows.clone();
-            let mut current = Some(initial);
-            let mut start = joined;
-            let mut at_phase = (joined <= tick).then_some(initial);
+            let mut current = initial.map(|(organization, _, _)| organization);
+            let mut start = initial.map_or(Tick::ZERO, |(_, joined, _)| joined);
+            let mut at_phase = current.filter(|_| start <= tick);
             let mut consumed = 0usize;
             let mut endings = Vec::new();
             let mut valid = true;
-            for (key, hop, departure) in &timeline {
+            for (key, hop, departure, joining) in &timeline {
+                if let Some(joining) = joining {
+                    if current.is_some() {
+                        valid = false;
+                        break;
+                    }
+                    current = Some(joining.input.organization);
+                    start = joining.input.observed_at;
+                    if *key <= phase && start <= tick {
+                        at_phase = current;
+                    }
+                    continue;
+                }
                 if let Some(departure) = departure {
                     if departure.input.subject != person {
                         continue;
