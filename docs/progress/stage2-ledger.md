@@ -1755,3 +1755,35 @@ and `crates/fde-server`. Not yet reviewed or merged.
   retained share; the gate takes 30 to 45 minutes per seed.
 
 - **Verification:** `bash scripts/verify.sh` exit 0, 2,837 passed, 0 failed, 17 ignored.
+
+## Arrears A1 — indexed debts (2026-12-03)
+
+- **Plan:** `docs/plans/2026-12-02-arrears-and-debt-recovery.md`, slice A1. User
+  decision: indexation is upward only.
+- **RED:** `cargo test -p fde-core --test world_indexed_debts` failed to compile (no
+  `PriceLevelInput`, `publish_price_level`, `price_levels`, `ObligationTerms.index`,
+  `Obligation.index_base`).
+- **GREEN:** the same command, 8 passed. `world_obligations` 16 passed and `world_tax` 7
+  passed, unchanged apart from the new `index: None` in their terms.
+- **What it does:** an account's owner publishes a price level in percent for a
+  resource (`World::publish_price_level`); it is in force from the next tick. A debt may
+  name such an account in `terms.index`; the level in force at creation is its base and
+  must exist. The principal owed is the nominal principal at the level in force over
+  the base, never below the nominal. Each late-interest period is charged on the
+  principal at the level in force when the period ended. A payment at a higher level
+  retires the nominal principal in proportion. Validation re-derives the base and every
+  figure from the receipts and the published levels.
+- **Decisions:** the level is published by an account the two parties name, not by a
+  single authority, so a lender can index to its own figure (the plan's bank and
+  loan-shark profiles). A level published at tick T applies from T+1, which makes the
+  order of inputs inside a tick irrelevant. Levels are not folded by a checkpoint.
+- **Deviation from the plan text:** the plan said a payment covers interest, then the
+  indexation surcharge, then principal. Implemented as interest, then indexed
+  principal: a separate surcharge would reappear after being paid.
+- **Changed files:** `crates/fde-core/src/world/obligations.rs`, `src/world.rs`
+  (exports), `tests/world_indexed_debts.rs` (new), `tests/world_obligations.rs`,
+  `tests/world_tax.rs`, `crates/fde-runtime/src/regime.rs` (`index: None`).
+- **Known gaps:** nothing publishes a level or creates an indexed debt in any scenario
+  yet; wage deferrals and taxes cannot be declared indexed; published levels grow
+  without folding.
+- **Verification:** `bash scripts/verify.sh` exit 0, 2,853 passed, 0 failed, 17 ignored.

@@ -61,7 +61,38 @@ pub struct ObligationTerms {
     pub due_at: Tick,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interest: Option<InterestRule>,
+    /// The account whose published price level the debt follows. Prices raise
+    /// what is owed and never shrink it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<AccountId>,
     pub cause: String,
+}
+
+/// The highest price level an account may publish, in percent.
+pub const MAX_PRICE_LEVEL: u32 = 1_000_000;
+
+/// The owner of `account` publishes its price level for `resource`, in
+/// percent of a base of its own choosing. It is in force from the next tick.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PriceLevelInput {
+    pub input_id: String,
+    pub observed_at: Tick,
+    pub source: String,
+    pub proof: String,
+    pub by: AccountOwner,
+    pub account: AccountId,
+    pub resource: ResourceId,
+    pub percent: u32,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PriceLevelRecord {
+    pub sequence: u64,
+    pub input: PriceLevelInput,
+    pub tick: Tick,
+    pub ownership_sequence: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -94,9 +125,13 @@ pub struct Obligation {
     pub interest_outstanding: Quantity,
     /// Whole interest periods already added to `interest_outstanding`.
     pub periods_accrued: u64,
+    /// The level in force when an indexed debt was created.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index_base: Option<u32>,
 }
 
-/// What is owed at a tick, including interest not yet added to the record.
+/// What is owed at a tick, including interest not yet added to the record
+/// and, for an indexed debt, the principal at the level in force.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ObligationOwed {
     pub principal: Quantity,
@@ -261,6 +296,8 @@ pub(super) struct ObligationStore {
     deferrals: Vec<WageDeferralRecord>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     allowances: Vec<WageAllowanceRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    levels: Vec<PriceLevelRecord>,
 }
 
 /// What each wage allowance in force has used, by record sequence.
@@ -305,6 +342,7 @@ impl ObligationStore {
             && self.receipts.is_empty()
             && self.deferrals.is_empty()
             && self.allowances.is_empty()
+            && self.levels.is_empty()
     }
 
     pub(super) fn ledger_ids(&self) -> impl Iterator<Item = u64> + '_ {
@@ -321,29 +359,103 @@ fn quantity(scaled: i128) -> Result<Quantity, WorldError> {
         .ok_or(WorldError::Overflow)
 }
 
-/// Adds the interest of every whole period elapsed up to `tick`.
-fn accrue(record: &mut Obligation, tick: Tick, step: i128) -> Result<(), WorldError> {
+/// The level `account` published for `resource` in force at `tick`: the last
+/// one published before it.
+fn level_at(
+    levels: &[PriceLevelRecord],
+    account: AccountId,
+    resource: ResourceId,
+    tick: Tick,
+) -> Option<u32> {
+    levels
+        .iter()
+        .rfind(|record| {
+            record.tick < tick
+                && record.input.account == account
+                && record.input.resource == resource
+        })
+        .map(|record| record.input.percent)
+}
+
+/// The level an indexed debt is owed at, over its base: never below one.
+fn factor(record: &Obligation, levels: &[PriceLevelRecord], tick: Tick) -> (i128, i128) {
+    match (record.terms.index, record.index_base) {
+        (Some(account), Some(base)) => {
+            let level = level_at(levels, account, record.terms.resource, tick).unwrap_or(base);
+            (i128::from(level.max(base)), i128::from(base))
+        }
+        _ => (1, 1),
+    }
+}
+
+/// `principal` at the level `factor`, rounded down to the resource's step.
+fn indexed(principal: Quantity, factor: (i128, i128), step: i128) -> Result<i128, WorldError> {
+    Ok(i128::from(principal.scaled())
+        .checked_mul(factor.0)
+        .ok_or(WorldError::Overflow)?
+        / factor.1
+        / step
+        * step)
+}
+
+/// Adds the interest of every whole period elapsed up to `tick`. Each period
+/// of an indexed debt is charged at the level in force when it ended.
+fn accrue(
+    record: &mut Obligation,
+    tick: Tick,
+    step: i128,
+    levels: &[PriceLevelRecord],
+) -> Result<(), WorldError> {
     let Some(rule) = record.terms.interest else {
         return Ok(());
     };
     if record.status.closed() {
         return Ok(());
     }
-    let late = tick.get().saturating_sub(record.terms.due_at.get());
+    let due = record.terms.due_at.get();
+    let late = tick.get().saturating_sub(due);
     let periods = late / rule.period_ticks;
-    let new = periods.saturating_sub(record.periods_accrued);
-    if new == 0 {
+    if periods <= record.periods_accrued {
         return Ok(());
     }
-    let per_period = i128::from(record.principal_outstanding.scaled())
+    let mut added = 0i128;
+    let mut next = record.periods_accrued + 1;
+    while next <= periods {
+        let ends = next
+            .checked_mul(rule.period_ticks)
+            .and_then(|ticks| ticks.checked_add(due))
+            .map(Tick::new)
+            .ok_or(WorldError::Overflow)?;
+        // The periods up to the next published level share this one.
+        let last = match record.terms.index {
+            Some(account) => levels
+                .iter()
+                .find(|level| {
+                    level.tick >= ends
+                        && level.input.account == account
+                        && level.input.resource == record.terms.resource
+                })
+                .map_or(periods, |level| {
+                    ((level.tick.get() - due) / rule.period_ticks).min(periods)
+                }),
+            None => periods,
+        };
+        let per_period = indexed(
+            record.principal_outstanding,
+            factor(record, levels, ends),
+            step,
+        )?
         .checked_mul(i128::from(rule.rate_ppm))
         .ok_or(WorldError::Overflow)?
-        / PPM
-        / step
-        * step;
-    let added = per_period
-        .checked_mul(i128::from(new))
-        .ok_or(WorldError::Overflow)?;
+            / PPM
+            / step
+            * step;
+        added = per_period
+            .checked_mul(i128::from(last - next + 1))
+            .and_then(|interest| interest.checked_add(added))
+            .ok_or(WorldError::Overflow)?;
+        next = last + 1;
+    }
     record.interest_outstanding = quantity(
         i128::from(record.interest_outstanding.scaled())
             .checked_add(added)
@@ -361,10 +473,14 @@ fn transition(
     tick: Tick,
     step: i128,
     available: Quantity,
+    levels: &[PriceLevelRecord],
 ) -> Result<ObligationOutcome, WorldError> {
     ensure(!record.status.closed(), WorldError::InvalidReference)?;
-    accrue(record, tick, step)?;
-    let (principal, interest) = (record.principal_outstanding, record.interest_outstanding);
+    accrue(record, tick, step, levels)?;
+    let level = factor(record, levels, tick);
+    let nominal = i128::from(record.principal_outstanding.scaled());
+    let principal = indexed(record.principal_outstanding, level, step)?;
+    let interest = record.interest_outstanding;
     match command {
         ObligationCommand::Create { .. } | ObligationCommand::Impose { .. } => {
             Err(WorldError::InvalidReceipt)
@@ -374,15 +490,26 @@ fn transition(
                 *amount > Quantity::ZERO && i128::from(amount.scaled()) % step == 0,
                 WorldError::InvalidBinding,
             )?;
-            let owed = i128::from(principal.scaled()) + i128::from(interest.scaled());
+            let owed = principal + i128::from(interest.scaled());
             let paying = i128::from(amount.scaled()).min(owed);
             if i128::from(available.scaled()) < paying {
                 return Ok(ObligationOutcome::Short { available });
             }
             let to_interest = paying.min(i128::from(interest.scaled()));
             let to_principal = paying - to_interest;
+            // What is paid at a higher level retires less of the nominal debt.
+            let retired = if to_principal == principal {
+                nominal
+            } else {
+                to_principal
+                    .checked_mul(level.1)
+                    .ok_or(WorldError::Overflow)?
+                    / level.0
+                    / step
+                    * step
+            };
             record.interest_outstanding = quantity(i128::from(interest.scaled()) - to_interest)?;
-            record.principal_outstanding = quantity(i128::from(principal.scaled()) - to_principal)?;
+            record.principal_outstanding = quantity(nominal - retired)?;
             if paying == owed {
                 record.status = ObligationStatus::Settled;
             }
@@ -404,11 +531,20 @@ fn transition(
             record.interest_outstanding = Quantity::ZERO;
             record.status = ObligationStatus::WrittenOff;
             Ok(ObligationOutcome::WrittenOff {
-                principal,
+                principal: quantity(principal)?,
                 interest,
             })
         }
     }
+}
+
+fn level_shape_ok(input: &PriceLevelInput) -> bool {
+    [&input.input_id, &input.source, &input.proof]
+        .into_iter()
+        .all(|text| well_formed(text))
+        && input.source != ACTION_SOURCE
+        && !input.input_id.starts_with(ACTION_PREFIX)
+        && (1..=MAX_PRICE_LEVEL).contains(&input.percent)
 }
 
 fn input_shape_ok(input: &ObligationInput) -> bool {
@@ -475,6 +611,7 @@ impl DeferredWage {
                 .checked_add(self.deferral.due_after_ticks)
                 .ok_or(WorldError::Overflow)?,
             interest: self.deferral.interest,
+            index: None,
             cause: DEFERRED_WAGE_CAUSE.into(),
         })
     }
@@ -497,9 +634,11 @@ impl World {
     ) -> Result<ObligationOwed, WorldError> {
         let mut record = self.obligation(id)?.clone();
         let step = self.obligation_step(record.terms.resource)?;
-        accrue(&mut record, tick, step)?;
+        let levels = &self.obligation_journal.levels;
+        accrue(&mut record, tick, step, levels)?;
+        let level = factor(&record, levels, tick);
         Ok(ObligationOwed {
-            principal: record.principal_outstanding,
+            principal: quantity(indexed(record.principal_outstanding, level, step)?)?,
             interest: record.interest_outstanding,
         })
     }
@@ -597,6 +736,65 @@ impl World {
                 .allowances
                 .iter()
                 .any(|r| r.input.input_id == input_id)
+            || store.levels.iter().any(|r| r.input.input_id == input_id)
+    }
+
+    pub fn price_levels(&self) -> &[PriceLevelRecord] {
+        &self.obligation_journal.levels
+    }
+
+    /// Publish the price level of an account for a resource. Indexed debts
+    /// naming the account follow it from the next tick.
+    pub fn publish_price_level(
+        &mut self,
+        input: PriceLevelInput,
+    ) -> Result<PriceLevelRecord, WorldError> {
+        if let Some(previous) = self
+            .obligation_journal
+            .levels
+            .iter()
+            .find(|previous| previous.input.input_id == input.input_id)
+        {
+            return if previous.input == input {
+                Ok(previous.clone())
+            } else {
+                Err(WorldError::ConflictingInput)
+            };
+        }
+        ensure(
+            !self.obligation_input_used(&input.input_id),
+            WorldError::ConflictingInput,
+        )?;
+        self.transaction(|world| {
+            ensure(
+                input.observed_at == world.tick,
+                WorldError::InvalidObservation,
+            )?;
+            let owner = world
+                .economy
+                .account(input.account)
+                .map_err(WorldError::Economy)?
+                .owner;
+            ensure(
+                level_shape_ok(&input)
+                    && owner == input.by
+                    && world.obligation_party_present(owner)
+                    && world.economy.catalogue.get(input.resource).is_some(),
+                WorldError::InvalidBinding,
+            )?;
+            let sequence = u64::try_from(world.obligation_journal.levels.len())
+                .ok()
+                .and_then(|count| count.checked_add(1))
+                .ok_or(WorldError::Overflow)?;
+            let record = PriceLevelRecord {
+                sequence,
+                input,
+                tick: world.tick,
+                ownership_sequence: max_ownership_sequence(&world.economy),
+            };
+            world.obligation_journal.levels.push(record.clone());
+            Ok(record)
+        })
     }
 
     pub fn wage_allowances(&self) -> &[WageAllowanceRecord] {
@@ -936,6 +1134,19 @@ impl World {
                     bound && debtor != creditor && self.obligation_party_present(debtor),
                     WorldError::InvalidBinding,
                 )?;
+                // An indexed debt needs a level already in force.
+                let index_base = match terms.index {
+                    Some(account) => Some(
+                        level_at(
+                            &self.obligation_journal.levels,
+                            account,
+                            terms.resource,
+                            tick,
+                        )
+                        .ok_or(WorldError::InvalidBinding)?,
+                    ),
+                    None => None,
+                };
                 let id = u64::try_from(self.obligation_journal.obligations.len())
                     .ok()
                     .and_then(|count| count.checked_add(1))
@@ -951,6 +1162,7 @@ impl World {
                     principal_outstanding: terms.principal,
                     interest_outstanding: Quantity::ZERO,
                     periods_accrued: 0,
+                    index_base,
                 });
                 (id, ObligationOutcome::Created)
             }
@@ -977,7 +1189,14 @@ impl World {
                     .economy
                     .try_available(terms.debtor, terms.resource)
                     .map_err(WorldError::Economy)?;
-                let outcome = transition(&mut record, &input.command, tick, step, available)?;
+                let outcome = transition(
+                    &mut record,
+                    &input.command,
+                    tick,
+                    step,
+                    available,
+                    &self.obligation_journal.levels,
+                )?;
                 if let ObligationOutcome::Paid {
                     principal,
                     interest,
@@ -1101,6 +1320,29 @@ impl World {
             deferral_tick = record.tick;
             deferral_ownership = record.ownership_sequence;
         }
+        let mut level_tick = Tick::ZERO;
+        let mut level_ownership = 0u64;
+        let mut level_inputs = BTreeSet::new();
+        for (index, record) in store.levels.iter().enumerate() {
+            let sequence = u64::try_from(index).ok().and_then(|n| n.checked_add(1));
+            ensure(
+                sequence == Some(record.sequence)
+                    && level_shape_ok(&record.input)
+                    && level_inputs.insert(record.input.input_id.as_str())
+                    && !allowance_inputs.contains(record.input.input_id.as_str())
+                    && !deferral_inputs.contains(record.input.input_id.as_str())
+                    && record.input.observed_at == record.tick
+                    && (level_tick..=self.tick).contains(&record.tick)
+                    && (level_ownership..=max_ownership_sequence(&self.economy))
+                        .contains(&record.ownership_sequence)
+                    && self.owner_at_sequence(record.input.account, record.ownership_sequence)?
+                        == record.input.by
+                    && self.economy.catalogue.get(record.input.resource).is_some(),
+                invalid.clone(),
+            )?;
+            level_tick = record.tick;
+            level_ownership = record.ownership_sequence;
+        }
         if let Some(record) = &self.checkpoint {
             let through = record.through_tick;
             ensure(
@@ -1149,6 +1391,11 @@ impl World {
             .collect();
         let allowance_inputs: BTreeSet<&str> = store
             .allowances
+            .iter()
+            .map(|record| record.input.input_id.as_str())
+            .collect();
+        let level_inputs: BTreeSet<&str> = store
+            .levels
             .iter()
             .map(|record| record.input.input_id.as_str())
             .collect();
@@ -1212,6 +1459,7 @@ impl World {
                     && inputs.insert(receipt.input.input_id.as_str())
                     && !deferral_inputs.contains(receipt.input.input_id.as_str())
                     && !allowance_inputs.contains(receipt.input.input_id.as_str())
+                    && !level_inputs.contains(receipt.input.input_id.as_str())
                     && (receipt.input.source == ACTION_SOURCE)
                         == receipt.input.input_id.starts_with(ACTION_PREFIX)
                     && (receipt.input.source != ACTION_SOURCE
@@ -1261,6 +1509,13 @@ impl World {
                                 .is_ok(),
                         invalid.clone(),
                     )?;
+                    let index_base = match terms.index {
+                        Some(account) => Some(
+                            level_at(&store.levels, account, terms.resource, receipt.tick)
+                                .ok_or(invalid.clone())?,
+                        ),
+                        None => None,
+                    };
                     records.push(Obligation {
                         id: receipt.obligation,
                         terms: terms.clone(),
@@ -1271,6 +1526,7 @@ impl World {
                         principal_outstanding: terms.principal,
                         interest_outstanding: Quantity::ZERO,
                         periods_accrued: 0,
+                        index_base,
                     });
                     ObligationOutcome::Created
                 }
@@ -1305,8 +1561,15 @@ impl World {
                         .into_iter()
                         .find(|(resource, _)| *resource == terms.resource)
                         .map_or(Quantity::ZERO, |(_, amount)| amount);
-                    let outcome = transition(record, command, receipt.tick, step, available)
-                        .map_err(|_| invalid.clone())?;
+                    let outcome = transition(
+                        record,
+                        command,
+                        receipt.tick,
+                        step,
+                        available,
+                        &store.levels,
+                    )
+                    .map_err(|_| invalid.clone())?;
                     if let ObligationOutcome::Paid {
                         principal,
                         interest,

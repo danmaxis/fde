@@ -1322,6 +1322,7 @@ fn run_office(
                                     .ok_or(RuntimeError::Overflow)?,
                             ),
                             interest: rule.interest,
+                            index: None,
                             cause: "tax on wages".into(),
                         },
                     },

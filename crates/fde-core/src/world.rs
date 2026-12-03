@@ -97,10 +97,11 @@ pub use movement::{
 };
 pub use native::{NativeConfirmationInput, NativeConfirmationReceipt};
 pub use obligations::{
-    AllowanceUse, InterestRule, Obligation, ObligationCommand, ObligationId, ObligationInput,
-    ObligationKind, ObligationOpening, ObligationOutcome, ObligationOwed, ObligationReceipt,
-    ObligationStatus, ObligationTerms, WageAllowance, WageAllowanceInput, WageAllowanceRecord,
-    WageDeferral, WageDeferralInput, WageDeferralRecord,
+    AllowanceUse, InterestRule, MAX_PRICE_LEVEL, Obligation, ObligationCommand, ObligationId,
+    ObligationInput, ObligationKind, ObligationOpening, ObligationOutcome, ObligationOwed,
+    ObligationReceipt, ObligationStatus, ObligationTerms, PriceLevelInput, PriceLevelRecord,
+    WageAllowance, WageAllowanceInput, WageAllowanceRecord, WageDeferral, WageDeferralInput,
+    WageDeferralRecord,
 };
 pub use offers::{OfferCommand, OfferInput, OfferReceipt};
 pub use operations::{

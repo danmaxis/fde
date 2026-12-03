@@ -183,6 +183,27 @@ side that fell short (goods owed by the provider, pay owed by the customer), and
 count is cleared. That requires recording, per period in arrears, which side was short.
 From there the debts follow the ladder like any other.
 
+### A9 — outside hands (user ideas, 2026-12-03)
+
+The user wants a player to be able to "mess with the simulation, like stealing the money
+from all loan sharks", "or even work as collectors for them". Both follow from rules the
+plan already fixes, so they are design constraints on the slices above, not new
+machinery:
+
+- **Interventions are ordinary audited commands.** A robbery is a host transfer out of
+  the lenders' accounts, as the shock of the circulation gate was: recorded in the input
+  log, conserving money, replayable. What follows (lenders unable to lend, debts called
+  in early, harsher collection, the lender itself in arrears) must come out of the
+  rules, with nothing scripted for the occasion.
+- **Every recovery step names who carries it out.** The executor is a person acting for
+  the creditor's organization, never the runtime itself. A step can be left to the
+  simulation or assigned to an outside-controlled character, who may carry it out,
+  delay it or refuse it; each of those is recorded and has consequences with the
+  employer (pay withheld, the collector's own debt, dismissal).
+- **Measured as an experiment:** one run in which every loan-shark profile loses its
+  cash at a declared tick, against the same seed untouched: debts open, amounts
+  collected, people harmed, and where the stolen money ends up.
+
 ## Acceptance for the phase
 
 Two tables on the same shocked world, population 30, three seeds, with one debtor

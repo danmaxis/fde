@@ -99,6 +99,7 @@ fn wage_terms() -> ObligationTerms {
             rate_ppm: 50_000,
             period_ticks: 2,
         }),
+        index: None,
         cause: "unpaid work".into(),
     }
 }
