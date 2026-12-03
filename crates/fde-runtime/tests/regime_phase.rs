@@ -508,6 +508,7 @@ fn bound(positions: u32, draw: i64, floor: i64, over_limit: OverLimit) -> WorkBo
         reserve_floor: q(floor),
         over_limit,
         vacancies: Vacancies::StableOrder,
+        retained_share_ppm: 0,
     }
 }
 
@@ -623,6 +624,62 @@ fn a_queued_run_resumes_from_a_save() {
     assert_eq!(hired(&straight, &f), hired(&resumed, &f));
 }
 
+/// An employer that lost its cash keeps the declared share of each period's
+/// revenue out of its wage allowance until it holds its payroll and what it
+/// owes; then the allowance is the whole revenue again.
+#[test]
+fn a_bound_in_distress_keeps_its_declared_share_of_revenue() {
+    let f = fixture();
+    let plain = bound(50, 0, 0, OverLimit::Refuse);
+    let keeping = WorkBound {
+        retained_share_ppm: 250_000,
+        ..plain
+    };
+    let run = |bound: WorkBound| {
+        let mut runtime = bounded(&f, bound, vec![]);
+        drain_market(&mut runtime, &f);
+        runtime.step_n(160).unwrap();
+        runtime
+    };
+    let (plain, keeping) = (run(plain), run(keeping));
+    let mut kept = 0;
+    let mut released = 0;
+    for event in of_kind(&keeping, "regime_allowance") {
+        let field = |name: &str| event.inputs[name].as_i64().unwrap();
+        let short = field("available") < field("payroll_per_period") + field("owed");
+        let expected = if short { field("revenue") / 4 } else { 0 };
+        // Credits are kept to the hundredth.
+        assert_eq!(field("retained"), expected - expected % 10, "{event:?}");
+        assert_eq!(
+            field("amount"),
+            field("revenue") - field("retained") + field("reserve_draw")
+        );
+        if field("retained") > 0 {
+            kept += 1;
+        } else if !short {
+            released += 1;
+        }
+    }
+    assert!(kept > 0, "nothing was kept");
+    assert!(released > 0, "the payroll was never held again");
+    assert!(
+        of_kind(&plain, "regime_allowance")
+            .iter()
+            .all(|event| event.inputs.get("retained").is_none())
+    );
+    assert!(available(&keeping, f.market) >= 2_000);
+    assert!(available(&keeping, f.market) > available(&plain, f.market));
+    // Declared configuration, absent while nothing is kept.
+    let bound_of = |runtime: &Runtime| -> serde_json::Value {
+        let save: serde_json::Value = serde_json::from_str(&runtime.save_json().unwrap()).unwrap();
+        save["canonical"]["config"]["regime"]["employers"][0]["work_bound"].clone()
+    };
+    assert_eq!(bound_of(&keeping)["retained_share_ppm"], json!(250_000));
+    assert!(bound_of(&plain).get("retained_share_ppm").is_none());
+    let loaded = Runtime::load_json(&keeping.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), keeping.state_hash().unwrap());
+}
+
 /// Credits people paid into `account` in ledger rows after `after`.
 fn sales(runtime: &Runtime, account: AccountId, after: u64) -> (i64, u64) {
     let economy = runtime.world().economy();
@@ -735,6 +792,7 @@ fn over_the_limit_a_refusing_table_offers_no_work_and_a_deferring_one_owes_it() 
         max_owed: q(1_000_000),
         due_after_ticks: 8,
         interest: None,
+        above_floor_only: false,
     };
     let mut owing = bounded(&f, bound(0, 0, 0, deferring), vec![]);
     owing.step_n(24).unwrap();
@@ -756,6 +814,7 @@ fn a_deferring_bound_stops_at_its_debt_ceiling() {
         max_owed: q(2_000),
         due_after_ticks: 8,
         interest: None,
+        above_floor_only: false,
     };
     let mut runtime = bounded(&f, bound(0, 0, 0, deferring), vec![]);
     runtime.step_n(40).unwrap();
@@ -773,6 +832,55 @@ fn a_deferring_bound_stops_at_its_debt_ceiling() {
     );
 }
 
+/// A table may let its employer owe work only while its reserve is whole:
+/// below the floor the work beyond the bound is refused and nothing is added
+/// to what it owes.
+#[test]
+fn a_reserve_backed_deferral_ends_below_the_floor() {
+    let f = fixture();
+    let held = available(
+        &bounded(&f, bound(0, 0, 0, OverLimit::Refuse), vec![]),
+        f.market,
+    );
+    let backed = |floor: i64| {
+        bound(
+            0,
+            0,
+            floor,
+            OverLimit::Defer {
+                max_owed: q(1_000_000),
+                due_after_ticks: 8,
+                interest: None,
+                above_floor_only: true,
+            },
+        )
+    };
+    // Never whole: nothing is ever owed.
+    let mut short = bounded(&f, backed(held * 4), vec![]);
+    short.step_n(24).unwrap();
+    assert!(short.world().wage_deferrals().is_empty());
+    assert_eq!(wage_debt(&short, f.market), 0);
+    // Whole, then drained: the deferral is withdrawn and the debt stops growing.
+    let mut runtime = bounded(&f, backed(held / 2), vec![]);
+    runtime.step_n(24).unwrap();
+    assert!(wage_debt(&runtime, f.market) > 0);
+    drain_market(&mut runtime, &f);
+    runtime.step_n(8).unwrap();
+    let withdrawn = of_kind(&runtime, "regime_deferral")
+        .into_iter()
+        .find(|event| event.inputs["action"] == "withdrawn")
+        .expect("the deferral ends below the floor");
+    assert_eq!(withdrawn.inputs["reason"], "below_reserve_floor");
+    let owed = wage_debt(&runtime, f.market);
+    runtime.step_n(12).unwrap();
+    assert!(wage_debt(&runtime, f.market) <= owed, "no new debt");
+    let save: serde_json::Value = serde_json::from_str(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(
+        save["canonical"]["config"]["regime"]["employers"][0]["work_bound"]["over_limit"]["above_floor_only"],
+        json!(true)
+    );
+}
+
 #[test]
 fn an_unsound_work_bound_is_refused() {
     let f = fixture();
@@ -787,10 +895,18 @@ fn an_unsound_work_bound_is_refused() {
         ));
     };
     refuse(bound(10_001, 0, 0, OverLimit::Refuse), vec![]);
+    refuse(
+        WorkBound {
+            retained_share_ppm: 1_000_001,
+            ..bound(1, 0, 0, OverLimit::Refuse)
+        },
+        vec![],
+    );
     let no_ceiling = OverLimit::Defer {
         max_owed: Quantity::ZERO,
         due_after_ticks: 8,
         interest: None,
+        above_floor_only: false,
     };
     refuse(bound(1, 0, 0, no_ceiling), vec![]);
     // One source of deferral per employer.
@@ -798,6 +914,7 @@ fn an_unsound_work_bound_is_refused() {
         max_owed: q(1_000),
         due_after_ticks: 8,
         interest: None,
+        above_floor_only: false,
     };
     refuse(bound(1, 0, 0, deferring), vec![defer(1_000)]);
     // Without a bound an employer still needs a measure.

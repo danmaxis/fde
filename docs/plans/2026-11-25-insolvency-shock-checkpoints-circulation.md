@@ -362,6 +362,37 @@ constraint, gate the candidate, stop at the first failed gate.
 - **Result:** ledger, slice 22. The activity gate passes on all three seeds and the
   resolute table recovers; the flexible table fails three recovery conditions.
 
+### Slice 23 — retained earnings (user decision, 2026-12-02)
+
+The flexible table failed the recovery gate because a bounded employer pays out all its
+revenue as the next period's wages and so never holds its payroll again. The user chose
+to let it keep part of its revenue and to rerun the gate.
+
+- **Mechanism: a declared retained share.** `WorkBound.retained_share_ppm` (0 to
+  1,000,000; default 0, omitted from saves). At a regime turn, while the employer holds
+  less than its payroll and its open wage debt together, that share of the period's
+  revenue (rounded down to what the resource can express) is left out of the wage
+  allowance. The money stays in the employer's account; nothing is created or moved. The
+  existing repayment rule then pays wage debts, oldest first, from what is held above
+  the payroll. The allowance event reports `retained` when a share is declared.
+- **Probe (flexible table alone, seed 1517, 25% kept): refuted on its own.** The debt
+  was recreated as fast as it was repaid: the deferral was declared again 47 times, the
+  open debt stayed between 109 and 184 credits, the payroll was not held and cash jobs
+  fell to about 550 per window. A bound that owes work beyond its limit takes on new
+  debt whenever it is under its ceiling, whatever it holds.
+- **Second rule: a reserve-backed deferral.** `OverLimit::Defer.above_floor_only`
+  (default false, omitted from saves). When set, the bound's deferral stands only while
+  the employer holds at least its `reserve_floor`; below it the work beyond the bound is
+  refused, as under `refuse`, and the withdrawal is reported with the reason
+  `below_reserve_floor`. Debts already owed stay owed and are repaid as before.
+- **Runtime only.** Core, the schema version and the pipeline version are unchanged. A
+  table that declares neither runs and hashes as before.
+- **Gate.** The gate's own tables declare the queue, a retained share of 25% and, on the
+  flexible table, the reserve-backed deferral; the conditions are those of slice 22,
+  unchanged.
+- **Result:** ledger, slice 23. With both rules the gate passes on seeds 1517, 1518 and
+  1519.
+
 ### Later
 
 Deposits; arrears as obligations (review pending).

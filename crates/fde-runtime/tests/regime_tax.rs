@@ -431,6 +431,7 @@ fn a_subsidy_counts_as_revenue_for_a_bounded_employer() {
         reserve_floor: q(0),
         over_limit: OverLimit::Refuse,
         vacancies: Default::default(),
+        retained_share_ppm: 0,
     });
     let mut table = regime(vec![market]);
     table.tax = Some(tax(&f, 500_000, TaxSpending::WageSubsidy));

@@ -275,6 +275,7 @@ fn the_circulation_kinds_bound_the_work_each_employer_buys() {
                     max_owed,
                     due_after_ticks,
                     interest,
+                    above_floor_only: false,
                 } = bound.over_limit
                 else {
                     panic!("flexible defers")

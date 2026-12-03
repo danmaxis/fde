@@ -1692,3 +1692,66 @@ and `crates/fde-server`. Not yet reviewed or merged.
 
 - **Verification:** `bash scripts/verify.sh` exit 0, 2,835 passed, 0 failed, 17 ignored
   (the two new ignored tests are the trace and the gate).
+
+## Slice 23 — retained earnings, reserve-backed deferral, the gate passes (2026-12-02)
+
+- **Order:** the user chose the first of the three options left open by slice 22 ("Go
+  with your recommendations"): let the flexible employer retain part of its revenue,
+  then rerun the gate. Plan: slice 23.
+- **RED 1:** `cargo test -p fde-runtime --test regime_phase a_bound_in_distress` failed
+  to compile (no field `retained_share_ppm`); with the field added and no behaviour it
+  failed on the missing `retained` in the allowance event.
+- **GREEN 1:** the same test passes. `WorkBound.retained_share_ppm`: while the employer
+  holds less than its payroll and its open wage debt together, that share of the
+  period's revenue is left out of the wage allowance.
+- **Probe (flexible table alone, shocked, seed 1517, 2,000 ticks, 25% kept): the rule
+  alone is refuted.** Deferral declared 47 times, 2,555 debts created, 5,358 credits
+  repaid, open debt between 109 and 184 credits at every window end, wage debt past due
+  at 250 of 250 late turns, under the payroll at 240, cash jobs 495 to 580 per window
+  (under the 665 threshold). The bound owed new work whenever it was under its ceiling,
+  so repaying only made room for more debt.
+- **RED 2:** `regime_phase a_reserve_backed` failed with the field inert
+  (`short.world().wage_deferrals().is_empty()`).
+- **GREEN 2:** it passes. `OverLimit::Defer.above_floor_only`: the bound's deferral
+  stands only while the employer holds at least its reserve floor; the withdrawal is
+  reported as `below_reserve_floor`. Two assertions of mine were corrected before it
+  passed: debt appears only after the first jobs settle (24 ticks, not 8), and after the
+  withdrawal the debt fell from 11 to 3 credits because it was repaid, so the check is
+  "does not grow", not "unchanged".
+- **Changed files:** `crates/fde-runtime/src/regime.rs`, `src/scenario.rs` (the
+  circulation kinds declare neither rule), `tests/regime_phase.rs`, `regime_tax.rs`,
+  `regime_scenarios.rs`, `circulation_trace.rs` (the gate's tables declare the queue,
+  25% kept and, on the flexible table, the reserve-backed deferral; `FDE_ACCEPT_KEEP_PPM`
+  and `FDE_ACCEPT_ONLY` for probes; the report adds since when the payroll was held and
+  no wage was owed). Core, schema version and pipeline version unchanged.
+- **Gate: passes on seeds 1517, 1518 and 1519** (`circulation_acceptance`, release, exit
+  0 three times; conditions unchanged from slice 22). Market cash jobs in the last four
+  250-tick windows; the threshold is 80% of the reference run's ticks 251-500 (831, 846
+  and 815 jobs):
+
+  | run | 1517 | 1518 | 1519 |
+  |---|---|---|---|
+  | no shock | 921 / 876 / 920 / 890 | 907 / 886 / 902 / 879 | 924 / 899 / 905 / 883 |
+  | shock, flexible | 835 / 850 / 846 / 835 | 877 / 841 / 880 / 832 | 872 / 861 / 858 / 859 |
+  | shock, resolute | 781 / 772 / 802 / 798 | 770 / 759 / 780 / 778 | 805 / 810 / 812 / 805 |
+  | shock, no regime table | 874 / 865 / 865 / 870 | 871 / 889 / 879 / 874 | 872 / 864 / 860 / 853 |
+
+  - Flexible, shocked: 608, 574 and 510 wage debts created; 842, 770 and 694 credits
+    repaid; nothing open at tick 2,000; no late turn with debt past due or under the
+    payroll; payroll held without a break from ticks 252, 264 and 252; last blocked at
+    ticks 188, 192 and 172. From about tick 750 it holds its reserve floor again and
+    owes about 35 jobs in some windows, repaid in time.
+  - Resolute, shocked: 2, 2 and 1 rescues, the last at ticks 116, 104 and 100 (slice 22:
+    5, 2 and 2); payroll held from ticks 172, 132 and 220.
+  - Every run replays to its own hash. Purchases and zero satiety hold in every run.
+- **Reading:** resolute shocked runs have 2 to 4% fewer cash jobs than in slice 22 (for
+  example 781 against 805 in the fifth window of seed 1517); they also declare the 25%
+  share. One resident of thirty is still at zero satiety throughout the queued resolute
+  runs (3.3% of resident-ticks; not investigated).
+- **Decisions:** 25% is the only share tried. Both rules are off unless declared; the
+  circulation kinds are unchanged, so earlier runs and hashes stand.
+- **Known gaps:** no laboratory kind, configuration-editor entry or UI control declares
+  the queue, the retained share or the reserve-backed deferral; one shock design; one
+  retained share; the gate takes 30 to 45 minutes per seed.
+
+- **Verification:** `bash scripts/verify.sh` exit 0, 2,837 passed, 0 failed, 17 ignored.

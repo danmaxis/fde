@@ -9,8 +9,8 @@ use fde_core::{
     world::{InterestRule, SettlementReceipt, World},
 };
 use fde_runtime::{
-    Command, CommandPayload, Employer, LaboratoryKind, LaboratoryOptions, Measure, RegimeConfig,
-    Retention, Runtime, Scenario, Vacancies,
+    Command, CommandPayload, Employer, LaboratoryKind, LaboratoryOptions, Measure, OverLimit,
+    RegimeConfig, Retention, Runtime, Scenario, Vacancies,
 };
 use fde_types::{PersonId, Quantity, ResourceId};
 use serde_json::json;
@@ -422,10 +422,20 @@ struct Outcome {
     short_turns_late: usize,
     overdue_turns_late: usize,
     open_debt_at_end: i64,
+    /// The regime turn since which the market has owed no wages, and the one
+    /// since which it has held its payroll.
+    debt_free_from: Option<u64>,
+    payroll_held_from: Option<u64>,
     replayed: bool,
 }
 
-fn acceptance_run(table: Table, seed: u64, queue: bool, shock: bool, ticks: u64) -> Outcome {
+fn acceptance_run(
+    table: Table,
+    seed: u64,
+    (queue, retained_share_ppm): (bool, u32),
+    shock: bool,
+    ticks: u64,
+) -> Outcome {
     let kind = match table {
         Table::Flexible => LaboratoryKind::DailyLifeCirculationFlexible,
         Table::Resolute | Table::NoRegime => LaboratoryKind::DailyLifeCirculationResolute,
@@ -446,6 +456,13 @@ fn acceptance_run(table: Table, seed: u64, queue: bool, shock: bool, ticks: u64)
         for employer in &mut scenario.config.regime.as_mut().unwrap().employers {
             if let Some(bound) = &mut employer.work_bound {
                 bound.vacancies = Vacancies::LongestWaiting;
+                bound.retained_share_ppm = retained_share_ppm;
+                if let OverLimit::Defer {
+                    above_floor_only, ..
+                } = &mut bound.over_limit
+                {
+                    *above_floor_only = retained_share_ppm > 0;
+                }
             }
         }
     }
@@ -467,7 +484,9 @@ fn acceptance_run(table: Table, seed: u64, queue: bool, shock: bool, ticks: u64)
         .unwrap()
         .account;
     let mut outcome = Outcome {
-        label: format!("{table:?} seed {seed} queue {queue} shock {shock}"),
+        label: format!(
+            "{table:?} seed {seed} queue {queue} keeps {retained_share_ppm} ppm shock {shock}"
+        ),
         ..Outcome::default()
     };
     let mut window = Window::default();
@@ -550,6 +569,18 @@ fn acceptance_run(table: Table, seed: u64, queue: bool, shock: bool, ticks: u64)
                     )
             })
         };
+        if tick % period == 0 {
+            if debts().next().is_some() {
+                outcome.debt_free_from = None;
+            } else {
+                outcome.debt_free_from.get_or_insert(tick);
+            }
+            if available(world, market, CREDITS) < payroll {
+                outcome.payroll_held_from = None;
+            } else {
+                outcome.payroll_held_from.get_or_insert(tick);
+            }
+        }
         if tick > 1_000 && tick % period == 0 {
             if available(world, market, CREDITS) < payroll {
                 outcome.short_turns_late += 1;
@@ -599,6 +630,8 @@ fn report(outcome: &Outcome) {
             "short_turns_late": outcome.short_turns_late,
             "overdue_turns_late": outcome.overdue_turns_late,
             "open_debt_at_end": outcome.open_debt_at_end,
+            "debt_free_from": outcome.debt_free_from,
+            "payroll_held_from": outcome.payroll_held_from,
             "replayed": outcome.replayed,
         })
     );
@@ -614,17 +647,34 @@ fn circulation_acceptance() {
         .and_then(|value| value.parse().ok())
         .unwrap_or(1517);
     let queue = std::env::var("FDE_ACCEPT_STABLE_ORDER").is_err();
+    // The candidate tables keep a quarter of revenue while in distress.
+    let kept: u32 = std::env::var("FDE_ACCEPT_KEEP_PPM")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(250_000);
+    let candidate = (queue, kept);
     let ticks = 2_000;
+    // One shocked table alone, reported without judging it.
+    if let Ok(only) = std::env::var("FDE_ACCEPT_ONLY") {
+        let table = if only == "flexible" {
+            Table::Flexible
+        } else {
+            Table::Resolute
+        };
+        report(&acceptance_run(table, seed, candidate, true, ticks));
+        return;
+    }
     let (reference, held, flexible, resolute, control) = std::thread::scope(|scope| {
         let reference =
-            scope.spawn(move || acceptance_run(Table::Resolute, seed, false, false, 500));
-        let held = scope.spawn(move || acceptance_run(Table::Resolute, seed, queue, false, ticks));
+            scope.spawn(move || acceptance_run(Table::Resolute, seed, (false, 0), false, 500));
+        let held =
+            scope.spawn(move || acceptance_run(Table::Resolute, seed, candidate, false, ticks));
         let flexible =
-            scope.spawn(move || acceptance_run(Table::Flexible, seed, queue, true, ticks));
+            scope.spawn(move || acceptance_run(Table::Flexible, seed, candidate, true, ticks));
         let resolute =
-            scope.spawn(move || acceptance_run(Table::Resolute, seed, queue, true, ticks));
+            scope.spawn(move || acceptance_run(Table::Resolute, seed, candidate, true, ticks));
         let control =
-            scope.spawn(move || acceptance_run(Table::NoRegime, seed, false, true, ticks));
+            scope.spawn(move || acceptance_run(Table::NoRegime, seed, (false, 0), true, ticks));
         (
             reference.join().unwrap(),
             held.join().unwrap(),

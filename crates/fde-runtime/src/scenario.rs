@@ -2170,9 +2170,11 @@ fn daily_life_regime(
                             rate_ppm: 10_000,
                             period_ticks: 24,
                         }),
+                        above_floor_only: false,
                     }
                 },
                 vacancies: Vacancies::StableOrder,
+                retained_share_ppm: 0,
             })
         } else {
             None

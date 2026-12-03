@@ -152,6 +152,15 @@ pub struct WorkBound {
     /// Who is offered the bounded positions first.
     #[serde(default, skip_serializing_if = "Vacancies::is_stable")]
     pub vacancies: Vacancies,
+    /// The share of a period's revenue kept out of the wage allowance while
+    /// the employer holds less than its payroll and its open wage debt
+    /// together. Omitted while nothing is kept.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub retained_share_ppm: u32,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 /// The order in which an employer's workers are offered its paid positions.
@@ -185,12 +194,20 @@ pub enum OverLimit {
         due_after_ticks: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         interest: Option<InterestRule>,
+        /// Only while the employer holds at least its reserve floor.
+        #[serde(default, skip_serializing_if = "is_false")]
+        above_floor_only: bool,
     },
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl WorkBound {
     fn is_valid(&self) -> bool {
         self.positions <= MAX_REGIME_POSITIONS
+            && self.retained_share_ppm <= 1_000_000
             && self.reserve_draw_per_period >= Quantity::ZERO
             && self.reserve_floor >= Quantity::ZERO
             && match self.over_limit {
@@ -199,6 +216,7 @@ impl WorkBound {
                     max_owed,
                     due_after_ticks,
                     interest,
+                    ..
                 } => {
                     max_owed > Quantity::ZERO
                         && due_after_ticks <= MAX_REGIME_DUE_TICKS
@@ -902,7 +920,23 @@ fn apply_bound(
     } else {
         Quantity::ZERO
     };
-    let amount = add(revenue, draw)?;
+    // In distress the declared share of revenue stays in the account.
+    let target = add(employer.payroll_per_period, owed)?;
+    let retained = if bound.retained_share_ppm > 0 && available < target {
+        floored(
+            &c.world,
+            employer.resource,
+            i128::from(revenue.scaled()) * i128::from(bound.retained_share_ppm) / 1_000_000,
+        )?
+    } else {
+        Quantity::ZERO
+    };
+    let amount = add(
+        revenue
+            .checked_sub(retained)
+            .ok_or(RuntimeError::Overflow)?,
+        draw,
+    )?;
     let declared = c.world.set_wage_allowance(WageAllowanceInput {
         input_id: turn.input_id("allowance"),
         observed_at: turn.tick,
@@ -919,17 +953,21 @@ fn apply_bound(
     match declared {
         Ok(_) => {
             c.regime_marks.insert(employer.id.clone(), seen);
+            let mut inputs = json!({
+                "revenue": revenue,
+                "reserve_draw": draw,
+                "reserve_floor": bound.reserve_floor,
+                "amount": amount,
+                "positions": bound.positions,
+                "ledger_mark": seen,
+            });
+            if bound.retained_share_ppm > 0 {
+                inputs["retained"] = json!(retained);
+            }
             turn.event(
                 c,
                 "regime_allowance",
-                json!({
-                    "revenue": revenue,
-                    "reserve_draw": draw,
-                    "reserve_floor": bound.reserve_floor,
-                    "amount": amount,
-                    "positions": bound.positions,
-                    "ledger_mark": seen,
-                }),
+                inputs,
                 ReasonCode::Applied,
                 format!("Employer {} sets its wage allowance", employer.id),
             )?;
@@ -948,19 +986,26 @@ fn apply_bound(
         max_owed,
         due_after_ticks,
         interest,
+        above_floor_only,
     } = bound.over_limit
     else {
         return Ok(());
     };
-    let wanted = (owed < max_owed).then_some(WageDeferral {
+    let unbacked = above_floor_only && available < bound.reserve_floor;
+    let wanted = (owed < max_owed && !unbacked).then_some(WageDeferral {
         due_after_ticks,
         interest,
     });
     if wanted == deferring {
         return Ok(());
     }
+    let reason = if owed < max_owed {
+        "below_reserve_floor"
+    } else {
+        "debt_ceiling"
+    };
     match wanted {
-        None => turn.withdraw(c, "debt_ceiling", owed),
+        None => turn.withdraw(c, reason, owed),
         Some(terms) => match turn.set_deferral(c, "defer", Some(terms)) {
             Ok(()) => turn.event(
                 c,
