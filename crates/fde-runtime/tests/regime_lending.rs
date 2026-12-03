@@ -4,7 +4,8 @@
 
 use fde_core::{
     economy::{AccountId, AccountOwner},
-    justice::OrderAction,
+    justice::{CaseStage, Finding, OrderAction},
+    people::LegalStatus,
     world::{ArrearsTerms, InterestRule, ObligationCommand, ObligationKind, ObligationStatus},
 };
 use fde_runtime::{
@@ -581,4 +582,177 @@ fn an_unsound_seizure_step_is_refused() {
     refuse(sound(1_000, AccountId(9_999), custody));
     // Custody belongs to the executor.
     refuse(sound(1_000, f.market, f.market));
+}
+
+fn prosecuting(f: &Fixture, term_ticks: u64) -> RecoveryProfile {
+    let mut profile = civil(f);
+    profile.steps[0].kind = RecoveryKind::Prosecute { term_ticks };
+    profile
+}
+
+fn prosecuted(runtime: &Runtime) -> Vec<serde_json::Value> {
+    runtime
+        .events()
+        .iter()
+        .filter(|event| event.kind == "regime_recovery")
+        .flat_map(|event| {
+            event.inputs["prosecuted"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+/// A loan 4 ticks late is prosecuted by the court: a case for the unpaid
+/// debt with the ledger as evidence, a hearing, a guilty finding, custody for
+/// the declared term and release. The debt is still owed afterwards.
+#[test]
+fn a_late_borrower_is_prosecuted_detained_for_the_term_and_released_still_owing() {
+    let f = fixture();
+    let mut shark = lender(&f, 1_000_000, 0);
+    shark.recovery = Some("civil".into());
+    let runtime = run_with(&f, vec![shark], vec![prosecuting(&f, 6)], 60).unwrap();
+    let world = runtime.world();
+    let acts = prosecuted(&runtime);
+    let stage_ticks = |case: &str, act: &str| -> Vec<i64> {
+        acts.iter()
+            .filter(|entry| entry["case"] == case && entry["act"] == act)
+            .map(|entry| entry["tick"].as_i64().unwrap())
+            .collect()
+    };
+    let cases: Vec<_> = world
+        .justice()
+        .cases
+        .values()
+        .filter(|case| case.allegation == "unpaid_debt")
+        .collect();
+    assert!(!cases.is_empty(), "nobody was prosecuted");
+    let mut released = 0;
+    for case in &cases {
+        let debt = world
+            .obligations()
+            .iter()
+            .find(|debt| case.id == format!("debt:{}", debt.id.0))
+            .expect("the case names its debt");
+        assert_eq!(debt.terms.kind, ObligationKind::Loan);
+        let owner = world.economy().accounts[&debt.terms.debtor].owner;
+        assert_eq!(owner, AccountOwner::Person(case.subject));
+        assert!(case.opened.get() >= 16, "opened at {}", case.opened.get());
+        assert!(!case.evidence.is_empty());
+        let (opened, detained, freed) = (
+            stage_ticks(&case.id, "opened"),
+            stage_ticks(&case.id, "detained"),
+            stage_ticks(&case.id, "released"),
+        );
+        assert_eq!(opened.len(), 1, "{}", case.id);
+        assert!(detained.len() <= 1 && freed.len() <= detained.len());
+        if let (Some(from), Some(until)) = (detained.first(), freed.first()) {
+            released += 1;
+            assert!(until - from >= 6, "{from}..{until}");
+            assert_eq!(case.stage, CaseStage::Finalized);
+            assert_eq!(case.outcome, Some(Finding::Guilty));
+            assert!(!matches!(
+                world.people()[&case.subject].legal_status,
+                LegalStatus::Detained { .. }
+            ));
+            // Custody ended, not the debt.
+            assert_eq!(debt.status, ObligationStatus::Open);
+            let owed = world.obligation_owed(debt.id, world.tick()).unwrap();
+            assert!(owed.principal.scaled() + owed.interest.scaled() >= 2_000);
+        }
+    }
+    assert!(released > 0, "nobody served a term: {acts:?}");
+    // Custody was ordered and executed by the court.
+    assert!(
+        world
+            .justice()
+            .orders
+            .iter()
+            .any(|order| order.action == OrderAction::Custody)
+    );
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+}
+
+/// Prosecution does not stop the taking of money: a later garnishment that
+/// clears the debt before the finding leaves the borrower innocent.
+#[test]
+fn a_borrower_whose_debt_is_cleared_before_the_finding_is_acquitted() {
+    let f = fixture();
+    let mut shark = lender(&f, 1_000_000, 0);
+    shark.recovery = Some("civil".into());
+    let mut profile = prosecuting(&f, 6);
+    profile.steps.push(RecoveryStep {
+        after_ticks: 8,
+        kind: RecoveryKind::Garnish {
+            share_ppm: 1_000_000,
+            protected: q(0),
+        },
+    });
+    let runtime = run_with(&f, vec![shark], vec![profile], 40).unwrap();
+    let world = runtime.world();
+    let acts = prosecuted(&runtime);
+    let acquitted: Vec<_> = world
+        .justice()
+        .cases
+        .values()
+        .filter(|case| case.allegation == "unpaid_debt" && case.outcome == Some(Finding::Innocent))
+        .collect();
+    assert!(!acquitted.is_empty(), "{acts:?}");
+    for case in acquitted {
+        let debt = world
+            .obligations()
+            .iter()
+            .find(|debt| case.id == format!("debt:{}", debt.id.0))
+            .unwrap();
+        assert_eq!(debt.status, ObligationStatus::Settled);
+        // Core records the proven innocence on the person.
+        assert!(matches!(
+            world.people()[&case.subject].legal_status,
+            LegalStatus::Acquitted { .. }
+        ));
+        assert!(
+            acts.iter()
+                .all(|entry| entry["case"] != case.id.as_str() || entry["act"] != "detained")
+        );
+    }
+    // Nobody is found guilty of a debt that was cleared.
+    for case in world.justice().cases.values() {
+        if case.outcome == Some(Finding::Guilty) {
+            let debt = world
+                .obligations()
+                .iter()
+                .find(|debt| case.id == format!("debt:{}", debt.id.0))
+                .unwrap();
+            let found = case
+                .filings
+                .iter()
+                .find(|filing| filing.note == "finding")
+                .unwrap()
+                .tick;
+            let receipts = world.obligation_receipts();
+            let settled_before = receipts.iter().any(|receipt| {
+                receipt.obligation == debt.id
+                    && receipt.tick < found
+                    && debt.status == ObligationStatus::Settled
+                    && receipts
+                        .iter()
+                        .filter(|later| later.obligation == debt.id)
+                        .all(|later| later.tick < found)
+            });
+            assert!(!settled_before, "{}", case.id);
+        }
+    }
+}
+
+#[test]
+fn a_prosecution_step_needs_a_term() {
+    let f = fixture();
+    let mut shark = lender(&f, 1_000, 0);
+    shark.recovery = Some("civil".into());
+    assert!(matches!(
+        run_with(&f, vec![shark], vec![prosecuting(&f, 0)], 0),
+        Err(RuntimeError::InvalidConfig)
+    ));
 }

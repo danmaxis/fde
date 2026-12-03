@@ -1,6 +1,7 @@
 # Arrears and debt recovery
 
-**Status:** decided 2026-12-03. No code yet.
+**Status:** decided 2026-12-03. In progress: A1, A1b (grace, fee, compound), A2, A2b,
+A3 (forced sale, not an auction) and A4 are built; see the stage-2 ledger.
 
 **User decisions, 2026-12-03:**
 

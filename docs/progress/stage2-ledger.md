@@ -1933,3 +1933,36 @@ and `crates/fde-server`. Not yet reviewed or merged.
   it, not a decision it scores; the test gives the resident food by an outside
   transfer, because no scenario leaves goods with a person; orders name people only.
 - **Verification:** `bash scripts/verify.sh` exit 0, 2888 passed, 0 failed, 17 ignored.
+
+## Arrears A4 — prosecute (2026-12-03)
+
+- **Plan:** arrears plan, slice A4.
+- **RED:** `cargo test -p fde-runtime --test regime_lending` failed to compile (no
+  `RecoveryKind::Prosecute`).
+- **GREEN:** 12 passed. Recovery step `prosecute { term_ticks }`: the profile's issuer
+  opens a case `debt:<obligation>` with the allegation `unpaid_debt` and the ledger as
+  its one piece of evidence, and takes it through the existing stages (reported,
+  investigating, accused, hearing). At the finding the debtor is guilty only if the debt
+  is still owed; otherwise innocent. A guilty debtor is held under a custody order that
+  the issuer issues and the executor executes, released after the term, and the case is
+  closed. Every act goes through the same audited path as a scheduled host justice
+  input (`justice.rs`, `apply_now`), so core checks authority, staff, evidence and
+  hearing time, and a refusal is a recorded rejection.
+- **Measured (regional world, seed 1517, population 8, 60 ticks, step 4 ticks late,
+  term 6):** 5 cases opened, 5 convictions, 5 detained, 5 released, 5 closed; all five
+  debts still open afterwards. 22 acts were refused by core and recorded: the court
+  declares one legal staff, so cases wait their turn and each waiting case is refused
+  once per regime turn.
+- **Prosecution does not replace taking money.** The ladder now applies the latest
+  reached taking step (garnish or seize) and, separately, the prosecution step. Test:
+  a garnishment that clears the debt before the finding leads to acquittal.
+- **Test corrected:** I asserted that an acquitted borrower is `Free`; core records
+  `Acquitted { at }` on the person. The assertion now checks that.
+- **Changed files:** `crates/fde-runtime/src/regime.rs`,
+  `crates/fde-runtime/src/justice.rs`, `crates/fde-runtime/tests/regime_lending.rs`.
+- **Known gaps:** the term counts from the conviction and the custody order carries its
+  end as expiry, so a custody executed late is shorter; a waiting case produces one
+  rejected event per turn; no appeal is ever lodged; what a detained resident does
+  about food and work was not examined; the finding rule (guilty if still owed) is
+  fixed in the runtime, not declared in the table.
+- **Verification:** `bash scripts/verify.sh` exit 0, 2891 passed, 0 failed, 17 ignored.

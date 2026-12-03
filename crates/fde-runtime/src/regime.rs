@@ -13,7 +13,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use fde_core::{
     economy::{AccountId, AccountOwner},
-    justice::OrderAction,
+    justice::{CaseStage, Evidence, EvidencePolarity, Finding, LegalCase, OrderAction},
+    people::LegalStatus,
+    world::WorldConfirmation,
     world::{
         ArrearsTerms, InterestRule, IssuerChannel, IssuerCommand, IssuerInput, ObligationCommand,
         ObligationId, ObligationInput, ObligationKind, ObligationOutcome, ObligationStatus,
@@ -25,6 +27,7 @@ use fde_types::{OrganizationId, PersonId, Quantity, ResourceId, Tick};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::justice::JusticeCommand;
 use crate::{
     Canonical, EventSpec, ReasonCode, RuntimeError, TRAVEL_PIPELINE_VERSION, emit,
     is_fatal_scheduled,
@@ -101,6 +104,18 @@ pub enum RecoveryKind {
         unit_price: Quantity,
         custody: AccountId,
     },
+    /// The issuer opens a case for the unpaid debt, with the ledger as
+    /// evidence, and takes it to a hearing. If the debt is still owed at the
+    /// finding the debtor is found guilty and held in custody for
+    /// `term_ticks`; otherwise innocent. Release ends the custody, not the
+    /// debt, and money is still taken by the other steps meanwhile.
+    Prosecute { term_ticks: u64 },
+}
+
+impl RecoveryKind {
+    fn prosecutes(&self) -> bool {
+        matches!(self, Self::Prosecute { .. })
+    }
 }
 
 impl RecoveryProfile {
@@ -121,6 +136,9 @@ impl RecoveryProfile {
                     && match step.kind {
                         RecoveryKind::Garnish { share_ppm, .. } => {
                             (1..=1_000_000).contains(&share_ppm)
+                        }
+                        RecoveryKind::Prosecute { term_ticks } => {
+                            (1..=1_000_000).contains(&term_ticks)
                         }
                         RecoveryKind::Seize {
                             good,
@@ -1305,7 +1323,7 @@ fn recover(
             let Some(step) = profile
                 .steps
                 .iter()
-                .rfind(|step| late > 0 && step.after_ticks <= late)
+                .rfind(|step| late > 0 && step.after_ticks <= late && !step.kind.prosecutes())
             else {
                 continue;
             };
@@ -1321,6 +1339,7 @@ fn recover(
                     share_ppm,
                     protected,
                 } => (share_ppm, protected),
+                RecoveryKind::Prosecute { .. } => continue,
                 RecoveryKind::Seize {
                     good,
                     buyer,
@@ -1396,7 +1415,17 @@ fn recover(
             }
         }
     }
-    if garnished.is_empty() && seized.is_empty() && blocked == 0 {
+    let mut prosecuted = Vec::new();
+    prosecute(
+        c,
+        tick,
+        lender,
+        profile,
+        open,
+        &mut prosecuted,
+        &mut blocked,
+    )?;
+    if garnished.is_empty() && seized.is_empty() && prosecuted.is_empty() && blocked == 0 {
         return Ok(());
     }
     emit(
@@ -1413,6 +1442,7 @@ fn recover(
                 "executor": profile.executor,
                 "garnished": garnished,
                 "seized": seized,
+                "prosecuted": prosecuted,
                 "blocked": blocked,
             }),
             effects: vec![],
@@ -1423,6 +1453,263 @@ fn recover(
             ),
         },
     )?;
+    Ok(())
+}
+
+/// The allegation of every case the regime opens for a late debt.
+const UNPAID_DEBT: &str = "unpaid_debt";
+
+/// Open a case for each late loan whose prosecution step is reached, and
+/// move every case of this lender's loans one stage on where core allows:
+/// report, investigation with the ledger as evidence, accusation, hearing,
+/// finding, custody for the term, release, close.
+fn prosecute(
+    c: &mut Canonical,
+    tick: Tick,
+    lender: &Lender,
+    profile: &RecoveryProfile,
+    open: &BTreeMap<AccountId, Vec<(ObligationId, Tick)>>,
+    acts: &mut Vec<Value>,
+    blocked: &mut u64,
+) -> Result<(), RuntimeError> {
+    let step = profile.steps.iter().rev().find_map(|step| match step.kind {
+        RecoveryKind::Prosecute { term_ticks } => Some((step.after_ticks, term_ticks)),
+        _ => None,
+    });
+    let loan_of = |world: &World, id: u64| {
+        world
+            .obligations()
+            .iter()
+            .find(|debt| debt.id.0 == id)
+            .filter(|debt| {
+                debt.terms.kind == ObligationKind::Loan
+                    && debt.terms.creditor == lender.account
+                    && debt.terms.resource == lender.resource
+            })
+            .map(|debt| (debt.id, debt.terms.debtor))
+    };
+    // Cases already under way, then late loans without one, by debt id.
+    let mut work = BTreeMap::<u64, PersonId>::new();
+    for case in c.world.justice().cases.values() {
+        if case.allegation == UNPAID_DEBT
+            && case.jurisdiction == profile.jurisdiction
+            && case.stage != CaseStage::Finalized
+            && let Some(id) = case.id.strip_prefix("debt:").and_then(|id| id.parse().ok())
+            && loan_of(&c.world, id).is_some()
+        {
+            work.insert(id, case.subject);
+        }
+    }
+    if let Some((after, _)) = step {
+        for (wallet, debts) in open {
+            let Some(AccountOwner::Person(person)) = c
+                .world
+                .economy()
+                .accounts
+                .get(wallet)
+                .map(|account| account.owner)
+            else {
+                continue;
+            };
+            for (id, due_at) in debts {
+                let Some(debt) = c.world.obligations().iter().find(|debt| debt.id == *id) else {
+                    continue;
+                };
+                let grace = debt.terms.arrears.map_or(0, |terms| terms.grace_ticks);
+                let late = tick
+                    .get()
+                    .saturating_sub(due_at.get().saturating_add(grace));
+                if late > 0
+                    && after <= late
+                    && matches!(
+                        debt.status,
+                        ObligationStatus::Open | ObligationStatus::Defaulted
+                    )
+                    && !c
+                        .world
+                        .justice()
+                        .cases
+                        .contains_key(&format!("debt:{}", id.0))
+                {
+                    work.insert(id.0, person);
+                }
+            }
+        }
+    }
+    let term = step.map_or(0, |(_, term)| term);
+    let court = profile.issuer;
+    for (id, person) in work {
+        if acts.len() >= MAX_REGIME_LOANS {
+            break;
+        }
+        let case_id = format!("debt:{id}");
+        let mut note = |act: &str| {
+            acts.push(json!({
+                "case": case_id,
+                "obligation": id,
+                "debtor": person,
+                "act": act,
+                "tick": tick,
+            }));
+        };
+        let transition = |to: CaseStage| JusticeCommand::Transition {
+            case_id: case_id.clone(),
+            to,
+            authority: court,
+        };
+        // Each pass applies one act; a refusal stops this case for the turn.
+        for _ in 0..12 {
+            let case = c.world.justice().cases.get(&case_id).cloned();
+            let stage = case.as_ref().map(|case| case.stage);
+            let since = case.as_ref().map_or(tick, |case| case.stage_since);
+            let detained =
+                c.world.people().get(&person).is_some_and(|person| {
+                    matches!(person.legal_status, LegalStatus::Detained { .. })
+                });
+            let release_at = Tick::new(since.get().saturating_add(term));
+            let custody_order = c
+                .world
+                .justice()
+                .orders
+                .iter()
+                .find(|order| {
+                    order.action == OrderAction::Custody
+                        && order.target == person
+                        && order.issuer == court
+                        && order.jurisdiction == profile.jurisdiction
+                        && order.expiry == Some(release_at)
+                })
+                .map(|order| order.id);
+            let mut last = false;
+            let (command, act) = match stage {
+                None => {
+                    let mut case = LegalCase::new(
+                        case_id.clone(),
+                        person,
+                        profile.jurisdiction.clone(),
+                        CaseStage::Observed,
+                        tick,
+                    );
+                    case.allegation = UNPAID_DEBT.into();
+                    (JusticeCommand::EnqueueCase { case }, Some("opened"))
+                }
+                Some(CaseStage::Observed) => (transition(CaseStage::Reported), None),
+                Some(CaseStage::Reported) => (transition(CaseStage::Investigating), None),
+                Some(CaseStage::Investigating)
+                    if case.as_ref().is_some_and(|case| case.evidence.is_empty()) =>
+                {
+                    (
+                        JusticeCommand::AddEvidence {
+                            case_id: case_id.clone(),
+                            evidence: Evidence {
+                                id: format!("obligation:{id}"),
+                                allegation: UNPAID_DEBT.into(),
+                                polarity: EvidencePolarity::Inculpatory,
+                                origin: "obligations_ledger".into(),
+                                source: None,
+                                reliability: 100,
+                                accessible: true,
+                                admissible: true,
+                                tick,
+                            },
+                        },
+                        None,
+                    )
+                }
+                Some(CaseStage::Investigating) => (transition(CaseStage::Accused), None),
+                Some(CaseStage::Accused) => {
+                    last = true;
+                    (transition(CaseStage::Hearing), Some("hearing"))
+                }
+                Some(CaseStage::Hearing) => {
+                    if tick.get().saturating_sub(since.get())
+                        < c.world.justice().profile.hearing_duration
+                    {
+                        break;
+                    }
+                    // Guilty only of a debt still owed.
+                    let owing = match loan_of(&c.world, id) {
+                        Some((debt, _)) => {
+                            let owed = c.world.obligation_owed(debt, tick)?;
+                            c.world.obligations().iter().any(|record| {
+                                record.id == debt
+                                    && matches!(
+                                        record.status,
+                                        ObligationStatus::Open | ObligationStatus::Defaulted
+                                    )
+                            }) && add(owed.principal, owed.interest)? > Quantity::ZERO
+                        }
+                        None => false,
+                    };
+                    let (finding, act) = if owing {
+                        (Finding::Guilty, "convicted")
+                    } else {
+                        (Finding::Innocent, "acquitted")
+                    };
+                    (
+                        JusticeCommand::RecordFinding {
+                            case_id: case_id.clone(),
+                            authority: court,
+                            finding,
+                        },
+                        Some(act),
+                    )
+                }
+                Some(CaseStage::Convicted) if tick >= release_at => {
+                    if detained && custody_order.is_some() {
+                        if !super::justice::release_for_regime(c, &case_id, person, tick)? {
+                            *blocked += 1;
+                            break;
+                        }
+                        note("released");
+                    }
+                    last = true;
+                    (transition(CaseStage::Finalized), Some("closed"))
+                }
+                Some(CaseStage::Convicted) => match custody_order {
+                    Some(_) if detained => break,
+                    Some(order_id) => {
+                        last = true;
+                        (
+                            JusticeCommand::ExecuteOrder {
+                                order_id,
+                                target: person,
+                                action: OrderAction::Custody,
+                                executor: profile.executor,
+                                confirmation: WorldConfirmation::Confirmed,
+                            },
+                            Some("detained"),
+                        )
+                    }
+                    None => (
+                        JusticeCommand::IssueOrder {
+                            issuer: court,
+                            target: person,
+                            action: OrderAction::Custody,
+                            jurisdiction: profile.jurisdiction.clone(),
+                            expiry: Some(release_at),
+                        },
+                        None,
+                    ),
+                },
+                Some(CaseStage::Acquitted) => {
+                    last = true;
+                    (transition(CaseStage::Finalized), Some("closed"))
+                }
+                Some(_) => break,
+            };
+            if !super::justice::apply_for_regime(c, &case_id, &command, tick)? {
+                *blocked += 1;
+                break;
+            }
+            if let Some(act) = act {
+                note(act);
+            }
+            if last {
+                break;
+            }
+        }
+    }
     Ok(())
 }
 
