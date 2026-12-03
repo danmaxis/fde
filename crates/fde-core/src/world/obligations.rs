@@ -206,6 +206,27 @@ pub enum ObligationCommand {
         amount: Quantity,
         protected: Quantity,
     },
+    /// Under the same kind of order, the executor moves `min(amount, held)`
+    /// of the debtor's `good` from `from` into its own `custody` account. The
+    /// debt itself is paid only by money.
+    Seize {
+        executor: OrganizationId,
+        order: u64,
+        obligation: ObligationId,
+        from: AccountId,
+        custody: AccountId,
+        good: ResourceId,
+        amount: Quantity,
+    },
+    /// The executor pays `min(amount, owed, held)` of the debt from its
+    /// `custody` account: what the sale of seized goods brought.
+    Remit {
+        executor: OrganizationId,
+        order: u64,
+        obligation: ObligationId,
+        custody: AccountId,
+        amount: Quantity,
+    },
     /// The creditor declares a late debt in default.
     Default {
         by: AccountOwner,
@@ -240,6 +261,10 @@ pub enum ObligationOutcome {
     Short {
         available: Quantity,
     },
+    /// Goods moved into custody; the debt is unchanged.
+    Seized {
+        amount: Quantity,
+    },
     Defaulted,
     WrittenOff {
         principal: Quantity,
@@ -255,7 +280,7 @@ pub struct ObligationReceipt {
     pub tick: Tick,
     pub obligation: ObligationId,
     pub outcome: ObligationOutcome,
-    /// The one transfer row of a payment; empty otherwise.
+    /// The one transfer row of a payment or seizure; empty otherwise.
     pub ledger_ids: Vec<LedgerId>,
     pub ledger_before: u64,
     pub ownership_sequence: u64,
@@ -533,6 +558,54 @@ fn accrue(
     Ok(())
 }
 
+/// The debt is past its due tick and its grace.
+fn past_grace(record: &Obligation, tick: Tick) -> bool {
+    let grace = record.terms.arrears.map_or(0, |terms| terms.grace_ticks);
+    tick.get() > record.terms.due_at.get().saturating_add(grace)
+}
+
+/// What a command moves when it succeeds: from, to and the resource.
+fn movement(
+    command: &ObligationCommand,
+    terms: &ObligationTerms,
+) -> (AccountId, AccountId, ResourceId) {
+    match command {
+        ObligationCommand::Seize {
+            from,
+            custody,
+            good,
+            ..
+        } => (*from, *custody, *good),
+        ObligationCommand::Remit { custody, .. } => (*custody, terms.creditor, terms.resource),
+        _ => (terms.debtor, terms.creditor, terms.resource),
+    }
+}
+
+/// The executor, order and accounts a forced command names.
+fn forced(
+    command: &ObligationCommand,
+) -> Option<(OrganizationId, u64, Option<AccountId>, Option<AccountId>)> {
+    match command {
+        ObligationCommand::Garnish {
+            executor, order, ..
+        } => Some((*executor, *order, None, None)),
+        ObligationCommand::Seize {
+            executor,
+            order,
+            from,
+            custody,
+            ..
+        } => Some((*executor, *order, Some(*from), Some(*custody))),
+        ObligationCommand::Remit {
+            executor,
+            order,
+            custody,
+            ..
+        } => Some((*executor, *order, None, Some(*custody))),
+        _ => None,
+    }
+}
+
 /// The one transition both the live command and validation replay run.
 /// `available` is what the debtor account holds of the resource.
 fn transition(
@@ -553,23 +626,40 @@ fn transition(
         ObligationCommand::Create { .. } | ObligationCommand::Impose { .. } => {
             Err(WorldError::InvalidReceipt)
         }
-        ObligationCommand::Pay { amount, .. } | ObligationCommand::Garnish { amount, .. } => {
+        ObligationCommand::Seize { amount, .. } => {
+            ensure(
+                *amount > Quantity::ZERO && past_grace(record, tick),
+                if *amount > Quantity::ZERO {
+                    WorldError::InvalidReference
+                } else {
+                    WorldError::InvalidBinding
+                },
+            )?;
+            let taken = (*amount).min(available);
+            if taken == Quantity::ZERO {
+                return Ok(ObligationOutcome::Short { available });
+            }
+            Ok(ObligationOutcome::Seized { amount: taken })
+        }
+        ObligationCommand::Pay { amount, .. }
+        | ObligationCommand::Garnish { amount, .. }
+        | ObligationCommand::Remit { amount, .. } => {
             ensure(
                 *amount > Quantity::ZERO && i128::from(amount.scaled()) % step == 0,
                 WorldError::InvalidBinding,
             )?;
             let owed = principal + i128::from(interest.scaled());
             let mut paying = i128::from(amount.scaled()).min(owed);
-            if let ObligationCommand::Garnish { protected, .. } = command {
-                let grace = record.terms.arrears.map_or(0, |terms| terms.grace_ticks);
-                ensure(
-                    tick.get() > record.terms.due_at.get().saturating_add(grace),
-                    WorldError::InvalidReference,
-                )?;
-                // A garnishment takes what there is above the protected balance.
-                let free = (i128::from(available.scaled()) - i128::from(protected.scaled())).max(0)
-                    / step
-                    * step;
+            if !matches!(command, ObligationCommand::Pay { .. }) {
+                ensure(past_grace(record, tick), WorldError::InvalidReference)?;
+                // A forced payment takes what there is: above the protected
+                // balance of a debtor, or all a custody account holds.
+                let protected = match command {
+                    ObligationCommand::Garnish { protected, .. } => protected.scaled(),
+                    _ => 0,
+                };
+                let free =
+                    (i128::from(available.scaled()) - i128::from(protected)).max(0) / step * step;
                 paying = paying.min(free);
                 if paying == 0 {
                     return Ok(ObligationOutcome::Short { available });
@@ -1290,6 +1380,8 @@ impl World {
             }
             ObligationCommand::Pay { obligation, .. }
             | ObligationCommand::Garnish { obligation, .. }
+            | ObligationCommand::Seize { obligation, .. }
+            | ObligationCommand::Remit { obligation, .. }
             | ObligationCommand::Default { obligation, .. }
             | ObligationCommand::WriteOff { obligation, .. } => {
                 let mut record = self.obligation(*obligation)?.clone();
@@ -1301,21 +1393,37 @@ impl World {
                         .map_err(WorldError::Economy)
                 };
                 match &input.command {
-                    ObligationCommand::Garnish {
-                        executor, order, ..
-                    } => {
+                    command @ (ObligationCommand::Garnish { .. }
+                    | ObligationCommand::Seize { .. }
+                    | ObligationCommand::Remit { .. }) => {
+                        let (executor, order, from, custody) =
+                            forced(command).ok_or(WorldError::InvalidReceipt)?;
                         let debtor = owner_of(terms.debtor)?;
                         let standing = self
-                            .seizure_order_stands(*order, debtor, tick)
+                            .seizure_order_stands(order, debtor, tick)
                             .ok_or(WorldError::InvalidLegalOrder)?;
                         ensure(
                             self.has_current_operational_authority(
-                                *executor,
+                                executor,
                                 Competency::ExecuteOrder,
                                 &standing.jurisdiction,
                             ),
                             WorldError::InvalidLegalOrder,
                         )?;
+                        // Goods leave an account of the debtor for an account
+                        // of the executor; money is garnished, not seized.
+                        let mut sound = true;
+                        if let Some(from) = from {
+                            sound &= owner_of(from)? == debtor;
+                        }
+                        if let Some(custody) = custody {
+                            sound &= owner_of(custody)? == AccountOwner::Organization(executor);
+                        }
+                        if let ObligationCommand::Seize { good, .. } = command {
+                            sound &= *good != terms.resource
+                                && self.economy.catalogue.get(*good).is_some();
+                        }
+                        ensure(sound, WorldError::InvalidBinding)?;
                         authority_sequence = Some(self.current_authority_sequence());
                     }
                     ObligationCommand::Pay { by, .. }
@@ -1336,9 +1444,10 @@ impl World {
                     }
                 }
                 let step = self.obligation_step(terms.resource)?;
+                let (from, to, resource) = movement(&input.command, &terms);
                 let available = self
                     .economy
-                    .try_available(terms.debtor, terms.resource)
+                    .try_available(from, resource)
                     .map_err(WorldError::Economy)?;
                 let outcome = transition(
                     &mut record,
@@ -1348,16 +1457,20 @@ impl World {
                     available,
                     &self.obligation_journal.levels,
                 )?;
-                if let ObligationOutcome::Paid {
-                    principal,
-                    interest,
-                } = outcome
-                {
-                    let amount =
-                        quantity(i128::from(principal.scaled()) + i128::from(interest.scaled()))?;
+                let moved = match outcome {
+                    ObligationOutcome::Paid {
+                        principal,
+                        interest,
+                    } => Some(quantity(
+                        i128::from(principal.scaled()) + i128::from(interest.scaled()),
+                    )?),
+                    ObligationOutcome::Seized { amount } => Some(amount),
+                    _ => None,
+                };
+                if let Some(amount) = moved {
                     let rows = self.economy.ledger.len();
                     self.economy
-                        .transfer(terms.debtor, terms.creditor, terms.resource, amount, tick)
+                        .transfer(from, to, resource, amount, tick)
                         .map_err(WorldError::Economy)?;
                     ensure(
                         rows.checked_add(1) == Some(self.economy.ledger.len()),
@@ -1686,6 +1799,8 @@ impl World {
                 }
                 command @ (ObligationCommand::Pay { obligation, .. }
                 | ObligationCommand::Garnish { obligation, .. }
+                | ObligationCommand::Seize { obligation, .. }
+                | ObligationCommand::Remit { obligation, .. }
                 | ObligationCommand::Default { obligation, .. }
                 | ObligationCommand::WriteOff { obligation, .. }) => {
                     let record = obligation
@@ -1696,23 +1811,38 @@ impl World {
                         .ok_or(invalid.clone())?;
                     let terms = record.terms.clone();
                     let authorized = match command {
-                        ObligationCommand::Garnish {
-                            executor, order, ..
-                        } => {
+                        ObligationCommand::Garnish { .. }
+                        | ObligationCommand::Seize { .. }
+                        | ObligationCommand::Remit { .. } => {
+                            let (executor, order, from, custody) =
+                                forced(command).ok_or(invalid.clone())?;
                             let debtor = owner_then(terms.debtor)?;
-                            receipt.authority_sequence.is_some_and(|sequence| {
-                                self.authority_sequence_matches_tick(sequence, receipt.tick)
-                                    && self
-                                        .seizure_order_stands(*order, debtor, receipt.tick)
-                                        .is_some_and(|standing| {
-                                            self.has_operational_authority_at(
-                                                *executor,
-                                                Competency::ExecuteOrder,
-                                                &standing.jurisdiction,
-                                                sequence,
-                                            )
-                                        })
-                            })
+                            let mut sound = true;
+                            if let Some(from) = from {
+                                sound &= owner_then(from)? == debtor;
+                            }
+                            if let Some(custody) = custody {
+                                sound &=
+                                    owner_then(custody)? == AccountOwner::Organization(executor);
+                            }
+                            if let ObligationCommand::Seize { good, .. } = command {
+                                sound &= *good != terms.resource
+                                    && self.economy.catalogue.get(*good).is_some();
+                            }
+                            sound
+                                && receipt.authority_sequence.is_some_and(|sequence| {
+                                    self.authority_sequence_matches_tick(sequence, receipt.tick)
+                                        && self
+                                            .seizure_order_stands(order, debtor, receipt.tick)
+                                            .is_some_and(|standing| {
+                                                self.has_operational_authority_at(
+                                                    executor,
+                                                    Competency::ExecuteOrder,
+                                                    &standing.jurisdiction,
+                                                    sequence,
+                                                )
+                                            })
+                                })
                         }
                         ObligationCommand::Pay { by, .. } => owner_then(terms.debtor)? == *by,
                         ObligationCommand::Default { by, .. }
@@ -1726,8 +1856,7 @@ impl World {
                     ensure(
                         *obligation == receipt.obligation
                             && authorized
-                            && receipt.authority_sequence.is_some()
-                                == matches!(command, ObligationCommand::Garnish { .. }),
+                            && receipt.authority_sequence.is_some() == forced(command).is_some(),
                         invalid.clone(),
                     )?;
                     let step = match steps.get(&terms.resource) {
@@ -1738,10 +1867,11 @@ impl World {
                             step
                         }
                     };
+                    let (from, to, moving) = movement(command, &terms);
                     let available = sweep
-                        .available_at(self, terms.debtor, receipt.ledger_before)?
+                        .available_at(self, from, receipt.ledger_before)?
                         .into_iter()
-                        .find(|(resource, _)| *resource == terms.resource)
+                        .find(|(resource, _)| *resource == moving)
                         .map_or(Quantity::ZERO, |(_, amount)| amount);
                     let outcome = transition(
                         record,
@@ -1752,14 +1882,17 @@ impl World {
                         &store.levels,
                     )
                     .map_err(|_| invalid.clone())?;
-                    if let ObligationOutcome::Paid {
-                        principal,
-                        interest,
-                    } = outcome
-                    {
-                        let amount = quantity(
+                    let moved = match outcome {
+                        ObligationOutcome::Paid {
+                            principal,
+                            interest,
+                        } => Some(quantity(
                             i128::from(principal.scaled()) + i128::from(interest.scaled()),
-                        )?;
+                        )?),
+                        ObligationOutcome::Seized { amount } => Some(amount),
+                        _ => None,
+                    };
+                    if let Some(amount) = moved {
                         let row = match receipt.ledger_ids.as_slice() {
                             [id] => ledger
                                 .binary_search_by_key(id, |entry| entry.id)
@@ -1775,9 +1908,9 @@ impl World {
                                 && row.movement == LedgerMovement::Transfer
                                 && row.operation == "transfer"
                                 && row.tick == receipt.tick
-                                && row.from == Some(terms.debtor)
-                                && row.to == Some(terms.creditor)
-                                && row.resource == terms.resource
+                                && row.from == Some(from)
+                                && row.to == Some(to)
+                                && row.resource == moving
                                 && row.quantity == amount,
                             invalid.clone(),
                         )?;
@@ -1788,9 +1921,11 @@ impl World {
             ensure(
                 outcome == receipt.outcome
                     && receipt.authority_sequence.is_some()
-                        == matches!(receipt.input.command, ObligationCommand::Garnish { .. })
-                    && (matches!(outcome, ObligationOutcome::Paid { .. })
-                        || receipt.ledger_ids.is_empty()),
+                        == forced(&receipt.input.command).is_some()
+                    && (matches!(
+                        outcome,
+                        ObligationOutcome::Paid { .. } | ObligationOutcome::Seized { .. }
+                    ) || receipt.ledger_ids.is_empty()),
                 invalid.clone(),
             )?;
             last_tick = receipt.tick;

@@ -8,8 +8,9 @@ use fde_core::{
     world::{ArrearsTerms, InterestRule, ObligationCommand, ObligationKind, ObligationStatus},
 };
 use fde_runtime::{
-    CausalEvent, Employer, LaboratoryKind, LaboratoryOptions, Lender, Measure, RecoveryKind,
-    RecoveryProfile, RecoveryStep, RegimeConfig, Runtime, RuntimeError, Scenario,
+    CausalEvent, Command, CommandPayload, Employer, LaboratoryKind, LaboratoryOptions, Lender,
+    Measure, RecoveryKind, RecoveryProfile, RecoveryStep, RegimeConfig, Runtime, RuntimeError,
+    Scenario,
 };
 use fde_types::{Quantity, ResourceId};
 use serde_json::json;
@@ -435,4 +436,149 @@ fn an_unsound_recovery_profile_is_refused() {
             .get("recovery")
             .is_none()
     );
+}
+
+const FOOD: ResourceId = ResourceId(2);
+
+/// At the court's site the court holds an account of its own: the market's
+/// branch there lends, the one resident borrows, and once the loan is 4 ticks
+/// late the court seizes the resident's food and sells it to the branch at a
+/// credit a unit.
+#[test]
+fn a_late_borrower_s_goods_are_seized_and_sold_and_the_proceeds_pay_the_debt() {
+    let f = fixture();
+    let world = &f.scenario.world;
+    let court = world.justice().authorities[0].organization;
+    let site = world.economy().accounts[&f.court].location;
+    let at_site = |owner: &dyn Fn(AccountOwner) -> bool| {
+        world
+            .economy()
+            .accounts
+            .values()
+            .find(|account| account.location == site && owner(account.owner))
+            .unwrap()
+            .id
+    };
+    let custody = at_site(&|owner| owner == AccountOwner::Organization(court));
+    let wallet = at_site(&|owner| matches!(owner, AccountOwner::Person(_)));
+    let mut branch = lender(&f, 1_000_000, 0);
+    branch.account = f.court;
+    branch.recovery = Some("civil".into());
+    let mut profile = civil(&f);
+    profile.steps[0].kind = RecoveryKind::Seize {
+        good: FOOD,
+        buyer: f.court,
+        unit_price: q(1_000),
+        custody,
+    };
+    let go = |recovery: Vec<RecoveryProfile>, mut branch: Lender| {
+        if recovery.is_empty() {
+            branch.recovery = None;
+        }
+        let mut scenario = f.scenario.clone();
+        scenario.config.regime = run_with(&f, vec![branch], recovery, 0)
+            .unwrap()
+            .scenario()
+            .config
+            .regime
+            .clone();
+        let mut runtime = Runtime::new(scenario).unwrap();
+        // The resident is given food to hold.
+        let gift = Command::new(
+            "gift",
+            &runtime,
+            CommandPayload::Transfer {
+                from: f.court,
+                to: wallet,
+                resource: FOOD,
+                amount: q(50_000),
+            },
+        );
+        runtime.enqueue(gift).unwrap();
+        runtime.step_n(24).unwrap();
+        runtime
+    };
+    let unrecovered = go(vec![], branch.clone());
+    let runtime = go(vec![profile], branch);
+    let seized: Vec<_> = runtime
+        .events()
+        .iter()
+        .filter(|event| event.kind == "regime_recovery")
+        .flat_map(|event| {
+            event.inputs["seized"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .collect();
+    assert!(!seized.is_empty(), "nothing was seized");
+    for sale in &seized {
+        let field = |name: &str| sale[name].as_i64().unwrap();
+        assert!(field("tick") >= 16);
+        assert_eq!(field("proceeds"), field("units"), "a credit a unit");
+        assert_eq!(field("paid") + field("returned"), field("proceeds"));
+        assert!(field("paid") > 0);
+    }
+    let world = runtime.world();
+    // The court keeps nothing.
+    let holds = |resource| {
+        world
+            .economy()
+            .try_available(custody, resource)
+            .map_or(0, |held| held.scaled())
+    };
+    assert_eq!((holds(FOOD), holds(CREDITS)), (0, 0));
+    let commands: Vec<_> = world
+        .obligation_receipts()
+        .iter()
+        .map(|receipt| &receipt.input.command)
+        .collect();
+    let seizures = commands
+        .iter()
+        .filter(|command| matches!(command, ObligationCommand::Seize { .. }))
+        .count();
+    let remittances = commands
+        .iter()
+        .filter(|command| matches!(command, ObligationCommand::Remit { .. }))
+        .count();
+    assert_eq!((seizures, remittances), (seized.len(), seized.len()));
+    assert!(loan_debt(&runtime) < loan_debt(&unrecovered));
+    assert_eq!(total_credits(&runtime), total_credits(&unrecovered));
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+}
+
+#[test]
+fn an_unsound_seizure_step_is_refused() {
+    let f = fixture();
+    let mut named = lender(&f, 1_000, 0);
+    named.recovery = Some("civil".into());
+    let refuse = |kind: RecoveryKind| {
+        let mut profile = civil(&f);
+        profile.steps[0].kind = kind;
+        assert!(matches!(
+            run_with(&f, vec![named.clone()], vec![profile], 0),
+            Err(RuntimeError::InvalidConfig)
+        ));
+    };
+    let court = f.scenario.world.justice().authorities[0].organization;
+    let custody = f
+        .scenario
+        .world
+        .economy()
+        .accounts
+        .values()
+        .find(|account| account.owner == AccountOwner::Organization(court))
+        .unwrap()
+        .id;
+    let sound = |unit_price: i64, buyer: AccountId, custody: AccountId| RecoveryKind::Seize {
+        good: FOOD,
+        buyer,
+        unit_price: q(unit_price),
+        custody,
+    };
+    refuse(sound(0, f.market, custody));
+    refuse(sound(1_000, AccountId(9_999), custody));
+    // Custody belongs to the executor.
+    refuse(sound(1_000, f.market, f.market));
 }

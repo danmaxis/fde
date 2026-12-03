@@ -1897,3 +1897,39 @@ and `crates/fde-server`. Not yet reviewed or merged.
   use one; a regime revision is validated but the reconciliation of standing orders
   with a revised table is untested; no scenario, editor entry or UI declares any of it.
 - **Verification:** `bash scripts/verify.sh` exit 0, 2880 passed, 0 failed, 17 ignored.
+
+## Arrears A3 — seize and forced sale (2026-12-03)
+
+- **Plan:** arrears plan, slice A3.
+- **Finding first:** residents of the daily-life worlds hold only credits; food is
+  eaten as it is bought (checked on the regional world after 40 ticks). A person has no
+  goods to seize unless something gives them some. The step matters for organizations
+  (A6), which hold stock.
+- **RED (core):** `cargo test -p fde-core --test world_garnish` failed to compile (no
+  `ObligationCommand::Seize`, `Remit`, no `ObligationOutcome::Seized`).
+- **GREEN (core):** 7 passed. Under a standing seizure order the executor moves the
+  debtor's goods from an account of the debtor into an account of its own
+  (`Seize`, outcome `seized`, one transfer row; the debt is unchanged), and pays the
+  debt from its custody account (`Remit`, as a payment). Core checks the order, the
+  executor's authority, the grace, that the goods are the debtor's, that custody is the
+  executor's and that money is not "seized". Validation rechecks all of it.
+- **RED (runtime):** `cargo test -p fde-runtime --test regime_lending` failed to compile
+  (no `RecoveryKind::Seize`). Not seen failing on behaviour: both new tests passed at
+  the first run after the implementation.
+- **GREEN (runtime):** 9 passed. Recovery step `seize { good, buyer, unit_price,
+  custody }`: as much of the debtor's good as covers the debt at the declared price is
+  seized, sold to the declared buyer through a local trade offer the buyer accepts,
+  the proceeds pay the debt, and what is left returns to the debtor. All or nothing:
+  if the buyer cannot pay nothing is taken, and if core refuses any part the world is
+  restored and the attempt is counted as blocked. The court ends holding nothing
+  (asserted), credits are conserved (asserted).
+- **Not an auction:** one declared buyer at one declared price. Trade offers name their
+  buyer, and nothing in the simulation bids. Recorded as a gap, and the plan's word
+  "auction" is not met.
+- **Changed files:** `crates/fde-core/src/world/obligations.rs`,
+  `crates/fde-core/tests/world_garnish.rs`, `crates/fde-runtime/src/regime.rs`,
+  `crates/fde-runtime/tests/regime_lending.rs`.
+- **Known gaps:** no competing buyers; the buyer's acceptance is the runtime acting for
+  it, not a decision it scores; the test gives the resident food by an outside
+  transfer, because no scenario leaves goods with a person; orders name people only.
+- **Verification:** `bash scripts/verify.sh` exit 0, 2888 passed, 0 failed, 17 ignored.

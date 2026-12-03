@@ -1,6 +1,10 @@
 //! Garnishment (arrears plan, slice A2): the executor of a seizure order pays
 //! a debt past its grace from the debtor's own account, without the debtor's
 //! consent, leaving a protected balance. Authority is checked in core.
+//!
+//! Seizure (slice A3): under the same order the executor moves the debtor's
+//! goods into its own custody account, and pays the debt from that account
+//! with what their sale brought.
 
 use std::collections::BTreeMap;
 
@@ -21,6 +25,8 @@ use serde_json::{Value, json};
 const LENDER: AccountId = AccountId(1);
 const WALLET: AccountId = AccountId(3);
 const CREDITS: ResourceId = ResourceId(1);
+const FOOD: ResourceId = ResourceId(2);
+const CUSTODY: AccountId = AccountId(2);
 const DEBTOR: PersonId = PersonId(9);
 const OTHER: PersonId = PersonId(10);
 const LENDER_ORG: OrganizationId = OrganizationId(1);
@@ -37,6 +43,9 @@ fn fixture() -> World {
     let mut credits = ResourceDefinition::stock(CREDITS, "credits", "currency", "credit");
     credits.transferable = true;
     catalogue.insert(credits).unwrap();
+    let mut food = ResourceDefinition::stock(FOOD, "food", "goods", "unit");
+    food.transferable = true;
+    catalogue.insert(food).unwrap();
     let mut economy = Economy::new(catalogue);
     economy
         .create_account(AccountOwner::Organization(LENDER_ORG), None)
@@ -49,6 +58,10 @@ fn fixture() -> World {
         .unwrap();
     economy
         .initialize(WALLET, CREDITS, q(8_000), "seed")
+        .unwrap();
+    economy.initialize(WALLET, FOOD, q(5_000), "seed").unwrap();
+    economy
+        .initialize(CUSTODY, CREDITS, q(4_000), "seed")
         .unwrap();
     let organizations = [LENDER_ORG, COURT].map(|id| {
         Organization::new(
@@ -241,4 +254,153 @@ fn validation_rechecks_the_order_and_the_executor() {
             .unwrap()
             .remove("authority_sequence");
     });
+}
+
+fn seize(
+    w: &mut World,
+    id: &str,
+    order: u64,
+    good: ResourceId,
+    amount: i64,
+) -> Result<ObligationReceipt, WorldError> {
+    seize_into(w, id, order, (WALLET, CUSTODY), good, amount)
+}
+
+fn seize_into(
+    w: &mut World,
+    id: &str,
+    order: u64,
+    (from, custody): (AccountId, AccountId),
+    good: ResourceId,
+    amount: i64,
+) -> Result<ObligationReceipt, WorldError> {
+    let input = command(
+        w,
+        id,
+        ObligationCommand::Seize {
+            executor: COURT,
+            order,
+            obligation: ObligationId(1),
+            from,
+            custody,
+            good,
+            amount: q(amount),
+        },
+    );
+    w.apply_obligation(input)
+}
+
+fn goods(w: &World, account: AccountId) -> i64 {
+    w.economy().try_available(account, FOOD).unwrap().scaled()
+}
+
+#[test]
+fn seized_goods_move_into_custody_and_the_debt_is_paid_only_by_money() {
+    let mut w = fixture();
+    let order = order(&mut w, DEBTOR, OrderAction::Seizure, None);
+    w.set_tick(Tick::new(7)).unwrap();
+    let receipt = seize(&mut w, "seize-1", order, FOOD, 3_000).unwrap();
+    assert_eq!(
+        receipt.outcome,
+        ObligationOutcome::Seized { amount: q(3_000) }
+    );
+    assert_eq!(receipt.ledger_ids.len(), 1);
+    assert_eq!((goods(&w, WALLET), goods(&w, CUSTODY)), (2_000, 3_000));
+    // Taking goods pays nothing by itself.
+    assert_eq!(w.obligations()[0].principal_outstanding, q(10_000));
+    // More than is there: what is there.
+    let receipt = seize(&mut w, "seize-2", order, FOOD, 9_000).unwrap();
+    assert_eq!(
+        receipt.outcome,
+        ObligationOutcome::Seized { amount: q(2_000) }
+    );
+    let receipt = seize(&mut w, "seize-3", order, FOOD, 1_000).unwrap();
+    assert_eq!(
+        receipt.outcome,
+        ObligationOutcome::Short {
+            available: Quantity::ZERO
+        }
+    );
+    assert_eq!((goods(&w, WALLET), goods(&w, CUSTODY)), (0, 5_000));
+    // The executor pays the debt from its custody account.
+    let input = command(
+        &w,
+        "remit-1",
+        ObligationCommand::Remit {
+            executor: COURT,
+            order,
+            obligation: ObligationId(1),
+            custody: CUSTODY,
+            amount: q(99_000),
+        },
+    );
+    let receipt = w.apply_obligation(input).unwrap();
+    assert_eq!(
+        receipt.outcome,
+        ObligationOutcome::Paid {
+            principal: q(4_000),
+            interest: Quantity::ZERO
+        }
+    );
+    assert_eq!((held(&w, CUSTODY), held(&w, LENDER)), (0, 4_000));
+    assert_eq!(
+        held(&w, WALLET),
+        8_000,
+        "the debtor's money was not touched"
+    );
+    assert_eq!(w.obligations()[0].principal_outstanding, q(6_000));
+    w.validate().unwrap();
+    let decoded: World = serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap();
+    assert_eq!(decoded, w);
+}
+
+#[test]
+fn a_seizure_needs_the_order_the_debtor_s_goods_and_the_executor_s_custody() {
+    let mut w = fixture();
+    let standing = order(&mut w, DEBTOR, OrderAction::Seizure, None);
+    w.set_tick(Tick::new(6)).unwrap();
+    assert_eq!(
+        seize(&mut w, "s-0", standing, FOOD, 1_000),
+        Err(WorldError::InvalidReference),
+        "inside the grace"
+    );
+    w.set_tick(Tick::new(7)).unwrap();
+    assert_eq!(
+        seize(&mut w, "s-1", 999, FOOD, 1_000),
+        Err(WorldError::InvalidLegalOrder)
+    );
+    let binding = Err(WorldError::InvalidBinding);
+    // Not the debtor's account; not the executor's custody; money is garnished,
+    // not seized.
+    assert_eq!(
+        seize_into(&mut w, "s-2", standing, (LENDER, CUSTODY), FOOD, 1_000),
+        binding
+    );
+    assert_eq!(
+        seize_into(&mut w, "s-3", standing, (WALLET, LENDER), FOOD, 1_000),
+        binding
+    );
+    assert_eq!(seize(&mut w, "s-4", standing, CREDITS, 1_000), binding);
+    assert_eq!(goods(&w, WALLET), 5_000);
+}
+
+#[test]
+fn validation_rechecks_a_seizure() {
+    let mut w = fixture();
+    let standing = order(&mut w, DEBTOR, OrderAction::Seizure, None);
+    w.set_tick(Tick::new(7)).unwrap();
+    seize(&mut w, "seize-1", standing, FOOD, 3_000).unwrap();
+    w.validate().unwrap();
+    let rejects = |edit: &dyn Fn(&mut Value)| {
+        let mut forged = serde_json::to_value(&w).unwrap();
+        edit(&mut forged);
+        assert!(serde_json::from_value::<World>(forged).is_err());
+    };
+    fn receipt(s: &mut Value) -> &mut Value {
+        &mut s["obligation_journal"]["receipts"][1]
+    }
+    rejects(&|s| receipt(s)["input"]["command"]["custody"] = json!(1));
+    rejects(&|s| receipt(s)["input"]["command"]["amount"] = json!(1_000));
+    rejects(&|s| receipt(s)["outcome"]["amount"] = json!(1_000));
+    rejects(&|s| receipt(s)["ledger_ids"] = json!([]));
 }

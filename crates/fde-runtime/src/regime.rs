@@ -17,7 +17,8 @@ use fde_core::{
     world::{
         ArrearsTerms, InterestRule, IssuerChannel, IssuerCommand, IssuerInput, ObligationCommand,
         ObligationId, ObligationInput, ObligationKind, ObligationOutcome, ObligationStatus,
-        WageAllowance, WageAllowanceInput, WageDeferral, WageDeferralInput, World, WorldError,
+        OfferCommand, OfferInput, WageAllowance, WageAllowanceInput, WageDeferral,
+        WageDeferralInput, World, WorldError,
     },
 };
 use fde_types::{OrganizationId, PersonId, Quantity, ResourceId, Tick};
@@ -90,6 +91,16 @@ pub enum RecoveryKind {
     /// Each period, `share_ppm` of what the debtor holds above `protected`
     /// pays the debt, under a seizure order.
     Garnish { share_ppm: u32, protected: Quantity },
+    /// The debtor's `good` is taken into the executor's `custody` account,
+    /// as much as covers the debt at `unit_price`, and sold at that price to
+    /// `buyer` if it can pay. The proceeds pay the debt; what is left over
+    /// returns to the debtor. Nothing is taken that cannot be sold.
+    Seize {
+        good: ResourceId,
+        buyer: AccountId,
+        unit_price: Quantity,
+        custody: AccountId,
+    },
 }
 
 impl RecoveryProfile {
@@ -110,6 +121,24 @@ impl RecoveryProfile {
                     && match step.kind {
                         RecoveryKind::Garnish { share_ppm, .. } => {
                             (1..=1_000_000).contains(&share_ppm)
+                        }
+                        RecoveryKind::Seize {
+                            good,
+                            buyer,
+                            unit_price,
+                            custody,
+                        } => {
+                            let economy = world.economy();
+                            unit_price > Quantity::ZERO
+                                && economy
+                                    .catalogue
+                                    .get(good)
+                                    .is_some_and(|definition| definition.transferable)
+                                && economy.accounts.contains_key(&buyer)
+                                && buyer != custody
+                                && economy.accounts.get(&custody).is_some_and(|account| {
+                                    account.owner == AccountOwner::Organization(self.executor)
+                                })
                         }
                     }
             })
@@ -1036,6 +1065,202 @@ fn wallets(
     wallets
 }
 
+/// The profile's standing seizure order against `person`, issued now if there
+/// is none. `None` when core refuses to issue it.
+fn standing_order(
+    c: &mut Canonical,
+    profile: &RecoveryProfile,
+    person: PersonId,
+) -> Result<Option<u64>, RuntimeError> {
+    let standing = c
+        .world
+        .justice()
+        .orders
+        .iter()
+        .find(|order| {
+            order.action == OrderAction::Seizure
+                && order.target == person
+                && order.issuer == profile.issuer
+                && order.jurisdiction == profile.jurisdiction
+                && order.expiry.is_none()
+        })
+        .map(|order| order.id);
+    if standing.is_some() {
+        return Ok(standing);
+    }
+    match c.world.issue_legal_order(
+        profile.issuer,
+        person,
+        OrderAction::Seizure,
+        &profile.jurisdiction,
+        None,
+    ) {
+        Ok(order) => Ok(Some(order)),
+        Err(error) if is_fatal_scheduled(&error) => Err(RuntimeError::World(error)),
+        Err(_) => Ok(None),
+    }
+}
+
+struct Sale {
+    executor: OrganizationId,
+    order: u64,
+    obligation: ObligationId,
+    wallet: AccountId,
+    resource: ResourceId,
+    good: ResourceId,
+    buyer: AccountId,
+    unit_price: Quantity,
+    custody: AccountId,
+}
+
+/// Seize as much of the debtor's good as covers the debt, sell it to the
+/// declared buyer, pay the debt with the proceeds and return the rest. All
+/// of it or none: `Some(Err)` when a step was refused and nothing changed,
+/// `None` when there was nothing to take or nobody able to buy.
+fn seize_and_sell(
+    c: &mut Canonical,
+    tick: Tick,
+    sale: &Sale,
+    input_id: &dyn Fn(&str) -> String,
+) -> Result<Option<Result<Value, ()>>, RuntimeError> {
+    let has = held(&c.world, sale.wallet, sale.good);
+    if has <= Quantity::ZERO {
+        return Ok(None);
+    }
+    let owed = c.world.obligation_owed(sale.obligation, tick)?;
+    let owed = i128::from(add(owed.principal, owed.interest)?.scaled());
+    let price = i128::from(sale.unit_price.scaled());
+    // Whole steps of the good, rounded up so that the proceeds cover the debt.
+    let step = step_of(&c.world, sale.good)?;
+    let needed = (owed * 1_000 + price - 1) / price;
+    let needed = (needed + step - 1) / step * step;
+    let units = floored(&c.world, sale.good, needed.min(i128::from(has.scaled())))?;
+    let proceeds = floored(
+        &c.world,
+        sale.resource,
+        i128::from(units.scaled()) * price / 1_000,
+    )?;
+    if units <= Quantity::ZERO
+        || proceeds <= Quantity::ZERO
+        || held(&c.world, sale.buyer, sale.resource) < proceeds
+    {
+        return Ok(None);
+    }
+    let buyer_owner = c
+        .world
+        .economy()
+        .accounts
+        .get(&sale.buyer)
+        .ok_or(RuntimeError::InvalidSnapshot)?
+        .owner;
+    let snapshot = c.world.clone();
+    let id = sale.obligation.0;
+    let forced = |world: &mut World, what: &str, command: ObligationCommand| {
+        world.apply_obligation(ObligationInput {
+            input_id: input_id(&format!("{what}:{id}")),
+            observed_at: tick,
+            source: SOURCE.into(),
+            proof: REGIME_RULE.into(),
+            command,
+        })
+    };
+    let offer = |world: &mut World, what: &str, command: OfferCommand| {
+        world.apply_offer(OfferInput {
+            input_id: input_id(&format!("{what}:{id}")),
+            observed_at: tick,
+            source: SOURCE.into(),
+            proof: REGIME_RULE.into(),
+            command,
+        })
+    };
+    let done = (|| -> Result<Option<(Quantity, Quantity)>, WorldError> {
+        let taken = forced(
+            &mut c.world,
+            "seize",
+            ObligationCommand::Seize {
+                executor: sale.executor,
+                order: sale.order,
+                obligation: sale.obligation,
+                from: sale.wallet,
+                custody: sale.custody,
+                good: sale.good,
+                amount: units,
+            },
+        )?;
+        if taken.outcome != (ObligationOutcome::Seized { amount: units }) {
+            return Ok(None);
+        }
+        let made = offer(
+            &mut c.world,
+            "offer",
+            OfferCommand::Make {
+                seller_by: AccountOwner::Organization(sale.executor),
+                seller: sale.custody,
+                buyer: sale.buyer,
+                good: sale.good,
+                amount: units,
+                payment: sale.resource,
+                price: proceeds,
+                expires: tick,
+            },
+        )?;
+        offer(
+            &mut c.world,
+            "accept",
+            OfferCommand::Accept {
+                buyer_by: buyer_owner,
+                offer: made.offer,
+            },
+        )?;
+        let remitted = forced(
+            &mut c.world,
+            "remit",
+            ObligationCommand::Remit {
+                executor: sale.executor,
+                order: sale.order,
+                obligation: sale.obligation,
+                custody: sale.custody,
+                amount: proceeds,
+            },
+        )?;
+        let ObligationOutcome::Paid {
+            principal,
+            interest,
+        } = remitted.outcome
+        else {
+            return Ok(None);
+        };
+        let paid = principal
+            .checked_add(interest)
+            .ok_or(WorldError::Overflow)?;
+        let returned = proceeds.checked_sub(paid).ok_or(WorldError::Overflow)?;
+        if returned > Quantity::ZERO {
+            c.world
+                .transfer_resource(sale.custody, sale.wallet, sale.resource, returned)?;
+        }
+        Ok(Some((paid, returned)))
+    })();
+    match done {
+        Ok(Some((paid, returned))) => Ok(Some(Ok(json!({
+            "obligation": id,
+            "wallet": sale.wallet,
+            "order": sale.order,
+            "good": sale.good,
+            "units": units,
+            "buyer": sale.buyer,
+            "proceeds": proceeds,
+            "paid": paid,
+            "returned": returned,
+            "tick": tick,
+        })))),
+        Err(error) if is_fatal_scheduled(&error) => Err(RuntimeError::World(error)),
+        Ok(None) | Err(_) => {
+            c.world = snapshot;
+            Ok(Some(Err(())))
+        }
+    }
+}
+
 /// Apply the lender's recovery profile to its loans that are late enough:
 /// the step reached is the last one whose delay has passed.
 fn recover(
@@ -1048,6 +1273,7 @@ fn recover(
     let resource = lender.resource;
     let input_id = |what: &str| format!("regime:recovery:{}:{}:{what}", lender.id, tick.get());
     let mut garnished = Vec::new();
+    let mut seized = Vec::new();
     let mut blocked = 0u64;
     for (wallet, debts) in open {
         let Some(AccountOwner::Person(person)) = c
@@ -1060,7 +1286,7 @@ fn recover(
             continue;
         };
         for (id, due_at) in debts {
-            if garnished.len() >= MAX_REGIME_LOANS {
+            if garnished.len() + seized.len() >= MAX_REGIME_LOANS {
                 break;
             }
             let Some(debt) = c.world.obligations().iter().find(|debt| debt.id == *id) else {
@@ -1083,10 +1309,43 @@ fn recover(
             else {
                 continue;
             };
-            let RecoveryKind::Garnish {
-                share_ppm,
-                protected,
-            } = step.kind;
+            let order = match standing_order(c, profile, person)? {
+                Some(order) => order,
+                None => {
+                    blocked += 1;
+                    break;
+                }
+            };
+            let (share_ppm, protected) = match step.kind {
+                RecoveryKind::Garnish {
+                    share_ppm,
+                    protected,
+                } => (share_ppm, protected),
+                RecoveryKind::Seize {
+                    good,
+                    buyer,
+                    unit_price,
+                    custody,
+                } => {
+                    let sale = Sale {
+                        executor: profile.executor,
+                        order,
+                        obligation: *id,
+                        wallet: *wallet,
+                        resource,
+                        good,
+                        buyer,
+                        unit_price,
+                        custody,
+                    };
+                    match seize_and_sell(c, tick, &sale, &input_id)? {
+                        Some(Ok(entry)) => seized.push(entry),
+                        Some(Err(())) => blocked += 1,
+                        None => {}
+                    }
+                    continue;
+                }
+            };
             let has = held(&c.world, *wallet, resource);
             let Some(free) = has.checked_sub(protected).filter(|q| *q > Quantity::ZERO) else {
                 continue;
@@ -1101,39 +1360,6 @@ fn recover(
             if amount <= Quantity::ZERO {
                 continue;
             }
-            // One standing order per debtor.
-            let standing = c
-                .world
-                .justice()
-                .orders
-                .iter()
-                .find(|order| {
-                    order.action == OrderAction::Seizure
-                        && order.target == person
-                        && order.issuer == profile.issuer
-                        && order.jurisdiction == profile.jurisdiction
-                        && order.expiry.is_none()
-                })
-                .map(|order| order.id);
-            let order = match standing {
-                Some(order) => order,
-                None => match c.world.issue_legal_order(
-                    profile.issuer,
-                    person,
-                    OrderAction::Seizure,
-                    &profile.jurisdiction,
-                    None,
-                ) {
-                    Ok(order) => order,
-                    Err(error) if is_fatal_scheduled(&error) => {
-                        return Err(RuntimeError::World(error));
-                    }
-                    Err(_) => {
-                        blocked += 1;
-                        break;
-                    }
-                },
-            };
             let receipt = c.world.apply_obligation(ObligationInput {
                 input_id: input_id(&format!("garnish:{}", id.0)),
                 observed_at: tick,
@@ -1170,7 +1396,7 @@ fn recover(
             }
         }
     }
-    if garnished.is_empty() && blocked == 0 {
+    if garnished.is_empty() && seized.is_empty() && blocked == 0 {
         return Ok(());
     }
     emit(
@@ -1186,6 +1412,7 @@ fn recover(
                 "issuer": profile.issuer,
                 "executor": profile.executor,
                 "garnished": garnished,
+                "seized": seized,
                 "blocked": blocked,
             }),
             effects: vec![],
@@ -1624,18 +1851,22 @@ fn repay(
     )
 }
 
-/// `amount` rounded down to what `resource` can express.
-fn floored(world: &World, resource: ResourceId, amount: i128) -> Result<Quantity, RuntimeError> {
+/// The smallest amount `resource` can express, in scaled units.
+fn step_of(world: &World, resource: ResourceId) -> Result<i128, RuntimeError> {
     let precision = world
         .economy()
         .catalogue
         .get(resource)
         .ok_or(RuntimeError::InvalidSnapshot)?
         .precision;
-    let step = 3u32
-        .checked_sub(u32::from(precision))
+    3u32.checked_sub(u32::from(precision))
         .and_then(|exponent| 10i128.checked_pow(exponent))
-        .ok_or(RuntimeError::InvalidSnapshot)?;
+        .ok_or(RuntimeError::InvalidSnapshot)
+}
+
+/// `amount` rounded down to what `resource` can express.
+fn floored(world: &World, resource: ResourceId, amount: i128) -> Result<Quantity, RuntimeError> {
+    let step = step_of(world, resource)?;
     i64::try_from(amount - amount.rem_euclid(step))
         .ok()
         .and_then(Quantity::from_scaled)
