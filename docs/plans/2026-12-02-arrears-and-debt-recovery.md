@@ -106,9 +106,19 @@ Wage debts, tax debts and supply contracts get profiles the same way (A8).
 
 A core command lets the executor of a legal order pay a past-due obligation from the
 debtor's account, up to the amount owed and never below a declared protected balance.
-The runtime's tax collection moves onto it. The regime table gains
+(Correction, 2026-12-03: the tax on wages is withheld in the turn it is levied, before
+it is due, so it is not a late debt and stays as it is.) The regime table gains
 `recovery: Vec<RecoveryStep>`, each with a delay after the due tick; the first step
 kind is `garnish { share_ppm, protected }`.
+
+### A2b — lenders (added 2026-12-03)
+
+People only owe late debts once someone lends to them, so the recovery ladder needs
+lenders first. The regime table declares `lenders`: an organization account that lends
+a fixed sum to each living resident at its site who holds less than a threshold, on the
+lender's own terms (due date, interest, arrears terms, index), while it keeps a
+reserve. A borrower repays a due loan from what it holds above the threshold. Recovery
+steps then apply to the loans left unpaid.
 
 ### A3 — seize and auction
 

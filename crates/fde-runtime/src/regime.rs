@@ -14,9 +14,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use fde_core::{
     economy::{AccountId, AccountOwner},
     world::{
-        InterestRule, IssuerChannel, IssuerCommand, IssuerInput, ObligationCommand, ObligationId,
-        ObligationInput, ObligationKind, ObligationOutcome, ObligationStatus, WageAllowance,
-        WageAllowanceInput, WageDeferral, WageDeferralInput, World, WorldError,
+        ArrearsTerms, InterestRule, IssuerChannel, IssuerCommand, IssuerInput, ObligationCommand,
+        ObligationId, ObligationInput, ObligationKind, ObligationOutcome, ObligationStatus,
+        WageAllowance, WageAllowanceInput, WageDeferral, WageDeferralInput, World, WorldError,
     },
 };
 use fde_types::{PersonId, Quantity, ResourceId, Tick};
@@ -50,6 +50,68 @@ pub struct RegimeConfig {
     /// The authority's levy on wages. Omitted while there is none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tax: Option<TaxRule>,
+    /// Who lends to residents short of money. Sorted and unique by `id`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lenders: Vec<Lender>,
+}
+
+pub const MAX_REGIME_LENDERS: usize = 8;
+/// Loans one lender makes, and due loans it is repaid, per period.
+pub const MAX_REGIME_LOANS: usize = 64;
+
+/// An organization account that lends `loan` to each living resident at its
+/// site who holds less than `below`, while the lender keeps `reserve` and the
+/// resident has fewer than `max_open` of its loans open. The terms of the
+/// debt are the lender's own. A borrower repays a due loan from what it holds
+/// above `below`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Lender {
+    pub id: String,
+    pub account: AccountId,
+    pub resource: ResourceId,
+    pub loan: Quantity,
+    pub below: Quantity,
+    pub due_after_ticks: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interest: Option<InterestRule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrears: Option<ArrearsTerms>,
+    /// The account whose published price level the loans follow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<AccountId>,
+    pub max_open: u32,
+    pub reserve: Quantity,
+}
+
+impl Lender {
+    fn is_valid(&self, world: &World) -> bool {
+        let economy = world.economy();
+        let transferable = |amount: Quantity| {
+            amount == Quantity::ZERO
+                || economy
+                    .catalogue
+                    .validate_transfer(self.resource, amount)
+                    .is_ok()
+        };
+        valid_id(&self.id)
+            && economy.accounts.get(&self.account).is_some_and(|account| {
+                matches!(account.owner, AccountOwner::Organization(_)) && account.location.is_some()
+            })
+            && self.loan > Quantity::ZERO
+            && [self.loan, self.below, self.reserve]
+                .into_iter()
+                .all(transferable)
+            && self.due_after_ticks <= MAX_REGIME_DUE_TICKS
+            && interest_ok(self.interest)
+            && self.arrears.is_none_or(|arrears| {
+                (!arrears.compound || self.interest.is_some()) && transferable(arrears.late_fee)
+            })
+            && self
+                .index
+                .is_none_or(|index| economy.accounts.contains_key(&index))
+            && (1..=MAX_REGIME_LOANS as u32).contains(&self.max_open)
+    }
 }
 
 /// Each period every resident owes the authority `rate_ppm` of the cash the
@@ -512,6 +574,9 @@ impl RegimeConfig {
             && self.tax.as_ref().is_none_or(|rule| {
                 rule.is_valid(world) && rule.offices.iter().all(|office| !accounts.contains(office))
             })
+            && self.lenders.len() <= MAX_REGIME_LENDERS
+            && self.lenders.windows(2).all(|pair| pair[0].id < pair[1].id)
+            && self.lenders.iter().all(|lender| lender.is_valid(world))
     }
 }
 
@@ -869,7 +934,228 @@ pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
             ),
         )?;
     }
+    for lender in &config.lenders {
+        run_lender(c, tick, &config, lender)?;
+    }
     Ok(config.employers.len() as u64)
+}
+
+/// One wallet per living resident at `site`: the first account there that
+/// holds the resource.
+fn wallets(
+    world: &World,
+    site: Option<fde_core::economy::StockLocation>,
+    resource: ResourceId,
+) -> BTreeMap<PersonId, AccountId> {
+    let mut wallets = BTreeMap::new();
+    for account in world.economy().accounts.values() {
+        if let AccountOwner::Person(person) = account.owner
+            && account.location == site
+            && account.balances.contains_key(&resource)
+            && world
+                .people()
+                .get(&person)
+                .is_some_and(|resident| resident.life == fde_core::people::LifeState::Alive)
+        {
+            wallets.entry(person).or_insert(account.id);
+        }
+    }
+    wallets
+}
+
+/// A lender's turn: borrowers repay due loans from what they hold above the
+/// threshold, then residents short of money borrow.
+fn run_lender(
+    c: &mut Canonical,
+    tick: Tick,
+    config: &RegimeConfig,
+    lender: &Lender,
+) -> Result<(), RuntimeError> {
+    let resource = lender.resource;
+    let site = c
+        .world
+        .economy()
+        .accounts
+        .get(&lender.account)
+        .ok_or(RuntimeError::InvalidSnapshot)?
+        .location;
+    let residents = wallets(&c.world, site, resource);
+    let owner_of: BTreeMap<AccountId, PersonId> = residents
+        .iter()
+        .map(|(person, wallet)| (*wallet, *person))
+        .collect();
+    // This lender's open loans, oldest first, by borrower wallet.
+    let mut open = BTreeMap::<AccountId, Vec<(ObligationId, Tick)>>::new();
+    for debt in c.world.obligations() {
+        if debt.terms.kind == ObligationKind::Loan
+            && debt.terms.creditor == lender.account
+            && debt.terms.resource == resource
+            && matches!(
+                debt.status,
+                ObligationStatus::Open | ObligationStatus::Defaulted
+            )
+        {
+            open.entry(debt.terms.debtor)
+                .or_default()
+                .push((debt.id, debt.terms.due_at));
+        }
+    }
+    let input_id = |what: &str| format!("regime:lender:{}:{}:{what}", lender.id, tick.get());
+    let mut repaid = Vec::new();
+    let mut blocked = 0u64;
+    'borrowers: for (wallet, debts) in &open {
+        let Some(person) = owner_of.get(wallet) else {
+            continue;
+        };
+        for (id, due_at) in debts {
+            if repaid.len() >= MAX_REGIME_LOANS {
+                break 'borrowers;
+            }
+            if *due_at > tick {
+                continue;
+            }
+            let has = held(&c.world, *wallet, resource);
+            let Some(spare) = has
+                .checked_sub(lender.below)
+                .filter(|q| *q > Quantity::ZERO)
+            else {
+                break;
+            };
+            let debt = c.world.obligation_owed(*id, tick)?;
+            let amount = add(debt.principal, debt.interest)?.min(spare);
+            let receipt = c.world.apply_obligation(ObligationInput {
+                input_id: input_id(&format!("pay:{}", id.0)),
+                observed_at: tick,
+                source: SOURCE.into(),
+                proof: REGIME_RULE.into(),
+                command: ObligationCommand::Pay {
+                    by: AccountOwner::Person(*person),
+                    obligation: *id,
+                    amount,
+                },
+            });
+            match receipt {
+                Ok(receipt) => {
+                    let ObligationOutcome::Paid {
+                        principal,
+                        interest,
+                    } = receipt.outcome
+                    else {
+                        break;
+                    };
+                    repaid.push(json!({
+                        "obligation": id.0,
+                        "wallet": wallet,
+                        "held": has,
+                        "paid": add(principal, interest)?,
+                        "tick_due": due_at,
+                        "tick": tick,
+                    }));
+                }
+                Err(error) if is_fatal_scheduled(&error) => return Err(RuntimeError::World(error)),
+                Err(_) => {
+                    blocked += 1;
+                    break;
+                }
+            }
+        }
+    }
+    let mut lent = Vec::new();
+    for (person, wallet) in &residents {
+        if lent.len() >= MAX_REGIME_LOANS {
+            break;
+        }
+        let still_open = open.get(wallet).map_or(0, |debts| {
+            debts
+                .iter()
+                .filter(|(id, _)| {
+                    c.world.obligations().iter().any(|debt| {
+                        debt.id == *id
+                            && matches!(
+                                debt.status,
+                                ObligationStatus::Open | ObligationStatus::Defaulted
+                            )
+                    })
+                })
+                .count()
+        });
+        let room = held(&c.world, lender.account, resource)
+            .checked_sub(lender.loan)
+            .is_some_and(|left| left >= lender.reserve);
+        if !room {
+            break;
+        }
+        if held(&c.world, *wallet, resource) >= lender.below
+            || still_open >= lender.max_open as usize
+        {
+            continue;
+        }
+        let snapshot = c.world.clone();
+        let made = c
+            .world
+            .apply_obligation(ObligationInput {
+                input_id: input_id(&format!("lend:{}", wallet.0)),
+                observed_at: tick,
+                source: SOURCE.into(),
+                proof: REGIME_RULE.into(),
+                command: ObligationCommand::Create {
+                    by: AccountOwner::Person(*person),
+                    terms: fde_core::world::ObligationTerms {
+                        kind: ObligationKind::Loan,
+                        debtor: *wallet,
+                        creditor: lender.account,
+                        resource,
+                        principal: lender.loan,
+                        due_at: Tick::new(
+                            tick.get()
+                                .checked_add(lender.due_after_ticks)
+                                .ok_or(RuntimeError::Overflow)?,
+                        ),
+                        interest: lender.interest,
+                        index: lender.index,
+                        arrears: lender.arrears,
+                        cause: format!("loan from {}", lender.id),
+                    },
+                },
+            })
+            .and_then(|receipt| {
+                c.world
+                    .transfer_resource(lender.account, *wallet, resource, lender.loan)
+                    .map(|_| receipt.obligation)
+            });
+        match made {
+            Ok(obligation) => lent.push(json!({"obligation": obligation.0, "wallet": wallet})),
+            Err(error) if is_fatal_scheduled(&error) => return Err(RuntimeError::World(error)),
+            Err(_) => {
+                // A debt without its money is no loan.
+                c.world = snapshot;
+                blocked += 1;
+            }
+        }
+    }
+    if lent.is_empty() && repaid.is_empty() && blocked == 0 {
+        return Ok(());
+    }
+    emit(
+        c,
+        EventSpec {
+            kind: "regime_loan",
+            actor: None,
+            causes: vec![],
+            rule: REGIME_RULE,
+            inputs: json!({
+                "lender": lender.id,
+                "config_version": config.version,
+                "lent": lent,
+                "repaid": repaid,
+                "blocked": blocked,
+            }),
+            effects: vec![],
+            reason: ReasonCode::Applied,
+            message: format!("Lender {} lends and is repaid", lender.id),
+        },
+    )?;
+    Ok(())
 }
 
 /// Declare the period's wage allowance and keep the bound's standing deferral.

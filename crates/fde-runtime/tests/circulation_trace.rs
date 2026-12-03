@@ -114,6 +114,7 @@ fn a_repaid_wage_debt_is_not_counted_as_cash_paid_work() {
             work_bound: None,
         }],
         tax: None,
+        lenders: vec![],
     });
     let mut runtime = Runtime::new(scenario).unwrap();
     let transfer = |runtime: &mut Runtime, id: &str, from, to, amount| {

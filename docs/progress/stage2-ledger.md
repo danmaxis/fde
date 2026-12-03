@@ -1839,3 +1839,31 @@ and `crates/fde-server`. Not yet reviewed or merged.
   garnished yet (slice A6); no regime table declares recovery steps and the runtime's
   tax collection still pays on the resident's behalf (runtime half of A2).
 - **Verification:** `bash scripts/verify.sh` exit 0, 2873 passed, 0 failed, 17 ignored.
+
+## Arrears A2b — lenders in the regime table (2026-12-03)
+
+- **Plan:** arrears plan, slice A2b (added today). Finding that led to it: the tax on
+  wages is withheld in the turn it is levied, so no person ever holds a late debt; the
+  plan's "tax collection moves onto garnish" was wrong and is corrected there.
+- **RED:** `cargo test -p fde-runtime --test regime_lending` failed to compile (no
+  `Lender`, no `RegimeConfig.lenders`). Not seen failing on behaviour: once it compiled,
+  three tests passed at the first run; the fourth failed in my own helper (`step_n(0)`
+  is refused) and passed once the helper skipped a zero-tick run.
+- **GREEN:** 4 passed.
+- **What it does:** `RegimeConfig.lenders` (omitted when empty; at most 8, sorted by
+  id). At each regime turn, after the employers: borrowers repay loans that are due
+  from what they hold above the lender's threshold (the debtor's own payment); then
+  each living resident at the lender's site holding less than the threshold, with
+  fewer than `max_open` of its loans open, borrows `loan` while the lender keeps its
+  `reserve`. A loan is an obligation created by the borrower plus one transfer from the
+  lender; if the transfer fails the debt is rolled back. One `regime_loan` event per
+  lender turn in which something happened. Money is conserved (asserted).
+- **Changed files:** `crates/fde-runtime/src/regime.rs`, `src/lib.rs` (exports),
+  `src/scenario.rs`, `tests/regime_lending.rs` (new), `tests/regime_phase.rs`,
+  `regime_tax.rs`, `circulation_trace.rs` (`lenders: vec![]`).
+- **Decisions:** who borrows is a threshold on money held, not a choice the person
+  scores; a lender lends only at its own site; repayment is automatic when the borrower
+  is above the threshold. Deterrence (A7) is where willingness will enter.
+- **Known gaps:** no scenario or UI declares a lender; the configuration editor does
+  not list the new fields; no recovery steps yet, so an unpaid loan only grows.
+- **Verification:** the first run failed on two clippy errors in the new test file (a needless lifetime and `>= x + 1`), no test failures; after fixing them, `bash scripts/verify.sh` exit 0, 2877 passed, 0 failed, 17 ignored.

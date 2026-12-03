@@ -2212,6 +2212,7 @@ fn daily_life_regime(
         period_ticks: 4,
         employers,
         tax: None,
+        lenders: vec![],
     })
 }
 
