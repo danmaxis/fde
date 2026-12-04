@@ -2367,3 +2367,84 @@ fn a_bank_recovers_through_the_court_and_a_loan_shark_by_force() {
     );
     assert_eq!(total_credits(&banked), total_credits(&sharked));
 }
+
+/// Phase acceptance, the two court tables, on three seeds: a civil table
+/// (garnish, then prosecute) and a harsh one (garnish, then death), for the
+/// same 12-credit loan missed.
+#[test]
+fn a_civil_table_keeps_debtors_alive_and_a_harsh_table_does_not() {
+    for seed in [1517, 1518, 1519] {
+        let mut f = fixture();
+        f.scenario = Scenario::laboratory_of_kind(
+            LaboratoryKind::DailyLifeRegional,
+            seed,
+            LaboratoryOptions {
+                population: 8,
+                household_size: 0,
+            },
+            None,
+        )
+        .unwrap();
+        let step = |after_ticks, kind| RecoveryStep { after_ticks, kind };
+        let take = RecoveryKind::Garnish {
+            share_ppm: 100_000,
+            protected: q(500),
+        };
+        let mut civil_table = civil(&f);
+        civil_table.steps = vec![
+            step(4, take),
+            step(12, RecoveryKind::Prosecute { term_ticks: 6 }),
+        ];
+        let mut harsh_table = civil(&f);
+        harsh_table.steps = vec![step(4, take), step(12, RecoveryKind::Kill)];
+        let go = |profile: RecoveryProfile| -> Runtime {
+            let mut lender = lender(&f, 1_000_000, 0);
+            lender.loan = q(12_000);
+            lender.recovery = Some("civil".into());
+            run_with(&f, vec![lender], vec![profile], 60).unwrap()
+        };
+        let (civil_run, harsh_run) = (go(civil_table), go(harsh_table));
+        let dead = |runtime: &Runtime| {
+            runtime
+                .world()
+                .people()
+                .values()
+                .filter(|person| person.life != LifeState::Alive)
+                .count()
+        };
+        let open = |runtime: &Runtime| {
+            runtime
+                .world()
+                .obligations()
+                .iter()
+                .filter(|debt| {
+                    debt.terms.kind == ObligationKind::Loan
+                        && matches!(
+                            debt.status,
+                            ObligationStatus::Open | ObligationStatus::Defaulted
+                        )
+                })
+                .count()
+        };
+        let written_off = |runtime: &Runtime| {
+            runtime
+                .world()
+                .obligations()
+                .iter()
+                .filter(|debt| {
+                    debt.terms.kind == ObligationKind::Loan
+                        && debt.status == ObligationStatus::WrittenOff
+                })
+                .count()
+        };
+        // Civil: nobody dies, debtors are tried, the debts stay on record.
+        assert_eq!(dead(&civil_run), 0, "seed {seed}");
+        assert!(!civil_run.world().justice().cases.is_empty(), "seed {seed}");
+        assert_eq!(written_off(&civil_run), 0, "seed {seed}");
+        // Harsh: at least one debtor dies, and fewer debts are left open.
+        assert!(dead(&harsh_run) > 0, "seed {seed}");
+        assert!(open(&harsh_run) < open(&civil_run), "seed {seed}");
+        assert!(civil_run.world().offences().is_empty() && harsh_run.world().offences().is_empty());
+        assert_eq!(total_credits(&civil_run), total_credits(&harsh_run));
+    }
+}

@@ -2532,3 +2532,30 @@ and `crates/fde-server`. Not yet reviewed or merged.
   and harsh tables side by side.
 - **Changed files:** `crates/fde-runtime/tests/regime_lending.rs`.
 - **Verification:** `bash scripts/verify.sh` exit 0, 2975 passed, 0 failed, 17 ignored.
+
+## Arrears — phase acceptance, civil and harsh tables (2026-12-04)
+
+- **Plan:** arrears plan, "Acceptance for the phase", the two tables.
+- **What was done:** a test only. Regional world, population 8, 60 ticks, seeds 1517,
+  1518 and 1519, a 12-credit loan at 10% per period due after 8 ticks. Both tables
+  garnish a tenth above 0.5 credit from 4 ticks late; from 12 ticks late the civil
+  table prosecutes (term 6) and the harsh table kills and settles from what is left.
+- **Result (the same on the three seeds unless noted):**
+
+  | | Civil | Harsh |
+  |---|---|---|
+  | People dead | 0 | 5 of 8 (every borrower) |
+  | Loans still open | 5 | 0 |
+  | Loans written off | 0 | 0 (each paid from what the dead left) |
+  | Owed at tick 60 | 60.000 (48.460 on seed 1518) | 0 |
+  | Cases against debtors | 5 | - |
+
+- **Reading:** the harsh table closes every debt and kills more than half the
+  population to do it; the civil table kills nobody and recovers slowly, with the
+  debts still on record.
+- **Differences from the plan's acceptance:** population 8, not 30; no shocked world;
+  no seizure and auction step (residents hold only credits); exile not used (the
+  borrowers belong to no faction, so there is nothing to exile them from); no debtor
+  organization in the run.
+- **Changed files:** `crates/fde-runtime/tests/regime_lending.rs`.
+- **Verification:** `bash scripts/verify.sh` exit 0, 2976 passed, 0 failed, 17 ignored.
