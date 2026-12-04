@@ -2432,3 +2432,30 @@ and `crates/fde-server`. Not yet reviewed or merged.
   change decision weights in a running world; debts of a person's organization do not
   press on the person.
 - **Verification:** `bash scripts/verify.sh` exit 0, 2968 passed, 0 failed, 17 ignored.
+
+## Arrears A9 — the robbery experiment (2026-12-04)
+
+- **Plan:** arrears plan, slice A9, the user's idea of a player "stealing the money
+  from all loan sharks": measured as an experiment with the commands that exist.
+- **What was done:** a test only, no code. At tick 19 a host transfer moves all the
+  cash of the lending market (250.668 credits) to resident 8, in a world with a private
+  recovery profile. The same seed runs untouched beside it, 48 ticks each.
+- **Result (regional world, seed 1517, population 8):**
+  - the transfer is on the record as an applied command and total credits are equal;
+  - loans made after the robbery: 2 in both runs; takings by force after it: 22.000
+    credits in both runs; loan debt at the end 10.000 in both;
+  - work actions after the robbery: 155 against 274, because the market is also the
+    employer and could no longer pay wages; the market ended with 0 credits against
+    199.668;
+  - the robber ended with 263.068 credits against 22.400, and nothing happened to them.
+- **Findings:** a robbery done as a host transfer is not an offence, so no rule
+  answers it: no case, no pursuit, no reaction from the lender. The lender does not
+  call debts in early, harden its collection or fall into arrears itself, because it
+  has no creditors of its own and its recovery steps do not depend on what it holds.
+  The visible consequence is on wages, through the market's double role.
+- **Changed files:** `crates/fde-runtime/tests/regime_lending.rs`.
+- **Known gaps (what the user's idea still needs):** robbery as an act in core,
+  recorded as an offence against a named victim like the other takings; a lender that
+  reacts to its own cash (acceleration, harsher steps, borrowing itself); a collector
+  that an outside hand can play, with the choice to carry out, delay or refuse a step.
+- **Verification:** `bash scripts/verify.sh` exit 0, 2969 passed, 0 failed, 17 ignored.

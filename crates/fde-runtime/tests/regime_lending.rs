@@ -2011,3 +2011,119 @@ fn a_declared_debt_rule_makes_late_borrowers_work_more() {
     assert!(loan_debt(&ruled) <= loan_debt(&plain));
     assert_eq!(total_credits(&ruled), total_credits(&plain));
 }
+
+/// Slice A9, the robbery experiment: an outside hand empties the loan
+/// shark's cash at a declared tick. It is an ordinary audited command; what
+/// follows comes out of the rules.
+#[test]
+fn robbing_the_loan_shark_is_an_audited_command_with_consequences() {
+    let f = fixture();
+    let AccountOwner::Organization(market) = f.scenario.world.economy().accounts[&f.market].owner
+    else {
+        panic!("the market account belongs to an organization")
+    };
+    let mut shark = lender(&f, 1_000_000, 0);
+    shark.recovery = Some("civil".into());
+    let mut profile = civil(&f);
+    profile.issuer = market;
+    profile.executor = market;
+    profile.private = true;
+    profile.collector = Some(steward(&f));
+    let robber = PersonId(8);
+    let go = |rob: bool| -> (Runtime, i64) {
+        let mut runtime = run_with(&f, vec![shark.clone()], vec![profile.clone()], 0).unwrap();
+        runtime.step_n(18).unwrap();
+        let economy = runtime.world().economy();
+        let loot = economy.try_available(f.market, CREDITS).unwrap();
+        if rob {
+            let wallet = economy
+                .accounts
+                .values()
+                .find(|account| {
+                    account.owner == AccountOwner::Person(robber)
+                        && account.balances.contains_key(&CREDITS)
+                })
+                .unwrap()
+                .id;
+            let command = Command::new(
+                "robbery",
+                &runtime,
+                CommandPayload::Transfer {
+                    from: f.market,
+                    to: wallet,
+                    resource: CREDITS,
+                    amount: loot,
+                },
+            );
+            runtime.enqueue(command).unwrap();
+        }
+        runtime.step_n(30).unwrap();
+        (runtime, loot.scaled())
+    };
+    let (untouched, _) = go(false);
+    let (robbed, loot) = go(true);
+    assert!(loot > 0);
+    // The robbery is on the record as a command, and no money was made.
+    assert!(
+        robbed
+            .events()
+            .iter()
+            .any(|event| event.kind == "command_applied" && event.tick.get() == 19)
+    );
+    assert_eq!(total_credits(&robbed), total_credits(&untouched));
+    // The same world up to the robbery.
+    let until = |runtime: &Runtime, tick: u64| {
+        loans(runtime)
+            .iter()
+            .filter(|event| event.tick.get() <= tick)
+            .count()
+    };
+    assert_eq!(until(&robbed, 18), until(&untouched, 18));
+    // Afterwards the shark has less to lend and to pay wages with.
+    let after = |runtime: &Runtime| loans(runtime).len() - until(runtime, 18);
+    let wealth = |runtime: &Runtime, person: PersonId| -> i64 {
+        runtime
+            .world()
+            .economy()
+            .accounts
+            .values()
+            .filter(|account| account.owner == AccountOwner::Person(person))
+            .filter_map(|account| account.balances.get(&CREDITS))
+            .map(|balance| balance.available.scaled())
+            .sum()
+    };
+    let work = |runtime: &Runtime| -> usize {
+        runtime
+            .world()
+            .people()
+            .values()
+            .map(|person| {
+                person
+                    .activity_history
+                    .iter()
+                    .filter(|event| event.action == ActionKind::Work && event.tick.get() > 19)
+                    .count()
+            })
+            .sum()
+    };
+    let taken = |runtime: &Runtime| -> i64 {
+        runtime
+            .world()
+            .offences()
+            .iter()
+            .filter(|offence| offence.tick.get() > 19)
+            .map(|offence| offence.taken.scaled())
+            .sum()
+    };
+    assert!(after(&robbed) <= after(&untouched));
+    assert!(wealth(&robbed, robber) > wealth(&untouched, robber));
+    // The shark is also the employer here: with its cash gone, less work is
+    // paid for. It goes on collecting what it is owed all the same.
+    assert!(work(&robbed) < work(&untouched));
+    assert_eq!(taken(&robbed), taken(&untouched));
+    // Nothing in the rules answers the robbery itself.
+    assert_eq!(
+        robbed.world().offences().len(),
+        untouched.world().offences().len()
+    );
+}
