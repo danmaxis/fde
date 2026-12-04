@@ -2396,3 +2396,39 @@ and `crates/fde-server`. Not yet reviewed or merged.
   hostage (holding a relative) and no killing of a relative; what happens to the debt
   and the household when the debtor dies is not tested.
 - **Verification:** `bash scripts/verify.sh` exit 0, 2959 passed, 0 failed, 17 ignored.
+
+## Arrears A7 — deterrence in decision scoring (2026-12-04)
+
+- **Plan:** arrears plan, slice A7.
+- **RED:** `cargo test -p fde-core --test people_debt` failed to compile: no `DebtRule`,
+  no `DecisionWeights.debt`, no `ActionCandidate.debt_late_ticks`.
+- **GREEN (core):** `people_debt` 3 passed, `people_wealth` 6 passed unchanged. A
+  declared debt rule raises the pull of paid work, and the weight of what comfort,
+  wellbeing and socializing cost, linearly in how late the person's latest open debt
+  is, up to the declared percentages at `full_after_ticks`. Eating and buying food
+  cost what they cost; a bad prospect is not made attractive; nothing late or no rule
+  changes no score. `World::debt_late_ticks(person)` feeds each decision. One
+  sub-case of my first test was dropped because the candidate it built (paid work
+  with no payer) is not a valid candidate; the rule's behaviour was not changed for it.
+- **RED (runtime):** the new test failed with `InvalidConfiguration`: I had changed
+  the decision weights in the saved world but not in its opening rules snapshot. The
+  test now declares the rule in both.
+- **GREEN (runtime):** `regime_lending` 24 passed (1 new).
+- **Measured (regional world, seed 1517, population 8, 40 ticks, lender at 100% per
+  period, no recovery, rule: full after 8 ticks, +300% earning, +300% optional
+  spending):** work actions from tick 12, when the first loans fall due, 303 against
+  241 without the rule; identical before that. Loan debt at the end was 19.480
+  credits in both runs: the lender of this fixture only collects from what a borrower
+  holds above 1,000 credits, so the extra earnings never reach it.
+- **Also in this commit:** a core test that a dead debtor's debt is still taken from
+  the household, and that the dead are neither harmed nor bound. It passed as written;
+  no code changed for it.
+- **Changed files:** `crates/fde-core/src/people.rs`,
+  `crates/fde-core/src/world/{actions,obligations}.rs`,
+  `crates/fde-core/tests/{people_debt,world_garnish,world_travel_admission}.rs`,
+  `crates/fde-runtime/tests/regime_lending.rs`, the plan.
+- **Known gaps:** the pressure reads only the delay, not the severity of the next
+  recovery step; no scenario declares the rule and there is no audited command to
+  change decision weights in a running world; debts of a person's organization do not
+  press on the person.
+- **Verification:** `bash scripts/verify.sh` exit 0, 2968 passed, 0 failed, 17 ignored.

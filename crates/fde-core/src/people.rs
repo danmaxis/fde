@@ -591,6 +591,9 @@ impl ActionTemplateConfig {
 }
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct DecisionContext {
+    /// How many ticks past due and grace the actor's latest debt is.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub debt_late_ticks: u64,
     pub available_by_resource: BTreeMap<ResourceId, Quantity>,
     pub payout_available: BTreeMap<OrganizationId, BTreeMap<ResourceId, Quantity>>,
     pub capabilities: Vec<ActionCapability>,
@@ -651,6 +654,9 @@ pub struct ActionCandidate {
     /// Immutable feasibility snapshot keyed by resource, never a cross-resource total.
     pub available: BTreeMap<ResourceId, Quantity>,
     pub payout_available: BTreeMap<OrganizationId, BTreeMap<ResourceId, Quantity>>,
+    /// How many ticks past due and grace the actor's latest debt is.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub debt_late_ticks: u64,
     pub economic_value: i32,
     pub commitment: i32,
     pub affinity: i32,
@@ -671,6 +677,7 @@ impl ActionCandidate {
             payouts: Vec::new(),
             available: BTreeMap::new(),
             payout_available: BTreeMap::new(),
+            debt_late_ticks: 0,
             economic_value: 0,
             commitment: 0,
             affinity: 0,
@@ -714,6 +721,9 @@ impl ActionCandidate {
         self
     }
 }
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
+}
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct DecisionInput {
     pub tick: Tick,
@@ -734,6 +744,40 @@ pub struct DecisionWeights {
     /// spending. Omitted while undeclared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wealth: Option<WealthRule>,
+    /// How a debt past due presses on earning and spending. Omitted while
+    /// undeclared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub debt: Option<DebtRule>,
+}
+
+/// While the actor has a debt past due, the pull of paid work rises by up to
+/// `earning_boost_percent` and the weight of optional spending (comfort,
+/// wellbeing, socializing) by up to `spending_penalty_percent`, linearly in
+/// how late the debt is, reaching the full effect at `full_after_ticks`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DebtRule {
+    pub full_after_ticks: u64,
+    pub earning_boost_percent: u16,
+    pub spending_penalty_percent: u16,
+}
+
+impl DebtRule {
+    fn is_valid(&self) -> bool {
+        self.full_after_ticks > 0
+            && self.earning_boost_percent <= 1_000
+            && self.spending_penalty_percent <= 1_000
+    }
+
+    /// `amount` raised by `percent` in proportion to the delay. Exact
+    /// integer arithmetic, rounded toward zero.
+    fn pressed(&self, amount: i64, late: u64, percent: u16) -> Option<i64> {
+        let full = i128::from(self.full_after_ticks);
+        let late = i128::from(late).min(full);
+        let whole = full.checked_mul(100)?;
+        let raised = whole.checked_add(late.checked_mul(i128::from(percent))?)?;
+        i64::try_from(i128::from(amount).checked_mul(raised)? / whole).ok()
+    }
 }
 
 /// As the actor's known holding of `resource` rises from nothing to
@@ -778,6 +822,7 @@ impl Default for DecisionWeights {
             principles: 1,
             resource_cost: BTreeMap::new(),
             wealth: None,
+            debt: None,
         }
     }
 }
@@ -811,6 +856,7 @@ impl DecisionConfig {
             .any(|x| x.unsigned_abs() > 10_000)
             || w.resource_cost.values().any(|v| !(0..=10_000).contains(v))
             || w.wealth.is_some_and(|rule| !rule.is_valid())
+            || w.debt.is_some_and(|rule| !rule.is_valid())
         {
             Err(PeopleError::InvalidConfig)
         } else {
@@ -2026,6 +2072,7 @@ impl Individual {
             candidate.perceived_risk = template.perceived_risk;
             candidate.principle_penalty = template.principle_penalty;
             candidate.requires_freedom = template.requires_freedom;
+            candidate.debt_late_ticks = context.debt_late_ticks;
             candidate.belief_subject = template.belief_subject.clone();
             if let Some(b) = belief {
                 let confidence = i64::from(b.reliability);
@@ -2217,6 +2264,20 @@ impl Individual {
                     })
                 })
                 .ok_or(PeopleError::ArithmeticOverflow)?;
+            // A debt past due presses on optional spending and on paid work.
+            let pressure = w.debt.filter(|_| c.debt_late_ticks > 0);
+            let cost_score = match pressure {
+                Some(rule)
+                    if matches!(
+                        c.kind,
+                        ActionKind::Comfort | ActionKind::Wellbeing | ActionKind::Socialize
+                    ) =>
+                {
+                    rule.pressed(cost_score, c.debt_late_ticks, rule.spending_penalty_percent)
+                        .ok_or(PeopleError::ArithmeticOverflow)?
+                }
+                _ => cost_score,
+            };
             let economic = i64::from(c.economic_value)
                 * i64::from(w.economic)
                 * i64::from(100 + self.traits.opportunism)
@@ -2229,6 +2290,12 @@ impl Individual {
                     rule.eased(economic, held, rule.earning_relief_percent)
                         .ok_or(PeopleError::ArithmeticOverflow)?
                 }
+                _ => economic,
+            };
+            let economic = match pressure {
+                Some(rule) if economic > 0 && !c.payouts.is_empty() => rule
+                    .pressed(economic, c.debt_late_ticks, rule.earning_boost_percent)
+                    .ok_or(PeopleError::ArithmeticOverflow)?,
                 _ => economic,
             };
             let need_gain = Need::ALL

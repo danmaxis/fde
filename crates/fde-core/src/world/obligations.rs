@@ -1108,6 +1108,30 @@ impl World {
             })
     }
 
+    /// How many ticks past its due tick and grace the latest open debt of
+    /// `person` is; zero while nothing is late.
+    pub fn debt_late_ticks(&self, person: PersonId) -> u64 {
+        self.obligation_journal
+            .obligations
+            .iter()
+            .filter(|debt| {
+                !debt.status.closed()
+                    && self
+                        .economy
+                        .accounts
+                        .get(&debt.terms.debtor)
+                        .is_some_and(|account| account.owner == AccountOwner::Person(person))
+            })
+            .map(|debt| {
+                let grace = debt.terms.arrears.map_or(0, |terms| terms.grace_ticks);
+                self.tick
+                    .get()
+                    .saturating_sub(debt.terms.due_at.get().saturating_add(grace))
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
     /// Every taking without legal authority, in order.
     pub fn offences(&self) -> &[OffenceRecord] {
         &self.obligation_journal.offences

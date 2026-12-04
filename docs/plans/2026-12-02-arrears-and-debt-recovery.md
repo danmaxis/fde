@@ -229,6 +229,12 @@ severity the table declares for its next recovery step. Nobody chooses to defaul
 today, so deterrence acts through earning and spending, not through a "pay or not"
 choice.
 
+**Built 2026-12-04:** `DebtRule { full_after_ticks, earning_boost_percent,
+spending_penalty_percent }` in the decision weights. The pressure is the delay of the
+person's latest open debt, linear up to `full_after_ticks`. It does not yet read the
+severity of the next recovery step (that lives in the runtime table), and no scenario
+declares the rule.
+
 ### A8 — contract arrears by contract type
 
 Supply contracts get their own arrears terms, like any other debt. An active contract keeps its catch-up count, which works and is

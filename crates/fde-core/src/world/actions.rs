@@ -1243,6 +1243,7 @@ impl World {
                 Some(super::CurrentPosition::KnownAt(location)) => Some(location),
                 _ => None,
             },
+            debt_late_ticks: self.debt_late_ticks(actor),
             ..DecisionContext::default()
         };
         for cost in &template.costs {

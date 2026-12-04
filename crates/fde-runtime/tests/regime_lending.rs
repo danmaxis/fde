@@ -1964,3 +1964,50 @@ fn a_private_profile_injures_a_relative_when_the_borrower_is_already_hurt() {
     let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
     assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
 }
+
+/// Deterrence: with a declared debt rule, residents whose loans are late
+/// take more paid work than the same residents without the rule.
+#[test]
+fn a_declared_debt_rule_makes_late_borrowers_work_more() {
+    let run_ruled = |rule: Option<serde_json::Value>| -> Runtime {
+        let mut f = fixture();
+        if let Some(rule) = rule {
+            let mut world = serde_json::to_value(&f.scenario.world).unwrap();
+            // The rule is part of the scenario's opening rules.
+            world["decisions"]["weights"]["debt"] = rule.clone();
+            for snapshot in world["rules_history"].as_array_mut().unwrap() {
+                snapshot["decisions"]["weights"]["debt"] = rule.clone();
+            }
+            f.scenario.world = serde_json::from_value(world).unwrap();
+        }
+        run(&f, vec![lender(&f, 1_000_000, 0)], 40).unwrap()
+    };
+    let plain = run_ruled(None);
+    let ruled = run_ruled(Some(json!({
+        "full_after_ticks": 8,
+        "earning_boost_percent": 300,
+        "spending_penalty_percent": 300,
+    })));
+    // Loans fall due at tick 12; before that the two runs are the same.
+    let work = |runtime: &Runtime, from: u64| -> usize {
+        runtime
+            .world()
+            .people()
+            .values()
+            .map(|person| {
+                person
+                    .activity_history
+                    .iter()
+                    .filter(|event| event.action == ActionKind::Work && event.tick.get() >= from)
+                    .count()
+            })
+            .sum()
+    };
+    assert_eq!(
+        work(&plain, 0) - work(&plain, 12),
+        work(&ruled, 0) - work(&ruled, 12)
+    );
+    assert!(work(&ruled, 12) > work(&plain, 12));
+    assert!(loan_debt(&ruled) <= loan_debt(&plain));
+    assert_eq!(total_credits(&ruled), total_credits(&plain));
+}

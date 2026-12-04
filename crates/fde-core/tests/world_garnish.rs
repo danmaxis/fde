@@ -1249,3 +1249,64 @@ fn a_relative_of_a_late_debtor_is_injured_in_their_place() {
     let decoded: World = serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap();
     assert_eq!(decoded, w);
 }
+
+/// The debt outlives the debtor: after their death it is still taken from
+/// the household they left.
+#[test]
+fn a_dead_debtor_s_debt_is_taken_from_the_household() {
+    let mut w = fixture();
+    w.declare_households(vec![household(1, &[DEBTOR, OTHER])])
+        .unwrap();
+    w.set_tick(Tick::new(7)).unwrap();
+    let death = order(&mut w, DEBTOR, OrderAction::Death, None);
+    w.execute_legal_order(
+        fde_core::world::OrderExecutionInput {
+            input_id: "kill".into(),
+            order_id: death,
+            target: DEBTOR,
+            action: OrderAction::Death,
+            observed_at: w.tick(),
+            confirmation: fde_core::world::WorldConfirmation::Confirmed,
+            source: "host".into(),
+            proof: "proof-kill".into(),
+        },
+        COURT,
+    )
+    .unwrap();
+    // The dead are not harmed or bound, but the relative still pays.
+    assert_eq!(
+        harm(
+            &mut w,
+            "harm",
+            AccountOwner::Organization(LENDER_ORG),
+            RECEIVER,
+            40,
+            6
+        ),
+        Err(WorldError::InvalidBinding)
+    );
+    assert_eq!(
+        bind(
+            &mut w,
+            "bind",
+            AccountOwner::Organization(LENDER_ORG),
+            RECEIVER,
+            FIRM
+        ),
+        Err(WorldError::InvalidBinding)
+    );
+    let receipt = take_from(&mut w, "kin", KIN_WALLET).unwrap();
+    assert_eq!(
+        receipt.outcome,
+        ObligationOutcome::Paid {
+            principal: q(3_000),
+            interest: Quantity::ZERO
+        }
+    );
+    assert_eq!(w.offences()[0].victim, AccountOwner::Person(OTHER));
+    // And a relative can be hurt for it.
+    w.declare_households(vec![household(1, &[DEBTOR, OTHER])])
+        .unwrap();
+    assert!(harm_kin(&mut w, "harm-kin", OTHER).is_ok());
+    w.validate().unwrap();
+}

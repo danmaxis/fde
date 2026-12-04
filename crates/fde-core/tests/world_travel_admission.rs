@@ -91,6 +91,7 @@ fn fixture() -> (World, DecisionWeights, AccountId) {
         principles: 7,
         resource_cost: BTreeMap::from([(CREDITS, 9)]),
         wealth: None,
+        debt: None,
     };
     let world = World::new(
         Tick::ZERO,
