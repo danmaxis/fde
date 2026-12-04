@@ -5,7 +5,7 @@
 use fde_core::{
     economy::{AccountId, AccountOwner},
     justice::{CaseStage, Finding, OrderAction},
-    people::{LegalStatus, LifeState},
+    people::{ActionKind, LegalStatus, LifeState},
     world::{ArrearsTerms, InterestRule, ObligationCommand, ObligationKind, ObligationStatus},
 };
 use fde_runtime::{
@@ -1562,4 +1562,99 @@ fn the_collector_is_prosecuted_for_a_taking_and_takes_nothing_from_custody() {
         Runtime::new(scenario),
         Err(RuntimeError::InvalidConfig)
     ));
+}
+
+/// A loan shark's collector injures a borrower whose loan is late. Nothing
+/// is paid by it; the injured borrower does no work until healed; each
+/// injury is an offence on the record, and nobody is injured twice at once.
+#[test]
+fn a_private_profile_injures_a_late_borrower_who_cannot_work_until_healed() {
+    let f = fixture();
+    let AccountOwner::Organization(market) = f.scenario.world.economy().accounts[&f.market].owner
+    else {
+        panic!("the market account belongs to an organization")
+    };
+    let mut shark = lender(&f, 1_000_000, 0);
+    let unrecovered = run(&f, vec![shark.clone()], 40).unwrap();
+    shark.recovery = Some("civil".into());
+    let mut profile = civil(&f);
+    profile.issuer = market;
+    profile.executor = market;
+    profile.private = true;
+    profile.collector = Some(steward(&f));
+    profile.steps[0].kind = RecoveryKind::Injure {
+        severity: 40,
+        heal_ticks: 6,
+    };
+    let runtime = run_with(&f, vec![shark.clone()], vec![profile.clone()], 40).unwrap();
+    let world = runtime.world();
+    let injured: Vec<_> = runtime
+        .events()
+        .iter()
+        .filter(|event| event.kind == "regime_recovery")
+        .flat_map(|event| {
+            event.inputs["injured"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .collect();
+    assert!(!injured.is_empty(), "nobody was injured");
+    let offences = world.offences();
+    assert_eq!(offences.len(), injured.len());
+    for (entry, offence) in injured.iter().zip(offences) {
+        let field = |name: &str| entry[name].as_u64().unwrap();
+        let injury = offence.injury.expect("the offence is an injury");
+        assert_eq!(field("offence"), offence.sequence);
+        assert_eq!(field("obligation"), offence.obligation.0);
+        assert_eq!((field("severity"), injury.severity), (40, 40));
+        assert_eq!(field("heals_at"), injury.heals_at.get());
+        assert_eq!(field("heals_at"), field("tick") + 6);
+        assert_eq!(offence.taken, Quantity::ZERO);
+        assert_eq!(offence.hand, steward(&f));
+        let AccountOwner::Person(victim) = offence.victim else {
+            panic!("the victim is a person")
+        };
+        assert_eq!(field("debtor"), victim.0);
+        assert_ne!(victim, steward(&f), "the collector injured himself");
+        // No work while injured.
+        let worked = world.people()[&victim]
+            .activity_history
+            .iter()
+            .filter(|event| {
+                event.action == ActionKind::Work
+                    && (field("tick") + 1..field("heals_at")).contains(&event.tick.get())
+            })
+            .count();
+        assert_eq!(worked, 0, "person {} worked while injured", victim.0);
+        // Not injured again before healing.
+        let again = offences
+            .iter()
+            .filter(|other| {
+                other.victim == offence.victim
+                    && (offence.tick.get() + 1..injury.heals_at.get()).contains(&other.tick.get())
+            })
+            .count();
+        assert_eq!(again, 0);
+    }
+    // Violence collects nothing.
+    assert!(loan_debt(&runtime) >= loan_debt(&unrecovered));
+    assert_eq!(total_credits(&runtime), total_credits(&unrecovered));
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+    // A court does not injure, and an injury is a real one.
+    let mut lawful = profile.clone();
+    lawful.private = false;
+    lawful.collector = None;
+    let mut none = profile;
+    none.steps[0].kind = RecoveryKind::Injure {
+        severity: 0,
+        heal_ticks: 6,
+    };
+    for bad in [lawful, none] {
+        assert!(matches!(
+            run_with(&f, vec![shark.clone()], vec![bad], 0),
+            Err(RuntimeError::InvalidConfig)
+        ));
+    }
 }

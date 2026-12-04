@@ -134,6 +134,11 @@ pub struct RecoveryStep {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RecoveryKind {
+    /// Private profiles only: the collector injures the debtor at `severity`
+    /// (1..=100). The injured do no work for `heal_ticks`. Nothing is paid by
+    /// it, and nobody is injured again before healing. Runs beside the
+    /// taking of money.
+    Injure { severity: u16, heal_ticks: u64 },
     /// Each period, `share_ppm` of what the debtor holds above `protected`
     /// pays the debt, under a seizure order.
     Garnish { share_ppm: u32, protected: Quantity },
@@ -177,7 +182,10 @@ pub enum RecoveryKind {
 impl RecoveryKind {
     /// A step against the person that does not replace the taking of money.
     fn prosecutes(&self) -> bool {
-        matches!(self, Self::Prosecute { .. } | Self::Exile)
+        matches!(
+            self,
+            Self::Prosecute { .. } | Self::Exile | Self::Injure { .. }
+        )
     }
 }
 
@@ -195,10 +203,12 @@ impl RecoveryProfile {
                 .is_none_or(|person| world.people().contains_key(&person))
             && (!self.private
                 || (self.employers.is_empty()
-                    && self
-                        .steps
-                        .iter()
-                        .all(|step| matches!(step.kind, RecoveryKind::Garnish { .. }))))
+                    && self.steps.iter().all(|step| {
+                        matches!(
+                            step.kind,
+                            RecoveryKind::Garnish { .. } | RecoveryKind::Injure { .. }
+                        )
+                    })))
             && (1..=MAX_REGIME_RECOVERY_STEPS).contains(&self.steps.len())
             && self
                 .steps
@@ -212,6 +222,14 @@ impl RecoveryProfile {
                         }
                         RecoveryKind::Prosecute { term_ticks } => {
                             (1..=1_000_000).contains(&term_ticks)
+                        }
+                        RecoveryKind::Injure {
+                            severity,
+                            heal_ticks,
+                        } => {
+                            self.private
+                                && (1..=100).contains(&severity)
+                                && (1..=1_000_000).contains(&heal_ticks)
                         }
                         RecoveryKind::Kill | RecoveryKind::Exile => true,
                         RecoveryKind::Dissolve {
@@ -1578,6 +1596,7 @@ fn recover_wages(
             RecoveryKind::Prosecute { .. }
             | RecoveryKind::Kill
             | RecoveryKind::Exile
+            | RecoveryKind::Injure { .. }
             | RecoveryKind::Dissolve { .. } => {}
         }
     }
@@ -1885,6 +1904,7 @@ fn recover(
                 } => (share_ppm, protected),
                 RecoveryKind::Prosecute { .. }
                 | RecoveryKind::Exile
+                | RecoveryKind::Injure { .. }
                 | RecoveryKind::Dissolve { .. } => continue,
                 RecoveryKind::Kill => {
                     let target = Target {
@@ -2008,7 +2028,94 @@ fn recover(
     )?;
     let mut exiled = Vec::new();
     exile(c, tick, profile, open, &mut exiled, &mut blocked)?;
+    let mut injured = Vec::new();
+    let violence = profile.steps.iter().rev().find_map(|step| match step.kind {
+        RecoveryKind::Injure {
+            severity,
+            heal_ticks,
+        } => Some((step.after_ticks, severity, heal_ticks)),
+        _ => None,
+    });
+    if let Some((after, severity, heal_ticks)) = violence {
+        let hand = profile.collector.ok_or(RuntimeError::InvalidConfig)?;
+        for (wallet, debts) in open {
+            if injured.len() >= MAX_REGIME_LOANS {
+                break;
+            }
+            let Some(AccountOwner::Person(person)) = c
+                .world
+                .economy()
+                .accounts
+                .get(wallet)
+                .map(|account| account.owner)
+            else {
+                continue;
+            };
+            // The living and unhurt only: nobody is injured twice at once,
+            // and the collector does not turn on himself.
+            if person == hand {
+                continue;
+            }
+            if !c.world.people().get(&person).is_some_and(|person| {
+                person.life == LifeState::Alive && person.injured_until.is_none()
+            }) {
+                continue;
+            }
+            let reached = debts.iter().find(|(id, due_at)| {
+                c.world
+                    .obligations()
+                    .iter()
+                    .find(|debt| debt.id == *id)
+                    .is_some_and(|debt| {
+                        let grace = debt.terms.arrears.map_or(0, |terms| terms.grace_ticks);
+                        let late = tick
+                            .get()
+                            .saturating_sub(due_at.get().saturating_add(grace));
+                        late > 0
+                            && after <= late
+                            && matches!(
+                                debt.status,
+                                ObligationStatus::Open | ObligationStatus::Defaulted
+                            )
+                    })
+            });
+            let Some((id, _)) = reached else {
+                continue;
+            };
+            let receipt = c.world.apply_obligation(ObligationInput {
+                input_id: input_id(&format!("injure:{}", id.0)),
+                observed_at: tick,
+                source: SOURCE.into(),
+                proof: REGIME_RULE.into(),
+                command: ObligationCommand::Harm {
+                    taker: lender_owner,
+                    hand,
+                    obligation: *id,
+                    severity,
+                    heal_ticks,
+                },
+            });
+            match receipt {
+                Ok(receipt) => injured.push(json!({
+                    "obligation": id.0,
+                    "debtor": person,
+                    "offence": c
+                        .world
+                        .offences()
+                        .last()
+                        .filter(|offence| offence.receipt == receipt.sequence)
+                        .map(|offence| offence.sequence),
+                    "severity": severity,
+                    "heals_at": tick.get().saturating_add(heal_ticks),
+                    "tick": tick,
+                })),
+                Err(error) if is_fatal_scheduled(&error) => return Err(RuntimeError::World(error)),
+                Err(_) => blocked += 1,
+            }
+        }
+    }
     if garnished.is_empty()
+        && injured.is_empty()
         && seized.is_empty()
         && killed.is_empty()
         && prosecuted.is_empty()
@@ -2035,6 +2142,7 @@ fn recover(
                 "prosecuted": prosecuted,
                 "killed": killed,
                 "exiled": exiled,
+                "injured": injured,
                 "blocked": blocked,
             }),
             effects: vec![],

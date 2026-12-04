@@ -12,12 +12,12 @@ use fde_core::{
     economy::{AccountId, AccountOwner, Economy},
     institutions::{GovernancePolicy, Institutions, LifecycleMode, Organization},
     justice::{AuthorityGrant, Competency, Justice, LegalProfile, OrderAction},
-    people::{ActionTemplateConfig, DecisionConfig, Individual},
+    people::{ActionTemplateConfig, DecisionConfig, Health, Individual},
     resources::{Catalogue, ResourceDefinition},
     world::{
-        ArrearsTerms, DissolutionWarrant, LifecycleRequest, ObligationCommand, ObligationId,
-        ObligationInput, ObligationKind, ObligationOutcome, ObligationReceipt, ObligationStatus,
-        ObligationTerms, World, WorldError,
+        ArrearsTerms, DissolutionWarrant, Injury, LifecycleRequest, ObligationCommand,
+        ObligationId, ObligationInput, ObligationKind, ObligationOutcome, ObligationReceipt,
+        ObligationStatus, ObligationTerms, World, WorldError,
     },
 };
 use fde_types::{OrganizationId, PersonId, Quantity, ResourceId, Tick};
@@ -872,5 +872,115 @@ fn a_taking_needs_a_free_living_member_of_the_creditor_as_its_hand() {
     );
     assert!(w.offences().is_empty());
     assert_eq!(held(&w, WALLET), 8_000);
+    w.validate().unwrap();
+}
+
+fn harm(
+    w: &mut World,
+    id: &str,
+    taker: AccountOwner,
+    hand: PersonId,
+    severity: u16,
+    heal_ticks: u64,
+) -> Result<ObligationReceipt, WorldError> {
+    let input = command(
+        w,
+        id,
+        ObligationCommand::Harm {
+            taker,
+            hand,
+            obligation: ObligationId(1),
+            severity,
+            heal_ticks,
+        },
+    );
+    w.apply_obligation(input)
+}
+
+/// Violence over a late debt: the creditor's collector injures the debtor.
+/// No money moves and the debt is untouched; the debtor is injured for the
+/// declared time and then heals; the act is an offence on the record.
+#[test]
+fn a_collector_injures_a_late_debtor_who_then_heals() {
+    let mut w = fixture();
+    let lender = AccountOwner::Organization(LENDER_ORG);
+    w.set_tick(Tick::new(7)).unwrap();
+    let owed = w.obligation_owed(ObligationId(1), Tick::new(7)).unwrap();
+    let receipt = harm(&mut w, "harm-1", lender, RECEIVER, 40, 6).unwrap();
+    assert_eq!(receipt.outcome, ObligationOutcome::Harmed);
+    assert!(receipt.ledger_ids.is_empty());
+    assert_eq!((held(&w, WALLET), held(&w, LENDER)), (8_000, 0));
+    assert_eq!(
+        w.obligation_owed(ObligationId(1), Tick::new(7)).unwrap(),
+        owed
+    );
+    let debtor = &w.people()[&DEBTOR];
+    assert_eq!(debtor.health, Health::Injured(40));
+    assert_eq!(debtor.injured_until, Some(Tick::new(13)));
+    let offence = &w.offences()[0];
+    assert_eq!(
+        (offence.offender, offence.hand, offence.victim),
+        (lender, RECEIVER, AccountOwner::Person(DEBTOR))
+    );
+    assert_eq!(offence.taken, Quantity::ZERO);
+    assert_eq!(
+        offence.injury,
+        Some(Injury {
+            severity: 40,
+            heals_at: Tick::new(13)
+        })
+    );
+    w.validate().unwrap();
+    let decoded: World = serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap();
+    assert_eq!(decoded, w);
+    // A lighter blow does not shorten or soften what is already there.
+    w.set_tick(Tick::new(9)).unwrap();
+    harm(&mut w, "harm-2", lender, RECEIVER, 10, 1).unwrap();
+    let debtor = &w.people()[&DEBTOR];
+    assert_eq!(debtor.health, Health::Injured(40));
+    assert_eq!(debtor.injured_until, Some(Tick::new(13)));
+    assert_eq!(w.offences().len(), 2);
+    w.set_tick(Tick::new(12)).unwrap();
+    assert_eq!(w.people()[&DEBTOR].health, Health::Injured(40));
+    w.set_tick(Tick::new(13)).unwrap();
+    let debtor = &w.people()[&DEBTOR];
+    assert_eq!(
+        (debtor.health, debtor.injured_until),
+        (Health::Healthy, None)
+    );
+    w.validate().unwrap();
+}
+
+#[test]
+fn harm_is_refused_without_a_late_debt_the_creditor_and_a_real_injury() {
+    let mut w = fixture();
+    let lender = AccountOwner::Organization(LENDER_ORG);
+    w.set_tick(Tick::new(6)).unwrap();
+    assert_eq!(
+        harm(&mut w, "early", lender, RECEIVER, 40, 6),
+        Err(WorldError::InvalidReference)
+    );
+    w.set_tick(Tick::new(7)).unwrap();
+    let bound = Err(WorldError::InvalidBinding);
+    assert_eq!(
+        harm(
+            &mut w,
+            "court",
+            AccountOwner::Organization(COURT),
+            RECEIVER,
+            40,
+            6
+        ),
+        bound
+    );
+    assert_eq!(harm(&mut w, "hand", lender, OTHER, 40, 6), bound);
+    for (id, severity, heal_ticks) in [("none", 0, 6), ("over", 101, 6), ("instant", 40, 0)] {
+        assert_eq!(
+            harm(&mut w, id, lender, RECEIVER, severity, heal_ticks),
+            bound
+        );
+    }
+    assert!(w.offences().is_empty());
+    assert_eq!(w.people()[&DEBTOR].health, Health::Healthy);
     w.validate().unwrap();
 }

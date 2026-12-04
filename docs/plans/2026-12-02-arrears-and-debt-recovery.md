@@ -176,6 +176,18 @@ creates or destroys money or goods.
 - **Flight:** not a step but a response. A debtor facing these steps may leave the
   site; the debt stays open against them and, with kin liability, falls on who remains.
 
+**Decided by the user on 2026-12-04:**
+
+- Injury: "No physical work, then heals". An injured person cannot do physical work
+  for a declared number of ticks, then recovers; critical lasts longer.
+- Kin: "Scenario declares households". Each scenario lists households as groups of
+  people, validated and versioned; generated worlds assign residents to households
+  deterministically from the seed.
+- Bondage: "Bound to an employer entry". The bound person fills a position of an
+  employer the profile names, before free workers; the wage goes to the creditor
+  against the debt at a declared rate; they cannot leave the site or take other work
+  until it is cleared.
+
 Where a table makes a step unlawful, using it is an offence that the justice system can
 prosecute, so a civil regime with a loan shark inside it is expressible.
 

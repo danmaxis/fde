@@ -2215,3 +2215,45 @@ and `crates/fde-server`. Not yet reviewed or merged.
   the collector must be the creditor's own member, so a hired outsider or a player
   cannot collect yet; later offences by the same person wait for the open case to close.
 - **Verification:** `bash scripts/verify.sh` exit 0, 2939 passed, 0 failed, 17 ignored.
+
+## Arrears A5b — violence against the debtor (2026-12-04)
+
+- **Plan:** arrears plan, slice A5b; user decision of 2026-12-04 on injury: "No
+  physical work, then heals". The user's decisions on kin (scenario declares
+  households) and bondage (bound to an employer entry) are recorded in the plan and not
+  built yet.
+- **RED (core):** `cargo test -p fde-core --test world_garnish` failed to compile: no
+  `ObligationCommand::Harm`, `ObligationOutcome::Harmed`, `Injury`,
+  `Individual.injured_until`.
+- **GREEN (core):** 19 passed (2 new). `Harm { taker, hand, obligation, severity,
+  heal_ticks }`: the creditor's hand injures the debtor of a late debt. No money moves
+  and the debt is unchanged. The person's health becomes `injured(severity)` with
+  `injured_until`; a lighter or shorter injury never softens one already there; the
+  injury heals when the tick reaches `injured_until` (`World::set_tick`). The offence
+  record carries the injury. While injured, work is not offered as a candidate action;
+  work already under way finishes. Refused: a debt not yet late, a taker who is not the
+  creditor, a hand who cannot act for it, severity outside 1..=100, zero heal time, an
+  organization as victim, the hand as its own victim.
+- **RED (runtime):** `cargo test -p fde-runtime --test regime_lending` failed to
+  compile (no `RecoveryKind::Injure`). On behaviour it then failed twice:
+  1. `World(People(Ineligible))` discarded the tick: my first gate also refused the
+     completion of work started before the injury. Removed; only new work is withheld.
+  2. after adding the assertion, "the collector injured himself": the collector had
+     also borrowed. Core and the regime turn now refuse the hand as its own victim.
+- **GREEN (runtime):** 20 passed (1 new). Step `injure { severity, heal_ticks }`,
+  private profiles only, runs beside the taking of money; nobody already injured is
+  injured again.
+- **Measured (regional world, seed 1517, population 8, 40 ticks, private lender at 100%
+  per period, injury 6 ticks, step 4 ticks late):** 16 injuries of 4 borrowers; work
+  actions in the whole world 176 against 245 with no recovery; debt outstanding 19.480
+  credits in both runs, so in this world violence collected nothing and cost work.
+- **Changed files:** `crates/fde-core/src/people.rs`, `crates/fde-core/src/world.rs`,
+  `crates/fde-core/src/world/obligations.rs`, `crates/fde-core/tests/world_garnish.rs`,
+  `crates/fde-runtime/src/regime.rs`, `crates/fde-runtime/tests/regime_lending.rs`, the
+  plan.
+- **Known gaps:** `critical` is never produced; severity changes nothing but the
+  record; validation does not recheck a person's injury against the offence record;
+  the debtor does not fear injury (no deterrence yet, slice A7); injury is tied to a
+  debt, so violence for any other reason is not expressible; the work gate is on the
+  work action only, not on other physical actions.
+- **Verification:** `bash scripts/verify.sh` exit 0, 2944 passed, 0 failed, 17 ignored.

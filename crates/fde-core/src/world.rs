@@ -102,11 +102,11 @@ pub use movement::{
 };
 pub use native::{NativeConfirmationInput, NativeConfirmationReceipt};
 pub use obligations::{
-    AllowanceUse, ArrearsTerms, InterestRule, MAX_PRICE_LEVEL, Obligation, ObligationCommand,
-    ObligationId, ObligationInput, ObligationKind, ObligationOpening, ObligationOutcome,
-    ObligationOwed, ObligationReceipt, ObligationStatus, ObligationTerms, OffenceRecord,
-    PriceLevelInput, PriceLevelRecord, WageAllowance, WageAllowanceInput, WageAllowanceRecord,
-    WageDeferral, WageDeferralInput, WageDeferralRecord,
+    AllowanceUse, ArrearsTerms, Injury, InterestRule, MAX_PRICE_LEVEL, Obligation,
+    ObligationCommand, ObligationId, ObligationInput, ObligationKind, ObligationOpening,
+    ObligationOutcome, ObligationOwed, ObligationReceipt, ObligationStatus, ObligationTerms,
+    OffenceRecord, PriceLevelInput, PriceLevelRecord, WageAllowance, WageAllowanceInput,
+    WageAllowanceRecord, WageDeferral, WageDeferralInput, WageDeferralRecord,
 };
 pub use offers::{OfferCommand, OfferInput, OfferReceipt};
 pub use operations::{
@@ -485,9 +485,22 @@ impl World {
             return Err(WorldError::RetrogradeTick);
         }
         let previous = self.tick;
+        // Injuries whose time has come heal as the tick arrives.
+        let healing: Vec<_> = self
+            .people
+            .values()
+            .filter(|person| person.injured_until.is_some_and(|until| until <= tick))
+            .cloned()
+            .collect();
+        for person in self.people.values_mut() {
+            person.recover(tick);
+        }
         self.tick = tick;
         if let Err(error) = self.validate() {
             self.tick = previous;
+            for person in healing {
+                self.people.insert(person.id, person);
+            }
             return Err(error);
         }
         Ok(())

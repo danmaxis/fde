@@ -840,6 +840,7 @@ pub enum RejectionReason {
     ExpiredBelief,
     KnownUnavailable,
     NeedExternallyManaged,
+    Injured,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Decision {
@@ -876,6 +877,9 @@ pub struct Individual {
     pub desertion_history: Vec<Tick>,
     pub last_need_update: Option<Tick>,
     pub last_event_tick: Option<Tick>,
+    /// The tick an injury heals at. While set, the person does no work.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub injured_until: Option<Tick>,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub struct CommittedIntent {
@@ -909,6 +913,8 @@ struct IndividualWire {
     desertion_history: Vec<Tick>,
     last_need_update: Option<Tick>,
     last_event_tick: Option<Tick>,
+    #[serde(default)]
+    injured_until: Option<Tick>,
 }
 impl<'de> Deserialize<'de> for Individual {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -939,6 +945,7 @@ impl<'de> Deserialize<'de> for Individual {
             desertion_history: w.desertion_history,
             last_need_update: w.last_need_update,
             last_event_tick: w.last_event_tick,
+            injured_until: w.injured_until,
         };
         value
             .validate()
@@ -980,6 +987,7 @@ impl Individual {
             desertion_history: Vec::new(),
             last_need_update: None,
             last_event_tick: None,
+            injured_until: None,
         }
     }
     pub fn validate(&self) -> Result<(), PeopleError> {
@@ -1077,6 +1085,9 @@ impl Individual {
                 | Health::Critical(0)
                 | Health::Critical(101..=u16::MAX)
         ) {
+            return Err(PeopleError::InvalidState);
+        }
+        if self.injured_until.is_some() && self.health == Health::Healthy {
             return Err(PeopleError::InvalidState);
         }
         if let Some(latest) = self.latest_recorded_tick()
@@ -1594,6 +1605,32 @@ impl Individual {
             Ok(Vec::new())
         }
     }
+    /// An injury of `severity` that heals at `until`. A lighter or shorter
+    /// one never softens what is already there.
+    pub fn injure(&mut self, severity: u16, until: Tick) -> Result<(), PeopleError> {
+        if !matches!(self.life, LifeState::Alive) {
+            return Err(PeopleError::Dead);
+        }
+        if !(1..=100).contains(&severity) {
+            return Err(PeopleError::InvalidState);
+        }
+        self.health = match self.health {
+            Health::Healthy => Health::Injured(severity),
+            Health::Injured(now) => Health::Injured(now.max(severity)),
+            critical @ Health::Critical(_) => critical,
+        };
+        self.injured_until = Some(self.injured_until.map_or(until, |now| now.max(until)));
+        Ok(())
+    }
+
+    /// Heal an injury whose time has come.
+    pub fn recover(&mut self, tick: Tick) {
+        if self.injured_until.is_some_and(|until| until <= tick) {
+            self.injured_until = None;
+            self.health = Health::Healthy;
+        }
+    }
+
     pub fn start_activity(&mut self, activity: Activity) -> Result<(), PeopleError> {
         self.validate()?;
         self.check_event_tick(activity.started)?;
@@ -1885,6 +1922,13 @@ impl Individual {
                 });
                 continue;
             }
+            if self.injured_until.is_some() && template.kind == ActionKind::Work {
+                rejected.push(RejectedCandidate {
+                    action_id: template.action_id,
+                    reason: RejectionReason::Injured,
+                });
+                continue;
+            }
             if matches!(self.legal_status, LegalStatus::Detained { .. })
                 && template.requires_freedom
             {
@@ -2096,6 +2140,13 @@ impl Individual {
             }
             if c.duration == 0 {
                 return Err(PeopleError::InvalidCandidate);
+            }
+            if self.injured_until.is_some() && c.kind == ActionKind::Work {
+                rejected.push(RejectedCandidate {
+                    action_id: c.action_id,
+                    reason: RejectionReason::Injured,
+                });
+                continue;
             }
             if matches!(self.legal_status, LegalStatus::Detained { .. }) && c.requires_freedom {
                 rejected.push(RejectedCandidate {
