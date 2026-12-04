@@ -293,6 +293,7 @@ fn civil(f: &Fixture) -> RecoveryProfile {
         executor: court,
         jurisdiction: "district".into(),
         employers: vec![],
+        private: false,
         steps: vec![RecoveryStep {
             after_ticks: 4,
             kind: RecoveryKind::Garnish {
@@ -1352,4 +1353,69 @@ fn an_indebted_employer_is_liquidated_and_dissolved_under_a_court_order() {
     assert_eq!(total_credits(&runtime), total_credits(&fixed));
     let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
     assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+}
+
+/// A loan shark: the lender's own organization, which holds no legal
+/// authority, takes late debts by force. No order is issued; every taking is
+/// on the record as an offence by the lender against the borrower.
+#[test]
+fn a_private_profile_takes_by_force_and_every_taking_is_an_offence() {
+    let f = fixture();
+    let market = f.scenario.world.economy().accounts[&f.market].owner;
+    let AccountOwner::Organization(market_org) = market else {
+        panic!("the market account belongs to an organization")
+    };
+    let mut shark = lender(&f, 1_000_000, 0);
+    let unrecovered = run(&f, vec![shark.clone()], 24).unwrap();
+    shark.recovery = Some("civil".into());
+    let mut profile = civil(&f);
+    profile.issuer = market_org;
+    profile.executor = market_org;
+    profile.private = true;
+    let runtime = run_with(&f, vec![shark.clone()], vec![profile.clone()], 24).unwrap();
+    let world = runtime.world();
+    let taken: Vec<_> = runtime
+        .events()
+        .iter()
+        .filter(|event| event.kind == "regime_recovery")
+        .inspect(|event| assert_eq!(event.inputs["private"], true))
+        .flat_map(|event| {
+            event.inputs["garnished"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .collect();
+    assert!(!taken.is_empty(), "nothing was taken");
+    assert!(world.justice().orders.is_empty(), "no order was issued");
+    let offences = world.offences();
+    assert_eq!(offences.len(), taken.len());
+    let mut total = 0;
+    for (entry, offence) in taken.iter().zip(offences) {
+        let field = |name: &str| entry[name].as_i64().unwrap();
+        assert_eq!(entry["offence"].as_u64(), Some(offence.sequence));
+        assert_eq!(field("taken"), offence.taken.scaled());
+        assert!(field("tick") >= 16);
+        assert!(field("taken") <= (field("held") - 500) / 2);
+        assert_eq!(offence.offender, market);
+        assert!(matches!(offence.victim, AccountOwner::Person(_)));
+        total += field("taken");
+    }
+    assert!(total > 0);
+    assert!(
+        world
+            .obligation_receipts()
+            .iter()
+            .all(|receipt| !matches!(receipt.input.command, ObligationCommand::Garnish { .. }))
+    );
+    assert!(loan_debt(&runtime) < loan_debt(&unrecovered));
+    assert_eq!(total_credits(&runtime), total_credits(&unrecovered));
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+    // For now a private profile only takes money.
+    profile.steps[0].kind = RecoveryKind::Kill;
+    assert!(matches!(
+        run_with(&f, vec![shark], vec![profile], 0),
+        Err(RuntimeError::InvalidConfig)
+    ));
 }

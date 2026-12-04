@@ -227,6 +227,16 @@ pub enum ObligationCommand {
         custody: AccountId,
         amount: Quantity,
     },
+    /// Force without legal authority: the creditor's owner takes
+    /// `min(amount, owed, available - protected)` of a late debt from the
+    /// debtor's account, with no order. What is taken pays the debt, and the
+    /// taking is recorded as an offence.
+    Take {
+        taker: AccountOwner,
+        obligation: ObligationId,
+        amount: Quantity,
+        protected: Quantity,
+    },
     /// The creditor declares a late debt in default.
     Default {
         by: AccountOwner,
@@ -372,6 +382,25 @@ pub(super) struct ObligationStore {
     allowances: Vec<WageAllowanceRecord>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     levels: Vec<PriceLevelRecord>,
+    /// Takings without legal authority. Never folded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    offences: Vec<OffenceRecord>,
+}
+
+/// A taking without legal authority: who took what from whom, for which
+/// debt, and the receipt that moved it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OffenceRecord {
+    pub sequence: u64,
+    /// The obligation receipt of the taking.
+    pub receipt: u64,
+    pub tick: Tick,
+    pub offender: AccountOwner,
+    pub victim: AccountOwner,
+    pub obligation: ObligationId,
+    pub resource: ResourceId,
+    pub taken: Quantity,
 }
 
 /// What each wage allowance in force has used, by record sequence.
@@ -417,6 +446,7 @@ impl ObligationStore {
             && self.deferrals.is_empty()
             && self.allowances.is_empty()
             && self.levels.is_empty()
+            && self.offences.is_empty()
     }
 
     pub(super) fn ledger_ids(&self) -> impl Iterator<Item = u64> + '_ {
@@ -643,6 +673,7 @@ fn transition(
         }
         ObligationCommand::Pay { amount, .. }
         | ObligationCommand::Garnish { amount, .. }
+        | ObligationCommand::Take { amount, .. }
         | ObligationCommand::Remit { amount, .. } => {
             ensure(
                 *amount > Quantity::ZERO && i128::from(amount.scaled()) % step == 0,
@@ -655,7 +686,8 @@ fn transition(
                 // A forced payment takes what there is: above the protected
                 // balance of a debtor, or all a custody account holds.
                 let protected = match command {
-                    ObligationCommand::Garnish { protected, .. } => protected.scaled(),
+                    ObligationCommand::Garnish { protected, .. }
+                    | ObligationCommand::Take { protected, .. } => protected.scaled(),
                     _ => 0,
                 };
                 let free =
@@ -954,6 +986,77 @@ impl World {
 
     pub fn price_levels(&self) -> &[PriceLevelRecord] {
         &self.obligation_journal.levels
+    }
+
+    /// Every taking without legal authority, in order.
+    pub fn offences(&self) -> &[OffenceRecord] {
+        &self.obligation_journal.offences
+    }
+
+    /// The offence a receipt amounts to: a taking by force that moved
+    /// something. Its sequence continues the stored record.
+    fn offence_of(&self, receipt: &ObligationReceipt) -> Result<Option<OffenceRecord>, WorldError> {
+        let (
+            ObligationCommand::Take { taker, .. },
+            ObligationOutcome::Paid {
+                principal,
+                interest,
+            },
+        ) = (&receipt.input.command, &receipt.outcome)
+        else {
+            return Ok(None);
+        };
+        let terms = &self.obligation(receipt.obligation)?.terms;
+        let sequence = u64::try_from(self.obligation_journal.offences.len())
+            .ok()
+            .and_then(|count| count.checked_add(1))
+            .ok_or(WorldError::Overflow)?;
+        Ok(Some(OffenceRecord {
+            sequence,
+            receipt: receipt.sequence,
+            tick: receipt.tick,
+            offender: *taker,
+            victim: self.owner_at_sequence(terms.debtor, receipt.ownership_sequence)?,
+            obligation: receipt.obligation,
+            resource: terms.resource,
+            taken: quantity(i128::from(principal.scaled()) + i128::from(interest.scaled()))?,
+        }))
+    }
+
+    /// Each stored offence is the offence of its receipt, and every taking
+    /// still in the journal has one. An offence whose receipt was folded
+    /// stands as recorded.
+    fn validate_offences(&self) -> Result<(), WorldError> {
+        let store = &self.obligation_journal;
+        let invalid = WorldError::InvalidReceipt;
+        let folded = self
+            .checkpoint
+            .as_ref()
+            .map_or(0, |record| record.obligations.receipts);
+        let mut last = (0u64, Tick::ZERO);
+        for (index, offence) in store.offences.iter().enumerate() {
+            ensure(
+                u64::try_from(index).ok().and_then(|n| n.checked_add(1)) == Some(offence.sequence)
+                    && offence.receipt > last.0
+                    && (last.1..=self.tick).contains(&offence.tick)
+                    && offence.taken > Quantity::ZERO,
+                invalid.clone(),
+            )?;
+            last = (offence.receipt, offence.tick);
+        }
+        let mut kept = store
+            .offences
+            .iter()
+            .filter(|offence| offence.receipt > folded);
+        for receipt in &store.receipts {
+            let Some(mut expected) = self.offence_of(receipt)? else {
+                continue;
+            };
+            let stored = kept.next().ok_or(invalid.clone())?;
+            expected.sequence = stored.sequence;
+            ensure(*stored == expected, invalid.clone())?;
+        }
+        ensure(kept.next().is_none(), invalid)
     }
 
     /// Publish the price level of an account for a resource. Indexed debts
@@ -1383,6 +1486,7 @@ impl World {
             }
             ObligationCommand::Pay { obligation, .. }
             | ObligationCommand::Garnish { obligation, .. }
+            | ObligationCommand::Take { obligation, .. }
             | ObligationCommand::Seize { obligation, .. }
             | ObligationCommand::Remit { obligation, .. }
             | ObligationCommand::Default { obligation, .. }
@@ -1428,6 +1532,15 @@ impl World {
                         }
                         ensure(sound, WorldError::InvalidBinding)?;
                         authority_sequence = Some(self.current_authority_sequence());
+                    }
+                    ObligationCommand::Take { taker, .. } => {
+                        // No order and no authority: only that the taker is
+                        // the creditor, and exists.
+                        ensure(
+                            owner_of(terms.creditor)? == *taker
+                                && self.obligation_party_present(*taker),
+                            WorldError::InvalidBinding,
+                        )?;
                     }
                     ObligationCommand::Pay { by, .. }
                     | ObligationCommand::Default { by, .. }
@@ -1512,6 +1625,9 @@ impl World {
             ownership_sequence: max_ownership_sequence(&self.economy),
             authority_sequence,
         };
+        if let Some(offence) = self.offence_of(&receipt)? {
+            self.obligation_journal.offences.push(offence);
+        }
         self.obligation_journal.receipts.push(receipt.clone());
         Ok(receipt)
     }
@@ -1639,7 +1755,8 @@ impl World {
             )?;
         }
         let records = self.replay_obligations(opening, &store.receipts)?;
-        ensure(records == store.obligations, invalid)
+        ensure(records == store.obligations, invalid)?;
+        self.validate_offences()
     }
 
     /// The obligation records `receipts` produce, starting from `opening`:
@@ -1802,6 +1919,7 @@ impl World {
                 }
                 command @ (ObligationCommand::Pay { obligation, .. }
                 | ObligationCommand::Garnish { obligation, .. }
+                | ObligationCommand::Take { obligation, .. }
                 | ObligationCommand::Seize { obligation, .. }
                 | ObligationCommand::Remit { obligation, .. }
                 | ObligationCommand::Default { obligation, .. }
@@ -1846,6 +1964,9 @@ impl World {
                                                 )
                                             })
                                 })
+                        }
+                        ObligationCommand::Take { taker, .. } => {
+                            owner_then(terms.creditor)? == *taker
                         }
                         ObligationCommand::Pay { by, .. } => owner_then(terms.debtor)? == *by,
                         ObligationCommand::Default { by, .. }

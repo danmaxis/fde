@@ -82,6 +82,12 @@ pub struct RecoveryProfile {
     /// an organization. Sorted and unique.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub employers: Vec<String>,
+    /// Private enforcement: the creditor takes by force, with no legal order
+    /// and no authority, and core records each taking as an offence.
+    /// `issuer`, `executor` and `jurisdiction` are then unused. For now such
+    /// a profile only takes money (garnish steps) for lenders.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
     /// In ascending `after_ticks`.
     pub steps: Vec<RecoveryStep>,
 }
@@ -151,6 +157,12 @@ impl RecoveryProfile {
             && organizations.contains_key(&self.executor)
             && !self.jurisdiction.trim().is_empty()
             && self.jurisdiction.len() <= 64
+            && (!self.private
+                || (self.employers.is_empty()
+                    && self
+                        .steps
+                        .iter()
+                        .all(|step| matches!(step.kind, RecoveryKind::Garnish { .. }))))
             && (1..=MAX_REGIME_RECOVERY_STEPS).contains(&self.steps.len())
             && self
                 .steps
@@ -1736,6 +1748,13 @@ fn recover(
     open: &BTreeMap<AccountId, Vec<(ObligationId, Tick)>>,
 ) -> Result<(), RuntimeError> {
     let resource = lender.resource;
+    let lender_owner = c
+        .world
+        .economy()
+        .accounts
+        .get(&lender.account)
+        .ok_or(RuntimeError::InvalidSnapshot)?
+        .owner;
     let input_id = |what: &str| format!("regime:recovery:{}:{}:{what}", lender.id, tick.get());
     let mut garnished = Vec::new();
     let mut seized = Vec::new();
@@ -1776,11 +1795,16 @@ fn recover(
             }) else {
                 continue;
             };
-            let order = match standing_order(c, profile, person)? {
-                Some(order) => order,
-                None => {
-                    blocked += 1;
-                    break;
+            // A private profile asks no court: there is no order.
+            let order = if profile.private {
+                0
+            } else {
+                match standing_order(c, profile, person)? {
+                    Some(order) => order,
+                    None => {
+                        blocked += 1;
+                        break;
+                    }
                 }
             };
             let (share_ppm, protected) = match step.kind {
@@ -1848,12 +1872,21 @@ fn recover(
                 observed_at: tick,
                 source: SOURCE.into(),
                 proof: REGIME_RULE.into(),
-                command: ObligationCommand::Garnish {
-                    executor: profile.executor,
-                    order,
-                    obligation: *id,
-                    amount,
-                    protected,
+                command: if profile.private {
+                    ObligationCommand::Take {
+                        taker: lender_owner,
+                        obligation: *id,
+                        amount,
+                        protected,
+                    }
+                } else {
+                    ObligationCommand::Garnish {
+                        executor: profile.executor,
+                        order,
+                        obligation: *id,
+                        amount,
+                        protected,
+                    }
                 },
             });
             match receipt {
@@ -1863,15 +1896,27 @@ fn recover(
                         interest,
                     } = receipt.outcome
                     {
-                        garnished.push(json!({
+                        let mut entry = json!({
                             "obligation": id.0,
                             "wallet": wallet,
                             "debtor": person,
-                            "order": order,
                             "held": has,
                             "taken": add(principal, interest)?,
                             "tick": tick,
-                        }));
+                        });
+                        if profile.private {
+                            // The taking core has just recorded as an offence.
+                            entry["offence"] = json!(
+                                c.world
+                                    .offences()
+                                    .last()
+                                    .filter(|offence| offence.receipt == receipt.sequence)
+                                    .map(|offence| offence.sequence)
+                            );
+                        } else {
+                            entry["order"] = json!(order);
+                        }
+                        garnished.push(entry);
                     }
                 }
                 Err(error) if is_fatal_scheduled(&error) => return Err(RuntimeError::World(error)),
@@ -1909,6 +1954,7 @@ fn recover(
             rule: REGIME_RULE,
             inputs: json!({
                 "lender": lender.id,
+                "private": profile.private,
                 "profile": profile.id,
                 "issuer": profile.issuer,
                 "executor": profile.executor,

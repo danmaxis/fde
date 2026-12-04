@@ -259,3 +259,16 @@ person and one debtor organization pushed past due:
 Banks as institutions that take deposits (a lender here is any organization with money
 to lend); estates beyond what the debtor holds at the site and what kin liability
 covers; courts' fees; a UI for the ladder.
+
+### Extralegal path, first slice (built 2026-12-03)
+
+- Core: `ObligationCommand::Take { taker, obligation, amount, protected }`. Only the
+  creditor's owner, only a debt past its grace, no order and no authority. What is taken
+  pays the debt; core appends an `OffenceRecord` (offender, victim, obligation, resource,
+  amount, receipt) that validation rechecks against the receipt. Offence records are
+  never folded.
+- Runtime: `RecoveryProfile.private`. Such a profile issues no order and takes with
+  `Take`; for now it is limited to lenders and to money (garnish steps).
+- Still to build: prosecuting an offence (a case opened from the offence record), force
+  by someone other than the creditor (a hired collector, a robber), and the harms of
+  slice A5b under a private profile.

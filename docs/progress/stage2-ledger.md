@@ -2149,3 +2149,36 @@ and `crates/fde-server`. Not yet reviewed or merged.
   other schedules (maintenance, contracts) naming a dissolved organization were not
   checked.
 - **Verification:** `bash scripts/verify.sh` exit 0, 2929 passed, 0 failed, 17 ignored.
+
+## Arrears — extralegal path, first slice: taking by force (2026-12-03)
+
+- **Plan:** arrears plan, user decision of 2026-12-03 "Allow, as an offence": core gets
+  a path for force without legal authority; the act happens, conserves money, and is
+  recorded as an offence.
+- **RED (core):** `cargo test -p fde-core --test world_garnish` failed to compile: no
+  variant `ObligationCommand::Take`, no method `World::offences`.
+- **GREEN (core):** 16 passed (3 new). The creditor's owner takes
+  `min(amount, owed, available - protected)` of a late debt with no order; the receipt
+  has no authority sequence; an `OffenceRecord` names offender, victim, obligation,
+  resource, amount and receipt. A taking that moves nothing records no offence; a
+  taking under a court's order is not an offence. Anyone but the creditor is refused
+  (`InvalidBinding`), and so is a debt still inside its grace (`InvalidReference`).
+  Validation refuses an offence that was erased, altered, reassigned or invented.
+- **RED (runtime):** `cargo test -p fde-runtime --test regime_lending` failed to
+  compile: `RecoveryProfile` has no field `private`.
+- **GREEN (runtime):** 18 passed (1 new). A private profile issues no order and takes
+  with `Take`; each `regime_recovery` entry carries the offence number instead of an
+  order, and the event says `private`. A private profile with any step other than
+  garnish, or with employers, is rejected as invalid configuration.
+- **Measured (regional world, seed 1517, population 8, 24 ticks, lender at 100% per
+  period, step 4 ticks late, half of what is held above 0.5 credit):** 5 takings, 11
+  credits taken, 5 offences on record, no legal order issued; debt outstanding 10.000
+  credits against 13.310 with no recovery. Total credits unchanged.
+- **Changed files:** `crates/fde-core/src/world.rs`,
+  `crates/fde-core/src/world/obligations.rs`, `crates/fde-core/tests/world_garnish.rs`,
+  `crates/fde-runtime/src/regime.rs`, `crates/fde-runtime/tests/regime_lending.rs`,
+  the plan.
+- **Known gaps:** nothing prosecutes an offence yet, so the record has no consequence
+  for the taker; only the creditor can take (no hired collector, no robbery); only
+  money, not goods; no violence, bondage or harm to kin; no scenario or UI entry.
+- **Verification:** `bash scripts/verify.sh` exit 0, 2936 passed, 0 failed, 17 ignored.

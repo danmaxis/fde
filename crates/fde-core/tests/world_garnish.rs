@@ -693,3 +693,130 @@ fn validation_rejects_a_forced_dissolution_whose_order_does_not_stand() {
     assert!(forge(&|warrant| warrant["executor"] = json!(LENDER_ORG.0)).is_err());
     assert!(forge(&|warrant| warrant["order"] = json!(99)).is_err());
 }
+
+fn take(
+    w: &mut World,
+    id: &str,
+    taker: AccountOwner,
+    protected: i64,
+) -> Result<ObligationReceipt, WorldError> {
+    let input = command(
+        w,
+        id,
+        ObligationCommand::Take {
+            taker,
+            obligation: ObligationId(1),
+            amount: q(99_000),
+            protected: q(protected),
+        },
+    );
+    w.apply_obligation(input)
+}
+
+/// Force without legal authority: the creditor takes a late debt from the
+/// debtor with no order at all. It happens, it conserves money, and it is
+/// on the record as an offence.
+#[test]
+fn a_creditor_takes_a_late_debt_by_force_and_it_is_recorded_as_an_offence() {
+    let mut w = fixture();
+    let lender = AccountOwner::Organization(LENDER_ORG);
+    w.set_tick(Tick::new(7)).unwrap();
+    assert!(w.justice().orders.is_empty());
+    let receipt = take(&mut w, "take-1", lender, 3_000).unwrap();
+    assert_eq!(
+        receipt.outcome,
+        ObligationOutcome::Paid {
+            principal: q(5_000),
+            interest: Quantity::ZERO
+        }
+    );
+    assert_eq!(receipt.authority_sequence, None);
+    assert_eq!((held(&w, WALLET), held(&w, LENDER)), (3_000, 5_000));
+    let offences = w.offences();
+    assert_eq!(offences.len(), 1);
+    let offence = &offences[0];
+    assert_eq!(
+        (offence.sequence, offence.receipt, offence.tick),
+        (1, receipt.sequence, Tick::new(7))
+    );
+    assert_eq!(
+        (offence.offender, offence.victim),
+        (lender, AccountOwner::Person(DEBTOR))
+    );
+    assert_eq!(
+        (offence.obligation, offence.resource, offence.taken),
+        (ObligationId(1), CREDITS, q(5_000))
+    );
+    w.validate().unwrap();
+    let decoded: World = serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap();
+    assert_eq!(decoded, w);
+    // Nothing above the protected balance: nothing taken, no new offence.
+    let receipt = take(&mut w, "take-2", lender, 3_000).unwrap();
+    assert!(matches!(receipt.outcome, ObligationOutcome::Short { .. }));
+    assert_eq!(w.offences().len(), 1);
+    // A taking under a court's order is not an offence.
+    let seizure = order(&mut w, DEBTOR, OrderAction::Seizure, None);
+    garnish(&mut w, "garnish-1", COURT, seizure, 0).unwrap();
+    assert_eq!(w.offences().len(), 1);
+    w.validate().unwrap();
+}
+
+#[test]
+fn only_the_creditor_takes_and_only_a_late_debt() {
+    let mut w = fixture();
+    let lender = AccountOwner::Organization(LENDER_ORG);
+    w.set_tick(Tick::new(6)).unwrap();
+    // Inside the grace nothing is owed yet that could be taken.
+    assert_eq!(
+        take(&mut w, "early", lender, 0),
+        Err(WorldError::InvalidReference)
+    );
+    w.set_tick(Tick::new(7)).unwrap();
+    for (id, taker) in [
+        ("court", AccountOwner::Organization(COURT)),
+        ("stranger", AccountOwner::Person(OTHER)),
+        ("debtor", AccountOwner::Person(DEBTOR)),
+    ] {
+        assert_eq!(take(&mut w, id, taker, 0), Err(WorldError::InvalidBinding));
+    }
+    assert!(w.offences().is_empty());
+    assert_eq!(held(&w, WALLET), 8_000);
+    w.validate().unwrap();
+}
+
+#[test]
+fn validation_requires_the_offence_of_every_taking() {
+    let mut w = fixture();
+    w.set_tick(Tick::new(7)).unwrap();
+    take(&mut w, "take-1", AccountOwner::Organization(LENDER_ORG), 0).unwrap();
+    let json = serde_json::to_value(&w).unwrap();
+    let forge = |change: &dyn Fn(&mut Value)| {
+        let mut forged = json.clone();
+        change(&mut forged["obligation_journal"]);
+        serde_json::from_value::<World>(forged)
+            .map_err(|_| ())
+            .and_then(|world| world.validate().map_err(|_| ()))
+    };
+    assert!(forge(&|_| {}).is_ok());
+    // The offence erased, shrunk, or blamed on someone else.
+    assert!(
+        forge(&|journal| {
+            journal.as_object_mut().unwrap().remove("offences");
+        })
+        .is_err()
+    );
+    assert!(forge(&|journal| journal["offences"][0]["taken"] = json!(1_000)).is_err());
+    assert!(
+        forge(&|journal| journal["offences"][0]["offender"] = json!({"organization": COURT.0}))
+            .is_err()
+    );
+    // An offence nobody committed.
+    assert!(
+        forge(&|journal| {
+            let mut extra = journal["offences"][0].clone();
+            extra["sequence"] = json!(2);
+            journal["offences"].as_array_mut().unwrap().push(extra);
+        })
+        .is_err()
+    );
+}
