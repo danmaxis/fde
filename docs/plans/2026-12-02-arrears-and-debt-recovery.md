@@ -269,6 +269,12 @@ covers; courts' fees; a UI for the ladder.
   never folded.
 - Runtime: `RecoveryProfile.private`. Such a profile issues no order and takes with
   `Take`; for now it is limited to lenders and to money (garnish steps).
-- Still to build: prosecuting an offence (a case opened from the offence record), force
-  by someone other than the creditor (a hired collector, a robber), and the harms of
-  slice A5b under a private profile.
+- Second slice (built 2026-12-03): a taking names its `hand`, the person who does it (the
+  creditor in person, or a living, free member of the creditor organization), and the
+  offence records them. `RecoveryProfile.collector` names that person for a private
+  profile. `RegimeConfig.offences` (`OffenceRule { court, executor, jurisdiction,
+  term_ticks }`) has a court try the hand of each offence on the offence record: guilty,
+  custody for the term, release. One case per person at a time, in offence order.
+- Still to build: force by someone who is not the creditor's own (a hired collector, a
+  robber), a penalty other than custody (restitution, a fine, action against the
+  lender organization), and the harms of slice A5b under a private profile.

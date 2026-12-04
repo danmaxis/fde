@@ -69,8 +69,8 @@ pub use regime::{
     Employer, LeaderGate, LeaderTrait, Lender, MAX_REGIME_DUE_TICKS, MAX_REGIME_EMPLOYERS,
     MAX_REGIME_LENDERS, MAX_REGIME_LOANS, MAX_REGIME_MEASURES, MAX_REGIME_PERIOD,
     MAX_REGIME_POSITIONS, MAX_REGIME_RECOVERY_PROFILES, MAX_REGIME_RECOVERY_STEPS,
-    MAX_REGIME_REPAYMENTS, Measure, OverLimit, REGIME_VERSION, RecoveryKind, RecoveryProfile,
-    RecoveryStep, RegimeConfig, TaxRule, TaxSpending, Vacancies, WorkBound,
+    MAX_REGIME_REPAYMENTS, Measure, OffenceRule, OverLimit, REGIME_VERSION, RecoveryKind,
+    RecoveryProfile, RecoveryStep, RegimeConfig, TaxRule, TaxSpending, Vacancies, WorkBound,
 };
 pub use scenario::{LaboratoryKind, LaboratoryOptions, LaboratorySpace, Scenario};
 pub use travel::{MAX_DESTINATION_COOLDOWN, TRAVEL_POLICY_VERSION, TravelPolicy, TravelWallet};

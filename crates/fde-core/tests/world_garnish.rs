@@ -700,11 +700,22 @@ fn take(
     taker: AccountOwner,
     protected: i64,
 ) -> Result<ObligationReceipt, WorldError> {
+    take_by(w, id, taker, RECEIVER, protected)
+}
+
+fn take_by(
+    w: &mut World,
+    id: &str,
+    taker: AccountOwner,
+    hand: PersonId,
+    protected: i64,
+) -> Result<ObligationReceipt, WorldError> {
     let input = command(
         w,
         id,
         ObligationCommand::Take {
             taker,
+            hand,
             obligation: ObligationId(1),
             amount: q(99_000),
             protected: q(protected),
@@ -740,8 +751,8 @@ fn a_creditor_takes_a_late_debt_by_force_and_it_is_recorded_as_an_offence() {
         (1, receipt.sequence, Tick::new(7))
     );
     assert_eq!(
-        (offence.offender, offence.victim),
-        (lender, AccountOwner::Person(DEBTOR))
+        (offence.offender, offence.hand, offence.victim),
+        (lender, RECEIVER, AccountOwner::Person(DEBTOR))
     );
     assert_eq!(
         (offence.obligation, offence.resource, offence.taken),
@@ -819,4 +830,47 @@ fn validation_requires_the_offence_of_every_taking() {
         })
         .is_err()
     );
+}
+
+/// The taking is done by a named person: a living, free member of the
+/// creditor organization. The offence names them.
+#[test]
+fn a_taking_needs_a_free_living_member_of_the_creditor_as_its_hand() {
+    let mut w = fixture();
+    let lender = AccountOwner::Organization(LENDER_ORG);
+    w.set_tick(Tick::new(7)).unwrap();
+    // Not a member of the lender, or nobody at all.
+    for (id, hand) in [
+        ("other", OTHER),
+        ("debtor", DEBTOR),
+        ("nobody", PersonId(999)),
+    ] {
+        assert_eq!(
+            take_by(&mut w, id, lender, hand, 0),
+            Err(WorldError::InvalidBinding)
+        );
+    }
+    // A member in custody collects nothing.
+    let custody = order(&mut w, RECEIVER, OrderAction::Custody, None);
+    w.execute_legal_order(
+        fde_core::world::OrderExecutionInput {
+            input_id: "detain".into(),
+            order_id: custody,
+            target: RECEIVER,
+            action: OrderAction::Custody,
+            observed_at: w.tick(),
+            confirmation: fde_core::world::WorldConfirmation::Confirmed,
+            source: "host".into(),
+            proof: "proof-detain".into(),
+        },
+        COURT,
+    )
+    .unwrap();
+    assert_eq!(
+        take_by(&mut w, "detained", lender, RECEIVER, 0),
+        Err(WorldError::InvalidBinding)
+    );
+    assert!(w.offences().is_empty());
+    assert_eq!(held(&w, WALLET), 8_000);
+    w.validate().unwrap();
 }

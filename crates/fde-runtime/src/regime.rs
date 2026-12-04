@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use fde_core::{
     economy::{AccountId, AccountOwner},
     justice::{CaseStage, Evidence, EvidencePolarity, Finding, LegalCase, OrderAction},
-    people::LegalStatus,
+    people::{LegalStatus, LifeState},
     world::WorldConfirmation,
     world::{
         ArrearsTerms, DissolutionWarrant, InterestRule, IssuerChannel, IssuerCommand, IssuerInput,
@@ -61,6 +61,33 @@ pub struct RegimeConfig {
     /// What may be done about a late debt. Sorted and unique by `id`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recovery: Vec<RecoveryProfile>,
+    /// Who prosecutes a taking by force. Omitted while nobody does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offences: Option<OffenceRule>,
+}
+
+/// The court that prosecutes takings without legal authority: the person
+/// who did each one is tried on the offence record and, found guilty, held
+/// for `term_ticks`. Core checks that `court` and `executor` hold the
+/// authority in `jurisdiction`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OffenceRule {
+    pub court: OrganizationId,
+    pub executor: OrganizationId,
+    pub jurisdiction: String,
+    pub term_ticks: u64,
+}
+
+impl OffenceRule {
+    fn is_valid(&self, world: &World) -> bool {
+        let organizations = &world.institutions().organizations;
+        organizations.contains_key(&self.court)
+            && organizations.contains_key(&self.executor)
+            && !self.jurisdiction.trim().is_empty()
+            && self.jurisdiction.len() <= 64
+            && (1..=1_000_000).contains(&self.term_ticks)
+    }
 }
 
 pub const MAX_REGIME_RECOVERY_PROFILES: usize = 8;
@@ -88,6 +115,11 @@ pub struct RecoveryProfile {
     /// a profile only takes money (garnish steps) for lenders.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub private: bool,
+    /// Who does the taking for a private profile: a member of the lender's
+    /// organization, or the lender in person. Required exactly when
+    /// `private`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collector: Option<PersonId>,
     /// In ascending `after_ticks`.
     pub steps: Vec<RecoveryStep>,
 }
@@ -157,6 +189,10 @@ impl RecoveryProfile {
             && organizations.contains_key(&self.executor)
             && !self.jurisdiction.trim().is_empty()
             && self.jurisdiction.len() <= 64
+            && self.private == self.collector.is_some()
+            && self
+                .collector
+                .is_none_or(|person| world.people().contains_key(&person))
             && (!self.private
                 || (self.employers.is_empty()
                     && self
@@ -734,11 +770,19 @@ impl RegimeConfig {
             && self.lenders.windows(2).all(|pair| pair[0].id < pair[1].id)
             && self.lenders.iter().all(|lender| {
                 lender.is_valid(world)
-                    && lender
-                        .recovery
-                        .as_ref()
-                        .is_none_or(|id| self.recovery.iter().any(|profile| profile.id == *id))
+                    && lender.recovery.as_ref().is_none_or(|id| {
+                        self.recovery.iter().any(|profile| {
+                            profile.id == *id
+                                && profile
+                                    .collector
+                                    .is_none_or(|person| acts_for(world, lender.account, person))
+                        })
+                    })
             })
+            && self
+                .offences
+                .as_ref()
+                .is_none_or(|rule| rule.is_valid(world))
             && self.recovery.len() <= MAX_REGIME_RECOVERY_PROFILES
             && self.recovery.windows(2).all(|pair| pair[0].id < pair[1].id)
             && self.recovery.iter().all(|profile| {
@@ -749,6 +793,30 @@ impl RegimeConfig {
                         .iter()
                         .all(|id| self.employers.iter().any(|employer| employer.id == *id))
             })
+    }
+}
+
+/// `person` owns `account`, or is a present member of the organization that
+/// does.
+fn acts_for(world: &World, account: AccountId, person: PersonId) -> bool {
+    match world
+        .economy()
+        .accounts
+        .get(&account)
+        .map(|account| account.owner)
+    {
+        Some(AccountOwner::Person(owner)) => owner == person,
+        Some(AccountOwner::Organization(id)) => world
+            .institutions()
+            .organizations
+            .get(&id)
+            .is_some_and(|organization| {
+                organization
+                    .members
+                    .iter()
+                    .any(|member| member.person == person && member.left.is_none())
+            }),
+        None => false,
     }
 }
 
@@ -1108,6 +1176,9 @@ pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
     }
     for lender in &config.lenders {
         run_lender(c, tick, &config, lender)?;
+    }
+    if let Some(rule) = &config.offences {
+        run_offences(c, tick, rule)?;
     }
     for profile in &config.recovery {
         for id in &profile.employers {
@@ -1875,6 +1946,7 @@ fn recover(
                 command: if profile.private {
                     ObligationCommand::Take {
                         taker: lender_owner,
+                        hand: profile.collector.ok_or(RuntimeError::InvalidConfig)?,
                         obligation: *id,
                         amount,
                         protected,
@@ -2349,172 +2421,306 @@ fn prosecute(
         if acts.len() >= MAX_REGIME_LOANS {
             break;
         }
-        let case_id = format!("debt:{id}");
-        let mut note = |act: &str| {
-            acts.push(json!({
-                "case": case_id,
-                "obligation": id,
-                "debtor": person,
-                "act": act,
-                "tick": tick,
-            }));
+        let charge = Charge {
+            case_id: format!("debt:{id}"),
+            person,
+            court,
+            executor: profile.executor,
+            jurisdiction: &profile.jurisdiction,
+            term,
+            allegation: UNPAID_DEBT,
+            evidence: format!("obligation:{id}"),
+            origin: "obligations_ledger",
+            entry: json!({"obligation": id, "debtor": person}),
         };
-        let transition = |to: CaseStage| JusticeCommand::Transition {
-            case_id: case_id.clone(),
-            to,
-            authority: court,
-        };
-        // Each pass applies one act; a refusal stops this case for the turn.
-        for _ in 0..12 {
-            let case = c.world.justice().cases.get(&case_id).cloned();
-            let stage = case.as_ref().map(|case| case.stage);
-            let since = case.as_ref().map_or(tick, |case| case.stage_since);
-            let detained =
-                c.world.people().get(&person).is_some_and(|person| {
-                    matches!(person.legal_status, LegalStatus::Detained { .. })
-                });
-            let release_at = Tick::new(since.get().saturating_add(term));
-            let custody_order = c
-                .world
-                .justice()
-                .orders
-                .iter()
-                .find(|order| {
-                    order.action == OrderAction::Custody
-                        && order.target == person
-                        && order.issuer == court
-                        && order.jurisdiction == profile.jurisdiction
-                        && order.expiry == Some(release_at)
-                })
-                .map(|order| order.id);
-            let mut last = false;
-            let (command, act) = match stage {
-                None => {
-                    let mut case = LegalCase::new(
-                        case_id.clone(),
-                        person,
-                        profile.jurisdiction.clone(),
-                        CaseStage::Observed,
-                        tick,
-                    );
-                    case.allegation = UNPAID_DEBT.into();
-                    (JusticeCommand::EnqueueCase { case }, Some("opened"))
+        // Guilty only of a debt still owed.
+        let owing = |c: &Canonical| -> Result<bool, RuntimeError> {
+            Ok(match loan_of(&c.world, id) {
+                Some((debt, _)) => {
+                    let owed = c.world.obligation_owed(debt, tick)?;
+                    c.world.obligations().iter().any(|record| {
+                        record.id == debt
+                            && matches!(
+                                record.status,
+                                ObligationStatus::Open | ObligationStatus::Defaulted
+                            )
+                    }) && add(owed.principal, owed.interest)? > Quantity::ZERO
                 }
-                Some(CaseStage::Observed) => (transition(CaseStage::Reported), None),
-                Some(CaseStage::Reported) => (transition(CaseStage::Investigating), None),
-                Some(CaseStage::Investigating)
-                    if case.as_ref().is_some_and(|case| case.evidence.is_empty()) =>
-                {
-                    (
-                        JusticeCommand::AddEvidence {
-                            case_id: case_id.clone(),
-                            evidence: Evidence {
-                                id: format!("obligation:{id}"),
-                                allegation: UNPAID_DEBT.into(),
-                                polarity: EvidencePolarity::Inculpatory,
-                                origin: "obligations_ledger".into(),
-                                source: None,
-                                reliability: 100,
-                                accessible: true,
-                                admissible: true,
-                                tick,
-                            },
+                None => false,
+            })
+        };
+        pursue(c, tick, &charge, &owing, acts, blocked)?;
+    }
+    Ok(())
+}
+
+const TAKING_BY_FORCE: &str = "taking_by_force";
+
+/// The court's turn on takings by force: cases under way go on, and each
+/// offence without a case gets one against the person who did it. A person
+/// answers one case at a time, in offence order; the offence record is the
+/// evidence and the finding is guilty.
+fn run_offences(c: &mut Canonical, tick: Tick, rule: &OffenceRule) -> Result<(), RuntimeError> {
+    let mut busy = BTreeSet::new();
+    let mut work = Vec::new();
+    let mut waiting = Vec::new();
+    for offence in c.world.offences() {
+        match c
+            .world
+            .justice()
+            .cases
+            .get(&format!("offence:{}", offence.sequence))
+        {
+            Some(case) if case.stage == CaseStage::Finalized => {}
+            Some(case) => {
+                busy.insert(case.subject);
+                work.push((offence.sequence, case.subject));
+            }
+            None => waiting.push((offence.sequence, offence.hand)),
+        }
+    }
+    for (sequence, hand) in waiting {
+        let alive = c
+            .world
+            .people()
+            .get(&hand)
+            .is_some_and(|person| person.life == LifeState::Alive);
+        if alive && busy.insert(hand) {
+            work.push((sequence, hand));
+        }
+    }
+    work.sort_unstable();
+    let mut acts = Vec::new();
+    let mut blocked = 0u64;
+    for (sequence, person) in work.into_iter().take(MAX_REGIME_LOANS) {
+        let charge = Charge {
+            case_id: format!("offence:{sequence}"),
+            person,
+            court: rule.court,
+            executor: rule.executor,
+            jurisdiction: &rule.jurisdiction,
+            term: rule.term_ticks,
+            allegation: TAKING_BY_FORCE,
+            evidence: format!("offence:{sequence}"),
+            origin: "offence_record",
+            entry: json!({"offence": sequence, "offender": person}),
+        };
+        pursue(c, tick, &charge, &|_| Ok(true), &mut acts, &mut blocked)?;
+    }
+    if acts.is_empty() && blocked == 0 {
+        return Ok(());
+    }
+    emit(
+        c,
+        EventSpec {
+            kind: "regime_offences",
+            actor: None,
+            causes: vec![],
+            rule: REGIME_RULE,
+            inputs: json!({
+                "court": rule.court,
+                "executor": rule.executor,
+                "prosecuted": acts,
+                "blocked": blocked,
+            }),
+            effects: vec![],
+            reason: ReasonCode::Applied,
+            message: "Takings by force are prosecuted".into(),
+        },
+    )?;
+    Ok(())
+}
+
+/// One accusation the court pursues to its end.
+struct Charge<'a> {
+    case_id: String,
+    person: PersonId,
+    court: OrganizationId,
+    executor: OrganizationId,
+    jurisdiction: &'a str,
+    /// Custody after a guilty finding, in ticks.
+    term: u64,
+    allegation: &'a str,
+    evidence: String,
+    origin: &'a str,
+    /// What every recorded act of this case carries.
+    entry: Value,
+}
+
+/// Advance one case as far as it goes this turn: opened, investigated on its
+/// evidence, heard, found guilty or innocent as `guilty` says at the hearing,
+/// custody for the term, release and closure.
+fn pursue(
+    c: &mut Canonical,
+    tick: Tick,
+    charge: &Charge,
+    guilty: &dyn Fn(&Canonical) -> Result<bool, RuntimeError>,
+    acts: &mut Vec<Value>,
+    blocked: &mut u64,
+) -> Result<(), RuntimeError> {
+    let Charge {
+        case_id,
+        person,
+        court,
+        executor,
+        jurisdiction,
+        term,
+        allegation,
+        evidence,
+        origin,
+        entry,
+    } = charge;
+    let (person, court, term) = (*person, *court, *term);
+    let mut note = |act: &str| {
+        let mut entry = entry.clone();
+        entry["case"] = json!(case_id);
+        entry["act"] = json!(act);
+        entry["tick"] = json!(tick);
+        acts.push(entry);
+    };
+    let transition = |to: CaseStage| JusticeCommand::Transition {
+        case_id: case_id.clone(),
+        to,
+        authority: court,
+    };
+    // Each pass applies one act; a refusal stops this case for the turn.
+    for _ in 0..12 {
+        let case = c.world.justice().cases.get(case_id).cloned();
+        let stage = case.as_ref().map(|case| case.stage);
+        let since = case.as_ref().map_or(tick, |case| case.stage_since);
+        let detained = c
+            .world
+            .people()
+            .get(&person)
+            .is_some_and(|person| matches!(person.legal_status, LegalStatus::Detained { .. }));
+        let release_at = Tick::new(since.get().saturating_add(term));
+        let custody_order = c
+            .world
+            .justice()
+            .orders
+            .iter()
+            .find(|order| {
+                order.action == OrderAction::Custody
+                    && order.target == person
+                    && order.issuer == court
+                    && order.jurisdiction == *jurisdiction
+                    && order.expiry == Some(release_at)
+            })
+            .map(|order| order.id);
+        let mut last = false;
+        let (command, act) = match stage {
+            None => {
+                let mut case = LegalCase::new(
+                    case_id.clone(),
+                    person,
+                    jurisdiction.to_string(),
+                    CaseStage::Observed,
+                    tick,
+                );
+                case.allegation = allegation.to_string();
+                (JusticeCommand::EnqueueCase { case }, Some("opened"))
+            }
+            Some(CaseStage::Observed) => (transition(CaseStage::Reported), None),
+            Some(CaseStage::Reported) => (transition(CaseStage::Investigating), None),
+            Some(CaseStage::Investigating)
+                if case.as_ref().is_some_and(|case| case.evidence.is_empty()) =>
+            {
+                (
+                    JusticeCommand::AddEvidence {
+                        case_id: case_id.clone(),
+                        evidence: Evidence {
+                            id: evidence.clone(),
+                            allegation: allegation.to_string(),
+                            polarity: EvidencePolarity::Inculpatory,
+                            origin: origin.to_string(),
+                            source: None,
+                            reliability: 100,
+                            accessible: true,
+                            admissible: true,
+                            tick,
                         },
-                        None,
-                    )
+                    },
+                    None,
+                )
+            }
+            Some(CaseStage::Investigating) => (transition(CaseStage::Accused), None),
+            Some(CaseStage::Accused) => {
+                last = true;
+                (transition(CaseStage::Hearing), Some("hearing"))
+            }
+            Some(CaseStage::Hearing) => {
+                if tick.get().saturating_sub(since.get())
+                    < c.world.justice().profile.hearing_duration
+                {
+                    break;
                 }
-                Some(CaseStage::Investigating) => (transition(CaseStage::Accused), None),
-                Some(CaseStage::Accused) => {
-                    last = true;
-                    (transition(CaseStage::Hearing), Some("hearing"))
-                }
-                Some(CaseStage::Hearing) => {
-                    if tick.get().saturating_sub(since.get())
-                        < c.world.justice().profile.hearing_duration
-                    {
+                let owing = guilty(c)?;
+                let (finding, act) = if owing {
+                    (Finding::Guilty, "convicted")
+                } else {
+                    (Finding::Innocent, "acquitted")
+                };
+                (
+                    JusticeCommand::RecordFinding {
+                        case_id: case_id.clone(),
+                        authority: court,
+                        finding,
+                    },
+                    Some(act),
+                )
+            }
+            Some(CaseStage::Convicted) if tick >= release_at => {
+                if detained && custody_order.is_some() {
+                    if !super::justice::release_for_regime(c, case_id, person, tick)? {
+                        *blocked += 1;
                         break;
                     }
-                    // Guilty only of a debt still owed.
-                    let owing = match loan_of(&c.world, id) {
-                        Some((debt, _)) => {
-                            let owed = c.world.obligation_owed(debt, tick)?;
-                            c.world.obligations().iter().any(|record| {
-                                record.id == debt
-                                    && matches!(
-                                        record.status,
-                                        ObligationStatus::Open | ObligationStatus::Defaulted
-                                    )
-                            }) && add(owed.principal, owed.interest)? > Quantity::ZERO
-                        }
-                        None => false,
-                    };
-                    let (finding, act) = if owing {
-                        (Finding::Guilty, "convicted")
-                    } else {
-                        (Finding::Innocent, "acquitted")
-                    };
-                    (
-                        JusticeCommand::RecordFinding {
-                            case_id: case_id.clone(),
-                            authority: court,
-                            finding,
-                        },
-                        Some(act),
-                    )
+                    note("released");
                 }
-                Some(CaseStage::Convicted) if tick >= release_at => {
-                    if detained && custody_order.is_some() {
-                        if !super::justice::release_for_regime(c, &case_id, person, tick)? {
-                            *blocked += 1;
-                            break;
-                        }
-                        note("released");
-                    }
+                last = true;
+                (transition(CaseStage::Finalized), Some("closed"))
+            }
+            Some(CaseStage::Convicted) => match custody_order {
+                Some(_) if detained => break,
+                Some(order_id) => {
                     last = true;
-                    (transition(CaseStage::Finalized), Some("closed"))
-                }
-                Some(CaseStage::Convicted) => match custody_order {
-                    Some(_) if detained => break,
-                    Some(order_id) => {
-                        last = true;
-                        (
-                            JusticeCommand::ExecuteOrder {
-                                order_id,
-                                target: person,
-                                action: OrderAction::Custody,
-                                executor: profile.executor,
-                                confirmation: WorldConfirmation::Confirmed,
-                            },
-                            Some("detained"),
-                        )
-                    }
-                    None => (
-                        JusticeCommand::IssueOrder {
-                            issuer: court,
+                    (
+                        JusticeCommand::ExecuteOrder {
+                            order_id,
                             target: person,
                             action: OrderAction::Custody,
-                            jurisdiction: profile.jurisdiction.clone(),
-                            expiry: Some(release_at),
+                            executor: *executor,
+                            confirmation: WorldConfirmation::Confirmed,
                         },
-                        None,
-                    ),
-                },
-                Some(CaseStage::Acquitted) => {
-                    last = true;
-                    (transition(CaseStage::Finalized), Some("closed"))
+                        Some("detained"),
+                    )
                 }
-                Some(_) => break,
-            };
-            if !super::justice::apply_for_regime(c, &case_id, &command, tick)? {
-                *blocked += 1;
-                break;
+                None => (
+                    JusticeCommand::IssueOrder {
+                        issuer: court,
+                        target: person,
+                        action: OrderAction::Custody,
+                        jurisdiction: jurisdiction.to_string(),
+                        expiry: Some(release_at),
+                    },
+                    None,
+                ),
+            },
+            Some(CaseStage::Acquitted) => {
+                last = true;
+                (transition(CaseStage::Finalized), Some("closed"))
             }
-            if let Some(act) = act {
-                note(act);
-            }
-            if last {
-                break;
-            }
+            Some(_) => break,
+        };
+        if !super::justice::apply_for_regime(c, case_id, &command, tick)? {
+            *blocked += 1;
+            break;
+        }
+        if let Some(act) = act {
+            note(act);
+        }
+        if last {
+            break;
         }
     }
     Ok(())

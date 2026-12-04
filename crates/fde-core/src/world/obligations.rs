@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use fde_types::{OrganizationId, Quantity, ResourceId, Tick};
+use fde_types::{OrganizationId, PersonId, Quantity, ResourceId, Tick};
 use serde::{Deserialize, Serialize};
 
 use super::logistics::{ensure, max_ownership_sequence, well_formed};
@@ -18,7 +18,7 @@ use super::split::AvailableSweep;
 use super::{World, WorldError};
 use crate::economy::{AccountId, AccountOwner, LedgerId, LedgerMovement};
 use crate::justice::{Competency, OrderAction};
-use crate::people::{IntentId, LifeState};
+use crate::people::{IntentId, LegalStatus, LifeState};
 
 const PPM: i128 = 1_000_000;
 /// Source of an obligation created by a deferred wage. Reserved to core.
@@ -230,9 +230,12 @@ pub enum ObligationCommand {
     /// Force without legal authority: the creditor's owner takes
     /// `min(amount, owed, available - protected)` of a late debt from the
     /// debtor's account, with no order. What is taken pays the debt, and the
-    /// taking is recorded as an offence.
+    /// taking is recorded as an offence. `hand` is the person who does it:
+    /// the creditor in person, or a living, free member of the creditor
+    /// organization.
     Take {
         taker: AccountOwner,
+        hand: PersonId,
         obligation: ObligationId,
         amount: Quantity,
         protected: Quantity,
@@ -397,6 +400,8 @@ pub struct OffenceRecord {
     pub receipt: u64,
     pub tick: Tick,
     pub offender: AccountOwner,
+    /// The person who did it.
+    pub hand: PersonId,
     pub victim: AccountOwner,
     pub obligation: ObligationId,
     pub resource: ResourceId,
@@ -921,6 +926,28 @@ impl World {
         }
     }
 
+    /// `hand` is alive and free, and is the taker or one of its members.
+    fn can_take_for(&self, taker: AccountOwner, hand: PersonId) -> bool {
+        let free = self.people.get(&hand).is_some_and(|person| {
+            person.life == LifeState::Alive
+                && !matches!(person.legal_status, LegalStatus::Detained { .. })
+        });
+        free && match taker {
+            AccountOwner::Person(id) => id == hand,
+            AccountOwner::Organization(id) => {
+                self.institutions
+                    .organizations
+                    .get(&id)
+                    .is_some_and(|organization| {
+                        organization
+                            .members
+                            .iter()
+                            .any(|member| member.person == hand && member.left.is_none())
+                    })
+            }
+        }
+    }
+
     fn obligation_terms_ok(&self, terms: &ObligationTerms) -> Result<(), WorldError> {
         ensure(
             well_formed(&terms.cause)
@@ -997,7 +1024,7 @@ impl World {
     /// something. Its sequence continues the stored record.
     fn offence_of(&self, receipt: &ObligationReceipt) -> Result<Option<OffenceRecord>, WorldError> {
         let (
-            ObligationCommand::Take { taker, .. },
+            ObligationCommand::Take { taker, hand, .. },
             ObligationOutcome::Paid {
                 principal,
                 interest,
@@ -1016,6 +1043,7 @@ impl World {
             receipt: receipt.sequence,
             tick: receipt.tick,
             offender: *taker,
+            hand: *hand,
             victim: self.owner_at_sequence(terms.debtor, receipt.ownership_sequence)?,
             obligation: receipt.obligation,
             resource: terms.resource,
@@ -1533,12 +1561,13 @@ impl World {
                         ensure(sound, WorldError::InvalidBinding)?;
                         authority_sequence = Some(self.current_authority_sequence());
                     }
-                    ObligationCommand::Take { taker, .. } => {
+                    ObligationCommand::Take { taker, hand, .. } => {
                         // No order and no authority: only that the taker is
-                        // the creditor, and exists.
+                        // the creditor, and that its hand can act for it.
                         ensure(
                             owner_of(terms.creditor)? == *taker
-                                && self.obligation_party_present(*taker),
+                                && self.obligation_party_present(*taker)
+                                && self.can_take_for(*taker, *hand),
                             WorldError::InvalidBinding,
                         )?;
                     }

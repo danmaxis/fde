@@ -10,10 +10,10 @@ use fde_core::{
 };
 use fde_runtime::{
     CausalEvent, Command, CommandPayload, Employer, LaboratoryKind, LaboratoryOptions, Lender,
-    Measure, RecoveryKind, RecoveryProfile, RecoveryStep, RegimeConfig, Runtime, RuntimeError,
-    Scenario,
+    Measure, OffenceRule, RecoveryKind, RecoveryProfile, RecoveryStep, RegimeConfig, Runtime,
+    RuntimeError, Scenario,
 };
-use fde_types::{Quantity, ResourceId};
+use fde_types::{PersonId, Quantity, ResourceId};
 use serde_json::json;
 
 const CREDITS: ResourceId = ResourceId(1);
@@ -102,6 +102,7 @@ fn run_with(
         tax: None,
         lenders,
         recovery,
+        offences: None,
     });
     let mut runtime = Runtime::new(scenario)?;
     if ticks > 0 {
@@ -294,6 +295,7 @@ fn civil(f: &Fixture) -> RecoveryProfile {
         jurisdiction: "district".into(),
         employers: vec![],
         private: false,
+        collector: None,
         steps: vec![RecoveryStep {
             after_ticks: 4,
             kind: RecoveryKind::Garnish {
@@ -1004,6 +1006,7 @@ fn firm(f: &Fixture, recovery: Vec<RecoveryProfile>) -> Scenario {
         tax: None,
         lenders: vec![],
         recovery,
+        offences: None,
     });
     scenario
 }
@@ -1372,6 +1375,7 @@ fn a_private_profile_takes_by_force_and_every_taking_is_an_offence() {
     profile.issuer = market_org;
     profile.executor = market_org;
     profile.private = true;
+    profile.collector = Some(steward(&f));
     let runtime = run_with(&f, vec![shark.clone()], vec![profile.clone()], 24).unwrap();
     let world = runtime.world();
     let taken: Vec<_> = runtime
@@ -1398,6 +1402,7 @@ fn a_private_profile_takes_by_force_and_every_taking_is_an_offence() {
         assert!(field("tick") >= 16);
         assert!(field("taken") <= (field("held") - 500) / 2);
         assert_eq!(offence.offender, market);
+        assert_eq!(offence.hand, steward(&f));
         assert!(matches!(offence.victim, AccountOwner::Person(_)));
         total += field("taken");
     }
@@ -1412,10 +1417,149 @@ fn a_private_profile_takes_by_force_and_every_taking_is_an_offence() {
     assert_eq!(total_credits(&runtime), total_credits(&unrecovered));
     let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
     assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+    // Somebody has to do the taking, and it is one of the lender's own.
+    for collector in [None, Some(PersonId(5))] {
+        let mut nobody = profile.clone();
+        nobody.collector = collector;
+        assert!(matches!(
+            run_with(&f, vec![shark.clone()], vec![nobody], 0),
+            Err(RuntimeError::InvalidConfig)
+        ));
+    }
     // For now a private profile only takes money.
     profile.steps[0].kind = RecoveryKind::Kill;
     assert!(matches!(
         run_with(&f, vec![shark], vec![profile], 0),
+        Err(RuntimeError::InvalidConfig)
+    ));
+}
+
+/// A living member of the market organization: its collector.
+fn steward(f: &Fixture) -> PersonId {
+    let AccountOwner::Organization(market) = f.scenario.world.economy().accounts[&f.market].owner
+    else {
+        panic!("the market account belongs to an organization")
+    };
+    f.scenario.world.institutions().organizations[&market]
+        .members
+        .iter()
+        .find(|member| member.left.is_none())
+        .expect("the market has a member")
+        .person
+}
+
+fn run_shark(f: &Fixture, offences: Option<OffenceRule>, ticks: u32) -> Runtime {
+    let AccountOwner::Organization(market) = f.scenario.world.economy().accounts[&f.market].owner
+    else {
+        panic!("the market account belongs to an organization")
+    };
+    let mut shark = lender(f, 1_000_000, 0);
+    shark.recovery = Some("civil".into());
+    let mut profile = civil(f);
+    profile.issuer = market;
+    profile.executor = market;
+    profile.private = true;
+    profile.collector = Some(steward(f));
+    let mut scenario = f.scenario.clone();
+    let mut probe = run_with(f, vec![shark], vec![profile], 0).unwrap();
+    let mut regime = probe.config().regime.clone().unwrap();
+    regime.offences = offences;
+    scenario.config.regime = Some(regime);
+    probe = Runtime::new(scenario).unwrap();
+    probe.step_n(ticks).unwrap();
+    probe
+}
+
+/// The court prosecutes the collector for a taking by force: a case for the
+/// offence with the offence record as evidence, a guilty finding and custody
+/// for the declared term. A collector in custody takes nothing.
+#[test]
+fn the_collector_is_prosecuted_for_a_taking_and_takes_nothing_from_custody() {
+    let f = fixture();
+    let civil = civil(&f);
+    let rule = OffenceRule {
+        court: civil.issuer,
+        executor: civil.executor,
+        jurisdiction: civil.jurisdiction.clone(),
+        term_ticks: 12,
+    };
+    let unpunished = run_shark(&f, None, 44);
+    let runtime = run_shark(&f, Some(rule.clone()), 44);
+    let collector = steward(&f);
+    let acts: Vec<_> = runtime
+        .events()
+        .iter()
+        .filter(|event| event.kind == "regime_offences")
+        .flat_map(|event| {
+            event.inputs["prosecuted"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .collect();
+    let first = runtime.world().offences()[0].clone();
+    let case_id = format!("offence:{}", first.sequence);
+    let of_first: Vec<_> = acts
+        .iter()
+        .filter(|act| act["case"] == case_id.as_str())
+        .map(|act| {
+            assert_eq!(act["offender"].as_u64(), Some(collector.0));
+            assert_eq!(act["offence"].as_u64(), Some(first.sequence));
+            (
+                act["act"].as_str().unwrap().to_owned(),
+                act["tick"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    let names: Vec<_> = of_first.iter().map(|(act, _)| act.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "opened",
+            "hearing",
+            "convicted",
+            "detained",
+            "released",
+            "closed"
+        ]
+    );
+    assert!(of_first[0].1 >= first.tick.get());
+    let at = |name: &str| of_first.iter().find(|(act, _)| act == name).unwrap().1;
+    assert_eq!(at("released") - at("convicted"), 12);
+    let case = &runtime.world().justice().cases[&case_id];
+    assert_eq!(case.subject, collector);
+    assert_eq!(case.allegation, "taking_by_force");
+    assert_eq!(case.evidence.len(), 1);
+    assert_eq!(case.evidence[0].id, format!("offence:{}", first.sequence));
+    // Nothing is taken while the collector is detained.
+    let (from, to) = (at("detained"), at("released"));
+    let during = |runtime: &Runtime| {
+        runtime
+            .world()
+            .offences()
+            .iter()
+            .filter(|offence| (from + 1..to).contains(&offence.tick.get()))
+            .count()
+    };
+    assert_eq!(during(&runtime), 0);
+    assert!(
+        during(&unpunished) > 0,
+        "the unpunished collector kept taking"
+    );
+    assert!(runtime.world().offences().len() < unpunished.world().offences().len());
+    assert!(unpunished.world().justice().cases.is_empty());
+    assert_eq!(total_credits(&runtime), total_credits(&unpunished));
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+    // The rule needs a real court and a term.
+    let mut bad = rule;
+    bad.term_ticks = 0;
+    let mut scenario = f.scenario.clone();
+    let mut regime = runtime.config().regime.clone().unwrap();
+    regime.offences = Some(bad);
+    scenario.config.regime = Some(regime);
+    assert!(matches!(
+        Runtime::new(scenario),
         Err(RuntimeError::InvalidConfig)
     ));
 }

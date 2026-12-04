@@ -2182,3 +2182,36 @@ and `crates/fde-server`. Not yet reviewed or merged.
   for the taker; only the creditor can take (no hired collector, no robbery); only
   money, not goods; no violence, bondage or harm to kin; no scenario or UI entry.
 - **Verification:** `bash scripts/verify.sh` exit 0, 2936 passed, 0 failed, 17 ignored.
+
+## Arrears — extralegal path, second slice: the collector is prosecuted (2026-12-03)
+
+- **Plan:** arrears plan, user decision "Allow, as an offence": the offence is one the
+  justice system can prosecute. My choice, not yet confirmed by the user: a case is
+  against a person, so the taking names who did it and that person is tried.
+- **RED (core):** `cargo test -p fde-core --test world_garnish` failed to compile:
+  `ObligationCommand::Take` has no field `hand`, `OffenceRecord` has no field `hand`.
+- **GREEN (core):** 17 passed (1 new). The hand must be alive, not detained, and be the
+  creditor in person or a present member of the creditor organization; otherwise
+  `InvalidBinding`. The offence records the hand.
+- **RED (runtime):** `cargo test -p fde-runtime --test regime_lending` failed to
+  compile: no `OffenceRule`, no `RegimeConfig.offences`, no `RecoveryProfile.collector`.
+- **GREEN (runtime):** 19 passed (1 new) on the first run after it compiled. The case
+  routine of debt prosecution was extracted (`pursue`) and is shared; the debt
+  prosecution tests pass unchanged. A private profile must name a collector who acts
+  for its lender; an offence rule needs existing organizations and a term of 1 or more.
+- **Measured (regional world, seed 1517, population 8, 44 ticks, private lender at 100%
+  per period, court term 12 ticks):** first taking at tick 16; case opened and heard at
+  16, collector convicted and detained at 20, released and case closed at 32. 10
+  takings in the run against 15 with nobody prosecuting; none while the collector was
+  held. Debt outstanding at the end was the same in both runs (10.000 credits).
+- **Changed files:** `crates/fde-core/src/world/obligations.rs`,
+  `crates/fde-core/tests/world_garnish.rs`, `crates/fde-runtime/src/lib.rs`,
+  `crates/fde-runtime/src/regime.rs`, `crates/fde-runtime/src/scenario.rs`,
+  `crates/fde-runtime/tests/{regime_lending,regime_phase,regime_tax,circulation_trace}.rs`,
+  the plan.
+- **Known gaps:** replay validation does not recheck that the hand was a member at the
+  time; the victim gets nothing back and the lender organization faces nothing; custody
+  is the only penalty; a lender has one collector and does not replace a detained one;
+  the collector must be the creditor's own member, so a hired outsider or a player
+  cannot collect yet; later offences by the same person wait for the open case to close.
+- **Verification:** `bash scripts/verify.sh` exit 0, 2939 passed, 0 failed, 17 ignored.

@@ -2214,6 +2214,7 @@ fn daily_life_regime(
         tax: None,
         lenders: vec![],
         recovery: vec![],
+        offences: None,
     })
 }
 
