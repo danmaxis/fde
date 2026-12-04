@@ -2493,3 +2493,42 @@ and `crates/fde-server`. Not yet reviewed or merged.
   by a host command (nobody in the simulation decides to rob); cases under way are now
   taken before new ones, no longer strictly in sequence across kinds.
 - **Verification:** `bash scripts/verify.sh` exit 0, 2974 passed, 0 failed, 17 ignored.
+
+## Arrears — phase acceptance, lender comparison (2026-12-04)
+
+- **Plan:** arrears plan, "Acceptance for the phase", lender comparison. Run as two
+  runs of the same world and seed with one lender each, not as two lenders in one
+  world: a lender lends at its own site and the fixture has one lending site.
+- **What was done:** a test only. Regional world, seed 1517, population 8, 60 ticks,
+  residents 5-6 and 7-8 declared two households, a 12-credit loan due after 8 ticks,
+  a court that prosecutes offences (term 6 ticks).
+  - **Bank:** 10% per period; the court garnishes a tenth above 0.5 credit from 4
+    ticks late and prosecutes the debtor from 12 ticks late (term 6).
+  - **Loan shark:** 50% per period; its collector takes the same tenth from 4 ticks
+    late, from the household too; injures from 8 ticks late; binds to the market from
+    12 ticks late.
+- **First run did not reach the later steps:** with the fixture's 2-credit loan and a
+  quarter taken each period, every debt was paid before 8 ticks late. The loan was
+  raised to 12 credits and the share lowered to a tenth.
+- **Result:**
+
+  | | Bank | Loan shark |
+  |---|---|---|
+  | Collected | 96.559 | 99.646 |
+  | Still owed at tick 60 | 60.000 | 4,651.778 |
+  | Legal orders | 9 | 2 (custody of the collector) |
+  | Offences on record | 0 | 96 |
+  | Injuries | 0 | 20 |
+  | People bound | 0 | 4 |
+  | Debtors taken to court | 5 | 0 |
+  | Cases against the collector | 0 | 3 |
+
+- **Assertions kept in the test:** the bank leaves no offence, harms nobody and takes
+  debtors to court; the shark issues no order of its own, injures and binds, its
+  debtors never see a court and its collector does; what is owed to the shark exceeds
+  what is owed to the bank; total credits are equal.
+- **Not done from the plan's acceptance:** three seeds and population 30; the bank's
+  collateral (no collateral exists); a debtor organization in the same run; the civil
+  and harsh tables side by side.
+- **Changed files:** `crates/fde-runtime/tests/regime_lending.rs`.
+- **Verification:** `bash scripts/verify.sh` exit 0, 2975 passed, 0 failed, 17 ignored.

@@ -2223,3 +2223,147 @@ fn a_robber_of_the_lender_is_on_the_record_and_prosecuted() {
     let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
     assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
 }
+
+/// Phase acceptance, lender comparison: the same world and seed, the same
+/// sum lent and missed, once by a bank that goes through the court and once
+/// by a loan shark that does not.
+#[test]
+fn a_bank_recovers_through_the_court_and_a_loan_shark_by_force() {
+    let mut f = fixture();
+    let AccountOwner::Organization(market) = f.scenario.world.economy().accounts[&f.market].owner
+    else {
+        panic!("the market account belongs to an organization")
+    };
+    f.scenario
+        .world
+        .declare_households(vec![
+            Household {
+                id: 1,
+                members: vec![PersonId(5), PersonId(6)],
+            },
+            Household {
+                id: 2,
+                members: vec![PersonId(7), PersonId(8)],
+            },
+        ])
+        .unwrap();
+    let court = civil(&f);
+    let step = |after_ticks, kind| RecoveryStep { after_ticks, kind };
+    // A tenth a period does not clear a 12-credit loan before the later
+    // steps are reached.
+    let take = RecoveryKind::Garnish {
+        share_ppm: 100_000,
+        protected: q(500),
+    };
+    let mut bank = court.clone();
+    bank.steps = vec![
+        step(4, take),
+        step(12, RecoveryKind::Prosecute { term_ticks: 6 }),
+    ];
+    let mut shark = court.clone();
+    shark.issuer = market;
+    shark.executor = market;
+    shark.private = true;
+    shark.collector = Some(steward(&f));
+    shark.kin = true;
+    shark.steps = vec![
+        step(4, take),
+        step(
+            8,
+            RecoveryKind::Injure {
+                severity: 40,
+                heal_ticks: 6,
+            },
+        ),
+        step(12, RecoveryKind::Bond { employer: f.market }),
+    ];
+    let go = |profile: RecoveryProfile, rate_ppm: u32| -> Runtime {
+        let mut lender = lender(&f, 1_000_000, 0);
+        lender.interest = Some(InterestRule {
+            rate_ppm,
+            period_ticks: 4,
+        });
+        lender.loan = q(12_000);
+        lender.recovery = Some("civil".into());
+        let probe = run_with(&f, vec![], vec![], 0).unwrap();
+        let mut regime = probe.config().regime.clone().unwrap();
+        let mut employer = regime.employers[0].clone();
+        employer.id = "market".into();
+        employer.account = f.market;
+        regime.employers.push(employer);
+        regime.lenders = vec![lender];
+        regime.recovery = vec![profile];
+        regime.offences = Some(OffenceRule {
+            court: court.issuer,
+            executor: court.executor,
+            jurisdiction: court.jurisdiction.clone(),
+            term_ticks: 6,
+        });
+        let mut scenario = f.scenario.clone();
+        scenario.config.regime = Some(regime);
+        let mut runtime = Runtime::new(scenario).unwrap();
+        runtime.step_n(60).unwrap();
+        runtime
+    };
+    let banked = go(bank, 100_000);
+    let sharked = go(shark, 500_000);
+    let count = |runtime: &Runtime, list: &str| -> usize {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_recovery")
+            .map(|event| event.inputs[list].as_array().map_or(0, Vec::len))
+            .sum()
+    };
+    let collected = |runtime: &Runtime| -> i64 {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_recovery")
+            .flat_map(|event| {
+                event.inputs["garnished"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+            })
+            .map(|entry| entry["taken"].as_i64().unwrap())
+            .sum()
+    };
+    let cases = |runtime: &Runtime, prefix: &str| -> usize {
+        runtime
+            .world()
+            .justice()
+            .cases
+            .keys()
+            .filter(|id| id.starts_with(prefix))
+            .count()
+    };
+    // The bank: every taking under an order, nobody harmed, debtors tried.
+    assert!(collected(&banked) > 0);
+    assert!(banked.world().offences().is_empty());
+    assert_eq!(
+        (count(&banked, "injured"), count(&banked, "bonded")),
+        (0, 0)
+    );
+    assert!(cases(&banked, "debt:") > 0);
+    assert_eq!(cases(&banked, "offence:"), 0);
+    // The shark: no order of its own, every act an offence, its collector
+    // tried by the court; the debtors are never taken to court.
+    assert!(collected(&sharked) > 0);
+    assert!(count(&sharked, "injured") > 0);
+    assert!(count(&sharked, "bonded") > 0);
+    // The shark's interest outruns what it collects.
+    assert!(loan_debt(&sharked) > loan_debt(&banked));
+    assert!(!sharked.world().offences().is_empty());
+    assert_eq!(cases(&sharked, "debt:"), 0);
+    assert!(cases(&sharked, "offence:") > 0);
+    assert!(
+        sharked
+            .world()
+            .justice()
+            .orders
+            .iter()
+            .all(|order| order.action == OrderAction::Custody && order.target == steward(&f))
+    );
+    assert_eq!(total_credits(&banked), total_credits(&sharked));
+}
