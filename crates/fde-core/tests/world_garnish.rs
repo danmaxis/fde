@@ -15,9 +15,9 @@ use fde_core::{
     people::{ActionTemplateConfig, DecisionConfig, Health, Individual},
     resources::{Catalogue, ResourceDefinition},
     world::{
-        ArrearsTerms, DissolutionWarrant, Household, Injury, LifecycleRequest, ObligationCommand,
-        ObligationId, ObligationInput, ObligationKind, ObligationOutcome, ObligationReceipt,
-        ObligationStatus, ObligationTerms, World, WorldError,
+        ArrearsTerms, Bond, DissolutionWarrant, Household, Injury, LifecycleRequest,
+        ObligationCommand, ObligationId, ObligationInput, ObligationKind, ObligationOutcome,
+        ObligationReceipt, ObligationStatus, ObligationTerms, World, WorldError,
     },
 };
 use fde_types::{OrganizationId, PersonId, Quantity, ResourceId, Tick};
@@ -1086,4 +1086,111 @@ fn a_late_debt_is_taken_from_the_debtor_s_household() {
     w.validate().unwrap();
     let decoded: World = serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap();
     assert_eq!(decoded, w);
+}
+
+fn bind(
+    w: &mut World,
+    id: &str,
+    taker: AccountOwner,
+    hand: PersonId,
+    employer: AccountId,
+) -> Result<ObligationReceipt, WorldError> {
+    let input = command(
+        w,
+        id,
+        ObligationCommand::Bind {
+            taker,
+            hand,
+            obligation: ObligationId(1),
+            employer,
+        },
+    );
+    w.apply_obligation(input)
+}
+
+/// Debt bondage: the creditor binds the debtor of a late debt to work for a
+/// named employer. Nothing moves; the bond is an offence on the record, it
+/// keeps the person where they are, and it ends when the debt is closed.
+#[test]
+fn a_late_debtor_is_bound_to_an_employer_until_the_debt_is_closed() {
+    let mut w = fixture();
+    let lender = AccountOwner::Organization(LENDER_ORG);
+    w.set_tick(Tick::new(7)).unwrap();
+    assert_eq!(w.bond_of(DEBTOR), None);
+    // Free people who try to travel fail on the route, not on a bond.
+    let free = w.start_travel(DEBTOR, "nowhere").unwrap_err();
+    assert_ne!(free, WorldError::Busy);
+    let receipt = bind(&mut w, "bind-1", lender, RECEIVER, FIRM).unwrap();
+    assert_eq!(receipt.outcome, ObligationOutcome::Bound);
+    assert!(receipt.ledger_ids.is_empty());
+    assert_eq!(
+        w.bond_of(DEBTOR),
+        Some(Bond {
+            obligation: ObligationId(1),
+            employer: FIRM,
+            since: Tick::new(7),
+        })
+    );
+    let offence = &w.offences()[0];
+    assert_eq!(
+        (offence.offender, offence.hand, offence.victim),
+        (lender, RECEIVER, AccountOwner::Person(DEBTOR))
+    );
+    assert_eq!(
+        (offence.taken, offence.bound_to),
+        (Quantity::ZERO, Some(FIRM))
+    );
+    // The bound cannot leave.
+    assert_eq!(w.start_travel(DEBTOR, "nowhere"), Err(WorldError::Busy));
+    // Nobody is bound twice.
+    assert_eq!(
+        bind(&mut w, "bind-2", lender, RECEIVER, FIRM),
+        Err(WorldError::InvalidBinding)
+    );
+    w.validate().unwrap();
+    let decoded: World = serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap();
+    assert_eq!(decoded, w);
+    // The creditor writes the debt off: the bond is over.
+    let input = command(
+        &w,
+        "forgive",
+        ObligationCommand::WriteOff {
+            by: lender,
+            obligation: ObligationId(1),
+        },
+    );
+    w.apply_obligation(input).unwrap();
+    assert_eq!(w.bond_of(DEBTOR), None);
+    assert_ne!(w.start_travel(DEBTOR, "nowhere"), Err(WorldError::Busy));
+    w.validate().unwrap();
+}
+
+#[test]
+fn a_bond_needs_a_late_debt_the_creditor_and_an_employing_organization() {
+    let mut w = fixture();
+    let lender = AccountOwner::Organization(LENDER_ORG);
+    w.set_tick(Tick::new(6)).unwrap();
+    assert_eq!(
+        bind(&mut w, "early", lender, RECEIVER, FIRM),
+        Err(WorldError::InvalidReference)
+    );
+    w.set_tick(Tick::new(7)).unwrap();
+    let bound = Err(WorldError::InvalidBinding);
+    assert_eq!(
+        bind(
+            &mut w,
+            "court",
+            AccountOwner::Organization(COURT),
+            RECEIVER,
+            FIRM
+        ),
+        bound
+    );
+    assert_eq!(bind(&mut w, "hand", lender, OTHER, FIRM), bound);
+    // A person's wallet and a missing account employ nobody.
+    assert_eq!(bind(&mut w, "kin", lender, RECEIVER, KIN_WALLET), bound);
+    assert_eq!(bind(&mut w, "none", lender, RECEIVER, AccountId(99)), bound);
+    assert!(w.offences().is_empty());
+    assert_eq!(w.bond_of(DEBTOR), None);
+    w.validate().unwrap();
 }

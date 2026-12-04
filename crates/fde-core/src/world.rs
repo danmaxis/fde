@@ -104,7 +104,7 @@ pub use movement::{
 };
 pub use native::{NativeConfirmationInput, NativeConfirmationReceipt};
 pub use obligations::{
-    AllowanceUse, ArrearsTerms, Injury, InterestRule, MAX_PRICE_LEVEL, Obligation,
+    AllowanceUse, ArrearsTerms, Bond, Injury, InterestRule, MAX_PRICE_LEVEL, Obligation,
     ObligationCommand, ObligationId, ObligationInput, ObligationKind, ObligationOpening,
     ObligationOutcome, ObligationOwed, ObligationReceipt, ObligationStatus, ObligationTerms,
     OffenceRecord, PriceLevelInput, PriceLevelRecord, WageAllowance, WageAllowanceInput,

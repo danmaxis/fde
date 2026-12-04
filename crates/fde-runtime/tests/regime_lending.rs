@@ -12,8 +12,8 @@ use fde_core::{
 };
 use fde_runtime::{
     CausalEvent, Command, CommandPayload, Employer, LaboratoryKind, LaboratoryOptions, Lender,
-    Measure, OffenceRule, RecoveryKind, RecoveryProfile, RecoveryStep, RegimeConfig, Runtime,
-    RuntimeError, Scenario,
+    Measure, OffenceRule, OverLimit, RecoveryKind, RecoveryProfile, RecoveryStep, RegimeConfig,
+    Runtime, RuntimeError, Scenario, Vacancies, WorkBound,
 };
 use fde_types::{PersonId, Quantity, ResourceId};
 use serde_json::json;
@@ -1771,4 +1771,124 @@ fn a_private_profile_takes_a_late_debt_from_the_borrower_s_household() {
         run_with(&f, vec![shark], vec![profile], 0),
         Err(RuntimeError::InvalidConfig)
     ));
+}
+
+/// The regime of `run_with`, plus the market as an employer with two
+/// positions a period.
+fn bonded_run(
+    f: &Fixture,
+    recovery: Vec<RecoveryProfile>,
+    ticks: u32,
+) -> Result<Runtime, RuntimeError> {
+    let mut shark = lender(f, 1_000_000, 0);
+    shark.recovery = (!recovery.is_empty()).then(|| "civil".into());
+    let probe = run_with(f, vec![], vec![], 0)?;
+    let mut regime = probe.config().regime.clone().unwrap();
+    regime.lenders = vec![shark];
+    regime.recovery = recovery;
+    let mut market = regime.employers[0].clone();
+    market.id = "market".into();
+    market.account = f.market;
+    market.work_bound = Some(WorkBound {
+        positions: 2,
+        reserve_draw_per_period: q(0),
+        reserve_floor: q(0),
+        over_limit: OverLimit::Refuse,
+        vacancies: Vacancies::StableOrder,
+        retained_share_ppm: 0,
+    });
+    regime.employers.push(market);
+    let mut scenario = f.scenario.clone();
+    scenario.config.regime = Some(regime);
+    let mut runtime = Runtime::new(scenario)?;
+    if ticks > 0 {
+        runtime.step_n(ticks).unwrap();
+    }
+    Ok(runtime)
+}
+
+/// Debt bondage under a loan shark: a late borrower is bound to work for
+/// the market. The bond is an offence on the record; the bound are offered
+/// the market's positions before anyone else.
+#[test]
+fn a_private_profile_binds_a_late_borrower_to_work_for_an_employer() {
+    let f = fixture();
+    let AccountOwner::Organization(market) = f.scenario.world.economy().accounts[&f.market].owner
+    else {
+        panic!("the market account belongs to an organization")
+    };
+    let mut profile = civil(&f);
+    profile.issuer = market;
+    profile.executor = market;
+    profile.private = true;
+    profile.collector = Some(steward(&f));
+    profile.steps[0].kind = RecoveryKind::Bond { employer: f.market };
+    let free = bonded_run(&f, vec![], 40).unwrap();
+    let runtime = bonded_run(&f, vec![profile.clone()], 40).unwrap();
+    let world = runtime.world();
+    let bonded: Vec<_> = runtime
+        .events()
+        .iter()
+        .filter(|event| event.kind == "regime_recovery")
+        .flat_map(|event| {
+            event.inputs["bonded"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .collect();
+    assert!(!bonded.is_empty(), "nobody was bound");
+    let mut people = Vec::new();
+    for entry in &bonded {
+        let field = |name: &str| entry[name].as_u64().unwrap();
+        let offence = &world.offences()[usize::try_from(field("offence")).unwrap() - 1];
+        let person = PersonId(field("debtor"));
+        assert_eq!(offence.victim, AccountOwner::Person(person));
+        assert_eq!(offence.bound_to, Some(f.market));
+        assert_eq!(offence.hand, steward(&f));
+        assert_eq!(field("employer"), f.market.0);
+        assert_ne!(person, steward(&f));
+        people.push((person, field("tick")));
+    }
+    // Still bound while the debt is open, and bound once at a time.
+    let (person, since) = people[0];
+    let bond = world.bond_of(person).expect("the debt is still open");
+    assert_eq!(bond.employer, f.market);
+    assert!(bond.since.get() >= since);
+    // The bound get the market's positions first: they work more than they
+    // did free, and nobody else gains work.
+    let work = |runtime: &Runtime, bound: bool| -> usize {
+        runtime
+            .world()
+            .people()
+            .values()
+            .filter(|person| people.iter().any(|(id, _)| *id == person.id) == bound)
+            .map(|person| {
+                person
+                    .activity_history
+                    .iter()
+                    .filter(|event| event.action == ActionKind::Work && event.tick.get() > since)
+                    .count()
+            })
+            .sum()
+    };
+    assert!(work(&runtime, true) > work(&free, true));
+    assert!(work(&runtime, false) <= work(&free, false));
+    assert_eq!(total_credits(&runtime), total_credits(&free));
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+    // A court does not bind, and the employer must be declared.
+    let mut lawful = profile.clone();
+    lawful.private = false;
+    lawful.collector = None;
+    let mut nowhere = profile;
+    nowhere.steps[0].kind = RecoveryKind::Bond {
+        employer: AccountId(9_999),
+    };
+    for bad in [lawful, nowhere] {
+        assert!(matches!(
+            bonded_run(&f, vec![bad], 0),
+            Err(RuntimeError::InvalidConfig)
+        ));
+    }
 }

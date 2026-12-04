@@ -1225,6 +1225,17 @@ impl World {
         let binding = self.binding(actor, action)?.clone();
         self.binding_available_at(&binding, account)?;
         let template = self.template(action)?.clone();
+        // The bound work for the employer they are bound to and nobody else.
+        if template.kind == crate::people::ActionKind::Work
+            && self.bond_of(actor).is_some_and(|bond| {
+                binding
+                    .payout_accounts
+                    .iter()
+                    .any(|payer| *payer != bond.employer)
+            })
+        {
+            return Err(WorldError::InfeasibleAction);
+        }
         let mut context = DecisionContext {
             capabilities: profile.capabilities.clone(),
             skills: profile.skills.clone(),

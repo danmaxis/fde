@@ -587,6 +587,8 @@ impl World {
             || self.movement.native_requests.contains_key(&actor)
             || self.is_operating(actor)
             || self.is_claimed_service_staff(actor)
+            // The bound do not leave.
+            || self.bond_of(actor).is_some()
         {
             return Err(WorldError::Busy);
         }

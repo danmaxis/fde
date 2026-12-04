@@ -192,9 +192,12 @@ creates or destroys money or goods.
 households (`World::declare_households`, carried in the scenario's world) and kin
 liability as a taking from a household member's account that pays the debtor's own debt
 (`Take.from`, profile flag `kin`). Kin liability creates no second debt, so the
-creditor's claim is never counted twice. Not built: debt passing to kin on death or
-flight, harm to kin and hostages, bondage, life custody, flight, generated worlds
-assigning households from the seed.
+creditor's claim is never counted twice. Generated worlds assign households from the seed when asked
+(`LaboratoryOptions.household_size`). Debt bondage (`Bind`, step `bond`): the bound
+work only for the named employer, cannot travel, and are offered work first; a garnish
+step of the same profile takes the wage, so the "declared rate" is that step's share.
+Not built: debt passing to kin on death or flight, harm to kin and hostages, life
+custody, flight.
 
 Where a table makes a step unlawful, using it is an offence that the justice system can
 prosecute, so a civil regime with a loan shark inside it is expressible.

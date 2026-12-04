@@ -255,6 +255,17 @@ pub enum ObligationCommand {
         severity: u16,
         heal_ticks: u64,
     },
+    /// Debt bondage without legal authority: the creditor's `hand` binds the
+    /// debtor of a late debt to work for the organization that owns the
+    /// `employer` account. Nothing moves. While the debt is open the bound
+    /// person takes no other paid work and cannot travel. Recorded as an
+    /// offence.
+    Bind {
+        taker: AccountOwner,
+        hand: PersonId,
+        obligation: ObligationId,
+        employer: AccountId,
+    },
     /// The creditor declares a late debt in default.
     Default {
         by: AccountOwner,
@@ -283,6 +294,8 @@ pub enum ObligationOutcome {
     Created,
     /// The debtor was injured; nothing was paid.
     Harmed,
+    /// The debtor was bound to an employer; nothing was paid.
+    Bound,
     Paid {
         principal: Quantity,
         interest: Quantity,
@@ -426,6 +439,20 @@ pub struct OffenceRecord {
     /// The injury done, where the offence was violence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub injury: Option<Injury>,
+    /// The employer account the victim was bound to, where the offence was
+    /// bondage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bound_to: Option<AccountId>,
+}
+
+/// A debt bond in force: the debt it stands for, the employer account the
+/// person is bound to, and since when.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bond {
+    pub obligation: ObligationId,
+    pub employer: AccountId,
+    pub since: Tick,
 }
 
 /// An injury and the tick it heals at.
@@ -763,6 +790,10 @@ fn transition(
             ensure(past_grace(record, tick), WorldError::InvalidReference)?;
             Ok(ObligationOutcome::Harmed)
         }
+        ObligationCommand::Bind { .. } => {
+            ensure(past_grace(record, tick), WorldError::InvalidReference)?;
+            Ok(ObligationOutcome::Bound)
+        }
         ObligationCommand::Default { .. } => {
             let grace = record.terms.arrears.map_or(0, |terms| terms.grace_ticks);
             ensure(
@@ -1050,6 +1081,29 @@ impl World {
         &self.obligation_journal.levels
     }
 
+    /// The debt bond `person` is under: the latest bondage on record whose
+    /// debt is still open.
+    pub fn bond_of(&self, person: PersonId) -> Option<Bond> {
+        self.obligation_journal
+            .offences
+            .iter()
+            .rev()
+            .filter(|offence| offence.victim == AccountOwner::Person(person))
+            .find_map(|offence| {
+                let employer = offence.bound_to?;
+                let open = self
+                    .obligation_journal
+                    .obligations
+                    .iter()
+                    .any(|debt| debt.id == offence.obligation && !debt.status.closed());
+                open.then_some(Bond {
+                    obligation: offence.obligation,
+                    employer,
+                    since: offence.tick,
+                })
+            })
+    }
+
     /// Every taking without legal authority, in order.
     pub fn offences(&self) -> &[OffenceRecord] {
         &self.obligation_journal.offences
@@ -1059,7 +1113,20 @@ impl World {
     /// something. Its sequence continues the stored record.
     fn offence_of(&self, receipt: &ObligationReceipt) -> Result<Option<OffenceRecord>, WorldError> {
         let mut source = None;
+        let mut bound_to = None;
         let (offender, hand, taken, injury) = match (&receipt.input.command, &receipt.outcome) {
+            (
+                ObligationCommand::Bind {
+                    taker,
+                    hand,
+                    employer,
+                    ..
+                },
+                ObligationOutcome::Bound,
+            ) => {
+                bound_to = Some(*employer);
+                (*taker, *hand, Quantity::ZERO, None)
+            }
             (
                 ObligationCommand::Take {
                     taker, hand, from, ..
@@ -1119,6 +1186,7 @@ impl World {
             resource: terms.resource,
             taken,
             injury,
+            bound_to,
         }))
     }
 
@@ -1138,7 +1206,15 @@ impl World {
                 u64::try_from(index).ok().and_then(|n| n.checked_add(1)) == Some(offence.sequence)
                     && offence.receipt > last.0
                     && (last.1..=self.tick).contains(&offence.tick)
-                    && (offence.taken > Quantity::ZERO) != offence.injury.is_some(),
+                    && [
+                        offence.taken > Quantity::ZERO,
+                        offence.injury.is_some(),
+                        offence.bound_to.is_some(),
+                    ]
+                    .into_iter()
+                    .filter(|kind| *kind)
+                    .count()
+                        == 1,
                 invalid.clone(),
             )?;
             last = (offence.receipt, offence.tick);
@@ -1587,6 +1663,7 @@ impl World {
             | ObligationCommand::Garnish { obligation, .. }
             | ObligationCommand::Take { obligation, .. }
             | ObligationCommand::Harm { obligation, .. }
+            | ObligationCommand::Bind { obligation, .. }
             | ObligationCommand::Seize { obligation, .. }
             | ObligationCommand::Remit { obligation, .. }
             | ObligationCommand::Default { obligation, .. }
@@ -1634,7 +1711,8 @@ impl World {
                         authority_sequence = Some(self.current_authority_sequence());
                     }
                     ObligationCommand::Take { taker, hand, .. }
-                    | ObligationCommand::Harm { taker, hand, .. } => {
+                    | ObligationCommand::Harm { taker, hand, .. }
+                    | ObligationCommand::Bind { taker, hand, .. } => {
                         // No order and no authority: only that the taker is
                         // the creditor, and that its hand can act for it.
                         ensure(
@@ -1656,6 +1734,25 @@ impl World {
                                 _ => false,
                             };
                             ensure(kin, WorldError::InvalidBinding)?;
+                        }
+                        if let ObligationCommand::Bind { employer, .. } = &input.command {
+                            // A living person not yet bound, and an account
+                            // of an organization that can employ.
+                            let free = match owner_of(terms.debtor)? {
+                                AccountOwner::Person(victim) => {
+                                    victim != *hand
+                                        && self
+                                            .obligation_party_present(AccountOwner::Person(victim))
+                                        && self.bond_of(victim).is_none()
+                                }
+                                AccountOwner::Organization(_) => false,
+                            };
+                            let employs =
+                                self.economy.accounts.get(employer).is_some_and(|account| {
+                                    matches!(account.owner, AccountOwner::Organization(_))
+                                        && self.obligation_party_present(account.owner)
+                                });
+                            ensure(free && employs, WorldError::InvalidBinding)?;
                         }
                         if let ObligationCommand::Harm {
                             severity,
@@ -2079,6 +2176,7 @@ impl World {
                 | ObligationCommand::Garnish { obligation, .. }
                 | ObligationCommand::Take { obligation, .. }
                 | ObligationCommand::Harm { obligation, .. }
+                | ObligationCommand::Bind { obligation, .. }
                 | ObligationCommand::Seize { obligation, .. }
                 | ObligationCommand::Remit { obligation, .. }
                 | ObligationCommand::Default { obligation, .. }
@@ -2125,7 +2223,8 @@ impl World {
                                 })
                         }
                         ObligationCommand::Take { taker, .. }
-                        | ObligationCommand::Harm { taker, .. } => {
+                        | ObligationCommand::Harm { taker, .. }
+                        | ObligationCommand::Bind { taker, .. } => {
                             owner_then(terms.creditor)? == *taker
                         }
                         ObligationCommand::Pay { by, .. } => owner_then(terms.debtor)? == *by,

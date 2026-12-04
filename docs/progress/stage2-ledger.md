@@ -2329,3 +2329,45 @@ and `crates/fde-server`. Not yet reviewed or merged.
   the command line, the server and the replay UI have no way to ask for households;
   no shipped scenario turns them on.
 - **Verification:** `bash scripts/verify.sh` exit 0, 2951 passed, 0 failed, 17 ignored.
+
+## Arrears A5b — debt bondage (2026-12-04)
+
+- **Plan:** arrears plan, slice A5b; user decision of 2026-12-04 on bondage: "Bound to
+  an employer entry".
+- **RED (core):** `cargo test -p fde-core --test world_garnish` failed to compile: no
+  `ObligationCommand::Bind`, `ObligationOutcome::Bound`, `Bond`, `World::bond_of`,
+  `OffenceRecord.bound_to`.
+- **GREEN (core):** 23 passed (2 new). `Bind { taker, hand, obligation, employer }`:
+  the creditor's hand binds the living debtor of a late debt to an account owned by an
+  organization. Nothing moves. The bond is an offence on the record; it is in force
+  while its debt is open and ends when the debt closes (paid or written off). While
+  bound, a person cannot start travel (`Busy`) and is offered no work action paid by
+  any account other than the employer's (`InfeasibleAction`). Refused: a debt not yet
+  late, a taker who is not the creditor, a hand who cannot act, a person already bound,
+  a person's wallet or a missing account as employer.
+- **RED (runtime):** `cargo test -p fde-runtime --test regime_lending` failed to
+  compile (no `RecoveryKind::Bond`). The first green attempt failed on my test helper,
+  which validated the profile before the market was declared as an employer; the
+  helper now builds the regime in one piece.
+- **GREEN (runtime):** 22 passed (1 new); `regime_phase` 21 passed unchanged. Step
+  `bond { employer }` for private profiles, naming the account of a declared employer.
+  Each tick the bound are admitted to work before everyone else.
+- **Decision of mine, not the user's:** the wage is not redirected inside the work
+  settlement. The bound are paid as usual and a garnish step of the same profile takes
+  it; the "declared rate" is that step's share and protected balance.
+- **Measured (regional world, seed 1517, population 8, 40 ticks, market with 2
+  positions a period, private lender at 100% per period, bond 4 ticks late, no garnish
+  step):** 4 borrowers bound at tick 16. After that the bound did 30 work actions
+  against 13 when free, and everyone else 78 against 95. Loan debt at the end was
+  19.480 credits in both runs: without a garnish step the bond takes nothing.
+- **Changed files:** `crates/fde-core/src/world.rs`,
+  `crates/fde-core/src/world/{actions,movement,obligations}.rs`,
+  `crates/fde-core/tests/world_garnish.rs`, `crates/fde-runtime/src/lib.rs`,
+  `crates/fde-runtime/src/regime.rs`, `crates/fde-runtime/tests/regime_lending.rs`, the
+  plan.
+- **Known gaps:** the runtime test does not check the travel ban (core does); the bond
+  does not survive the debtor's other debts being the late ones (it follows one debt);
+  a bound person is not released by the court; the employer gains nothing beyond
+  filled positions; the collector cannot be bound; validation does not recheck the
+  work and travel gates against past receipts.
+- **Verification:** `bash scripts/verify.sh` exit 0, 2956 passed, 0 failed, 17 ignored.

@@ -1504,8 +1504,17 @@ impl Runtime {
         // A declared hiring queue asks the workers who waited longest first;
         // each part is still admitted in ascending id against the earlier
         // actors' actual writes.
+        // The bound are offered work before anyone else.
+        let (bonded, eligible): (Vec<_>, Vec<_>) = eligible
+            .into_iter()
+            .partition(|actor| candidate.world.bond_of(*actor).is_some());
+        let mut admitted = if bonded.is_empty() {
+            Vec::new()
+        } else {
+            candidate.world.admit_bound_actions(&bonded)?
+        };
         let (first, after) = regime::admission_order(&candidate, &eligible);
-        let mut admitted = candidate.world.admit_bound_actions(&first)?;
+        admitted.extend(candidate.world.admit_bound_actions(&first)?);
         if !after.is_empty() {
             admitted.extend(candidate.world.admit_bound_actions(&after)?);
         }
