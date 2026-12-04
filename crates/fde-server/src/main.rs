@@ -459,6 +459,7 @@ async fn run(args: Args) -> Result<(), BackendError> {
             u64::from(args.seed),
             LaboratoryOptions {
                 population: args.population,
+                household_size: 0,
             },
             args.laboratory_kind,
             &map,

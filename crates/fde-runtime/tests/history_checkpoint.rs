@@ -11,7 +11,16 @@ mod history_support;
 use history_support::rejoin;
 
 fn scenario(kind: LaboratoryKind) -> Scenario {
-    Scenario::laboratory_of_kind(kind, 1517, LaboratoryOptions { population: 8 }, None).unwrap()
+    Scenario::laboratory_of_kind(
+        kind,
+        1517,
+        LaboratoryOptions {
+            population: 8,
+            household_size: 0,
+        },
+        None,
+    )
+    .unwrap()
 }
 
 /// The regional world after `ticks` ticks of a plain run.

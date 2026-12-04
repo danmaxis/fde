@@ -436,7 +436,10 @@ async fn residence_app() -> (axum::Router, fde_server::LabHandle) {
     let scenario = Scenario::laboratory_of_kind(
         LaboratoryKind::Standard,
         42011,
-        LaboratoryOptions { population: 2 },
+        LaboratoryOptions {
+            population: 2,
+            household_size: 0,
+        },
         Some(space),
     )
     .unwrap();

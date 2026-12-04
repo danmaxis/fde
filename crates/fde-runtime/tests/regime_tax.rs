@@ -36,7 +36,10 @@ fn fixture() -> Fixture {
     let scenario = Scenario::laboratory_of_kind(
         LaboratoryKind::DailyLifeCirculationResolute,
         1517,
-        LaboratoryOptions { population: 8 },
+        LaboratoryOptions {
+            population: 8,
+            household_size: 0,
+        },
         None,
     )
     .unwrap();
@@ -531,7 +534,10 @@ fn an_unsound_tax_rule_is_refused_when_the_run_is_created() {
     let mut bare = Scenario::laboratory_of_kind(
         LaboratoryKind::DailyLifeRegional,
         1517,
-        LaboratoryOptions { population: 8 },
+        LaboratoryOptions {
+            population: 8,
+            household_size: 0,
+        },
         None,
     )
     .unwrap();
@@ -668,7 +674,10 @@ fn tax_measurement() {
         let mut scenario = Scenario::laboratory_of_kind(
             LaboratoryKind::DailyLifeCirculationResolute,
             1517,
-            LaboratoryOptions { population: 30 },
+            LaboratoryOptions {
+                population: 30,
+                household_size: 0,
+            },
             None,
         )
         .unwrap();

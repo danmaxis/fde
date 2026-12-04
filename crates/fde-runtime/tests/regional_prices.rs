@@ -36,7 +36,14 @@ struct Fixture {
 /// A market shelf with `food` units and a second market account at the same
 /// site to move stock to and from. Burn is 40 per four-tick period.
 fn fixture(food: i64) -> Fixture {
-    let lab = Scenario::laboratory_with_options(5, LaboratoryOptions { population: 2 }).unwrap();
+    let lab = Scenario::laboratory_with_options(
+        5,
+        LaboratoryOptions {
+            population: 2,
+            household_size: 0,
+        },
+    )
+    .unwrap();
     let mut catalogue = Catalogue::new(1);
     for (id, name) in [(CREDITS, "credits"), (FOOD, "food")] {
         let mut definition = ResourceDefinition::stock(id, name, name, name);

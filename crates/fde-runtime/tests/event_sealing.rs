@@ -11,7 +11,10 @@ fn scenario(retention: Option<Retention>) -> Scenario {
     let mut scenario = Scenario::laboratory_of_kind(
         LaboratoryKind::DailyLifeRegional,
         1517,
-        LaboratoryOptions { population: 8 },
+        LaboratoryOptions {
+            population: 8,
+            household_size: 0,
+        },
         None,
     )
     .unwrap();
@@ -204,7 +207,10 @@ fn sealing_measurement_240_ticks() {
         let mut scenario = Scenario::laboratory_of_kind(
             LaboratoryKind::DailyLifeRegional,
             1517,
-            LaboratoryOptions { population: 30 },
+            LaboratoryOptions {
+                population: 30,
+                household_size: 0,
+            },
             None,
         )
         .unwrap();

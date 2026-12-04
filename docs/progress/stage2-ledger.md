@@ -2303,3 +2303,29 @@ and `crates/fde-server`. Not yet reviewed or merged.
   not pass to kin when the debtor dies, flees or is exiled; relatives cannot be
   injured or held; a relative who is the collector is skipped.
 - **Verification:** `bash scripts/verify.sh` exit 0, 2949 passed, 0 failed, 17 ignored.
+
+## Arrears A5b — generated worlds assign households (2026-12-04)
+
+- **Plan:** arrears plan, slice A5b; user decision of 2026-12-04: households are
+  declared by the scenario and "generated worlds assign residents to households
+  deterministically from the seed".
+- **RED:** `cargo test -p fde-runtime --test households` failed to compile:
+  `LaboratoryOptions` has no field `household_size`.
+- **GREEN:** 2 passed. `LaboratoryOptions.household_size` (0 = none, the default; not
+  written when 0, and options saved before it existed still load). Every built-in
+  fixture goes through one rebuild path that declares the households: the seed decides
+  how many people the first household holds (`1 + seed % size`), the rest fill in id
+  order. A size of 1 or above the population is `InvalidScenario`. A reseed, a resize
+  and a change of kind keep the rule.
+- **Mechanical change:** 107 constructions of `LaboratoryOptions` across the workspace
+  gained `household_size: 0`. `Scenario::laboratory_with_options` and
+  `laboratory_with_space` now go through the rebuild path.
+- **Changed files:** `crates/fde-runtime/src/scenario.rs`,
+  `crates/fde-runtime/src/lib.rs`, `crates/fde-runtime/tests/households.rs` (new), and
+  the option literal in the test and source files of `fde-runtime`, `fde-cli`,
+  `fde-server`, `fde-host` and others.
+- **Known gaps:** the assignment is a partition in id order, not kinship drawn from
+  the seed: staff and residents share households, and neighbours by id are always kin;
+  the command line, the server and the replay UI have no way to ask for households;
+  no shipped scenario turns them on.
+- **Verification:** `bash scripts/verify.sh` exit 0, 2951 passed, 0 failed, 17 ignored.

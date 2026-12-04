@@ -8,8 +8,15 @@ fn relocation_is_audited_idempotent_and_replayed_without_geometry() {
     use fde_core::world::RelocationObservation;
     use fde_runtime::{Command, CommandPayload, CommandStatus};
     use fde_types::Tick;
-    let mut scenario =
-        Scenario::laboratory_with_space(42, LaboratoryOptions { population: 2 }, space()).unwrap();
+    let mut scenario = Scenario::laboratory_with_space(
+        42,
+        LaboratoryOptions {
+            population: 2,
+            household_size: 0,
+        },
+        space(),
+    )
+    .unwrap();
     scenario.config.actors.clear();
     let mut runtime = Runtime::new(scenario).unwrap();
     let command = Command::new(
@@ -58,7 +65,15 @@ fn relocation_with_the_wrong_tick_is_rejected_without_position_mutation() {
     use fde_runtime::{Command, CommandPayload, CommandStatus};
     use fde_types::Tick;
     let mut runtime = Runtime::new(
-        Scenario::laboratory_with_space(42, LaboratoryOptions { population: 2 }, space()).unwrap(),
+        Scenario::laboratory_with_space(
+            42,
+            LaboratoryOptions {
+                population: 2,
+                household_size: 0,
+            },
+            space(),
+        )
+        .unwrap(),
     )
     .unwrap();
     let command = Command::new(
@@ -99,8 +114,15 @@ fn travelling_runtime() -> Runtime {
     use fde_core::world::{RouteAvailability, RouteObservation};
     use fde_runtime::{Command, CommandPayload};
     use fde_types::Tick;
-    let mut scenario =
-        Scenario::laboratory_with_space(42, LaboratoryOptions { population: 2 }, space()).unwrap();
+    let mut scenario = Scenario::laboratory_with_space(
+        42,
+        LaboratoryOptions {
+            population: 2,
+            household_size: 0,
+        },
+        space(),
+    )
+    .unwrap();
     scenario.config.actors.clear();
     let mut runtime = Runtime::new(scenario).unwrap();
     let route = RouteObservation {
@@ -313,8 +335,15 @@ fn a_journey_advances_without_ui_and_arrives_once_with_a_causal_chain() {
     use fde_core::world::{RouteAvailability, RouteObservation};
     use fde_runtime::{Command, CommandPayload};
     use fde_types::Tick;
-    let mut scenario =
-        Scenario::laboratory_with_space(42, LaboratoryOptions { population: 2 }, space()).unwrap();
+    let mut scenario = Scenario::laboratory_with_space(
+        42,
+        LaboratoryOptions {
+            population: 2,
+            household_size: 0,
+        },
+        space(),
+    )
+    .unwrap();
     scenario.config.actors.clear();
     let mut runtime = Runtime::new(scenario).unwrap();
     let route = RouteObservation {
@@ -394,8 +423,15 @@ fn a_journey_advances_without_ui_and_arrives_once_with_a_causal_chain() {
 
 #[test]
 fn canonical_initial_positions_support_actions_save_and_seed_reset_without_tiles() {
-    let scenario =
-        Scenario::laboratory_with_space(42, LaboratoryOptions { population: 2 }, space()).unwrap();
+    let scenario = Scenario::laboratory_with_space(
+        42,
+        LaboratoryOptions {
+            population: 2,
+            household_size: 0,
+        },
+        space(),
+    )
+    .unwrap();
     for actor in [PersonId(1), PersonId(2)] {
         assert_eq!(
             scenario.world.current_position(actor),
@@ -438,8 +474,15 @@ fn canonical_initial_positions_support_actions_save_and_seed_reset_without_tiles
 fn partial_space_preserves_unknown_locations_and_invalid_references_fail() {
     let mut partial = space();
     partial.locations.remove(&PersonId(2));
-    let scenario =
-        Scenario::laboratory_with_space(42, LaboratoryOptions { population: 2 }, partial).unwrap();
+    let scenario = Scenario::laboratory_with_space(
+        42,
+        LaboratoryOptions {
+            population: 2,
+            household_size: 0,
+        },
+        partial,
+    )
+    .unwrap();
     assert_eq!(
         scenario.world.current_position(PersonId(2)),
         Some(CurrentPosition::Unknown)
@@ -447,11 +490,22 @@ fn partial_space_preserves_unknown_locations_and_invalid_references_fail() {
     let mut invalid = space();
     invalid.locations.insert(PersonId(3), LocationId(1));
     assert!(
-        Scenario::laboratory_with_space(42, LaboratoryOptions { population: 2 }, invalid).is_err()
+        Scenario::laboratory_with_space(
+            42,
+            LaboratoryOptions {
+                population: 2,
+                household_size: 0
+            },
+            invalid
+        )
+        .is_err()
     );
     let runtime = Runtime::spatial_laboratory(
         42,
-        LaboratoryOptions { population: 2 },
+        LaboratoryOptions {
+            population: 2,
+            household_size: 0,
+        },
         ExecutionLimits::default(),
     )
     .unwrap();
@@ -469,8 +523,15 @@ fn scenarios_with_a_journey_already_in_progress_are_rejected_up_front() {
     use fde_core::world::{RouteAvailability, RouteObservation};
     use fde_runtime::RuntimeError;
     use fde_types::Tick;
-    let mut laboratory =
-        Scenario::laboratory_with_space(42, LaboratoryOptions { population: 2 }, space()).unwrap();
+    let mut laboratory = Scenario::laboratory_with_space(
+        42,
+        LaboratoryOptions {
+            population: 2,
+            household_size: 0,
+        },
+        space(),
+    )
+    .unwrap();
     laboratory.config.actors.clear();
     laboratory
         .world

@@ -9,7 +9,16 @@ use serde_json::Value;
 const FOOD: ResourceId = ResourceId(2);
 
 fn scenario(kind: LaboratoryKind, population: usize) -> Scenario {
-    Scenario::laboratory_of_kind(kind, 1517, LaboratoryOptions { population }, None).unwrap()
+    Scenario::laboratory_of_kind(
+        kind,
+        1517,
+        LaboratoryOptions {
+            population,
+            household_size: 0,
+        },
+        None,
+    )
+    .unwrap()
 }
 
 fn q(scaled: i64) -> Quantity {

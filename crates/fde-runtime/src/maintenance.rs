@@ -277,9 +277,14 @@ mod tests {
     /// `run_job` propagates them and the whole candidate tick is discarded.
     #[test]
     fn only_known_domain_refusals_become_blocked_jobs() {
-        let scenario =
-            crate::Scenario::laboratory_with_options(1, crate::LaboratoryOptions { population: 1 })
-                .unwrap();
+        let scenario = crate::Scenario::laboratory_with_options(
+            1,
+            crate::LaboratoryOptions {
+                population: 1,
+                household_size: 0,
+            },
+        )
+        .unwrap();
         let world = scenario.world;
         let schedule = MaintenanceSchedule {
             id: "overhaul".into(),

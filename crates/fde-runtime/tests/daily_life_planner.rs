@@ -15,7 +15,16 @@ const FOOD: ResourceId = ResourceId(2);
 const MARKET_ORG: OrganizationId = OrganizationId(2);
 
 fn scenario(kind: LaboratoryKind, population: usize) -> Scenario {
-    Scenario::laboratory_of_kind(kind, 1517, LaboratoryOptions { population }, None).unwrap()
+    Scenario::laboratory_of_kind(
+        kind,
+        1517,
+        LaboratoryOptions {
+            population,
+            household_size: 0,
+        },
+        None,
+    )
+    .unwrap()
 }
 
 fn of_kind<'a>(runtime: &'a Runtime, kind: &str) -> Vec<&'a CausalEvent> {
@@ -183,7 +192,10 @@ fn resets_keep_the_planner_variant() {
     let fresh = Scenario::laboratory_of_kind(
         LaboratoryKind::DailyLifePlanner,
         99,
-        LaboratoryOptions { population: 12 },
+        LaboratoryOptions {
+            population: 12,
+            household_size: 0,
+        },
         runtime.scenario().laboratory_space.clone(),
     )
     .unwrap();

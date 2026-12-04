@@ -19,8 +19,14 @@ fn q(n: i64) -> Quantity {
 /// Person 1 buys 1_000 food for `wage` credits from the cooperative shop
 /// every two ticks, created at tick 0.
 fn supply(wage: i64) -> (Scenario, AccountId, AccountId, ContractId) {
-    let mut scenario =
-        Scenario::laboratory_with_options(11, LaboratoryOptions { population: 2 }).unwrap();
+    let mut scenario = Scenario::laboratory_with_options(
+        11,
+        LaboratoryOptions {
+            population: 2,
+            household_size: 0,
+        },
+    )
+    .unwrap();
     scenario.config.actors.clear();
     let shop = scenario.accounts[0];
     let customer = scenario.accounts[1];

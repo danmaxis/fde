@@ -14,9 +14,15 @@ fn admission_batch_preserves_the_measured_pre_refactor_twelve_tick_hash() {
 
 #[test]
 fn a_busy_later_actor_rolls_back_earlier_staged_admissions() {
-    let mut world = Scenario::laboratory_with_options(42, LaboratoryOptions { population: 3 })
-        .unwrap()
-        .world;
+    let mut world = Scenario::laboratory_with_options(
+        42,
+        LaboratoryOptions {
+            population: 3,
+            household_size: 0,
+        },
+    )
+    .unwrap()
+    .world;
     let action = world
         .evaluate_bound_actions(PersonId(2))
         .unwrap()
@@ -34,9 +40,15 @@ fn a_busy_later_actor_rolls_back_earlier_staged_admissions() {
 
 #[test]
 fn reconstructed_settlement_index_preserves_busy_behavior_and_wire_state() {
-    let mut world = Scenario::laboratory_with_options(42, LaboratoryOptions { population: 1 })
-        .unwrap()
-        .world;
+    let mut world = Scenario::laboratory_with_options(
+        42,
+        LaboratoryOptions {
+            population: 1,
+            household_size: 0,
+        },
+    )
+    .unwrap()
+    .world;
     world.start_action(PersonId(1), 4).unwrap();
     let encoded = serde_json::to_string(&world).unwrap();
     assert!(!encoded.contains("last_action_settlement"));
@@ -55,8 +67,14 @@ fn reconstructed_settlement_index_preserves_busy_behavior_and_wire_state() {
 
 #[test]
 fn composed_admissions_preserve_sequential_choices_and_full_world_state() {
-    let scenario =
-        Scenario::laboratory_with_options(42, LaboratoryOptions { population: 3 }).unwrap();
+    let scenario = Scenario::laboratory_with_options(
+        42,
+        LaboratoryOptions {
+            population: 3,
+            household_size: 0,
+        },
+    )
+    .unwrap();
     let mut sequential = scenario.world.clone();
     let mut expected = Vec::new();
     for &actor in &scenario.config.actors {

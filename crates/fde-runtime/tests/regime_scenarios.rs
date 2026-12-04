@@ -9,7 +9,16 @@ const CREDITS: ResourceId = ResourceId(1);
 const COURT: OrganizationId = OrganizationId(3);
 
 fn build(kind: LaboratoryKind, population: usize) -> Scenario {
-    Scenario::laboratory_of_kind(kind, 1517, LaboratoryOptions { population }, None).unwrap()
+    Scenario::laboratory_of_kind(
+        kind,
+        1517,
+        LaboratoryOptions {
+            population,
+            household_size: 0,
+        },
+        None,
+    )
+    .unwrap()
 }
 
 fn names(measures: &[Measure]) -> Vec<&'static str> {

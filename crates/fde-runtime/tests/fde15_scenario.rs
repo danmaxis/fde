@@ -52,6 +52,7 @@ fn runtime() -> Runtime {
             SEED,
             LaboratoryOptions {
                 population: POPULATION,
+                household_size: 0,
             },
         )
         .expect("the integrated scenario is valid"),
@@ -656,7 +657,14 @@ fn the_scenario_declares_three_factions_and_assigns_the_cast_by_stable_id() {
 fn scarcity_supplies_are_absolute_and_do_not_scale_with_population() {
     for population in [5usize, POPULATION, 12] {
         let runtime = Runtime::new(
-            Scenario::fde15_laboratory(SEED, LaboratoryOptions { population }).unwrap(),
+            Scenario::fde15_laboratory(
+                SEED,
+                LaboratoryOptions {
+                    population,
+                    household_size: 0,
+                },
+            )
+            .unwrap(),
         )
         .unwrap();
         let cast = fde15_cast(&runtime);
@@ -687,7 +695,13 @@ fn scarcity_supplies_are_absolute_and_do_not_scale_with_population() {
 #[test]
 fn an_integrated_scenario_that_cannot_hold_the_cast_is_rejected() {
     for population in [1usize, 4] {
-        let scenario = Scenario::fde15_laboratory(SEED, LaboratoryOptions { population });
+        let scenario = Scenario::fde15_laboratory(
+            SEED,
+            LaboratoryOptions {
+                population,
+                household_size: 0,
+            },
+        );
         assert_eq!(
             scenario.err(),
             Some(RuntimeError::InvalidScenario),
@@ -737,6 +751,7 @@ fn an_integrated_scenario_reset_rebuilds_the_same_kind_and_continues_equally() {
             SEED + 1,
             LaboratoryOptions {
                 population: POPULATION,
+                household_size: 0,
             },
         )
         .unwrap(),

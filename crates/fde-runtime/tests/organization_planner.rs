@@ -77,7 +77,14 @@ struct Fixture {
 /// Farm (org 4) holds food at site 1; the market (org 3) sells at site 2 and
 /// keeps a credits escrow at the farm's site plus a pantry at its own site.
 fn fixture(setup: Setup) -> Fixture {
-    let lab = Scenario::laboratory_with_options(5, LaboratoryOptions { population: 2 }).unwrap();
+    let lab = Scenario::laboratory_with_options(
+        5,
+        LaboratoryOptions {
+            population: 2,
+            household_size: 0,
+        },
+    )
+    .unwrap();
     let mut catalogue = Catalogue::new(1);
     for (id, name) in [(CREDITS, "credits"), (FOOD, "food")] {
         let mut definition = ResourceDefinition::stock(id, name, name, name);

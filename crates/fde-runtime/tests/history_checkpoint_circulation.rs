@@ -14,9 +14,16 @@ const TICKS: u32 = 96;
 const THROUGH: u64 = 60;
 
 fn world_after(kind: LaboratoryKind, ticks: u32) -> World {
-    let scenario =
-        Scenario::laboratory_of_kind(kind, 1517, LaboratoryOptions { population: 12 }, None)
-            .unwrap();
+    let scenario = Scenario::laboratory_of_kind(
+        kind,
+        1517,
+        LaboratoryOptions {
+            population: 12,
+            household_size: 0,
+        },
+        None,
+    )
+    .unwrap();
     let mut runtime = Runtime::new(scenario).unwrap();
     runtime.step_n(ticks).unwrap();
     runtime.world().clone()

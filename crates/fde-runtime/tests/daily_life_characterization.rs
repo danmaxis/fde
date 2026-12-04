@@ -116,7 +116,10 @@ fn characterize(kind: LaboratoryKind) {
     let scenario = Scenario::laboratory_of_kind(
         kind,
         1517,
-        LaboratoryOptions { population: 30 },
+        LaboratoryOptions {
+            population: 30,
+            household_size: 0,
+        },
         Some(space),
     )
     .unwrap();

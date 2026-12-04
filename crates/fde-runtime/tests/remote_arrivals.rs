@@ -65,7 +65,14 @@ fn input(id: &str, at: u64, command: ContractCommand) -> ContractInput {
 /// duration 3: dispatch is due at tick 4 and arrival at tick 7). A kitchen
 /// recipe lets a production schedule share the arrival tick.
 fn fixture(contracts: usize) -> Fixture {
-    let lab = Scenario::laboratory_with_options(5, LaboratoryOptions { population: 2 }).unwrap();
+    let lab = Scenario::laboratory_with_options(
+        5,
+        LaboratoryOptions {
+            population: 2,
+            household_size: 0,
+        },
+    )
+    .unwrap();
     let mut catalogue = Catalogue::new(1);
     for (id, name) in [(CREDITS, "credits"), (FOOD, "food")] {
         let mut definition = ResourceDefinition::stock(id, name, name, name);

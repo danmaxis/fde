@@ -9,7 +9,10 @@ use fde_runtime::{
 const SEED: u64 = 42;
 
 fn options(population: usize) -> LaboratoryOptions {
-    LaboratoryOptions { population }
+    LaboratoryOptions {
+        population,
+        household_size: 0,
+    }
 }
 
 fn bound(scenario: &Scenario) -> usize {

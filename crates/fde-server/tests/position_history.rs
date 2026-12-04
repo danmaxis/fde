@@ -38,6 +38,7 @@ fn daily_life_backend() -> RuntimeBackend {
         SEED,
         LaboratoryOptions {
             population: POPULATION,
+            household_size: 0,
         },
         LaboratoryKind::DailyLife,
         &map,
@@ -356,7 +357,10 @@ async fn observable_app() -> (axum::Router, fde_server::LabHandle) {
     let map = LabWorld::generate_fde15(42011, 30).unwrap();
     let scenario = RuntimeBackend::scenario_for_kind(
         42011,
-        LaboratoryOptions { population: 30 },
+        LaboratoryOptions {
+            population: 30,
+            household_size: 0,
+        },
         LaboratoryKind::Fde15,
         &map,
     )

@@ -37,7 +37,14 @@ struct Fixture {
 /// person 1 at location 2; person 1 also holds the escrow account at the
 /// origin. People, institutions and rules come from the two-person laboratory.
 fn fixture() -> Fixture {
-    let lab = Scenario::laboratory_with_options(5, LaboratoryOptions { population: 2 }).unwrap();
+    let lab = Scenario::laboratory_with_options(
+        5,
+        LaboratoryOptions {
+            population: 2,
+            household_size: 0,
+        },
+    )
+    .unwrap();
     let mut catalogue = Catalogue::new(1);
     for (id, name) in [(CREDITS, "credits"), (FOOD, "food")] {
         let mut definition = ResourceDefinition::stock(id, name, name, name);

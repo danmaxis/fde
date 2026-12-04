@@ -23,8 +23,14 @@ fn q(n: i64) -> Quantity {
 }
 
 fn scenario() -> (Scenario, ContractId) {
-    let mut scenario =
-        Scenario::laboratory_with_options(11, LaboratoryOptions { population: 2 }).unwrap();
+    let mut scenario = Scenario::laboratory_with_options(
+        11,
+        LaboratoryOptions {
+            population: 2,
+            household_size: 0,
+        },
+    )
+    .unwrap();
     scenario.config.actors.clear();
     let receipt = scenario
         .world

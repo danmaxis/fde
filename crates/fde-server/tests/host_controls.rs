@@ -356,7 +356,14 @@ impl Client {
     async fn fde15(population: usize) -> Self {
         Self::new(
             RuntimeBackend::new(
-                Scenario::fde15_laboratory(SEED, LaboratoryOptions { population }).unwrap(),
+                Scenario::fde15_laboratory(
+                    SEED,
+                    LaboratoryOptions {
+                        population,
+                        household_size: 0,
+                    },
+                )
+                .unwrap(),
             )
             .unwrap(),
         )
@@ -368,7 +375,10 @@ impl Client {
         let map = LabWorld::generate_fde15(SEED, population).unwrap();
         let scenario = RuntimeBackend::scenario_for_kind(
             SEED,
-            LaboratoryOptions { population },
+            LaboratoryOptions {
+                population,
+                household_size: 0,
+            },
             LaboratoryKind::Fde15,
             &map,
         )
@@ -968,7 +978,10 @@ async fn served_spatial_fde15_dispatch_moves_conserved_power_and_payment_after_d
     let map = LabWorld::generate_fde15(SEED, 8).unwrap();
     let scenario = RuntimeBackend::scenario_for_kind(
         SEED,
-        LaboratoryOptions { population: 8 },
+        LaboratoryOptions {
+            population: 8,
+            household_size: 0,
+        },
         LaboratoryKind::Fde15,
         &map,
     )
@@ -1124,7 +1137,14 @@ async fn startup_scenario_id_names_the_real_laboratory_kind() {
     assert_eq!(standard.snapshot["scenario"]["id"], "laboratory");
     let fuel = Client::new(
         RuntimeBackend::new(
-            Scenario::fuel_shortage_laboratory(SEED, LaboratoryOptions { population: 6 }).unwrap(),
+            Scenario::fuel_shortage_laboratory(
+                SEED,
+                LaboratoryOptions {
+                    population: 6,
+                    household_size: 0,
+                },
+            )
+            .unwrap(),
         )
         .unwrap(),
     )
@@ -1133,8 +1153,15 @@ async fn startup_scenario_id_names_the_real_laboratory_kind() {
     let map = LabWorld::generate(SEED, 6).unwrap();
     let spatial = Client::new(
         RuntimeBackend::new(
-            RuntimeBackend::scenario_for_map(SEED, LaboratoryOptions { population: 6 }, &map)
-                .unwrap(),
+            RuntimeBackend::scenario_for_map(
+                SEED,
+                LaboratoryOptions {
+                    population: 6,
+                    household_size: 0,
+                },
+                &map,
+            )
+            .unwrap(),
         )
         .unwrap(),
     )
@@ -1186,7 +1213,10 @@ async fn reset_with_kind_rebuilds_that_fixture_and_rotates_identity() {
         RuntimeBackend::new(
             Scenario::laboratory_with_space(
                 7,
-                LaboratoryOptions { population: 9 },
+                LaboratoryOptions {
+                    population: 9,
+                    household_size: 0,
+                },
                 RuntimeBackend::space_for_map(&fresh_map),
             )
             .unwrap(),
@@ -1252,8 +1282,15 @@ async fn a_spatial_laboratory_switches_to_the_scarcity_fixture_in_the_same_space
     let map = LabWorld::generate(SEED, 6).unwrap();
     let mut client = Client::new(
         RuntimeBackend::new(
-            RuntimeBackend::scenario_for_map(SEED, LaboratoryOptions { population: 6 }, &map)
-                .unwrap(),
+            RuntimeBackend::scenario_for_map(
+                SEED,
+                LaboratoryOptions {
+                    population: 6,
+                    household_size: 0,
+                },
+                &map,
+            )
+            .unwrap(),
         )
         .unwrap()
         .with_lab_world(map)
@@ -1326,8 +1363,15 @@ async fn invalid_kind_resets_are_typed_rejections_without_mutation() {
     let map = LabWorld::generate(SEED, 8).unwrap();
     let mut spatial = Client::new(
         RuntimeBackend::new(
-            RuntimeBackend::scenario_for_map(SEED, LaboratoryOptions { population: 8 }, &map)
-                .unwrap(),
+            RuntimeBackend::scenario_for_map(
+                SEED,
+                LaboratoryOptions {
+                    population: 8,
+                    household_size: 0,
+                },
+                &map,
+            )
+            .unwrap(),
         )
         .unwrap()
         .with_lab_world(map)
@@ -1363,7 +1407,10 @@ async fn invalid_kind_resets_are_typed_rejections_without_mutation() {
         RuntimeBackend::new(
             Scenario::laboratory_with_space(
                 SEED,
-                LaboratoryOptions { population: 1 },
+                LaboratoryOptions {
+                    population: 1,
+                    household_size: 0,
+                },
                 RuntimeBackend::space_for_map(&tiled),
             )
             .unwrap(),

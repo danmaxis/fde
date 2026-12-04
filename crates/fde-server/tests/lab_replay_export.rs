@@ -46,6 +46,7 @@ fn daily_life_app() -> axum::Router {
         SEED,
         LaboratoryOptions {
             population: POPULATION,
+            household_size: 0,
         },
         LaboratoryKind::DailyLife,
         &map,

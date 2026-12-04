@@ -681,6 +681,7 @@ fn execute(options: Options) -> Result<(), CliError> {
         Source::Run(seed) => {
             let laboratory = LaboratoryOptions {
                 population: options.population,
+                household_size: 0,
             };
             let seed = u64::from(seed);
             let mut scenario = if options.kind != LaboratoryKind::Standard {

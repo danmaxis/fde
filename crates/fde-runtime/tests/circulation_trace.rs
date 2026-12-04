@@ -75,7 +75,10 @@ fn a_repaid_wage_debt_is_not_counted_as_cash_paid_work() {
     let mut scenario = Scenario::laboratory_of_kind(
         LaboratoryKind::DailyLifeRegional,
         1517,
-        LaboratoryOptions { population: 8 },
+        LaboratoryOptions {
+            population: 8,
+            household_size: 0,
+        },
         None,
     )
     .unwrap();
@@ -210,9 +213,16 @@ fn circulation_trace() {
         Ok("flexible") => LaboratoryKind::DailyLifeCirculationFlexible,
         _ => LaboratoryKind::DailyLifeCirculationResolute,
     };
-    let mut scenario =
-        Scenario::laboratory_of_kind(kind, seed, LaboratoryOptions { population: 30 }, None)
-            .unwrap();
+    let mut scenario = Scenario::laboratory_of_kind(
+        kind,
+        seed,
+        LaboratoryOptions {
+            population: 30,
+            household_size: 0,
+        },
+        None,
+    )
+    .unwrap();
     scenario.config.retention = Some(Retention {
         seal_every_ticks: 8,
         keep_ticks: 16,
@@ -443,9 +453,16 @@ fn acceptance_run(
         Table::Flexible => LaboratoryKind::DailyLifeCirculationFlexible,
         Table::Resolute | Table::NoRegime => LaboratoryKind::DailyLifeCirculationResolute,
     };
-    let mut scenario =
-        Scenario::laboratory_of_kind(kind, seed, LaboratoryOptions { population: 30 }, None)
-            .unwrap();
+    let mut scenario = Scenario::laboratory_of_kind(
+        kind,
+        seed,
+        LaboratoryOptions {
+            population: 30,
+            household_size: 0,
+        },
+        None,
+    )
+    .unwrap();
     scenario.config.retention = Some(Retention {
         seal_every_ticks: 8,
         keep_ticks: 16,

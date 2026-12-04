@@ -12,7 +12,10 @@ fn runtime() -> Runtime {
     let mut scenario = Scenario::laboratory_of_kind(
         LaboratoryKind::DailyLifeRegional,
         1517,
-        LaboratoryOptions { population: 8 },
+        LaboratoryOptions {
+            population: 8,
+            household_size: 0,
+        },
         None,
     )
     .unwrap();
@@ -318,8 +321,16 @@ fn the_listed_bounds_are_reachable() {
 
 fn circulation(kind: LaboratoryKind) -> Runtime {
     Runtime::new(
-        Scenario::laboratory_of_kind(kind, 1517, LaboratoryOptions { population: 8 }, None)
-            .unwrap(),
+        Scenario::laboratory_of_kind(
+            kind,
+            1517,
+            LaboratoryOptions {
+                population: 8,
+                household_size: 0,
+            },
+            None,
+        )
+        .unwrap(),
     )
     .unwrap()
 }

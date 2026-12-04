@@ -16,8 +16,16 @@ fn scenario(kind: LaboratoryKind, retention: Retention) -> Scenario {
 }
 
 fn scenario_of(kind: LaboratoryKind, retention: Retention, population: usize) -> Scenario {
-    let mut scenario =
-        Scenario::laboratory_of_kind(kind, 1517, LaboratoryOptions { population }, None).unwrap();
+    let mut scenario = Scenario::laboratory_of_kind(
+        kind,
+        1517,
+        LaboratoryOptions {
+            population,
+            household_size: 0,
+        },
+        None,
+    )
+    .unwrap();
     scenario.config.retention = Some(retention);
     scenario
 }
@@ -318,9 +326,16 @@ fn folding_measurement() {
         if only_folding && !fold_world {
             continue;
         }
-        let mut scenario =
-            Scenario::laboratory_of_kind(kind, 1517, LaboratoryOptions { population: 30 }, None)
-                .unwrap();
+        let mut scenario = Scenario::laboratory_of_kind(
+            kind,
+            1517,
+            LaboratoryOptions {
+                population: 30,
+                household_size: 0,
+            },
+            None,
+        )
+        .unwrap();
         scenario.config.retention = Some(window(8, 16, fold_world));
         let mut runtime = Runtime::new(scenario).unwrap();
         let start = std::time::Instant::now();

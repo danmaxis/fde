@@ -38,7 +38,10 @@ fn fixture() -> Fixture {
     let scenario = Scenario::laboratory_of_kind(
         LaboratoryKind::DailyLifeRegional,
         1517,
-        LaboratoryOptions { population: 8 },
+        LaboratoryOptions {
+            population: 8,
+            household_size: 0,
+        },
         None,
     )
     .unwrap();

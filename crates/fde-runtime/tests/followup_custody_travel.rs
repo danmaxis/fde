@@ -28,7 +28,10 @@ const FROM: LocationId = LocationId(1);
 fn scenario() -> (Scenario, u64) {
     let mut scenario = Scenario::laboratory_with_space(
         42,
-        LaboratoryOptions { population: 2 },
+        LaboratoryOptions {
+            population: 2,
+            household_size: 0,
+        },
         LaboratorySpace {
             source: "generated.v1".into(),
             market: Some(FROM),

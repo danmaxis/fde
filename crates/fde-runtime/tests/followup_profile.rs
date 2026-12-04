@@ -15,8 +15,14 @@ const DUE: u64 = 5;
 /// as its own core call (clone, validate, diff), so that tick's justice work is
 /// far larger than any idle tick's scheduled work.
 fn runtime(profiling: bool) -> Runtime {
-    let scenario =
-        Scenario::laboratory_with_options(5, LaboratoryOptions { population: 3 }).unwrap();
+    let scenario = Scenario::laboratory_with_options(
+        5,
+        LaboratoryOptions {
+            population: 3,
+            household_size: 0,
+        },
+    )
+    .unwrap();
     let mut runtime = Runtime::new(scenario).unwrap();
     runtime.set_profiler_enabled(profiling);
     for item in 0..ITEMS {

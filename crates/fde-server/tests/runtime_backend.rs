@@ -81,8 +81,14 @@ async fn population_reset_is_atomic_and_rotates_instance_identity() {
 #[test]
 fn backend_host_limits_block_resizing_without_changing_the_snapshot() {
     use fde_runtime::{ExecutionLimits, LaboratoryOptions};
-    let scenario =
-        Scenario::laboratory_with_options(42, LaboratoryOptions { population: 1 }).unwrap();
+    let scenario = Scenario::laboratory_with_options(
+        42,
+        LaboratoryOptions {
+            population: 1,
+            household_size: 0,
+        },
+    )
+    .unwrap();
     let mut backend = RuntimeBackend::new_with_limits(
         scenario,
         ExecutionLimits {
@@ -110,8 +116,14 @@ fn backend_host_limits_block_resizing_without_changing_the_snapshot() {
 #[test]
 fn backend_seed_reset_respects_an_explicit_automated_actor_subset() {
     use fde_runtime::{ExecutionLimits, LaboratoryOptions};
-    let mut scenario =
-        Scenario::laboratory_with_options(42, LaboratoryOptions { population: 3 }).unwrap();
+    let mut scenario = Scenario::laboratory_with_options(
+        42,
+        LaboratoryOptions {
+            population: 3,
+            household_size: 0,
+        },
+    )
+    .unwrap();
     scenario.config.actors.truncate(1);
     let mut backend = RuntimeBackend::new_with_limits(
         scenario,
@@ -202,8 +214,14 @@ fn server_help_usage_lists_every_accepted_option_and_current_scheduling() {
 #[test]
 fn laboratory_geometry_is_an_optional_addon_and_tracks_resets() {
     use fde_runtime::LaboratoryOptions;
-    let scenario =
-        Scenario::laboratory_with_options(42, LaboratoryOptions { population: 1 }).unwrap();
+    let scenario = Scenario::laboratory_with_options(
+        42,
+        LaboratoryOptions {
+            population: 1,
+            household_size: 0,
+        },
+    )
+    .unwrap();
     let expected = Runtime::new(scenario.clone()).unwrap();
     let mut backend = RuntimeBackend::new(scenario).unwrap();
     let snapshot = backend.snapshot().unwrap();
@@ -230,8 +248,14 @@ fn laboratory_geometry_is_an_optional_addon_and_tracks_resets() {
 fn imported_geometry_preserves_authored_data_across_seed_reset() {
     use fde_environment::laboratory::LabWorld;
     use fde_runtime::LaboratoryOptions;
-    let scenario =
-        Scenario::laboratory_with_options(42, LaboratoryOptions { population: 1 }).unwrap();
+    let scenario = Scenario::laboratory_with_options(
+        42,
+        LaboratoryOptions {
+            population: 1,
+            household_size: 0,
+        },
+    )
+    .unwrap();
     let map =
         LabWorld::from_tiled_json(include_str!("../../../scenarios/laboratory/tiled-demo.tmj"))
             .unwrap();
@@ -265,7 +289,10 @@ fn connected_fde15_backend_keeps_places_facilities_and_identities_across_resets(
     let map = LabWorld::generate_fde15(1517, 8).unwrap();
     let scenario = RuntimeBackend::scenario_for_kind(
         1517,
-        LaboratoryOptions { population: 8 },
+        LaboratoryOptions {
+            population: 8,
+            household_size: 0,
+        },
         LaboratoryKind::Fde15,
         &map,
     )
@@ -349,7 +376,14 @@ fn connected_fde15_backend_keeps_places_facilities_and_identities_across_resets(
 fn switching_a_logical_laboratory_to_fde15_derives_the_connected_space() {
     use fde_runtime::{LaboratoryKind, LaboratoryOptions};
     let mut backend = RuntimeBackend::new(
-        Scenario::laboratory_with_options(5, LaboratoryOptions { population: 5 }).unwrap(),
+        Scenario::laboratory_with_options(
+            5,
+            LaboratoryOptions {
+                population: 5,
+                household_size: 0,
+            },
+        )
+        .unwrap(),
     )
     .unwrap();
     backend
@@ -386,7 +420,10 @@ fn a_foreign_connected_map_is_refused_without_mutating_the_backend() {
     let map = LabWorld::generate_fde15(1517, 8).unwrap();
     let scenario = RuntimeBackend::scenario_for_kind(
         1517,
-        LaboratoryOptions { population: 8 },
+        LaboratoryOptions {
+            population: 8,
+            household_size: 0,
+        },
         LaboratoryKind::Fde15,
         &map,
     )
@@ -403,7 +440,10 @@ fn a_foreign_connected_map_is_refused_without_mutating_the_backend() {
     assert_eq!(
         RuntimeBackend::scenario_for_kind(
             1517,
-            LaboratoryOptions { population: 8 },
+            LaboratoryOptions {
+                population: 8,
+                household_size: 0
+            },
             LaboratoryKind::Fde15,
             &foreign
         )
@@ -416,7 +456,10 @@ fn a_foreign_connected_map_is_refused_without_mutating_the_backend() {
         RuntimeBackend::new(
             RuntimeBackend::scenario_for_kind(
                 1517,
-                LaboratoryOptions { population: 8 },
+                LaboratoryOptions {
+                    population: 8,
+                    household_size: 0
+                },
                 LaboratoryKind::Fde15,
                 &map
             )

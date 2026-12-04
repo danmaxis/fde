@@ -42,7 +42,14 @@ fn eligibility(person: PersonId) -> Eligibility {
 /// the office has two seats, held by persons 1 and 3. Person 2 is an eligible
 /// member without a seat, so a temporary holder can be appointed.
 fn fixture(co_holder: bool) -> Scenario {
-    let lab = Scenario::laboratory_with_options(5, LaboratoryOptions { population: 3 }).unwrap();
+    let lab = Scenario::laboratory_with_options(
+        5,
+        LaboratoryOptions {
+            population: 3,
+            household_size: 0,
+        },
+    )
+    .unwrap();
     let mut people = lab.world.people().clone();
     let mut court = Organization::new(
         COURT,

@@ -54,7 +54,14 @@ fn template(duration: u32) -> OperationTemplate {
 /// One guard organization (persons 1 and 3) with an account holding 10 fuel
 /// (two patrols), one vehicle and the competency to run patrols.
 fn fixture() -> (Scenario, AccountId) {
-    let lab = Scenario::laboratory_with_options(5, LaboratoryOptions { population: 3 }).unwrap();
+    let lab = Scenario::laboratory_with_options(
+        5,
+        LaboratoryOptions {
+            population: 3,
+            household_size: 0,
+        },
+    )
+    .unwrap();
     let mut people = lab.world.people().clone();
     let mut guard = Organization::new(
         GUARD,
@@ -571,7 +578,10 @@ const FROM: LocationId = LocationId(1);
 fn spatial() -> Runtime {
     let mut scenario = Scenario::laboratory_with_space(
         42,
-        LaboratoryOptions { population: 2 },
+        LaboratoryOptions {
+            population: 2,
+            household_size: 0,
+        },
         LaboratorySpace {
             source: "generated.v1".into(),
             market: Some(FROM),

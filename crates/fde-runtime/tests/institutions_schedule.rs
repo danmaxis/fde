@@ -207,7 +207,14 @@ fn fixture_mode(capacity: u64, policy_minimum: u64, mode: LifecycleMode) -> Fx {
             })
             .unwrap();
     }
-    let lab = Scenario::laboratory_with_options(5, LaboratoryOptions { population: 3 }).unwrap();
+    let lab = Scenario::laboratory_with_options(
+        5,
+        LaboratoryOptions {
+            population: 3,
+            household_size: 0,
+        },
+    )
+    .unwrap();
     let mut config = lab.config.clone();
     config.actors.clear();
     Fx {
@@ -774,7 +781,10 @@ const FROM: LocationId = LocationId(1);
 fn step_eight_institutions_run_after_journeys_and_after_justice() {
     let mut scenario = Scenario::laboratory_with_space(
         42,
-        LaboratoryOptions { population: 2 },
+        LaboratoryOptions {
+            population: 2,
+            household_size: 0,
+        },
         LaboratorySpace {
             source: "generated.v1".into(),
             market: Some(FROM),

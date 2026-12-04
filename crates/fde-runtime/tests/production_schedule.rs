@@ -24,8 +24,14 @@ fn q(n: i64) -> Quantity {
 /// (5_000) and scale with the planned quantity, so a 1_000 batch consumes
 /// `input_per_batch` credits.
 fn kitchen(input_per_batch: i64) -> (Scenario, AccountId, RecipeId) {
-    let mut scenario =
-        Scenario::laboratory_with_options(7, LaboratoryOptions { population: 2 }).unwrap();
+    let mut scenario = Scenario::laboratory_with_options(
+        7,
+        LaboratoryOptions {
+            population: 2,
+            household_size: 0,
+        },
+    )
+    .unwrap();
     scenario.config.actors.clear();
     let shop = scenario.accounts[0];
     let receipt = scenario

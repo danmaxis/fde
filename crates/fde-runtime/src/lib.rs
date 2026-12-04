@@ -1038,8 +1038,19 @@ impl Runtime {
         } else {
             // Event retention is a host setting, not part of a kind: it
             // survives the swap as it survives a reseed or a resize.
-            let mut scenario =
-                Scenario::laboratory_of_kind(kind, seed, LaboratoryOptions { population }, space)?;
+            let mut scenario = Scenario::laboratory_of_kind(
+                kind,
+                seed,
+                LaboratoryOptions {
+                    population,
+                    // The household rule belongs to the host, not the kind.
+                    household_size: self
+                        .original
+                        .laboratory_options
+                        .map_or(0, |options| options.household_size),
+                },
+                space,
+            )?;
             scenario.config.retention = self.original.config.retention;
             scenario
         };
@@ -3111,9 +3122,16 @@ mod seal_tests {
     }
 
     fn folding(kind: LaboratoryKind) -> Runtime {
-        let mut scenario =
-            Scenario::laboratory_of_kind(kind, 7, LaboratoryOptions { population: 6 }, None)
-                .unwrap();
+        let mut scenario = Scenario::laboratory_of_kind(
+            kind,
+            7,
+            LaboratoryOptions {
+                population: 6,
+                household_size: 0,
+            },
+            None,
+        )
+        .unwrap();
         scenario.config.retention = Some(Retention {
             seal_every_ticks: 2,
             keep_ticks: 1,

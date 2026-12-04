@@ -46,7 +46,10 @@ fn spatial_space(population: usize) -> LaboratorySpace {
 fn spatial(population: usize) -> Scenario {
     Scenario::fde15_laboratory_with_space(
         SEED,
-        LaboratoryOptions { population },
+        LaboratoryOptions {
+            population,
+            household_size: 0,
+        },
         spatial_space(population),
     )
     .unwrap()
@@ -225,7 +228,8 @@ fn the_spatial_fixture_places_three_factions_accounts_and_facilities_at_logical_
         Scenario::fde15_laboratory(
             SEED,
             LaboratoryOptions {
-                population: POPULATION
+                population: POPULATION,
+                household_size: 0
             }
         )
         .unwrap()
@@ -819,7 +823,8 @@ fn invalid_authored_spaces_are_rejected_without_mutation() {
                 Scenario::fde15_laboratory_with_space(
                     SEED,
                     LaboratoryOptions {
-                        population: POPULATION
+                        population: POPULATION,
+                        household_size: 0
                     },
                     case.clone()
                 ),
@@ -836,6 +841,7 @@ fn invalid_authored_spaces_are_rejected_without_mutation() {
         SEED,
         LaboratoryOptions {
             population: POPULATION,
+            household_size: 0,
         },
         LaboratorySpace {
             source: "generated.v1".into(),
@@ -861,7 +867,10 @@ fn invalid_authored_spaces_are_rejected_without_mutation() {
     assert!(matches!(
         Scenario::fde15_laboratory_with_space(
             4,
-            LaboratoryOptions { population: 4 },
+            LaboratoryOptions {
+                population: 4,
+                household_size: 0
+            },
             spatial_space(4)
         ),
         Err(RuntimeError::InvalidScenario)

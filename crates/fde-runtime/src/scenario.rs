@@ -15,7 +15,7 @@ use fde_core::{
     resources::{Catalogue, ProductionAuthority, ResourceDefinition},
     world::{
         ActionBinding, ActorBinding, AssetRole, ContractCommand, ContractInput, CurrentPosition,
-        InterestRule, IssuerChannel, IssuerCommand, IssuerInput, OperationalConfig,
+        Household, InterestRule, IssuerChannel, IssuerCommand, IssuerInput, OperationalConfig,
         ProductionAvailability, Provision, RelocationObservation, RouteAvailability, RouteEvidence,
         RouteObservation, ServiceBinding, ServiceCapacity, ServiceDefinition, ServiceId,
         ServiceStaffing, World,
@@ -90,11 +90,23 @@ const REGIONAL_SITE_ACTIONS: [(LocationId, u64, u64); 2] =
 #[serde(deny_unknown_fields)]
 pub struct LaboratoryOptions {
     pub population: usize,
+    /// Everyone is assigned to a household of at most this many people; the
+    /// seed decides how many the first one holds and the rest fill in id
+    /// order. Zero declares no households.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub household_size: u32,
+}
+
+fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
 }
 
 impl Default for LaboratoryOptions {
     fn default() -> Self {
-        Self { population: 30 }
+        Self {
+            population: 30,
+            household_size: 0,
+        }
     }
 }
 
@@ -376,7 +388,7 @@ impl Scenario {
         if space.is_some() && !kind.supports_space() {
             return Err(RuntimeError::InvalidScenario);
         }
-        match kind {
+        let mut scenario = match kind {
             LaboratoryKind::Standard => Self::build_laboratory(seed, options, space, false),
             LaboratoryKind::FuelShortage => Self::build_laboratory(seed, options, space, true),
             LaboratoryKind::Fde15 => Self::build_fde15_laboratory(seed, options, space),
@@ -389,7 +401,37 @@ impl Scenario {
             | LaboratoryKind::DailyLifeCirculationResolute => {
                 Self::build_daily_life_laboratory(seed, options, space, kind)
             }
+        }?;
+        scenario.assign_households(seed, options.household_size)?;
+        Ok(scenario)
+    }
+
+    /// Declare the households of a generated world: the seed decides how
+    /// many people the first one holds, and the rest fill in id order.
+    fn assign_households(&mut self, seed: u64, size: u32) -> Result<(), RuntimeError> {
+        if size == 0 {
+            return Ok(());
         }
+        let people: Vec<PersonId> = self.world.people().keys().copied().collect();
+        let width = usize::try_from(size).map_err(|_| RuntimeError::InvalidScenario)?;
+        if width < 2 || width > people.len() {
+            return Err(RuntimeError::InvalidScenario);
+        }
+        let first = 1 + usize::try_from(seed % u64::from(size))
+            .map_err(|_| RuntimeError::InvalidScenario)?;
+        let (head, rest) = people.split_at(first.min(people.len()));
+        let households = std::iter::once(head)
+            .chain(rest.chunks(width))
+            .filter(|members| !members.is_empty())
+            .zip(1u32..)
+            .map(|(members, id)| Household {
+                id,
+                members: members.to_vec(),
+            })
+            .collect();
+        self.world
+            .declare_households(households)
+            .map_err(|_| RuntimeError::InvalidScenario)
     }
 
     pub(crate) fn reseed(&self, seed: u64) -> Result<Self, RuntimeError> {
@@ -436,7 +478,10 @@ impl Scenario {
         let mut rebuilt = Self::rebuild(
             self.laboratory_kind,
             seed,
-            LaboratoryOptions { population },
+            LaboratoryOptions {
+                population,
+                ..options
+            },
             space,
         )?;
         let generated_actors = rebuilt.config.actors.clone();
@@ -498,7 +543,7 @@ impl Scenario {
         seed: u64,
         options: LaboratoryOptions,
     ) -> Result<Self, RuntimeError> {
-        Self::build_laboratory(seed, options, None, false)
+        Self::rebuild(LaboratoryKind::Standard, seed, options, None)
     }
 
     pub fn laboratory_with_space(
@@ -506,7 +551,7 @@ impl Scenario {
         options: LaboratoryOptions,
         space: LaboratorySpace,
     ) -> Result<Self, RuntimeError> {
-        Self::build_laboratory(seed, options, Some(space), false)
+        Self::rebuild(LaboratoryKind::Standard, seed, options, Some(space))
     }
 
     /// Public constructor by kind, so a host can select a fixture without
