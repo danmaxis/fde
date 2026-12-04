@@ -271,8 +271,10 @@ ledger): nothing in the rules answered it. Since then robbery is an act in core
 amount from an account that is not theirs; it is recorded with its victim, and the
 offence rule's court tries the robber. Restitution was added the same day: where the offence rule
 declares it, the court's executor returns what a convicted robber holds above a
-protected balance to the account robbed (`World::restore_robbery`). Not built: a lender
-that reacts to its own cash, and a collector an outside hand can play.
+protected balance to the account robbed (`World::restore_robbery`). A lender may declare a
+strain rule: while it holds less than a level, its recovery steps are reached earlier
+for debts already late. Not built: calling debts in before they are due, the lender
+itself in arrears, and a collector an outside hand can play.
 
 ## Acceptance for the phase
 

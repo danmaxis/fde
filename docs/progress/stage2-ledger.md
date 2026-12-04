@@ -2593,3 +2593,30 @@ and `crates/fde-server`. Not yet reviewed or merged.
   acquittal or no court means no restitution; the victim still does not react; the
   return goes to the account robbed even if its owner has changed since.
 - **Verification:** `bash scripts/verify.sh` exit 0, 2979 passed, 0 failed, 17 ignored.
+
+## Arrears A9 — a lender that reacts to its own cash (2026-12-04)
+
+- **Plan:** arrears plan, slice A9: what follows a robbery "must come out of the
+  rules, with nothing scripted for the occasion" (harsher collection).
+- **RED:** `regime_lending` failed to compile: no `Strain`, no field `strain` on
+  `Lender`.
+- **GREEN:** 30 passed (1 new). `Lender.strain: Option<Strain{below,
+  advance_ticks}>`, absent by default. At its recovery turn a lender holding less than
+  `below` counts each debt already past its due tick and grace as `advance_ticks`
+  later, so later steps are reached sooner. A debt not yet late is untouched, so core's
+  own lateness checks still hold. The `regime_recovery` event carries `advance_ticks`
+  on those turns only. The rule needs a recovery profile and is validated.
+- **Measured (regional world, seed 1517, population 8, 30 ticks, 12-credit loans, a
+  private profile that takes a tenth from 4 ticks late and injures from 20 ticks late,
+  strain below 100 credits advancing 12 ticks, market robbed at tick 19):**
+  - untouched: no turn under strain, no injury;
+  - robbed: under strain at ticks 20, 24 and 28; six injuries, three at tick 20 and
+    three at tick 28;
+  - robbed with no strain rule: no injury.
+- **Changed files:** `crates/fde-runtime/src/{lib,regime}.rs`,
+  `crates/fde-runtime/tests/regime_lending.rs`, the plan.
+- **Known gaps:** debts are not called in before they are due (no acceleration in
+  core); the lender never owes anybody, so it cannot itself fall into arrears; the
+  rule looks only at cash in the lending account; the advance is one fixed number,
+  not graded by how short the lender is.
+- **Verification:** `bash scripts/verify.sh` exit 0, 2980 passed, 0 failed, 17 ignored.

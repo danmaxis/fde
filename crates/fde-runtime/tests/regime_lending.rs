@@ -13,7 +13,7 @@ use fde_core::{
 use fde_runtime::{
     CausalEvent, Command, CommandPayload, Employer, LaboratoryKind, LaboratoryOptions, Lender,
     Measure, OffenceRule, OverLimit, RecoveryKind, RecoveryProfile, RecoveryStep, RegimeConfig,
-    Restitution, Runtime, RuntimeError, Scenario, Vacancies, WorkBound,
+    Restitution, Runtime, RuntimeError, Scenario, Strain, Vacancies, WorkBound,
 };
 use fde_types::{PersonId, Quantity, ResourceId};
 use serde_json::json;
@@ -73,6 +73,7 @@ fn lender(f: &Fixture, below: i64, reserve: i64) -> Lender {
         max_open: 1,
         reserve: q(reserve),
         recovery: None,
+        strain: None,
     }
 }
 
@@ -2549,4 +2550,111 @@ fn a_convicted_robber_returns_the_loot_where_the_rule_orders_restitution() {
     assert_eq!(total_credits(&restored), total_credits(&kept));
     let loaded = Runtime::load_json(&restored.save_json().unwrap()).unwrap();
     assert_eq!(loaded.state_hash().unwrap(), restored.state_hash().unwrap());
+}
+
+/// A lender that reacts to its own cash: while it holds less than its
+/// declared level, its recovery steps are reached earlier. Robbed, the loan
+/// shark turns to violence sooner; nothing is scripted for the robbery.
+#[test]
+fn a_lender_short_of_cash_reaches_its_recovery_steps_earlier() {
+    let f = fixture();
+    let AccountOwner::Organization(market) = f.scenario.world.economy().accounts[&f.market].owner
+    else {
+        panic!("the market account belongs to an organization")
+    };
+    let mut shark = lender(&f, 1_000_000, 0);
+    shark.loan = q(12_000);
+    shark.recovery = Some("civil".into());
+    shark.strain = Some(Strain {
+        below: q(100_000),
+        advance_ticks: 12,
+    });
+    let mut profile = civil(&f);
+    profile.issuer = market;
+    profile.executor = market;
+    profile.private = true;
+    profile.collector = Some(steward(&f));
+    profile.steps = vec![
+        RecoveryStep {
+            after_ticks: 4,
+            kind: RecoveryKind::Garnish {
+                share_ppm: 100_000,
+                protected: q(500),
+            },
+        },
+        RecoveryStep {
+            after_ticks: 20,
+            kind: RecoveryKind::Injure {
+                severity: 40,
+                heal_ticks: 6,
+            },
+        },
+    ];
+    let robber = PersonId(8);
+    let go = |rob: bool, strain: bool| -> Runtime {
+        let mut shark = shark.clone();
+        if !strain {
+            shark.strain = None;
+        }
+        let mut runtime = run_with(&f, vec![shark], vec![profile.clone()], 0).unwrap();
+        runtime.step_n(18).unwrap();
+        if rob {
+            let economy = runtime.world().economy();
+            let wallet = economy
+                .accounts
+                .values()
+                .find(|account| {
+                    account.owner == AccountOwner::Person(robber)
+                        && account.location == economy.accounts[&f.market].location
+                        && account.balances.contains_key(&CREDITS)
+                })
+                .unwrap()
+                .id;
+            let command = Command::new(
+                "robbery",
+                &runtime,
+                CommandPayload::Rob {
+                    robber,
+                    from: f.market,
+                    to: wallet,
+                    resource: CREDITS,
+                    amount: q(1_000_000_000),
+                },
+            );
+            runtime.enqueue(command).unwrap();
+        }
+        runtime.step_n(12).unwrap();
+        runtime
+    };
+    let injuries = |runtime: &Runtime| -> Vec<u64> {
+        runtime
+            .world()
+            .offences()
+            .iter()
+            .filter(|offence| offence.injury.is_some())
+            .map(|offence| offence.tick.get())
+            .collect()
+    };
+    let strained = |runtime: &Runtime| -> Vec<u64> {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_recovery" && event.inputs["advance_ticks"] == 12)
+            .map(|event| event.tick.get())
+            .collect()
+    };
+    let untouched = go(false, true);
+    let robbed = go(true, true);
+    let unreactive = go(true, false);
+    // With its cash, the shark has not reached the injuring step by tick 30.
+    assert!(injuries(&untouched).is_empty());
+    assert!(strained(&untouched).is_empty());
+    // Robbed and reactive, it has; robbed without the rule, it has not.
+    assert!(!injuries(&robbed).is_empty());
+    assert!(injuries(&robbed).iter().all(|tick| *tick > 19));
+    assert!(strained(&robbed).iter().all(|tick| *tick > 19));
+    assert!(!strained(&robbed).is_empty());
+    assert!(injuries(&unreactive).is_empty());
+    let loaded = Runtime::load_json(&robbed.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), robbed.state_hash().unwrap());
 }

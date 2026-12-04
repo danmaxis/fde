@@ -322,6 +322,19 @@ pub struct Lender {
     /// The recovery profile used for its late loans, by id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery: Option<String>,
+    /// How the lender collects while it is short of cash itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strain: Option<Strain>,
+}
+
+/// While the lender holds less than `below`, each step of its recovery
+/// profile is reached `advance_ticks` earlier for a debt already late. A
+/// debt that is not late is never touched.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Strain {
+    pub below: Quantity,
+    pub advance_ticks: u64,
 }
 
 impl Lender {
@@ -351,6 +364,12 @@ impl Lender {
                 .index
                 .is_none_or(|index| economy.accounts.contains_key(&index))
             && (1..=MAX_REGIME_LOANS as u32).contains(&self.max_open)
+            && self.strain.is_none_or(|strain| {
+                strain.below > Quantity::ZERO
+                    && transferable(strain.below)
+                    && (1..=MAX_REGIME_DUE_TICKS).contains(&strain.advance_ticks)
+                    && self.recovery.is_some()
+            })
     }
 }
 
@@ -1891,6 +1910,49 @@ fn recover(
         .get(&lender.account)
         .ok_or(RuntimeError::InvalidSnapshot)?
         .owner;
+    // Short of cash, the lender counts a late debt as later than it is.
+    let advance = match lender.strain {
+        Some(strain)
+            if c.world
+                .economy()
+                .try_available(lender.account, resource)
+                .is_ok_and(|held| held < strain.below) =>
+        {
+            strain.advance_ticks
+        }
+        _ => 0,
+    };
+    let pressed: BTreeMap<AccountId, Vec<(ObligationId, Tick)>>;
+    let open = if advance == 0 {
+        open
+    } else {
+        pressed = open
+            .iter()
+            .map(|(wallet, debts)| {
+                let debts = debts
+                    .iter()
+                    .map(|(id, due_at)| {
+                        let grace = c
+                            .world
+                            .obligations()
+                            .iter()
+                            .find(|debt| debt.id == *id)
+                            .and_then(|debt| debt.terms.arrears)
+                            .map_or(0, |terms| terms.grace_ticks);
+                        let late = tick.get() > due_at.get().saturating_add(grace);
+                        let due_at = if late {
+                            Tick::new(due_at.get().saturating_sub(advance))
+                        } else {
+                            *due_at
+                        };
+                        (*id, due_at)
+                    })
+                    .collect();
+                (*wallet, debts)
+            })
+            .collect();
+        &pressed
+    };
     let input_id = |what: &str| format!("regime:recovery:{}:{}:{what}", lender.id, tick.get());
     let mut garnished = Vec::new();
     let mut seized = Vec::new();
@@ -2412,21 +2474,24 @@ fn recover(
             actor: None,
             causes: vec![],
             rule: REGIME_RULE,
-            inputs: json!({
-                "lender": lender.id,
-                "private": profile.private,
-                "profile": profile.id,
-                "issuer": profile.issuer,
-                "executor": profile.executor,
-                "garnished": garnished,
-                "seized": seized,
-                "prosecuted": prosecuted,
-                "killed": killed,
-                "exiled": exiled,
-                "injured": injured,
-                "bonded": bonded,
-                "blocked": blocked,
-            }),
+            inputs: inputs_with_advance(
+                json!({
+                    "lender": lender.id,
+                    "private": profile.private,
+                    "profile": profile.id,
+                    "issuer": profile.issuer,
+                    "executor": profile.executor,
+                    "garnished": garnished,
+                    "seized": seized,
+                    "prosecuted": prosecuted,
+                    "killed": killed,
+                    "exiled": exiled,
+                    "injured": injured,
+                    "bonded": bonded,
+                    "blocked": blocked,
+                }),
+                advance,
+            ),
             effects: vec![],
             reason: ReasonCode::Applied,
             message: format!(
@@ -2440,6 +2505,14 @@ fn recover(
 
 /// Expel from their organization each debtor with a late loan whose exile
 /// step is reached.
+/// The event names the advance only when the lender was under strain.
+fn inputs_with_advance(mut inputs: Value, advance: u64) -> Value {
+    if advance > 0 {
+        inputs["advance_ticks"] = json!(advance);
+    }
+    inputs
+}
+
 fn exile(
     c: &mut Canonical,
     tick: Tick,
