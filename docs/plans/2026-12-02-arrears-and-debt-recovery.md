@@ -188,6 +188,14 @@ creates or destroys money or goods.
   against the debt at a declared rate; they cannot leave the site or take other work
   until it is cleared.
 
+**Built so far (2026-12-04):** violence against the debtor (`Harm`, step `injure`);
+households (`World::declare_households`, carried in the scenario's world) and kin
+liability as a taking from a household member's account that pays the debtor's own debt
+(`Take.from`, profile flag `kin`). Kin liability creates no second debt, so the
+creditor's claim is never counted twice. Not built: debt passing to kin on death or
+flight, harm to kin and hostages, bondage, life custody, flight, generated worlds
+assigning households from the seed.
+
 Where a table makes a step unlawful, using it is an offence that the justice system can
 prosecute, so a civil regime with a loan shark inside it is expressible.
 

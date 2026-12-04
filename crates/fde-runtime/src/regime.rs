@@ -120,6 +120,11 @@ pub struct RecoveryProfile {
     /// `private`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collector: Option<PersonId>,
+    /// Kin liability, private profiles only: what a garnish step does not
+    /// get from the borrower it takes from the living members of the
+    /// borrower's household, on the same share and protected balance.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kin: bool,
     /// In ascending `after_ticks`.
     pub steps: Vec<RecoveryStep>,
 }
@@ -198,6 +203,7 @@ impl RecoveryProfile {
             && !self.jurisdiction.trim().is_empty()
             && self.jurisdiction.len() <= 64
             && self.private == self.collector.is_some()
+            && (self.private || !self.kin)
             && self
                 .collector
                 .is_none_or(|person| world.people().contains_key(&person))
@@ -1967,6 +1973,7 @@ fn recover(
                     ObligationCommand::Take {
                         taker: lender_owner,
                         hand: profile.collector.ok_or(RuntimeError::InvalidConfig)?,
+                        from: None,
                         obligation: *id,
                         amount,
                         protected,
@@ -2013,6 +2020,139 @@ fn recover(
                 }
                 Err(error) if is_fatal_scheduled(&error) => return Err(RuntimeError::World(error)),
                 Err(_) => blocked += 1,
+            }
+        }
+    }
+    if profile.private && profile.kin {
+        let hand = profile.collector.ok_or(RuntimeError::InvalidConfig)?;
+        for (wallet, debts) in open {
+            let Some(AccountOwner::Person(person)) = c
+                .world
+                .economy()
+                .accounts
+                .get(wallet)
+                .map(|account| account.owner)
+            else {
+                continue;
+            };
+            let Some(household) = c.world.household_of(person).cloned() else {
+                continue;
+            };
+            for (id, due_at) in debts {
+                let Some(debt) = c.world.obligations().iter().find(|debt| debt.id == *id) else {
+                    continue;
+                };
+                if !matches!(
+                    debt.status,
+                    ObligationStatus::Open | ObligationStatus::Defaulted
+                ) {
+                    continue;
+                }
+                let grace = debt.terms.arrears.map_or(0, |terms| terms.grace_ticks);
+                let late = tick
+                    .get()
+                    .saturating_sub(due_at.get().saturating_add(grace));
+                let reached = profile.steps.iter().rev().find_map(|step| match step.kind {
+                    RecoveryKind::Garnish {
+                        share_ppm,
+                        protected,
+                    } if late > 0 && step.after_ticks <= late => Some((share_ppm, protected)),
+                    _ => None,
+                });
+                let Some((share_ppm, protected)) = reached else {
+                    continue;
+                };
+                for kin in &household.members {
+                    if garnished.len() >= MAX_REGIME_LOANS {
+                        break;
+                    }
+                    let alive = c
+                        .world
+                        .people()
+                        .get(kin)
+                        .is_some_and(|person| person.life == LifeState::Alive);
+                    if *kin == person || *kin == hand || !alive {
+                        continue;
+                    }
+                    let owed = c.world.obligation_owed(*id, tick)?;
+                    let owed = add(owed.principal, owed.interest)?;
+                    if owed <= Quantity::ZERO {
+                        break;
+                    }
+                    // The relative's wallet where the borrower's is.
+                    let site = c.world.economy().accounts.get(wallet).map(|a| a.location);
+                    let Some(source) = c
+                        .world
+                        .economy()
+                        .accounts
+                        .values()
+                        .find(|account| {
+                            account.owner == AccountOwner::Person(*kin)
+                                && Some(account.location) == site
+                                && account.balances.contains_key(&resource)
+                        })
+                        .map(|account| account.id)
+                    else {
+                        continue;
+                    };
+                    let has = held(&c.world, source, resource);
+                    let Some(free) = has.checked_sub(protected).filter(|q| *q > Quantity::ZERO)
+                    else {
+                        continue;
+                    };
+                    let share = floored(
+                        &c.world,
+                        resource,
+                        i128::from(free.scaled()) * i128::from(share_ppm) / 1_000_000,
+                    )?;
+                    let amount = owed.min(share);
+                    if amount <= Quantity::ZERO {
+                        continue;
+                    }
+                    let receipt = c.world.apply_obligation(ObligationInput {
+                        input_id: input_id(&format!("kin:{}:{}", id.0, kin.0)),
+                        observed_at: tick,
+                        source: SOURCE.into(),
+                        proof: REGIME_RULE.into(),
+                        command: ObligationCommand::Take {
+                            taker: lender_owner,
+                            hand,
+                            from: Some(source),
+                            obligation: *id,
+                            amount,
+                            protected,
+                        },
+                    });
+                    match receipt {
+                        Ok(receipt) => {
+                            if let ObligationOutcome::Paid {
+                                principal,
+                                interest,
+                            } = receipt.outcome
+                            {
+                                garnished.push(json!({
+                                    "obligation": id.0,
+                                    "wallet": source,
+                                    "debtor": person,
+                                    "kin": kin,
+                                    "held": has,
+                                    "taken": add(principal, interest)?,
+                                    "offence": c
+                                        .world
+                                        .offences()
+                                        .last()
+                                        .filter(|offence| offence.receipt == receipt.sequence)
+                                        .map(|offence| offence.sequence),
+                                    "tick": tick,
+                                }));
+                            }
+                        }
+                        Err(error) if is_fatal_scheduled(&error) => {
+                            return Err(RuntimeError::World(error));
+                        }
+                        Err(_) => blocked += 1,
+                    }
+                }
             }
         }
     }

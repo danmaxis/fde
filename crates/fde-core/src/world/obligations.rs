@@ -233,9 +233,13 @@ pub enum ObligationCommand {
     /// taking is recorded as an offence. `hand` is the person who does it:
     /// the creditor in person, or a living, free member of the creditor
     /// organization.
+    /// With `from`, the money comes from that account instead: one owned by
+    /// a living member of the debtor's household, who is then the victim.
     Take {
         taker: AccountOwner,
         hand: PersonId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<AccountId>,
         obligation: ObligationId,
         amount: Quantity,
         protected: Quantity,
@@ -636,6 +640,9 @@ fn movement(
             ..
         } => (*from, *custody, *good),
         ObligationCommand::Remit { custody, .. } => (*custody, terms.creditor, terms.resource),
+        ObligationCommand::Take {
+            from: Some(from), ..
+        } => (*from, terms.creditor, terms.resource),
         _ => (terms.debtor, terms.creditor, terms.resource),
     }
 }
@@ -1051,15 +1058,21 @@ impl World {
     /// The offence a receipt amounts to: a taking by force that moved
     /// something. Its sequence continues the stored record.
     fn offence_of(&self, receipt: &ObligationReceipt) -> Result<Option<OffenceRecord>, WorldError> {
+        let mut source = None;
         let (offender, hand, taken, injury) = match (&receipt.input.command, &receipt.outcome) {
             (
-                ObligationCommand::Take { taker, hand, .. },
+                ObligationCommand::Take {
+                    taker, hand, from, ..
+                },
                 ObligationOutcome::Paid {
                     principal,
                     interest,
                 },
             ) => (
-                *taker,
+                {
+                    source = *from;
+                    *taker
+                },
                 *hand,
                 quantity(i128::from(principal.scaled()) + i128::from(interest.scaled()))?,
                 None,
@@ -1100,7 +1113,8 @@ impl World {
             tick: receipt.tick,
             offender,
             hand,
-            victim: self.owner_at_sequence(terms.debtor, receipt.ownership_sequence)?,
+            victim: self
+                .owner_at_sequence(source.unwrap_or(terms.debtor), receipt.ownership_sequence)?,
             obligation: receipt.obligation,
             resource: terms.resource,
             taken,
@@ -1629,6 +1643,20 @@ impl World {
                                 && self.can_take_for(*taker, *hand),
                             WorldError::InvalidBinding,
                         )?;
+                        if let ObligationCommand::Take {
+                            from: Some(from), ..
+                        } = &input.command
+                        {
+                            // Kin liability: a living relative's account.
+                            let kin = match (owner_of(terms.debtor)?, owner_of(*from)?) {
+                                (AccountOwner::Person(debtor), AccountOwner::Person(kin)) => {
+                                    self.are_kin(debtor, kin)
+                                        && self.obligation_party_present(AccountOwner::Person(kin))
+                                }
+                                _ => false,
+                            };
+                            ensure(kin, WorldError::InvalidBinding)?;
+                        }
                         if let ObligationCommand::Harm {
                             severity,
                             heal_ticks,

@@ -28,6 +28,7 @@ mod departure;
 mod destination;
 mod finance;
 mod groups;
+mod households;
 mod integrity;
 mod issuer;
 mod joining;
@@ -77,6 +78,7 @@ pub use finance::{
     FundingRegistration, FundingSettlementReceipt, FundingSettlementRequest,
 };
 pub use groups::{InternalGroupFormationRequest, InternalGroupReceipt};
+pub use households::Household;
 pub use issuer::{
     IssuerChannel, IssuerCommand, IssuerDeclared, IssuerInput, IssuerOpening, IssuerReceipt,
 };
@@ -235,6 +237,8 @@ pub struct World {
     issuer_journal: issuer::IssuerStore,
     #[serde(default, skip_serializing_if = "joining::JoinStore::is_empty")]
     join_journal: joining::JoinStore,
+    #[serde(default, skip_serializing_if = "households::HouseholdStore::is_empty")]
+    household_store: households::HouseholdStore,
     /// ADR-0007: present from the first history checkpoint on.
     #[serde(skip_serializing_if = "Option::is_none")]
     checkpoint: Option<HistoryCheckpoint>,
@@ -336,6 +340,7 @@ impl World {
             obligation_journal: obligations::ObligationStore::default(),
             issuer_journal: issuer::IssuerStore::default(),
             join_journal: joining::JoinStore::default(),
+            household_store: households::HouseholdStore::default(),
             checkpoint: None,
         };
         world.refresh_resources()?;
@@ -385,6 +390,7 @@ impl World {
         self.validate_status()?;
         self.validate_departures()?;
         self.validate_joinings()?;
+        self.validate_households()?;
         self.validate_cases()?;
         self.validate_movement()?;
         self.validate_travel_cargo()?;

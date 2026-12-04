@@ -6,7 +6,9 @@ use fde_core::{
     economy::{AccountId, AccountOwner},
     justice::{CaseStage, Finding, OrderAction},
     people::{ActionKind, LegalStatus, LifeState},
-    world::{ArrearsTerms, InterestRule, ObligationCommand, ObligationKind, ObligationStatus},
+    world::{
+        ArrearsTerms, Household, InterestRule, ObligationCommand, ObligationKind, ObligationStatus,
+    },
 };
 use fde_runtime::{
     CausalEvent, Command, CommandPayload, Employer, LaboratoryKind, LaboratoryOptions, Lender,
@@ -296,6 +298,7 @@ fn civil(f: &Fixture) -> RecoveryProfile {
         employers: vec![],
         private: false,
         collector: None,
+        kin: false,
         steps: vec![RecoveryStep {
             after_ticks: 4,
             kind: RecoveryKind::Garnish {
@@ -1657,4 +1660,112 @@ fn a_private_profile_injures_a_late_borrower_who_cannot_work_until_healed() {
             Err(RuntimeError::InvalidConfig)
         ));
     }
+}
+
+/// Kin liability under a loan shark: what a late borrower cannot cover is
+/// taken from the members of their household, and each of those takings is
+/// an offence against the relative.
+#[test]
+fn a_private_profile_takes_a_late_debt_from_the_borrower_s_household() {
+    let mut f = fixture();
+    let AccountOwner::Organization(market) = f.scenario.world.economy().accounts[&f.market].owner
+    else {
+        panic!("the market account belongs to an organization")
+    };
+    // Residents 5 to 8 live as two households.
+    f.scenario
+        .world
+        .declare_households(vec![
+            Household {
+                id: 1,
+                members: vec![PersonId(5), PersonId(6)],
+            },
+            Household {
+                id: 2,
+                members: vec![PersonId(7), PersonId(8)],
+            },
+        ])
+        .unwrap();
+    let mut shark = lender(&f, 1_000_000, 0);
+    shark.recovery = Some("civil".into());
+    let mut profile = civil(&f);
+    profile.issuer = market;
+    profile.executor = market;
+    profile.private = true;
+    profile.collector = Some(steward(&f));
+    // A tenth of what the borrower holds does not cover the debt.
+    profile.steps[0].kind = RecoveryKind::Garnish {
+        share_ppm: 100_000,
+        protected: q(500),
+    };
+    let alone = run_with(&f, vec![shark.clone()], vec![profile.clone()], 32).unwrap();
+    profile.kin = true;
+    let runtime = run_with(&f, vec![shark.clone()], vec![profile.clone()], 32).unwrap();
+    let world = runtime.world();
+    let taken: Vec<_> = runtime
+        .events()
+        .iter()
+        .filter(|event| event.kind == "regime_recovery")
+        .flat_map(|event| {
+            event.inputs["garnished"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .collect();
+    let from_kin: Vec<_> = taken
+        .iter()
+        .filter(|entry| !entry["kin"].is_null())
+        .collect();
+    assert!(!from_kin.is_empty(), "nothing was taken from a relative");
+    for entry in &from_kin {
+        let field = |name: &str| entry[name].as_u64().unwrap();
+        let (debtor, kin) = (PersonId(field("debtor")), PersonId(field("kin")));
+        assert!(world.are_kin(debtor, kin));
+        let offence = &world.offences()[usize::try_from(field("offence")).unwrap() - 1];
+        assert_eq!(offence.victim, AccountOwner::Person(kin));
+        assert_eq!(offence.obligation.0, field("obligation"));
+        assert_eq!(offence.taken.scaled(), entry["taken"].as_i64().unwrap());
+        let debt = world
+            .obligations()
+            .iter()
+            .find(|debt| debt.id == offence.obligation)
+            .unwrap();
+        assert_eq!(debt.debtor_owner, AccountOwner::Person(debtor));
+    }
+    assert_eq!(world.offences().len(), taken.len());
+    // Nobody outside a household pays for another.
+    assert!(alone.world().offences().iter().all(|offence| {
+        alone
+            .world()
+            .obligations()
+            .iter()
+            .any(|debt| debt.id == offence.obligation && debt.debtor_owner == offence.victim)
+    }));
+    // At the first recovery turn the household's money lowers what is still
+    // owed on the late loans. Totals are not comparable: whoever is paid off
+    // borrows again in the same turn.
+    let late_after_first_turn = |kin: bool| -> i64 {
+        let mut profile = profile.clone();
+        profile.kin = kin;
+        let runtime = run_with(&f, vec![shark.clone()], vec![profile], 16).unwrap();
+        runtime
+            .world()
+            .obligations()
+            .iter()
+            .filter(|debt| debt.terms.kind == ObligationKind::Loan && debt.terms.due_at.get() <= 12)
+            .map(|debt| debt.principal_outstanding.scaled() + debt.interest_outstanding.scaled())
+            .sum()
+    };
+    assert!(late_after_first_turn(true) < late_after_first_turn(false));
+    assert_eq!(total_credits(&runtime), total_credits(&alone));
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+    // Only a private profile reaches the household.
+    profile.private = false;
+    profile.collector = None;
+    assert!(matches!(
+        run_with(&f, vec![shark], vec![profile], 0),
+        Err(RuntimeError::InvalidConfig)
+    ));
 }

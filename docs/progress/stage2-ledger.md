@@ -2257,3 +2257,49 @@ and `crates/fde-server`. Not yet reviewed or merged.
   debt, so violence for any other reason is not expressible; the work gate is on the
   work action only, not on other physical actions.
 - **Verification:** `bash scripts/verify.sh` exit 0, 2944 passed, 0 failed, 17 ignored.
+
+## Arrears A5b — households and kin liability (2026-12-04)
+
+- **Plan:** arrears plan, slice A5b; user decision of 2026-12-04 on kin: "Scenario
+  declares households".
+- **RED (core):** `cargo test -p fde-core --test world_garnish` failed to compile: no
+  `Household`, `World::households`, `declare_households`, `household_of`, no field
+  `from` on `ObligationCommand::Take`.
+- **GREEN (core):** 21 passed (2 new). New module `world/households.rs`: households are
+  declared as a whole (ids and members ascending, members known people, nobody in two
+  households), kept in the world and its saved form, rechecked by validation.
+  `Take { from: Some(account) }` takes from an account of a living member of the
+  debtor's household; the money pays the debtor's debt and the relative is the victim
+  on the offence record. Refused without a shared household, and for an account of an
+  organization, of the debtor or of the creditor.
+- **RED (runtime):** `cargo test -p fde-runtime --test regime_lending` failed to
+  compile (no `RecoveryProfile.kin`). On behaviour the new test then failed three times,
+  each time on the test, not the code:
+  1. "nothing was taken from a relative": every borrower covered the debt alone. The
+     test now garnishes a tenth of what is held, so the debt is not covered.
+  2. and 3. my assertion that total loan debt would be lower with kin liability was
+     wrong at 32 ticks and at 16: a borrower who is paid off borrows again in the same
+     turn. The assertion now compares what is still owed on the late loans after the
+     first recovery turn.
+- **GREEN (runtime):** 21 passed (1 new). Profile flag `kin`, private profiles only:
+  after the borrower's own taking, each living household member gives the same share
+  above the same protected balance until the debt is paid.
+- **Measured (regional world, seed 1517, population 8, residents 5-6 and 7-8 declared
+  as two households, private lender at 100% per period, a tenth above 0.5 credit):**
+  after the first recovery turn the late loans still owed 0.950 credits with kin
+  liability against 4.750 without (the 0.950 is the collector's own loan; he is in no
+  household). Over 32 ticks: 19 takings, 8 of them from relatives for 6.280 credits.
+  Total loan debt at the end was higher with kin liability (8.580 against 2.500),
+  because those paid off borrowed again.
+- **Changed files:** `crates/fde-core/src/world.rs`,
+  `crates/fde-core/src/world/households.rs` (new),
+  `crates/fde-core/src/world/obligations.rs`, `crates/fde-core/src/world/wire.rs`,
+  `crates/fde-core/tests/world_garnish.rs`, `crates/fde-runtime/src/regime.rs`,
+  `crates/fde-runtime/tests/regime_lending.rs`, the plan.
+- **Known gaps:** generated worlds do not assign households (the user asked for
+  assignment from the seed), and no shipped scenario declares any; replacing the
+  declaration keeps only a revision count, not the earlier households; validation
+  replay does not recheck that the source account was kin at the time; the debt does
+  not pass to kin when the debtor dies, flees or is exiled; relatives cannot be
+  injured or held; a relative who is the collector is skipped.
+- **Verification:** `bash scripts/verify.sh` exit 0, 2949 passed, 0 failed, 17 ignored.

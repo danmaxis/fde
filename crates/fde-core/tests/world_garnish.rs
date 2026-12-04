@@ -15,7 +15,7 @@ use fde_core::{
     people::{ActionTemplateConfig, DecisionConfig, Health, Individual},
     resources::{Catalogue, ResourceDefinition},
     world::{
-        ArrearsTerms, DissolutionWarrant, Injury, LifecycleRequest, ObligationCommand,
+        ArrearsTerms, DissolutionWarrant, Household, Injury, LifecycleRequest, ObligationCommand,
         ObligationId, ObligationInput, ObligationKind, ObligationOutcome, ObligationReceipt,
         ObligationStatus, ObligationTerms, World, WorldError,
     },
@@ -35,6 +35,7 @@ const COURT: OrganizationId = OrganizationId(7);
 const FIRM_ORG: OrganizationId = OrganizationId(8);
 const FIRM: AccountId = AccountId(4);
 const RECEIVER: PersonId = PersonId(11);
+const KIN_WALLET: AccountId = AccountId(5);
 
 fn q(n: i64) -> Quantity {
     Quantity::from_scaled(n).unwrap()
@@ -72,6 +73,13 @@ fn fixture() -> World {
         .create_account(AccountOwner::Organization(FIRM_ORG), None)
         .unwrap();
     economy.initialize(FIRM, CREDITS, q(6_000), "seed").unwrap();
+    // The debtor's relative holds 3 credits.
+    economy
+        .create_account(AccountOwner::Person(OTHER), None)
+        .unwrap();
+    economy
+        .initialize(KIN_WALLET, CREDITS, q(3_000), "seed")
+        .unwrap();
     let mut organizations = [LENDER_ORG, COURT, FIRM_ORG].map(|id| {
         Organization::new(
             id,
@@ -716,6 +724,7 @@ fn take_by(
         ObligationCommand::Take {
             taker,
             hand,
+            from: None,
             obligation: ObligationId(1),
             amount: q(99_000),
             protected: q(protected),
@@ -983,4 +992,98 @@ fn harm_is_refused_without_a_late_debt_the_creditor_and_a_real_injury() {
     assert!(w.offences().is_empty());
     assert_eq!(w.people()[&DEBTOR].health, Health::Healthy);
     w.validate().unwrap();
+}
+
+fn household(id: u32, members: &[PersonId]) -> Household {
+    Household {
+        id,
+        members: members.to_vec(),
+    }
+}
+
+/// A scenario declares who lives as one household.
+#[test]
+fn households_are_declared_validated_and_kept() {
+    let mut w = fixture();
+    assert!(w.households().is_empty());
+    assert_eq!(w.household_of(DEBTOR), None);
+    w.declare_households(vec![household(1, &[DEBTOR, OTHER])])
+        .unwrap();
+    assert_eq!(w.household_of(OTHER).map(|h| h.id), Some(1));
+    assert_eq!(w.household_of(RECEIVER), None);
+    w.validate().unwrap();
+    let decoded: World = serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap();
+    assert_eq!(decoded, w);
+    for bad in [
+        // Nobody, a stranger, the same person twice.
+        vec![household(1, &[])],
+        vec![household(1, &[DEBTOR, PersonId(999)])],
+        vec![household(1, &[DEBTOR, DEBTOR])],
+        // Out of order, and one person in two households.
+        vec![household(1, &[OTHER, DEBTOR])],
+        vec![household(2, &[DEBTOR]), household(1, &[OTHER])],
+        vec![
+            household(1, &[DEBTOR, OTHER]),
+            household(2, &[OTHER, RECEIVER]),
+        ],
+    ] {
+        assert_eq!(w.declare_households(bad), Err(WorldError::InvalidBinding));
+    }
+    assert_eq!(w.household_of(DEBTOR).map(|h| h.id), Some(1));
+}
+
+fn take_from(w: &mut World, id: &str, from: AccountId) -> Result<ObligationReceipt, WorldError> {
+    let input = command(
+        w,
+        id,
+        ObligationCommand::Take {
+            taker: AccountOwner::Organization(LENDER_ORG),
+            hand: RECEIVER,
+            from: Some(from),
+            obligation: ObligationId(1),
+            amount: q(99_000),
+            protected: Quantity::ZERO,
+        },
+    );
+    w.apply_obligation(input)
+}
+
+/// Kin liability: the creditor takes a late debt from a member of the
+/// debtor's household. It pays the debtor's debt, and the relative is the
+/// victim on the record.
+#[test]
+fn a_late_debt_is_taken_from_the_debtor_s_household() {
+    let mut w = fixture();
+    w.set_tick(Tick::new(7)).unwrap();
+    // No household declared: the relative is a stranger.
+    assert_eq!(
+        take_from(&mut w, "stranger", KIN_WALLET),
+        Err(WorldError::InvalidBinding)
+    );
+    w.declare_households(vec![household(1, &[DEBTOR, OTHER])])
+        .unwrap();
+    // Not a relative's account, and not the debtor's own.
+    for (id, from) in [("firm", FIRM), ("own", WALLET), ("lender", LENDER)] {
+        assert_eq!(take_from(&mut w, id, from), Err(WorldError::InvalidBinding));
+    }
+    let receipt = take_from(&mut w, "kin", KIN_WALLET).unwrap();
+    assert_eq!(
+        receipt.outcome,
+        ObligationOutcome::Paid {
+            principal: q(3_000),
+            interest: Quantity::ZERO
+        }
+    );
+    assert_eq!(
+        (held(&w, WALLET), held(&w, KIN_WALLET), held(&w, LENDER)),
+        (8_000, 0, 3_000)
+    );
+    let owed = w.obligation_owed(ObligationId(1), Tick::new(7)).unwrap();
+    assert_eq!(owed.principal, q(7_000));
+    let offence = &w.offences()[0];
+    assert_eq!(offence.victim, AccountOwner::Person(OTHER));
+    assert_eq!(offence.taken, q(3_000));
+    w.validate().unwrap();
+    let decoded: World = serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap();
+    assert_eq!(decoded, w);
 }
