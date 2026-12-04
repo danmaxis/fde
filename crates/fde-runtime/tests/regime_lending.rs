@@ -2127,3 +2127,99 @@ fn robbing_the_loan_shark_is_an_audited_command_with_consequences() {
         untouched.world().offences().len()
     );
 }
+
+/// A robbery done as a robbery: the outside hand takes the lender's cash
+/// through the core act. It has a victim on the record, and a court that
+/// prosecutes offences tries the robber and holds them for the term.
+#[test]
+fn a_robber_of_the_lender_is_on_the_record_and_prosecuted() {
+    let f = fixture();
+    let robber = PersonId(8);
+    let civil = civil(&f);
+    let rule = OffenceRule {
+        court: civil.issuer,
+        executor: civil.executor,
+        jurisdiction: civil.jurisdiction.clone(),
+        term_ticks: 12,
+    };
+    let go = |offences: Option<OffenceRule>| -> Runtime {
+        let probe = run_with(&f, vec![lender(&f, 1_000_000, 0)], vec![], 0).unwrap();
+        let mut regime = probe.config().regime.clone().unwrap();
+        regime.offences = offences;
+        let mut scenario = f.scenario.clone();
+        scenario.config.regime = Some(regime);
+        let mut runtime = Runtime::new(scenario).unwrap();
+        runtime.step_n(18).unwrap();
+        let economy = runtime.world().economy();
+        let wallet = economy
+            .accounts
+            .values()
+            .find(|account| {
+                account.owner == AccountOwner::Person(robber)
+                    && account.location == economy.accounts[&f.market].location
+                    && account.balances.contains_key(&CREDITS)
+            })
+            .unwrap()
+            .id;
+        let command = Command::new(
+            "robbery",
+            &runtime,
+            CommandPayload::Rob {
+                robber,
+                from: f.market,
+                to: wallet,
+                resource: CREDITS,
+                amount: q(1_000_000_000),
+            },
+        );
+        runtime.enqueue(command).unwrap();
+        runtime.step_n(30).unwrap();
+        runtime
+    };
+    let unpunished = go(None);
+    let runtime = go(Some(rule));
+    for runtime in [&unpunished, &runtime] {
+        let robberies = runtime.world().robberies();
+        assert_eq!(robberies.len(), 1);
+        assert_eq!(robberies[0].input.robber, robber);
+        assert_eq!(robberies[0].tick.get(), 19);
+        assert!(robberies[0].taken.scaled() > 100_000);
+        assert!(matches!(robberies[0].victim, AccountOwner::Organization(_)));
+    }
+    assert!(unpunished.world().justice().cases.is_empty());
+    assert_eq!(
+        unpunished.world().people()[&robber].legal_status,
+        LegalStatus::Free
+    );
+    let case = &runtime.world().justice().cases["robbery:1"];
+    assert_eq!(case.subject, robber);
+    assert_eq!(case.allegation, "robbery");
+    assert_eq!(case.evidence[0].id, "robbery:1");
+    let acts: Vec<_> = runtime
+        .events()
+        .iter()
+        .filter(|event| event.kind == "regime_offences")
+        .flat_map(|event| {
+            event.inputs["prosecuted"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .filter(|act| act["case"] == "robbery:1")
+        .map(|act| act["act"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        acts,
+        [
+            "opened",
+            "hearing",
+            "convicted",
+            "detained",
+            "released",
+            "closed"
+        ]
+    );
+    assert_eq!(total_credits(&runtime), total_credits(&unpunished));
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+}

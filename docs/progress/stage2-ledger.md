@@ -2459,3 +2459,37 @@ and `crates/fde-server`. Not yet reviewed or merged.
   reacts to its own cash (acceleration, harsher steps, borrowing itself); a collector
   that an outside hand can play, with the choice to carry out, delay or refuse a step.
 - **Verification:** `bash scripts/verify.sh` exit 0, 2969 passed, 0 failed, 17 ignored.
+
+## Arrears A9 — robbery as a recorded act (2026-12-04)
+
+- **Plan:** arrears plan, slice A9 and the user's decision "Allow, as an offence";
+  follows the finding of the robbery experiment that nothing answered a robbery.
+- **RED (core):** I wrote the two tests and the module in one step, so the first red
+  was only a compile error of my own module. I then ran the tests against a stub of
+  `World::rob` that refuses everything: 2 failed (`InvalidReference` where a receipt
+  or `InvalidBinding` was expected), 25 passed. With the real code: 27 passed.
+- **GREEN (core):** new module `world/robbery.rs`. `World::rob` moves
+  `min(amount, available)` from an account that is not the robber's into one that is,
+  at the same place, and keeps a receipt with the victim, the amount and the ledger
+  row. The robber must be alive, not detained and, where the account has a place, be
+  there. An exact retry returns the first receipt; an empty account is refused and
+  not recorded. Validation rechecks order, robber, victim and the ledger row.
+- **RED (runtime):** `cargo test -p fde-runtime --test regime_lending` failed to
+  compile: no `CommandPayload::Rob`.
+- **GREEN (runtime):** 26 passed (1 new). Host command `rob`. The offence rule's court
+  now tries robbers as well as collectors (case `robbery:<n>`, allegation `robbery`,
+  the robbery record as evidence).
+- **Measured (regional world, seed 1517, population 8, robbery of the lending market
+  at tick 19, court term 12 ticks):** one robbery on record in both runs; with no
+  offence rule the robber stays free and there is no case; with the rule the case is
+  opened, heard, the robber convicted, detained, released and the case closed.
+- **Changed files:** `crates/fde-core/src/world.rs`,
+  `crates/fde-core/src/world/{robbery,wire}.rs`,
+  `crates/fde-core/tests/world_garnish.rs`, `crates/fde-runtime/src/lib.rs`,
+  `crates/fde-runtime/src/regime.rs`, `crates/fde-runtime/tests/regime_lending.rs`, the
+  plan.
+- **Known gaps:** the robber keeps the money (no restitution, no seizure of the loot);
+  the victim does not react; only money or goods in an account can be robbed, and only
+  by a host command (nobody in the simulation decides to rob); cases under way are now
+  taken before new ones, no longer strictly in sequence across kinds.
+- **Verification:** `bash scripts/verify.sh` exit 0, 2974 passed, 0 failed, 17 ignored.

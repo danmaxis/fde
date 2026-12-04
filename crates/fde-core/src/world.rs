@@ -42,6 +42,7 @@ mod obligations;
 mod offers;
 mod operations;
 mod production;
+mod robbery;
 mod rules;
 mod runtime;
 mod services;
@@ -121,6 +122,7 @@ pub use production::{
     ProductionAvailability, ProductionBottleneck, ProductionCommand, ProductionEvidence,
     ProductionInput, ProductionOutcome, ProductionReceipt,
 };
+pub use robbery::{RobberyInput, RobberyReceipt};
 pub use rules::RulesSnapshot;
 pub use services::{
     ServiceAssessment, ServiceAvailability, ServiceBinding, ServiceCapacity, ServiceClaim,
@@ -239,6 +241,8 @@ pub struct World {
     join_journal: joining::JoinStore,
     #[serde(default, skip_serializing_if = "households::HouseholdStore::is_empty")]
     household_store: households::HouseholdStore,
+    #[serde(default, skip_serializing_if = "robbery::RobberyStore::is_empty")]
+    robbery_journal: robbery::RobberyStore,
     /// ADR-0007: present from the first history checkpoint on.
     #[serde(skip_serializing_if = "Option::is_none")]
     checkpoint: Option<HistoryCheckpoint>,
@@ -341,6 +345,7 @@ impl World {
             issuer_journal: issuer::IssuerStore::default(),
             join_journal: joining::JoinStore::default(),
             household_store: households::HouseholdStore::default(),
+            robbery_journal: robbery::RobberyStore::default(),
             checkpoint: None,
         };
         world.refresh_resources()?;
@@ -391,6 +396,7 @@ impl World {
         self.validate_departures()?;
         self.validate_joinings()?;
         self.validate_households()?;
+        self.validate_robberies()?;
         self.validate_cases()?;
         self.validate_movement()?;
         self.validate_travel_cargo()?;

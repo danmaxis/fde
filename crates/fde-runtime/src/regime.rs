@@ -2822,55 +2822,64 @@ fn prosecute(
 }
 
 const TAKING_BY_FORCE: &str = "taking_by_force";
+const ROBBERY: &str = "robbery";
 
 /// The court's turn on takings by force: cases under way go on, and each
 /// offence without a case gets one against the person who did it. A person
 /// answers one case at a time, in offence order; the offence record is the
 /// evidence and the finding is guilty.
 fn run_offences(c: &mut Canonical, tick: Tick, rule: &OffenceRule) -> Result<(), RuntimeError> {
+    // Every act on record without legal authority, with who did it: takings,
+    // injuries and bonds first, then robberies.
+    let acts_on_record: Vec<(&str, &str, u64, PersonId)> = c
+        .world
+        .offences()
+        .iter()
+        .map(|offence| ("offence", TAKING_BY_FORCE, offence.sequence, offence.hand))
+        .chain(
+            c.world
+                .robberies()
+                .iter()
+                .map(|robbery| ("robbery", ROBBERY, robbery.sequence, robbery.input.robber)),
+        )
+        .collect();
     let mut busy = BTreeSet::new();
     let mut work = Vec::new();
     let mut waiting = Vec::new();
-    for offence in c.world.offences() {
-        match c
-            .world
-            .justice()
-            .cases
-            .get(&format!("offence:{}", offence.sequence))
-        {
+    for (prefix, allegation, sequence, hand) in acts_on_record {
+        match c.world.justice().cases.get(&format!("{prefix}:{sequence}")) {
             Some(case) if case.stage == CaseStage::Finalized => {}
             Some(case) => {
                 busy.insert(case.subject);
-                work.push((offence.sequence, case.subject));
+                work.push((prefix, allegation, sequence, case.subject));
             }
-            None => waiting.push((offence.sequence, offence.hand)),
+            None => waiting.push((prefix, allegation, sequence, hand)),
         }
     }
-    for (sequence, hand) in waiting {
+    for (prefix, allegation, sequence, hand) in waiting {
         let alive = c
             .world
             .people()
             .get(&hand)
             .is_some_and(|person| person.life == LifeState::Alive);
         if alive && busy.insert(hand) {
-            work.push((sequence, hand));
+            work.push((prefix, allegation, sequence, hand));
         }
     }
-    work.sort_unstable();
     let mut acts = Vec::new();
     let mut blocked = 0u64;
-    for (sequence, person) in work.into_iter().take(MAX_REGIME_LOANS) {
+    for (prefix, allegation, sequence, person) in work.into_iter().take(MAX_REGIME_LOANS) {
         let charge = Charge {
-            case_id: format!("offence:{sequence}"),
+            case_id: format!("{prefix}:{sequence}"),
             person,
             court: rule.court,
             executor: rule.executor,
             jurisdiction: &rule.jurisdiction,
             term: rule.term_ticks,
-            allegation: TAKING_BY_FORCE,
-            evidence: format!("offence:{sequence}"),
+            allegation,
+            evidence: format!("{prefix}:{sequence}"),
             origin: "offence_record",
-            entry: json!({"offence": sequence, "offender": person}),
+            entry: json!({"offence": sequence, "offender": person, "kind": prefix}),
         };
         pursue(c, tick, &charge, &|_| Ok(true), &mut acts, &mut blocked)?;
     }

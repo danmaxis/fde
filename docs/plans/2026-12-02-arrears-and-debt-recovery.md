@@ -265,6 +265,13 @@ machinery:
   cash at a declared tick, against the same seed untouched: debts open, amounts
   collected, people harmed, and where the stolen money ends up.
 
+**Built 2026-12-04:** the robbery experiment was measured with a host transfer (see the
+ledger): nothing in the rules answered it. Since then robbery is an act in core
+(`World::rob`, host command `rob`): a living, free person at the place takes up to an
+amount from an account that is not theirs; it is recorded with its victim, and the
+offence rule's court tries the robber. Not built: a lender that reacts to its own cash,
+restitution to the victim, and a collector an outside hand can play.
+
 ## Acceptance for the phase
 
 Two tables on the same shocked world, population 30, three seeds, with one debtor

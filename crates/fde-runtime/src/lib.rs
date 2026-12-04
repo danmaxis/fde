@@ -471,6 +471,15 @@ pub enum CommandPayload {
         resource: ResourceId,
         amount: Quantity,
     },
+    /// A person takes up to `amount` from an account that is not theirs into
+    /// one that is. Core records it as a robbery with a victim.
+    Rob {
+        robber: PersonId,
+        from: AccountId,
+        to: AccountId,
+        resource: ResourceId,
+        amount: Quantity,
+    },
     SetNeeds {
         revision: u64,
         config: NeedConfig,
@@ -2516,6 +2525,23 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
                 resource,
                 amount,
             } => serde_json::to_value(world.transfer_resource(*from, *to, *resource, *amount)?)?,
+            CommandPayload::Rob {
+                robber,
+                from,
+                to,
+                resource,
+                amount,
+            } => serde_json::to_value(world.rob(fde_core::world::RobberyInput {
+                input_id: format!("command:{}", record.command.command_id),
+                observed_at: world.tick(),
+                source: "host".into(),
+                proof: record.command.command_id.clone(),
+                robber: *robber,
+                from: *from,
+                to: *to,
+                resource: *resource,
+                amount: *amount,
+            })?)?,
             CommandPayload::SetNeeds {
                 revision,
                 config: needs,

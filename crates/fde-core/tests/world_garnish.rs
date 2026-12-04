@@ -17,7 +17,8 @@ use fde_core::{
     world::{
         ArrearsTerms, Bond, DissolutionWarrant, Household, Injury, LifecycleRequest,
         ObligationCommand, ObligationId, ObligationInput, ObligationKind, ObligationOutcome,
-        ObligationReceipt, ObligationStatus, ObligationTerms, World, WorldError,
+        ObligationReceipt, ObligationStatus, ObligationTerms, RobberyInput, RobberyReceipt, World,
+        WorldError,
     },
 };
 use fde_types::{OrganizationId, PersonId, Quantity, ResourceId, Tick};
@@ -1308,5 +1309,114 @@ fn a_dead_debtor_s_debt_is_taken_from_the_household() {
     w.declare_households(vec![household(1, &[DEBTOR, OTHER])])
         .unwrap();
     assert!(harm_kin(&mut w, "harm-kin", OTHER).is_ok());
+    w.validate().unwrap();
+}
+
+fn rob(
+    w: &mut World,
+    id: &str,
+    robber: PersonId,
+    from: AccountId,
+    to: AccountId,
+    amount: i64,
+) -> Result<RobberyReceipt, WorldError> {
+    let input = RobberyInput {
+        input_id: id.into(),
+        observed_at: w.tick(),
+        source: "host".into(),
+        proof: format!("proof-{id}"),
+        robber,
+        from,
+        to,
+        resource: CREDITS,
+        amount: q(amount),
+    };
+    w.rob(input)
+}
+
+/// Robbery: a person takes money that is not theirs, with no debt and no
+/// order. It moves, it is conserved, and it is on the record with a victim.
+#[test]
+fn a_robbery_moves_money_and_is_recorded_against_the_robber() {
+    let mut w = fixture();
+    w.set_tick(Tick::new(3)).unwrap();
+    assert!(w.robberies().is_empty());
+    // Asking for more than is there takes what is there.
+    let receipt = rob(&mut w, "rob-1", OTHER, CUSTODY, KIN_WALLET, 9_000).unwrap();
+    assert_eq!(
+        (receipt.sequence, receipt.tick, receipt.taken),
+        (1, Tick::new(3), q(4_000))
+    );
+    assert_eq!(receipt.victim, AccountOwner::Organization(COURT));
+    assert_eq!((held(&w, CUSTODY), held(&w, KIN_WALLET)), (0, 7_000));
+    assert_eq!(w.robberies(), std::slice::from_ref(&receipt));
+    // An exact retry is the same robbery; a changed one is a conflict.
+    assert_eq!(
+        rob(&mut w, "rob-1", OTHER, CUSTODY, KIN_WALLET, 9_000).unwrap(),
+        receipt
+    );
+    assert_eq!(
+        rob(&mut w, "rob-1", OTHER, CUSTODY, KIN_WALLET, 1_000),
+        Err(WorldError::ConflictingInput)
+    );
+    // Nothing left to take: nothing happens and nothing is recorded.
+    assert_eq!(
+        rob(&mut w, "rob-2", OTHER, CUSTODY, KIN_WALLET, 1_000),
+        Err(WorldError::InvalidReference)
+    );
+    assert_eq!(w.robberies().len(), 1);
+    w.validate().unwrap();
+    let decoded: World = serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap();
+    assert_eq!(decoded, w);
+    // The record cannot be altered or erased.
+    let json = serde_json::to_value(&w).unwrap();
+    let mut forged = json.clone();
+    forged["robbery_journal"]["receipts"][0]["taken"] = json!(1_000);
+    assert!(
+        serde_json::from_value::<World>(forged)
+            .map_err(|_| ())
+            .and_then(|world| world.validate().map_err(|_| ()))
+            .is_err()
+    );
+}
+
+#[test]
+fn a_robbery_needs_a_free_living_robber_and_someone_else_s_money() {
+    let mut w = fixture();
+    w.set_tick(Tick::new(3)).unwrap();
+    let bound = Err(WorldError::InvalidBinding);
+    // Their own money, into an account that is not theirs, a nobody, nothing.
+    assert_eq!(
+        rob(&mut w, "own", OTHER, KIN_WALLET, KIN_WALLET, 1_000),
+        bound
+    );
+    assert_eq!(rob(&mut w, "other", OTHER, CUSTODY, WALLET, 1_000), bound);
+    assert_eq!(
+        rob(&mut w, "nobody", PersonId(999), CUSTODY, KIN_WALLET, 1_000),
+        bound
+    );
+    assert_eq!(rob(&mut w, "zero", OTHER, CUSTODY, KIN_WALLET, 0), bound);
+    // In custody nobody robs.
+    let custody = order(&mut w, OTHER, OrderAction::Custody, None);
+    w.execute_legal_order(
+        fde_core::world::OrderExecutionInput {
+            input_id: "detain".into(),
+            order_id: custody,
+            target: OTHER,
+            action: OrderAction::Custody,
+            observed_at: w.tick(),
+            confirmation: fde_core::world::WorldConfirmation::Confirmed,
+            source: "host".into(),
+            proof: "proof-detain".into(),
+        },
+        COURT,
+    )
+    .unwrap();
+    assert_eq!(
+        rob(&mut w, "held", OTHER, CUSTODY, KIN_WALLET, 1_000),
+        bound
+    );
+    assert!(w.robberies().is_empty());
+    assert_eq!(held(&w, CUSTODY), 4_000);
     w.validate().unwrap();
 }
