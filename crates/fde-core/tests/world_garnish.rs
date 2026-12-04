@@ -17,8 +17,8 @@ use fde_core::{
     world::{
         ArrearsTerms, Bond, DissolutionWarrant, Household, Injury, LifecycleRequest,
         ObligationCommand, ObligationId, ObligationInput, ObligationKind, ObligationOutcome,
-        ObligationReceipt, ObligationStatus, ObligationTerms, RobberyInput, RobberyReceipt, World,
-        WorldError,
+        ObligationReceipt, ObligationStatus, ObligationTerms, RestitutionInput, RestitutionReceipt,
+        RobberyInput, RobberyReceipt, World, WorldError,
     },
 };
 use fde_types::{OrganizationId, PersonId, Quantity, ResourceId, Tick};
@@ -1419,4 +1419,100 @@ fn a_robbery_needs_a_free_living_robber_and_someone_else_s_money() {
     assert!(w.robberies().is_empty());
     assert_eq!(held(&w, CUSTODY), 4_000);
     w.validate().unwrap();
+}
+
+fn restore(
+    w: &mut World,
+    id: &str,
+    executor: OrganizationId,
+    order: u64,
+    from: AccountId,
+    amount: i64,
+    protected: i64,
+) -> Result<RestitutionReceipt, WorldError> {
+    let input = RestitutionInput {
+        input_id: id.into(),
+        observed_at: w.tick(),
+        source: "host".into(),
+        proof: format!("proof-{id}"),
+        robbery: 1,
+        executor,
+        order,
+        from,
+        amount: q(amount),
+        protected: q(protected),
+    };
+    w.restore_robbery(input)
+}
+
+/// Restitution: under a seizure order against the robber, the executor
+/// returns what was robbed to the account it was taken from, never more than
+/// was taken, and leaves the robber the protected balance.
+#[test]
+fn an_order_s_executor_returns_what_was_robbed_to_the_victim() {
+    let mut w = fixture();
+    w.set_tick(Tick::new(3)).unwrap();
+    rob(&mut w, "rob-1", OTHER, CUSTODY, KIN_WALLET, 9_000).unwrap();
+    assert_eq!((held(&w, CUSTODY), held(&w, KIN_WALLET)), (0, 7_000));
+    assert_eq!(w.robbery_outstanding(1), Some(q(4_000)));
+    assert_eq!(w.robbery_outstanding(2), None);
+    // No order against the robber, or an executor without the authority.
+    let wrong = order(&mut w, DEBTOR, OrderAction::Seizure, None);
+    let unlawful = Err(WorldError::InvalidLegalOrder);
+    assert_eq!(
+        restore(&mut w, "r0", COURT, wrong, KIN_WALLET, 1_000, 0),
+        unlawful
+    );
+    let seizure = order(&mut w, OTHER, OrderAction::Seizure, None);
+    assert_eq!(
+        restore(&mut w, "r0", LENDER_ORG, seizure, KIN_WALLET, 1_000, 0),
+        unlawful
+    );
+    // Only from the robber's own accounts, and a real amount.
+    let bound = Err(WorldError::InvalidBinding);
+    assert_eq!(
+        restore(&mut w, "r0", COURT, seizure, WALLET, 1_000, 0),
+        bound
+    );
+    assert_eq!(
+        restore(&mut w, "r0", COURT, seizure, KIN_WALLET, 0, 0),
+        bound
+    );
+    assert!(w.restitutions().is_empty());
+    // A part, then what is above the protected balance, then the rest: never
+    // more than was taken.
+    let first = restore(&mut w, "r1", COURT, seizure, KIN_WALLET, 1_000, 0).unwrap();
+    assert_eq!((first.sequence, first.returned), (1, q(1_000)));
+    assert_eq!(
+        restore(&mut w, "r1", COURT, seizure, KIN_WALLET, 1_000, 0).unwrap(),
+        first
+    );
+    assert_eq!(
+        restore(&mut w, "r1", COURT, seizure, KIN_WALLET, 2_000, 0),
+        Err(WorldError::ConflictingInput)
+    );
+    let second = restore(&mut w, "r2", COURT, seizure, KIN_WALLET, 9_000, 5_000).unwrap();
+    assert_eq!(second.returned, q(1_000));
+    let third = restore(&mut w, "r3", COURT, seizure, KIN_WALLET, 9_000, 0).unwrap();
+    assert_eq!(third.returned, q(2_000));
+    assert_eq!((held(&w, CUSTODY), held(&w, KIN_WALLET)), (4_000, 3_000));
+    assert_eq!(w.robbery_outstanding(1), Some(Quantity::ZERO));
+    assert_eq!(
+        restore(&mut w, "r4", COURT, seizure, KIN_WALLET, 9_000, 0),
+        Err(WorldError::InvalidReference)
+    );
+    assert_eq!(w.restitutions().len(), 3);
+    w.validate().unwrap();
+    let json = serde_json::to_value(&w).unwrap();
+    let decoded: World = serde_json::from_value(json.clone()).unwrap();
+    assert_eq!(decoded, w);
+    // More returned than was taken is not a record core accepts.
+    let mut forged = json.clone();
+    forged["robbery_journal"]["restitutions"][2]["returned"] = json!(3_000);
+    assert!(
+        serde_json::from_value::<World>(forged)
+            .map_err(|_| ())
+            .and_then(|world| world.validate().map_err(|_| ()))
+            .is_err()
+    );
 }

@@ -13,7 +13,7 @@ use fde_core::{
 use fde_runtime::{
     CausalEvent, Command, CommandPayload, Employer, LaboratoryKind, LaboratoryOptions, Lender,
     Measure, OffenceRule, OverLimit, RecoveryKind, RecoveryProfile, RecoveryStep, RegimeConfig,
-    Runtime, RuntimeError, Scenario, Vacancies, WorkBound,
+    Restitution, Runtime, RuntimeError, Scenario, Vacancies, WorkBound,
 };
 use fde_types::{PersonId, Quantity, ResourceId};
 use serde_json::json;
@@ -1488,6 +1488,7 @@ fn the_collector_is_prosecuted_for_a_taking_and_takes_nothing_from_custody() {
         executor: civil.executor,
         jurisdiction: civil.jurisdiction.clone(),
         term_ticks: 12,
+        restitution: None,
     };
     let unpunished = run_shark(&f, None, 44);
     let runtime = run_shark(&f, Some(rule.clone()), 44);
@@ -2141,6 +2142,7 @@ fn a_robber_of_the_lender_is_on_the_record_and_prosecuted() {
         executor: civil.executor,
         jurisdiction: civil.jurisdiction.clone(),
         term_ticks: 12,
+        restitution: None,
     };
     let go = |offences: Option<OffenceRule>| -> Runtime {
         let probe = run_with(&f, vec![lender(&f, 1_000_000, 0)], vec![], 0).unwrap();
@@ -2298,6 +2300,7 @@ fn a_bank_recovers_through_the_court_and_a_loan_shark_by_force() {
             executor: court.executor,
             jurisdiction: court.jurisdiction.clone(),
             term_ticks: 6,
+            restitution: None,
         });
         let mut scenario = f.scenario.clone();
         scenario.config.regime = Some(regime);
@@ -2447,4 +2450,103 @@ fn a_civil_table_keeps_debtors_alive_and_a_harsh_table_does_not() {
         assert!(civil_run.world().offences().is_empty() && harsh_run.world().offences().is_empty());
         assert_eq!(total_credits(&civil_run), total_credits(&harsh_run));
     }
+}
+
+/// Restitution: where the offence rule declares it, the court orders what a
+/// convicted robber still holds returned to the account robbed.
+#[test]
+fn a_convicted_robber_returns_the_loot_where_the_rule_orders_restitution() {
+    let f = fixture();
+    let robber = PersonId(8);
+    let civil = civil(&f);
+    let go = |restitution: Option<Restitution>| -> Runtime {
+        let probe = run_with(&f, vec![lender(&f, 1_000_000, 0)], vec![], 0).unwrap();
+        let mut regime = probe.config().regime.clone().unwrap();
+        regime.offences = Some(OffenceRule {
+            court: civil.issuer,
+            executor: civil.executor,
+            jurisdiction: civil.jurisdiction.clone(),
+            term_ticks: 12,
+            restitution,
+        });
+        let mut scenario = f.scenario.clone();
+        scenario.config.regime = Some(regime);
+        let mut runtime = Runtime::new(scenario).unwrap();
+        runtime.step_n(18).unwrap();
+        let economy = runtime.world().economy();
+        let wallet = economy
+            .accounts
+            .values()
+            .find(|account| {
+                account.owner == AccountOwner::Person(robber)
+                    && account.location == economy.accounts[&f.market].location
+                    && account.balances.contains_key(&CREDITS)
+            })
+            .unwrap()
+            .id;
+        let command = Command::new(
+            "robbery",
+            &runtime,
+            CommandPayload::Rob {
+                robber,
+                from: f.market,
+                to: wallet,
+                resource: CREDITS,
+                amount: q(1_000_000_000),
+            },
+        );
+        runtime.enqueue(command).unwrap();
+        runtime.step_n(30).unwrap();
+        runtime
+    };
+    let kept = go(None);
+    let restored = go(Some(Restitution { protected: q(500) }));
+    let taken = restored.world().robberies()[0].taken;
+    assert!(kept.world().restitutions().is_empty());
+    assert_eq!(kept.world().robbery_outstanding(1), Some(taken));
+    // Nothing is returned before the finding.
+    let convicted_at = restored
+        .events()
+        .iter()
+        .filter(|event| event.kind == "regime_offences")
+        .find(|event| {
+            event.inputs["prosecuted"]
+                .as_array()
+                .is_some_and(|acts| acts.iter().any(|act| act["act"] == "convicted"))
+        })
+        .unwrap()
+        .tick;
+    let restitutions = restored.world().restitutions();
+    assert!(!restitutions.is_empty());
+    assert!(
+        restitutions
+            .iter()
+            .all(|receipt| receipt.tick >= convicted_at)
+    );
+    let returned: i64 = restitutions
+        .iter()
+        .map(|receipt| receipt.returned.scaled())
+        .sum();
+    assert_eq!(
+        restored.world().robbery_outstanding(1).unwrap().scaled(),
+        taken.scaled() - returned
+    );
+    // Most of the loot is back; the event names each return.
+    assert!(returned * 2 > taken.scaled());
+    let noted: i64 = restored
+        .events()
+        .iter()
+        .filter(|event| event.kind == "regime_offences")
+        .flat_map(|event| {
+            event.inputs["restored"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .map(|entry| entry["returned"].as_i64().unwrap())
+        .sum();
+    assert_eq!(noted, returned);
+    assert_eq!(total_credits(&restored), total_credits(&kept));
+    let loaded = Runtime::load_json(&restored.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), restored.state_hash().unwrap());
 }

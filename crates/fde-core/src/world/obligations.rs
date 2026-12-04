@@ -842,7 +842,7 @@ fn interest_ok(rule: Option<InterestRule>) -> bool {
 impl World {
     /// The standing seizure order `order` names the person `debtor` and was
     /// in force at `tick`.
-    fn seizure_order_stands(
+    pub(super) fn seizure_order_stands(
         &self,
         order: u64,
         debtor: AccountOwner,

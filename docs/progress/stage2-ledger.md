@@ -2559,3 +2559,37 @@ and `crates/fde-server`. Not yet reviewed or merged.
   organization in the run.
 - **Changed files:** `crates/fde-runtime/tests/regime_lending.rs`.
 - **Verification:** `bash scripts/verify.sh` exit 0, 2976 passed, 0 failed, 17 ignored.
+
+## Arrears A9 — restitution after a robbery (2026-12-04)
+
+- **Plan:** arrears plan, slice A9; closes the gap "the robber keeps the money" of the
+  robbery slice.
+- **RED (core):** `cargo test -p fde-core --test world_garnish` failed to compile: no
+  `RestitutionInput`, `restore_robbery`, `robbery_outstanding`.
+- **GREEN (core):** 28 passed (1 new). `World::restore_robbery`: under a standing
+  seizure order against the robber, an executor with the authority in the order's
+  jurisdiction returns `min(amount, held above protected, outstanding)` from an account
+  of the robber's to the account robbed, with a receipt. Never more than was taken in
+  total; a robbery fully made good refuses more. `World::robbery_outstanding`,
+  `World::restitutions`. Validation rechecks order, totals and ledger rows.
+- **RED (runtime):** `regime_lending` failed to compile: no `Restitution`, no field
+  `restitution` on `OffenceRule`.
+- **GREEN (runtime):** 29 passed (1 new). `OffenceRule.restitution:
+  Option<Restitution{protected}>`, absent by default so existing tables behave as
+  before. Each offences turn, for every robbery found guilty and not made good, the
+  court's standing seizure order is used (issued if missing) and the executor returns
+  what the robber's accounts hold above the protected balance. Event `regime_offences`
+  gains the list `restored`.
+- **Measured (regional world, seed 1517, population 8, market robbed at tick 19,
+  protected 0.5 credit):** taken 249.668, returned 249.668 in one return after the
+  conviction, outstanding 0; the market ended with 222.668 credits against 0 without
+  restitution; total credits equal.
+- **Changed files:** `crates/fde-core/src/world.rs`,
+  `crates/fde-core/src/world/{robbery,obligations}.rs`,
+  `crates/fde-core/tests/world_garnish.rs`, `crates/fde-runtime/src/{lib,regime}.rs`,
+  `crates/fde-runtime/tests/regime_lending.rs`, the plan.
+- **Known gaps:** only the robbed resource is returned (loot already spent or turned
+  into goods is not traced); a robber who dies leaves the rest unreturned; an
+  acquittal or no court means no restitution; the victim still does not react; the
+  return goes to the account robbed even if its owner has changed since.
+- **Verification:** `bash scripts/verify.sh` exit 0, 2979 passed, 0 failed, 17 ignored.

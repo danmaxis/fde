@@ -77,6 +77,18 @@ pub struct OffenceRule {
     pub executor: OrganizationId,
     pub jurisdiction: String,
     pub term_ticks: u64,
+    /// Whether the court orders what a convicted robber holds returned to
+    /// the account robbed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restitution: Option<Restitution>,
+}
+
+/// Restitution after a robbery: each offences turn the executor returns what
+/// the convicted robber holds above `protected`, until all of it is back.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Restitution {
+    pub protected: Quantity,
 }
 
 impl OffenceRule {
@@ -87,6 +99,9 @@ impl OffenceRule {
             && !self.jurisdiction.trim().is_empty()
             && self.jurisdiction.len() <= 64
             && (1..=1_000_000).contains(&self.term_ticks)
+            && self
+                .restitution
+                .is_none_or(|restitution| restitution.protected >= Quantity::ZERO)
     }
 }
 
@@ -1662,6 +1677,17 @@ fn standing_order(
     profile: &RecoveryProfile,
     person: PersonId,
 ) -> Result<Option<u64>, RuntimeError> {
+    standing_order_of(c, profile.issuer, &profile.jurisdiction, person)
+}
+
+/// The issuer's standing seizure order against `person` in `jurisdiction`,
+/// issued now if there is none. `None` when core refuses to issue it.
+fn standing_order_of(
+    c: &mut Canonical,
+    issuer: OrganizationId,
+    jurisdiction: &str,
+    person: PersonId,
+) -> Result<Option<u64>, RuntimeError> {
     let standing = c
         .world
         .justice()
@@ -1670,21 +1696,18 @@ fn standing_order(
         .find(|order| {
             order.action == OrderAction::Seizure
                 && order.target == person
-                && order.issuer == profile.issuer
-                && order.jurisdiction == profile.jurisdiction
+                && order.issuer == issuer
+                && order.jurisdiction == jurisdiction
                 && order.expiry.is_none()
         })
         .map(|order| order.id);
     if standing.is_some() {
         return Ok(standing);
     }
-    match c.world.issue_legal_order(
-        profile.issuer,
-        person,
-        OrderAction::Seizure,
-        &profile.jurisdiction,
-        None,
-    ) {
+    match c
+        .world
+        .issue_legal_order(issuer, person, OrderAction::Seizure, jurisdiction, None)
+    {
         Ok(order) => Ok(Some(order)),
         Err(error) if is_fatal_scheduled(&error) => Err(RuntimeError::World(error)),
         Err(_) => Ok(None),
@@ -2883,7 +2906,11 @@ fn run_offences(c: &mut Canonical, tick: Tick, rule: &OffenceRule) -> Result<(),
         };
         pursue(c, tick, &charge, &|_| Ok(true), &mut acts, &mut blocked)?;
     }
-    if acts.is_empty() && blocked == 0 {
+    let mut restored = Vec::new();
+    if let Some(restitution) = rule.restitution {
+        restore_robberies(c, tick, rule, restitution, &mut restored, &mut blocked)?;
+    }
+    if acts.is_empty() && restored.is_empty() && blocked == 0 {
         return Ok(());
     }
     emit(
@@ -2897,6 +2924,7 @@ fn run_offences(c: &mut Canonical, tick: Tick, rule: &OffenceRule) -> Result<(),
                 "court": rule.court,
                 "executor": rule.executor,
                 "prosecuted": acts,
+                "restored": restored,
                 "blocked": blocked,
             }),
             effects: vec![],
@@ -2908,6 +2936,97 @@ fn run_offences(c: &mut Canonical, tick: Tick, rule: &OffenceRule) -> Result<(),
 }
 
 /// One accusation the court pursues to its end.
+/// For every robbery found guilty and not yet made good: the court's standing
+/// seizure order against the robber, and the executor returning what the
+/// robber's accounts hold above the protected balance.
+fn restore_robberies(
+    c: &mut Canonical,
+    tick: Tick,
+    rule: &OffenceRule,
+    restitution: Restitution,
+    restored: &mut Vec<Value>,
+    blocked: &mut u64,
+) -> Result<(), RuntimeError> {
+    let due: Vec<(u64, PersonId, ResourceId)> = c
+        .world
+        .robberies()
+        .iter()
+        .filter(|robbery| {
+            c.world
+                .justice()
+                .cases
+                .get(&format!("robbery:{}", robbery.sequence))
+                .is_some_and(|case| case.outcome == Some(Finding::Guilty))
+                && c.world
+                    .robbery_outstanding(robbery.sequence)
+                    .is_some_and(|left| left > Quantity::ZERO)
+        })
+        .map(|robbery| {
+            (
+                robbery.sequence,
+                robbery.input.robber,
+                robbery.input.resource,
+            )
+        })
+        .take(MAX_REGIME_LOANS)
+        .collect();
+    for (sequence, robber, resource) in due {
+        let Some(order) = standing_order_of(c, rule.court, &rule.jurisdiction, robber)? else {
+            *blocked += 1;
+            continue;
+        };
+        let wallets: Vec<AccountId> = c
+            .world
+            .economy()
+            .accounts
+            .values()
+            .filter(|account| {
+                account.owner == AccountOwner::Person(robber)
+                    && account
+                        .balances
+                        .get(&resource)
+                        .is_some_and(|balance| balance.available > restitution.protected)
+            })
+            .map(|account| account.id)
+            .collect();
+        for wallet in wallets {
+            let Some(left) = c
+                .world
+                .robbery_outstanding(sequence)
+                .filter(|left| *left > Quantity::ZERO)
+            else {
+                break;
+            };
+            let id = format!("regime:restitution:{sequence}:{}:{}", tick.get(), wallet.0);
+            match c.world.restore_robbery(fde_core::world::RestitutionInput {
+                input_id: id.clone(),
+                observed_at: tick,
+                source: "regime".into(),
+                proof: id,
+                robbery: sequence,
+                executor: rule.executor,
+                order,
+                from: wallet,
+                amount: left,
+                protected: restitution.protected,
+            }) {
+                Ok(receipt) => restored.push(json!({
+                    "robbery": sequence,
+                    "robber": robber,
+                    "from": wallet,
+                    "returned": receipt.returned,
+                    "order": order,
+                })),
+                Err(error) if is_fatal_scheduled(&error) => {
+                    return Err(RuntimeError::World(error));
+                }
+                Err(_) => *blocked += 1,
+            }
+        }
+    }
+    Ok(())
+}
+
 struct Charge<'a> {
     case_id: String,
     person: PersonId,

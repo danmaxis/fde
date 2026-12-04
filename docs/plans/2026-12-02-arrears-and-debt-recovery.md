@@ -269,8 +269,10 @@ machinery:
 ledger): nothing in the rules answered it. Since then robbery is an act in core
 (`World::rob`, host command `rob`): a living, free person at the place takes up to an
 amount from an account that is not theirs; it is recorded with its victim, and the
-offence rule's court tries the robber. Not built: a lender that reacts to its own cash,
-restitution to the victim, and a collector an outside hand can play.
+offence rule's court tries the robber. Restitution was added the same day: where the offence rule
+declares it, the court's executor returns what a convicted robber holds above a
+protected balance to the account robbed (`World::restore_robbery`). Not built: a lender
+that reacts to its own cash, and a collector an outside hand can play.
 
 ## Acceptance for the phase
 

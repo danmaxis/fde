@@ -122,7 +122,7 @@ pub use production::{
     ProductionAvailability, ProductionBottleneck, ProductionCommand, ProductionEvidence,
     ProductionInput, ProductionOutcome, ProductionReceipt,
 };
-pub use robbery::{RobberyInput, RobberyReceipt};
+pub use robbery::{RestitutionInput, RestitutionReceipt, RobberyInput, RobberyReceipt};
 pub use rules::RulesSnapshot;
 pub use services::{
     ServiceAssessment, ServiceAvailability, ServiceBinding, ServiceCapacity, ServiceClaim,
