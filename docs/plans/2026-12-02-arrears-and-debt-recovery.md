@@ -196,8 +196,9 @@ creditor's claim is never counted twice. Generated worlds assign households from
 (`LaboratoryOptions.household_size`). Debt bondage (`Bind`, step `bond`): the bound
 work only for the named employer, cannot travel, and are offered work first; a garnish
 step of the same profile takes the wage, so the "declared rate" is that step's share.
-Not built: debt passing to kin on death or flight, harm to kin and hostages, life
-custody, flight.
+Harm to kin (`Harm.victim`): under a profile with `kin`, a relative is injured when
+the borrower cannot be. Not built: debt passing to kin on death or flight (untested),
+hostages, killing a relative, life custody, flight.
 
 Where a table makes a step unlawful, using it is an offence that the justice system can
 prosecute, so a civil regime with a loan shark inside it is expressible.

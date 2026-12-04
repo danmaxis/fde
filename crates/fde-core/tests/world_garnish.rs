@@ -898,6 +898,7 @@ fn harm(
         ObligationCommand::Harm {
             taker,
             hand,
+            victim: None,
             obligation: ObligationId(1),
             severity,
             heal_ticks,
@@ -1193,4 +1194,58 @@ fn a_bond_needs_a_late_debt_the_creditor_and_an_employing_organization() {
     assert!(w.offences().is_empty());
     assert_eq!(w.bond_of(DEBTOR), None);
     w.validate().unwrap();
+}
+
+fn harm_kin(w: &mut World, id: &str, victim: PersonId) -> Result<ObligationReceipt, WorldError> {
+    let input = command(
+        w,
+        id,
+        ObligationCommand::Harm {
+            taker: AccountOwner::Organization(LENDER_ORG),
+            hand: RECEIVER,
+            victim: Some(victim),
+            obligation: ObligationId(1),
+            severity: 30,
+            heal_ticks: 4,
+        },
+    );
+    w.apply_obligation(input)
+}
+
+/// Harm to kin: the collector injures a member of the debtor's household
+/// over the debtor's late debt. The relative is the victim on the record.
+#[test]
+fn a_relative_of_a_late_debtor_is_injured_in_their_place() {
+    let mut w = fixture();
+    w.set_tick(Tick::new(7)).unwrap();
+    // A stranger to the debtor is not harmed over this debt.
+    assert_eq!(
+        harm_kin(&mut w, "stranger", OTHER),
+        Err(WorldError::InvalidBinding)
+    );
+    w.declare_households(vec![household(1, &[DEBTOR, OTHER, RECEIVER])])
+        .unwrap();
+    // Not the debtor named as a relative, not the hand, not a nobody.
+    for (id, victim) in [
+        ("self", DEBTOR),
+        ("hand", RECEIVER),
+        ("none", PersonId(999)),
+    ] {
+        assert_eq!(
+            harm_kin(&mut w, id, victim),
+            Err(WorldError::InvalidBinding)
+        );
+    }
+    let receipt = harm_kin(&mut w, "kin", OTHER).unwrap();
+    assert_eq!(receipt.outcome, ObligationOutcome::Harmed);
+    assert_eq!(w.people()[&OTHER].health, Health::Injured(30));
+    assert_eq!(w.people()[&OTHER].injured_until, Some(Tick::new(11)));
+    assert_eq!(w.people()[&DEBTOR].health, Health::Healthy);
+    let offence = &w.offences()[0];
+    assert_eq!(offence.victim, AccountOwner::Person(OTHER));
+    assert_eq!(offence.obligation, ObligationId(1));
+    assert!(offence.injury.is_some());
+    w.validate().unwrap();
+    let decoded: World = serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap();
+    assert_eq!(decoded, w);
 }

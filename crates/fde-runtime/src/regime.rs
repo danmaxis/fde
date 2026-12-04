@@ -2210,15 +2210,32 @@ fn recover(
                 continue;
             };
             // The living and unhurt only: nobody is injured twice at once,
-            // and the collector does not turn on himself.
-            if person == hand {
+            // and the collector does not turn on himself. With kin
+            // liability a relative stands in for a borrower who cannot be
+            // hurt now.
+            let can_be_hurt = |id: PersonId| {
+                id != hand
+                    && c.world.people().get(&id).is_some_and(|person| {
+                        person.life == LifeState::Alive && person.injured_until.is_none()
+                    })
+            };
+            let relative = if can_be_hurt(person) {
+                None
+            } else if profile.kin {
+                let stand_in = c.world.household_of(person).and_then(|household| {
+                    household
+                        .members
+                        .iter()
+                        .copied()
+                        .find(|kin| *kin != person && can_be_hurt(*kin))
+                });
+                match stand_in {
+                    Some(kin) => Some(kin),
+                    None => continue,
+                }
+            } else {
                 continue;
-            }
-            if !c.world.people().get(&person).is_some_and(|person| {
-                person.life == LifeState::Alive && person.injured_until.is_none()
-            }) {
-                continue;
-            }
+            };
             let reached = debts.iter().find(|(id, due_at)| {
                 c.world
                     .obligations()
@@ -2248,6 +2265,7 @@ fn recover(
                 command: ObligationCommand::Harm {
                     taker: lender_owner,
                     hand,
+                    victim: relative,
                     obligation: *id,
                     severity,
                     heal_ticks,
@@ -2257,6 +2275,7 @@ fn recover(
                 Ok(receipt) => injured.push(json!({
                     "obligation": id.0,
                     "debtor": person,
+                    "kin": relative,
                     "offence": c
                         .world
                         .offences()

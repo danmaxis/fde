@@ -2371,3 +2371,28 @@ and `crates/fde-server`. Not yet reviewed or merged.
   filled positions; the collector cannot be bound; validation does not recheck the
   work and travel gates against past receipts.
 - **Verification:** `bash scripts/verify.sh` exit 0, 2956 passed, 0 failed, 17 ignored.
+
+## Arrears A5b — harm to kin (2026-12-04)
+
+- **Plan:** arrears plan, slice A5b, "Harm to kin", on the households the user chose.
+- **RED (core):** `cargo test -p fde-core --test world_garnish` failed to compile: no
+  field `victim` on `ObligationCommand::Harm`.
+- **GREEN (core):** 24 passed (1 new). `Harm { victim: Some(person) }` injures a living
+  member of the debtor's household over the debtor's late debt; the relative is the
+  victim on the offence record and the debtor is untouched. Refused for a stranger to
+  the debtor, the debtor named as a relative, the hand, and an unknown person.
+- **RED (runtime):** new test failed with "no relative was injured".
+- **GREEN (runtime):** 23 passed (1 new). Under a private profile with `kin`, the
+  injure step turns to the first living, unhurt household member when the borrower is
+  already hurt or dead.
+- **Measured (regional world, seed 1517, population 8, 28 ticks, persons 1 and 5
+  declared one household, injury 12 ticks, step 4 ticks late):** 9 injuries, 1 of them
+  to the relative (tick 20, while the borrower was still hurt from tick 16), against 8
+  without kin liability.
+- **Changed files:** `crates/fde-core/src/world/obligations.rs`,
+  `crates/fde-core/tests/world_garnish.rs`, `crates/fde-runtime/src/regime.rs`,
+  `crates/fde-runtime/tests/regime_lending.rs`, the plan.
+- **Known gaps:** a relative is only a stand-in, never hurt first as a threat; no
+  hostage (holding a relative) and no killing of a relative; what happens to the debt
+  and the household when the debtor dies is not tested.
+- **Verification:** `bash scripts/verify.sh` exit 0, 2959 passed, 0 failed, 17 ignored.

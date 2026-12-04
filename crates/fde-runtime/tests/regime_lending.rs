@@ -1892,3 +1892,75 @@ fn a_private_profile_binds_a_late_borrower_to_work_for_an_employer() {
         ));
     }
 }
+
+/// Harm to kin: when a late borrower is already hurt, the collector of a
+/// profile with kin liability injures a member of their household instead.
+#[test]
+fn a_private_profile_injures_a_relative_when_the_borrower_is_already_hurt() {
+    let mut f = fixture();
+    let AccountOwner::Organization(market) = f.scenario.world.economy().accounts[&f.market].owner
+    else {
+        panic!("the market account belongs to an organization")
+    };
+    f.scenario
+        .world
+        .declare_households(vec![Household {
+            id: 1,
+            members: vec![PersonId(1), PersonId(5)],
+        }])
+        .unwrap();
+    let mut shark = lender(&f, 1_000_000, 0);
+    shark.recovery = Some("civil".into());
+    let mut profile = civil(&f);
+    profile.issuer = market;
+    profile.executor = market;
+    profile.private = true;
+    profile.collector = Some(steward(&f));
+    // An injury outlasts the period, so the borrower is still hurt next turn.
+    profile.steps[0].kind = RecoveryKind::Injure {
+        severity: 40,
+        heal_ticks: 12,
+    };
+    let injuries = |runtime: &Runtime| -> Vec<serde_json::Value> {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_recovery")
+            .flat_map(|event| {
+                event.inputs["injured"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+            })
+            .collect()
+    };
+    let alone = run_with(&f, vec![shark.clone()], vec![profile.clone()], 28).unwrap();
+    assert!(injuries(&alone).iter().all(|entry| entry["kin"].is_null()));
+    profile.kin = true;
+    let runtime = run_with(&f, vec![shark], vec![profile], 28).unwrap();
+    let world = runtime.world();
+    let all = injuries(&runtime);
+    let to_kin: Vec<_> = all.iter().filter(|entry| !entry["kin"].is_null()).collect();
+    assert!(!to_kin.is_empty(), "no relative was injured");
+    for entry in &to_kin {
+        let field = |name: &str| entry[name].as_u64().unwrap();
+        let (debtor, kin) = (PersonId(field("debtor")), PersonId(field("kin")));
+        assert_eq!((debtor, kin), (PersonId(5), PersonId(1)));
+        assert!(world.are_kin(debtor, kin));
+        let offence = &world.offences()[usize::try_from(field("offence")).unwrap() - 1];
+        assert_eq!(offence.victim, AccountOwner::Person(kin));
+        assert_eq!(offence.obligation.0, field("obligation"));
+        assert!(offence.injury.is_some());
+        // The borrower was still hurt when the relative was.
+        assert!(world.offences().iter().any(|earlier| {
+            earlier.victim == AccountOwner::Person(debtor)
+                && earlier.injury.is_some_and(|injury| {
+                    earlier.tick < offence.tick && injury.heals_at > offence.tick
+                })
+        }));
+    }
+    assert_eq!(world.offences().len(), all.len());
+    assert!(world.offences().len() > alone.world().offences().len());
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+}

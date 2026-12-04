@@ -248,9 +248,13 @@ pub enum ObligationCommand {
     /// debtor of a late debt. Nothing is paid and nothing moves; the debtor
     /// is injured at `severity` (1..=100) for `heal_ticks`, and the act is
     /// recorded as an offence.
+    /// With `victim`, a living member of the debtor's household is injured
+    /// in the debtor's place.
     Harm {
         taker: AccountOwner,
         hand: PersonId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        victim: Option<PersonId>,
         obligation: ObligationId,
         severity: u16,
         heal_ticks: u64,
@@ -1114,6 +1118,7 @@ impl World {
     fn offence_of(&self, receipt: &ObligationReceipt) -> Result<Option<OffenceRecord>, WorldError> {
         let mut source = None;
         let mut bound_to = None;
+        let mut relative = None;
         let (offender, hand, taken, injury) = match (&receipt.input.command, &receipt.outcome) {
             (
                 ObligationCommand::Bind {
@@ -1148,13 +1153,17 @@ impl World {
                 ObligationCommand::Harm {
                     taker,
                     hand,
+                    victim,
                     severity,
                     heal_ticks,
                     ..
                 },
                 ObligationOutcome::Harmed,
             ) => (
-                *taker,
+                {
+                    relative = *victim;
+                    *taker
+                },
                 *hand,
                 Quantity::ZERO,
                 Some(Injury {
@@ -1180,8 +1189,13 @@ impl World {
             tick: receipt.tick,
             offender,
             hand,
-            victim: self
-                .owner_at_sequence(source.unwrap_or(terms.debtor), receipt.ownership_sequence)?,
+            victim: match relative {
+                Some(person) => AccountOwner::Person(person),
+                None => self.owner_at_sequence(
+                    source.unwrap_or(terms.debtor),
+                    receipt.ownership_sequence,
+                )?,
+            },
             obligation: receipt.obligation,
             resource: terms.resource,
             taken,
@@ -1757,16 +1771,28 @@ impl World {
                         if let ObligationCommand::Harm {
                             severity,
                             heal_ticks,
+                            victim,
                             ..
                         } = &input.command
                         {
-                            // A real injury to a living person.
-                            let debtor = owner_of(terms.debtor)?;
+                            // A real injury to a living person: the debtor,
+                            // or a named member of the debtor's household.
+                            let target = match (owner_of(terms.debtor)?, victim) {
+                                (AccountOwner::Person(debtor), None) => Some(debtor),
+                                (AccountOwner::Person(debtor), Some(kin)) => {
+                                    self.are_kin(debtor, *kin).then_some(*kin)
+                                }
+                                _ => None,
+                            };
                             ensure(
                                 (1..=100).contains(severity)
                                     && *heal_ticks > 0
-                                    && matches!(debtor, AccountOwner::Person(victim) if victim != *hand)
-                                    && self.obligation_party_present(debtor),
+                                    && target.is_some_and(|person| {
+                                        person != *hand
+                                            && self.obligation_party_present(AccountOwner::Person(
+                                                person,
+                                            ))
+                                    }),
                                 WorldError::InvalidBinding,
                             )?;
                         }
@@ -1833,9 +1859,10 @@ impl World {
                     ObligationCommand::Harm {
                         severity,
                         heal_ticks,
+                        victim: named,
                         ..
                     },
-                    AccountOwner::Person(victim),
+                    AccountOwner::Person(debtor),
                 ) = (
                     &input.command,
                     self.economy
@@ -1849,6 +1876,7 @@ impl World {
                         .checked_add(*heal_ticks)
                         .map(Tick::new)
                         .ok_or(WorldError::Overflow)?;
+                    let victim = named.unwrap_or(debtor);
                     self.people
                         .get_mut(&victim)
                         .ok_or(WorldError::InvalidBinding)?
