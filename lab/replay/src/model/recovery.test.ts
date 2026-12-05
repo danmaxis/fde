@@ -126,6 +126,58 @@ describe('readRecovery', () => {
     expect(view.debts.map((debt) => debt.hostages)).toEqual([[{ person: 6, hand: 3, since: 20 }], []])
   })
 
+  it('says who is held now over an open debt and what they are made to do', () => {
+    const loan = (id: number, debtor: number, status: string, extra: Record<string, unknown>) => ({
+      id, terms: { kind: 'loan', debtor: 6, creditor: 2, resource: 1, principal: 12000, due_at: 12 },
+      debtor_owner: person(debtor), creditor_owner: organization(2), created_at: 4, status,
+      principal_outstanding: 12000, interest_outstanding: 0, ...extra })
+    const view = readRecovery({ tick: 30, obligation_journal: {
+      obligations: [
+        loan(1, 5, 'open', { hostages: [{ obligation: 1, person: 6, hand: 3, since: 20 }] }),
+        loan(2, 7, 'open', { hostages: [{ obligation: 2, person: 8, hand: 3, since: 20 }],
+          servitude: { obligation: 2, forced: false, employer: 9, since: 24, until: 48, servant: 8 } }),
+        loan(3, 9, 'open', { hostages: [{ obligation: 3, person: 10, hand: 3, since: 20 }] }),
+        loan(4, 11, 'settled', { hostages: [{ obligation: 4, person: 12, hand: 3, since: 20 }] }),
+      ],
+      offences: [
+        { sequence: 1, receipt: 4, tick: 26, offender: organization(2), hand: 3, victim: person(10), obligation: 3, resource: 1, taken: 0, bound_to: 9 },
+      ],
+    } }, [])
+    expect(view.held).toEqual([
+      { person: 6, debtor: 5, obligation: 1, since: 20, state: 'held', employer: null },
+      { person: 8, debtor: 7, obligation: 2, since: 20, state: 'serving', employer: 9 },
+      { person: 10, debtor: 9, obligation: 3, since: 20, state: 'forced', employer: 9 },
+    ])
+  })
+
+  it('lists what happened to debtors and hostages from the recorded events', () => {
+    const view = readRecovery({ tick: 30, obligation_journal: { obligations: [], offences: [] } }, [
+      { id: 4, tick: 20, kind: 'regime_recovery', inputs: { lender: 'l', profile: 'p',
+        abducted: [{ obligation: 1, debtor: 5, hostage: 6, offence: 2, tick: 20 }],
+        indentured: [{ obligation: 7, debtor: 9, employer: 3, until: 44, tick: 20 }] } },
+      { id: 6, tick: 28, kind: 'regime_recovery', inputs: { lender: 'l', profile: 'p',
+        offered: [{ obligation: 1, debtor: 5, hostage: 6, employer: 3, terms: 'harsh', tick: 28 }],
+        pressed: [{ obligation: 2, debtor: 7, hostage: 8, employer: 3, offence: 5, tick: 28 }],
+        sentenced: [{ obligation: 3, debtor: 9, servant: 10, employer: 3, order: 2, until: 52, tick: 28 },
+          { obligation: 4, debtor: 11, employer: 3, order: 3, until: 52, tick: 28 }],
+        served: [{ obligation: 1, servant: 6, forced: false, held: 900, taken: 400, tick: 28 }, { obligation: 'x' }],
+        discharged: [{ obligation: 4, debtor: 11, forced: true, written_off: 700, tick: 28 }] } },
+      { id: 7, tick: 28, kind: 'regime_offences', inputs: {
+        freed: [{ offence: 2, hostage: 6, obligation: 1, order: 9, tick: 28 }] } },
+    ])
+    expect(view.custody.map((row) => [row.tick, row.what, row.obligation, row.person, row.hostage])).toEqual([
+      [20, 'abducted', 1, 6, true], [20, 'indentured', 7, 9, false],
+      [28, 'offered', 1, 6, true], [28, 'pressed', 2, 8, true],
+      [28, 'sentenced', 3, 10, true], [28, 'sentenced', 4, 11, false],
+      [28, 'served', 1, 6, true], [28, 'discharged', 4, 11, false], [28, 'freed', 1, 6, true],
+    ])
+    expect(view.custody[2]).toMatchObject({ eventId: 6, terms: 'harsh', employer: 3 })
+    expect(view.custody[4]).toMatchObject({ order: 2, until: 52 })
+    expect(view.custody[6]).toMatchObject({ amount: 400 })
+    expect(view.custody[7]).toMatchObject({ amount: 700 })
+    expect(view.skipped).toBe(1)
+  })
+
   it('shows each robbery with what was returned and what is outstanding', () => {
     expect(view.robberies).toEqual([
       { sequence: 1, tick: 19, robber: 8, victim: { kind: 'organization', id: 2 }, from: 2, to: 14, resource: 1,

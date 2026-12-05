@@ -1228,13 +1228,14 @@ impl World {
         // The bound work for the employer they are bound to and nobody else.
         // A hostage works for nobody.
         if template.kind == crate::people::ActionKind::Work
-            && (self.hostage_of(actor).is_some()
-                || self.bound_employer(actor).is_some_and(|employer| {
-                    binding
-                        .payout_accounts
-                        .iter()
-                        .any(|payer| *payer != employer)
-                }))
+            && match self.bound_employer(actor) {
+                Some(employer) => binding
+                    .payout_accounts
+                    .iter()
+                    .any(|payer| *payer != employer),
+                // Unless the holder put them to work.
+                None => self.hostage_of(actor).is_some(),
+            }
         {
             return Err(WorldError::InfeasibleAction);
         }

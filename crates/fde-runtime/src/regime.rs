@@ -158,12 +158,131 @@ pub struct RecoveryProfile {
 /// A hostage held for `after_ticks` offers to work off the debt for the
 /// organization that owns `employer`, on the holder's `terms`. The offer is
 /// the hostage's own act and no offence; the debtor owes them nothing.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HostageWork {
     pub after_ticks: u64,
     pub employer: AccountId,
+    /// The terms where no entry of `relations` applies.
     pub terms: HostageTerms,
+    /// Who puts the hostage to work.
+    #[serde(default, skip_serializing_if = "HostageWorkBy::is_offer")]
+    pub by: HostageWorkBy,
+    /// Terms by who the debtor is to the holder; the first that applies.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relations: Vec<RelationTerms>,
+    /// With `by: offer`: the hostage offers only while the debtor holds
+    /// less than the debt.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unless_debtor_can_pay: bool,
+}
+
+/// Who puts a hostage held long enough to work.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum HostageWorkBy {
+    /// The hostage, by offering. No offence.
+    #[default]
+    Offer,
+    /// The holder's collector, with no order: the bondage of the hostage,
+    /// a second offence, and each taking from them one more. The debt keeps
+    /// growing. Bondage terms only.
+    Force,
+    /// The court of the holder's faction, where it makes servitude lawful:
+    /// `issuer` orders the hostage into servitude and `executor` carries it
+    /// out and takes what they hold. Harsh terms only. A holder who is a
+    /// person alone has no court: they force.
+    Court {
+        issuer: OrganizationId,
+        executor: OrganizationId,
+        jurisdiction: String,
+    },
+}
+
+impl HostageWorkBy {
+    fn is_offer(&self) -> bool {
+        *self == Self::Offer
+    }
+}
+
+/// The terms for one kind of debtor.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RelationTerms {
+    pub who: Relation,
+    pub terms: HostageTerms,
+}
+
+/// Who a debtor is to the holder of the hostage.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Relation {
+    /// A member of the holder's own organization.
+    OwnFaction,
+    /// Somebody who left the holder's organization.
+    FormerMember,
+    /// Somebody on record as having robbed the holder.
+    Robber,
+    /// A member of an organization the holder's trusts more than it is
+    /// hostile to.
+    Ally,
+    /// A member of an organization the holder's is more hostile to than it
+    /// trusts.
+    Enemy,
+    /// A member of the named organization.
+    Faction { organization: OrganizationId },
+    /// The named person.
+    Person { person: PersonId },
+    /// A member of no organization.
+    Unaffiliated,
+}
+
+impl HostageWork {
+    /// The terms for a hostage held over a debt of `debtor`.
+    fn terms_for(&self, world: &World, holder: AccountOwner, debtor: PersonId) -> HostageTerms {
+        let membership = world
+            .people()
+            .get(&debtor)
+            .and_then(|person| person.relations.membership);
+        let own = match holder {
+            AccountOwner::Organization(id) => world.institutions().organizations.get(&id),
+            AccountOwner::Person(_) => None,
+        };
+        let stance = |ally: bool| {
+            own.zip(membership).is_some_and(|(own, other)| {
+                own.relations.iter().any(|relation| {
+                    relation.target == other
+                        && if ally {
+                            relation.trust > relation.hostility
+                        } else {
+                            relation.hostility > relation.trust
+                        }
+                })
+            })
+        };
+        self.relations
+            .iter()
+            .find(|entry| match entry.who {
+                Relation::OwnFaction => own.is_some_and(|own| Some(own.id) == membership),
+                Relation::FormerMember => own.is_some_and(|own| {
+                    Some(own.id) != membership
+                        && own
+                            .members
+                            .iter()
+                            .any(|row| row.person == debtor && row.left.is_some())
+                }),
+                Relation::Robber => world
+                    .robberies()
+                    .iter()
+                    .any(|robbery| robbery.input.robber == debtor && robbery.victim == holder),
+                Relation::Ally => stance(true),
+                Relation::Enemy => stance(false),
+                Relation::Faction { organization } => membership == Some(organization),
+                Relation::Person { person } => person == debtor,
+                Relation::Unaffiliated => membership.is_none(),
+            })
+            .map_or(self.terms, |entry| entry.terms)
+    }
 }
 
 /// The terms a holder gives a hostage who works off the debt.
@@ -412,14 +531,19 @@ impl RecoveryProfile {
             && self.jurisdiction.len() <= 64
             && self.private == self.collector.is_some()
             && (self.private || !self.kin)
-            && self.hostage_work.is_none_or(|work| {
+            && self.hostage_work.as_ref().is_none_or(|work| {
+                let every = || {
+                    std::iter::once(work.terms).chain(work.relations.iter().map(|row| row.terms))
+                };
                 self.private
                     && self
                         .steps
                         .iter()
                         .any(|step| matches!(step.kind, RecoveryKind::Hostage))
                     && work.after_ticks <= MAX_REGIME_DUE_TICKS
-                    && match work.terms {
+                    && work.relations.len() <= 16
+                    && (!work.unless_debtor_can_pay || work.by == HostageWorkBy::Offer)
+                    && every().all(|terms| match terms {
                         HostageTerms::Voluntary {
                             term_ticks,
                             share_ppm,
@@ -431,6 +555,23 @@ impl RecoveryProfile {
                             (1..=1_000_000).contains(&term_ticks)
                         }
                         HostageTerms::Bondage { .. } => true,
+                    })
+                    && match &work.by {
+                        HostageWorkBy::Offer => true,
+                        HostageWorkBy::Force => {
+                            every().all(|terms| matches!(terms, HostageTerms::Bondage { .. }))
+                        }
+                        HostageWorkBy::Court {
+                            issuer,
+                            executor,
+                            jurisdiction,
+                        } => {
+                            every().all(|terms| matches!(terms, HostageTerms::Harsh { .. }))
+                                && organizations.contains_key(issuer)
+                                && organizations.contains_key(executor)
+                                && !jurisdiction.trim().is_empty()
+                                && jurisdiction.len() <= 64
+                        }
                     }
             })
             && self.indenture.is_none_or(|rule| {
@@ -3069,6 +3210,7 @@ fn recover(
                     ("slain", slain),
                     ("abducted", abducted),
                     ("offered", servitude.offered),
+                    ("pressed", servitude.pressed),
                     ("sentenced", servitude.sentenced),
                     ("indentured", servitude.indentured),
                     ("served", servitude.served),
@@ -3089,7 +3231,7 @@ fn recover(
 /// Expel from their organization each debtor with a late loan whose exile
 /// step is reached.
 /// The event names the advance only when the lender was under strain.
-fn inputs_with_advance(mut inputs: Value, advance: u64, lists: [(&str, Vec<Value>); 7]) -> Value {
+fn inputs_with_advance(mut inputs: Value, advance: u64, lists: [(&str, Vec<Value>); 8]) -> Value {
     if advance > 0 {
         inputs["advance_ticks"] = json!(advance);
     }
@@ -3107,6 +3249,7 @@ fn inputs_with_advance(mut inputs: Value, advance: u64, lists: [(&str, Vec<Value
 #[derive(Default)]
 struct Servitudes {
     offered: Vec<Value>,
+    pressed: Vec<Value>,
     sentenced: Vec<Value>,
     indentured: Vec<Value>,
     served: Vec<Value>,
@@ -3117,6 +3260,7 @@ impl Servitudes {
     fn is_empty(&self) -> bool {
         self.sentenced.is_empty()
             && self.offered.is_empty()
+            && self.pressed.is_empty()
             && self.indentured.is_empty()
             && self.served.is_empty()
             && self.discharged.is_empty()
@@ -3124,10 +3268,13 @@ impl Servitudes {
 }
 
 /// Hostages working off the late loans of a private lender. For a debt a
-/// hostage already serves for: they pay on the profile's terms, or, the
-/// term served, what is left is written off. Otherwise a hostage held for
-/// the declared time offers. Returns the debts left to the other steps:
-/// all of them under no terms, none that is served for on terms.
+/// hostage serves for: they pay on the terms in force, the executor takes
+/// under the order where a court sentenced them, or, the term served, what
+/// is left is written off. From a hostage the holder forced to work, the
+/// collector takes what they hold. Otherwise a hostage held for the declared
+/// time is put to work as the profile says: by their own offer, by force,
+/// or by order. Returns the debts left to the other steps: none that is
+/// served for on terms.
 #[allow(clippy::too_many_arguments)]
 fn serve_hostages(
     c: &mut Canonical,
@@ -3139,10 +3286,31 @@ fn serve_hostages(
     done: &mut Servitudes,
     blocked: &mut u64,
 ) -> Result<BTreeMap<AccountId, Vec<(ObligationId, Tick)>>, RuntimeError> {
-    let Some(work) = profile.hostage_work else {
+    let Some(work) = profile.hostage_work.as_ref() else {
         return Ok(open.clone());
     };
     let resource = lender.resource;
+    let holder = c
+        .world
+        .economy()
+        .accounts
+        .get(&lender.account)
+        .ok_or(RuntimeError::InvalidSnapshot)?
+        .owner;
+    let hand = profile.collector.ok_or(RuntimeError::InvalidConfig)?;
+    // A person alone has no court: they force.
+    let court = match (&work.by, holder) {
+        (
+            HostageWorkBy::Court {
+                issuer,
+                executor,
+                jurisdiction,
+            },
+            AccountOwner::Organization(_),
+        ) => Some((*issuer, *executor, jurisdiction.as_str())),
+        _ => None,
+    };
+    let offers = work.by == HostageWorkBy::Offer;
     let apply = |c: &mut Canonical, what: String, command: ObligationCommand| match c
         .world
         .apply_obligation(ObligationInput {
@@ -3156,14 +3324,37 @@ fn serve_hostages(
         Err(error) if is_fatal_scheduled(&error) => Err(RuntimeError::World(error)),
         Err(_) => Ok(None),
     };
+    // The first account of a person that holds the resource.
+    let purse_of = |world: &World, person: PersonId| {
+        world
+            .economy()
+            .accounts
+            .values()
+            .find(|account| {
+                account.owner == AccountOwner::Person(person)
+                    && account.balances.contains_key(&resource)
+            })
+            .map(|account| account.id)
+    };
     let mut rest = BTreeMap::new();
     for (wallet, debts) in open {
-        let debtor = c
+        let Some(AccountOwner::Person(debtor)) = c
             .world
             .economy()
             .accounts
             .get(wallet)
-            .map(|account| account.owner);
+            .map(|account| account.owner)
+        else {
+            rest.insert(*wallet, debts.clone());
+            continue;
+        };
+        let terms = work.terms_for(&c.world, holder, debtor);
+        let protected = match terms {
+            HostageTerms::Harsh { protected, .. } | HostageTerms::Bondage { protected } => {
+                protected
+            }
+            HostageTerms::Voluntary { .. } => Quantity::ZERO,
+        };
         let mut left = Vec::new();
         for (id, due_at) in debts {
             let Some(debt) = c.world.obligations().iter().find(|debt| debt.id == *id) else {
@@ -3175,24 +3366,168 @@ fn serve_hostages(
             ) {
                 continue;
             }
-            let served = debt
+            let owed = c.world.obligation_owed(*id, tick)?;
+            let owed = add(owed.principal, owed.interest)?;
+            let above = |world: &World, purse: AccountId| {
+                let has = held(world, purse, resource);
+                (
+                    has,
+                    (i128::from(has.scaled()) - i128::from(protected.scaled())).max(0),
+                )
+            };
+            if let Some((served, servant)) = debt
                 .servitude
-                .and_then(|served| Some((served, served.servant?)));
-            let Some((served, servant)) = served else {
-                // Nobody serves yet: a hostage held long enough offers.
-                let ready = debt.hostages.iter().find(|held| {
-                    tick.get() >= held.since.get().saturating_add(work.after_ticks)
-                        && c.world
-                            .hostage_of(held.person)
-                            .is_some_and(|now| now.obligation == *id)
-                });
-                let offer = match (ready, debt.servitude) {
-                    (Some(held), None) => Some(held.person),
-                    _ => None,
+                .and_then(|served| Some((served, served.servant?)))
+            {
+                if served.unending {
+                    left.push((*id, *due_at));
+                }
+                if !served.unending && tick >= served.until {
+                    let command = ObligationCommand::Discharge { obligation: *id };
+                    match apply(c, format!("discharge:{}", id.0), command)? {
+                        Some(receipt) => {
+                            if let ObligationOutcome::WrittenOff {
+                                principal,
+                                interest,
+                            } = receipt.outcome
+                            {
+                                done.discharged.push(json!({
+                                    "obligation": id.0,
+                                    "servant": servant,
+                                    "forced": served.forced,
+                                    "written_off": add(principal, interest)?,
+                                    "tick": tick,
+                                }));
+                            }
+                        }
+                        None => *blocked += 1,
+                    }
+                    continue;
+                }
+                let Some(purse) = purse_of(&c.world, servant) else {
+                    continue;
                 };
-                let mut on_terms = false;
-                if let Some(hostage) = offer {
-                    let terms = match work.terms {
+                let (has, free) = above(&c.world, purse);
+                let scaled = match terms {
+                    HostageTerms::Voluntary { share_ppm, .. } => {
+                        i128::from(has.scaled()) * i128::from(share_ppm) / 1_000_000
+                    }
+                    HostageTerms::Harsh { .. } | HostageTerms::Bondage { .. } => free,
+                };
+                let amount = floored(&c.world, resource, scaled)?.min(owed);
+                if amount <= Quantity::ZERO {
+                    continue;
+                }
+                // Sentenced, the executor takes; otherwise the servant pays.
+                let command = match (served.order, court) {
+                    (Some(order), Some((_, executor, _))) => ObligationCommand::GarnishServant {
+                        executor,
+                        order,
+                        obligation: *id,
+                        from: purse,
+                        amount,
+                        protected,
+                    },
+                    (Some(_), None) => continue,
+                    (None, _) => ObligationCommand::Contribute {
+                        by: AccountOwner::Person(servant),
+                        from: purse,
+                        obligation: *id,
+                        amount,
+                    },
+                };
+                match apply(c, format!("serve:{}", id.0), command)? {
+                    Some(receipt) => {
+                        if let ObligationOutcome::Paid {
+                            principal,
+                            interest,
+                        } = receipt.outcome
+                        {
+                            done.served.push(json!({
+                                "obligation": id.0,
+                                "servant": servant,
+                                "forced": served.forced,
+                                "held": has,
+                                "taken": add(principal, interest)?,
+                                "tick": tick,
+                            }));
+                        }
+                    }
+                    None => *blocked += 1,
+                }
+                continue;
+            }
+            // Nobody serves on terms: the debt stays with the other steps
+            // unless somebody starts to now.
+            let held_now: Vec<(PersonId, Tick)> = debt
+                .hostages
+                .iter()
+                .filter(|held| {
+                    c.world
+                        .hostage_of(held.person)
+                        .is_some_and(|now| now.obligation == *id)
+                })
+                .map(|held| (held.person, held.since))
+                .collect();
+            let mut on_terms = false;
+            for (hostage, since) in held_now {
+                // Forced to work already: the collector takes what they hold.
+                if c.world
+                    .bond_of(hostage)
+                    .is_some_and(|bond| bond.obligation == *id)
+                {
+                    let Some(purse) = purse_of(&c.world, hostage) else {
+                        continue;
+                    };
+                    let (has, free) = above(&c.world, purse);
+                    let amount = floored(&c.world, resource, free)?.min(owed);
+                    if amount <= Quantity::ZERO {
+                        continue;
+                    }
+                    let command = ObligationCommand::Take {
+                        taker: holder,
+                        hand,
+                        from: Some(purse),
+                        obligation: *id,
+                        amount,
+                        protected,
+                    };
+                    match apply(c, format!("press-take:{}:{}", id.0, hostage.0), command)? {
+                        Some(receipt) => {
+                            if let ObligationOutcome::Paid {
+                                principal,
+                                interest,
+                            } = receipt.outcome
+                            {
+                                done.served.push(json!({
+                                    "obligation": id.0,
+                                    "servant": hostage,
+                                    "forced": true,
+                                    "held": has,
+                                    "taken": add(principal, interest)?,
+                                    "offence": c
+                                        .world
+                                        .offences()
+                                        .last()
+                                        .filter(|offence| offence.receipt == receipt.sequence)
+                                        .map(|offence| offence.sequence),
+                                    "tick": tick,
+                                }));
+                            }
+                        }
+                        None => *blocked += 1,
+                    }
+                    continue;
+                }
+                if tick.get() < since.get().saturating_add(work.after_ticks) {
+                    continue;
+                }
+                if offers {
+                    let debtor_holds = held(&c.world, *wallet, resource);
+                    if work.unless_debtor_can_pay && debtor_holds >= owed {
+                        continue;
+                    }
+                    let offer = match terms {
                         HostageTerms::Voluntary { term_ticks, .. } => {
                             fde_core::world::OfferTerms::Free { term_ticks }
                         }
@@ -3205,110 +3540,97 @@ fn serve_hostages(
                         by: AccountOwner::Person(hostage),
                         obligation: *id,
                         employer: work.employer,
-                        terms,
+                        terms: offer,
                     };
                     match apply(c, format!("offer:{}", id.0), command)? {
                         Some(_) => {
                             done.offered.push(json!({
                                 "obligation": id.0,
-                                "debtor": match debtor {
-                                    Some(AccountOwner::Person(person)) => Some(person),
-                                    _ => None,
-                                },
+                                "debtor": debtor,
                                 "hostage": hostage,
                                 "employer": work.employer,
-                                "terms": work.terms.name(),
+                                "terms": terms.name(),
+                                "debtor_holds": debtor_holds,
+                                "owed": owed,
                                 "tick": tick,
                             }));
-                            on_terms = !matches!(work.terms, HostageTerms::Bondage { .. });
+                            on_terms = !matches!(terms, HostageTerms::Bondage { .. });
                         }
                         None => *blocked += 1,
                     }
+                    break;
                 }
-                if !on_terms {
-                    left.push((*id, *due_at));
-                }
-                continue;
-            };
-            if served.unending {
-                left.push((*id, *due_at));
-            }
-            if !served.unending && tick >= served.until {
-                let command = ObligationCommand::Discharge { obligation: *id };
-                match apply(c, format!("discharge:{}", id.0), command)? {
-                    Some(receipt) => {
-                        if let ObligationOutcome::WrittenOff {
-                            principal,
-                            interest,
-                        } = receipt.outcome
-                        {
-                            done.discharged.push(json!({
+                if let (
+                    Some((issuer, executor, jurisdiction)),
+                    HostageTerms::Harsh { term_ticks, .. },
+                ) = (court, terms)
+                {
+                    let order = standing_order_for(
+                        c,
+                        issuer,
+                        jurisdiction,
+                        hostage,
+                        OrderAction::Servitude,
+                    )?;
+                    let receipt = match order {
+                        Some(order) => apply(
+                            c,
+                            format!("sentence-kin:{}", id.0),
+                            ObligationCommand::SentenceKin {
+                                executor,
+                                order,
+                                obligation: *id,
+                                servant: hostage,
+                                employer: work.employer,
+                                term_ticks,
+                            },
+                        )?,
+                        None => None,
+                    };
+                    match (order, receipt) {
+                        (Some(order), Some(_)) => {
+                            done.sentenced.push(json!({
                                 "obligation": id.0,
-                                "servant": servant,
-                                "forced": served.forced,
-                                "written_off": add(principal, interest)?,
+                                "debtor": debtor,
+                                "servant": hostage,
+                                "employer": work.employer,
+                                "order": order,
+                                "owed": owed,
+                                "until": tick.get().saturating_add(term_ticks),
                                 "tick": tick,
                             }));
+                            on_terms = true;
                         }
+                        _ => *blocked += 1,
                     }
+                    break;
+                }
+                let command = ObligationCommand::Press {
+                    taker: holder,
+                    hand,
+                    victim: hostage,
+                    obligation: *id,
+                    employer: work.employer,
+                };
+                match apply(c, format!("press:{}:{}", id.0, hostage.0), command)? {
+                    Some(receipt) => done.pressed.push(json!({
+                        "obligation": id.0,
+                        "debtor": debtor,
+                        "hostage": hostage,
+                        "employer": work.employer,
+                        "offence": c
+                            .world
+                            .offences()
+                            .last()
+                            .filter(|offence| offence.receipt == receipt.sequence)
+                            .map(|offence| offence.sequence),
+                        "tick": tick,
+                    })),
                     None => *blocked += 1,
                 }
-                continue;
             }
-            // The servant pays from the first account of theirs that holds
-            // the resource.
-            let Some(purse) = c
-                .world
-                .economy()
-                .accounts
-                .values()
-                .find(|account| {
-                    account.owner == AccountOwner::Person(servant)
-                        && account.balances.contains_key(&resource)
-                })
-                .map(|account| account.id)
-            else {
-                continue;
-            };
-            let has = held(&c.world, purse, resource);
-            let owed = c.world.obligation_owed(*id, tick)?;
-            let owed = add(owed.principal, owed.interest)?;
-            let scaled = match work.terms {
-                HostageTerms::Voluntary { share_ppm, .. } => {
-                    i128::from(has.scaled()) * i128::from(share_ppm) / 1_000_000
-                }
-                HostageTerms::Harsh { protected, .. } | HostageTerms::Bondage { protected } => {
-                    (i128::from(has.scaled()) - i128::from(protected.scaled())).max(0)
-                }
-            };
-            let amount = floored(&c.world, resource, scaled)?.min(owed);
-            if amount <= Quantity::ZERO {
-                continue;
-            }
-            let command = ObligationCommand::Contribute {
-                by: AccountOwner::Person(servant),
-                from: purse,
-                obligation: *id,
-                amount,
-            };
-            match apply(c, format!("serve:{}", id.0), command)? {
-                Some(receipt) => {
-                    if let ObligationOutcome::Paid {
-                        principal,
-                        interest,
-                    } = receipt.outcome
-                    {
-                        done.served.push(json!({
-                            "obligation": id.0,
-                            "servant": servant,
-                            "forced": served.forced,
-                            "held": has,
-                            "taken": add(principal, interest)?,
-                            "tick": tick,
-                        }));
-                    }
-                }
-                None => *blocked += 1,
+            if !on_terms {
+                left.push((*id, *due_at));
             }
         }
         if !left.is_empty() {

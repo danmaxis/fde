@@ -3018,3 +3018,48 @@ and `crates/fde-server`. Not yet reviewed or merged.
   servitude; nobody leaves in the regime (core only); no shipped world uses it; the
   write-off at the end of a hostage's term is tested in core only.
 - **Verification:** `bash scripts/verify.sh` exit 0, 3012 passed, 0 failed, 17 ignored; replay `vitest run` 903 passed, 2 skipped; `vue-tsc --noEmit` exit 0.
+
+## Arrears A12b — who puts a hostage to work, terms by relationship, the shipped world (2026-12-05)
+
+- **Asked:** "Clear those gaps" (the six listed after A12).
+- **Built, core:** `Free` also ends the servitude of the freed hostage (served time
+  stays frozen) and their bond; `Press` (holder forces a hostage to work: a bondage
+  offence against the hostage, bound while held); `SentenceKin` and `GarnishServant`
+  (servitude of a hostage under a court order naming the hostage; the executor takes
+  from the servant's account above the protected balance). A pressed hostage may
+  work, for the named employer only.
+- **Built, regime:** `HostageWork.by` (`offer`, `force`, `court`), `.relations`
+  (`RelationTerms` over `Relation`), `.unless_debtor_can_pay`; `pressed` list on
+  `regime_recovery`; `offered` entries carry `debtor`, `debtor_holds`, `owed`. All new
+  fields default, so earlier configurations read unchanged.
+- **Built, world:** the loan shark's profile takes a hostage from 16 ticks late and
+  declares hostage work (harsh by default, voluntary for its own faction, bondage for
+  robbers and enemies); the assumption line says so.
+- **Built, replay:** "Held now" (held, working it off, forced) and "Servitude and
+  hostages, as recorded" (taken, offered, forced, sentenced, entered, paid, written
+  off, freed) in the recovery panel.
+- **Tests first, observed failing:** core 3 (compile errors on the missing commands),
+  regime 1 (missing types), world 1 (`Hostage` step absent), replay 3 (2 model, 1
+  panel).
+- **Measured:** regime fixture, 44 ticks: by force 4 pressed, 4 takings from them,
+  36 offences; by court 4 sentenced, 4 takings, 24 offences, none of bondage. Shipped
+  world, population 8, households of 2, 120 ticks: 9 taken, 6 freed by the court
+  within 4 ticks each, nobody held long enough to offer. Population 30, households
+  of 3, 120 ticks (one run, 437 s, before the test was split): 24 taken, 3 offers
+  (harsh), 2 terms written off, 1,100 offences.
+- **Decisions of mine, not confirmed:** force allows bondage terms only and a court
+  harsh terms only; a lone holder with `court` declared forces instead; "cheater" is
+  read as "robbed the holder"; ally/enemy is trust against hostility on the holder
+  organization's record; the hostage's choice is the single rule above; the shipped
+  world's table (own faction easier, robbers and enemies harsher) is one of the two
+  directions the user named.
+- **Disclosed:** the organization test for relations was added after the code; every
+  debtor in that fixture is unaffiliated, so of the relation kinds only `person` and
+  `unaffiliated` are exercised by a test. `former_member`, `robber`, `ally`, `enemy`,
+  `faction`, `own_faction` are untested. The "offers only when the debtor cannot pay"
+  check shows the rule suppresses offers (4 to 0); no case where it lets one through
+  is tested. The shipped world at population 8 shows taking and freeing only; offers
+  appear in the ignored population-30 acceptance test.
+- **Known gaps:** a lone holder's forced path is not tested in the regime (core
+  only); a police that refuses; leaving in the regime; host commands for these.
+- **Verification:** `bash scripts/verify.sh` exit 0, ; ignored acceptance `at_population_30_hostages_of_the_loan_shark_work_the_debt_off` 1 passed (217 s); replay `vitest run` 906 passed, 2 skipped; `vue-tsc --noEmit` exit 0.

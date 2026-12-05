@@ -310,6 +310,37 @@ pub enum ObligationCommand {
         obligation: ObligationId,
         victim: PersonId,
     },
+    /// The holder puts a hostage held over the debt to work for the
+    /// organization that owns the `employer` account, with no order: the
+    /// bondage of the hostage, a second offence. The debt keeps growing.
+    Press {
+        taker: AccountOwner,
+        hand: PersonId,
+        victim: PersonId,
+        obligation: ObligationId,
+        employer: AccountId,
+    },
+    /// Forced servitude of a hostage for the relative's debt, under a
+    /// court's servitude order naming the hostage, carried out by an
+    /// `executor` with the authority to execute orders.
+    SentenceKin {
+        executor: OrganizationId,
+        order: u64,
+        obligation: ObligationId,
+        servant: PersonId,
+        employer: AccountId,
+        term_ticks: u64,
+    },
+    /// Under the servitude order a hostage serves by, the executor takes
+    /// what an account of the servant holds above `protected`.
+    GarnishServant {
+        executor: OrganizationId,
+        order: u64,
+        obligation: ObligationId,
+        from: AccountId,
+        amount: Quantity,
+        protected: Quantity,
+    },
     /// A hostage held over the debt offers to work it off for the
     /// organization that owns the `employer` account, on the `terms` they
     /// are given. Their own act and no offence. While they serve they are
@@ -396,6 +427,8 @@ pub enum ObligationOutcome {
     Freed,
     /// A hostage began to work off the debt they are held over.
     Offered,
+    /// A hostage was put to work by the holder; nothing was paid.
+    Pressed,
     /// The debtor entered servitude by their own act.
     Indentured,
     /// The debtor left a voluntary servitude.
@@ -838,7 +871,8 @@ fn movement(
         ObligationCommand::Take {
             from: Some(from), ..
         }
-        | ObligationCommand::Contribute { from, .. } => (*from, terms.creditor, terms.resource),
+        | ObligationCommand::Contribute { from, .. }
+        | ObligationCommand::GarnishServant { from, .. } => (*from, terms.creditor, terms.resource),
         _ => (terms.debtor, terms.creditor, terms.resource),
     }
 }
@@ -868,6 +902,12 @@ fn forced(
             executor, order, ..
         }
         | ObligationCommand::Free {
+            executor, order, ..
+        }
+        | ObligationCommand::SentenceKin {
+            executor, order, ..
+        }
+        | ObligationCommand::GarnishServant {
             executor, order, ..
         } => Some((*executor, *order, None, None)),
         _ => None,
@@ -911,6 +951,7 @@ fn transition(
         }
         ObligationCommand::Pay { amount, .. }
         | ObligationCommand::Contribute { amount, .. }
+        | ObligationCommand::GarnishServant { amount, .. }
         | ObligationCommand::Garnish { amount, .. }
         | ObligationCommand::Take { amount, .. }
         | ObligationCommand::Remit { amount, .. } => {
@@ -929,6 +970,7 @@ fn transition(
                 // balance of a debtor, or all a custody account holds.
                 let protected = match command {
                     ObligationCommand::Garnish { protected, .. }
+                    | ObligationCommand::GarnishServant { protected, .. }
                     | ObligationCommand::Take { protected, .. } => protected.scaled(),
                     _ => 0,
                 };
@@ -1041,7 +1083,60 @@ fn transition(
             let before = record.hostages.len();
             record.hostages.retain(|held| held.person != *victim);
             ensure(record.hostages.len() < before, WorldError::InvalidBinding)?;
+            // Freed, they no longer work the debt off either.
+            if let Some(served) = record
+                .servitude
+                .filter(|served| served.servant == Some(*victim))
+            {
+                if !served.unending {
+                    record.frozen_ticks = record
+                        .frozen_ticks
+                        .checked_add(tick.get().saturating_sub(served.since.get()))
+                        .ok_or(WorldError::Overflow)?;
+                }
+                record.servitude = None;
+            }
             Ok(ObligationOutcome::Freed)
+        }
+        ObligationCommand::Press { victim, .. } => {
+            ensure(past_grace(record, tick), WorldError::InvalidReference)?;
+            ensure(
+                record.hostages.iter().any(|held| held.person == *victim),
+                WorldError::InvalidBinding,
+            )?;
+            Ok(ObligationOutcome::Pressed)
+        }
+        ObligationCommand::SentenceKin {
+            order,
+            obligation,
+            servant,
+            employer,
+            term_ticks,
+            ..
+        } => {
+            ensure(
+                record.servitude.is_none() && past_grace(record, tick),
+                WorldError::InvalidReference,
+            )?;
+            ensure(
+                *term_ticks > 0 && record.hostages.iter().any(|held| held.person == *servant),
+                WorldError::InvalidBinding,
+            )?;
+            record.servitude = Some(Servitude {
+                obligation: *obligation,
+                forced: true,
+                employer: *employer,
+                since: tick,
+                until: tick
+                    .get()
+                    .checked_add(*term_ticks)
+                    .map(Tick::new)
+                    .ok_or(WorldError::Overflow)?,
+                order: Some(*order),
+                servant: Some(*servant),
+                unending: false,
+            });
+            Ok(ObligationOutcome::Sentenced)
         }
         ObligationCommand::Offer {
             by,
@@ -1168,6 +1263,26 @@ impl World {
                 order,
                 OrderAction::Protection,
                 AccountOwner::Person(*victim),
+                tick,
+            );
+        }
+        // A hostage is sentenced, and then garnished, under an order that
+        // names the hostage.
+        let named = match command {
+            ObligationCommand::SentenceKin { servant, .. } => Some(Some(*servant)),
+            ObligationCommand::GarnishServant { .. } => Some(
+                record
+                    .servitude
+                    .filter(|served| served.order == Some(order))
+                    .and_then(|served| served.servant),
+            ),
+            _ => None,
+        };
+        if let Some(servant) = named {
+            return self.order_stands(
+                order,
+                OrderAction::Servitude,
+                AccountOwner::Person(servant?),
                 tick,
             );
         }
@@ -1439,11 +1554,13 @@ impl World {
             .filter(|offence| offence.victim == AccountOwner::Person(person))
             .find_map(|offence| {
                 let employer = offence.bound_to?;
-                let open = self
-                    .obligation_journal
-                    .obligations
-                    .iter()
-                    .any(|debt| debt.id == offence.obligation && !debt.status.closed());
+                let open = self.obligation_journal.obligations.iter().any(|debt| {
+                    debt.id == offence.obligation
+                            && !debt.status.closed()
+                            // A hostage put to work is bound while held.
+                            && (debt.debtor_owner == offence.victim
+                                || debt.hostages.iter().any(|held| held.person == person))
+                });
                 open.then_some(Bond {
                     obligation: offence.obligation,
                     employer,
@@ -1501,6 +1618,16 @@ impl World {
         self.servitude_of(person)
             .map(|served| served.employer)
             .or_else(|| self.bond_of(person).map(|bond| bond.employer))
+    }
+
+    /// `employer` is an account of a present organization and `person` is
+    /// alive and bound to nobody.
+    fn can_employ(&self, person: PersonId, employer: AccountId) -> bool {
+        self.economy.accounts.get(&employer).is_some_and(|account| {
+            matches!(account.owner, AccountOwner::Organization(_))
+                && self.obligation_party_present(account.owner)
+        }) && self.obligation_party_present(AccountOwner::Person(person))
+            && self.bound_employer(person).is_none()
     }
 
     /// `employer` is an account of a present organization and the debtor of
@@ -1565,6 +1692,20 @@ impl World {
         let mut killed = false;
         let mut held = false;
         let (offender, hand, taken, injury) = match (&receipt.input.command, &receipt.outcome) {
+            (
+                ObligationCommand::Press {
+                    taker,
+                    hand,
+                    victim,
+                    employer,
+                    ..
+                },
+                ObligationOutcome::Pressed,
+            ) => {
+                relative = Some(*victim);
+                bound_to = Some(*employer);
+                (*taker, *hand, Quantity::ZERO, None)
+            }
             (
                 ObligationCommand::Abduct {
                     taker,
@@ -2157,6 +2298,9 @@ impl World {
             | ObligationCommand::Harm { obligation, .. }
             | ObligationCommand::Slay { obligation, .. }
             | ObligationCommand::Abduct { obligation, .. }
+            | ObligationCommand::Press { obligation, .. }
+            | ObligationCommand::SentenceKin { obligation, .. }
+            | ObligationCommand::GarnishServant { obligation, .. }
             | ObligationCommand::Offer { obligation, .. }
             | ObligationCommand::Contribute { obligation, .. }
             | ObligationCommand::Free { obligation, .. }
@@ -2182,6 +2326,8 @@ impl World {
                     | ObligationCommand::Seize { .. }
                     | ObligationCommand::Remit { .. }
                     | ObligationCommand::Sentence { .. }
+                    | ObligationCommand::SentenceKin { .. }
+                    | ObligationCommand::GarnishServant { .. }
                     | ObligationCommand::Free { .. }) => {
                         let (executor, order, from, custody) =
                             forced(command).ok_or(WorldError::InvalidReceipt)?;
@@ -2213,6 +2359,20 @@ impl World {
                         if let ObligationCommand::Sentence { employer, .. } = command {
                             sound &= self.can_serve(&terms, record.id, *employer);
                         }
+                        if let ObligationCommand::SentenceKin {
+                            servant, employer, ..
+                        } = command
+                        {
+                            sound &= self.can_employ(*servant, *employer);
+                        }
+                        if let ObligationCommand::GarnishServant { from, .. } = command {
+                            sound &= record
+                                .servitude
+                                .and_then(|served| served.servant)
+                                .is_some_and(|servant| {
+                                    owner_of(*from) == Ok(AccountOwner::Person(servant))
+                                });
+                        }
                         ensure(sound, WorldError::InvalidBinding)?;
                         authority_sequence = Some(self.current_authority_sequence());
                     }
@@ -2220,6 +2380,7 @@ impl World {
                     | ObligationCommand::Harm { taker, hand, .. }
                     | ObligationCommand::Slay { taker, hand, .. }
                     | ObligationCommand::Abduct { taker, hand, .. }
+                    | ObligationCommand::Press { taker, hand, .. }
                     | ObligationCommand::Bind { taker, hand, .. } => {
                         if let ObligationCommand::Slay { victim, .. } = &input.command {
                             // A living person: the debtor, or a named member
@@ -2244,6 +2405,15 @@ impl World {
                                             .get(&person)
                                             .is_some_and(|person| person.life == LifeState::Alive)
                                 }),
+                                WorldError::InvalidBinding,
+                            )?;
+                        }
+                        if let ObligationCommand::Press {
+                            victim, employer, ..
+                        } = &input.command
+                        {
+                            ensure(
+                                victim != hand && self.can_employ(*victim, *employer),
                                 WorldError::InvalidBinding,
                             )?;
                         }
@@ -2817,6 +2987,9 @@ impl World {
                 | ObligationCommand::Harm { obligation, .. }
                 | ObligationCommand::Slay { obligation, .. }
                 | ObligationCommand::Abduct { obligation, .. }
+                | ObligationCommand::Press { obligation, .. }
+                | ObligationCommand::SentenceKin { obligation, .. }
+                | ObligationCommand::GarnishServant { obligation, .. }
                 | ObligationCommand::Offer { obligation, .. }
                 | ObligationCommand::Contribute { obligation, .. }
                 | ObligationCommand::Free { obligation, .. }
@@ -2841,6 +3014,8 @@ impl World {
                         | ObligationCommand::Seize { .. }
                         | ObligationCommand::Remit { .. }
                         | ObligationCommand::Sentence { .. }
+                        | ObligationCommand::SentenceKin { .. }
+                        | ObligationCommand::GarnishServant { .. }
                         | ObligationCommand::Free { .. } => {
                             let (executor, order, from, custody) =
                                 forced(command).ok_or(invalid.clone())?;
@@ -2856,6 +3031,12 @@ impl World {
                             if let ObligationCommand::Seize { good, .. } = command {
                                 sound &= *good != terms.resource
                                     && self.economy.catalogue.get(*good).is_some();
+                            }
+                            if let ObligationCommand::GarnishServant { from, .. } = command {
+                                let servant = record.servitude.and_then(|served| served.servant);
+                                sound &= servant.is_some_and(|servant| {
+                                    owner_then(*from) == Ok(AccountOwner::Person(servant))
+                                });
                             }
                             sound
                                 && receipt.authority_sequence.is_some_and(|sequence| {
@@ -2882,6 +3063,7 @@ impl World {
                         | ObligationCommand::Harm { taker, .. }
                         | ObligationCommand::Slay { taker, .. }
                         | ObligationCommand::Abduct { taker, .. }
+                        | ObligationCommand::Press { taker, .. }
                         | ObligationCommand::Bind { taker, .. } => {
                             owner_then(terms.creditor)? == *taker
                         }

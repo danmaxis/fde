@@ -27,11 +27,12 @@ use sha2::{Digest, Sha256};
 
 use crate::budget::laboratory_default_events;
 use crate::{
-    Band, Discipline, Employer, Indenture, LaneFunding, LaneRemittance, LaneTier, LeaderGate,
-    LeaderTrait, Lender, MaintenanceSchedule, Market, Measure, OffenceRule, OpeningLane, OverLimit,
-    PRICES_VERSION, PlannerConfig, PriceConfig, ProductionSchedule, REGIME_VERSION, RecoveryKind,
-    RecoveryProfile, RecoveryStep, RegimeConfig, Restitution, RuntimeConfig, RuntimeError,
-    SCHEMA_VERSION, Strain, SupplyLane, Vacancies, WorkBound,
+    Band, Discipline, Employer, HostageTerms, HostageWork, HostageWorkBy, Indenture, LaneFunding,
+    LaneRemittance, LaneTier, LeaderGate, LeaderTrait, Lender, MaintenanceSchedule, Market,
+    Measure, OffenceRule, OpeningLane, OverLimit, PRICES_VERSION, PlannerConfig, PriceConfig,
+    ProductionSchedule, REGIME_VERSION, RecoveryKind, RecoveryProfile, RecoveryStep, RegimeConfig,
+    Relation, RelationTerms, Restitution, RuntimeConfig, RuntimeError, SCHEMA_VERSION, Strain,
+    SupplyLane, Vacancies, WorkBound,
 };
 
 /// Stable factions and cast of the integrated FDE-15 fixture. They are fixed
@@ -2095,7 +2096,7 @@ impl Scenario {
                 "The lending variant puts a bank at the market: a resident there holding less than 20 credits borrows 12, due after 8 ticks at 10% simple interest per 4 ticks, one loan at a time; from 4 ticks late the court garnishes a tenth of what the debtor holds above 0.5 credit each period, and from 12 ticks late it tries the debtor and holds them for 6 ticks; the court also tries robbery and takings by force and orders what a convicted robber holds returned".into(),
             ),
             Some(true) => assumptions.push(
-                "The lending variant puts a loan shark at the market: a resident there holding less than 20 credits borrows 12, due after 8 ticks at 50% compound interest per 4 ticks, one loan at a time; with no court order the market steward takes a tenth of what the debtor and their household hold above 0.5 credit each period from 4 ticks late, injures the debtor from 8 ticks late and binds them to work for the market from 12 ticks late, each step 4 ticks earlier while the shark holds less than 100 credits; every such act is an offence the court tries, holding the collector for 6 ticks, and a steward who withholds for three periods is dismissed".into(),
+                "The lending variant puts a loan shark at the market: a resident there holding less than 20 credits borrows 12, due after 8 ticks at 50% compound interest per 4 ticks, one loan at a time; with no court order the market steward takes a tenth of what the debtor and their household hold above 0.5 credit each period from 4 ticks late, injures the debtor from 8 ticks late, binds them to work for the market from 12 ticks late and, where households are declared, takes one of the debtor's household hostage from 16 ticks late; a hostage held for 8 ticks offers to work the debt off for the market, for 24 ticks paying all they hold above 0.5 credit with the debt standing still and the rest written off at the end, on a volunteer's terms (half of what they hold, free to leave) where the debtor belongs to the shark's own organization, and with no terms at all (the debt keeps growing, until paid) where the debtor robbed the shark or belongs to an organization it is hostile to; each step 4 ticks earlier while the shark holds less than 100 credits; every such act is an offence the court tries, holding the collector for 6 ticks, and a steward who withholds for three periods is dismissed".into(),
             ),
             None => {}
         }
@@ -2408,7 +2409,41 @@ fn daily_life_lending(
             dismiss_after_turns: 3,
         }),
         kin: shark,
-        hostage_work: None,
+        hostage_work: if shark {
+            Some(HostageWork {
+                after_ticks: 8,
+                employer: market,
+                terms: HostageTerms::Harsh {
+                    term_ticks: 24,
+                    protected: quantity(500)?,
+                },
+                by: HostageWorkBy::Offer,
+                relations: vec![
+                    RelationTerms {
+                        who: Relation::Robber,
+                        terms: HostageTerms::Bondage {
+                            protected: quantity(500)?,
+                        },
+                    },
+                    RelationTerms {
+                        who: Relation::Enemy,
+                        terms: HostageTerms::Bondage {
+                            protected: quantity(500)?,
+                        },
+                    },
+                    RelationTerms {
+                        who: Relation::OwnFaction,
+                        terms: HostageTerms::Voluntary {
+                            term_ticks: 24,
+                            share_ppm: 500_000,
+                        },
+                    },
+                ],
+                unless_debtor_can_pay: false,
+            })
+        } else {
+            None
+        },
         indenture: servitude.then_some(Indenture {
             employer: market,
             term_ticks: 24,
@@ -2438,6 +2473,7 @@ fn daily_life_lending(
                     },
                 ),
                 step(12, RecoveryKind::Bond { employer: market }),
+                step(16, RecoveryKind::Hostage),
             ]
         } else {
             vec![

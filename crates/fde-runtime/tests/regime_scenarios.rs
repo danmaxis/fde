@@ -479,3 +479,93 @@ fn the_servitude_kind_has_a_court_that_orders_and_a_police_that_executes() {
     again.step_n(80).unwrap();
     assert_eq!(again.state_hash().unwrap(), runtime.state_hash().unwrap());
 }
+
+fn shark_world(population: usize, household_size: u32) -> Scenario {
+    Scenario::laboratory_of_kind(
+        LaboratoryKind::DailyLifeLendingShark,
+        1517,
+        LaboratoryOptions {
+            population,
+            household_size,
+        },
+        None,
+    )
+    .unwrap()
+}
+
+fn recovery_list(runtime: &Runtime, kind: &str, name: &str) -> Vec<serde_json::Value> {
+    runtime
+        .events()
+        .iter()
+        .filter(|event| event.kind == kind)
+        .flat_map(|event| event.inputs[name].as_array().cloned().unwrap_or_default())
+        .collect()
+}
+
+/// The loan shark's world takes hostages where households are declared, on
+/// declared terms for their work that depend on who the debtor is; its
+/// court frees them.
+#[test]
+fn the_loan_shark_world_takes_hostages_and_its_court_frees_them() {
+    use fde_runtime::{HostageTerms, RecoveryKind, Relation};
+    let scenario = shark_world(8, 2);
+    let regime = scenario.config.regime.clone().unwrap();
+    let profile = &regime.recovery[0];
+    assert!(
+        profile
+            .steps
+            .iter()
+            .any(|step| matches!(step.kind, RecoveryKind::Hostage))
+    );
+    let work = profile.hostage_work.clone().expect("hostages work");
+    assert!(matches!(work.terms, HostageTerms::Harsh { .. }));
+    let terms_for = |who: Relation| {
+        work.relations
+            .iter()
+            .find(|row| row.who == who)
+            .map(|row| row.terms)
+    };
+    assert!(matches!(
+        terms_for(Relation::OwnFaction),
+        Some(HostageTerms::Voluntary { .. })
+    ));
+    assert!(matches!(
+        terms_for(Relation::Robber),
+        Some(HostageTerms::Bondage { .. })
+    ));
+    assert!(matches!(
+        terms_for(Relation::Enemy),
+        Some(HostageTerms::Bondage { .. })
+    ));
+    assert!(
+        scenario
+            .assumptions
+            .iter()
+            .any(|line| line.contains("lending variant") && line.contains("hostage"))
+    );
+    let mut runtime = Runtime::new(scenario.clone()).unwrap();
+    runtime.step_n(60).unwrap();
+    let abducted = recovery_list(&runtime, "regime_recovery", "abducted");
+    let freed = recovery_list(&runtime, "regime_offences", "freed");
+    assert!(!abducted.is_empty(), "nobody was taken");
+    assert!(!freed.is_empty(), "the court freed nobody");
+    let mut again = Runtime::new(scenario).unwrap();
+    again.step_n(60).unwrap();
+    assert_eq!(again.state_hash().unwrap(), runtime.state_hash().unwrap());
+    // Without households nobody can be taken.
+    let mut alone = Runtime::new(shark_world(8, 0)).unwrap();
+    alone.step_n(60).unwrap();
+    assert!(recovery_list(&alone, "regime_recovery", "abducted").is_empty());
+}
+
+/// Acceptance at population 30, households of three: hostages held long
+/// enough offer to work the debt off. About seven minutes.
+#[test]
+#[ignore = "acceptance run at population 30, about seven minutes"]
+fn at_population_30_hostages_of_the_loan_shark_work_the_debt_off() {
+    let mut runtime = Runtime::new(shark_world(30, 3)).unwrap();
+    runtime.step_n(120).unwrap();
+    assert!(!recovery_list(&runtime, "regime_recovery", "abducted").is_empty());
+    assert!(!recovery_list(&runtime, "regime_recovery", "offered").is_empty());
+    assert!(!recovery_list(&runtime, "regime_recovery", "discharged").is_empty());
+}

@@ -2318,3 +2318,190 @@ fn a_hostage_without_terms_works_until_the_growing_debt_is_paid() {
     assert_eq!(w.hostage_of(OTHER), None);
     w.validate().unwrap();
 }
+
+/// A court that frees a hostage who works the debt off ends the work too.
+#[test]
+fn a_court_that_frees_a_serving_hostage_ends_the_servitude() {
+    let (mut w, debt) = held_over_interest_debt();
+    offer(
+        &mut w,
+        "offer",
+        OTHER,
+        debt,
+        FIRM,
+        OfferTerms::Bound { term_ticks: 20 },
+    )
+    .unwrap();
+    let protection = order(&mut w, OTHER, OrderAction::Protection, None);
+    w.set_tick(Tick::new(12)).unwrap();
+    let freed = act(
+        &mut w,
+        "free",
+        ObligationCommand::Free {
+            executor: COURT,
+            order: protection,
+            obligation: debt,
+            victim: OTHER,
+        },
+    )
+    .unwrap();
+    assert_eq!(freed.outcome, ObligationOutcome::Freed);
+    assert_eq!(w.servitude_of(OTHER), None);
+    assert_eq!(w.hostage_of(OTHER), None);
+    assert_ne!(w.start_travel(OTHER, "nowhere"), Err(WorldError::Busy));
+    // The debt grows again from here, without the four ticks served.
+    assert_eq!(owed(&w, debt), (1_000, 200));
+    w.set_tick(Tick::new(14)).unwrap();
+    assert_eq!(owed(&w, debt), (1_000, 300));
+    w.validate().unwrap();
+}
+
+/// The holder puts a hostage to work with no order: a second offence, the
+/// bondage of the hostage. The debt keeps growing; the hostage works for
+/// the named employer only, and what is taken from them is taken by force.
+#[test]
+fn a_holder_forces_a_hostage_to_work_as_a_second_offence() {
+    let (mut w, debt) = held_over_interest_debt();
+    let lender = AccountOwner::Organization(LENDER_ORG);
+    let press = |victim, employer| ObligationCommand::Press {
+        taker: lender,
+        hand: RECEIVER,
+        victim,
+        obligation: debt,
+        employer,
+    };
+    let bound = Err(WorldError::InvalidBinding);
+    // Only somebody held over this debt, for an employing organization.
+    assert_eq!(act(&mut w, "debtor", press(DEBTOR, FIRM)), bound);
+    assert_eq!(act(&mut w, "wallet", press(OTHER, KIN_WALLET)), bound);
+    assert_eq!(w.bond_of(OTHER), None);
+    let receipt = act(&mut w, "press", press(OTHER, FIRM)).unwrap();
+    assert_eq!(receipt.outcome, ObligationOutcome::Pressed);
+    assert_eq!(w.offences().len(), 2);
+    let offence = &w.offences()[1];
+    assert_eq!(offence.victim, AccountOwner::Person(OTHER));
+    assert_eq!(offence.bound_to, Some(FIRM));
+    assert!(!offence.held);
+    assert_eq!(
+        w.bond_of(OTHER),
+        Some(Bond {
+            obligation: debt,
+            employer: FIRM,
+            since: Tick::new(8),
+        })
+    );
+    // Still a hostage, and not pressed twice.
+    assert!(w.hostage_of(OTHER).is_some());
+    assert_eq!(act(&mut w, "again", press(OTHER, FIRM)), bound);
+    // The debt keeps growing.
+    w.set_tick(Tick::new(12)).unwrap();
+    assert_eq!(owed(&w, debt), (1_000, 400));
+    w.validate().unwrap();
+    let decoded: World = serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap();
+    assert_eq!(decoded, w);
+    // Freed by a court, the hostage is bound to nobody.
+    let protection = order(&mut w, OTHER, OrderAction::Protection, None);
+    act(
+        &mut w,
+        "free",
+        ObligationCommand::Free {
+            executor: COURT,
+            order: protection,
+            obligation: debt,
+            victim: OTHER,
+        },
+    )
+    .unwrap();
+    assert_eq!(w.bond_of(OTHER), None);
+    assert_eq!(w.hostage_of(OTHER), None);
+    w.validate().unwrap();
+}
+
+/// Where servitude is lawful a court may order a hostage to work off the
+/// relative's debt: an order naming the hostage, carried out by an executor
+/// with authority, who then takes what the servant holds under it. No
+/// offence beyond the taking of the hostage.
+#[test]
+fn a_court_orders_a_hostage_into_servitude_for_the_relative_s_debt() {
+    let (mut w, debt) = held_over_interest_debt();
+    let on_hostage = order(&mut w, OTHER, OrderAction::Servitude, None);
+    let on_debtor = order(&mut w, DEBTOR, OrderAction::Servitude, None);
+    let sentence = |executor, order, servant| ObligationCommand::SentenceKin {
+        executor,
+        order,
+        obligation: debt,
+        servant,
+        employer: FIRM,
+        term_ticks: 6,
+    };
+    let unlawful = Err(WorldError::InvalidLegalOrder);
+    assert_eq!(
+        act(&mut w, "wrong-order", sentence(COURT, on_debtor, OTHER)),
+        unlawful
+    );
+    assert_eq!(
+        act(&mut w, "no-police", sentence(LENDER_ORG, on_hostage, OTHER)),
+        unlawful
+    );
+    // Somebody not held over the debt is not sentenced for it.
+    assert_eq!(
+        act(&mut w, "debtor", sentence(COURT, on_debtor, DEBTOR)),
+        Err(WorldError::InvalidBinding)
+    );
+    let receipt = act(&mut w, "sentence", sentence(COURT, on_hostage, OTHER)).unwrap();
+    assert_eq!(receipt.outcome, ObligationOutcome::Sentenced);
+    assert!(receipt.authority_sequence.is_some());
+    assert_eq!(w.offences().len(), 1);
+    assert_eq!(
+        w.servitude_of(OTHER),
+        Some(Servitude {
+            obligation: debt,
+            forced: true,
+            employer: FIRM,
+            since: Tick::new(8),
+            until: Tick::new(14),
+            order: Some(on_hostage),
+            servant: Some(OTHER),
+            unending: false,
+        })
+    );
+    assert_eq!(w.hostage_of(OTHER), None);
+    // The executor takes what the servant holds above the protected balance.
+    let garnish = |executor, order, from| ObligationCommand::GarnishServant {
+        executor,
+        order,
+        obligation: debt,
+        from,
+        amount: q(99_000),
+        protected: q(2_500),
+    };
+    assert_eq!(
+        act(&mut w, "debtor-wallet", garnish(COURT, on_hostage, WALLET)),
+        Err(WorldError::InvalidBinding)
+    );
+    assert_eq!(
+        act(&mut w, "other-order", garnish(COURT, on_debtor, KIN_WALLET)),
+        unlawful
+    );
+    let taken = act(&mut w, "garnish", garnish(COURT, on_hostage, KIN_WALLET)).unwrap();
+    assert_eq!(
+        taken.outcome,
+        ObligationOutcome::Paid {
+            principal: q(300),
+            interest: q(200),
+        }
+    );
+    assert_eq!(held(&w, KIN_WALLET), 2_500);
+    assert_eq!(w.offences().len(), 1);
+    // The term ends the debt, frozen where it stood.
+    w.set_tick(Tick::new(14)).unwrap();
+    assert_eq!(owed(&w, debt), (700, 0));
+    act(
+        &mut w,
+        "served",
+        ObligationCommand::Discharge { obligation: debt },
+    )
+    .unwrap();
+    assert_eq!(w.servitude_of(OTHER), None);
+    w.validate().unwrap();
+}

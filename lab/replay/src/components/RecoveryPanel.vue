@@ -10,7 +10,7 @@
 import { computed } from 'vue'
 
 import { formatQuantity } from '../model/quantity'
-import { readRecovery, type DebtView, type OffenceView, type Party } from '../model/recovery'
+import { readRecovery, type CustodyView, type DebtView, type HeldView, type OffenceView, type Party } from '../model/recovery'
 
 const props = withDefaults(defineProps<{
   /** Serialized World (replay frame or live snapshot); may be unreadable. */
@@ -39,6 +39,27 @@ function servitude(debt: DebtView): string {
   }
   const how = served.forced ? `by court order ${served.order ?? '?'}` : 'voluntary'
   return `${how}, for account ${served.employer}, tick ${served.since} to ${served.until}`
+}
+function heldLine(held: HeldView): string {
+  const doing = held.state === 'serving' ? `works the debt off for account ${held.employer}`
+    : held.state === 'forced' ? `forced to work for account ${held.employer}` : 'held'
+  const over = held.debtor === null ? `debt ${held.obligation}` : `debt ${held.obligation} of Person ${held.debtor}`
+  return `Person ${held.person} · ${doing} · over ${over} · since tick ${held.since}`
+}
+function custodyLine(row: CustodyView): string {
+  const paid = row.amount === null ? 'not recorded' : formatQuantity(row.amount, props.quantityScale)
+  const employer = row.employer === null ? '' : ` for account ${row.employer}`
+  const until = row.until === null ? '' : ` until tick ${row.until}`
+  switch (row.what) {
+    case 'abducted': return 'Taken hostage'
+    case 'offered': return `Offered to work the debt off${employer}${row.terms === null ? '' : ` on ${row.terms} terms`}`
+    case 'pressed': return `Put to work by force${employer}`
+    case 'sentenced': return `Sentenced to servitude${employer}${until}${row.order === null ? '' : ` by order ${row.order}`}`
+    case 'indentured': return `Entered servitude on their own${employer}${until}`
+    case 'served': return `Paid from their work: ${paid}`
+    case 'discharged': return `Term served, written off: ${paid}`
+    case 'freed': return row.order === null ? 'Freed' : `Freed by order ${row.order}`
+  }
 }
 function hostages(debt: DebtView): string {
   if (debt.hostages.length === 0) return '—'
@@ -84,6 +105,12 @@ function detail(offence: OffenceView): string {
         </table>
       </div>
 
+      <h3>Held now</h3>
+      <p v-if="view.held.length === 0">Nobody is held over an open debt.</p>
+      <ul v-else>
+        <li v-for="held in view.held" :key="`${held.obligation}-${held.person}`">{{ heldLine(held) }}</li>
+      </ul>
+
       <h3>Acts without legal authority</h3>
       <p v-if="view.offences.length === 0">No act without legal authority on record.</p>
       <div v-else class="recovery__scroll">
@@ -123,6 +150,16 @@ function detail(offence: OffenceView): string {
           · turn {{ turn.turns }} withheld<span v-if="turn.debts !== null"> · {{ turn.debts }} debts due</span>
           <strong v-if="turn.replacedBy !== null"> · Dismissed, replaced by Person {{ turn.replacedBy }}</strong>
           <strong v-else-if="turn.noSuccessor"> · Nobody to replace them</strong>
+        </li>
+      </ul>
+    </template>
+
+    <template v-if="view.custody.length > 0">
+      <h3>Servitude and hostages, as recorded</h3>
+      <ul>
+        <li v-for="(row, index) in view.custody" :key="index">
+          Tick {{ row.tick }} · Person {{ row.person }} ({{ row.hostage ? 'hostage' : 'debtor' }}) · debt {{ row.obligation }}
+          · {{ custodyLine(row) }}<span v-if="row.offence !== null"> · offence {{ row.offence }}</span>
         </li>
       </ul>
     </template>

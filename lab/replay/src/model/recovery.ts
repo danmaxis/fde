@@ -96,6 +96,36 @@ export interface StrainView {
   readonly advanceTicks: number
 }
 
+/** Somebody on record as held over a debt that is still open. */
+export interface HeldView {
+  readonly person: number
+  readonly debtor: number | null
+  readonly obligation: number
+  readonly since: number
+  /** Merely held, working the debt off on terms, or put to work by force. */
+  readonly state: 'held' | 'serving' | 'forced'
+  readonly employer: number | null
+}
+
+export type CustodyWhat = 'abducted' | 'offered' | 'pressed' | 'sentenced' | 'indentured' | 'served' | 'discharged' | 'freed'
+/** One recorded step of a servitude or a holding, as the event states it. */
+export interface CustodyView {
+  readonly eventId: number | null
+  readonly tick: number
+  readonly what: CustodyWhat
+  readonly obligation: number
+  readonly person: number
+  /** True when `person` is a hostage, false when the debtor. */
+  readonly hostage: boolean
+  readonly employer: number | null
+  readonly terms: string | null
+  readonly order: number | null
+  readonly until: number | null
+  /** Paid for `served`, written off for `discharged`. */
+  readonly amount: number | null
+  readonly offence: number | null
+}
+
 export interface RecoveryView {
   /** Whether the snapshot carries the obligation journal at all. */
   readonly recorded: boolean
@@ -105,6 +135,10 @@ export interface RecoveryView {
   readonly robberies: readonly RobberyView[]
   readonly collector: readonly CollectorTurnView[]
   readonly strain: readonly StrainView[]
+  /** Who is held now, from the debts and offences of the snapshot. */
+  readonly held: readonly HeldView[]
+  /** Servitude and hostage steps the recorded events state, in order. */
+  readonly custody: readonly CustodyView[]
   /** World rows that could not be read. */
   readonly skipped: number
 }
@@ -123,6 +157,7 @@ function party(value: unknown): Party | null {
 }
 
 const CLOSED = new Set(['settled', 'written_off'])
+const CUSTODY: readonly CustodyWhat[] = ['abducted', 'indentured', 'offered', 'pressed', 'sentenced', 'served', 'discharged']
 
 /** `null` for no servitude; `undefined` when the record cannot be read. */
 function servitude(value: unknown): ServitudeView | null | undefined {
@@ -234,12 +269,45 @@ export function readRecovery(world: unknown, events: readonly unknown[] | null |
 
   const collector: CollectorTurnView[] = []
   const strain: StrainView[] = []
+  const held: HeldView[] = []
+  for (const row of debts) {
+    if (CLOSED.has(row.status)) continue
+    for (const hostage of row.hostages) {
+      const serving = row.servitude !== null && row.servitude.servant === hostage.person
+      const bond = [...offences].reverse().find((act) => act.act === 'bondage' && act.obligation === row.id &&
+        act.tick >= hostage.since && act.victim?.kind === 'person' && act.victim.id === hostage.person)
+      held.push({
+        person: hostage.person, debtor: row.debtor.kind === 'person' ? row.debtor.id : null, obligation: row.id,
+        since: hostage.since, state: serving ? 'serving' : bond !== undefined ? 'forced' : 'held',
+        employer: serving ? row.servitude.employer : bond?.boundTo ?? null,
+      })
+    }
+  }
+  const custody: CustodyView[] = []
   for (const value of Array.isArray(events) ? events : []) {
     const event = record(value)
     const inputs = record(event?.inputs)
     const at = count(event?.tick)
-    if (event === null || inputs === null || at === null || event.kind !== 'regime_recovery') continue
+    if (event === null || inputs === null || at === null) continue
     const eventId = count(event.id)
+    const names: readonly CustodyWhat[] = event.kind === 'regime_recovery' ? CUSTODY : event.kind === 'regime_offences' ? ['freed'] : []
+    for (const what of names) {
+      for (const entry of list(inputs[what])) {
+        const row = record(entry)
+        const obligation = count(row?.obligation)
+        const other = count(row?.hostage) ?? count(row?.servant)
+        const person = other ?? count(row?.debtor)
+        if (row === null || obligation === null || person === null) { skipped += 1; continue }
+        custody.push({
+          eventId, tick: count(row.tick) ?? at, what, obligation, person, hostage: other !== null,
+          employer: count(row.employer), terms: typeof row.terms === 'string' ? row.terms : null,
+          order: count(row.order), until: count(row.until),
+          amount: what === 'served' ? count(row.taken) : what === 'discharged' ? count(row.written_off) : null,
+          offence: count(row.offence),
+        })
+      }
+    }
+    if (event.kind !== 'regime_recovery') continue
     const advance = count(inputs.advance_ticks)
     if (advance !== null && advance > 0 && typeof inputs.lender === 'string')
       strain.push({ eventId, tick: at, lender: inputs.lender, advanceTicks: advance })
@@ -255,5 +323,5 @@ export function readRecovery(world: unknown, events: readonly unknown[] | null |
       noSuccessor: withheld.no_successor === true,
     })
   }
-  return { recorded: journal !== null, tick, debts, offences, robberies, collector, strain, skipped }
+  return { recorded: journal !== null, tick, debts, offences, robberies, collector, strain, held, custody, skipped }
 }

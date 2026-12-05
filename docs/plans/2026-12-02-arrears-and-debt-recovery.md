@@ -358,6 +358,23 @@ does on finding a hostage working for a debt that is not theirs.
 - Does the debtor owe the hostage what they worked off: "No".
 - The cap on voluntary places: "Keep the cap".
 
+#### A12b — built 2026-12-05: who puts the hostage to work, and terms by who the debtor is
+
+- **Who** (`hostage_work.by`): `offer` (the hostage, no offence), `force` (the
+  holder's collector, no order: the bondage of the hostage as a second offence, each
+  taking from them one more, the debt keeps growing; bondage terms only), `court`
+  (the court of the holder's faction orders the hostage into servitude, an executor
+  carries it out and takes what they hold; harsh terms only). A holder who is a
+  person alone has no court and forces, whatever is declared.
+- **Terms by relationship** (`hostage_work.relations`, first match wins, default
+  `terms`): own faction, former member, robber of the holder (the "cheater", read
+  from the robbery record), ally and enemy (from the holder organization's recorded
+  trust and hostility toward the debtor's organization), a named faction, a named
+  person, unaffiliated. Easier or harsher is whatever the table declares.
+- **The hostage's own decision**: `unless_debtor_can_pay` — the hostage offers only
+  while the debtor holds less than the debt.
+- A court that frees a hostage ends their servitude or bond as well.
+
 ### A10 — lost credit records (user idea, 2026-12-05)
 
 A creditor's records can be destroyed ("burn books or datacenter explosion"). After

@@ -50,6 +50,28 @@ describe('RecoveryPanel', () => {
     ]) expect(html).toContain(text)
   })
 
+  it('shows who is held now and what happened to debtors and hostages', async () => {
+    const held = { tick: 40, obligation_journal: {
+      obligations: [{ ...world.obligation_journal.obligations[0], hostages: [{ obligation: 1, person: 6, hand: 3, since: 20 }] }],
+      offences: [{ sequence: 1, receipt: 4, tick: 26, offender: organization(2), hand: 3, victim: person(6), obligation: 1, resource: 1, taken: 0, bound_to: 9 }],
+    } }
+    const html = await render({ world: held, events: [
+      { id: 4, tick: 20, kind: 'regime_recovery', inputs: { lender: 'l', profile: 'p',
+        abducted: [{ obligation: 1, debtor: 5, hostage: 6, offence: 2, tick: 20 }],
+        offered: [{ obligation: 1, debtor: 5, hostage: 6, employer: 3, terms: 'harsh', tick: 28 }],
+        served: [{ obligation: 1, servant: 6, forced: false, held: 900, taken: 400, tick: 28 }] } },
+      { id: 7, tick: 28, kind: 'regime_offences', inputs: { freed: [{ offence: 2, hostage: 6, obligation: 1, order: 9, tick: 28 }] } },
+    ] })
+    for (const text of [
+      'Held now', 'Person 6', 'forced to work for account 9', 'since tick 20',
+      'Servitude and hostages, as recorded', 'Taken hostage', 'Offered to work the debt off', 'harsh terms',
+      'Paid from their work', '0.400', 'Freed by order 9',
+    ]) expect(html).toContain(text)
+    const none = await render({ world, events })
+    expect(none).toContain('Nobody is held over an open debt.')
+    expect(none).not.toContain('Servitude and hostages, as recorded')
+  })
+
   it('says "not recorded" for a world without the journal and "none" for an empty one', async () => {
     const absent = await render({ world: { tick: 3 }, events: [] })
     expect(absent).toContain('This snapshot does not record debts')
