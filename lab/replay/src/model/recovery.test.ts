@@ -102,6 +102,25 @@ describe('readRecovery', () => {
     expect(killed.offences.map((offence) => offence.act)).toEqual(['killing'])
   })
 
+  it('names the taking of a hostage and shows who is held over a debt', () => {
+    const view = readRecovery({ tick: 30, obligation_journal: {
+      obligations: [
+        { id: 1, terms: { kind: 'loan', debtor: 6, creditor: 2, resource: 1, principal: 12000, due_at: 12 },
+          debtor_owner: person(5), creditor_owner: organization(2), created_at: 4, status: 'open',
+          principal_outstanding: 12000, interest_outstanding: 0,
+          hostages: [{ obligation: 1, person: 6, hand: 3, since: 20 }] },
+        { id: 2, terms: { kind: 'loan', debtor: 8, creditor: 2, resource: 1, principal: 12000, due_at: 12 },
+          debtor_owner: person(6), creditor_owner: organization(2), created_at: 4, status: 'open',
+          principal_outstanding: 12000, interest_outstanding: 0 },
+      ],
+      offences: [
+        { sequence: 1, receipt: 4, tick: 20, offender: organization(2), hand: 3, victim: person(6), obligation: 1, resource: 1, taken: 0, held: true },
+      ],
+    } }, [])
+    expect(view.offences.map((offence) => offence.act)).toEqual(['hostage'])
+    expect(view.debts.map((debt) => debt.hostages)).toEqual([[{ person: 6, hand: 3, since: 20 }], []])
+  })
+
   it('shows each robbery with what was returned and what is outstanding', () => {
     expect(view.robberies).toEqual([
       { sequence: 1, tick: 19, robber: 8, victim: { kind: 'organization', id: 2 }, from: 2, to: 14, resource: 1,

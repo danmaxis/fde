@@ -23,7 +23,7 @@ const props = withDefaults(defineProps<{
 const view = computed(() => readRecovery(props.world, props.events))
 const amount = (scaled: number) => formatQuantity(scaled, props.quantityScale)
 const who = (party: Party | null) => party === null ? 'Unknown' : `${party.kind === 'person' ? 'Person' : 'Organization'} ${party.id}`
-const ACTS: Record<OffenceView['act'], string> = { taking: 'Taking', injury: 'Injury', bondage: 'Bondage', killing: 'Killing' }
+const ACTS: Record<OffenceView['act'], string> = { taking: 'Taking', injury: 'Injury', bondage: 'Bondage', killing: 'Killing', hostage: 'Hostage taken' }
 
 function terms(debt: DebtView): string {
   if (debt.ratePpm === null) return 'no interest'
@@ -36,6 +36,10 @@ function servitude(debt: DebtView): string {
   const how = served.forced ? `by court order ${served.order ?? '?'}` : 'voluntary'
   return `${how}, for account ${served.employer}, tick ${served.since} to ${served.until}`
 }
+function hostages(debt: DebtView): string {
+  if (debt.hostages.length === 0) return '—'
+  return debt.hostages.map((held) => `Person ${held.person} since tick ${held.since}`).join(', ')
+}
 function lateness(debt: DebtView): string {
   if (debt.lateTicks === null) return '—'
   return debt.lateTicks === 0 ? 'not due' : `${debt.lateTicks} ${debt.lateTicks === 1 ? 'tick' : 'ticks'} late`
@@ -44,6 +48,7 @@ function detail(offence: OffenceView): string {
   if (offence.act === 'taking') return `${amount(offence.taken)} of resource ${offence.resource ?? '?'}`
   if (offence.act === 'injury') return `heals at tick ${offence.healsAt}`
   if (offence.act === 'killing') return 'killed'
+  if (offence.act === 'hostage') return 'held over the debt'
   return `bound to account ${offence.boundTo}`
 }
 </script>
@@ -62,14 +67,14 @@ function detail(offence: OffenceView): string {
       <div v-else class="recovery__scroll">
         <table>
           <thead>
-            <tr><th>Debt</th><th>Kind</th><th>Debtor</th><th>Creditor</th><th>Lent</th><th>Owed, principal</th><th>Owed, interest</th><th>Terms</th><th>Due at tick</th><th>Status</th><th>Lateness</th><th>Servitude</th></tr>
+            <tr><th>Debt</th><th>Kind</th><th>Debtor</th><th>Creditor</th><th>Lent</th><th>Owed, principal</th><th>Owed, interest</th><th>Terms</th><th>Due at tick</th><th>Status</th><th>Lateness</th><th>Servitude</th><th>Hostages on record</th></tr>
           </thead>
           <tbody>
             <tr v-for="debt in view.debts" :key="debt.id" :data-status="debt.status">
               <td>{{ debt.id }}</td><td>{{ debt.kind }}</td><td>{{ who(debt.debtor) }}</td><td>{{ who(debt.creditor) }}</td>
               <td class="num">{{ amount(debt.principal) }}</td><td class="num">{{ amount(debt.owedPrincipal) }}</td>
               <td class="num">{{ amount(debt.owedInterest) }}</td><td>{{ terms(debt) }}</td><td class="num">{{ debt.dueAt }}</td>
-              <td>{{ debt.status }}</td><td>{{ lateness(debt) }}</td><td>{{ servitude(debt) }}</td>
+              <td>{{ debt.status }}</td><td>{{ lateness(debt) }}</td><td>{{ servitude(debt) }}</td><td>{{ hostages(debt) }}</td>
             </tr>
           </tbody>
         </table>

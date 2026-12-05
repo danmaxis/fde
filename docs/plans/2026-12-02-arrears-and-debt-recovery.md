@@ -198,8 +198,11 @@ work only for the named employer, cannot travel, and are offered work first; a g
 step of the same profile takes the wage, so the "declared rate" is that step's share.
 Harm to kin (`Harm.victim`): under a profile with `kin`, a relative is injured when
 the borrower cannot be. Killing without an order (`Slay`, private step `slay`): the collector kills a relative
-first where the profile reaches the household, then the debtor; the debt stands. Not
-built: hostages, life custody, flight.
+first where the profile reaches the household, then the debtor; the debt stands.
+Hostages (`Abduct`, private step `hostage`): a member of the debtor's household is held,
+one for a debt; free when the debt is closed, when the creditor is dead or dissolved,
+or when the court that tries offences finds the taking guilty and frees them under a
+protection order. Not built: life custody, flight, records lost (A10).
 
 **Decided by the user on 2026-12-05 (verbatim answers):**
 

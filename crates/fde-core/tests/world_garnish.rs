@@ -15,10 +15,11 @@ use fde_core::{
     people::{ActionTemplateConfig, DecisionConfig, Health, Individual},
     resources::{Catalogue, ResourceDefinition},
     world::{
-        ArrearsTerms, Bond, DissolutionWarrant, Household, Injury, InterestRule, LifecycleRequest,
-        ObligationCommand, ObligationId, ObligationInput, ObligationKind, ObligationOutcome,
-        ObligationReceipt, ObligationStatus, ObligationTerms, RestitutionInput, RestitutionReceipt,
-        RobberyInput, RobberyReceipt, Servitude, World, WorldError,
+        ArrearsTerms, Bond, DissolutionWarrant, Hostage, Household, Injury, InterestRule,
+        LifeChange, LifecycleRequest, ObligationCommand, ObligationId, ObligationInput,
+        ObligationKind, ObligationOutcome, ObligationReceipt, ObligationStatus, ObligationTerms,
+        RestitutionInput, RestitutionReceipt, RobberyInput, RobberyReceipt, Servitude,
+        StatusObservation, World, WorldError,
     },
 };
 use fde_types::{OrganizationId, PersonId, Quantity, ResourceId, Tick};
@@ -1901,4 +1902,199 @@ fn a_court_orders_servitude_and_its_executor_carries_it_out() {
     w.validate().unwrap();
     let decoded: World = serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap();
     assert_eq!(decoded, w);
+}
+
+fn abduct(w: &mut World, id: &str, victim: PersonId) -> Result<ObligationReceipt, WorldError> {
+    act(
+        w,
+        id,
+        ObligationCommand::Abduct {
+            taker: AccountOwner::Organization(LENDER_ORG),
+            hand: RECEIVER,
+            victim,
+            obligation: ObligationId(1),
+        },
+    )
+}
+
+/// A hostage: the creditor's hand takes a member of a late debtor's
+/// household and holds them. It is an offence. The hostage neither works
+/// nor leaves, and is free the moment the debt is closed.
+#[test]
+fn a_relative_of_a_late_debtor_is_held_hostage_until_the_debt_is_closed() {
+    let mut w = fixture();
+    let bound = Err(WorldError::InvalidBinding);
+    w.set_tick(Tick::new(7)).unwrap();
+    // A stranger to the debtor is not taken over this debt.
+    assert_eq!(abduct(&mut w, "stranger", OTHER), bound);
+    w.declare_households(vec![household(1, &[DEBTOR, OTHER, RECEIVER])])
+        .unwrap();
+    for (id, victim) in [
+        ("self", DEBTOR),
+        ("hand", RECEIVER),
+        ("none", PersonId(999)),
+    ] {
+        assert_eq!(abduct(&mut w, id, victim), bound);
+    }
+    assert_eq!(w.hostage_of(OTHER), None);
+    let receipt = abduct(&mut w, "take", OTHER).unwrap();
+    assert_eq!(receipt.outcome, ObligationOutcome::Abducted);
+    assert!(receipt.ledger_ids.is_empty());
+    assert_eq!(
+        w.hostage_of(OTHER),
+        Some(Hostage {
+            obligation: ObligationId(1),
+            person: OTHER,
+            hand: RECEIVER,
+            since: Tick::new(7),
+        })
+    );
+    let offence = &w.offences()[0];
+    assert_eq!(
+        (offence.offender, offence.hand, offence.victim),
+        (
+            AccountOwner::Organization(LENDER_ORG),
+            RECEIVER,
+            AccountOwner::Person(OTHER)
+        )
+    );
+    assert!(offence.held);
+    assert_eq!(offence.taken, Quantity::ZERO);
+    // The debt is untouched, and the hostage goes nowhere.
+    assert_eq!(owed(&w, ObligationId(1)), (10_000, 0));
+    assert_eq!(w.start_travel(OTHER, "nowhere"), Err(WorldError::Busy));
+    // Nobody is taken twice at once.
+    assert_eq!(abduct(&mut w, "again", OTHER), bound);
+    w.validate().unwrap();
+    let decoded: World = serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap();
+    assert_eq!(decoded, w);
+    // The debt is closed: the hostage is free.
+    act(
+        &mut w,
+        "forgive",
+        ObligationCommand::WriteOff {
+            by: AccountOwner::Organization(LENDER_ORG),
+            obligation: ObligationId(1),
+        },
+    )
+    .unwrap();
+    assert_eq!(w.hostage_of(OTHER), None);
+    assert_ne!(w.start_travel(OTHER, "nowhere"), Err(WorldError::Busy));
+    w.validate().unwrap();
+}
+
+/// Nobody is taken before the debt is late.
+#[test]
+fn a_hostage_needs_a_late_debt() {
+    let mut w = fixture();
+    w.declare_households(vec![household(1, &[DEBTOR, OTHER])])
+        .unwrap();
+    w.set_tick(Tick::new(6)).unwrap();
+    assert_eq!(
+        abduct(&mut w, "early", OTHER),
+        Err(WorldError::InvalidReference)
+    );
+    assert!(w.offences().is_empty());
+}
+
+/// A court frees a hostage: under a protection order naming the hostage, an
+/// organization with the authority to execute it takes them out. The debt
+/// stands.
+#[test]
+fn a_court_frees_a_hostage_under_a_protection_order() {
+    let mut w = fixture();
+    w.declare_households(vec![household(1, &[DEBTOR, OTHER])])
+        .unwrap();
+    w.set_tick(Tick::new(7)).unwrap();
+    let protection = order(&mut w, OTHER, OrderAction::Protection, None);
+    let wrong_person = order(&mut w, DEBTOR, OrderAction::Protection, None);
+    let seizure = order(&mut w, OTHER, OrderAction::Seizure, None);
+    let free = |executor, order| ObligationCommand::Free {
+        executor,
+        order,
+        obligation: ObligationId(1),
+        victim: OTHER,
+    };
+    // Nobody is held yet.
+    assert_eq!(
+        act(&mut w, "nobody", free(COURT, protection)),
+        Err(WorldError::InvalidBinding)
+    );
+    abduct(&mut w, "take", OTHER).unwrap();
+    let unlawful = Err(WorldError::InvalidLegalOrder);
+    assert_eq!(act(&mut w, "other", free(COURT, wrong_person)), unlawful);
+    assert_eq!(act(&mut w, "seizure", free(COURT, seizure)), unlawful);
+    assert_eq!(
+        act(&mut w, "lender", free(LENDER_ORG, protection)),
+        unlawful
+    );
+    assert!(w.hostage_of(OTHER).is_some());
+    let receipt = act(&mut w, "free", free(COURT, protection)).unwrap();
+    assert_eq!(receipt.outcome, ObligationOutcome::Freed);
+    assert!(receipt.authority_sequence.is_some());
+    assert_eq!(w.hostage_of(OTHER), None);
+    assert_ne!(w.start_travel(OTHER, "nowhere"), Err(WorldError::Busy));
+    assert_eq!(w.obligations()[0].status, ObligationStatus::Open);
+    // Freeing is no offence; the taking stays on the record.
+    assert_eq!(w.offences().len(), 1);
+    w.validate().unwrap();
+    let decoded: World = serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap();
+    assert_eq!(decoded, w);
+}
+
+/// A creditor who is dead holds nobody.
+#[test]
+fn a_hostage_is_free_once_the_creditor_is_dead() {
+    let mut w = fixture();
+    // The debtor owes the neighbour 1 credit, due at tick 4.
+    let terms = ObligationTerms {
+        kind: ObligationKind::Loan,
+        debtor: WALLET,
+        creditor: KIN_WALLET,
+        resource: CREDITS,
+        principal: q(1_000),
+        due_at: Tick::new(4),
+        interest: None,
+        index: None,
+        arrears: None,
+        cause: "loan".into(),
+    };
+    let debt = act(
+        &mut w,
+        "owe-neighbour",
+        ObligationCommand::Create {
+            by: AccountOwner::Person(DEBTOR),
+            terms,
+        },
+    )
+    .unwrap()
+    .obligation;
+    w.declare_households(vec![household(1, &[DEBTOR, RECEIVER])])
+        .unwrap();
+    w.set_tick(Tick::new(5)).unwrap();
+    act(
+        &mut w,
+        "take",
+        ObligationCommand::Abduct {
+            taker: AccountOwner::Person(OTHER),
+            hand: OTHER,
+            victim: RECEIVER,
+            obligation: debt,
+        },
+    )
+    .unwrap();
+    assert!(w.hostage_of(RECEIVER).is_some());
+    assert_eq!(w.start_travel(RECEIVER, "nowhere"), Err(WorldError::Busy));
+    w.apply_status(StatusObservation {
+        input_id: "neighbour-dies".into(),
+        subject: OTHER,
+        observed_at: Tick::new(5),
+        change: LifeChange::Dead,
+        source: "host".into(),
+        proof: "proof".into(),
+    })
+    .unwrap();
+    assert_eq!(w.hostage_of(RECEIVER), None);
+    assert_ne!(w.start_travel(RECEIVER, "nowhere"), Err(WorldError::Busy));
+    w.validate().unwrap();
 }

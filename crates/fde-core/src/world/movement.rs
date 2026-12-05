@@ -589,6 +589,8 @@ impl World {
             || self.is_claimed_service_staff(actor)
             // The bound do not leave.
             || self.bound_employer(actor).is_some()
+            // Nor does a hostage.
+            || self.hostage_of(actor).is_some()
         {
             return Err(WorldError::Busy);
         }

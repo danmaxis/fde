@@ -2913,3 +2913,56 @@ and `crates/fde-server`. Not yet reviewed or merged.
   first but not guaranteed; a police that refuses is not built; the replay panel does
   not list the servitude events; not measured at population 30.
 - **Verification:** `bash scripts/verify.sh` exit 0, 2998 passed, 0 failed, 17 ignored; replay `vitest run` 902 passed, 2 skipped; `vue-tsc --noEmit` exit 0.
+
+## Arrears A5b — hostages (2026-12-05)
+
+- **Plan:** arrears plan, slice A5b; the user's answer of 2026-12-05 on when a
+  hostage is let go (paid, court frees, creditor dead or dissolved).
+- **RED (core):** `world_garnish` failed to compile: no `Hostage`, `hostage_of`,
+  `ObligationCommand::Abduct`, `Free`, `ObligationOutcome::Abducted`.
+- **GREEN (core):** 37 passed (4 new).
+  - `Abduct {taker, hand, victim, obligation}`: the creditor's hand takes a living
+    member of the household of the living debtor of a late debt; never the hand,
+    never somebody already held. Nothing moves; the debt is untouched; the offence
+    record carries `held` (now one of five kinds).
+  - The debt record lists its hostages. `hostage_of` answers only while the debt is
+    open and its creditor is alive or not dissolved: payment, write-off and the end of
+    the creditor each free the hostage with no further act.
+  - `Free {executor, order, obligation, victim}`: under a protection order naming the
+    hostage, by an organization with the authority to execute orders.
+  - A hostage does not travel and does no paid work.
+- **RED (runtime):** `regime_lending` failed to compile: no `RecoveryKind::Hostage`;
+  then "the court freed nobody" within 48 ticks, the court trying the collector's
+  earlier takings first.
+- **GREEN (runtime):** 1 new test passed. Private step `hostage`, refused in a lawful
+  profile: one hostage for a debt at a time, the first living member of the debtor's
+  household who is not the collector and not already held. The event lists `abducted`.
+  The offence rule frees the hostage of a taking found guilty, the court issuing the
+  protection order and the rule's executor carrying it out; `regime_offences` lists
+  `freed`. A taking whose hostage is still held is tried before the other acts that
+  wait.
+- **Replay:** an offence that was a hostage-taking is named so, and the debts table
+  lists the hostages on record (test first, seen failing).
+- **Measured (regional world, seed 1517, population 8, households 5-6 and 7-8,
+  12-credit loans, hostage from 8 ticks late):**
+  - no court, 28 ticks: at tick 20 person 6 is taken for 5's debt, 5 for 6's, 8 for
+    7's and 7 for 8's; all four are still held at the end and none worked after;
+  - court trying offences, custody 6 ticks, 60 ticks: the same four takings; the
+    court freed person 6 at tick 40 under order 3; the collector took 6 again at tick
+    52; persons 5, 7 and 8 were still held at tick 60.
+- **Changed files:** `crates/fde-core/src/{world.rs,world/{obligations,actions,
+  movement}.rs}`, `crates/fde-core/tests/world_garnish.rs`,
+  `crates/fde-runtime/src/regime.rs`, `crates/fde-runtime/tests/regime_lending.rs`,
+  `lab/replay/src/model/recovery{,.test}.ts`,
+  `lab/replay/src/components/RecoveryPanel.vue`, the plan.
+- **Decisions of mine, not confirmed:** one hostage for a debt; the court frees only
+  after a guilty finding; hostage cases jump the queue; a hostage is taken where the
+  household is declared, whether or not the profile has `kin`.
+- **Known gaps:** two borrowers of one household are each taken for the other's debt,
+  so nobody in it earns; a freed hostage is taken again once the collector is out of
+  custody; the court tries one case against a person at a time, so three of four
+  hostages waited past tick 60; "creditor dissolved" is covered by the same rule as
+  "creditor dead" but only death is tested; no shipped world uses the step; the
+  replay panel does not show who is held now, only who is on record; A12 (a hostage
+  put to work or offering themself) is not built.
+- **Verification:** `bash scripts/verify.sh` exit 0, 3007 passed, 0 failed, 17 ignored; replay `vitest run` 903 passed, 2 skipped; `vue-tsc --noEmit` exit 0.

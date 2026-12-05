@@ -29,7 +29,11 @@ export interface DebtView {
   readonly compound: boolean
   /** The servitude the debt is worked off under; null when there is none. */
   readonly servitude: ServitudeView | null
+  /** Relatives of the debtor on record as held over this debt. */
+  readonly hostages: readonly HostageView[]
 }
+
+export interface HostageView { readonly person: number; readonly hand: number; readonly since: number }
 
 export interface ServitudeView {
   /** False when the debtor entered on their own; true under a court order. */
@@ -40,7 +44,7 @@ export interface ServitudeView {
   readonly order: number | null
 }
 
-export type OffenceAct = 'taking' | 'injury' | 'bondage' | 'killing'
+export type OffenceAct = 'taking' | 'injury' | 'bondage' | 'killing' | 'hostage'
 export interface OffenceView {
   readonly sequence: number
   readonly tick: number
@@ -151,6 +155,13 @@ function debt(value: unknown, tick: number | null): DebtView | null {
     ratePpm: count(record(terms.interest)?.rate_ppm),
     compound: record(terms.arrears)?.compound === true,
     servitude: served,
+    hostages: list(row.hostages).flatMap((value) => {
+      const held = record(value)
+      const person = count(held?.person)
+      const hand = count(held?.hand)
+      const since = count(held?.since)
+      return person === null || hand === null || since === null ? [] : [{ person, hand, since }]
+    }),
   }
 }
 
@@ -167,7 +178,7 @@ function offence(value: unknown): OffenceView | null {
   const boundTo = count(row.bound_to)
   return {
     sequence, tick, hand, offender, taken, healsAt, boundTo,
-    act: row.killed === true ? 'killing' : healsAt !== null ? 'injury' : boundTo !== null ? 'bondage' : 'taking',
+    act: row.held === true ? 'hostage' : row.killed === true ? 'killing' : healsAt !== null ? 'injury' : boundTo !== null ? 'bondage' : 'taking',
     victim: party(row.victim), obligation: count(row.obligation), resource: count(row.resource),
   }
 }

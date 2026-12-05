@@ -211,6 +211,12 @@ pub enum RecoveryKind {
     /// executor carries out. What they held pays the debt as far as it goes
     /// and the creditor writes off the rest.
     Kill,
+    /// Private profiles only: the collector takes a living member of the
+    /// debtor's household hostage and holds them, one for a debt at a time.
+    /// A hostage does not work or travel and is free when the debt is
+    /// closed, the lender is gone, or a court frees them. Nothing is paid
+    /// by it; each taking is an offence.
+    Hostage,
     /// Lawful profiles only: forced servitude. The issuer orders it and the
     /// executor, the police of the table, carries it out: the debtor works
     /// for the organization that owns `employer` for `term_ticks`. The debt
@@ -254,6 +260,7 @@ impl RecoveryKind {
                 | Self::Injure { .. }
                 | Self::Bond { .. }
                 | Self::Slay
+                | Self::Hostage
         )
     }
 
@@ -383,13 +390,14 @@ impl RecoveryProfile {
                                 | RecoveryKind::Injure { .. }
                                 | RecoveryKind::Bond { .. }
                                 | RecoveryKind::Slay
+                                | RecoveryKind::Hostage
                         )
                     })))
             && (self.private
                 || self
                     .steps
                     .iter()
-                    .all(|step| !matches!(step.kind, RecoveryKind::Slay)))
+                    .all(|step| !matches!(step.kind, RecoveryKind::Slay | RecoveryKind::Hostage)))
             && (1..=MAX_REGIME_RECOVERY_STEPS).contains(&self.steps.len())
             && self
                 .steps
@@ -413,7 +421,7 @@ impl RecoveryProfile {
                                 && (1..=1_000_000).contains(&heal_ticks)
                         }
                         RecoveryKind::Bond { .. } => self.private,
-                        RecoveryKind::Slay => self.private,
+                        RecoveryKind::Slay | RecoveryKind::Hostage => self.private,
                         RecoveryKind::Servitude { term_ticks, .. } => {
                             !self.private && (1..=1_000_000).contains(&term_ticks)
                         }
@@ -1808,6 +1816,7 @@ fn recover_wages(
             RecoveryKind::Prosecute { .. }
             | RecoveryKind::Kill
             | RecoveryKind::Slay
+            | RecoveryKind::Hostage
             | RecoveryKind::Servitude { .. }
             | RecoveryKind::Exile
             | RecoveryKind::Injure { .. }
@@ -2314,6 +2323,7 @@ fn recover(
                 | RecoveryKind::Injure { .. }
                 | RecoveryKind::Bond { .. }
                 | RecoveryKind::Slay
+                | RecoveryKind::Hostage
                 | RecoveryKind::Servitude { .. }
                 | RecoveryKind::Dissolve { .. } => continue,
                 RecoveryKind::Kill => {
@@ -2779,6 +2789,100 @@ fn recover(
             }
         }
     }
+    let mut abducted = Vec::new();
+    let taking = profile
+        .steps
+        .iter()
+        .rev()
+        .find(|step| matches!(step.kind, RecoveryKind::Hostage))
+        .map(|step| step.after_ticks);
+    if let Some(after) = taking {
+        let hand = profile.collector.ok_or(RuntimeError::InvalidConfig)?;
+        for (wallet, debts) in open {
+            if abducted.len() >= MAX_REGIME_LOANS {
+                break;
+            }
+            let Some(AccountOwner::Person(person)) = c
+                .world
+                .economy()
+                .accounts
+                .get(wallet)
+                .map(|account| account.owner)
+            else {
+                continue;
+            };
+            let alive = |id: PersonId| {
+                c.world
+                    .people()
+                    .get(&id)
+                    .is_some_and(|person| person.life == LifeState::Alive)
+            };
+            if !alive(person) {
+                continue;
+            }
+            // One hostage for a debt at a time.
+            let reached = debts.iter().find(|(id, due_at)| {
+                c.world
+                    .obligations()
+                    .iter()
+                    .find(|debt| debt.id == *id)
+                    .is_some_and(|debt| {
+                        let grace = debt.terms.arrears.map_or(0, |terms| terms.grace_ticks);
+                        let late = tick
+                            .get()
+                            .saturating_sub(due_at.get().saturating_add(grace));
+                        late > 0
+                            && after <= late
+                            && debt.hostages.is_empty()
+                            && matches!(
+                                debt.status,
+                                ObligationStatus::Open | ObligationStatus::Defaulted
+                            )
+                    })
+            });
+            let Some((id, _)) = reached else {
+                continue;
+            };
+            let Some(hostage) = c.world.household_of(person).and_then(|household| {
+                household.members.iter().copied().find(|kin| {
+                    *kin != person
+                        && *kin != hand
+                        && alive(*kin)
+                        && c.world.hostage_of(*kin).is_none()
+                })
+            }) else {
+                continue;
+            };
+            let receipt = c.world.apply_obligation(ObligationInput {
+                input_id: input_id(&format!("abduct:{}", id.0)),
+                observed_at: tick,
+                source: SOURCE.into(),
+                proof: REGIME_RULE.into(),
+                command: ObligationCommand::Abduct {
+                    taker: lender_owner,
+                    hand,
+                    victim: hostage,
+                    obligation: *id,
+                },
+            });
+            match receipt {
+                Ok(receipt) => abducted.push(json!({
+                    "obligation": id.0,
+                    "debtor": person,
+                    "hostage": hostage,
+                    "offence": c
+                        .world
+                        .offences()
+                        .last()
+                        .filter(|offence| offence.receipt == receipt.sequence)
+                        .map(|offence| offence.sequence),
+                    "tick": tick,
+                })),
+                Err(error) if is_fatal_scheduled(&error) => return Err(RuntimeError::World(error)),
+                Err(_) => blocked += 1,
+            }
+        }
+    }
     let mut bonded = Vec::new();
     let bondage = profile.steps.iter().rev().find_map(|step| match step.kind {
         RecoveryKind::Bond { employer } => Some((step.after_ticks, employer)),
@@ -2863,6 +2967,7 @@ fn recover(
         && bonded.is_empty()
         && injured.is_empty()
         && slain.is_empty()
+        && abducted.is_empty()
         && seized.is_empty()
         && killed.is_empty()
         && prosecuted.is_empty()
@@ -2898,6 +3003,7 @@ fn recover(
                 advance,
                 [
                     ("slain", slain),
+                    ("abducted", abducted),
                     ("sentenced", servitude.sentenced),
                     ("indentured", servitude.indentured),
                     ("served", servitude.served),
@@ -2918,7 +3024,7 @@ fn recover(
 /// Expel from their organization each debtor with a late loan whose exile
 /// step is reached.
 /// The event names the advance only when the lender was under strain.
-fn inputs_with_advance(mut inputs: Value, advance: u64, lists: [(&str, Vec<Value>); 5]) -> Value {
+fn inputs_with_advance(mut inputs: Value, advance: u64, lists: [(&str, Vec<Value>); 6]) -> Value {
     if advance > 0 {
         inputs["advance_ticks"] = json!(advance);
     }
@@ -3657,6 +3763,25 @@ fn run_offences(c: &mut Canonical, tick: Tick, rule: &OffenceRule) -> Result<(),
             None => waiting.push((prefix, allegation, sequence, hand)),
         }
     }
+    // A taking whose hostage is still held is tried before anything else
+    // that waits.
+    let urgent = |prefix: &str, sequence: u64| {
+        prefix == "offence"
+            && c.world
+                .offences()
+                .iter()
+                .find(|offence| offence.sequence == sequence)
+                .is_some_and(|offence| {
+                    let AccountOwner::Person(hostage) = offence.victim else {
+                        return false;
+                    };
+                    offence.held
+                        && c.world.hostage_of(hostage).is_some_and(|held| {
+                            held.obligation == offence.obligation && held.since == offence.tick
+                        })
+                })
+    };
+    waiting.sort_by_key(|(prefix, _, sequence, _)| !urgent(prefix, *sequence));
     for (prefix, allegation, sequence, hand) in waiting {
         let alive = c
             .world
@@ -3688,8 +3813,21 @@ fn run_offences(c: &mut Canonical, tick: Tick, rule: &OffenceRule) -> Result<(),
     if let Some(restitution) = rule.restitution {
         restore_robberies(c, tick, rule, restitution, &mut restored, &mut blocked)?;
     }
-    if acts.is_empty() && restored.is_empty() && blocked == 0 {
+    let mut freed = Vec::new();
+    free_hostages(c, tick, rule, &mut freed, &mut blocked)?;
+    if acts.is_empty() && restored.is_empty() && freed.is_empty() && blocked == 0 {
         return Ok(());
+    }
+    let mut inputs = json!({
+        "court": rule.court,
+        "executor": rule.executor,
+        "prosecuted": acts,
+        "restored": restored,
+        "blocked": blocked,
+    });
+    // Named only on the turns somebody was freed.
+    if !freed.is_empty() {
+        inputs["freed"] = json!(freed);
     }
     emit(
         c,
@@ -3698,18 +3836,86 @@ fn run_offences(c: &mut Canonical, tick: Tick, rule: &OffenceRule) -> Result<(),
             actor: None,
             causes: vec![],
             rule: REGIME_RULE,
-            inputs: json!({
-                "court": rule.court,
-                "executor": rule.executor,
-                "prosecuted": acts,
-                "restored": restored,
-                "blocked": blocked,
-            }),
+            inputs,
             effects: vec![],
             reason: ReasonCode::Applied,
             message: "Takings by force are prosecuted".into(),
         },
     )?;
+    Ok(())
+}
+
+/// For every hostage whose taking the court has found guilty and who is
+/// still held: the court's protection order naming the hostage, and the
+/// executor freeing them under it.
+fn free_hostages(
+    c: &mut Canonical,
+    tick: Tick,
+    rule: &OffenceRule,
+    freed: &mut Vec<Value>,
+    blocked: &mut u64,
+) -> Result<(), RuntimeError> {
+    let due: Vec<(u64, PersonId, ObligationId)> = c
+        .world
+        .offences()
+        .iter()
+        .filter_map(|offence| {
+            let AccountOwner::Person(hostage) = offence.victim else {
+                return None;
+            };
+            let guilty = c
+                .world
+                .justice()
+                .cases
+                .get(&format!("offence:{}", offence.sequence))
+                .is_some_and(|case| case.outcome == Some(Finding::Guilty));
+            // Still held under this very taking.
+            let held = c.world.hostage_of(hostage).is_some_and(|held| {
+                held.obligation == offence.obligation && held.since == offence.tick
+            });
+            (offence.held && guilty && held).then_some((
+                offence.sequence,
+                hostage,
+                offence.obligation,
+            ))
+        })
+        .take(MAX_REGIME_LOANS)
+        .collect();
+    for (sequence, hostage, obligation) in due {
+        let Some(order) = standing_order_for(
+            c,
+            rule.court,
+            &rule.jurisdiction,
+            hostage,
+            OrderAction::Protection,
+        )?
+        else {
+            *blocked += 1;
+            continue;
+        };
+        match c.world.apply_obligation(ObligationInput {
+            input_id: format!("regime:offences:{}:free:{sequence}", tick.get()),
+            observed_at: tick,
+            source: SOURCE.into(),
+            proof: REGIME_RULE.into(),
+            command: ObligationCommand::Free {
+                executor: rule.executor,
+                order,
+                obligation,
+                victim: hostage,
+            },
+        }) {
+            Ok(_) => freed.push(json!({
+                "offence": sequence,
+                "hostage": hostage,
+                "obligation": obligation.0,
+                "order": order,
+                "tick": tick,
+            })),
+            Err(error) if is_fatal_scheduled(&error) => return Err(RuntimeError::World(error)),
+            Err(_) => *blocked += 1,
+        }
+    }
     Ok(())
 }
 

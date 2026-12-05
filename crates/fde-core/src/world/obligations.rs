@@ -168,6 +168,9 @@ pub struct Obligation {
     /// debt does not grow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub servitude: Option<Servitude>,
+    /// Relatives of the debtor the creditor holds over this debt.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hostages: Vec<Hostage>,
     /// Ticks of servitude already left behind, never charged as late.
     #[serde(default, skip_serializing_if = "is_zero_ticks")]
     pub frozen_ticks: u64,
@@ -288,6 +291,25 @@ pub enum ObligationCommand {
         obligation: ObligationId,
         employer: AccountId,
     },
+    /// A hostage, without legal authority: the creditor's `hand` takes a
+    /// living member of the household of the debtor of a late debt and holds
+    /// them. Nothing moves and the debt is untouched. The hostage does not
+    /// work or travel, and is free once the debt is closed, the creditor is
+    /// gone, or a court frees them. Recorded as an offence.
+    Abduct {
+        taker: AccountOwner,
+        hand: PersonId,
+        victim: PersonId,
+        obligation: ObligationId,
+    },
+    /// A hostage is freed under a protection order naming them, by an
+    /// `executor` with the authority to execute orders. The debt stands.
+    Free {
+        executor: OrganizationId,
+        order: u64,
+        obligation: ObligationId,
+        victim: PersonId,
+    },
     /// Voluntary servitude: the debtor binds themself to work for the
     /// organization that owns the `employer` account, for `term_ticks`. No
     /// offence. While it stands the debt does not grow, and the debtor takes
@@ -350,6 +372,10 @@ pub enum ObligationOutcome {
     Bound,
     /// The debtor or a relative was killed; nothing was paid.
     Slain,
+    /// A relative of the debtor was taken hostage; nothing was paid.
+    Abducted,
+    /// A hostage was freed under an order.
+    Freed,
     /// The debtor entered servitude by their own act.
     Indentured,
     /// The debtor left a voluntary servitude.
@@ -506,6 +532,9 @@ pub struct OffenceRecord {
     /// Whether the offence was a killing.
     #[serde(default, skip_serializing_if = "is_false")]
     pub killed: bool,
+    /// Whether the offence was the taking of a hostage.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub held: bool,
 }
 
 /// A debt bond in force: the debt it stands for, the employer account the
@@ -515,6 +544,17 @@ pub struct OffenceRecord {
 pub struct Bond {
     pub obligation: ObligationId,
     pub employer: AccountId,
+    pub since: Tick,
+}
+
+/// A person held over a debt of a relative: who holds them and since when.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Hostage {
+    pub obligation: ObligationId,
+    pub person: PersonId,
+    /// Who took them.
+    pub hand: PersonId,
     pub since: Tick,
 }
 
@@ -784,6 +824,9 @@ fn forced(
         } => Some((*executor, *order, None, Some(*custody))),
         ObligationCommand::Sentence {
             executor, order, ..
+        }
+        | ObligationCommand::Free {
+            executor, order, ..
         } => Some((*executor, *order, None, None)),
         _ => None,
     }
@@ -927,6 +970,31 @@ fn transition(
                 ObligationOutcome::Indentured
             })
         }
+        ObligationCommand::Abduct {
+            hand,
+            victim,
+            obligation,
+            ..
+        } => {
+            ensure(past_grace(record, tick), WorldError::InvalidReference)?;
+            ensure(
+                record.hostages.iter().all(|held| held.person != *victim),
+                WorldError::InvalidBinding,
+            )?;
+            record.hostages.push(Hostage {
+                obligation: *obligation,
+                person: *victim,
+                hand: *hand,
+                since: tick,
+            });
+            Ok(ObligationOutcome::Abducted)
+        }
+        ObligationCommand::Free { victim, .. } => {
+            let before = record.hostages.len();
+            record.hostages.retain(|held| held.person != *victim);
+            ensure(record.hostages.len() < before, WorldError::InvalidBinding)?;
+            Ok(ObligationOutcome::Freed)
+        }
         ObligationCommand::Leave { .. } => {
             let served = record.servitude.ok_or(WorldError::InvalidReference)?;
             ensure(!served.forced, WorldError::InvalidBinding)?;
@@ -1007,6 +1075,14 @@ impl World {
         debtor: AccountOwner,
         tick: Tick,
     ) -> Option<&crate::justice::LegalOrder> {
+        if let ObligationCommand::Free { victim, .. } = command {
+            return self.order_stands(
+                order,
+                OrderAction::Protection,
+                AccountOwner::Person(*victim),
+                tick,
+            );
+        }
         let servitude = match command {
             ObligationCommand::Sentence { .. } => true,
             ObligationCommand::Garnish { .. } => record
@@ -1304,6 +1380,24 @@ impl World {
             })
     }
 
+    /// The debt `person` is held hostage over: an open one whose creditor
+    /// is still there.
+    pub fn hostage_of(&self, person: PersonId) -> Option<Hostage> {
+        self.obligation_journal
+            .obligations
+            .iter()
+            .filter(|debt| {
+                !debt.status.closed()
+                    && self
+                        .economy
+                        .accounts
+                        .get(&debt.terms.creditor)
+                        .is_some_and(|account| self.obligation_party_present(account.owner))
+            })
+            .find_map(|debt| debt.hostages.iter().find(|held| held.person == person))
+            .copied()
+    }
+
     /// The employer account `person` must work for and stay with: a
     /// servitude or a debt bond in force.
     pub fn bound_employer(&self, person: PersonId) -> Option<AccountId> {
@@ -1372,7 +1466,21 @@ impl World {
         let mut bound_to = None;
         let mut relative = None;
         let mut killed = false;
+        let mut held = false;
         let (offender, hand, taken, injury) = match (&receipt.input.command, &receipt.outcome) {
+            (
+                ObligationCommand::Abduct {
+                    taker,
+                    hand,
+                    victim,
+                    ..
+                },
+                ObligationOutcome::Abducted,
+            ) => {
+                relative = Some(*victim);
+                held = true;
+                (*taker, *hand, Quantity::ZERO, None)
+            }
             (
                 ObligationCommand::Slay {
                     taker,
@@ -1468,6 +1576,7 @@ impl World {
             injury,
             bound_to,
             killed,
+            held,
         }))
     }
 
@@ -1492,6 +1601,7 @@ impl World {
                         offence.injury.is_some(),
                         offence.bound_to.is_some(),
                         offence.killed,
+                        offence.held,
                     ]
                     .into_iter()
                     .filter(|kind| *kind)
@@ -1939,6 +2049,7 @@ impl World {
                     index_base,
                     fee_charged: false,
                     servitude: None,
+                    hostages: Vec::new(),
                     frozen_ticks: 0,
                 });
                 (id, ObligationOutcome::Created)
@@ -1948,6 +2059,8 @@ impl World {
             | ObligationCommand::Take { obligation, .. }
             | ObligationCommand::Harm { obligation, .. }
             | ObligationCommand::Slay { obligation, .. }
+            | ObligationCommand::Abduct { obligation, .. }
+            | ObligationCommand::Free { obligation, .. }
             | ObligationCommand::Bind { obligation, .. }
             | ObligationCommand::Seize { obligation, .. }
             | ObligationCommand::Remit { obligation, .. }
@@ -1969,7 +2082,8 @@ impl World {
                     command @ (ObligationCommand::Garnish { .. }
                     | ObligationCommand::Seize { .. }
                     | ObligationCommand::Remit { .. }
-                    | ObligationCommand::Sentence { .. }) => {
+                    | ObligationCommand::Sentence { .. }
+                    | ObligationCommand::Free { .. }) => {
                         let (executor, order, from, custody) =
                             forced(command).ok_or(WorldError::InvalidReceipt)?;
                         let debtor = owner_of(terms.debtor)?;
@@ -2006,6 +2120,7 @@ impl World {
                     ObligationCommand::Take { taker, hand, .. }
                     | ObligationCommand::Harm { taker, hand, .. }
                     | ObligationCommand::Slay { taker, hand, .. }
+                    | ObligationCommand::Abduct { taker, hand, .. }
                     | ObligationCommand::Bind { taker, hand, .. } => {
                         if let ObligationCommand::Slay { victim, .. } = &input.command {
                             // A living person: the debtor, or a named member
@@ -2030,6 +2145,25 @@ impl World {
                                             .get(&person)
                                             .is_some_and(|person| person.life == LifeState::Alive)
                                 }),
+                                WorldError::InvalidBinding,
+                            )?;
+                        }
+                        if let ObligationCommand::Abduct { victim, .. } = &input.command {
+                            // A living member of the household of a living
+                            // debtor, held by nobody, and never the hand.
+                            let kin = match owner_of(terms.debtor)? {
+                                AccountOwner::Person(debtor) => {
+                                    debtor != *victim
+                                        && self.are_kin(debtor, *victim)
+                                        && self
+                                            .obligation_party_present(AccountOwner::Person(debtor))
+                                }
+                                AccountOwner::Organization(_) => false,
+                            };
+                            ensure(
+                                kin && victim != hand
+                                    && self.obligation_party_present(AccountOwner::Person(*victim))
+                                    && self.hostage_of(*victim).is_none(),
                                 WorldError::InvalidBinding,
                             )?;
                         }
@@ -2535,6 +2669,7 @@ impl World {
                         index_base,
                         fee_charged: false,
                         servitude: None,
+                        hostages: Vec::new(),
                         frozen_ticks: 0,
                     });
                     ObligationOutcome::Created
@@ -2544,6 +2679,8 @@ impl World {
                 | ObligationCommand::Take { obligation, .. }
                 | ObligationCommand::Harm { obligation, .. }
                 | ObligationCommand::Slay { obligation, .. }
+                | ObligationCommand::Abduct { obligation, .. }
+                | ObligationCommand::Free { obligation, .. }
                 | ObligationCommand::Bind { obligation, .. }
                 | ObligationCommand::Seize { obligation, .. }
                 | ObligationCommand::Remit { obligation, .. }
@@ -2564,7 +2701,8 @@ impl World {
                         ObligationCommand::Garnish { .. }
                         | ObligationCommand::Seize { .. }
                         | ObligationCommand::Remit { .. }
-                        | ObligationCommand::Sentence { .. } => {
+                        | ObligationCommand::Sentence { .. }
+                        | ObligationCommand::Free { .. } => {
                             let (executor, order, from, custody) =
                                 forced(command).ok_or(invalid.clone())?;
                             let debtor = owner_then(terms.debtor)?;
@@ -2604,6 +2742,7 @@ impl World {
                         ObligationCommand::Take { taker, .. }
                         | ObligationCommand::Harm { taker, .. }
                         | ObligationCommand::Slay { taker, .. }
+                        | ObligationCommand::Abduct { taker, .. }
                         | ObligationCommand::Bind { taker, .. } => {
                             owner_then(terms.creditor)? == *taker
                         }

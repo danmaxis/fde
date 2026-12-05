@@ -3275,3 +3275,167 @@ fn a_borrower_enters_servitude_freely_rather_than_face_the_next_step() {
         ));
     }
 }
+
+/// Hostages under a loan shark: from the declared lateness the collector
+/// takes a member of the debtor's household and holds them, one for a debt.
+/// Each taking is an offence; a hostage does no work. Where a court tries
+/// offences, it frees the hostage once the collector is found guilty.
+#[test]
+fn a_loan_shark_holds_a_relative_hostage_and_a_court_frees_them() {
+    let mut f = fixture();
+    let AccountOwner::Organization(market) = f.scenario.world.economy().accounts[&f.market].owner
+    else {
+        panic!("the market account belongs to an organization")
+    };
+    let court = court_of(&f);
+    f.scenario
+        .world
+        .declare_households(vec![
+            Household {
+                id: 1,
+                members: vec![PersonId(5), PersonId(6)],
+            },
+            Household {
+                id: 2,
+                members: vec![PersonId(7), PersonId(8)],
+            },
+        ])
+        .unwrap();
+    let mut shark = lender(&f, 1_000_000, 0);
+    shark.loan = q(12_000);
+    shark.recovery = Some("civil".into());
+    let mut profile = civil(&f);
+    profile.issuer = market;
+    profile.executor = market;
+    profile.private = true;
+    profile.collector = Some(steward(&f));
+    let take = RecoveryStep {
+        after_ticks: 4,
+        kind: RecoveryKind::Garnish {
+            share_ppm: 100_000,
+            protected: q(500),
+        },
+    };
+    profile.steps = vec![
+        take,
+        RecoveryStep {
+            after_ticks: 8,
+            kind: RecoveryKind::Hostage,
+        },
+    ];
+    let go = |profile: &RecoveryProfile, offences: Option<OffenceRule>, ticks: u32| -> Runtime {
+        let probe = run_with(&f, vec![shark.clone()], vec![profile.clone()], 0).unwrap();
+        let mut regime = probe.config().regime.clone().unwrap();
+        regime.offences = offences;
+        let mut scenario = f.scenario.clone();
+        scenario.config.regime = Some(regime);
+        let mut runtime = Runtime::new(scenario).unwrap();
+        runtime.step_n(ticks).unwrap();
+        runtime
+    };
+    let runtime = go(&profile, None, 28);
+    let world = runtime.world();
+    let abducted = listed(&runtime, "abducted");
+    assert!(!abducted.is_empty(), "nobody was taken");
+    for entry in &abducted {
+        let field = |name: &str| entry[name].as_u64().unwrap();
+        let (debtor, hostage) = (PersonId(field("debtor")), PersonId(field("hostage")));
+        assert_ne!(debtor, hostage);
+        assert_ne!(hostage, steward(&f));
+        assert!(
+            world
+                .household_of(debtor)
+                .is_some_and(|household| household.members.contains(&hostage))
+        );
+        let offence = &world.offences()[usize::try_from(field("offence")).unwrap() - 1];
+        assert!(offence.held);
+        assert_eq!(offence.victim, AccountOwner::Person(hostage));
+        assert_eq!(offence.hand, steward(&f));
+        assert_eq!(offence.obligation.0, field("obligation"));
+        // With no court and the debt open, they are still held, and have
+        // not worked since.
+        let debt = &world.obligations()[usize::try_from(field("obligation")).unwrap() - 1];
+        if matches!(
+            debt.status,
+            ObligationStatus::Open | ObligationStatus::Defaulted
+        ) {
+            let held = world.hostage_of(hostage).expect("still held");
+            assert!(held.since.get() <= field("tick") || held.obligation.0 != field("obligation"));
+            let worked = world.people()[&hostage]
+                .activity_history
+                .iter()
+                .filter(|event| {
+                    event.action == ActionKind::Work && event.tick.get() > held.since.get()
+                })
+                .count();
+            assert_eq!(worked, 0, "hostage {} worked", hostage.0);
+        }
+    }
+    // One hostage for a debt at a time.
+    assert!(
+        world
+            .obligations()
+            .iter()
+            .all(|debt| debt.hostages.len() <= 1)
+    );
+    let mut plain = profile.clone();
+    plain.steps.truncate(1);
+    assert_eq!(
+        total_credits(&runtime),
+        total_credits(&go(&plain, None, 28))
+    );
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+    // Where the court tries offences it frees the hostage of a collector it
+    // finds guilty, under a protection order naming the hostage.
+    let rule = OffenceRule {
+        court,
+        executor: court,
+        jurisdiction: "district".into(),
+        term_ticks: 6,
+        restitution: None,
+    };
+    let tried = go(&profile, Some(rule), 60);
+    let freed: Vec<_> = tried
+        .events()
+        .iter()
+        .filter(|event| event.kind == "regime_offences")
+        .flat_map(|event| {
+            event.inputs["freed"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .collect();
+    assert!(!freed.is_empty(), "the court freed nobody");
+    for entry in &freed {
+        let field = |name: &str| entry[name].as_u64().unwrap();
+        let offence = &tried.world().offences()[usize::try_from(field("offence")).unwrap() - 1];
+        assert!(offence.held);
+        assert_eq!(
+            offence.victim,
+            AccountOwner::Person(PersonId(field("hostage")))
+        );
+        let case = &tried.world().justice().cases[&format!("offence:{}", offence.sequence)];
+        assert_eq!(case.outcome, Some(Finding::Guilty));
+        let order = tried
+            .world()
+            .justice()
+            .orders
+            .iter()
+            .find(|order| order.id == field("order"))
+            .expect("the order exists");
+        assert_eq!(order.action, OrderAction::Protection);
+        assert_eq!((order.issuer, order.target.0), (court, field("hostage")));
+    }
+    let loaded = Runtime::load_json(&tried.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), tried.state_hash().unwrap());
+    // A court takes no hostages.
+    let mut lawful = profile;
+    lawful.private = false;
+    lawful.collector = None;
+    assert!(matches!(
+        run_with(&f, vec![shark.clone()], vec![lawful], 0),
+        Err(RuntimeError::InvalidConfig)
+    ));
+}
