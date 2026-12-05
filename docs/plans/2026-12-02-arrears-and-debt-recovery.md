@@ -201,6 +201,24 @@ the borrower cannot be. Killing without an order (`Slay`, private step `slay`): 
 first where the profile reaches the household, then the debtor; the debt stands. Not
 built: hostages, life custody, flight.
 
+**Decided by the user on 2026-12-05 (verbatim answers):**
+
+- Hostages, when the hostage is let go: "paid debts, court frees (if the faction deals
+  like this), also there could be a clearance if loan shark or faction who lent the
+  money that is dead/extinguished (or if they lose their credit records, a loan shark
+  might remember its biggest and most recent loans my memory. A faction that loses its
+  credit records, by burn books or datacenter explosion gets compromised on
+  recollecting debts, so they might have to fall on human memory that is able to recall
+  much less and less reliably)."
+  - Read as three releases: the debt is paid; a court frees the hostage, where the
+    scenario's court tries offences; the creditor is dead or dissolved.
+  - And a new idea, slice A10 below: a creditor can lose its credit records.
+- Killing for a debtor who is already dead: "No, stop at death".
+- A lender's own members borrowing from it: "Yes, but not the collector".
+- Which missed contract periods become debts (A8): "All three": a side that lacked
+  goods or money, a side that deferred, and a shipment lost on the way (owed by the
+  provider who failed to deliver).
+
 Where a table makes a step unlawful, using it is an offence that the justice system can
 prosecute, so a civil regime with a loan shark inside it is expressible.
 
@@ -244,6 +262,18 @@ fails with periods outstanding, each outstanding period becomes an obligation of
 side that fell short (goods owed by the provider, pay owed by the customer), and the
 count is cleared. That requires recording, per period in arrears, which side was short.
 From there the debts follow the ladder like any other.
+
+### A10 — lost credit records (user idea, 2026-12-05)
+
+A creditor's records can be destroyed ("burn books or datacenter explosion"). After
+that it collects only what people remember: "its biggest and most recent loans", "much
+less and less reliably". Not designed yet. Points to settle: what destroys records (a
+host command, like the robbery, and later an act in the world); what "remembered"
+means in rules (a declared number of debts, ordered by amount and recency, and a
+declared chance of misremembering drawn from the seed); what happens to a debt nobody
+remembers (it stays on the world's record as owed but no step is taken for it, which
+is distinct from written off); and whether a debtor can exploit it. Hostages held for
+a forgotten debt are released.
 
 ### A9 — outside hands (user ideas, 2026-12-03)
 
