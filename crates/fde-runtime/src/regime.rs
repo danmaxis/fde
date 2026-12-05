@@ -2641,7 +2641,13 @@ fn recover(
             } else {
                 None
             };
-            if relative.is_none() && !alive(person) {
+            // Nobody is killed for the debt of somebody already dead.
+            let debtor_alive = c
+                .world
+                .people()
+                .get(&person)
+                .is_some_and(|person| person.life == LifeState::Alive);
+            if !debtor_alive || (relative.is_none() && !alive(person)) {
                 continue;
             }
             let reached = debts.iter().find(|(id, due_at)| {
@@ -3723,10 +3729,26 @@ fn run_lender(
     {
         recover(c, tick, lender, profile, &open)?;
     }
+    // A lender lends to its own members, but never to whoever collects
+    // for it.
+    let collector = lender
+        .recovery
+        .as_ref()
+        .and_then(|id| config.recovery.iter().find(|profile| profile.id == *id))
+        .filter(|profile| profile.private)
+        .and_then(|profile| {
+            c.collectors
+                .get(&profile.id)
+                .map(|state| state.acting)
+                .or(profile.collector)
+        });
     let mut lent = Vec::new();
     for (person, wallet) in &residents {
         if lent.len() >= MAX_REGIME_LOANS {
             break;
+        }
+        if Some(*person) == collector {
+            continue;
         }
         let still_open = open.get(wallet).map_or(0, |debts| {
             debts

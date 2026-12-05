@@ -263,6 +263,55 @@ side that fell short (goods owed by the provider, pay owed by the customer), and
 count is cleared. That requires recording, per period in arrears, which side was short.
 From there the debts follow the ladder like any other.
 
+### A11 — lawful servitude, voluntary and forced (user request, 2026-12-05)
+
+The user asked (verbatim): "Is there a scenario where the faction supports voluntary
+and forced slavery (they are kinda different) to end loan debts. When the governing
+faction does support, it might send police faction to deal with this. Choose how this
+could reflect on an unpaid debt."
+
+There is none today: bondage exists only as a loan shark's unlawful act. The choice
+was left to me; this is what I chose, to be corrected by the user.
+
+A regime table may declare servitude lawful. Then three things differ by kind:
+
+| | Voluntary | Forced, by court order | Unlawful (exists) |
+|---|---|---|---|
+| Who starts it | the debtor, before or during the ladder | the court, as a ladder step | the creditor's collector |
+| Who enforces it | nobody; the debtor may leave | the police: the profile's executor, an organization other than the court | the collector |
+| The debt while it lasts | frozen: no more interest or fees | frozen at the sum the order names | keeps growing |
+| What pays it | a declared share of the wage; the debtor keeps the rest | the whole wage above a protected balance | whatever a garnish step takes |
+| Other steps meanwhile | none | none | all of them |
+| How it ends | paid, or a declared maximum term, then the rest is written off | the same | only when paid |
+| Leaving early | allowed: the freeze ends and the ladder resumes where it was | an offence by the debtor, tried by the court | impossible while bound |
+| On the record | a contract, not an offence | a legal order and its execution | an offence by the collector |
+
+So lawful servitude ends a debt in bounded time, which is the point of supporting it,
+and a loan shark's bondage never does. A person in any of the three works only for the
+named employer and cannot travel.
+
+**User, 2026-12-05:** "Go ahead, build servitude first then hostages. Also add to the
+roadmap where hostages kept for long could be converted to slaves (not just forced, we
+could have an option where the hostage offers itself to pay the debt)".
+
+### A12 — hostages into servitude (roadmap, user request 2026-12-05)
+
+After hostages (A5b) and servitude (A11) exist: a hostage held longer than a declared
+time may end up working off the debt in the debtor's place. Two ways, as with
+servitude itself:
+
+- **forced:** the holder puts the hostage to work for a named employer; lawful only
+  where the table makes servitude lawful and a court orders it, otherwise one more
+  offence by the holder;
+- **offered:** the hostage offers themself to pay the debt. It is their decision,
+  under a declared rule, and it frees them from being held.
+
+Either way the debt is the debtor's; what the hostage's work pays is credited to it,
+and the servitude ends as A11 says (paid, or the term). To design: whether an offered
+hostage gets the voluntary terms (a share of the wage, freedom to leave) when the
+alternative was captivity; whether the debtor then owes the hostage; and what a court
+does on finding a hostage working for a debt that is not theirs.
+
 ### A10 — lost credit records (user idea, 2026-12-05)
 
 A creditor's records can be destroyed ("burn books or datacenter explosion"). After

@@ -2803,3 +2803,34 @@ and `crates/fde-server`. Not yet reviewed or merged.
   life custody and flight are not built.
 - **Replay:** the panel names a killing as a killing (test written first and seen failing: expected 'killing', got 'taking').
 - **Verification:** `bash scripts/verify.sh` exit 0, 2988 passed, 0 failed, 17 ignored; replay `vitest run` 901 passed, 2 skipped; `vue-tsc --noEmit` exit 0.
+
+## Arrears — two decisions of 2026-12-05 applied
+
+- **Plan:** arrears plan, the user's answers of 2026-12-05: killing for a dead debtor
+  "No, stop at death"; a lender's members borrowing from it "Yes, but not the
+  collector".
+- **RED:** three assertions added and seen failing:
+  - core `a_collector_kills_a_late_debtor_and_the_debt_stays_open`: a relative of the
+    dead debtor was killed (`Ok` where `InvalidBinding` was expected);
+  - runtime `a_loan_shark_kills_a_relative_before_the_debtor`: "a killing for dead
+    debtor 6";
+  - runtime `the_lending_kinds_...`: the shark's collector held a loan.
+- **GREEN:** core `world_garnish` 30 passed, `regime_lending` 32 passed,
+  `regime_scenarios` 8 passed.
+  - Core refuses `Slay` of a relative once the debtor is dead; the runtime step skips
+    a dead debtor.
+  - A lender does not lend to whoever holds the collector role of its private
+    recovery profile (the acting collector where one was replaced). Other members of
+    its organization still borrow, and a bank, which has no collector, still lends to
+    the steward.
+- **A test I changed:** `a_private_profile_injures_a_late_borrower_...` asserted that
+  total loan debt with the profile is at least the total without it ("violence collects
+  nothing"). The run without a profile now has one debtor more (the steward), so the
+  comparison leaves the steward's debts out on both sides. What it checks is unchanged.
+- **Changed files:** `crates/fde-core/src/world/obligations.rs`,
+  `crates/fde-core/tests/world_garnish.rs`, `crates/fde-runtime/src/regime.rs`,
+  `crates/fde-runtime/tests/{regime_lending,regime_scenarios}.rs`.
+- **Known gaps:** the numbers measured for the shark world on 2026-12-04 (5 loans, 69
+  offences) were taken while the collector still borrowed and are not re-measured; a
+  dismissed collector may borrow again.
+- **Verification:** `bash scripts/verify.sh` exit 0, 2988 passed, 0 failed, 17 ignored.

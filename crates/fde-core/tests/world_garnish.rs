@@ -1609,5 +1609,13 @@ fn a_collector_kills_a_late_debtor_and_the_debt_stays_open() {
     assert_eq!(w.offences()[0].victim, AccountOwner::Person(DEBTOR));
     assert!(w.offences()[0].killed);
     assert_eq!(w.obligations()[0].status, ObligationStatus::Open);
+    // Nobody else is killed for the debt of the dead.
+    w.declare_households(vec![household(1, &[DEBTOR, OTHER])])
+        .unwrap();
+    assert_eq!(
+        slay(&mut w, "after", Some(OTHER)),
+        Err(WorldError::InvalidBinding)
+    );
+    assert_eq!(w.offences().len(), 1);
     w.validate().unwrap();
 }

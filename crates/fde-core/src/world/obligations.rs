@@ -1794,9 +1794,14 @@ impl World {
                             // of the debtor's household. Never the hand.
                             let target = match (owner_of(terms.debtor)?, victim) {
                                 (AccountOwner::Person(debtor), None) => Some(debtor),
-                                (AccountOwner::Person(debtor), Some(kin)) => {
-                                    self.are_kin(debtor, *kin).then_some(*kin)
-                                }
+                                // Nobody is killed for the debt of the dead.
+                                (AccountOwner::Person(debtor), Some(kin)) => (self
+                                    .are_kin(debtor, *kin)
+                                    && self
+                                        .people
+                                        .get(&debtor)
+                                        .is_some_and(|person| person.life == LifeState::Alive))
+                                .then_some(*kin),
                                 _ => None,
                             };
                             ensure(

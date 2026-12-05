@@ -1648,8 +1648,26 @@ fn a_private_profile_injures_a_late_borrower_who_cannot_work_until_healed() {
             .count();
         assert_eq!(again, 0);
     }
-    // Violence collects nothing.
-    assert!(loan_debt(&runtime) >= loan_debt(&unrecovered));
+    // Violence collects nothing. The collector does not borrow from the
+    // lender he collects for, so his own debt in the run with no profile is
+    // left out of the comparison.
+    let owed_by_others = |runtime: &Runtime| -> i64 {
+        let world = runtime.world();
+        world
+            .obligations()
+            .iter()
+            .filter(|debt| {
+                debt.terms.kind == ObligationKind::Loan
+                    && world.economy().accounts[&debt.terms.debtor].owner
+                        != AccountOwner::Person(steward(&f))
+            })
+            .map(|debt| {
+                let owed = world.obligation_owed(debt.id, world.tick()).unwrap();
+                owed.principal.scaled() + owed.interest.scaled()
+            })
+            .sum()
+    };
+    assert!(owed_by_others(&runtime) >= owed_by_others(&unrecovered));
     assert_eq!(total_credits(&runtime), total_credits(&unrecovered));
     let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
     assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
@@ -2924,6 +2942,17 @@ fn a_loan_shark_kills_a_relative_before_the_debtor() {
             .is_some_and(|kin| kin != first.1 && kin != steward(&f).0)
     );
     assert!(dead(&with_kin).contains(&first.2.unwrap()));
+    // Nobody is killed for the debt of somebody already dead.
+    let killings = slain(&with_kin);
+    for (index, (_, debtor, _)) in killings.iter().enumerate() {
+        let earlier = &killings[..index];
+        assert!(
+            earlier
+                .iter()
+                .all(|(_, other, kin)| kin.unwrap_or(*other) != *debtor),
+            "a killing for dead debtor {debtor}"
+        );
+    }
     let loaded = Runtime::load_json(&with_kin.save_json().unwrap()).unwrap();
     assert_eq!(loaded.state_hash().unwrap(), with_kin.state_hash().unwrap());
 }

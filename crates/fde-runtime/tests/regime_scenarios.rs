@@ -359,6 +359,18 @@ fn the_lending_kinds_add_a_lender_its_recovery_and_a_court_for_offences() {
         assert!(count("regime_loan") > 0, "{kind:?}");
         assert!(count("regime_recovery") > 0, "{kind:?}");
         assert_eq!(runtime.world().offences().is_empty(), !private, "{kind:?}");
+        // A lender lends to its members, but never to its own collector.
+        let borrows = |person: PersonId| {
+            runtime.world().obligations().iter().any(|debt| {
+                runtime.world().economy().accounts[&debt.terms.debtor].owner
+                    == AccountOwner::Person(person)
+            })
+        };
+        if let Some(collector) = profile.collector {
+            assert!(!borrows(collector), "{kind:?}");
+        } else {
+            assert!(borrows(PersonId(3)), "{kind:?}");
+        }
         let mut again = Runtime::new(scenario).unwrap();
         again.step_n(80).unwrap();
         assert_eq!(
