@@ -2812,3 +2812,118 @@ fn a_collector_may_delay_or_refuse_and_is_dismissed_for_it() {
     assert_eq!(withheld[0].1["no_successor"], json!(null));
     assert_eq!(withheld[1].1["no_successor"], json!(true));
 }
+
+/// Killing as a private step: the loan shark's collector kills over a late
+/// debt, a relative first where the profile reaches the household, then the
+/// debtor. No court is asked, the debt stays, and each killing is an offence.
+#[test]
+fn a_loan_shark_kills_a_relative_before_the_debtor() {
+    let mut f = fixture();
+    let AccountOwner::Organization(market) = f.scenario.world.economy().accounts[&f.market].owner
+    else {
+        panic!("the market account belongs to an organization")
+    };
+    f.scenario
+        .world
+        .declare_households(vec![
+            Household {
+                id: 1,
+                members: vec![PersonId(5), PersonId(6)],
+            },
+            Household {
+                id: 2,
+                members: vec![PersonId(7), PersonId(8)],
+            },
+        ])
+        .unwrap();
+    let mut shark = lender(&f, 1_000_000, 0);
+    shark.loan = q(12_000);
+    shark.recovery = Some("civil".into());
+    let mut profile = civil(&f);
+    profile.issuer = market;
+    profile.executor = market;
+    profile.private = true;
+    profile.collector = Some(steward(&f));
+    profile.steps = vec![
+        RecoveryStep {
+            after_ticks: 4,
+            kind: RecoveryKind::Garnish {
+                share_ppm: 100_000,
+                protected: q(500),
+            },
+        },
+        RecoveryStep {
+            after_ticks: 8,
+            kind: RecoveryKind::Slay,
+        },
+    ];
+    let go = |kin: bool| -> Runtime {
+        let mut profile = profile.clone();
+        profile.kin = kin;
+        run_with(&f, vec![shark.clone()], vec![profile], 24).unwrap()
+    };
+    let slain = |runtime: &Runtime| -> Vec<(u64, u64, Option<u64>)> {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_recovery")
+            .flat_map(|event| {
+                event.inputs["slain"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+            })
+            .map(|entry| {
+                (
+                    entry["tick"].as_u64().unwrap(),
+                    entry["debtor"].as_u64().unwrap(),
+                    entry["kin"].as_u64(),
+                )
+            })
+            .collect()
+    };
+    let dead = |runtime: &Runtime| -> Vec<u64> {
+        runtime
+            .world()
+            .people()
+            .iter()
+            .filter(|(_, person)| person.life != LifeState::Alive)
+            .map(|(id, _)| id.0)
+            .collect()
+    };
+    let (alone, with_kin) = (go(false), go(true));
+    for runtime in [&alone, &with_kin] {
+        let killings: Vec<_> = runtime
+            .world()
+            .offences()
+            .iter()
+            .filter(|offence| offence.killed)
+            .collect();
+        assert_eq!(killings.len(), slain(runtime).len());
+        assert!(!killings.is_empty());
+        assert!(killings.iter().all(|offence| offence.hand == steward(&f)));
+        // No court ordered any of it.
+        assert!(
+            runtime
+                .world()
+                .justice()
+                .orders
+                .iter()
+                .all(|order| order.action != OrderAction::Death)
+        );
+        // Nothing is settled by a killing.
+        assert!(loan_debt(runtime) > 0);
+    }
+    // Without the household in reach, it is the debtor who dies.
+    assert!(slain(&alone).iter().all(|(_, _, kin)| kin.is_none()));
+    // With it, the first to die for a debt is a relative, never the hand.
+    let first = slain(&with_kin)[0];
+    assert!(
+        first
+            .2
+            .is_some_and(|kin| kin != first.1 && kin != steward(&f).0)
+    );
+    assert!(dead(&with_kin).contains(&first.2.unwrap()));
+    let loaded = Runtime::load_json(&with_kin.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), with_kin.state_hash().unwrap());
+}

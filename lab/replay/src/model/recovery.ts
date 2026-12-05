@@ -29,7 +29,7 @@ export interface DebtView {
   readonly compound: boolean
 }
 
-export type OffenceAct = 'taking' | 'injury' | 'bondage'
+export type OffenceAct = 'taking' | 'injury' | 'bondage' | 'killing'
 export interface OffenceView {
   readonly sequence: number
   readonly tick: number
@@ -142,7 +142,7 @@ function offence(value: unknown): OffenceView | null {
   const boundTo = count(row.bound_to)
   return {
     sequence, tick, hand, offender, taken, healsAt, boundTo,
-    act: healsAt !== null ? 'injury' : boundTo !== null ? 'bondage' : 'taking',
+    act: row.killed === true ? 'killing' : healsAt !== null ? 'injury' : boundTo !== null ? 'bondage' : 'taking',
     victim: party(row.victim), obligation: count(row.obligation), resource: count(row.resource),
   }
 }

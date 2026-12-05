@@ -197,8 +197,9 @@ creditor's claim is never counted twice. Generated worlds assign households from
 work only for the named employer, cannot travel, and are offered work first; a garnish
 step of the same profile takes the wage, so the "declared rate" is that step's share.
 Harm to kin (`Harm.victim`): under a profile with `kin`, a relative is injured when
-the borrower cannot be. Not built: debt passing to kin on death or flight (untested),
-hostages, killing a relative, life custody, flight.
+the borrower cannot be. Killing without an order (`Slay`, private step `slay`): the collector kills a relative
+first where the profile reaches the household, then the debtor; the debt stands. Not
+built: hostages, life custody, flight.
 
 Where a table makes a step unlawful, using it is an offence that the justice system can
 prosecute, so a civil regime with a loan shark inside it is expressible.

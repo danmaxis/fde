@@ -192,6 +192,11 @@ pub enum RecoveryKind {
     /// executor carries out. What they held pays the debt as far as it goes
     /// and the creditor writes off the rest.
     Kill,
+    /// Private profiles only: the collector kills over the debt, with no
+    /// order: a living member of the debtor's household first where the
+    /// profile reaches it, then the debtor. One killing a turn for a debtor.
+    /// Nothing is settled; each killing is an offence.
+    Slay,
     /// The debtor is expelled from the organization they belong to, under an
     /// exile order. They stay in the world, unfactioned, and still owe. A
     /// debtor with no organization is left alone. Money is still taken by
@@ -214,7 +219,11 @@ impl RecoveryKind {
     fn prosecutes(&self) -> bool {
         matches!(
             self,
-            Self::Prosecute { .. } | Self::Exile | Self::Injure { .. } | Self::Bond { .. }
+            Self::Prosecute { .. }
+                | Self::Exile
+                | Self::Injure { .. }
+                | Self::Bond { .. }
+                | Self::Slay
         )
     }
 }
@@ -329,8 +338,14 @@ impl RecoveryProfile {
                             RecoveryKind::Garnish { .. }
                                 | RecoveryKind::Injure { .. }
                                 | RecoveryKind::Bond { .. }
+                                | RecoveryKind::Slay
                         )
                     })))
+            && (self.private
+                || self
+                    .steps
+                    .iter()
+                    .all(|step| !matches!(step.kind, RecoveryKind::Slay)))
             && (1..=MAX_REGIME_RECOVERY_STEPS).contains(&self.steps.len())
             && self
                 .steps
@@ -354,6 +369,7 @@ impl RecoveryProfile {
                                 && (1..=1_000_000).contains(&heal_ticks)
                         }
                         RecoveryKind::Bond { .. } => self.private,
+                        RecoveryKind::Slay => self.private,
                         RecoveryKind::Kill | RecoveryKind::Exile => true,
                         RecoveryKind::Dissolve {
                             successor,
@@ -1744,6 +1760,7 @@ fn recover_wages(
             }
             RecoveryKind::Prosecute { .. }
             | RecoveryKind::Kill
+            | RecoveryKind::Slay
             | RecoveryKind::Exile
             | RecoveryKind::Injure { .. }
             | RecoveryKind::Bond { .. }
@@ -2219,6 +2236,7 @@ fn recover(
                 | RecoveryKind::Exile
                 | RecoveryKind::Injure { .. }
                 | RecoveryKind::Bond { .. }
+                | RecoveryKind::Slay
                 | RecoveryKind::Dissolve { .. } => continue,
                 RecoveryKind::Kill => {
                     let target = Target {
@@ -2581,6 +2599,102 @@ fn recover(
             }
         }
     }
+    let mut slain = Vec::new();
+    let killing = profile
+        .steps
+        .iter()
+        .rev()
+        .find(|step| matches!(step.kind, RecoveryKind::Slay))
+        .map(|step| step.after_ticks);
+    if let Some(after) = killing {
+        let hand = profile.collector.ok_or(RuntimeError::InvalidConfig)?;
+        for (wallet, debts) in open {
+            if slain.len() >= MAX_REGIME_LOANS {
+                break;
+            }
+            let Some(AccountOwner::Person(person)) = c
+                .world
+                .economy()
+                .accounts
+                .get(wallet)
+                .map(|account| account.owner)
+            else {
+                continue;
+            };
+            let alive = |id: PersonId| {
+                id != hand
+                    && c.world
+                        .people()
+                        .get(&id)
+                        .is_some_and(|person| person.life == LifeState::Alive)
+            };
+            // One killing a turn for a debtor: a relative first where the
+            // profile reaches the household, then the debtor.
+            let relative = if profile.kin {
+                c.world.household_of(person).and_then(|household| {
+                    household
+                        .members
+                        .iter()
+                        .copied()
+                        .find(|kin| *kin != person && alive(*kin))
+                })
+            } else {
+                None
+            };
+            if relative.is_none() && !alive(person) {
+                continue;
+            }
+            let reached = debts.iter().find(|(id, due_at)| {
+                c.world
+                    .obligations()
+                    .iter()
+                    .find(|debt| debt.id == *id)
+                    .is_some_and(|debt| {
+                        let grace = debt.terms.arrears.map_or(0, |terms| terms.grace_ticks);
+                        let late = tick
+                            .get()
+                            .saturating_sub(due_at.get().saturating_add(grace));
+                        late > 0
+                            && after <= late
+                            && matches!(
+                                debt.status,
+                                ObligationStatus::Open | ObligationStatus::Defaulted
+                            )
+                    })
+            });
+            let Some((id, _)) = reached else {
+                continue;
+            };
+            let receipt = c.world.apply_obligation(ObligationInput {
+                input_id: input_id(&format!("slay:{}", id.0)),
+                observed_at: tick,
+                source: SOURCE.into(),
+                proof: REGIME_RULE.into(),
+                command: ObligationCommand::Slay {
+                    taker: lender_owner,
+                    hand,
+                    victim: relative,
+                    obligation: *id,
+                },
+            });
+            match receipt {
+                Ok(receipt) => slain.push(json!({
+                    "obligation": id.0,
+                    "debtor": person,
+                    "kin": relative,
+                    "offence": c
+                        .world
+                        .offences()
+                        .last()
+                        .filter(|offence| offence.receipt == receipt.sequence)
+                        .map(|offence| offence.sequence),
+                    "tick": tick,
+                })),
+                Err(error) if is_fatal_scheduled(&error) => return Err(RuntimeError::World(error)),
+                Err(_) => blocked += 1,
+            }
+        }
+    }
     let mut bonded = Vec::new();
     let bondage = profile.steps.iter().rev().find_map(|step| match step.kind {
         RecoveryKind::Bond { employer } => Some((step.after_ticks, employer)),
@@ -2664,6 +2778,7 @@ fn recover(
     if garnished.is_empty()
         && bonded.is_empty()
         && injured.is_empty()
+        && slain.is_empty()
         && seized.is_empty()
         && killed.is_empty()
         && prosecuted.is_empty()
@@ -2696,6 +2811,7 @@ fn recover(
                     "blocked": blocked,
                 }),
                 advance,
+                slain,
             ),
             effects: vec![],
             reason: ReasonCode::Applied,
@@ -2711,9 +2827,13 @@ fn recover(
 /// Expel from their organization each debtor with a late loan whose exile
 /// step is reached.
 /// The event names the advance only when the lender was under strain.
-fn inputs_with_advance(mut inputs: Value, advance: u64) -> Value {
+fn inputs_with_advance(mut inputs: Value, advance: u64, slain: Vec<Value>) -> Value {
     if advance > 0 {
         inputs["advance_ticks"] = json!(advance);
+    }
+    // Named only where somebody was killed without an order.
+    if !slain.is_empty() {
+        inputs["slain"] = json!(slain);
     }
     inputs
 }

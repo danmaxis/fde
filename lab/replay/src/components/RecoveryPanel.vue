@@ -23,7 +23,7 @@ const props = withDefaults(defineProps<{
 const view = computed(() => readRecovery(props.world, props.events))
 const amount = (scaled: number) => formatQuantity(scaled, props.quantityScale)
 const who = (party: Party | null) => party === null ? 'Unknown' : `${party.kind === 'person' ? 'Person' : 'Organization'} ${party.id}`
-const ACTS: Record<OffenceView['act'], string> = { taking: 'Taking', injury: 'Injury', bondage: 'Bondage' }
+const ACTS: Record<OffenceView['act'], string> = { taking: 'Taking', injury: 'Injury', bondage: 'Bondage', killing: 'Killing' }
 
 function terms(debt: DebtView): string {
   if (debt.ratePpm === null) return 'no interest'
@@ -37,6 +37,7 @@ function lateness(debt: DebtView): string {
 function detail(offence: OffenceView): string {
   if (offence.act === 'taking') return `${amount(offence.taken)} of resource ${offence.resource ?? '?'}`
   if (offence.act === 'injury') return `heals at tick ${offence.healsAt}`
+  if (offence.act === 'killing') return 'killed'
   return `bound to account ${offence.boundTo}`
 }
 </script>

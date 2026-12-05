@@ -1516,3 +1516,98 @@ fn an_order_s_executor_returns_what_was_robbed_to_the_victim() {
             .is_err()
     );
 }
+
+fn slay(
+    w: &mut World,
+    id: &str,
+    victim: Option<PersonId>,
+) -> Result<ObligationReceipt, WorldError> {
+    let input = command(
+        w,
+        id,
+        ObligationCommand::Slay {
+            taker: AccountOwner::Organization(LENDER_ORG),
+            hand: RECEIVER,
+            victim,
+            obligation: ObligationId(1),
+        },
+    );
+    w.apply_obligation(input)
+}
+
+/// Killing over a debt, with no order: the collector kills a member of the
+/// debtor's household. The relative is dead, the debt is untouched, and the
+/// killing is an offence on the record against the hand that did it.
+#[test]
+fn a_relative_of_a_late_debtor_is_killed_and_the_debt_stands() {
+    let mut w = fixture();
+    w.set_tick(Tick::new(6)).unwrap();
+    w.declare_households(vec![household(1, &[DEBTOR, OTHER, RECEIVER])])
+        .unwrap();
+    // Not before the debt is late.
+    assert_eq!(
+        slay(&mut w, "early", Some(OTHER)),
+        Err(WorldError::InvalidReference)
+    );
+    w.set_tick(Tick::new(7)).unwrap();
+    // Not the debtor named as a relative, not the hand, not a nobody.
+    for (id, victim) in [
+        ("self", DEBTOR),
+        ("hand", RECEIVER),
+        ("none", PersonId(999)),
+    ] {
+        assert_eq!(
+            slay(&mut w, id, Some(victim)),
+            Err(WorldError::InvalidBinding)
+        );
+    }
+    let owed = w.obligation_owed(ObligationId(1), w.tick()).unwrap();
+    let receipt = slay(&mut w, "kin", Some(OTHER)).unwrap();
+    assert_eq!(receipt.outcome, ObligationOutcome::Slain);
+    assert_ne!(w.people()[&OTHER].life, fde_core::people::LifeState::Alive);
+    assert_eq!(w.people()[&DEBTOR].life, fde_core::people::LifeState::Alive);
+    assert_eq!(w.obligation_owed(ObligationId(1), w.tick()).unwrap(), owed);
+    let offence = &w.offences()[0];
+    assert!(offence.killed);
+    assert_eq!(offence.victim, AccountOwner::Person(OTHER));
+    assert_eq!(offence.hand, RECEIVER);
+    assert_eq!(
+        (offence.taken, offence.injury, offence.bound_to),
+        (q(0), None, None)
+    );
+    // The same request again is the same killing; the dead are not killed.
+    assert_eq!(slay(&mut w, "kin", Some(OTHER)).unwrap(), receipt);
+    assert_eq!(
+        slay(&mut w, "again", Some(OTHER)),
+        Err(WorldError::InvalidBinding)
+    );
+    assert_eq!(w.offences().len(), 1);
+    w.validate().unwrap();
+    let json = serde_json::to_value(&w).unwrap();
+    let decoded: World = serde_json::from_value(json.clone()).unwrap();
+    assert_eq!(decoded, w);
+    // A killing cannot be struck from the record.
+    let mut forged = json.clone();
+    forged["obligation_journal"]["offences"][0]["killed"] = json!(false);
+    assert!(
+        serde_json::from_value::<World>(forged)
+            .map_err(|_| ())
+            .and_then(|world| world.validate().map_err(|_| ()))
+            .is_err()
+    );
+}
+
+/// The debtor themself may be killed by the collector: unlike a death the
+/// court orders, nothing is settled by it, and the debt stays open.
+#[test]
+fn a_collector_kills_a_late_debtor_and_the_debt_stays_open() {
+    let mut w = fixture();
+    w.set_tick(Tick::new(7)).unwrap();
+    let receipt = slay(&mut w, "debtor", None).unwrap();
+    assert_eq!(receipt.outcome, ObligationOutcome::Slain);
+    assert_ne!(w.people()[&DEBTOR].life, fde_core::people::LifeState::Alive);
+    assert_eq!(w.offences()[0].victim, AccountOwner::Person(DEBTOR));
+    assert!(w.offences()[0].killed);
+    assert_eq!(w.obligations()[0].status, ObligationStatus::Open);
+    w.validate().unwrap();
+}

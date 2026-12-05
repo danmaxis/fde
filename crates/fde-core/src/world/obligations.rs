@@ -259,6 +259,17 @@ pub enum ObligationCommand {
         severity: u16,
         heal_ticks: u64,
     },
+    /// A killing without legal authority: the creditor's `hand` kills the
+    /// debtor of a late debt, or with `victim` a living member of the
+    /// debtor's household. Nothing moves and the debt is untouched. Recorded
+    /// as an offence.
+    Slay {
+        taker: AccountOwner,
+        hand: PersonId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        victim: Option<PersonId>,
+        obligation: ObligationId,
+    },
     /// Debt bondage without legal authority: the creditor's `hand` binds the
     /// debtor of a late debt to work for the organization that owns the
     /// `employer` account. Nothing moves. While the debt is open the bound
@@ -300,6 +311,8 @@ pub enum ObligationOutcome {
     Harmed,
     /// The debtor was bound to an employer; nothing was paid.
     Bound,
+    /// The debtor or a relative was killed; nothing was paid.
+    Slain,
     Paid {
         principal: Quantity,
         interest: Quantity,
@@ -447,6 +460,9 @@ pub struct OffenceRecord {
     /// bondage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bound_to: Option<AccountId>,
+    /// Whether the offence was a killing.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub killed: bool,
 }
 
 /// A debt bond in force: the debt it stands for, the employer account the
@@ -798,6 +814,10 @@ fn transition(
             ensure(past_grace(record, tick), WorldError::InvalidReference)?;
             Ok(ObligationOutcome::Bound)
         }
+        ObligationCommand::Slay { .. } => {
+            ensure(past_grace(record, tick), WorldError::InvalidReference)?;
+            Ok(ObligationOutcome::Slain)
+        }
         ObligationCommand::Default { .. } => {
             let grace = record.terms.arrears.map_or(0, |terms| terms.grace_ticks);
             ensure(
@@ -1143,7 +1163,21 @@ impl World {
         let mut source = None;
         let mut bound_to = None;
         let mut relative = None;
+        let mut killed = false;
         let (offender, hand, taken, injury) = match (&receipt.input.command, &receipt.outcome) {
+            (
+                ObligationCommand::Slay {
+                    taker,
+                    hand,
+                    victim,
+                    ..
+                },
+                ObligationOutcome::Slain,
+            ) => {
+                relative = *victim;
+                killed = true;
+                (*taker, *hand, Quantity::ZERO, None)
+            }
             (
                 ObligationCommand::Bind {
                     taker,
@@ -1225,6 +1259,7 @@ impl World {
             taken,
             injury,
             bound_to,
+            killed,
         }))
     }
 
@@ -1248,6 +1283,7 @@ impl World {
                         offence.taken > Quantity::ZERO,
                         offence.injury.is_some(),
                         offence.bound_to.is_some(),
+                        offence.killed,
                     ]
                     .into_iter()
                     .filter(|kind| *kind)
@@ -1701,6 +1737,7 @@ impl World {
             | ObligationCommand::Garnish { obligation, .. }
             | ObligationCommand::Take { obligation, .. }
             | ObligationCommand::Harm { obligation, .. }
+            | ObligationCommand::Slay { obligation, .. }
             | ObligationCommand::Bind { obligation, .. }
             | ObligationCommand::Seize { obligation, .. }
             | ObligationCommand::Remit { obligation, .. }
@@ -1750,7 +1787,29 @@ impl World {
                     }
                     ObligationCommand::Take { taker, hand, .. }
                     | ObligationCommand::Harm { taker, hand, .. }
+                    | ObligationCommand::Slay { taker, hand, .. }
                     | ObligationCommand::Bind { taker, hand, .. } => {
+                        if let ObligationCommand::Slay { victim, .. } = &input.command {
+                            // A living person: the debtor, or a named member
+                            // of the debtor's household. Never the hand.
+                            let target = match (owner_of(terms.debtor)?, victim) {
+                                (AccountOwner::Person(debtor), None) => Some(debtor),
+                                (AccountOwner::Person(debtor), Some(kin)) => {
+                                    self.are_kin(debtor, *kin).then_some(*kin)
+                                }
+                                _ => None,
+                            };
+                            ensure(
+                                target.is_some_and(|person| {
+                                    person != *hand
+                                        && self
+                                            .people
+                                            .get(&person)
+                                            .is_some_and(|person| person.life == LifeState::Alive)
+                                }),
+                                WorldError::InvalidBinding,
+                            )?;
+                        }
                         // No order and no authority: only that the taker is
                         // the creditor, and that its hand can act for it.
                         ensure(
@@ -1906,6 +1965,26 @@ impl World {
                         .ok_or(WorldError::InvalidBinding)?
                         .injure(*severity, until)
                         .map_err(WorldError::People)?;
+                }
+                if let (
+                    ObligationCommand::Slay { victim: named, .. },
+                    AccountOwner::Person(debtor),
+                ) = (
+                    &input.command,
+                    self.economy
+                        .accounts
+                        .get(&terms.debtor)
+                        .ok_or(WorldError::InvalidBinding)?
+                        .owner,
+                ) {
+                    self.apply_status_inner(super::StatusObservation {
+                        input_id: format!("slay:{}", input.input_id),
+                        subject: named.unwrap_or(debtor),
+                        observed_at: tick,
+                        change: super::LifeChange::Dead,
+                        source: input.source.clone(),
+                        proof: input.proof.clone(),
+                    })?;
                 }
                 let index = usize::try_from(obligation.0 - 1).map_err(|_| WorldError::Overflow)?;
                 self.obligation_journal.obligations[index] = record;
@@ -2228,6 +2307,7 @@ impl World {
                 | ObligationCommand::Garnish { obligation, .. }
                 | ObligationCommand::Take { obligation, .. }
                 | ObligationCommand::Harm { obligation, .. }
+                | ObligationCommand::Slay { obligation, .. }
                 | ObligationCommand::Bind { obligation, .. }
                 | ObligationCommand::Seize { obligation, .. }
                 | ObligationCommand::Remit { obligation, .. }
@@ -2276,6 +2356,7 @@ impl World {
                         }
                         ObligationCommand::Take { taker, .. }
                         | ObligationCommand::Harm { taker, .. }
+                        | ObligationCommand::Slay { taker, .. }
                         | ObligationCommand::Bind { taker, .. } => {
                             owner_then(terms.creditor)? == *taker
                         }

@@ -2768,3 +2768,38 @@ and `crates/fde-server`. Not yet reviewed or merged.
   who holds the collector's role now is shown only through withheld turns, because the
   server snapshot does not carry that state; no chart.
 - **Verification:** `bash scripts/verify.sh` exit 0, 2983 passed, 0 failed, 17 ignored; replay `vitest run` 900 passed, 2 skipped; `vue-tsc --noEmit` exit 0.
+
+## Arrears A5b — killing without an order (2026-12-04)
+
+- **Plan:** arrears plan, slice A5b "harm to kin: a relative is ... killed to force
+  payment"; the user's "cartels go for family members".
+- **RED (core):** `world_garnish` failed to compile: no `ObligationCommand::Slay`,
+  no `ObligationOutcome::Slain`.
+- **GREEN (core):** 30 passed (2 new). `Slay {taker, hand, victim, obligation}`: the
+  creditor's hand kills the debtor of a late debt or, named as victim, a living member
+  of the debtor's household; never the hand itself, never before the debt is late.
+  The death goes through the same status path as any other death. Nothing moves, the
+  debt is untouched, and the offence record carries `killed` (now one of four kinds an
+  offence must be exactly one of).
+- **RED (runtime):** `regime_lending` failed to compile: no `RecoveryKind::Slay`.
+- **GREEN (runtime):** 1 new test passed. Private step `slay`, refused in a lawful
+  profile: one killing a turn for a debtor, a relative first where the profile has
+  `kin`, then the debtor. The `regime_recovery` event lists `slain` on those turns
+  only. The court's offence rule tries the collector as for any other offence.
+- **Measured (regional world, seed 1517, population 8, 24 ticks, households 5-6 and
+  7-8, 12-credit loans, a tenth taken from 4 ticks late, killing from 8 ticks late):**
+  - without `kin`: debtors 5, 6, 7 and 8 killed at tick 20;
+  - with `kin`: at tick 20 person 6 is killed for 5's debt, 5 for 6's, 8 for 7's and
+    7 for 8's: the same four people dead, each as somebody's relative; 30.666 credits
+    still owed, no death order issued.
+- **Changed files:** `crates/fde-core/src/world/obligations.rs`,
+  `crates/fde-core/tests/world_garnish.rs`, `crates/fde-runtime/src/regime.rs`,
+  `crates/fde-runtime/tests/regime_lending.rs`, the plan.
+- **Known gaps:** a relative is killed for the debt of a debtor who was himself
+  killed earlier in the same turn; the allegation the court records is still
+  "taking_by_force" and the custody term is the same as for a taking; no shipped
+  scenario uses the step and the replay panel shows a killing as a taking; the dead
+  debtor's debt stays open with nobody to pay unless the profile has `kin`; hostages,
+  life custody and flight are not built.
+- **Replay:** the panel names a killing as a killing (test written first and seen failing: expected 'killing', got 'taking').
+- **Verification:** `bash scripts/verify.sh` exit 0, 2988 passed, 0 failed, 17 ignored; replay `vitest run` 901 passed, 2 skipped; `vue-tsc --noEmit` exit 0.

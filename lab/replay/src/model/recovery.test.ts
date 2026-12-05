@@ -75,6 +75,13 @@ describe('readRecovery', () => {
     expect(view.offences[2]?.boundTo).toBe(2)
   })
 
+  it('names a killing as a killing', () => {
+    const killed = readRecovery({ tick: 9, obligation_journal: { obligations: [], offences: [
+      { sequence: 1, receipt: 4, tick: 8, offender: organization(2), hand: 3, victim: person(6), obligation: 1, resource: 1, taken: 0, killed: true },
+    ] } }, [])
+    expect(killed.offences.map((offence) => offence.act)).toEqual(['killing'])
+  })
+
   it('shows each robbery with what was returned and what is outstanding', () => {
     expect(view.robberies).toEqual([
       { sequence: 1, tick: 19, robber: 8, victim: { kind: 'organization', id: 2 }, from: 2, to: 14, resource: 1,
