@@ -15,10 +15,10 @@ use fde_core::{
     people::{ActionTemplateConfig, DecisionConfig, Health, Individual},
     resources::{Catalogue, ResourceDefinition},
     world::{
-        ArrearsTerms, Bond, DissolutionWarrant, Household, Injury, LifecycleRequest,
+        ArrearsTerms, Bond, DissolutionWarrant, Household, Injury, InterestRule, LifecycleRequest,
         ObligationCommand, ObligationId, ObligationInput, ObligationKind, ObligationOutcome,
         ObligationReceipt, ObligationStatus, ObligationTerms, RestitutionInput, RestitutionReceipt,
-        RobberyInput, RobberyReceipt, World, WorldError,
+        RobberyInput, RobberyReceipt, Servitude, World, WorldError,
     },
 };
 use fde_types::{OrganizationId, PersonId, Quantity, ResourceId, Tick};
@@ -1618,4 +1618,287 @@ fn a_collector_kills_a_late_debtor_and_the_debt_stays_open() {
     );
     assert_eq!(w.offences().len(), 1);
     w.validate().unwrap();
+}
+
+/// A second debt of the debtor's, with interest: 1 credit due at tick 4, 10 %
+/// of the principal for every 2 ticks late.
+fn interest_debt(w: &mut World) -> ObligationId {
+    let terms = ObligationTerms {
+        kind: ObligationKind::Loan,
+        debtor: WALLET,
+        creditor: LENDER,
+        resource: CREDITS,
+        principal: q(1_000),
+        due_at: Tick::new(4),
+        interest: Some(InterestRule {
+            rate_ppm: 100_000,
+            period_ticks: 2,
+        }),
+        index: None,
+        arrears: None,
+        cause: "loan".into(),
+    };
+    let input = command(
+        w,
+        "owe-2",
+        ObligationCommand::Create {
+            by: AccountOwner::Person(DEBTOR),
+            terms,
+        },
+    );
+    w.apply_obligation(input).unwrap().obligation
+}
+
+fn act(w: &mut World, id: &str, what: ObligationCommand) -> Result<ObligationReceipt, WorldError> {
+    let input = command(w, id, what);
+    w.apply_obligation(input)
+}
+
+fn owed(w: &World, debt: ObligationId) -> (i64, i64) {
+    let owed = w.obligation_owed(debt, w.tick()).unwrap();
+    (owed.principal.scaled(), owed.interest.scaled())
+}
+
+/// Voluntary servitude: the debtor binds themself to an employer for a term.
+/// It is no offence. The debt stops growing while it lasts, the debtor pays
+/// as they go, and may leave: then the debt grows again, without the time
+/// served being charged.
+#[test]
+fn a_debtor_enters_servitude_freely_and_the_debt_stops_growing() {
+    let mut w = fixture();
+    let debt = interest_debt(&mut w);
+    let debtor = AccountOwner::Person(DEBTOR);
+    w.set_tick(Tick::new(8)).unwrap();
+    assert_eq!(owed(&w, debt), (1_000, 200));
+    assert_eq!(w.servitude_of(DEBTOR), None);
+    let enter = |by| ObligationCommand::Indenture {
+        by,
+        obligation: debt,
+        employer: FIRM,
+        term_ticks: 10,
+    };
+    // Only the debtor, to an employing organization, for a real term.
+    let bound = Err(WorldError::InvalidBinding);
+    assert_eq!(
+        act(&mut w, "other", enter(AccountOwner::Person(OTHER))),
+        bound
+    );
+    assert_eq!(
+        act(
+            &mut w,
+            "wallet",
+            ObligationCommand::Indenture {
+                by: debtor,
+                obligation: debt,
+                employer: KIN_WALLET,
+                term_ticks: 10
+            }
+        ),
+        bound
+    );
+    assert_eq!(
+        act(
+            &mut w,
+            "no-term",
+            ObligationCommand::Indenture {
+                by: debtor,
+                obligation: debt,
+                employer: FIRM,
+                term_ticks: 0
+            }
+        ),
+        bound
+    );
+    let receipt = act(&mut w, "enter", enter(debtor)).unwrap();
+    assert_eq!(receipt.outcome, ObligationOutcome::Indentured);
+    assert!(w.offences().is_empty(), "it is a contract, not an offence");
+    assert_eq!(
+        w.servitude_of(DEBTOR),
+        Some(Servitude {
+            obligation: debt,
+            forced: false,
+            employer: FIRM,
+            since: Tick::new(8),
+            until: Tick::new(18),
+            order: None,
+        })
+    );
+    // Nobody serves twice at once, on this debt or another.
+    assert_eq!(
+        act(&mut w, "twice", enter(debtor)),
+        Err(WorldError::InvalidReference)
+    );
+    assert_eq!(
+        act(
+            &mut w,
+            "other-debt",
+            ObligationCommand::Indenture {
+                by: debtor,
+                obligation: ObligationId(1),
+                employer: FIRM,
+                term_ticks: 10
+            }
+        ),
+        bound
+    );
+    // Those who serve do not leave the place.
+    assert_eq!(w.start_travel(DEBTOR, "nowhere"), Err(WorldError::Busy));
+    // Four ticks on, nothing more is owed, and what is paid counts.
+    w.set_tick(Tick::new(12)).unwrap();
+    assert_eq!(owed(&w, debt), (1_000, 200));
+    act(
+        &mut w,
+        "pay",
+        ObligationCommand::Pay {
+            by: debtor,
+            obligation: debt,
+            amount: q(300),
+        },
+    )
+    .unwrap();
+    assert_eq!(owed(&w, debt), (900, 0));
+    // Somebody else cannot end it; the debtor can.
+    let leave = |by| ObligationCommand::Leave {
+        by,
+        obligation: debt,
+    };
+    assert_eq!(
+        act(&mut w, "pushed", leave(AccountOwner::Person(OTHER))),
+        bound
+    );
+    let left = act(&mut w, "leave", leave(debtor)).unwrap();
+    assert_eq!(left.outcome, ObligationOutcome::Left);
+    assert_eq!(w.servitude_of(DEBTOR), None);
+    assert_ne!(w.start_travel(DEBTOR, "nowhere"), Err(WorldError::Busy));
+    // The debt grows again from here: one period two ticks later, on what
+    // is left, and nothing for the four ticks served.
+    assert_eq!(owed(&w, debt), (900, 0));
+    w.set_tick(Tick::new(14)).unwrap();
+    assert_eq!(owed(&w, debt), (900, 90));
+    w.validate().unwrap();
+    let decoded: World = serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap();
+    assert_eq!(decoded, w);
+}
+
+/// Servitude ends a debt in bounded time: once the term is served, what is
+/// left is written off, whoever asks.
+#[test]
+fn a_served_term_writes_off_what_is_left_of_the_debt() {
+    let mut w = fixture();
+    let debt = interest_debt(&mut w);
+    w.set_tick(Tick::new(8)).unwrap();
+    let discharge = ObligationCommand::Discharge { obligation: debt };
+    // Not a debt nobody serves for.
+    assert_eq!(
+        act(&mut w, "free", discharge.clone()),
+        Err(WorldError::InvalidReference)
+    );
+    act(
+        &mut w,
+        "enter",
+        ObligationCommand::Indenture {
+            by: AccountOwner::Person(DEBTOR),
+            obligation: debt,
+            employer: FIRM,
+            term_ticks: 3,
+        },
+    )
+    .unwrap();
+    w.set_tick(Tick::new(10)).unwrap();
+    assert_eq!(
+        act(&mut w, "early", discharge.clone()),
+        Err(WorldError::InvalidReference)
+    );
+    w.set_tick(Tick::new(11)).unwrap();
+    let receipt = act(&mut w, "served", discharge).unwrap();
+    assert_eq!(
+        receipt.outcome,
+        ObligationOutcome::WrittenOff {
+            principal: q(1_000),
+            interest: q(200),
+        }
+    );
+    assert_eq!(w.obligations()[1].status, ObligationStatus::WrittenOff);
+    assert_eq!(w.servitude_of(DEBTOR), None);
+    assert_ne!(w.start_travel(DEBTOR, "nowhere"), Err(WorldError::Busy));
+    w.validate().unwrap();
+}
+
+/// Forced servitude is lawful only under a court's servitude order, carried
+/// out by an organization with the authority to execute it. The same order
+/// lets that executor take what the servant holds. The servant cannot leave.
+#[test]
+fn a_court_orders_servitude_and_its_executor_carries_it_out() {
+    let mut w = fixture();
+    let debt = ObligationId(1);
+    let seizure = order(&mut w, DEBTOR, OrderAction::Seizure, None);
+    let servitude = order(&mut w, DEBTOR, OrderAction::Servitude, None);
+    let other = order(&mut w, OTHER, OrderAction::Servitude, None);
+    let sentence = |executor, order| ObligationCommand::Sentence {
+        executor,
+        order,
+        obligation: debt,
+        employer: FIRM,
+        term_ticks: 20,
+    };
+    w.set_tick(Tick::new(6)).unwrap();
+    assert_eq!(
+        act(&mut w, "early", sentence(COURT, servitude)),
+        Err(WorldError::InvalidReference)
+    );
+    w.set_tick(Tick::new(7)).unwrap();
+    let unlawful = Err(WorldError::InvalidLegalOrder);
+    assert_eq!(act(&mut w, "seizure", sentence(COURT, seizure)), unlawful);
+    assert_eq!(act(&mut w, "not-theirs", sentence(COURT, other)), unlawful);
+    assert_eq!(
+        act(&mut w, "no-police", sentence(LENDER_ORG, servitude)),
+        unlawful
+    );
+    assert_eq!(w.servitude_of(DEBTOR), None);
+    // The order takes nothing before somebody is sentenced under it.
+    assert_eq!(
+        garnish(&mut w, "no-sentence", COURT, servitude, 3_000),
+        unlawful
+    );
+    let receipt = act(&mut w, "sentence", sentence(COURT, servitude)).unwrap();
+    assert_eq!(receipt.outcome, ObligationOutcome::Sentenced);
+    assert!(w.offences().is_empty(), "an order was carried out");
+    assert_eq!(
+        w.servitude_of(DEBTOR),
+        Some(Servitude {
+            obligation: debt,
+            forced: true,
+            employer: FIRM,
+            since: Tick::new(7),
+            until: Tick::new(27),
+            order: Some(servitude),
+        })
+    );
+    assert_eq!(w.start_travel(DEBTOR, "nowhere"), Err(WorldError::Busy));
+    // The servant does not walk out of a sentence.
+    assert_eq!(
+        act(
+            &mut w,
+            "leave",
+            ObligationCommand::Leave {
+                by: AccountOwner::Person(DEBTOR),
+                obligation: debt
+            }
+        ),
+        Err(WorldError::InvalidBinding)
+    );
+    // Under the same order the executor takes what the servant holds above
+    // the protected balance.
+    let taken = garnish(&mut w, "serve-1", COURT, servitude, 3_000).unwrap();
+    assert_eq!(
+        taken.outcome,
+        ObligationOutcome::Paid {
+            principal: q(5_000),
+            interest: q(0),
+        }
+    );
+    assert_eq!(held(&w, WALLET), 3_000);
+    w.validate().unwrap();
+    let decoded: World = serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap();
+    assert_eq!(decoded, w);
 }

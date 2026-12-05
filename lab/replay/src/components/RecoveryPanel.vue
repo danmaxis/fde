@@ -30,6 +30,12 @@ function terms(debt: DebtView): string {
   const percent = debt.ratePpm / 10_000
   return `${percent}% ${debt.compound ? 'compound' : 'simple'}`
 }
+function servitude(debt: DebtView): string {
+  const served = debt.servitude
+  if (served === null) return '—'
+  const how = served.forced ? `by court order ${served.order ?? '?'}` : 'voluntary'
+  return `${how}, for account ${served.employer}, tick ${served.since} to ${served.until}`
+}
 function lateness(debt: DebtView): string {
   if (debt.lateTicks === null) return '—'
   return debt.lateTicks === 0 ? 'not due' : `${debt.lateTicks} ${debt.lateTicks === 1 ? 'tick' : 'ticks'} late`
@@ -56,14 +62,14 @@ function detail(offence: OffenceView): string {
       <div v-else class="recovery__scroll">
         <table>
           <thead>
-            <tr><th>Debt</th><th>Kind</th><th>Debtor</th><th>Creditor</th><th>Lent</th><th>Owed, principal</th><th>Owed, interest</th><th>Terms</th><th>Due at tick</th><th>Status</th><th>Lateness</th></tr>
+            <tr><th>Debt</th><th>Kind</th><th>Debtor</th><th>Creditor</th><th>Lent</th><th>Owed, principal</th><th>Owed, interest</th><th>Terms</th><th>Due at tick</th><th>Status</th><th>Lateness</th><th>Servitude</th></tr>
           </thead>
           <tbody>
             <tr v-for="debt in view.debts" :key="debt.id" :data-status="debt.status">
               <td>{{ debt.id }}</td><td>{{ debt.kind }}</td><td>{{ who(debt.debtor) }}</td><td>{{ who(debt.creditor) }}</td>
               <td class="num">{{ amount(debt.principal) }}</td><td class="num">{{ amount(debt.owedPrincipal) }}</td>
               <td class="num">{{ amount(debt.owedInterest) }}</td><td>{{ terms(debt) }}</td><td class="num">{{ debt.dueAt }}</td>
-              <td>{{ debt.status }}</td><td>{{ lateness(debt) }}</td>
+              <td>{{ debt.status }}</td><td>{{ lateness(debt) }}</td><td>{{ servitude(debt) }}</td>
             </tr>
           </tbody>
         </table>

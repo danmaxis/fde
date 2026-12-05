@@ -290,6 +290,23 @@ So lawful servitude ends a debt in bounded time, which is the point of supportin
 and a loan shark's bondage never does. A person in any of the three works only for the
 named employer and cannot travel.
 
+**Built 2026-12-05.** Core: a debt carries its servitude; `Indenture`, `Leave`,
+`Sentence` (under a new `Servitude` court order) and `Discharge`; interest and the late
+fee stand still while it lasts. Regime: step `servitude` for a lawful profile, carried
+out by the profile's executor, and `indenture` (the offer of voluntary servitude, with
+a share of holdings paid each turn and a number of `places`). Kind
+`daily_life_lending_servitude`: the court orders, the Generator Directorate executes.
+
+Differences from the table above, all mine:
+
+- voluntary entry is limited to a declared number of places at a time; without it
+  every debtor volunteered and nobody was ever sentenced;
+- the order names the debtor, not a sum; the debt stands still on its own record;
+- indexation to a price level still moves the principal during servitude;
+- nobody leaves yet: core lets a voluntary servant leave, but no rule or host command
+  does it, and escaping a sentence is refused rather than tried as an offence;
+- a police that refuses is not built, only a police without authority.
+
 **User, 2026-12-05:** "Go ahead, build servitude first then hostages. Also add to the
 roadmap where hostages kept for long could be converted to slaves (not just forced, we
 could have an option where the hostage offers itself to pay the debt)".

@@ -1227,11 +1227,11 @@ impl World {
         let template = self.template(action)?.clone();
         // The bound work for the employer they are bound to and nobody else.
         if template.kind == crate::people::ActionKind::Work
-            && self.bond_of(actor).is_some_and(|bond| {
+            && self.bound_employer(actor).is_some_and(|employer| {
                 binding
                     .payout_accounts
                     .iter()
-                    .any(|payer| *payer != bond.employer)
+                    .any(|payer| *payer != employer)
             })
         {
             return Err(WorldError::InfeasibleAction);

@@ -27,8 +27,8 @@ use sha2::{Digest, Sha256};
 
 use crate::budget::laboratory_default_events;
 use crate::{
-    Band, Discipline, Employer, LaneFunding, LaneRemittance, LaneTier, LeaderGate, LeaderTrait,
-    Lender, MaintenanceSchedule, Market, Measure, OffenceRule, OpeningLane, OverLimit,
+    Band, Discipline, Employer, Indenture, LaneFunding, LaneRemittance, LaneTier, LeaderGate,
+    LeaderTrait, Lender, MaintenanceSchedule, Market, Measure, OffenceRule, OpeningLane, OverLimit,
     PRICES_VERSION, PlannerConfig, PriceConfig, ProductionSchedule, REGIME_VERSION, RecoveryKind,
     RecoveryProfile, RecoveryStep, RegimeConfig, Restitution, RuntimeConfig, RuntimeError,
     SCHEMA_VERSION, Strain, SupplyLane, Vacancies, WorkBound,
@@ -169,6 +169,10 @@ pub enum LaboratoryKind {
     /// The same world with a loan shark at the market: high compound
     /// interest, recovery by its own collector, outside the law.
     DailyLifeLendingShark,
+    /// The bank's world where the table makes servitude for a debt lawful:
+    /// the court orders it, the Generator Directorate carries it out as
+    /// police, and debtors may enter it on their own.
+    DailyLifeLendingServitude,
 }
 
 impl LaboratoryKind {
@@ -190,7 +194,8 @@ impl LaboratoryKind {
             | Self::DailyLifeCirculationFlexible
             | Self::DailyLifeCirculationResolute
             | Self::DailyLifeLendingBank
-            | Self::DailyLifeLendingShark => 3,
+            | Self::DailyLifeLendingShark
+            | Self::DailyLifeLendingServitude => 3,
         }
     }
 
@@ -211,6 +216,7 @@ impl LaboratoryKind {
                 | Self::DailyLifeCirculationResolute
                 | Self::DailyLifeLendingBank
                 | Self::DailyLifeLendingShark
+                | Self::DailyLifeLendingServitude
         )
     }
 
@@ -221,7 +227,8 @@ impl LaboratoryKind {
             Self::DailyLifeRegionalResolute
             | Self::DailyLifeCirculationResolute
             | Self::DailyLifeLendingBank
-            | Self::DailyLifeLendingShark => Some(true),
+            | Self::DailyLifeLendingShark
+            | Self::DailyLifeLendingServitude => Some(true),
             _ => None,
         }
     }
@@ -234,6 +241,7 @@ impl LaboratoryKind {
                 | Self::DailyLifeCirculationResolute
                 | Self::DailyLifeLendingBank
                 | Self::DailyLifeLendingShark
+                | Self::DailyLifeLendingServitude
         )
     }
 
@@ -241,10 +249,16 @@ impl LaboratoryKind {
     /// bank.
     fn lending(self) -> Option<bool> {
         match self {
-            Self::DailyLifeLendingBank => Some(false),
+            Self::DailyLifeLendingBank | Self::DailyLifeLendingServitude => Some(false),
             Self::DailyLifeLendingShark => Some(true),
             _ => None,
         }
+    }
+
+    /// Whether the table makes servitude for a debt lawful and declares a
+    /// police apart from the court.
+    fn servitude(self) -> bool {
+        self == Self::DailyLifeLendingServitude
     }
 
     /// Whether the kind declares the scarcity catalogue (fuel, spare parts and
@@ -427,7 +441,8 @@ impl Scenario {
             | LaboratoryKind::DailyLifeCirculationFlexible
             | LaboratoryKind::DailyLifeCirculationResolute
             | LaboratoryKind::DailyLifeLendingBank
-            | LaboratoryKind::DailyLifeLendingShark => {
+            | LaboratoryKind::DailyLifeLendingShark
+            | LaboratoryKind::DailyLifeLendingServitude => {
                 Self::build_daily_life_laboratory(seed, options, space, kind)
             }
         }?;
@@ -1449,6 +1464,17 @@ impl Scenario {
                 jurisdictions: vec![FDE15_JURISDICTION.into()],
             })
             .map_err(|_| RuntimeError::InvalidScenario)?;
+        // Where servitude is lawful the Generator Directorate is the police:
+        // it executes the court's orders and decides nothing.
+        if kind.servitude() {
+            justice
+                .register_authority(AuthorityGrant {
+                    organization: FDE15_GENERATOR,
+                    competencies: vec![Competency::ExecuteOrder],
+                    jurisdictions: vec![FDE15_JURISDICTION.into()],
+                })
+                .map_err(|_| RuntimeError::InvalidScenario)?;
+        }
         let template = |action_id, kind, relief| ActionTemplate {
             action_id,
             kind,
@@ -1971,9 +1997,12 @@ impl Scenario {
                     None => None,
                 };
                 let regime = match (regime, kind.lending()) {
-                    (Some(regime), Some(shark)) => {
-                        Some(daily_life_lending(regime, &prices, shark)?)
-                    }
+                    (Some(regime), Some(shark)) => Some(daily_life_lending(
+                        regime,
+                        &prices,
+                        shark,
+                        kind.servitude(),
+                    )?),
                     (regime, _) => regime,
                 };
                 RuntimeConfig {
@@ -2059,6 +2088,9 @@ impl Scenario {
             });
         }
         match kind.lending() {
+            Some(false) if kind.servitude() => assumptions.push(
+                "The lending variant puts a bank at the market where servitude for a debt is lawful: a resident there holding less than 20 credits borrows 12, due after 8 ticks at 10% simple interest per 4 ticks, one loan at a time; from 4 ticks late the Generator Directorate, as police, garnishes under the court's order a tenth of what the debtor holds above 0.5 credit each period; a debtor that late whose next step is a sentence may bind themself to work for the market for 24 ticks instead, paying half of what they hold each period, while fewer than 2 volunteers serve; from 12 ticks late the court orders servitude and the police carry it out, taking each period all the servant holds above 0.5 credit; in either servitude the debt stops growing, no other step runs, the servant works for the market only and does not travel, and what is left after the 24 ticks is written off; the court also tries robbery and takings by force and orders what a convicted robber holds returned".into(),
+            ),
             Some(false) => assumptions.push(
                 "The lending variant puts a bank at the market: a resident there holding less than 20 credits borrows 12, due after 8 ticks at 10% simple interest per 4 ticks, one loan at a time; from 4 ticks late the court garnishes a tenth of what the debtor holds above 0.5 credit each period, and from 12 ticks late it tries the debtor and holds them for 6 ticks; the court also tries robbery and takings by force and orders what a convicted robber holds returned".into(),
             ),
@@ -2313,6 +2345,7 @@ fn daily_life_lending(
     mut regime: RegimeConfig,
     prices: &PriceConfig,
     shark: bool,
+    servitude: bool,
 ) -> Result<RegimeConfig, RuntimeError> {
     let market = prices
         .markets
@@ -2326,7 +2359,11 @@ fn daily_life_lending(
         share_ppm: 100_000,
         protected: quantity(500)?,
     };
-    let profile = if shark { "shark" } else { "bank" };
+    let profile = match (shark, servitude) {
+        (true, _) => "shark",
+        (false, true) => "servitude",
+        (false, false) => "bank",
+    };
     regime.lenders = vec![Lender {
         id: "market-loans".into(),
         account: market,
@@ -2358,7 +2395,11 @@ fn daily_life_lending(
     regime.recovery = vec![RecoveryProfile {
         id: profile.into(),
         issuer: if shark { FDE15_MARKET } else { FDE15_COURT },
-        executor: if shark { FDE15_MARKET } else { FDE15_COURT },
+        executor: match (shark, servitude) {
+            (true, _) => FDE15_MARKET,
+            (false, true) => FDE15_GENERATOR,
+            (false, false) => FDE15_COURT,
+        },
         jurisdiction: FDE15_JURISDICTION.into(),
         employers: vec![],
         private: shark,
@@ -2367,7 +2408,25 @@ fn daily_life_lending(
             dismiss_after_turns: 3,
         }),
         kin: shark,
-        steps: if shark {
+        indenture: servitude.then_some(Indenture {
+            employer: market,
+            term_ticks: 24,
+            share_ppm: 500_000,
+            places: 2,
+        }),
+        steps: if servitude {
+            vec![
+                step(4, take),
+                step(
+                    12,
+                    RecoveryKind::Servitude {
+                        employer: market,
+                        term_ticks: 24,
+                        protected: quantity(500)?,
+                    },
+                ),
+            ]
+        } else if shark {
             vec![
                 step(4, take),
                 step(

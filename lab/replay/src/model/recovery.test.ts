@@ -66,6 +66,26 @@ describe('readRecovery', () => {
     expect(view.debts[1]).toMatchObject({ compound: false, ratePpm: null })
   })
 
+  it('shows the servitude a debt is worked off under, voluntary or by order', () => {
+    const debt = (id: number, servitude?: unknown) => ({
+      id, terms: { kind: 'loan', debtor: 6, creditor: 2, resource: 1, principal: 12000, due_at: 12 },
+      debtor_owner: person(5), creditor_owner: organization(2), created_at: 4, status: 'open',
+      principal_outstanding: 12000, interest_outstanding: 0, ...(servitude === undefined ? {} : { servitude }),
+    })
+    const view = readRecovery({ tick: 30, obligation_journal: { offences: [], obligations: [
+      debt(1, { obligation: 1, forced: false, employer: 2, since: 16, until: 40 }),
+      debt(2, { obligation: 2, forced: true, employer: 2, since: 20, until: 44, order: 6 }),
+      debt(3),
+      debt(4, { forced: 'yes' }),
+    ] } }, [])
+    expect(view.debts.map((row) => row.servitude)).toEqual([
+      { forced: false, employer: 2, since: 16, until: 40, order: null },
+      { forced: true, employer: 2, since: 20, until: 44, order: 6 },
+      null,
+    ])
+    expect(view.skipped).toBe(1)
+  })
+
   it('names each act without legal authority by what it was', () => {
     expect(view.offences.map((offence) => [offence.sequence, offence.act, offence.tick, offence.hand])).toEqual([
       [1, 'taking', 16, 3], [2, 'injury', 20, 3], [3, 'bondage', 32, 3],

@@ -2834,3 +2834,82 @@ and `crates/fde-server`. Not yet reviewed or merged.
   offences) were taken while the collector still borrowed and are not re-measured; a
   dismissed collector may borrow again.
 - **Verification:** `bash scripts/verify.sh` exit 0, 2988 passed, 0 failed, 17 ignored.
+
+## Arrears A11 — lawful servitude, voluntary and forced (2026-12-05)
+
+- **Plan:** arrears plan, slice A11 (user request of 2026-12-05; the design was left
+  to me and is recorded there, with where the build differs from it).
+- **RED (core):** `world_garnish` failed to compile: no `Servitude`, `servitude_of`,
+  `Indenture`, `Leave`, `Sentence`, `Discharge`, `OrderAction::Servitude`.
+- **GREEN (core):** 33 passed (3 new).
+  - A debt carries its servitude: voluntary or forced, the employer account, since,
+    until, and the order of a forced one.
+  - `Indenture`: the debtor binds themself to an organization's account for a term;
+    no offence. `Leave`: the debtor walks out; refused for a sentence.
+  - `Sentence`: under a court's `Servitude` order naming the debtor of a late debt,
+    by an organization with the authority to execute orders. The same order lets that
+    executor garnish the servant, and only once somebody is sentenced under it.
+  - `Discharge`: from the end of the term anybody may have what is left written off.
+  - Interest and the late fee stand still in servitude; time served is never charged
+    after leaving.
+  - Whoever serves works only for the employer and does not travel, as the bound do.
+- **RED (runtime):** `regime_lending` failed to compile: no `RecoveryKind::Servitude`,
+  no `Indenture`; then `regime_scenarios`: no `DailyLifeLendingServitude`; then, with
+  the kind built, "nobody was sentenced" (every debtor volunteered).
+- **GREEN (runtime):** `regime_lending` 2 new tests, `regime_scenarios` 1 new test.
+  - Step `servitude {employer, term_ticks, protected}`, lawful profiles only: the
+    issuer orders, the executor sentences, then each turn takes what the servant holds
+    above the protected balance; at the end of the term the rest is written off.
+  - `indenture {employer, term_ticks, share_ppm, places}` on a lawful profile: a late
+    debtor whose next step ahead is a prosecution, exile, death or sentence enters on
+    their own while fewer than `places` volunteers serve, and pays the share of what
+    they hold each turn.
+  - Nobody who serves is touched by any other step of the profile.
+  - The `regime_recovery` event lists `sentenced`, `indentured`, `served` and
+    `discharged` on the turns they happen.
+  - Kind `daily_life_lending_servitude` (server id
+    `laboratory-daily-life-lending-servitude`, also on the command line and in the
+    replay kind list): the bank's lender; the court issues, the Generator Directorate
+    holds only the authority to execute; a tenth garnished from 4 ticks late, two
+    voluntary places of 24 ticks paying half, sentence of 24 ticks from 12 ticks late.
+- **Replay:** the debts table shows the servitude of a debt (test first, seen failing).
+- **Measured (seed 1517, population 8):**
+  - regional test world, 12-credit loans at 10 % compound per 4 ticks, sentence from
+    8 ticks late for 12 ticks, 60 ticks: 5 debtors sentenced at tick 20 under orders
+    6 to 10, each owing 14.52; the police took 12.045 from each at tick 24 (they held
+    about 22); the same five were sentenced again on new loans at ticks 40 and 60;
+  - same world, nothing takeable (protected balance above what anybody holds): no
+    payment, and at tick 32 each debt was written off at 14.52, the sum of 12 ticks
+    earlier;
+  - same world, voluntary offer and a prosecution at 12 ticks late: 5 debtors entered
+    at tick 16, 4 ticks late; 20 payments; no case opened, against 5 cases without
+    the offer;
+  - shipped servitude world, 80 ticks: 12 entries into voluntary servitude, 5
+    sentences, 28 payments by servants, 12 ordinary garnishings, no term ran out
+    unpaid, no case, no offence.
+- **Changed files:** `crates/fde-core/src/{justice.rs,world.rs,world/{obligations,
+  cases,actions,movement}.rs}`, `crates/fde-core/tests/world_garnish.rs`,
+  `crates/fde-runtime/src/{regime,scenario,lib}.rs`,
+  `crates/fde-runtime/tests/{regime_lending,regime_scenarios}.rs`,
+  `crates/fde-server/src/{main,runtime_backend}.rs`,
+  `crates/fde-server/tests/host_controls.rs`, `crates/fde-cli/src/main.rs`,
+  `lab/replay/src/model/{recovery,hostCommands}{,.test}.ts`,
+  `lab/replay/src/components/RecoveryPanel.vue`, the plan.
+- **Process notes:** the server and command-line wiring of the kind was written
+  before its server test, which therefore passed on first run. One assertion of my own
+  new voluntary test ("less is owed than where the borrowers were tried") was wrong
+  as a check and never passed; it now checks each servant's debt against the sum on
+  entry. `civil()` in `regime_lending` finds the court by its authority to issue
+  orders instead of taking the first grant.
+- **Decisions of mine, not confirmed:** the number of voluntary places; a volunteer
+  pays a share of what they hold, not of the wage; a sentence takes everything above
+  the protected balance; the forced step is skipped by the ordinary taking, which
+  falls back to the garnish step when no sentence can be carried out; all the numbers
+  of the shipped world.
+- **Known gaps:** indexation still moves the principal in servitude; nobody leaves
+  (no rule, no host command) and escaping a sentence is refused, not tried; a servant
+  whose term is over stays bound until the next recovery turn discharges the debt;
+  the lender lends again to a discharged servant; work for the employer is offered
+  first but not guaranteed; a police that refuses is not built; the replay panel does
+  not list the servitude events; not measured at population 30.
+- **Verification:** `bash scripts/verify.sh` exit 0, 2998 passed, 0 failed, 17 ignored; replay `vitest run` 902 passed, 2 skipped; `vue-tsc --noEmit` exit 0.

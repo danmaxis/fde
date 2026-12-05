@@ -27,6 +27,17 @@ export interface DebtView {
   readonly lateTicks: number | null
   readonly ratePpm: number | null
   readonly compound: boolean
+  /** The servitude the debt is worked off under; null when there is none. */
+  readonly servitude: ServitudeView | null
+}
+
+export interface ServitudeView {
+  /** False when the debtor entered on their own; true under a court order. */
+  readonly forced: boolean
+  readonly employer: number
+  readonly since: number
+  readonly until: number
+  readonly order: number | null
 }
 
 export type OffenceAct = 'taking' | 'injury' | 'bondage' | 'killing'
@@ -105,6 +116,17 @@ function party(value: unknown): Party | null {
 
 const CLOSED = new Set(['settled', 'written_off'])
 
+/** `null` for no servitude; `undefined` when the record cannot be read. */
+function servitude(value: unknown): ServitudeView | null | undefined {
+  if (value === undefined || value === null) return null
+  const row = record(value)
+  const employer = count(row?.employer)
+  const since = count(row?.since)
+  const until = count(row?.until)
+  if (row === null || typeof row.forced !== 'boolean' || employer === null || since === null || until === null) return undefined
+  return { forced: row.forced, employer, since, until, order: count(row.order) }
+}
+
 function debt(value: unknown, tick: number | null): DebtView | null {
   const row = record(value)
   const terms = record(row?.terms)
@@ -120,12 +142,15 @@ function debt(value: unknown, tick: number | null): DebtView | null {
   if (id === null || debtor === null || creditor === null || resource === null || principal === null || dueAt === null ||
     owedPrincipal === null || owedInterest === null || typeof terms.kind !== 'string' || typeof row.status !== 'string') return null
   const closed = CLOSED.has(row.status)
+  const served = servitude(row.servitude)
+  if (served === undefined) return null
   return {
     id, kind: terms.kind, status: row.status, debtor, creditor, resource, principal, owedPrincipal, owedInterest,
     createdAt: count(row.created_at), dueAt,
     lateTicks: closed || tick === null ? null : Math.max(0, tick - dueAt),
     ratePpm: count(record(terms.interest)?.rate_ppm),
     compound: record(terms.arrears)?.compound === true,
+    servitude: served,
   }
 }
 

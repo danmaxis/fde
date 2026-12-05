@@ -144,8 +144,27 @@ pub struct RecoveryProfile {
     /// borrower's household, on the same share and protected balance.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub kin: bool,
+    /// Lawful profiles only: voluntary servitude is offered to the debtors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub indenture: Option<Indenture>,
     /// In ascending `after_ticks`.
     pub steps: Vec<RecoveryStep>,
+}
+
+/// Voluntary servitude offered by a lawful table. A late debtor whose next
+/// step ahead is a prosecution, an exile, a death or a forced servitude
+/// binds themself to the organization that owns `employer` for `term_ticks`
+/// instead, while fewer than `places` volunteers serve that employer. The
+/// debt stands still, no other step runs, the debtor pays
+/// `share_ppm` of what they hold each recovery turn, and what is left when
+/// the term is served is written off. It is no offence.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Indenture {
+    pub employer: AccountId,
+    pub term_ticks: u64,
+    pub share_ppm: u32,
+    pub places: u32,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -192,6 +211,17 @@ pub enum RecoveryKind {
     /// executor carries out. What they held pays the debt as far as it goes
     /// and the creditor writes off the rest.
     Kill,
+    /// Lawful profiles only: forced servitude. The issuer orders it and the
+    /// executor, the police of the table, carries it out: the debtor works
+    /// for the organization that owns `employer` for `term_ticks`. The debt
+    /// stands still, no other step runs, the executor takes each recovery
+    /// turn what the servant holds above `protected`, and what is left when
+    /// the term is served is written off.
+    Servitude {
+        employer: AccountId,
+        term_ticks: u64,
+        protected: Quantity,
+    },
     /// Private profiles only: the collector kills over the debt, with no
     /// order: a living member of the debtor's household first where the
     /// profile reaches it, then the debtor. One killing a turn for a debtor.
@@ -224,6 +254,14 @@ impl RecoveryKind {
                 | Self::Injure { .. }
                 | Self::Bond { .. }
                 | Self::Slay
+        )
+    }
+
+    /// A step a debtor would enter servitude to avoid.
+    fn harsh(&self) -> bool {
+        matches!(
+            self,
+            Self::Prosecute { .. } | Self::Kill | Self::Exile | Self::Servitude { .. }
         )
     }
 }
@@ -324,6 +362,12 @@ impl RecoveryProfile {
             && self.jurisdiction.len() <= 64
             && self.private == self.collector.is_some()
             && (self.private || !self.kin)
+            && self.indenture.is_none_or(|rule| {
+                !self.private
+                    && (1..=1_000_000).contains(&rule.term_ticks)
+                    && (1..=1_000_000).contains(&rule.share_ppm)
+                    && (1..=1_000_000).contains(&rule.places)
+            })
             && self.discipline.is_none_or(|discipline| {
                 self.private && (1..=1_000).contains(&discipline.dismiss_after_turns)
             })
@@ -370,6 +414,9 @@ impl RecoveryProfile {
                         }
                         RecoveryKind::Bond { .. } => self.private,
                         RecoveryKind::Slay => self.private,
+                        RecoveryKind::Servitude { term_ticks, .. } => {
+                            !self.private && (1..=1_000_000).contains(&term_ticks)
+                        }
                         RecoveryKind::Kill | RecoveryKind::Exile => true,
                         RecoveryKind::Dissolve {
                             successor,
@@ -1761,6 +1808,7 @@ fn recover_wages(
             RecoveryKind::Prosecute { .. }
             | RecoveryKind::Kill
             | RecoveryKind::Slay
+            | RecoveryKind::Servitude { .. }
             | RecoveryKind::Exile
             | RecoveryKind::Injure { .. }
             | RecoveryKind::Bond { .. }
@@ -1817,13 +1865,25 @@ fn standing_order_of(
     jurisdiction: &str,
     person: PersonId,
 ) -> Result<Option<u64>, RuntimeError> {
+    standing_order_for(c, issuer, jurisdiction, person, OrderAction::Seizure)
+}
+
+/// The issuer's standing order of kind `action` against `person` in
+/// `jurisdiction`, issued now if there is none. `None` when core refuses.
+fn standing_order_for(
+    c: &mut Canonical,
+    issuer: OrganizationId,
+    jurisdiction: &str,
+    person: PersonId,
+    action: OrderAction,
+) -> Result<Option<u64>, RuntimeError> {
     let standing = c
         .world
         .justice()
         .orders
         .iter()
         .find(|order| {
-            order.action == OrderAction::Seizure
+            order.action == action
                 && order.target == person
                 && order.issuer == issuer
                 && order.jurisdiction == jurisdiction
@@ -1835,7 +1895,7 @@ fn standing_order_of(
     }
     match c
         .world
-        .issue_legal_order(issuer, person, OrderAction::Seizure, jurisdiction, None)
+        .issue_legal_order(issuer, person, action, jurisdiction, None)
     {
         Ok(order) => Ok(Some(order)),
         Err(error) if is_fatal_scheduled(&error) => Err(RuntimeError::World(error)),
@@ -2180,6 +2240,20 @@ fn recover(
     let mut seized = Vec::new();
     let mut killed = Vec::new();
     let mut blocked = 0u64;
+    // Servitude first: the debts of those who serve are out of every other
+    // step.
+    let mut servitude = Servitudes::default();
+    let unserved = serve(
+        c,
+        tick,
+        lender,
+        profile,
+        open,
+        &input_id,
+        &mut servitude,
+        &mut blocked,
+    )?;
+    let open = &unserved;
     for (wallet, debts) in open {
         let Some(AccountOwner::Person(person)) = c
             .world
@@ -2211,7 +2285,10 @@ fn recover(
                 late > 0
                     && step.after_ticks <= late
                     && !step.kind.prosecutes()
-                    && !matches!(step.kind, RecoveryKind::Dissolve { .. })
+                    && !matches!(
+                        step.kind,
+                        RecoveryKind::Dissolve { .. } | RecoveryKind::Servitude { .. }
+                    )
             }) else {
                 continue;
             };
@@ -2237,6 +2314,7 @@ fn recover(
                 | RecoveryKind::Injure { .. }
                 | RecoveryKind::Bond { .. }
                 | RecoveryKind::Slay
+                | RecoveryKind::Servitude { .. }
                 | RecoveryKind::Dissolve { .. } => continue,
                 RecoveryKind::Kill => {
                     let target = Target {
@@ -2727,7 +2805,7 @@ fn recover(
                 .people()
                 .get(&person)
                 .is_some_and(|person| person.life == LifeState::Alive);
-            if person == hand || !alive || c.world.bond_of(person).is_some() {
+            if person == hand || !alive || c.world.bound_employer(person).is_some() {
                 continue;
             }
             let reached = debts.iter().find(|(id, due_at)| {
@@ -2789,6 +2867,7 @@ fn recover(
         && killed.is_empty()
         && prosecuted.is_empty()
         && exiled.is_empty()
+        && servitude.is_empty()
         && blocked == 0
     {
         return Ok(());
@@ -2817,7 +2896,13 @@ fn recover(
                     "blocked": blocked,
                 }),
                 advance,
-                slain,
+                [
+                    ("slain", slain),
+                    ("sentenced", servitude.sentenced),
+                    ("indentured", servitude.indentured),
+                    ("served", servitude.served),
+                    ("discharged", servitude.discharged),
+                ],
             ),
             effects: vec![],
             reason: ReasonCode::Applied,
@@ -2833,15 +2918,304 @@ fn recover(
 /// Expel from their organization each debtor with a late loan whose exile
 /// step is reached.
 /// The event names the advance only when the lender was under strain.
-fn inputs_with_advance(mut inputs: Value, advance: u64, slain: Vec<Value>) -> Value {
+fn inputs_with_advance(mut inputs: Value, advance: u64, lists: [(&str, Vec<Value>); 5]) -> Value {
     if advance > 0 {
         inputs["advance_ticks"] = json!(advance);
     }
-    // Named only where somebody was killed without an order.
-    if !slain.is_empty() {
-        inputs["slain"] = json!(slain);
+    // Named only on the turns they happened: a killing without an order,
+    // and each act of a servitude.
+    for (name, list) in lists {
+        if !list.is_empty() {
+            inputs[name] = json!(list);
+        }
     }
     inputs
+}
+
+/// What a recovery turn did about servitude.
+#[derive(Default)]
+struct Servitudes {
+    sentenced: Vec<Value>,
+    indentured: Vec<Value>,
+    served: Vec<Value>,
+    discharged: Vec<Value>,
+}
+
+impl Servitudes {
+    fn is_empty(&self) -> bool {
+        self.sentenced.is_empty()
+            && self.indentured.is_empty()
+            && self.served.is_empty()
+            && self.discharged.is_empty()
+    }
+}
+
+/// Lawful servitude for the late loans of a lender. For a debt already
+/// served for: the servant pays (a voluntary one a share of what they hold,
+/// a sentenced one everything above the protected balance, taken by the
+/// executor under the servitude order), or, the term served, what is left
+/// is written off. Otherwise a debtor is sentenced where the forced step is
+/// reached, or enters on their own where the table offers it and the next
+/// step ahead is harsh. Returns the debts left to the other steps: none of
+/// anybody who serves.
+#[allow(clippy::too_many_arguments)]
+fn serve(
+    c: &mut Canonical,
+    tick: Tick,
+    lender: &Lender,
+    profile: &RecoveryProfile,
+    open: &BTreeMap<AccountId, Vec<(ObligationId, Tick)>>,
+    input_id: &dyn Fn(&str) -> String,
+    done: &mut Servitudes,
+    blocked: &mut u64,
+) -> Result<BTreeMap<AccountId, Vec<(ObligationId, Tick)>>, RuntimeError> {
+    if profile.private {
+        return Ok(open.clone());
+    }
+    let resource = lender.resource;
+    let forced_step = profile.steps.iter().find_map(|step| match step.kind {
+        RecoveryKind::Servitude {
+            employer,
+            term_ticks,
+            protected,
+        } => Some((step.after_ticks, employer, term_ticks, protected)),
+        _ => None,
+    });
+    let apply = |c: &mut Canonical, what: String, command: ObligationCommand| match c
+        .world
+        .apply_obligation(ObligationInput {
+            input_id: input_id(&what),
+            observed_at: tick,
+            source: SOURCE.into(),
+            proof: REGIME_RULE.into(),
+            command,
+        }) {
+        Ok(receipt) => Ok(Some(receipt)),
+        Err(error) if is_fatal_scheduled(&error) => Err(RuntimeError::World(error)),
+        Err(_) => Ok(None),
+    };
+    let mut rest = BTreeMap::new();
+    for (wallet, debts) in open {
+        let Some(AccountOwner::Person(person)) = c
+            .world
+            .economy()
+            .accounts
+            .get(wallet)
+            .map(|account| account.owner)
+        else {
+            rest.insert(*wallet, debts.clone());
+            continue;
+        };
+        for (id, _) in debts {
+            let Some(debt) = c.world.obligations().iter().find(|debt| debt.id == *id) else {
+                continue;
+            };
+            let Some(served) = debt.servitude.filter(|_| {
+                matches!(
+                    debt.status,
+                    ObligationStatus::Open | ObligationStatus::Defaulted
+                )
+            }) else {
+                continue;
+            };
+            if tick >= served.until {
+                let command = ObligationCommand::Discharge { obligation: *id };
+                match apply(c, format!("discharge:{}", id.0), command)? {
+                    Some(receipt) => {
+                        if let ObligationOutcome::WrittenOff {
+                            principal,
+                            interest,
+                        } = receipt.outcome
+                        {
+                            done.discharged.push(json!({
+                                "obligation": id.0,
+                                "debtor": person,
+                                "forced": served.forced,
+                                "written_off": add(principal, interest)?,
+                                "tick": tick,
+                            }));
+                        }
+                    }
+                    None => *blocked += 1,
+                }
+                continue;
+            }
+            let has = held(&c.world, *wallet, resource);
+            let owed = c.world.obligation_owed(*id, tick)?;
+            let owed = add(owed.principal, owed.interest)?;
+            let command = match (served.forced, served.order, profile.indenture) {
+                (true, Some(order), _) => {
+                    let protected = forced_step.map_or(Quantity::ZERO, |step| step.3);
+                    let free = has.checked_sub(protected).unwrap_or(Quantity::ZERO);
+                    let amount = floored(&c.world, resource, i128::from(free.scaled()))?.min(owed);
+                    (amount > Quantity::ZERO).then_some(ObligationCommand::Garnish {
+                        executor: profile.executor,
+                        order,
+                        obligation: *id,
+                        amount,
+                        protected,
+                    })
+                }
+                (false, _, Some(rule)) => {
+                    let share = floored(
+                        &c.world,
+                        resource,
+                        i128::from(has.scaled()) * i128::from(rule.share_ppm) / 1_000_000,
+                    )?;
+                    let amount = share.min(owed);
+                    (amount > Quantity::ZERO).then_some(ObligationCommand::Pay {
+                        by: AccountOwner::Person(person),
+                        obligation: *id,
+                        amount,
+                    })
+                }
+                _ => None,
+            };
+            let Some(command) = command else {
+                continue;
+            };
+            match apply(c, format!("serve:{}", id.0), command)? {
+                Some(receipt) => {
+                    if let ObligationOutcome::Paid {
+                        principal,
+                        interest,
+                    } = receipt.outcome
+                    {
+                        done.served.push(json!({
+                            "obligation": id.0,
+                            "debtor": person,
+                            "forced": served.forced,
+                            "held": has,
+                            "taken": add(principal, interest)?,
+                            "tick": tick,
+                        }));
+                    }
+                }
+                None => *blocked += 1,
+            }
+        }
+        if c.world.servitude_of(person).is_some() {
+            continue;
+        }
+        let alive = c
+            .world
+            .people()
+            .get(&person)
+            .is_some_and(|person| person.life == LifeState::Alive);
+        let mut entered = false;
+        if alive && c.world.bound_employer(person).is_none() {
+            for (id, due_at) in debts {
+                let Some(debt) = c.world.obligations().iter().find(|debt| debt.id == *id) else {
+                    continue;
+                };
+                if !matches!(
+                    debt.status,
+                    ObligationStatus::Open | ObligationStatus::Defaulted
+                ) {
+                    continue;
+                }
+                let grace = debt.terms.arrears.map_or(0, |terms| terms.grace_ticks);
+                let late = tick
+                    .get()
+                    .saturating_sub(due_at.get().saturating_add(grace));
+                if late == 0 {
+                    continue;
+                }
+                // The sum the debt stands still at.
+                let owed = c.world.obligation_owed(*id, tick)?;
+                let owed = add(owed.principal, owed.interest)?;
+                if let Some((_, employer, term_ticks, _)) =
+                    forced_step.filter(|step| step.0 <= late)
+                {
+                    let order = standing_order_for(
+                        c,
+                        profile.issuer,
+                        &profile.jurisdiction,
+                        person,
+                        OrderAction::Servitude,
+                    )?;
+                    let receipt = match order {
+                        Some(order) => apply(
+                            c,
+                            format!("sentence:{}", id.0),
+                            ObligationCommand::Sentence {
+                                executor: profile.executor,
+                                order,
+                                obligation: *id,
+                                employer,
+                                term_ticks,
+                            },
+                        )?,
+                        None => None,
+                    };
+                    match (order, receipt) {
+                        (Some(order), Some(_)) => {
+                            done.sentenced.push(json!({
+                                "obligation": id.0,
+                                "debtor": person,
+                                "employer": employer,
+                                "order": order,
+                                "owed": owed,
+                                "until": tick.get().saturating_add(term_ticks),
+                                "tick": tick,
+                            }));
+                            entered = true;
+                        }
+                        _ => *blocked += 1,
+                    }
+                    break;
+                }
+                let ahead = profile.steps.iter().find(|step| step.after_ticks > late);
+                // No more volunteers at a time than the offer has places.
+                let room = |rule: &Indenture| {
+                    let serving = c
+                        .world
+                        .obligations()
+                        .iter()
+                        .filter(|debt| {
+                            matches!(
+                                debt.status,
+                                ObligationStatus::Open | ObligationStatus::Defaulted
+                            ) && debt.servitude.is_some_and(|served| {
+                                !served.forced && served.employer == rule.employer
+                            })
+                        })
+                        .count();
+                    u32::try_from(serving).is_ok_and(|serving| serving < rule.places)
+                };
+                if let Some(rule) = profile
+                    .indenture
+                    .filter(|rule| ahead.is_some_and(|step| step.kind.harsh()) && room(rule))
+                {
+                    let command = ObligationCommand::Indenture {
+                        by: AccountOwner::Person(person),
+                        obligation: *id,
+                        employer: rule.employer,
+                        term_ticks: rule.term_ticks,
+                    };
+                    if apply(c, format!("indenture:{}", id.0), command)?.is_some() {
+                        done.indentured.push(json!({
+                            "obligation": id.0,
+                            "debtor": person,
+                            "employer": rule.employer,
+                            "late": late,
+                            "owed": owed,
+                            "until": tick.get().saturating_add(rule.term_ticks),
+                            "tick": tick,
+                        }));
+                        entered = true;
+                    } else {
+                        *blocked += 1;
+                    }
+                    break;
+                }
+            }
+        }
+        if !entered {
+            rest.insert(*wallet, debts.clone());
+        }
+    }
+    Ok(rest)
 }
 
 fn exile(

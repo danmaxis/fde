@@ -66,8 +66,8 @@ pub use prices::{
     MAX_PRICE_MULTIPLIER, MAX_PRICE_PERIOD, Market, PRICES_VERSION, PriceConfig,
 };
 pub use regime::{
-    CollectorStance, CollectorState, Discipline, Employer, LeaderGate, LeaderTrait, Lender,
-    MAX_REGIME_DUE_TICKS, MAX_REGIME_EMPLOYERS, MAX_REGIME_LENDERS, MAX_REGIME_LOANS,
+    CollectorStance, CollectorState, Discipline, Employer, Indenture, LeaderGate, LeaderTrait,
+    Lender, MAX_REGIME_DUE_TICKS, MAX_REGIME_EMPLOYERS, MAX_REGIME_LENDERS, MAX_REGIME_LOANS,
     MAX_REGIME_MEASURES, MAX_REGIME_PERIOD, MAX_REGIME_POSITIONS, MAX_REGIME_RECOVERY_PROFILES,
     MAX_REGIME_RECOVERY_STEPS, MAX_REGIME_REPAYMENTS, Measure, OffenceRule, OverLimit,
     REGIME_VERSION, RecoveryKind, RecoveryProfile, RecoveryStep, RegimeConfig, Restitution, Strain,
@@ -1529,7 +1529,7 @@ impl Runtime {
         // The bound are offered work before anyone else.
         let (bonded, eligible): (Vec<_>, Vec<_>) = eligible
             .into_iter()
-            .partition(|actor| candidate.world.bond_of(*actor).is_some());
+            .partition(|actor| candidate.world.bound_employer(*actor).is_some());
         let mut admitted = if bonded.is_empty() {
             Vec::new()
         } else {

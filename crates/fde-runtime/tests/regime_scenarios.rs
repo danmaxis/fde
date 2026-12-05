@@ -380,3 +380,102 @@ fn the_lending_kinds_add_a_lender_its_recovery_and_a_court_for_offences() {
         );
     }
 }
+
+/// The servitude kind: the bank's world where the table makes servitude for
+/// a debt lawful. The court orders it and the Generator Directorate, which
+/// is not the court, carries it out; the table also offers it to debtors.
+#[test]
+fn the_servitude_kind_has_a_court_that_orders_and_a_police_that_executes() {
+    use fde_core::justice::Competency;
+    use fde_runtime::RecoveryKind;
+    let scenario = build(LaboratoryKind::DailyLifeLendingServitude, 8);
+    let bank = build(LaboratoryKind::DailyLifeLendingBank, 8);
+    let regime = scenario.config.regime.clone().unwrap();
+    let profile = &regime.recovery[0];
+    assert_eq!(regime.lenders, {
+        let mut lenders = bank.config.regime.clone().unwrap().lenders;
+        lenders[0].recovery = Some(profile.id.clone());
+        lenders
+    });
+    assert!(!profile.private);
+    assert_eq!(profile.issuer, COURT);
+    assert_ne!(profile.executor, COURT);
+    // The police may execute orders and nothing else; the bank's world has
+    // no such grant.
+    let grants = |scenario: &Scenario| -> Vec<Vec<Competency>> {
+        scenario
+            .world
+            .justice()
+            .authorities
+            .iter()
+            .filter(|grant| grant.organization == profile.executor)
+            .map(|grant| grant.competencies.clone())
+            .collect()
+    };
+    assert_eq!(grants(&scenario), vec![vec![Competency::ExecuteOrder]]);
+    assert!(grants(&bank).is_empty());
+    assert!(profile.indenture.is_some());
+    assert!(
+        profile
+            .steps
+            .iter()
+            .any(|step| matches!(step.kind, RecoveryKind::Servitude { .. }))
+    );
+    assert!(
+        scenario
+            .assumptions
+            .iter()
+            .any(|line| line.contains("lending variant") && line.contains("servitude"))
+    );
+    let mut runtime = Runtime::new(scenario.clone()).unwrap();
+    runtime.step_n(80).unwrap();
+    let listed = |name: &str| -> usize {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_recovery")
+            .map(|event| event.inputs[name].as_array().map_or(0, Vec::len))
+            .sum()
+    };
+    // No more volunteers at a time than the offer has places; the rest
+    // are sentenced when their time comes.
+    assert!(listed("indentured") > 0, "nobody volunteered");
+    assert!(listed("sentenced") > 0, "nobody was sentenced");
+    let positions = usize::try_from(profile.indenture.unwrap().places).unwrap();
+    // At no time recorded here do more volunteers serve than that.
+    let world = runtime.world();
+    for tick in 0..=world.tick().get() {
+        let serving = world
+            .obligations()
+            .iter()
+            .filter(|debt| {
+                debt.servitude.is_some_and(|served| {
+                    !served.forced
+                        && served.since.get() <= tick
+                        && tick < served.until.get()
+                        && world
+                            .obligation_receipts()
+                            .iter()
+                            .rfind(|receipt| receipt.obligation == debt.id)
+                            .is_none_or(|last| {
+                                !matches!(
+                                    debt.status,
+                                    fde_core::world::ObligationStatus::Settled
+                                        | fde_core::world::ObligationStatus::WrittenOff
+                                ) || tick < last.tick.get()
+                            })
+                })
+            })
+            .count();
+        assert!(serving <= positions, "{serving} volunteers at tick {tick}");
+    }
+
+    assert!(runtime.world().offences().is_empty());
+    assert!(
+        runtime.world().justice().cases.is_empty(),
+        "nobody is tried"
+    );
+    let mut again = Runtime::new(scenario).unwrap();
+    again.step_n(80).unwrap();
+    assert_eq!(again.state_hash().unwrap(), runtime.state_hash().unwrap());
+}

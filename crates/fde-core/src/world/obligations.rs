@@ -164,6 +164,13 @@ pub struct Obligation {
     /// The late fee has been added to `interest_outstanding`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub fee_charged: bool,
+    /// The servitude the debtor is in for this debt. While it stands the
+    /// debt does not grow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub servitude: Option<Servitude>,
+    /// Ticks of servitude already left behind, never charged as late.
+    #[serde(default, skip_serializing_if = "is_zero_ticks")]
+    pub frozen_ticks: u64,
 }
 
 /// What is owed at a tick, including interest not yet added to the record
@@ -281,6 +288,36 @@ pub enum ObligationCommand {
         obligation: ObligationId,
         employer: AccountId,
     },
+    /// Voluntary servitude: the debtor binds themself to work for the
+    /// organization that owns the `employer` account, for `term_ticks`. No
+    /// offence. While it stands the debt does not grow, and the debtor takes
+    /// no other paid work and does not travel.
+    Indenture {
+        by: AccountOwner,
+        obligation: ObligationId,
+        employer: AccountId,
+        term_ticks: u64,
+    },
+    /// The debtor walks out of a voluntary servitude. The debt grows again
+    /// from here; the time served is never charged.
+    Leave {
+        by: AccountOwner,
+        obligation: ObligationId,
+    },
+    /// Forced servitude under a court's servitude order naming the debtor of
+    /// a late debt, carried out by an `executor` with the authority to
+    /// execute orders. The servant cannot leave; the same order lets the
+    /// executor garnish what the servant holds.
+    Sentence {
+        executor: OrganizationId,
+        order: u64,
+        obligation: ObligationId,
+        employer: AccountId,
+        term_ticks: u64,
+    },
+    /// The term of a servitude is served: what is left of the debt is
+    /// written off. Anybody may ask.
+    Discharge { obligation: ObligationId },
     /// The creditor declares a late debt in default.
     Default {
         by: AccountOwner,
@@ -313,6 +350,12 @@ pub enum ObligationOutcome {
     Bound,
     /// The debtor or a relative was killed; nothing was paid.
     Slain,
+    /// The debtor entered servitude by their own act.
+    Indentured,
+    /// The debtor left a voluntary servitude.
+    Left,
+    /// A court's servitude order was carried out.
+    Sentenced,
     Paid {
         principal: Quantity,
         interest: Quantity,
@@ -475,6 +518,22 @@ pub struct Bond {
     pub since: Tick,
 }
 
+/// Servitude for a debt, lawful where it stands: voluntary, by the debtor's
+/// own act, or forced under the court order it names. The servant works for
+/// the organization that owns `employer` until the debt is closed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Servitude {
+    pub obligation: ObligationId,
+    pub forced: bool,
+    pub employer: AccountId,
+    pub since: Tick,
+    /// From this tick what is left of the debt can be discharged.
+    pub until: Tick,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<u64>,
+}
+
 /// An injury and the tick it heals at.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -606,6 +665,14 @@ fn accrue(
     if record.status.closed() {
         return Ok(());
     }
+    // Time in servitude is not time late: the debt stands still.
+    let serving = record
+        .servitude
+        .map_or(0, |served| tick.get().saturating_sub(served.since.get()));
+    let tick = Tick::new(
+        tick.get()
+            .saturating_sub(record.frozen_ticks.saturating_add(serving)),
+    );
     let arrears = record.terms.arrears.unwrap_or_default();
     let due = record.terms.due_at.get();
     let grace_ends = due.saturating_add(arrears.grace_ticks);
@@ -715,6 +782,9 @@ fn forced(
             custody,
             ..
         } => Some((*executor, *order, None, Some(*custody))),
+        ObligationCommand::Sentence {
+            executor, order, ..
+        } => Some((*executor, *order, None, None)),
         _ => None,
     }
 }
@@ -818,6 +888,55 @@ fn transition(
             ensure(past_grace(record, tick), WorldError::InvalidReference)?;
             Ok(ObligationOutcome::Slain)
         }
+        ObligationCommand::Indenture {
+            obligation,
+            employer,
+            term_ticks,
+            ..
+        }
+        | ObligationCommand::Sentence {
+            obligation,
+            employer,
+            term_ticks,
+            ..
+        } => {
+            let order = match command {
+                ObligationCommand::Sentence { order, .. } => Some(*order),
+                _ => None,
+            };
+            ensure(
+                record.servitude.is_none() && (order.is_none() || past_grace(record, tick)),
+                WorldError::InvalidReference,
+            )?;
+            ensure(*term_ticks > 0, WorldError::InvalidBinding)?;
+            record.servitude = Some(Servitude {
+                obligation: *obligation,
+                forced: order.is_some(),
+                employer: *employer,
+                since: tick,
+                until: tick
+                    .get()
+                    .checked_add(*term_ticks)
+                    .map(Tick::new)
+                    .ok_or(WorldError::Overflow)?,
+                order,
+            });
+            Ok(if order.is_some() {
+                ObligationOutcome::Sentenced
+            } else {
+                ObligationOutcome::Indentured
+            })
+        }
+        ObligationCommand::Leave { .. } => {
+            let served = record.servitude.ok_or(WorldError::InvalidReference)?;
+            ensure(!served.forced, WorldError::InvalidBinding)?;
+            record.frozen_ticks = record
+                .frozen_ticks
+                .checked_add(tick.get().saturating_sub(served.since.get()))
+                .ok_or(WorldError::Overflow)?;
+            record.servitude = None;
+            Ok(ObligationOutcome::Left)
+        }
         ObligationCommand::Default { .. } => {
             let grace = record.terms.arrears.map_or(0, |terms| terms.grace_ticks);
             ensure(
@@ -828,7 +947,13 @@ fn transition(
             record.status = ObligationStatus::Defaulted;
             Ok(ObligationOutcome::Defaulted)
         }
-        ObligationCommand::WriteOff { .. } => {
+        ObligationCommand::WriteOff { .. } | ObligationCommand::Discharge { .. } => {
+            if matches!(command, ObligationCommand::Discharge { .. }) {
+                ensure(
+                    record.servitude.is_some_and(|served| tick >= served.until),
+                    WorldError::InvalidReference,
+                )?;
+            }
             record.principal_outstanding = Quantity::ZERO;
             record.interest_outstanding = Quantity::ZERO;
             record.status = ObligationStatus::WrittenOff;
@@ -868,9 +993,44 @@ impl World {
         debtor: AccountOwner,
         tick: Tick,
     ) -> Option<&crate::justice::LegalOrder> {
+        self.order_stands(order, OrderAction::Seizure, debtor, tick)
+    }
+
+    /// The order a forced command acts under: a servitude order for a
+    /// sentence and for garnishing a servant sentenced under it, otherwise
+    /// a seizure order.
+    fn forced_order_stands(
+        &self,
+        command: &ObligationCommand,
+        record: &Obligation,
+        order: u64,
+        debtor: AccountOwner,
+        tick: Tick,
+    ) -> Option<&crate::justice::LegalOrder> {
+        let servitude = match command {
+            ObligationCommand::Sentence { .. } => true,
+            ObligationCommand::Garnish { .. } => record
+                .servitude
+                .is_some_and(|served| served.order == Some(order)),
+            _ => false,
+        };
+        if servitude {
+            self.order_stands(order, OrderAction::Servitude, debtor, tick)
+        } else {
+            self.seizure_order_stands(order, debtor, tick)
+        }
+    }
+
+    fn order_stands(
+        &self,
+        order: u64,
+        action: OrderAction,
+        debtor: AccountOwner,
+        tick: Tick,
+    ) -> Option<&crate::justice::LegalOrder> {
         self.justice.orders.iter().find(|candidate| {
             candidate.id == order
-                && candidate.action == OrderAction::Seizure
+                && candidate.action == action
                 && match candidate.against {
                     Some(organization) => AccountOwner::Organization(organization) == debtor,
                     None => AccountOwner::Person(candidate.target) == debtor,
@@ -1126,6 +1286,54 @@ impl World {
                     since: offence.tick,
                 })
             })
+    }
+
+    /// The servitude `person` is in: that of an open debt of theirs.
+    pub fn servitude_of(&self, person: PersonId) -> Option<Servitude> {
+        self.obligation_journal
+            .obligations
+            .iter()
+            .filter(|debt| !debt.status.closed())
+            .find_map(|debt| {
+                let served = debt.servitude?;
+                self.economy
+                    .accounts
+                    .get(&debt.terms.debtor)
+                    .is_some_and(|account| account.owner == AccountOwner::Person(person))
+                    .then_some(served)
+            })
+    }
+
+    /// The employer account `person` must work for and stay with: a
+    /// servitude or a debt bond in force.
+    pub fn bound_employer(&self, person: PersonId) -> Option<AccountId> {
+        self.servitude_of(person)
+            .map(|served| served.employer)
+            .or_else(|| self.bond_of(person).map(|bond| bond.employer))
+    }
+
+    /// `employer` is an account of a present organization and the debtor of
+    /// `terms` is a living person serving for no other debt.
+    fn can_serve(&self, terms: &ObligationTerms, id: ObligationId, employer: AccountId) -> bool {
+        let employs = self.economy.accounts.get(&employer).is_some_and(|account| {
+            matches!(account.owner, AccountOwner::Organization(_))
+                && self.obligation_party_present(account.owner)
+        });
+        let free = self
+            .economy
+            .accounts
+            .get(&terms.debtor)
+            .is_some_and(|account| match account.owner {
+                AccountOwner::Person(person) => {
+                    self.obligation_party_present(account.owner)
+                        && self.bond_of(person).is_none()
+                        && self
+                            .servitude_of(person)
+                            .is_none_or(|served| served.obligation == id)
+                }
+                AccountOwner::Organization(_) => false,
+            });
+        employs && free
     }
 
     /// How many ticks past its due tick and grace the latest open debt of
@@ -1730,6 +1938,8 @@ impl World {
                     periods_accrued: 0,
                     index_base,
                     fee_charged: false,
+                    servitude: None,
+                    frozen_ticks: 0,
                 });
                 (id, ObligationOutcome::Created)
             }
@@ -1741,6 +1951,10 @@ impl World {
             | ObligationCommand::Bind { obligation, .. }
             | ObligationCommand::Seize { obligation, .. }
             | ObligationCommand::Remit { obligation, .. }
+            | ObligationCommand::Indenture { obligation, .. }
+            | ObligationCommand::Leave { obligation, .. }
+            | ObligationCommand::Sentence { obligation, .. }
+            | ObligationCommand::Discharge { obligation }
             | ObligationCommand::Default { obligation, .. }
             | ObligationCommand::WriteOff { obligation, .. } => {
                 let mut record = self.obligation(*obligation)?.clone();
@@ -1754,12 +1968,13 @@ impl World {
                 match &input.command {
                     command @ (ObligationCommand::Garnish { .. }
                     | ObligationCommand::Seize { .. }
-                    | ObligationCommand::Remit { .. }) => {
+                    | ObligationCommand::Remit { .. }
+                    | ObligationCommand::Sentence { .. }) => {
                         let (executor, order, from, custody) =
                             forced(command).ok_or(WorldError::InvalidReceipt)?;
                         let debtor = owner_of(terms.debtor)?;
                         let standing = self
-                            .seizure_order_stands(order, debtor, tick)
+                            .forced_order_stands(command, &record, order, debtor, tick)
                             .ok_or(WorldError::InvalidLegalOrder)?;
                         ensure(
                             self.has_current_operational_authority(
@@ -1781,6 +1996,9 @@ impl World {
                         if let ObligationCommand::Seize { good, .. } = command {
                             sound &= *good != terms.resource
                                 && self.economy.catalogue.get(*good).is_some();
+                        }
+                        if let ObligationCommand::Sentence { employer, .. } = command {
+                            sound &= self.can_serve(&terms, record.id, *employer);
                         }
                         ensure(sound, WorldError::InvalidBinding)?;
                         authority_sequence = Some(self.current_authority_sequence());
@@ -1845,7 +2063,7 @@ impl World {
                                     victim != *hand
                                         && self
                                             .obligation_party_present(AccountOwner::Person(victim))
-                                        && self.bond_of(victim).is_none()
+                                        && self.bound_employer(victim).is_none()
                                 }
                                 AccountOwner::Organization(_) => false,
                             };
@@ -1885,11 +2103,22 @@ impl World {
                             )?;
                         }
                     }
+                    ObligationCommand::Discharge { .. } => {}
                     ObligationCommand::Pay { by, .. }
+                    | ObligationCommand::Indenture { by, .. }
+                    | ObligationCommand::Leave { by, .. }
                     | ObligationCommand::Default { by, .. }
                     | ObligationCommand::WriteOff { by, .. } => {
+                        if let ObligationCommand::Indenture { employer, .. } = &input.command {
+                            ensure(
+                                self.can_serve(&terms, record.id, *employer),
+                                WorldError::InvalidBinding,
+                            )?;
+                        }
                         let acting = match input.command {
-                            ObligationCommand::Pay { .. } => terms.debtor,
+                            ObligationCommand::Pay { .. }
+                            | ObligationCommand::Indenture { .. }
+                            | ObligationCommand::Leave { .. } => terms.debtor,
                             _ => terms.creditor,
                         };
                         let owner = owner_of(acting)?;
@@ -2305,6 +2534,8 @@ impl World {
                         periods_accrued: 0,
                         index_base,
                         fee_charged: false,
+                        servitude: None,
+                        frozen_ticks: 0,
                     });
                     ObligationOutcome::Created
                 }
@@ -2316,6 +2547,10 @@ impl World {
                 | ObligationCommand::Bind { obligation, .. }
                 | ObligationCommand::Seize { obligation, .. }
                 | ObligationCommand::Remit { obligation, .. }
+                | ObligationCommand::Indenture { obligation, .. }
+                | ObligationCommand::Leave { obligation, .. }
+                | ObligationCommand::Sentence { obligation, .. }
+                | ObligationCommand::Discharge { obligation }
                 | ObligationCommand::Default { obligation, .. }
                 | ObligationCommand::WriteOff { obligation, .. }) => {
                     let record = obligation
@@ -2328,7 +2563,8 @@ impl World {
                     let authorized = match command {
                         ObligationCommand::Garnish { .. }
                         | ObligationCommand::Seize { .. }
-                        | ObligationCommand::Remit { .. } => {
+                        | ObligationCommand::Remit { .. }
+                        | ObligationCommand::Sentence { .. } => {
                             let (executor, order, from, custody) =
                                 forced(command).ok_or(invalid.clone())?;
                             let debtor = owner_then(terms.debtor)?;
@@ -2348,7 +2584,13 @@ impl World {
                                 && receipt.authority_sequence.is_some_and(|sequence| {
                                     self.authority_sequence_matches_tick(sequence, receipt.tick)
                                         && self
-                                            .seizure_order_stands(order, debtor, receipt.tick)
+                                            .forced_order_stands(
+                                                command,
+                                                record,
+                                                order,
+                                                debtor,
+                                                receipt.tick,
+                                            )
                                             .is_some_and(|standing| {
                                                 self.has_operational_authority_at(
                                                     executor,
@@ -2365,7 +2607,10 @@ impl World {
                         | ObligationCommand::Bind { taker, .. } => {
                             owner_then(terms.creditor)? == *taker
                         }
-                        ObligationCommand::Pay { by, .. } => owner_then(terms.debtor)? == *by,
+                        ObligationCommand::Pay { by, .. }
+                        | ObligationCommand::Indenture { by, .. }
+                        | ObligationCommand::Leave { by, .. } => owner_then(terms.debtor)? == *by,
+                        ObligationCommand::Discharge { .. } => true,
                         ObligationCommand::Default { by, .. }
                         | ObligationCommand::WriteOff { by, .. } => {
                             owner_then(terms.creditor)? == *by

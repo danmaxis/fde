@@ -108,7 +108,7 @@ pub use obligations::{
     AllowanceUse, ArrearsTerms, Bond, Injury, InterestRule, MAX_PRICE_LEVEL, Obligation,
     ObligationCommand, ObligationId, ObligationInput, ObligationKind, ObligationOpening,
     ObligationOutcome, ObligationOwed, ObligationReceipt, ObligationStatus, ObligationTerms,
-    OffenceRecord, PriceLevelInput, PriceLevelRecord, WageAllowance, WageAllowanceInput,
+    OffenceRecord, PriceLevelInput, PriceLevelRecord, Servitude, WageAllowance, WageAllowanceInput,
     WageAllowanceRecord, WageDeferral, WageDeferralInput, WageDeferralRecord,
 };
 pub use offers::{OfferCommand, OfferInput, OfferReceipt};

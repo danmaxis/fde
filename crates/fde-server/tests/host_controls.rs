@@ -1549,3 +1549,26 @@ async fn a_robbery_and_a_collector_stance_apply_over_http() {
     assert_eq!(client.events("command_rejected").len(), 1);
     assert_eq!(client.events("command_applied").len(), 2);
 }
+
+/// The world where servitude for a debt is lawful is one more laboratory
+/// kind a host can reset to.
+#[tokio::test]
+async fn the_servitude_lending_world_is_a_kind_a_host_can_reset_to() {
+    let mut client = Client::spatial_fde15(8).await;
+    client
+        .post(
+            "reset",
+            "servitude",
+            json!({"seed": 1517, "population": 8, "kind": "daily_life_lending_servitude"}),
+        )
+        .await;
+    assert_eq!(
+        client.snapshot["scenario"]["id"],
+        "laboratory-daily-life-lending-servitude"
+    );
+    let profile = &client.snapshot["scenario"]["configuration"]["regime"]["config"]["recovery"][0];
+    assert_eq!(profile["id"], "servitude");
+    assert_ne!(profile["issuer"], profile["executor"]);
+    assert_eq!(profile["indenture"]["places"], 2);
+    assert_eq!(profile["steps"][1]["kind"]["kind"], "servitude");
+}

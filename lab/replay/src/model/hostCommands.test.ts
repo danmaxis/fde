@@ -314,6 +314,7 @@ describe('audited configuration revisions', () => {
     expect(isLabKind('daily_life_circulation_resolute')).toBe(true)
     expect(isLabKind('daily_life_lending_bank')).toBe(true)
     expect(isLabKind('daily_life_lending_shark')).toBe(true)
+    expect(isLabKind('daily_life_lending_servitude')).toBe(true)
   })
 
   it('recognizes only the four configuration commands for the configuration view', () => {

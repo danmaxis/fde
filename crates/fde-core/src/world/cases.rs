@@ -327,6 +327,7 @@ fn order_status_change(action: OrderAction) -> Option<LifeChange> {
         | OrderAction::Seizure
         | OrderAction::Protection
         | OrderAction::Exile
+        | OrderAction::Servitude
         | OrderAction::Dissolution => None,
     }
 }

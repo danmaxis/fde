@@ -243,6 +243,10 @@ pub enum OrderAction {
     /// Expulsion: executing the order ends its target's membership of their
     /// organization. The person stays in the world, unfactioned.
     Exile,
+    /// Servitude for a debt: the order names the debtor and stands while
+    /// the debt is worked off. It lets the executor put the debtor to work
+    /// for an employer and garnish what they hold.
+    Servitude,
     /// A court's order to dissolve an organization. It names the
     /// organization and stands in for that organization's own consent.
     Dissolution,
@@ -1309,6 +1313,7 @@ impl Justice {
             | OrderAction::Protection
             | OrderAction::Death
             | OrderAction::Exile
+            | OrderAction::Servitude
             | OrderAction::Dissolution => {
                 let cap = capability.ok_or("physical custody capability confirmation required")?;
                 if cap.order_id != o.id

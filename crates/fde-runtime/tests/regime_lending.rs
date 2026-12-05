@@ -4,7 +4,7 @@
 
 use fde_core::{
     economy::{AccountId, AccountOwner},
-    justice::{CaseStage, Finding, OrderAction},
+    justice::{AuthorityGrant, CaseStage, Competency, Finding, OrderAction},
     people::{ActionKind, LegalStatus, LifeState},
     world::{
         ArrearsTerms, Household, InterestRule, JoinInput, ObligationCommand, ObligationKind,
@@ -12,10 +12,10 @@ use fde_core::{
     },
 };
 use fde_runtime::{
-    CausalEvent, CollectorStance, Command, CommandPayload, Discipline, Employer, LaboratoryKind,
-    LaboratoryOptions, Lender, Measure, OffenceRule, OverLimit, RecoveryKind, RecoveryProfile,
-    RecoveryStep, RegimeConfig, Restitution, Runtime, RuntimeError, Scenario, Strain, Vacancies,
-    WorkBound,
+    CausalEvent, CollectorStance, Command, CommandPayload, Discipline, Employer, Indenture,
+    LaboratoryKind, LaboratoryOptions, Lender, Measure, OffenceRule, OverLimit, RecoveryKind,
+    RecoveryProfile, RecoveryStep, RegimeConfig, Restitution, Runtime, RuntimeError, Scenario,
+    Strain, Vacancies, WorkBound,
 };
 use fde_types::{PersonId, Quantity, ResourceId, Tick};
 use serde_json::json;
@@ -294,8 +294,20 @@ fn an_unsound_lender_is_refused() {
 
 /// The court garnishes half of what a debtor holds above half a credit, once
 /// a loan is 4 ticks late.
+/// The organization that issues orders.
+fn court_of(f: &Fixture) -> fde_types::OrganizationId {
+    f.scenario
+        .world
+        .justice()
+        .authorities
+        .iter()
+        .find(|grant| grant.competencies.contains(&Competency::IssueOrder))
+        .expect("a court")
+        .organization
+}
+
 fn civil(f: &Fixture) -> RecoveryProfile {
-    let court = f.scenario.world.justice().authorities[0].organization;
+    let court = court_of(f);
     RecoveryProfile {
         id: "civil".into(),
         issuer: court,
@@ -306,6 +318,7 @@ fn civil(f: &Fixture) -> RecoveryProfile {
         collector: None,
         discipline: None,
         kin: false,
+        indenture: None,
         steps: vec![RecoveryStep {
             after_ticks: 4,
             kind: RecoveryKind::Garnish {
@@ -2955,4 +2968,310 @@ fn a_loan_shark_kills_a_relative_before_the_debtor() {
     }
     let loaded = Runtime::load_json(&with_kin.save_json().unwrap()).unwrap();
     assert_eq!(loaded.state_hash().unwrap(), with_kin.state_hash().unwrap());
+}
+
+/// The entries a recovery event lists under `name`, in order.
+fn listed(runtime: &Runtime, name: &str) -> Vec<serde_json::Value> {
+    runtime
+        .events()
+        .iter()
+        .filter(|event| event.kind == "regime_recovery")
+        .flat_map(|event| event.inputs[name].as_array().cloned().unwrap_or_default())
+        .collect()
+}
+
+/// The fixture with a police: an organization that is neither the court nor
+/// the market and has only the authority to execute orders.
+fn policed(f: &Fixture) -> (Fixture, fde_types::OrganizationId) {
+    let world = &f.scenario.world;
+    let court = court_of(f);
+    let owner = |account| world.economy().accounts[&account].owner;
+    let police = *world
+        .institutions()
+        .organizations
+        .keys()
+        .find(|id| **id != court && AccountOwner::Organization(**id) != owner(f.market))
+        .expect("a third organization");
+    let mut raw = serde_json::to_value(world).unwrap();
+    raw["justice"]["authorities"].as_array_mut().unwrap().push(
+        serde_json::to_value(AuthorityGrant {
+            organization: police,
+            competencies: vec![Competency::ExecuteOrder],
+            jurisdictions: vec!["district".into()],
+        })
+        .unwrap(),
+    );
+    // Grants are kept in ascending organization.
+    raw["justice"]["authorities"]
+        .as_array_mut()
+        .unwrap()
+        .sort_by_key(|grant| grant["organization"].as_u64());
+    let mut scenario = f.scenario.clone();
+    scenario.world = serde_json::from_value(raw).unwrap();
+    (
+        Fixture {
+            scenario,
+            market: f.market,
+            court: f.court,
+        },
+        police,
+    )
+}
+
+fn lending(f: &Fixture, profile: Option<RecoveryProfile>, ticks: u32) -> Runtime {
+    let mut lender = lender(f, 1_000_000, 0);
+    lender.loan = q(12_000);
+    lender.recovery = profile.as_ref().map(|profile| profile.id.clone());
+    run_with(f, vec![lender], profile.into_iter().collect(), ticks).unwrap()
+}
+
+/// Forced servitude where the table makes it lawful: the court orders it,
+/// a police that is not the court carries it out, and from then on the debt
+/// stands still, the police take what the servant holds above the protected
+/// balance, no other step runs, and what is left after the term is written
+/// off. None of it is an offence.
+#[test]
+fn a_court_sentences_a_late_borrower_to_servitude_and_the_police_carry_it_out() {
+    let (f, police) = policed(&fixture());
+    let court = court_of(&f);
+    assert_ne!(police, court);
+    let step = |after_ticks, kind| RecoveryStep { after_ticks, kind };
+    let mut profile = civil(&f);
+    profile.executor = police;
+    profile.steps = vec![
+        step(
+            4,
+            RecoveryKind::Garnish {
+                share_ppm: 100_000,
+                protected: q(500),
+            },
+        ),
+        step(
+            8,
+            RecoveryKind::Servitude {
+                employer: f.market,
+                term_ticks: 12,
+                protected: q(500),
+            },
+        ),
+    ];
+    let runtime = lending(&f, Some(profile.clone()), 60);
+    let world = runtime.world();
+    let sentenced = listed(&runtime, "sentenced");
+    assert!(!sentenced.is_empty(), "nobody was sentenced");
+    assert!(world.offences().is_empty(), "an order is no offence");
+    let garnished = listed(&runtime, "garnished");
+    let served = listed(&runtime, "served");
+    let discharged = listed(&runtime, "discharged");
+    for entry in &sentenced {
+        let field = |name: &str| entry[name].as_u64().unwrap();
+        let debt = &world.obligations()[usize::try_from(field("obligation")).unwrap() - 1];
+        let servitude = debt.servitude.expect("the debt carries its servitude");
+        assert!(servitude.forced);
+        assert_eq!(servitude.employer, f.market);
+        assert_eq!(servitude.since.get(), field("tick"));
+        assert_eq!(servitude.until.get(), field("tick") + 12);
+        assert_eq!(field("until"), servitude.until.get());
+        let order = world
+            .justice()
+            .orders
+            .iter()
+            .find(|order| Some(order.id) == servitude.order)
+            .expect("the order exists");
+        assert_eq!(order.action, OrderAction::Servitude);
+        assert_eq!((order.issuer, order.target.0), (court, field("debtor")));
+        assert_eq!(field("order"), order.id);
+        // From then on the ordinary taking stops for this debt.
+        assert!(
+            garnished.iter().all(|taken| {
+                taken["obligation"] != entry["obligation"]
+                    || taken["tick"].as_u64().unwrap() <= field("tick")
+            }),
+            "debt {} was garnished while served",
+            field("obligation")
+        );
+        // The term ends the debt: paid by then, or the rest written off.
+        if servitude.until.get() + 4 <= world.tick().get() {
+            assert!(
+                matches!(
+                    debt.status,
+                    ObligationStatus::Settled | ObligationStatus::WrittenOff
+                ),
+                "debt {} outlived its term: {:?}",
+                field("obligation"),
+                debt.status
+            );
+        }
+    }
+    // What the police take is on the event, as is every write-off.
+    for entry in &served {
+        assert_eq!(entry["forced"], json!(true));
+        assert!(
+            sentenced
+                .iter()
+                .any(|sentence| sentence["obligation"] == entry["obligation"])
+        );
+    }
+    let written_off = world
+        .obligations()
+        .iter()
+        .filter(|debt| debt.status == ObligationStatus::WrittenOff)
+        .count();
+    assert_eq!(discharged.len(), written_off);
+    assert!(
+        !served.is_empty() || !discharged.is_empty(),
+        "servitude neither paid nor ended anything"
+    );
+    assert_eq!(
+        total_credits(&runtime),
+        total_credits(&lending(&f, None, 60))
+    );
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+    // Where the servant holds nothing above the protected balance the
+    // police take nothing, and the term still ends the debt: what is written
+    // off is what was owed on the day of the sentence, twelve ticks earlier.
+    let mut poor = profile.clone();
+    poor.steps[0].kind = RecoveryKind::Garnish {
+        share_ppm: 100_000,
+        protected: q(1_000_000),
+    };
+    poor.steps[1].kind = RecoveryKind::Servitude {
+        employer: f.market,
+        term_ticks: 12,
+        protected: q(1_000_000),
+    };
+    let unpaid = lending(&f, Some(poor), 60);
+    let (sentences, ended) = (listed(&unpaid, "sentenced"), listed(&unpaid, "discharged"));
+    assert!(listed(&unpaid, "served").is_empty());
+    assert!(!ended.is_empty(), "no term ended a debt");
+    for entry in &ended {
+        let sentence = sentences
+            .iter()
+            .find(|sentence| sentence["obligation"] == entry["obligation"])
+            .expect("a discharged debt was sentenced");
+        assert_eq!(entry["written_off"], sentence["owed"]);
+        assert_eq!(entry["tick"], sentence["until"]);
+        assert_eq!(entry["forced"], json!(true));
+        let id = usize::try_from(entry["obligation"].as_u64().unwrap()).unwrap();
+        assert_eq!(
+            unpaid.world().obligations()[id - 1].status,
+            ObligationStatus::WrittenOff
+        );
+    }
+    assert_eq!(total_credits(&unpaid), total_credits(&runtime));
+    // Without a police nobody is sentenced: the market has no authority.
+    let AccountOwner::Organization(market) = world.economy().accounts[&f.market].owner else {
+        panic!("the market account belongs to an organization")
+    };
+    let mut unpoliced = profile.clone();
+    unpoliced.executor = market;
+    let none = lending(&f, Some(unpoliced), 40);
+    assert!(listed(&none, "sentenced").is_empty());
+    assert!(
+        none.world()
+            .obligations()
+            .iter()
+            .all(|debt| debt.servitude.is_none())
+    );
+    // A loan shark has no court to order it.
+    let mut private = profile;
+    private.private = true;
+    private.collector = Some(steward(&f));
+    let mut shark = lender(&f, 1_000_000, 0);
+    shark.recovery = Some("civil".into());
+    assert!(matches!(
+        run_with(&f, vec![shark], vec![private], 0),
+        Err(RuntimeError::InvalidConfig)
+    ));
+}
+
+/// Voluntary servitude where the table offers it: a late borrower whose
+/// next step is a prosecution binds themself instead. They pay a share of
+/// what they hold, the debt stands still, nobody is tried, and the term ends
+/// the debt.
+#[test]
+fn a_borrower_enters_servitude_freely_rather_than_face_the_next_step() {
+    let f = fixture();
+    let step = |after_ticks, kind| RecoveryStep { after_ticks, kind };
+    let mut harsh = civil(&f);
+    harsh.steps = vec![
+        step(
+            4,
+            RecoveryKind::Garnish {
+                share_ppm: 100_000,
+                protected: q(500),
+            },
+        ),
+        step(12, RecoveryKind::Prosecute { term_ticks: 6 }),
+    ];
+    let mut offered = harsh.clone();
+    offered.indenture = Some(Indenture {
+        employer: f.market,
+        term_ticks: 12,
+        share_ppm: 500_000,
+        places: 8,
+    });
+    let tried = lending(&f, Some(harsh), 60);
+    let runtime = lending(&f, Some(offered.clone()), 60);
+    let world = runtime.world();
+    assert!(!tried.world().justice().cases.is_empty());
+    assert!(world.justice().cases.is_empty(), "a servant was tried");
+    assert!(world.offences().is_empty());
+    let indentured = listed(&runtime, "indentured");
+    assert!(!indentured.is_empty(), "nobody entered servitude");
+    for entry in &indentured {
+        let field = |name: &str| entry[name].as_u64().unwrap();
+        let debt = &world.obligations()[usize::try_from(field("obligation")).unwrap() - 1];
+        let servitude = debt.servitude.expect("the debt carries its servitude");
+        assert!(!servitude.forced);
+        assert_eq!(servitude.order, None);
+        assert_eq!(servitude.employer, f.market);
+        assert_eq!(servitude.until.get(), field("tick") + 12);
+        // They entered once the garnishing had begun and before the trial.
+        let late = field("late");
+        assert!((4..12).contains(&late), "entered {late} ticks late");
+        if servitude.until.get() + 4 <= world.tick().get() {
+            assert!(matches!(
+                debt.status,
+                ObligationStatus::Settled | ObligationStatus::WrittenOff
+            ));
+        }
+    }
+    let served = listed(&runtime, "served");
+    assert!(!served.is_empty(), "no servant paid anything");
+    assert!(served.iter().all(|entry| entry["forced"] == json!(false)));
+    // The debt of a servant stands still: never more is owed than on entry.
+    for entry in &indentured {
+        let id = fde_core::world::ObligationId(entry["obligation"].as_u64().unwrap());
+        let owed = world.obligation_owed(id, world.tick()).unwrap();
+        assert!(
+            owed.principal.scaled() + owed.interest.scaled() <= entry["owed"].as_i64().unwrap(),
+            "debt {} grew in servitude",
+            id.0
+        );
+    }
+    assert_eq!(total_credits(&runtime), total_credits(&tried));
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+    // Only a lawful table offers it, to a real share and term.
+    let mut private = offered.clone();
+    private.private = true;
+    private.collector = Some(steward(&f));
+    private.steps.truncate(1);
+    let mut no_share = offered.clone();
+    no_share.indenture.as_mut().unwrap().share_ppm = 0;
+    let mut no_term = offered;
+    no_term.indenture.as_mut().unwrap().term_ticks = 0;
+    let mut no_place = no_term.clone();
+    no_place.indenture.as_mut().unwrap().term_ticks = 12;
+    no_place.indenture.as_mut().unwrap().places = 0;
+    for bad in [private, no_share, no_term, no_place] {
+        let mut lender = lender(&f, 1_000_000, 0);
+        lender.recovery = Some("civil".into());
+        assert!(matches!(
+            run_with(&f, vec![lender], vec![bad], 0),
+            Err(RuntimeError::InvalidConfig)
+        ));
+    }
 }

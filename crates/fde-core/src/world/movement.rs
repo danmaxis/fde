@@ -588,7 +588,7 @@ impl World {
             || self.is_operating(actor)
             || self.is_claimed_service_staff(actor)
             // The bound do not leave.
-            || self.bond_of(actor).is_some()
+            || self.bound_employer(actor).is_some()
         {
             return Err(WorldError::Busy);
         }
