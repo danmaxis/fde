@@ -2620,3 +2620,44 @@ and `crates/fde-server`. Not yet reviewed or merged.
   rule looks only at cash in the lending account; the advance is one fixed number,
   not graded by how short the lender is.
 - **Verification:** `bash scripts/verify.sh` exit 0, 2980 passed, 0 failed, 17 ignored.
+
+## Arrears A9 — the collector as a role an outside hand can play (2026-12-04)
+
+- **Plan:** arrears plan, slice A9, the user's idea "work as collectors for them":
+  the collector "may carry it out, delay it or refuse it; each of those is recorded and
+  has consequences with the employer".
+- **RED:** `regime_lending` failed to compile: no `CollectorStance`, `Discipline`, no
+  field `discipline` on `RecoveryProfile`.
+- **GREEN:** 31 passed (1 new).
+  - Host command `collector_stance {profile, collector, stance}` with stance
+    `carry_out`, `delay {until}` or `refuse`. Only the person holding the role of a
+    private profile may take one; anybody else is rejected.
+  - Runtime state per private profile (who acts, the stance, turns withheld, who was
+    dismissed), saved with the run and absent until a stance is taken.
+  - On a recovery turn with steps due and a withholding stance, nothing is carried
+    out and the `regime_recovery` event records `withheld` (collector, stance, debts
+    due, turns).
+  - `RecoveryProfile.discipline: Option<Discipline{dismiss_after_turns}>`: after that
+    many withheld turns the lender dismisses the collector; the living, free member of
+    its organization with the lowest id who was not dismissed before takes the role and
+    carries out. With nobody to take it the collector stays and the event says
+    `no_successor`.
+- **First run of the test failed for a reason of the fixture, not of the code:** the
+  lending market had one member, so nobody could replace the collector. The test now
+  adds a second member and keeps the one-member case as its own assertion. I also set
+  the delay to end before the second turn (tick 18, turns fall on 16, 20, 24).
+- **Measured (regional world, seed 1517, population 8, 40 ticks, 12-credit loans, a
+  tenth taken from 4 ticks late, dismissal after 2 withheld turns):**
+  - left to the simulation: 5 takings a turn from tick 16, all by the steward;
+  - refusing from tick 10: turns 16 and 20 withheld, dismissed at tick 20, the second
+    member takes from tick 24;
+  - delaying until tick 18: turn 16 withheld, the steward takes from tick 20;
+  - refusing with no other member: nothing is ever taken.
+- **Changed files:** `crates/fde-runtime/src/{lib,regime}.rs`,
+  `crates/fde-runtime/tests/regime_lending.rs`, the plan.
+- **Known gaps:** the stance covers the whole profile, not one debtor or one step; the
+  only consequence is dismissal (no pay withheld, no debt of the collector); a
+  dismissed collector keeps their membership; the court still prosecutes whoever's hand
+  did the act, so a successor inherits that risk; the successor is chosen by lowest
+  id, not by any trait.
+- **Verification:** `bash scripts/verify.sh` exit 0, 2981 passed, 0 failed, 17 ignored.

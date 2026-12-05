@@ -273,8 +273,12 @@ offence rule's court tries the robber. Restitution was added the same day: where
 declares it, the court's executor returns what a convicted robber holds above a
 protected balance to the account robbed (`World::restore_robbery`). A lender may declare a
 strain rule: while it holds less than a level, its recovery steps are reached earlier
-for debts already late. Not built: calling debts in before they are due, the lender
-itself in arrears, and a collector an outside hand can play.
+for debts already late. The collector of a private profile
+can be played from outside: the host command `collector_stance` makes them carry out,
+delay or refuse, and a profile may declare after how many withheld turns the lender
+dismisses them. Not built: calling debts in before they are due, the lender itself in
+arrears, pay withheld from a collector, the collector's own debt, and a stance per
+debtor or per step.
 
 ## Acceptance for the phase
 

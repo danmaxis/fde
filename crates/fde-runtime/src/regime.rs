@@ -135,6 +135,10 @@ pub struct RecoveryProfile {
     /// `private`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collector: Option<PersonId>,
+    /// Private profiles only: what the lender does about a collector who
+    /// withholds the steps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discipline: Option<Discipline>,
     /// Kin liability, private profiles only: what a garnish step does not
     /// get from the borrower it takes from the living members of the
     /// borrower's household, on the same share and protected balance.
@@ -215,6 +219,92 @@ impl RecoveryKind {
     }
 }
 
+/// After `dismiss_after_turns` recovery turns in which the collector
+/// withheld steps that were due, the lender dismisses them and the next
+/// living, free member of its organization takes the role.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Discipline {
+    pub dismiss_after_turns: u32,
+}
+
+/// What the collector of a private profile does with the steps that are due.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum CollectorStance {
+    CarryOut,
+    /// Nothing is carried out before `until`.
+    Delay {
+        until: Tick,
+    },
+    Refuse,
+}
+
+impl CollectorStance {
+    fn withholds(self, tick: Tick) -> bool {
+        match self {
+            CollectorStance::CarryOut => false,
+            CollectorStance::Delay { until } => tick < until,
+            CollectorStance::Refuse => true,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            CollectorStance::CarryOut => "carry_out",
+            CollectorStance::Delay { .. } => "delay",
+            CollectorStance::Refuse => "refuse",
+        }
+    }
+}
+
+/// Who holds a private profile's collector role now, and how.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CollectorState {
+    pub acting: PersonId,
+    pub stance: CollectorStance,
+    pub withheld_turns: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dismissed: Vec<PersonId>,
+}
+
+/// Per private profile id; absent while the declared collector carries out
+/// every step.
+pub type CollectorStates = BTreeMap<String, CollectorState>;
+
+/// The host command: the acting collector of a private profile takes a
+/// stance. Anybody else decides nothing.
+pub(super) fn set_stance(
+    states: &CollectorStates,
+    config: Option<&RegimeConfig>,
+    tick: Tick,
+    profile: &str,
+    collector: PersonId,
+    stance: CollectorStance,
+) -> Result<CollectorState, RuntimeError> {
+    let declared = config
+        .and_then(|config| config.recovery.iter().find(|entry| entry.id == profile))
+        .filter(|entry| entry.private)
+        .and_then(|entry| entry.collector)
+        .ok_or(RuntimeError::InvalidCommand)?;
+    let mut state = states.get(profile).cloned().unwrap_or(CollectorState {
+        acting: declared,
+        stance: CollectorStance::CarryOut,
+        withheld_turns: 0,
+        dismissed: vec![],
+    });
+    let sound = match stance {
+        CollectorStance::Delay { until } => until > tick,
+        _ => true,
+    };
+    if state.acting != collector || !sound {
+        return Err(RuntimeError::InvalidCommand);
+    }
+    state.stance = stance;
+    Ok(state)
+}
+
 impl RecoveryProfile {
     fn is_valid(&self, world: &World) -> bool {
         let organizations = &world.institutions().organizations;
@@ -225,6 +315,9 @@ impl RecoveryProfile {
             && self.jurisdiction.len() <= 64
             && self.private == self.collector.is_some()
             && (self.private || !self.kin)
+            && self.discipline.is_none_or(|discipline| {
+                self.private && (1..=1_000).contains(&discipline.dismiss_after_turns)
+            })
             && self
                 .collector
                 .is_none_or(|person| world.people().contains_key(&person))
@@ -1910,6 +2003,118 @@ fn recover(
         .get(&lender.account)
         .ok_or(RuntimeError::InvalidSnapshot)?
         .owner;
+    // Who holds the collector's role now, and whether they withhold.
+    let acting: RecoveryProfile;
+    let state = c.collectors.get(&profile.id).cloned();
+    let profile = match &state {
+        Some(state) if profile.private => {
+            acting = RecoveryProfile {
+                collector: Some(state.acting),
+                ..profile.clone()
+            };
+            &acting
+        }
+        _ => profile,
+    };
+    if let Some(mut state) = state.filter(|state| profile.private && state.stance.withholds(tick)) {
+        let first = profile
+            .steps
+            .first()
+            .map_or(u64::MAX, |step| step.after_ticks);
+        let due = open
+            .values()
+            .flatten()
+            .filter(|(id, due_at)| {
+                c.world
+                    .obligations()
+                    .iter()
+                    .find(|debt| debt.id == *id)
+                    .is_some_and(|debt| {
+                        let grace = debt.terms.arrears.map_or(0, |terms| terms.grace_ticks);
+                        let late = tick
+                            .get()
+                            .saturating_sub(due_at.get().saturating_add(grace));
+                        matches!(
+                            debt.status,
+                            ObligationStatus::Open | ObligationStatus::Defaulted
+                        ) && late > 0
+                            && first <= late
+                    })
+            })
+            .count();
+        if due == 0 {
+            return Ok(());
+        }
+        state.withheld_turns = state.withheld_turns.saturating_add(1);
+        let mut inputs = json!({
+            "lender": lender.id,
+            "private": true,
+            "profile": profile.id,
+            "withheld": {
+                "collector": state.acting,
+                "stance": state.stance.name(),
+                "debts": due,
+                "turns": state.withheld_turns,
+            },
+        });
+        if profile
+            .discipline
+            .is_some_and(|rule| state.withheld_turns >= rule.dismiss_after_turns)
+        {
+            let old = state.acting;
+            let people = c.world.people();
+            let successor = match lender_owner {
+                AccountOwner::Organization(id) => c
+                    .world
+                    .institutions()
+                    .organizations
+                    .get(&id)
+                    .and_then(|organization| {
+                        organization
+                            .members
+                            .iter()
+                            .filter(|row| row.left.is_none())
+                            .map(|row| row.person)
+                            .filter(|person| *person != old && !state.dismissed.contains(person))
+                            .filter(|person| {
+                                people.get(person).is_some_and(|p| {
+                                    p.life == LifeState::Alive
+                                        && !matches!(p.legal_status, LegalStatus::Detained { .. })
+                                })
+                            })
+                            .min()
+                    }),
+                AccountOwner::Person(_) => None,
+            };
+            // With nobody to take the role, the collector stays in it.
+            inputs["withheld"]["no_successor"] = json!(successor.is_none());
+            if let Some(successor) = successor {
+                inputs["dismissed"] = json!({"collector": old, "replaced_by": successor});
+                state.dismissed.push(old);
+                state.acting = successor;
+                state.stance = CollectorStance::CarryOut;
+                state.withheld_turns = 0;
+            }
+        }
+        c.collectors.insert(profile.id.clone(), state);
+        emit(
+            c,
+            EventSpec {
+                kind: "regime_recovery",
+                actor: None,
+                causes: vec![],
+                rule: REGIME_RULE,
+                inputs,
+                effects: vec![],
+                reason: ReasonCode::Applied,
+                message: format!(
+                    "The collector of profile {} withholds the steps due",
+                    profile.id
+                ),
+            },
+        )?;
+        return Ok(());
+    }
     // Short of cash, the lender counts a late debt as later than it is.
     let advance = match lender.strain {
         Some(strain)

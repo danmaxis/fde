@@ -66,12 +66,12 @@ pub use prices::{
     MAX_PRICE_MULTIPLIER, MAX_PRICE_PERIOD, Market, PRICES_VERSION, PriceConfig,
 };
 pub use regime::{
-    Employer, LeaderGate, LeaderTrait, Lender, MAX_REGIME_DUE_TICKS, MAX_REGIME_EMPLOYERS,
-    MAX_REGIME_LENDERS, MAX_REGIME_LOANS, MAX_REGIME_MEASURES, MAX_REGIME_PERIOD,
-    MAX_REGIME_POSITIONS, MAX_REGIME_RECOVERY_PROFILES, MAX_REGIME_RECOVERY_STEPS,
-    MAX_REGIME_REPAYMENTS, Measure, OffenceRule, OverLimit, REGIME_VERSION, RecoveryKind,
-    RecoveryProfile, RecoveryStep, RegimeConfig, Restitution, Strain, TaxRule, TaxSpending,
-    Vacancies, WorkBound,
+    CollectorStance, CollectorState, Discipline, Employer, LeaderGate, LeaderTrait, Lender,
+    MAX_REGIME_DUE_TICKS, MAX_REGIME_EMPLOYERS, MAX_REGIME_LENDERS, MAX_REGIME_LOANS,
+    MAX_REGIME_MEASURES, MAX_REGIME_PERIOD, MAX_REGIME_POSITIONS, MAX_REGIME_RECOVERY_PROFILES,
+    MAX_REGIME_RECOVERY_STEPS, MAX_REGIME_REPAYMENTS, Measure, OffenceRule, OverLimit,
+    REGIME_VERSION, RecoveryKind, RecoveryProfile, RecoveryStep, RegimeConfig, Restitution, Strain,
+    TaxRule, TaxSpending, Vacancies, WorkBound,
 };
 pub use scenario::{LaboratoryKind, LaboratoryOptions, LaboratorySpace, Scenario};
 pub use travel::{MAX_DESTINATION_COOLDOWN, TRAVEL_POLICY_VERSION, TravelPolicy, TravelWallet};
@@ -472,6 +472,13 @@ pub enum CommandPayload {
         resource: ResourceId,
         amount: Quantity,
     },
+    /// The acting collector of a private recovery profile carries out its
+    /// steps, delays them or refuses.
+    CollectorStance {
+        profile: String,
+        collector: PersonId,
+        stance: CollectorStance,
+    },
     /// A person takes up to `amount` from an account that is not theirs into
     /// one that is. Core records it as a robbery with a victim.
     Rob {
@@ -719,6 +726,10 @@ struct Canonical {
     /// Pipeline v2: per employer with a declared queue, the worker hired last.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     regime_queue: regime::RegimeQueue,
+    /// Who holds each private recovery profile's collector role, where a
+    /// stance was taken. Omitted when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    collectors: regime::CollectorStates,
     /// Pipeline v2: what retention has sealed out of `events`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sealed: Option<Sealed>,
@@ -865,6 +876,7 @@ impl Runtime {
                 regime: regime::RegimeState::new(),
                 regime_marks: regime::RegimeMarks::new(),
                 regime_queue: regime::RegimeQueue::new(),
+                collectors: regime::CollectorStates::new(),
                 sealed: None,
                 folded: None,
                 shipment_causes: BTreeMap::new(),
@@ -2479,6 +2491,7 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
     let mut planner_revision = c.planner_revision;
     let mut prices_revision = c.prices_revision;
     let mut regime_revision = c.regime_revision;
+    let mut collector = None;
     let mut journal = None;
     let mut price_journal = None;
     let mut dispatched = None;
@@ -2526,6 +2539,23 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
                 resource,
                 amount,
             } => serde_json::to_value(world.transfer_resource(*from, *to, *resource, *amount)?)?,
+            CommandPayload::CollectorStance {
+                profile,
+                collector: person,
+                stance,
+            } => {
+                let state = regime::set_stance(
+                    &c.collectors,
+                    config.regime.as_ref(),
+                    world.tick(),
+                    profile,
+                    *person,
+                    *stance,
+                )?;
+                let result = serde_json::to_value(&state)?;
+                collector = Some((profile.clone(), state));
+                result
+            }
             CommandPayload::Rob {
                 robber,
                 from,
@@ -2728,6 +2758,9 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
             c.planner_revision = planner_revision;
             c.prices_revision = prices_revision;
             c.regime_revision = regime_revision;
+            if let Some((profile, state)) = collector {
+                c.collectors.insert(profile, state);
+            }
             (
                 CommandStatus::Applied,
                 ReasonCode::Applied,

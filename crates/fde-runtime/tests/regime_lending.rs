@@ -7,15 +7,17 @@ use fde_core::{
     justice::{CaseStage, Finding, OrderAction},
     people::{ActionKind, LegalStatus, LifeState},
     world::{
-        ArrearsTerms, Household, InterestRule, ObligationCommand, ObligationKind, ObligationStatus,
+        ArrearsTerms, Household, InterestRule, JoinInput, ObligationCommand, ObligationKind,
+        ObligationStatus,
     },
 };
 use fde_runtime::{
-    CausalEvent, Command, CommandPayload, Employer, LaboratoryKind, LaboratoryOptions, Lender,
-    Measure, OffenceRule, OverLimit, RecoveryKind, RecoveryProfile, RecoveryStep, RegimeConfig,
-    Restitution, Runtime, RuntimeError, Scenario, Strain, Vacancies, WorkBound,
+    CausalEvent, CollectorStance, Command, CommandPayload, Discipline, Employer, LaboratoryKind,
+    LaboratoryOptions, Lender, Measure, OffenceRule, OverLimit, RecoveryKind, RecoveryProfile,
+    RecoveryStep, RegimeConfig, Restitution, Runtime, RuntimeError, Scenario, Strain, Vacancies,
+    WorkBound,
 };
-use fde_types::{PersonId, Quantity, ResourceId};
+use fde_types::{PersonId, Quantity, ResourceId, Tick};
 use serde_json::json;
 
 const CREDITS: ResourceId = ResourceId(1);
@@ -302,6 +304,7 @@ fn civil(f: &Fixture) -> RecoveryProfile {
         employers: vec![],
         private: false,
         collector: None,
+        discipline: None,
         kin: false,
         steps: vec![RecoveryStep {
             after_ticks: 4,
@@ -2657,4 +2660,155 @@ fn a_lender_short_of_cash_reaches_its_recovery_steps_earlier() {
     assert!(injuries(&unreactive).is_empty());
     let loaded = Runtime::load_json(&robbed.save_json().unwrap()).unwrap();
     assert_eq!(loaded.state_hash().unwrap(), robbed.state_hash().unwrap());
+}
+
+/// The collector as a role an outside hand can play: a host command sets
+/// whether the collector of a private profile carries out its steps, delays
+/// them or refuses. A refusal is on the record, and the lender dismisses a
+/// collector who withholds for too long.
+#[test]
+fn a_collector_may_delay_or_refuse_and_is_dismissed_for_it() {
+    let mut f = fixture();
+    let AccountOwner::Organization(market) = f.scenario.world.economy().accounts[&f.market].owner
+    else {
+        panic!("the market account belongs to an organization")
+    };
+    let mut shark = lender(&f, 1_000_000, 0);
+    shark.loan = q(12_000);
+    shark.recovery = Some("civil".into());
+    let mut profile = civil(&f);
+    profile.issuer = market;
+    profile.executor = market;
+    profile.private = true;
+    profile.collector = Some(steward(&f));
+    profile.discipline = Some(Discipline {
+        dismiss_after_turns: 2,
+    });
+    profile.steps[0].kind = RecoveryKind::Garnish {
+        share_ppm: 100_000,
+        protected: q(500),
+    };
+    let first = steward(&f);
+    // A second member of the lender's organization.
+    let second = *f
+        .scenario
+        .world
+        .people()
+        .iter()
+        .rfind(|(_, person)| person.relations.membership.is_none())
+        .expect("somebody with no organization")
+        .0;
+    let lone = f.scenario.clone();
+    let now = f.scenario.world.tick();
+    f.scenario
+        .world
+        .record_joining(JoinInput {
+            input_id: "join-market".into(),
+            subject: second,
+            organization: market,
+            observed_at: now,
+            source: "test".into(),
+            proof: "join-market".into(),
+        })
+        .unwrap();
+    let go = |collector: PersonId, stance: Option<CollectorStance>| -> Runtime {
+        let mut runtime = run_with(&f, vec![shark.clone()], vec![profile.clone()], 0).unwrap();
+        runtime.step_n(10).unwrap();
+        if let Some(stance) = stance {
+            let command = Command::new(
+                "stance",
+                &runtime,
+                CommandPayload::CollectorStance {
+                    profile: "civil".into(),
+                    collector,
+                    stance,
+                },
+            );
+            runtime.enqueue(command).unwrap();
+        }
+        runtime.step_n(30).unwrap();
+        runtime
+    };
+    let hands = |runtime: &Runtime| -> Vec<(u64, PersonId)> {
+        runtime
+            .world()
+            .offences()
+            .iter()
+            .map(|offence| (offence.tick.get(), offence.hand))
+            .collect()
+    };
+    let noted = |runtime: &Runtime, key: &str| -> Vec<(u64, serde_json::Value)> {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_recovery" && !event.inputs[key].is_null())
+            .map(|event| (event.tick.get(), event.inputs[key].clone()))
+            .collect()
+    };
+    let obedient = go(first, None);
+    let refusing = go(first, Some(CollectorStance::Refuse));
+    let delaying = go(
+        first,
+        Some(CollectorStance::Delay {
+            until: Tick::new(18),
+        }),
+    );
+    let impostor = go(PersonId(8), Some(CollectorStance::Refuse));
+    // Left to the simulation, the declared collector carries out every step.
+    let start = hands(&obedient)[0].0;
+    assert!(hands(&obedient).iter().all(|(_, hand)| *hand == first));
+    assert!(noted(&obedient, "withheld").is_empty());
+    // Somebody who is not the collector decides nothing.
+    assert_eq!(hands(&impostor), hands(&obedient));
+    // Refusing: nothing is taken while they hold the role; after two turns
+    // withheld the lender dismisses them and another member takes over.
+    let withheld = noted(&refusing, "withheld");
+    assert_eq!(withheld.len(), 2);
+    assert_eq!(withheld[0].0, start);
+    assert_eq!(withheld[0].1["collector"], json!(first));
+    assert_eq!(withheld[0].1["stance"], "refuse");
+    let dismissed = noted(&refusing, "dismissed");
+    assert_eq!(dismissed.len(), 1);
+    assert_eq!(dismissed[0].0, withheld[1].0);
+    assert_eq!(dismissed[0].1["collector"], json!(first));
+    let successor = dismissed[0].1["replaced_by"].as_u64().unwrap();
+    assert_eq!(successor, second.0);
+    assert!(!hands(&refusing).is_empty());
+    assert!(
+        hands(&refusing)
+            .iter()
+            .all(|(tick, hand)| *tick > dismissed[0].0 && hand.0 == successor)
+    );
+    // Delaying: one turn withheld, then the same collector carries on.
+    assert_eq!(noted(&delaying, "withheld").len(), 1);
+    assert!(noted(&delaying, "dismissed").is_empty());
+    assert!(
+        hands(&delaying)
+            .iter()
+            .all(|(tick, hand)| *tick >= 18 && *hand == first)
+    );
+    assert!(!hands(&delaying).is_empty());
+    let loaded = Runtime::load_json(&refusing.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), refusing.state_hash().unwrap());
+    // With nobody else in the organization the refusing collector cannot be
+    // replaced: nothing is ever taken, and the record says so.
+    f.scenario = lone;
+    let mut alone = run_with(&f, vec![shark.clone()], vec![profile.clone()], 10).unwrap();
+    let command = Command::new(
+        "stance",
+        &alone,
+        CommandPayload::CollectorStance {
+            profile: "civil".into(),
+            collector: first,
+            stance: CollectorStance::Refuse,
+        },
+    );
+    alone.enqueue(command).unwrap();
+    alone.step_n(30).unwrap();
+    assert!(alone.world().offences().is_empty());
+    assert!(noted(&alone, "dismissed").is_empty());
+    let withheld = noted(&alone, "withheld");
+    assert!(withheld.len() > 2);
+    assert_eq!(withheld[0].1["no_successor"], json!(null));
+    assert_eq!(withheld[1].1["no_successor"], json!(true));
 }
