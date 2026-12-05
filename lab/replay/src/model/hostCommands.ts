@@ -148,9 +148,38 @@ export interface SetRegimePayload {
 export type ConfigurationRevisionPayload =
   | SetTravelPolicyPayload | SetPlannerPayload | SetPricesPayload | SetRegimePayload
 
+/** A named person takes up to `amount` (scaled) from an account that is not theirs into one that is. */
+export interface RobPayload {
+  readonly kind: 'rob'
+  readonly robber: number
+  readonly from: number
+  readonly to: number
+  readonly resource: number
+  readonly amount: number
+}
+export const COLLECTOR_STANCES = ['carry_out', 'delay', 'refuse'] as const
+export type CollectorStanceName = typeof COLLECTOR_STANCES[number]
+export type CollectorStanceInput = 'carry_out' | 'refuse' | { readonly delay: { readonly until: number } }
+/** The person holding a private recovery profile's collector role carries out, delays or refuses its steps. */
+export interface CollectorStancePayload {
+  readonly kind: 'collector_stance'
+  readonly profile: string
+  readonly collector: number
+  readonly stance: CollectorStanceInput
+}
+
 export type HostPayload =
   | InjectPayload | StatusPayload | JusticePayload | RoutePayload | StartTravelPayload | ContractPayload
+  | RobPayload | CollectorStancePayload
   | ConfigurationRevisionPayload
+
+export function robPayload(fields: { robber: number; from: number; to: number; resource: number; amount: number }): RobPayload {
+  return { kind: 'rob', robber: fields.robber, from: fields.from, to: fields.to, resource: fields.resource, amount: fields.amount }
+}
+export function collectorStancePayload(fields: { profile: string; collector: number; stance: CollectorStanceName; until?: number }): CollectorStancePayload {
+  const stance: CollectorStanceInput = fields.stance === 'delay' ? { delay: { until: fields.until ?? 0 } } : fields.stance
+  return { kind: 'collector_stance', profile: fields.profile, collector: fields.collector, stance }
+}
 
 export function injectPayload(fields: { account: number; resource: number; amount: number; cause: string }): InjectPayload {
   return { kind: 'inject', account: fields.account, resource: fields.resource, amount: fields.amount, cause: fields.cause }
@@ -365,6 +394,20 @@ export function validateHostPayload(payload: unknown): asserts payload is HostPa
   } else if (payload.kind === 'start_travel') {
     if (!boundedInteger(payload.actor, 0, Number.MAX_SAFE_INTEGER) || typeof payload.route_id !== 'string' || !payload.route_id.trim())
       throw new Error('Travel requires a nonnegative actor ID and route ID')
+  } else if (payload.kind === 'rob') {
+    const ids = [payload.robber, payload.from, payload.to, payload.resource]
+    if (!ids.every((id) => boundedInteger(id, 0, Number.MAX_SAFE_INTEGER)))
+      throw new Error('Robbery needs nonnegative integer robber, account and resource IDs')
+    if (payload.from === payload.to) throw new Error('Robbery needs two different accounts')
+    if (!boundedInteger(payload.amount, 1, Number.MAX_SAFE_INTEGER)) throw new Error('Robbery amount must be a positive scaled integer')
+  } else if (payload.kind === 'collector_stance') {
+    if (typeof payload.profile !== 'string' || !payload.profile.trim() || !boundedInteger(payload.collector, 0, Number.MAX_SAFE_INTEGER))
+      throw new Error('Collector stance needs a recovery profile ID and a nonnegative collector ID')
+    const stance = payload.stance
+    const delay = isRecord(stance) && isRecord(stance.delay) && Object.keys(stance).length === 1 &&
+      Object.keys(stance.delay).length === 1 && boundedInteger(stance.delay.until, 1, Number.MAX_SAFE_INTEGER)
+    if (stance !== 'carry_out' && stance !== 'refuse' && !delay)
+      throw new Error('Collector stance must be carry_out, refuse or a delay until a tick')
   } else if (payload.kind === 'contract') {
     if (!isRecord(payload.input)) throw new Error('Contract input must be a JSON object')
     const parsed = parseContractInput(JSON.stringify(payload.input))
@@ -373,7 +416,7 @@ export function validateHostPayload(payload: unknown): asserts payload is HostPa
     const problem = configurationRevisionError(payload.kind, payload)
     if (problem !== null) throw new Error(problem)
   } else {
-    throw new Error('Host command kind must be inject, status, justice, route, start_travel, a supported contract or a configuration revision')
+    throw new Error('Host command kind must be inject, status, justice, route, start_travel, rob, collector_stance, a supported contract or a configuration revision')
   }
 }
 
@@ -404,6 +447,12 @@ export function summarizeHostPayload(payload: HostPayload): string {
   if (payload.kind === 'status') return `${payload.observation.change} person ${payload.observation.subject} at tick ${payload.observation.observed_at}`
   if (payload.kind === 'route') return `route observation ${payload.observation.route_id} ${payload.observation.from}→${payload.observation.to} (${payload.observation.status})`
   if (payload.kind === 'start_travel') return `start travel person ${payload.actor} on route ${payload.route_id}`
+  if (payload.kind === 'rob')
+    return `robbery by person ${payload.robber}: up to ${payload.amount} scaled of resource ${payload.resource} from account ${payload.from} into account ${payload.to}`
+  if (payload.kind === 'collector_stance') {
+    const stance = typeof payload.stance === 'string' ? payload.stance.replace('_', ' ') : `delay until tick ${payload.stance.delay.until}`
+    return `collector ${payload.collector} of profile ${payload.profile}: ${stance}`
+  }
   if (payload.kind === 'contract') {
     const command = payload.input.command
     if (command.kind === 'create_remote')

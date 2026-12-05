@@ -2706,3 +2706,33 @@ and `crates/fde-server`. Not yet reviewed or merged.
   host asks for a household size, so the shark's kin liability does nothing by
   default; the two kinds were measured at population 8 only.
 - **Verification:** `bash scripts/verify.sh` exit 0, 2982 passed, 0 failed, 17 ignored; `vitest` hostCommands 33 passed.
+
+## Arrears — robbery and collector stance from the server and the replay (2026-12-04)
+
+- **Plan:** arrears plan, slice A9 exposure: the two outside-hand commands were
+  reachable only inside the runtime.
+- **RED (server):** `cargo test -p fde-server --test host_controls a_robbery_and`
+  failed: `400 INVALID_CONTROL` for `{"kind":"rob",...}` (first run failed earlier on
+  my own test, which looked up the account owner in the wrong JSON shape).
+- **GREEN (server):** 24 passed (1 new). `rob` and `collector_stance` are admitted
+  host commands; a stance from somebody who does not hold the role is accepted by the
+  server and rejected by the runtime with an audit event.
+- **Replay model:** I wrote the payload types, builders, validation and summaries
+  before their tests, so those 3 new tests were never seen failing. They pass (36 in
+  `hostCommands.test.ts`).
+- **RED (replay component):** `HostControls.test.ts` failed: the markup did not
+  contain "Robbery".
+- **GREEN (replay component):** two control groups, "Robbery" and "Collector of a
+  private recovery profile", each a plain request form whose outcome is read back
+  from the recorded events like every other host command.
+- **A test I changed:** "disables every submit control while controls are
+  unavailable" counted 9 disabled buttons; the form now has 13 and all 13 are
+  disabled, so the count is 13.
+- **Changed files:** `crates/fde-server/src/{lib,main}.rs`,
+  `crates/fde-server/tests/host_controls.rs`,
+  `lab/replay/src/model/hostCommands{,.test}.ts`,
+  `lab/replay/src/components/HostControls{,.test}.vue/.ts`.
+- **Known gaps:** the forms take raw IDs (no pickers for accounts, profiles or the
+  acting collector); there is still no panel showing debts, offences, robberies,
+  restitution or who holds the collector's role; not checked in a browser.
+- **Verification:** `bash scripts/verify.sh` exit 0, 2983 passed, 0 failed, 17 ignored; replay `vitest run` 891 passed, 2 skipped; `vue-tsc --noEmit` exit 0.

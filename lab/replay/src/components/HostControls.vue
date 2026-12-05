@@ -2,9 +2,9 @@
 import { computed, ref } from 'vue'
 
 import {
-  contractPayload, hostCommandStateLabel as stateLabel, injectPayload, justicePayload, parseContractInput,
-  parseJusticeInput, parseRouteObservation, routePayload, startTravelPayload, statusPayload,
-  type HostCommandView, type HostPayload, type StatusChange,
+  collectorStancePayload, contractPayload, hostCommandStateLabel as stateLabel, injectPayload, justicePayload, parseContractInput,
+  parseJusticeInput, parseRouteObservation, robPayload, routePayload, startTravelPayload, statusPayload,
+  type CollectorStanceName, type HostCommandView, type HostPayload, type StatusChange,
 } from '../model/hostCommands'
 import { parseWholeUnits } from '../model/quantity'
 
@@ -34,6 +34,14 @@ const travelActor = ref('')
 const travelRouteId = ref('')
 const contract = ref('')
 const observedRouteId = ref<string | null>(null)
+const robber = ref('')
+const robFrom = ref('')
+const robTo = ref('')
+const robResource = ref('1')
+const robAmount = ref('')
+const stanceProfile = ref('')
+const stanceCollector = ref('')
+const stanceUntil = ref('')
 const localError = ref<string | null>(null)
 
 const integer = (value: string) => /^\d+$/.test(value) ? Number(value) : NaN
@@ -85,6 +93,27 @@ function startTravel(): void {
   if (!Number.isSafeInteger(actor)) { localError.value = 'Travel actor must be a nonnegative integer person ID'; return }
   if (travelRouteId.value.trim().length === 0) { localError.value = 'Travel needs an observed route ID'; return }
   emit('submit', startTravelPayload({ actor, routeId: travelRouteId.value.trim() }))
+}
+
+const robAmountScaled = computed(() => parseWholeUnits(robAmount.value.trim(), props.quantityScale))
+const robValid = computed(() => [robber, robFrom, robTo, robResource].every((field) => Number.isSafeInteger(integer(field.value))) &&
+  robFrom.value !== robTo.value && robAmountScaled.value !== null && robAmountScaled.value > 0)
+const stanceValid = computed(() => stanceProfile.value.trim().length > 0 && Number.isSafeInteger(integer(stanceCollector.value)))
+const delayValid = computed(() => stanceValid.value && integer(stanceUntil.value) > props.tick + 1)
+
+function rob(): void {
+  localError.value = null
+  if (!robValid.value || robAmountScaled.value === null) return
+  emit('submit', robPayload({ robber: integer(robber.value), from: integer(robFrom.value), to: integer(robTo.value),
+    resource: integer(robResource.value), amount: robAmountScaled.value }))
+}
+
+function stance(name: CollectorStanceName): void {
+  localError.value = null
+  if (!stanceValid.value) { localError.value = 'Give the recovery profile ID and the collector ID'; return }
+  if (name === 'delay' && !delayValid.value) { localError.value = `A delay must end after the apply tick (tick ${props.tick + 1})`; return }
+  emit('submit', collectorStancePayload({ profile: stanceProfile.value.trim(), collector: integer(stanceCollector.value),
+    stance: name, until: name === 'delay' ? integer(stanceUntil.value) : undefined }))
 }
 
 function submitContract(): void {
@@ -172,6 +201,35 @@ function submitContract(): void {
           placeholder='{"input_id":"…","observed_at":0,"source":"host","proof":"…","command":{"kind":"create_remote"}}' />
       </label>
       <button :disabled="!canControl || contract.trim() === ''" @click="submitContract">Queue remote contract input</button>
+    </fieldset>
+
+    <fieldset>
+      <legend>Robbery</legend>
+      <p class="host__hint">
+        A living, free person at the place takes up to the amount from an account that is not theirs into one
+        that is. The runtime records it with its victim; whether a court tries the robber and orders the money
+        returned depends on the scenario's rules.
+      </p>
+      <label>Robber (person ID) <input v-model="robber" type="text" inputmode="numeric" :disabled="!canControl"></label>
+      <label>Account robbed (ID) <input v-model="robFrom" type="text" inputmode="numeric" :disabled="!canControl"></label>
+      <label>Robber's account (ID) <input v-model="robTo" type="text" inputmode="numeric" :disabled="!canControl"></label>
+      <label>Robbery resource <input v-model="robResource" type="text" inputmode="numeric" :disabled="!canControl"></label>
+      <label>Robbery amount, at most <input v-model="robAmount" type="text" inputmode="decimal" :disabled="!canControl"></label>
+      <button :disabled="!canControl || !robValid" @click="rob">Queue robbery</button>
+    </fieldset>
+
+    <fieldset>
+      <legend>Collector of a private recovery profile</legend>
+      <p class="host__hint">
+        Only the person who holds the collector's role decides. Carrying out, delaying or refusing is recorded;
+        a lender whose profile declares it dismisses a collector who withholds for too long.
+      </p>
+      <label>Recovery profile ID <input v-model="stanceProfile" type="text" :disabled="!canControl"></label>
+      <label>Collector (person ID) <input v-model="stanceCollector" type="text" inputmode="numeric" :disabled="!canControl"></label>
+      <label>Delay until tick <input v-model="stanceUntil" type="text" inputmode="numeric" :disabled="!canControl"></label>
+      <button :disabled="!canControl || !stanceValid" @click="stance('carry_out')">Queue carry out</button>
+      <button :disabled="!canControl || !delayValid" @click="stance('delay')">Queue delay</button>
+      <button :disabled="!canControl || !stanceValid" @click="stance('refuse')">Queue refusal</button>
     </fieldset>
 
     <h3>Accepted commands</h3>

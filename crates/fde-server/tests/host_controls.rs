@@ -1496,3 +1496,56 @@ async fn a_regime_revision_applies_over_http() {
     client.step(1).await;
     assert_eq!(client.events("command_rejected").len(), 1);
 }
+
+/// The two outside-hand commands of the lending worlds are host commands: a
+/// robbery, and the collector's stance.
+#[tokio::test]
+async fn a_robbery_and_a_collector_stance_apply_over_http() {
+    let mut client = Client::spatial_fde15(8).await;
+    client
+        .post(
+            "reset",
+            "shark",
+            json!({"seed": 1517, "population": 8, "kind": "daily_life_lending_shark"}),
+        )
+        .await;
+    assert_eq!(
+        client.snapshot["scenario"]["id"],
+        "laboratory-daily-life-lending-shark"
+    );
+    let lender =
+        client.snapshot["scenario"]["configuration"]["regime"]["config"]["lenders"][0]["account"]
+            .as_u64()
+            .unwrap();
+    let accounts = client.snapshot["world"]["economy"]["accounts"]
+        .as_object()
+        .unwrap()
+        .clone();
+    let place = accounts[&lender.to_string()]["location"].clone();
+    let wallet = accounts
+        .values()
+        .find(|account| {
+            account["owner"] == json!({"kind": "person", "id": 8}) && account["location"] == place
+        })
+        .expect("resident 8 has an account at the market")["id"]
+        .as_u64()
+        .unwrap();
+    let rob = json!({"payload":{"kind":"rob","robber":8,"from":lender,"to":wallet,
+        "resource":1,"amount":1000}});
+    client.post("command", "rob-the-shark", rob).await;
+    let stance = json!({"payload":{"kind":"collector_stance","profile":"shark",
+        "collector":3,"stance":"refuse"}});
+    client.post("command", "steward-refuses", stance).await;
+    client.step(1).await;
+    assert_eq!(client.events("command_applied").len(), 2);
+    let robbery = &client.snapshot["world"]["robbery_journal"]["receipts"][0];
+    assert_eq!(robbery["input"]["robber"], 8);
+    assert_eq!(robbery["taken"], 1000);
+    // Somebody who does not hold the role is refused by the runtime, audited.
+    let impostor = json!({"payload":{"kind":"collector_stance","profile":"shark",
+        "collector":8,"stance":{"delay":{"until":40}}}});
+    client.post("command", "impostor", impostor).await;
+    client.step(1).await;
+    assert_eq!(client.events("command_rejected").len(), 1);
+    assert_eq!(client.events("command_applied").len(), 2);
+}

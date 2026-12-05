@@ -810,7 +810,8 @@ fn without_nulls(value: &Value) -> Value {
 
 /// The small, explicit subset of runtime commands the laboratory host may issue
 /// over HTTP: resupply, status/justice, host route and planner-lane
-/// observations, trip starts, and remote supply contract creation/dispatch.
+/// observations, trip starts, remote supply contract creation/dispatch, a
+/// robbery by a named person and the stance of a private profile's collector.
 /// Audited travel-policy and planner revisions are admitted; the runtime checks
 /// the revision and the configuration when it applies them. Needs revisions use
 /// the tuning route. Geometry and authority are
@@ -830,6 +831,8 @@ fn host_payload(value: &Value) -> Option<CommandPayload> {
         "set_regime",
         "start_travel",
         "contract",
+        "rob",
+        "collector_stance",
     ]
     .contains(&kind)
     {
@@ -846,7 +849,9 @@ fn host_payload(value: &Value) -> Option<CommandPayload> {
         | CommandPayload::SetPlanner { .. }
         | CommandPayload::SetPrices { .. }
         | CommandPayload::SetRegime { .. }
-        | CommandPayload::StartTravel { .. } => true,
+        | CommandPayload::StartTravel { .. }
+        | CommandPayload::Rob { .. }
+        | CommandPayload::CollectorStance { .. } => true,
         CommandPayload::Contract { input } => serde_json::to_value(&input.command)
             .ok()
             .and_then(|command| {

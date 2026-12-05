@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   LAB_KINDS, contractPayload, injectPayload, isLabKind, isConfigurationCommandKind, justicePayload,
   parseContractInput, parseJusticeInput, parseRouteObservation, resolveHostCommands, routePayload,
+  collectorStancePayload, robPayload,
   startTravelPayload, statusPayload, summarizeHostPayload, validateHostPayload,
 } from './hostCommands'
 import { LiveClient } from './liveClient'
@@ -311,6 +312,8 @@ describe('audited configuration revisions', () => {
     expect(isLabKind('daily_life_regional_resolute')).toBe(true)
     expect(isLabKind('daily_life_circulation_flexible')).toBe(true)
     expect(isLabKind('daily_life_circulation_resolute')).toBe(true)
+    expect(isLabKind('daily_life_lending_bank')).toBe(true)
+    expect(isLabKind('daily_life_lending_shark')).toBe(true)
   })
 
   it('recognizes only the four configuration commands for the configuration view', () => {
@@ -355,5 +358,39 @@ describe('audited configuration revisions', () => {
     expect(postBody(fetcher)).toBe(`{${envelope('r1')},"payload":{"kind":"set_planner","revision":2,"config":{"version":1,"period_ticks":8}}}`)
     expect(client.commands[0]).toMatchObject({ kind: 'set_planner', summary: 'planner revision 2' })
     client.dispose()
+  })
+})
+
+describe('outside-hand commands of the lending worlds', () => {
+  const rob = robPayload({ robber: 8, from: 2, to: 14, resource: 1, amount: 250_000 })
+
+  it('builds the wire form the server admits', () => {
+    expect(rob).toEqual({ kind: 'rob', robber: 8, from: 2, to: 14, resource: 1, amount: 250_000 })
+    expect(collectorStancePayload({ profile: 'shark', collector: 3, stance: 'refuse' }))
+      .toEqual({ kind: 'collector_stance', profile: 'shark', collector: 3, stance: 'refuse' })
+    expect(collectorStancePayload({ profile: 'shark', collector: 3, stance: 'carry_out' }).stance).toBe('carry_out')
+    expect(collectorStancePayload({ profile: 'shark', collector: 3, stance: 'delay', until: 40 }).stance)
+      .toEqual({ delay: { until: 40 } })
+  })
+
+  it('accepts well-formed requests and refuses malformed ones before sending', () => {
+    expect(() => validateHostPayload(rob)).not.toThrow()
+    expect(() => validateHostPayload(collectorStancePayload({ profile: 'shark', collector: 3, stance: 'delay', until: 40 }))).not.toThrow()
+    for (const payload of [
+      { ...rob, amount: 0 }, { ...rob, amount: 1.5 }, { ...rob, robber: -1 }, { ...rob, to: 2 },
+      { kind: 'collector_stance', profile: ' ', collector: 3, stance: 'refuse' },
+      { kind: 'collector_stance', profile: 'shark', collector: 3, stance: 'ignore' },
+      { kind: 'collector_stance', profile: 'shark', collector: 3, stance: { delay: { until: 0 } } },
+      { kind: 'collector_stance', profile: 'shark', collector: 3, stance: { delay: { until: 9 }, refuse: {} } },
+    ]) expect(() => validateHostPayload(payload)).toThrow()
+  })
+
+  it('summarizes the request without predicting the outcome', () => {
+    expect(summarizeHostPayload(rob))
+      .toBe('robbery by person 8: up to 250000 scaled of resource 1 from account 2 into account 14')
+    expect(summarizeHostPayload(collectorStancePayload({ profile: 'shark', collector: 3, stance: 'carry_out' })))
+      .toBe('collector 3 of profile shark: carry out')
+    expect(summarizeHostPayload(collectorStancePayload({ profile: 'shark', collector: 3, stance: 'delay', until: 40 })))
+      .toBe('collector 3 of profile shark: delay until tick 40')
   })
 })
