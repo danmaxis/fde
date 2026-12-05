@@ -3062,4 +3062,4 @@ and `crates/fde-server`. Not yet reviewed or merged.
   appear in the ignored population-30 acceptance test.
 - **Known gaps:** a lone holder's forced path is not tested in the regime (core
   only); a police that refuses; leaving in the regime; host commands for these.
-- **Verification:** `bash scripts/verify.sh` exit 0, ; ignored acceptance `at_population_30_hostages_of_the_loan_shark_work_the_debt_off` 1 passed (217 s); replay `vitest run` 906 passed, 2 skipped; `vue-tsc --noEmit` exit 0.
+- **Verification:** `bash scripts/verify.sh` exit 0, 3020 passed, 0 failed, 18 ignored; ignored acceptance `at_population_30_hostages_of_the_loan_shark_work_the_debt_off` 1 passed (217 s); replay `vitest run` 906 passed, 2 skipped; `vue-tsc --noEmit` exit 0.
