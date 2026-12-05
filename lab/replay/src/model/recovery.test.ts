@@ -1,0 +1,111 @@
+import { describe, expect, it } from 'vitest'
+
+import { readRecovery } from './recovery'
+
+const person = (id: number) => ({ kind: 'person', id })
+const organization = (id: number) => ({ kind: 'organization', id })
+
+const world = {
+  tick: 40,
+  obligation_journal: {
+    obligations: [
+      { id: 1, terms: { kind: 'loan', debtor: 6, creditor: 2, resource: 1, principal: 12000, due_at: 12,
+        interest: { rate_ppm: 500000, period_ticks: 4 }, arrears: { compound: true }, cause: 'loan from market-loans' },
+        debtor_owner: person(5), creditor_owner: organization(2), created_at: 4, status: 'open',
+        principal_outstanding: 12000, interest_outstanding: 9000, periods_accrued: 7 },
+      { id: 2, terms: { kind: 'wage', debtor: 2, creditor: 9, resource: 1, principal: 500, due_at: 60 },
+        debtor_owner: organization(2), creditor_owner: person(7), created_at: 30, status: 'open',
+        principal_outstanding: 500, interest_outstanding: 0 },
+      { id: 3, terms: { kind: 'loan', debtor: 8, creditor: 2, resource: 1, principal: 12000, due_at: 12 },
+        debtor_owner: person(6), creditor_owner: organization(2), created_at: 4, status: 'settled',
+        principal_outstanding: 0, interest_outstanding: 0 },
+    ],
+    offences: [
+      { sequence: 1, receipt: 6, tick: 16, offender: organization(2), hand: 3, victim: person(5), obligation: 1, resource: 1, taken: 1900 },
+      { sequence: 2, receipt: 9, tick: 20, offender: organization(2), hand: 3, victim: person(5), obligation: 1, resource: 1, taken: 0,
+        injury: { severity: 40, heals_at: 26 } },
+      { sequence: 3, receipt: 12, tick: 32, offender: organization(2), hand: 3, victim: person(5), obligation: 1, resource: 1, taken: 0,
+        bound_to: 2 },
+    ],
+  },
+  robbery_journal: {
+    receipts: [
+      { sequence: 1, tick: 19, victim: organization(2), taken: 250000, ledger_id: 90,
+        input: { input_id: 'command:rob', observed_at: 19, source: 'host', proof: 'rob', robber: 8, from: 2, to: 14, resource: 1, amount: 1000000 } },
+    ],
+    restitutions: [
+      { sequence: 1, tick: 24, returned: 200000, ledger_id: 99, authority_sequence: 0,
+        input: { input_id: 'r1', observed_at: 24, source: 'regime', proof: 'r1', robbery: 1, executor: 3, order: 4, from: 14, amount: 250000, protected: 500 } },
+    ],
+  },
+}
+
+const events = [
+  { id: 7, tick: 16, kind: 'regime_recovery', inputs: { lender: 'market-loans', profile: 'shark', private: true,
+    withheld: { collector: 3, stance: 'refuse', debts: 5, turns: 1 } } },
+  { id: 9, tick: 20, kind: 'regime_recovery', inputs: { lender: 'market-loans', profile: 'shark', private: true,
+    withheld: { collector: 3, stance: 'refuse', debts: 5, turns: 2, no_successor: false },
+    dismissed: { collector: 3, replaced_by: 8 } } },
+  { id: 11, tick: 24, kind: 'regime_recovery', inputs: { lender: 'market-loans', profile: 'shark', private: true, advance_ticks: 4,
+    garnished: [], injured: [], bonded: [] } },
+  { id: 12, tick: 24, kind: 'command_applied', inputs: {} },
+]
+
+describe('readRecovery', () => {
+  const view = readRecovery(world, events)
+
+  it('lists every debt with what is owed and how late an open one is', () => {
+    expect(view.recorded).toBe(true)
+    expect(view.debts.map((debt) => [debt.id, debt.kind, debt.status, debt.lateTicks])).toEqual([
+      [1, 'loan', 'open', 28], [2, 'wage', 'open', 0], [3, 'loan', 'settled', null],
+    ])
+    expect(view.debts[0]).toMatchObject({
+      debtor: { kind: 'person', id: 5 }, creditor: { kind: 'organization', id: 2 }, resource: 1,
+      principal: 12000, owedPrincipal: 12000, owedInterest: 9000, dueAt: 12, compound: true, ratePpm: 500000,
+    })
+    expect(view.debts[1]).toMatchObject({ compound: false, ratePpm: null })
+  })
+
+  it('names each act without legal authority by what it was', () => {
+    expect(view.offences.map((offence) => [offence.sequence, offence.act, offence.tick, offence.hand])).toEqual([
+      [1, 'taking', 16, 3], [2, 'injury', 20, 3], [3, 'bondage', 32, 3],
+    ])
+    expect(view.offences[0]?.taken).toBe(1900)
+    expect(view.offences[1]?.healsAt).toBe(26)
+    expect(view.offences[2]?.boundTo).toBe(2)
+  })
+
+  it('shows each robbery with what was returned and what is outstanding', () => {
+    expect(view.robberies).toEqual([
+      { sequence: 1, tick: 19, robber: 8, victim: { kind: 'organization', id: 2 }, from: 2, to: 14, resource: 1,
+        taken: 250000, returned: 200000, outstanding: 50000 },
+    ])
+  })
+
+  it('reads the collector record and lender strain from the recovery events', () => {
+    expect(view.collector).toEqual([
+      { eventId: 7, tick: 16, profile: 'shark', collector: 3, stance: 'refuse', debts: 5, turns: 1, replacedBy: null, noSuccessor: false },
+      { eventId: 9, tick: 20, profile: 'shark', collector: 3, stance: 'refuse', debts: 5, turns: 2, replacedBy: 8, noSuccessor: false },
+    ])
+    expect(view.strain).toEqual([{ eventId: 11, tick: 24, lender: 'market-loans', advanceTicks: 4 }])
+  })
+
+  it('keeps "not recorded" apart from "recorded, none"', () => {
+    const absent = readRecovery({ tick: 3 }, [])
+    expect(absent.recorded).toBe(false)
+    expect(absent.debts).toEqual([])
+    const empty = readRecovery({ tick: 3, obligation_journal: { obligations: [], offences: [] } }, [])
+    expect(empty.recorded).toBe(true)
+    expect(readRecovery(null, null as never).recorded).toBe(false)
+  })
+
+  it('skips malformed rows instead of inventing values', () => {
+    const odd = readRecovery({ tick: 5, obligation_journal: { obligations: [{ id: 'x' }, 7, null], offences: [{ sequence: 1 }] },
+      robbery_journal: { receipts: [{ sequence: 1 }] } }, [{ kind: 'regime_recovery', inputs: { withheld: 3 } }])
+    expect(odd.debts).toEqual([])
+    expect(odd.offences).toEqual([])
+    expect(odd.robberies).toEqual([])
+    expect(odd.collector).toEqual([])
+    expect(odd.skipped).toBe(5)
+  })
+})

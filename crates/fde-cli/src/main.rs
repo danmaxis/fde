@@ -35,7 +35,8 @@ Options:
   --laboratory-kind <KIND>  standard|fuel_shortage|fde15|daily_life|daily_life_planner|
                             daily_life_regional|daily_life_regional_flexible|
                             daily_life_regional_resolute|daily_life_circulation_flexible|
-                            daily_life_circulation_resolute
+                            daily_life_circulation_resolute|daily_life_lending_bank|
+                            daily_life_lending_shark
                             (run only; default standard; supports --spatial; the
                             daily-life kinds imply it)
   --max-people <N>          Optional host population ceiling; no default ceiling

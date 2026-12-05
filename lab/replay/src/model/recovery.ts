@@ -1,0 +1,219 @@
+/**
+ * Read-only projection of debts and their recovery over a recorded snapshot.
+ *
+ * Debts, acts without legal authority (takings, injuries, bondage), robberies
+ * and what was returned come from the serialized `World`; the collector's
+ * withheld turns and a lender's strain come from the recorded
+ * `regime_recovery` events. Nothing is decided here: a world without the
+ * journal is "not recorded", which is distinct from a recorded empty list, and
+ * a row that cannot be read is counted as skipped, never filled in.
+ */
+
+export interface Party { readonly kind: 'person' | 'organization'; readonly id: number }
+
+export interface DebtView {
+  readonly id: number
+  readonly kind: string
+  readonly status: string
+  readonly debtor: Party
+  readonly creditor: Party
+  readonly resource: number
+  readonly principal: number
+  readonly owedPrincipal: number
+  readonly owedInterest: number
+  readonly createdAt: number | null
+  readonly dueAt: number
+  /** Ticks past the due tick for an open debt; null once it is closed. */
+  readonly lateTicks: number | null
+  readonly ratePpm: number | null
+  readonly compound: boolean
+}
+
+export type OffenceAct = 'taking' | 'injury' | 'bondage'
+export interface OffenceView {
+  readonly sequence: number
+  readonly tick: number
+  readonly act: OffenceAct
+  readonly hand: number
+  readonly offender: Party
+  readonly victim: Party | null
+  readonly obligation: number | null
+  readonly resource: number | null
+  readonly taken: number
+  readonly healsAt: number | null
+  readonly boundTo: number | null
+}
+
+export interface RobberyView {
+  readonly sequence: number
+  readonly tick: number
+  readonly robber: number
+  readonly victim: Party
+  readonly from: number
+  readonly to: number
+  readonly resource: number
+  readonly taken: number
+  readonly returned: number
+  readonly outstanding: number
+}
+
+export interface CollectorTurnView {
+  readonly eventId: number | null
+  readonly tick: number
+  readonly profile: string
+  readonly collector: number
+  readonly stance: string
+  /** Debts with a step due that turn; null when the event does not say. */
+  readonly debts: number | null
+  readonly turns: number
+  readonly replacedBy: number | null
+  readonly noSuccessor: boolean
+}
+
+export interface StrainView {
+  readonly eventId: number | null
+  readonly tick: number
+  readonly lender: string
+  readonly advanceTicks: number
+}
+
+export interface RecoveryView {
+  /** Whether the snapshot carries the obligation journal at all. */
+  readonly recorded: boolean
+  readonly tick: number | null
+  readonly debts: readonly DebtView[]
+  readonly offences: readonly OffenceView[]
+  readonly robberies: readonly RobberyView[]
+  readonly collector: readonly CollectorTurnView[]
+  readonly strain: readonly StrainView[]
+  /** World rows that could not be read. */
+  readonly skipped: number
+}
+
+function record(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null
+}
+function list(value: unknown): unknown[] { return Array.isArray(value) ? value : [] }
+function count(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
+}
+function party(value: unknown): Party | null {
+  const row = record(value)
+  const id = count(row?.id)
+  return row !== null && id !== null && (row.kind === 'person' || row.kind === 'organization') ? { kind: row.kind, id } : null
+}
+
+const CLOSED = new Set(['settled', 'written_off'])
+
+function debt(value: unknown, tick: number | null): DebtView | null {
+  const row = record(value)
+  const terms = record(row?.terms)
+  if (row === null || terms === null) return null
+  const id = count(row.id)
+  const debtor = party(row.debtor_owner)
+  const creditor = party(row.creditor_owner)
+  const resource = count(terms.resource)
+  const principal = count(terms.principal)
+  const dueAt = count(terms.due_at)
+  const owedPrincipal = count(row.principal_outstanding)
+  const owedInterest = count(row.interest_outstanding)
+  if (id === null || debtor === null || creditor === null || resource === null || principal === null || dueAt === null ||
+    owedPrincipal === null || owedInterest === null || typeof terms.kind !== 'string' || typeof row.status !== 'string') return null
+  const closed = CLOSED.has(row.status)
+  return {
+    id, kind: terms.kind, status: row.status, debtor, creditor, resource, principal, owedPrincipal, owedInterest,
+    createdAt: count(row.created_at), dueAt,
+    lateTicks: closed || tick === null ? null : Math.max(0, tick - dueAt),
+    ratePpm: count(record(terms.interest)?.rate_ppm),
+    compound: record(terms.arrears)?.compound === true,
+  }
+}
+
+function offence(value: unknown): OffenceView | null {
+  const row = record(value)
+  if (row === null) return null
+  const sequence = count(row.sequence)
+  const tick = count(row.tick)
+  const hand = count(row.hand)
+  const offender = party(row.offender)
+  const taken = count(row.taken)
+  if (sequence === null || tick === null || hand === null || offender === null || taken === null) return null
+  const healsAt = count(record(row.injury)?.heals_at)
+  const boundTo = count(row.bound_to)
+  return {
+    sequence, tick, hand, offender, taken, healsAt, boundTo,
+    act: healsAt !== null ? 'injury' : boundTo !== null ? 'bondage' : 'taking',
+    victim: party(row.victim), obligation: count(row.obligation), resource: count(row.resource),
+  }
+}
+
+function robbery(value: unknown, returned: ReadonlyMap<number, number>): RobberyView | null {
+  const row = record(value)
+  const input = record(row?.input)
+  if (row === null || input === null) return null
+  const sequence = count(row.sequence)
+  const tick = count(row.tick)
+  const victim = party(row.victim)
+  const taken = count(row.taken)
+  const robber = count(input.robber)
+  const from = count(input.from)
+  const to = count(input.to)
+  const resource = count(input.resource)
+  if (sequence === null || tick === null || victim === null || taken === null || robber === null || from === null ||
+    to === null || resource === null) return null
+  const back = returned.get(sequence) ?? 0
+  return { sequence, tick, robber, victim, from, to, resource, taken, returned: back, outstanding: Math.max(0, taken - back) }
+}
+
+export function readRecovery(world: unknown, events: readonly unknown[] | null | undefined): RecoveryView {
+  const root = record(world)
+  const journal = record(root?.obligation_journal)
+  const tick = count(root?.tick)
+  let skipped = 0
+  const keep = <T>(rows: unknown[], read: (row: unknown) => T | null): T[] => {
+    const out: T[] = []
+    for (const row of rows) {
+      const view = read(row)
+      if (view === null) skipped += 1
+      else out.push(view)
+    }
+    return out
+  }
+  const debts = keep(list(journal?.obligations), (row) => debt(row, tick))
+  const offences = keep(list(journal?.offences), offence)
+  const robbed = record(root?.robbery_journal)
+  const returned = new Map<number, number>()
+  for (const row of list(robbed?.restitutions)) {
+    const entry = record(row)
+    const sequence = count(record(entry?.input)?.robbery)
+    const amount = count(entry?.returned)
+    if (sequence === null || amount === null) { skipped += 1; continue }
+    returned.set(sequence, (returned.get(sequence) ?? 0) + amount)
+  }
+  const robberies = keep(list(robbed?.receipts), (row) => robbery(row, returned))
+
+  const collector: CollectorTurnView[] = []
+  const strain: StrainView[] = []
+  for (const value of Array.isArray(events) ? events : []) {
+    const event = record(value)
+    const inputs = record(event?.inputs)
+    const at = count(event?.tick)
+    if (event === null || inputs === null || at === null || event.kind !== 'regime_recovery') continue
+    const eventId = count(event.id)
+    const advance = count(inputs.advance_ticks)
+    if (advance !== null && advance > 0 && typeof inputs.lender === 'string')
+      strain.push({ eventId, tick: at, lender: inputs.lender, advanceTicks: advance })
+    const withheld = record(inputs.withheld)
+    const who = count(withheld?.collector)
+    const turns = count(withheld?.turns)
+    if (withheld === null || who === null || turns === null || typeof inputs.profile !== 'string' ||
+      typeof withheld.stance !== 'string') continue
+    collector.push({
+      eventId, tick: at, profile: inputs.profile, collector: who, stance: withheld.stance,
+      debts: count(withheld.debts), turns,
+      replacedBy: count(record(inputs.dismissed)?.replaced_by),
+      noSuccessor: withheld.no_successor === true,
+    })
+  }
+  return { recorded: journal !== null, tick, debts, offences, robberies, collector, strain, skipped }
+}

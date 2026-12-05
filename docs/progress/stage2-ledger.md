@@ -2736,3 +2736,35 @@ and `crates/fde-server`. Not yet reviewed or merged.
   acting collector); there is still no panel showing debts, offences, robberies,
   restitution or who holds the collector's role; not checked in a browser.
 - **Verification:** `bash scripts/verify.sh` exit 0, 2983 passed, 0 failed, 17 ignored; replay `vitest run` 891 passed, 2 skipped; `vue-tsc --noEmit` exit 0.
+
+## Arrears — "Debts and recovery" panel in the replay (2026-12-04)
+
+- **Plan:** arrears plan, exposure in the replay UI (read-only).
+- **RED (model):** `vitest run src/model/recovery.test.ts` failed: no module
+  `./recovery`.
+- **GREEN (model):** 6 passed. `readRecovery(world, events)` projects debts (parties,
+  lent, owed principal and interest, terms, due tick, status, ticks late), acts without
+  legal authority (taking, injury, bondage), robberies with returned and outstanding,
+  the collector's withheld turns and dismissals, and a lender's turns under strain. A
+  world without the journal is "not recorded"; unreadable rows are counted, not
+  filled in.
+- **RED (component):** `RecoveryPanel.test.ts` failed: no `RecoveryPanel.vue`.
+- **GREEN (component):** 3 passed. The panel is a third collapsed group in the
+  Economy tab, live and replay.
+- **Checked against real data:** the model read a 60-tick save of
+  `daily_life_lending_shark` (seed 1517, population 8) with nothing skipped: 5 debts,
+  46 acts (30 takings, 12 injuries, 4 bondage), no robbery.
+- **Found while checking:** in that world debt 1 belongs to person 3, the market
+  steward, who is also the shark's collector: he borrows from his own lender and takes
+  from himself (interest owed 539.934 credits on 12 lent at tick 60). The rules allow
+  it; whether a lender's own members may borrow from it is undecided.
+- **Also:** the `fde-cli --help` list of kinds now names the two lending kinds.
+- **Changed files:** `lab/replay/src/model/recovery{,.test}.ts`,
+  `lab/replay/src/components/RecoveryPanel{.vue,.test.ts}`,
+  `lab/replay/src/components/EconomyTab.vue`, `crates/fde-cli/src/main.rs`.
+- **Known gaps:** not opened in a browser (markup tests and a real save only); the
+  panel does not follow the tick cursor or the "only at cursor" filter, and rows do
+  not link to their events; people and organizations are shown by ID, not by name;
+  who holds the collector's role now is shown only through withheld turns, because the
+  server snapshot does not carry that state; no chart.
+- **Verification:** `bash scripts/verify.sh` exit 0, 2983 passed, 0 failed, 17 ignored; replay `vitest run` 900 passed, 2 skipped; `vue-tsc --noEmit` exit 0.

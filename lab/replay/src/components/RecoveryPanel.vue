@@ -1,0 +1,134 @@
+<script setup lang="ts">
+/**
+ * Read-only "Debts and recovery" view.
+ *
+ * Debts, acts without legal authority, robberies with what was returned, the
+ * collector's withheld turns and a lender's strain are projections of an
+ * already recorded World and event window. The panel decides nothing: a
+ * snapshot without the journal is "not recorded", which is not "none".
+ */
+import { computed } from 'vue'
+
+import { formatQuantity } from '../model/quantity'
+import { readRecovery, type DebtView, type OffenceView, type Party } from '../model/recovery'
+
+const props = withDefaults(defineProps<{
+  /** Serialized World (replay frame or live snapshot); may be unreadable. */
+  world: unknown
+  /** Runtime-recorded event window. */
+  events?: readonly unknown[]
+  quantityScale: number
+}>(), { events: () => [] })
+
+const view = computed(() => readRecovery(props.world, props.events))
+const amount = (scaled: number) => formatQuantity(scaled, props.quantityScale)
+const who = (party: Party | null) => party === null ? 'Unknown' : `${party.kind === 'person' ? 'Person' : 'Organization'} ${party.id}`
+const ACTS: Record<OffenceView['act'], string> = { taking: 'Taking', injury: 'Injury', bondage: 'Bondage' }
+
+function terms(debt: DebtView): string {
+  if (debt.ratePpm === null) return 'no interest'
+  const percent = debt.ratePpm / 10_000
+  return `${percent}% ${debt.compound ? 'compound' : 'simple'}`
+}
+function lateness(debt: DebtView): string {
+  if (debt.lateTicks === null) return '—'
+  return debt.lateTicks === 0 ? 'not due' : `${debt.lateTicks} ${debt.lateTicks === 1 ? 'tick' : 'ticks'} late`
+}
+function detail(offence: OffenceView): string {
+  if (offence.act === 'taking') return `${amount(offence.taken)} of resource ${offence.resource ?? '?'}`
+  if (offence.act === 'injury') return `heals at tick ${offence.healsAt}`
+  return `bound to account ${offence.boundTo}`
+}
+</script>
+
+<template>
+  <section class="recovery" aria-labelledby="recovery-title">
+    <h2 id="recovery-title">Debts and recovery</h2>
+    <p v-if="!view.recorded" class="recovery__note">This snapshot does not record debts.</p>
+    <p v-if="view.skipped > 0" class="recovery__note" role="status">
+      {{ view.skipped }} {{ view.skipped === 1 ? 'row' : 'rows' }} could not be read and {{ view.skipped === 1 ? 'is' : 'are' }} not shown.
+    </p>
+
+    <template v-if="view.recorded">
+      <h3>Debts</h3>
+      <p v-if="view.debts.length === 0">No debt on record.</p>
+      <div v-else class="recovery__scroll">
+        <table>
+          <thead>
+            <tr><th>Debt</th><th>Kind</th><th>Debtor</th><th>Creditor</th><th>Lent</th><th>Owed, principal</th><th>Owed, interest</th><th>Terms</th><th>Due at tick</th><th>Status</th><th>Lateness</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="debt in view.debts" :key="debt.id" :data-status="debt.status">
+              <td>{{ debt.id }}</td><td>{{ debt.kind }}</td><td>{{ who(debt.debtor) }}</td><td>{{ who(debt.creditor) }}</td>
+              <td class="num">{{ amount(debt.principal) }}</td><td class="num">{{ amount(debt.owedPrincipal) }}</td>
+              <td class="num">{{ amount(debt.owedInterest) }}</td><td>{{ terms(debt) }}</td><td class="num">{{ debt.dueAt }}</td>
+              <td>{{ debt.status }}</td><td>{{ lateness(debt) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Acts without legal authority</h3>
+      <p v-if="view.offences.length === 0">No act without legal authority on record.</p>
+      <div v-else class="recovery__scroll">
+        <table>
+          <thead><tr><th>Tick</th><th>Act</th><th>By</th><th>For</th><th>Against</th><th>Debt</th><th>Detail</th></tr></thead>
+          <tbody>
+            <tr v-for="offence in view.offences" :key="offence.sequence">
+              <td class="num">{{ offence.tick }}</td><td>{{ ACTS[offence.act] }}</td><td>Person {{ offence.hand }}</td>
+              <td>{{ who(offence.offender) }}</td><td>{{ who(offence.victim) }}</td>
+              <td class="num">{{ offence.obligation ?? '—' }}</td><td>{{ detail(offence) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </template>
+
+    <h3>Robberies</h3>
+    <p v-if="view.robberies.length === 0">No robbery on record.</p>
+    <div v-else class="recovery__scroll">
+      <table>
+        <thead><tr><th>Tick</th><th>Robber</th><th>Victim</th><th>Taken</th><th>Returned</th><th>Outstanding</th></tr></thead>
+        <tbody>
+          <tr v-for="robbery in view.robberies" :key="robbery.sequence">
+            <td class="num">{{ robbery.tick }}</td><td>Person {{ robbery.robber }}</td><td>{{ who(robbery.victim) }}</td>
+            <td class="num">{{ amount(robbery.taken) }}</td><td class="num">{{ amount(robbery.returned) }}</td>
+            <td class="num">{{ amount(robbery.outstanding) }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <template v-if="view.collector.length > 0">
+      <h3>Collector: steps withheld</h3>
+      <ul>
+        <li v-for="turn in view.collector" :key="`${turn.tick}-${turn.profile}`">
+          Tick {{ turn.tick }} · profile {{ turn.profile }} · Person {{ turn.collector }} · {{ turn.stance }}
+          · turn {{ turn.turns }} withheld<span v-if="turn.debts !== null"> · {{ turn.debts }} debts due</span>
+          <strong v-if="turn.replacedBy !== null"> · Dismissed, replaced by Person {{ turn.replacedBy }}</strong>
+          <strong v-else-if="turn.noSuccessor"> · Nobody to replace them</strong>
+        </li>
+      </ul>
+    </template>
+
+    <template v-if="view.strain.length > 0">
+      <h3>Lender under strain</h3>
+      <ul>
+        <li v-for="turn in view.strain" :key="`${turn.tick}-${turn.lender}`">
+          Tick {{ turn.tick }} · {{ turn.lender }} · steps reached {{ turn.advanceTicks }} ticks earlier
+        </li>
+      </ul>
+    </template>
+  </section>
+</template>
+
+<style scoped>
+.recovery { display: grid; gap: 0.6rem; min-width: 0; }
+.recovery__note { color: var(--ink-muted); }
+.recovery__scroll { overflow-x: auto; min-width: 0; }
+table { border-collapse: collapse; font-size: 0.85rem; }
+th, td { text-align: left; padding: 0.25rem 0.6rem; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+tr[data-status='settled'], tr[data-status='written_off'] { color: var(--ink-muted); }
+ul { display: grid; gap: 0.3rem; padding-left: 1.2rem; }
+</style>
