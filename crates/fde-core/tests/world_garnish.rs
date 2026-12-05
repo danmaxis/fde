@@ -18,7 +18,7 @@ use fde_core::{
         ArrearsTerms, Bond, DissolutionWarrant, Hostage, Household, Injury, InterestRule,
         LifeChange, LifecycleRequest, ObligationCommand, ObligationId, ObligationInput,
         ObligationKind, ObligationOutcome, ObligationReceipt, ObligationStatus, ObligationTerms,
-        RestitutionInput, RestitutionReceipt, RobberyInput, RobberyReceipt, Servitude,
+        OfferTerms, RestitutionInput, RestitutionReceipt, RobberyInput, RobberyReceipt, Servitude,
         StatusObservation, World, WorldError,
     },
 };
@@ -1722,6 +1722,8 @@ fn a_debtor_enters_servitude_freely_and_the_debt_stops_growing() {
             since: Tick::new(8),
             until: Tick::new(18),
             order: None,
+            servant: None,
+            unending: false,
         })
     );
     // Nobody serves twice at once, on this debt or another.
@@ -1873,6 +1875,8 @@ fn a_court_orders_servitude_and_its_executor_carries_it_out() {
             since: Tick::new(7),
             until: Tick::new(27),
             order: Some(servitude),
+            servant: None,
+            unending: false,
         })
     );
     assert_eq!(w.start_travel(DEBTOR, "nowhere"), Err(WorldError::Busy));
@@ -2096,5 +2100,221 @@ fn a_hostage_is_free_once_the_creditor_is_dead() {
     .unwrap();
     assert_eq!(w.hostage_of(RECEIVER), None);
     assert_ne!(w.start_travel(RECEIVER, "nowhere"), Err(WorldError::Busy));
+    w.validate().unwrap();
+}
+
+/// The debtor's housemate is held over the interest debt at tick 8, when
+/// 1 credit and 0.2 interest are owed.
+fn held_over_interest_debt() -> (World, ObligationId) {
+    let mut w = fixture();
+    let debt = interest_debt(&mut w);
+    w.declare_households(vec![household(1, &[DEBTOR, OTHER])])
+        .unwrap();
+    w.set_tick(Tick::new(8)).unwrap();
+    act(
+        &mut w,
+        "take",
+        ObligationCommand::Abduct {
+            taker: AccountOwner::Organization(LENDER_ORG),
+            hand: RECEIVER,
+            victim: OTHER,
+            obligation: debt,
+        },
+    )
+    .unwrap();
+    (w, debt)
+}
+
+fn offer(
+    w: &mut World,
+    id: &str,
+    by: PersonId,
+    debt: ObligationId,
+    employer: AccountId,
+    terms: OfferTerms,
+) -> Result<ObligationReceipt, WorldError> {
+    act(
+        w,
+        id,
+        ObligationCommand::Offer {
+            by: AccountOwner::Person(by),
+            obligation: debt,
+            employer,
+            terms,
+        },
+    )
+}
+
+fn contribute(
+    w: &mut World,
+    id: &str,
+    by: PersonId,
+    from: AccountId,
+    debt: ObligationId,
+    amount: i64,
+) -> Result<ObligationReceipt, WorldError> {
+    act(
+        w,
+        id,
+        ObligationCommand::Contribute {
+            by: AccountOwner::Person(by),
+            from,
+            obligation: debt,
+            amount: q(amount),
+        },
+    )
+}
+
+/// A hostage offers to work off the debt they are held over. It is their
+/// own act and no offence. On a volunteer's terms the debt stands still,
+/// they pay from what they hold, and they may leave: then they are held
+/// again. On bound terms they may not leave, and the term ends the debt.
+#[test]
+fn a_hostage_offers_to_work_off_the_debt_they_are_held_over() {
+    let (mut w, debt) = held_over_interest_debt();
+    let bound = Err(WorldError::InvalidBinding);
+    let free = OfferTerms::Free { term_ticks: 10 };
+    assert_eq!(owed(&w, debt), (1_000, 200));
+    // Only somebody held over this debt, to an employing organization.
+    assert_eq!(offer(&mut w, "debtor", DEBTOR, debt, FIRM, free), bound);
+    assert_eq!(
+        offer(&mut w, "wallet", OTHER, debt, KIN_WALLET, free),
+        bound
+    );
+    assert_eq!(
+        offer(&mut w, "elsewhere", OTHER, ObligationId(1), FIRM, free),
+        bound
+    );
+    let receipt = offer(&mut w, "offer", OTHER, debt, FIRM, free).unwrap();
+    assert_eq!(receipt.outcome, ObligationOutcome::Offered);
+    assert_eq!(w.offences().len(), 1, "only the taking is an offence");
+    assert_eq!(
+        w.servitude_of(OTHER),
+        Some(Servitude {
+            obligation: debt,
+            forced: false,
+            employer: FIRM,
+            since: Tick::new(8),
+            until: Tick::new(18),
+            order: None,
+            servant: Some(OTHER),
+            unending: false,
+        })
+    );
+    // The debtor serves nobody; the hostage is no longer just held.
+    assert_eq!(w.servitude_of(DEBTOR), None);
+    assert_eq!(w.hostage_of(OTHER), None);
+    assert_eq!(w.start_travel(OTHER, "nowhere"), Err(WorldError::Busy));
+    assert_ne!(w.start_travel(DEBTOR, "nowhere"), Err(WorldError::Busy));
+    // The debt stands still, and the hostage pays it from their own account.
+    w.set_tick(Tick::new(12)).unwrap();
+    assert_eq!(owed(&w, debt), (1_000, 200));
+    assert_eq!(
+        contribute(&mut w, "debtor-pays", DEBTOR, WALLET, debt, 300),
+        bound
+    );
+    assert_eq!(
+        contribute(&mut w, "not-theirs", OTHER, WALLET, debt, 300),
+        bound
+    );
+    let paid = contribute(&mut w, "pay", OTHER, KIN_WALLET, debt, 300).unwrap();
+    assert_eq!(
+        paid.outcome,
+        ObligationOutcome::Paid {
+            principal: q(100),
+            interest: q(200),
+        }
+    );
+    assert_eq!(held(&w, KIN_WALLET), 2_700);
+    assert_eq!(owed(&w, debt), (900, 0));
+    // The debtor owes the hostage nothing for it.
+    assert_eq!(w.obligations().len(), 2);
+    // They may leave, and are then held again.
+    let leave = |by| ObligationCommand::Leave {
+        by: AccountOwner::Person(by),
+        obligation: debt,
+    };
+    assert_eq!(act(&mut w, "pushed", leave(DEBTOR)), bound);
+    assert_eq!(
+        act(&mut w, "leave", leave(OTHER)).unwrap().outcome,
+        ObligationOutcome::Left
+    );
+    assert_eq!(w.servitude_of(OTHER), None);
+    assert!(w.hostage_of(OTHER).is_some());
+    w.validate().unwrap();
+    let decoded: World = serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap();
+    assert_eq!(decoded, w);
+    // On bound terms there is no leaving, and the term ends the debt.
+    offer(
+        &mut w,
+        "bound",
+        OTHER,
+        debt,
+        FIRM,
+        OfferTerms::Bound { term_ticks: 3 },
+    )
+    .unwrap();
+    assert!(w.servitude_of(OTHER).is_some_and(|served| served.forced));
+    assert_eq!(act(&mut w, "stay", leave(OTHER)), bound);
+    w.set_tick(Tick::new(15)).unwrap();
+    assert_eq!(owed(&w, debt), (900, 0));
+    let ended = act(
+        &mut w,
+        "served",
+        ObligationCommand::Discharge { obligation: debt },
+    )
+    .unwrap();
+    assert_eq!(
+        ended.outcome,
+        ObligationOutcome::WrittenOff {
+            principal: q(900),
+            interest: q(0),
+        }
+    );
+    assert_eq!(w.servitude_of(OTHER), None);
+    assert_eq!(w.hostage_of(OTHER), None);
+    assert_ne!(w.start_travel(OTHER, "nowhere"), Err(WorldError::Busy));
+    w.validate().unwrap();
+}
+
+/// With no terms at all the hostage works until the debt is paid: it keeps
+/// growing, no term ends it, and they may not leave.
+#[test]
+fn a_hostage_without_terms_works_until_the_growing_debt_is_paid() {
+    let (mut w, debt) = held_over_interest_debt();
+    offer(&mut w, "offer", OTHER, debt, FIRM, OfferTerms::Unending).unwrap();
+    let served = w.servitude_of(OTHER).unwrap();
+    assert!(served.unending && served.forced);
+    assert_eq!(served.servant, Some(OTHER));
+    w.set_tick(Tick::new(12)).unwrap();
+    assert_eq!(owed(&w, debt), (1_000, 400));
+    assert_eq!(
+        act(
+            &mut w,
+            "leave",
+            ObligationCommand::Leave {
+                by: AccountOwner::Person(OTHER),
+                obligation: debt
+            }
+        ),
+        Err(WorldError::InvalidBinding)
+    );
+    w.set_tick(Tick::new(1_000)).unwrap();
+    assert_eq!(
+        act(
+            &mut w,
+            "never",
+            ObligationCommand::Discharge { obligation: debt }
+        ),
+        Err(WorldError::InvalidReference)
+    );
+    w.validate().unwrap();
+    // Paid in full, it is over.
+    let mut w = held_over_interest_debt().0;
+    offer(&mut w, "offer", OTHER, debt, FIRM, OfferTerms::Unending).unwrap();
+    contribute(&mut w, "all", OTHER, KIN_WALLET, debt, 1_200).unwrap();
+    assert_eq!(w.obligations()[1].status, ObligationStatus::Settled);
+    assert_eq!(w.servitude_of(OTHER), None);
+    assert_eq!(w.hostage_of(OTHER), None);
     w.validate().unwrap();
 }

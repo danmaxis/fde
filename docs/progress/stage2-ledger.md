@@ -2966,3 +2966,55 @@ and `crates/fde-server`. Not yet reviewed or merged.
   replay panel does not show who is held now, only who is on record; A12 (a hostage
   put to work or offering themself) is not built.
 - **Verification:** `bash scripts/verify.sh` exit 0, 3007 passed, 0 failed, 17 ignored; replay `vitest run` 903 passed, 2 skipped; `vue-tsc --noEmit` exit 0.
+
+## Arrears A12 — a hostage works off the debt, the offer (2026-12-05)
+
+- **Plan:** arrears plan, slice A12 and the user's answers of 2026-12-05: the three
+  sets of terms all exist and depend on the holder; the debtor owes the hostage
+  nothing.
+- **RED (core):** `world_garnish` failed to compile: no `OfferTerms`,
+  `ObligationCommand::Offer`, `Contribute`, no `servant` and `unending` on `Servitude`.
+- **GREEN (core):** 39 passed (2 new).
+  - `Offer {by, obligation, employer, terms}`: only a person held over that debt; no
+    offence. The debt's servitude names them as `servant`; while they serve they are
+    not merely held.
+  - Terms `free` (the debt stands still, the term ends it, they may leave and are
+    then held again), `bound` (the same without leaving), `unending` (no term; the
+    debt keeps growing; no leaving; over only when paid).
+  - `Contribute {by, from, obligation, amount}`: the servant pays the debt from an
+    account of their own. No debt of the debtor to the hostage arises.
+  - `Leave` by a servant is the servant's act, not the debtor's.
+- **RED (runtime):** `regime_lending` failed to compile: no `HostageWork`,
+  `HostageTerms`.
+- **GREEN (runtime):** 1 new test passed, for each of the three terms.
+  `hostage_work {after_ticks, employer, terms}` on a private profile that has a
+  hostage step: `voluntary {term_ticks, share_ppm}`, `harsh {term_ticks, protected}`,
+  `bondage {protected}`. On the first two no other step runs for the debt and the term
+  ends it; under bondage everything else goes on. The event lists `offered`, and
+  `served` and `discharged` name the `servant`.
+- **Replay:** the debts table says when a hostage works the debt off and on what
+  terms (test first, seen failing).
+- **Measured (regional world, seed 1517, population 8, households 5-6 and 7-8,
+  12-credit loans, hostage from 8 ticks late, offer after 4 ticks held, 44 ticks):**
+  the four hostages taken at tick 20 all offered at tick 24 on every terms;
+  - voluntary (half of holdings, 12 ticks): 8 payments by hostages, 16 offences;
+  - harsh (all above 0.5 credit, 12 ticks): 4 payments, 24 offences;
+  - bondage: 4 payments, 28 offences.
+  No term ran out unpaid in any of them. Why the offence counts differ was not looked
+  into; they include takings on later loans.
+- **Changed files:** `crates/fde-core/src/{world.rs,world/obligations.rs}`,
+  `crates/fde-core/tests/world_garnish.rs`,
+  `crates/fde-runtime/src/{regime,scenario,lib}.rs`,
+  `crates/fde-runtime/tests/regime_lending.rs`,
+  `lab/replay/src/model/recovery{,.test}.ts`,
+  `lab/replay/src/components/RecoveryPanel.vue`, the plan.
+- **Decisions of mine, not confirmed:** the hostage always offers once held long
+  enough (no personal choice); the terms are one declared setting for a profile; under
+  harsh terms the hostage pays by their own act rather than being taken from; a
+  hostage who leaves voluntary terms is held again at once.
+- **Known gaps:** the holder forcing a hostage to work is not built; terms by
+  relation (ally, former ally, cheater, enemy) are not built, the world records no
+  such relations; a court that frees a serving hostage ends the holding but not the
+  servitude; nobody leaves in the regime (core only); no shipped world uses it; the
+  write-off at the end of a hostage's term is tested in core only.
+- **Verification:** `bash scripts/verify.sh` exit 0, 3012 passed, 0 failed, 17 ignored; replay `vitest run` 903 passed, 2 skipped; `vue-tsc --noEmit` exit 0.

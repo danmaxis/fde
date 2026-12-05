@@ -33,6 +33,10 @@ function terms(debt: DebtView): string {
 function servitude(debt: DebtView): string {
   const served = debt.servitude
   if (served === null) return '—'
+  if (served.servant !== null) {
+    const terms = served.unending ? 'no terms, until paid' : `${served.forced ? 'may not leave' : 'may leave'}, tick ${served.since} to ${served.until}`
+    return `hostage Person ${served.servant} works it off for account ${served.employer}: ${terms}`
+  }
   const how = served.forced ? `by court order ${served.order ?? '?'}` : 'voluntary'
   return `${how}, for account ${served.employer}, tick ${served.since} to ${served.until}`
 }

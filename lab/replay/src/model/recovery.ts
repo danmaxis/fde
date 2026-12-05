@@ -42,6 +42,10 @@ export interface ServitudeView {
   readonly since: number
   readonly until: number
   readonly order: number | null
+  /** A hostage serving in the debtor's place; null when the debtor serves. */
+  readonly servant: number | null
+  /** No terms: the debt keeps growing and no term ends it. */
+  readonly unending: boolean
 }
 
 export type OffenceAct = 'taking' | 'injury' | 'bondage' | 'killing' | 'hostage'
@@ -128,7 +132,7 @@ function servitude(value: unknown): ServitudeView | null | undefined {
   const since = count(row?.since)
   const until = count(row?.until)
   if (row === null || typeof row.forced !== 'boolean' || employer === null || since === null || until === null) return undefined
-  return { forced: row.forced, employer, since, until, order: count(row.order) }
+  return { forced: row.forced, employer, since, until, order: count(row.order), servant: count(row.servant), unending: row.unending === true }
 }
 
 function debt(value: unknown, tick: number | null): DebtView | null {

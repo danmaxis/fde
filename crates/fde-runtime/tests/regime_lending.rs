@@ -12,10 +12,10 @@ use fde_core::{
     },
 };
 use fde_runtime::{
-    CausalEvent, CollectorStance, Command, CommandPayload, Discipline, Employer, Indenture,
-    LaboratoryKind, LaboratoryOptions, Lender, Measure, OffenceRule, OverLimit, RecoveryKind,
-    RecoveryProfile, RecoveryStep, RegimeConfig, Restitution, Runtime, RuntimeError, Scenario,
-    Strain, Vacancies, WorkBound,
+    CausalEvent, CollectorStance, Command, CommandPayload, Discipline, Employer, HostageTerms,
+    HostageWork, Indenture, LaboratoryKind, LaboratoryOptions, Lender, Measure, OffenceRule,
+    OverLimit, RecoveryKind, RecoveryProfile, RecoveryStep, RegimeConfig, Restitution, Runtime,
+    RuntimeError, Scenario, Strain, Vacancies, WorkBound,
 };
 use fde_types::{PersonId, Quantity, ResourceId, Tick};
 use serde_json::json;
@@ -319,6 +319,7 @@ fn civil(f: &Fixture) -> RecoveryProfile {
         discipline: None,
         kin: false,
         indenture: None,
+        hostage_work: None,
         steps: vec![RecoveryStep {
             after_ticks: 4,
             kind: RecoveryKind::Garnish {
@@ -3438,4 +3439,156 @@ fn a_loan_shark_holds_a_relative_hostage_and_a_court_frees_them() {
         run_with(&f, vec![shark.clone()], vec![lawful], 0),
         Err(RuntimeError::InvalidConfig)
     ));
+}
+
+/// A hostage held long enough offers to work off the debt, on the terms the
+/// holder's profile declares: a volunteer's, harsher ones, or none at all.
+#[test]
+fn a_long_held_hostage_works_off_the_debt_on_the_holder_s_terms() {
+    let mut f = fixture();
+    let AccountOwner::Organization(market) = f.scenario.world.economy().accounts[&f.market].owner
+    else {
+        panic!("the market account belongs to an organization")
+    };
+    f.scenario
+        .world
+        .declare_households(vec![
+            Household {
+                id: 1,
+                members: vec![PersonId(5), PersonId(6)],
+            },
+            Household {
+                id: 2,
+                members: vec![PersonId(7), PersonId(8)],
+            },
+        ])
+        .unwrap();
+    let mut shark = lender(&f, 1_000_000, 0);
+    shark.loan = q(12_000);
+    shark.recovery = Some("civil".into());
+    let mut profile = civil(&f);
+    profile.issuer = market;
+    profile.executor = market;
+    profile.private = true;
+    profile.collector = Some(steward(&f));
+    profile.steps = vec![
+        RecoveryStep {
+            after_ticks: 4,
+            kind: RecoveryKind::Garnish {
+                share_ppm: 100_000,
+                protected: q(500),
+            },
+        },
+        RecoveryStep {
+            after_ticks: 8,
+            kind: RecoveryKind::Hostage,
+        },
+    ];
+    let go = |terms: Option<HostageTerms>| -> Result<Runtime, RuntimeError> {
+        let mut profile = profile.clone();
+        profile.hostage_work = terms.map(|terms| HostageWork {
+            after_ticks: 4,
+            employer: f.market,
+            terms,
+        });
+        run_with(&f, vec![shark.clone()], vec![profile], 44)
+    };
+    let held_only = go(None).unwrap();
+    for terms in [
+        HostageTerms::Voluntary {
+            term_ticks: 12,
+            share_ppm: 500_000,
+        },
+        HostageTerms::Harsh {
+            term_ticks: 12,
+            protected: q(500),
+        },
+        HostageTerms::Bondage { protected: q(500) },
+    ] {
+        let runtime = go(Some(terms)).unwrap();
+        let world = runtime.world();
+        let (abducted, offered) = (listed(&runtime, "abducted"), listed(&runtime, "offered"));
+        let (served, garnished) = (listed(&runtime, "served"), listed(&runtime, "garnished"));
+        assert!(!offered.is_empty(), "{terms:?}: nobody offered");
+        let bondage = matches!(terms, HostageTerms::Bondage { .. });
+        let voluntary = matches!(terms, HostageTerms::Voluntary { .. });
+        for entry in &offered {
+            let field = |name: &str| entry[name].as_u64().unwrap();
+            // Held for the declared time first.
+            let taken = abducted
+                .iter()
+                .rfind(|taken| {
+                    taken["obligation"] == entry["obligation"]
+                        && taken["hostage"] == entry["hostage"]
+                        && taken["tick"].as_u64().unwrap() <= field("tick")
+                })
+                .expect("the hostage was taken first");
+            assert!(field("tick") >= taken["tick"].as_u64().unwrap() + 4);
+            let debt = &world.obligations()[usize::try_from(field("obligation")).unwrap() - 1];
+            let servitude = debt.servitude.expect("the debt carries the servitude");
+            assert_eq!(servitude.servant, Some(PersonId(field("hostage"))));
+            assert_eq!(servitude.employer, f.market);
+            assert_eq!(servitude.unending, bondage);
+            assert_eq!(servitude.forced, !voluntary);
+            // On terms, nothing else is taken for the debt while they serve.
+            if !bondage {
+                assert!(
+                    garnished.iter().all(|row| {
+                        row["obligation"] != entry["obligation"]
+                            || row["tick"].as_u64().unwrap() < field("tick")
+                    }),
+                    "{terms:?}: debt {} garnished while served",
+                    field("obligation")
+                );
+                if servitude.until.get() + 4 <= world.tick().get() {
+                    assert!(matches!(
+                        debt.status,
+                        ObligationStatus::Settled | ObligationStatus::WrittenOff
+                    ));
+                }
+            }
+        }
+        // The offer is no offence: only takings of money and of hostages.
+        assert!(
+            world
+                .offences()
+                .iter()
+                .all(|offence| offence.bound_to.is_none() && offence.injury.is_none())
+        );
+        for entry in &served {
+            assert!(
+                offered
+                    .iter()
+                    .any(|offer| offer["hostage"] == entry["servant"])
+            );
+        }
+        assert_eq!(total_credits(&runtime), total_credits(&held_only));
+        let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+        assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+    }
+    // Only a holder of hostages declares it.
+    let work = HostageWork {
+        after_ticks: 4,
+        employer: f.market,
+        terms: HostageTerms::Bondage { protected: q(500) },
+    };
+    let mut no_hostages = profile.clone();
+    no_hostages.steps.truncate(1);
+    no_hostages.hostage_work = Some(work);
+    let mut lawful = civil(&f);
+    lawful.hostage_work = Some(work);
+    let mut no_term = profile.clone();
+    no_term.hostage_work = Some(HostageWork {
+        terms: HostageTerms::Harsh {
+            term_ticks: 0,
+            protected: q(500),
+        },
+        ..work
+    });
+    for bad in [no_hostages, lawful, no_term] {
+        assert!(matches!(
+            run_with(&f, vec![shark.clone()], vec![bad], 0),
+            Err(RuntimeError::InvalidConfig)
+        ));
+    }
 }

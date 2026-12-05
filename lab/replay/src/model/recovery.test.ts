@@ -79,11 +79,16 @@ describe('readRecovery', () => {
       debt(4, { forced: 'yes' }),
     ] } }, [])
     expect(view.debts.map((row) => row.servitude)).toEqual([
-      { forced: false, employer: 2, since: 16, until: 40, order: null },
-      { forced: true, employer: 2, since: 20, until: 44, order: 6 },
+      { forced: false, employer: 2, since: 16, until: 40, order: null, servant: null, unending: false },
+      { forced: true, employer: 2, since: 20, until: 44, order: 6, servant: null, unending: false },
       null,
     ])
     expect(view.skipped).toBe(1)
+    const hostage = readRecovery({ tick: 30, obligation_journal: { offences: [], obligations: [
+      debt(1, { obligation: 1, forced: true, employer: 2, since: 24, until: 24, servant: 6, unending: true }),
+    ] } }, [])
+    expect(hostage.debts[0]?.servitude).toEqual(
+      { forced: true, employer: 2, since: 24, until: 24, order: null, servant: 6, unending: true })
   })
 
   it('names each act without legal authority by what it was', () => {

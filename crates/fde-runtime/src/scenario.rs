@@ -2408,6 +2408,7 @@ fn daily_life_lending(
             dismiss_after_turns: 3,
         }),
         kin: shark,
+        hostage_work: None,
         indenture: servitude.then_some(Indenture {
             employer: market,
             term_ticks: 24,

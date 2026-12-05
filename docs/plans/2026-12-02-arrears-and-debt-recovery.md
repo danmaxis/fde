@@ -326,6 +326,13 @@ servitude itself:
 - **offered:** the hostage offers themself to pay the debt. It is their decision,
   under a declared rule, and it frees them from being held.
 
+**Built 2026-12-05, the offer only.** A private profile with a hostage step may
+declare `hostage_work {after_ticks, employer, terms}`: a hostage held that long offers
+to work the debt off, on `voluntary`, `harsh` or `bondage` terms. Not built: the holder
+forcing a hostage to work (a second offence, or lawful by court order where the
+holder's faction makes servitude lawful); choosing the terms by who the debtor is to
+the holder.
+
 Either way the debt is the debtor's; what the hostage's work pays is credited to it,
 and the servitude ends as A11 says (paid, or the term). To design: whether an offered
 hostage gets the voluntary terms (a share of the wage, freedom to leave) when the

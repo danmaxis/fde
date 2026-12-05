@@ -310,6 +310,24 @@ pub enum ObligationCommand {
         obligation: ObligationId,
         victim: PersonId,
     },
+    /// A hostage held over the debt offers to work it off for the
+    /// organization that owns the `employer` account, on the `terms` they
+    /// are given. Their own act and no offence. While they serve they are
+    /// not merely held; the debtor owes them nothing for it.
+    Offer {
+        by: AccountOwner,
+        obligation: ObligationId,
+        employer: AccountId,
+        terms: OfferTerms,
+    },
+    /// Whoever serves in the debtor's place pays the debt from an account
+    /// of their own.
+    Contribute {
+        by: AccountOwner,
+        from: AccountId,
+        obligation: ObligationId,
+        amount: Quantity,
+    },
     /// Voluntary servitude: the debtor binds themself to work for the
     /// organization that owns the `employer` account, for `term_ticks`. No
     /// offence. While it stands the debt does not grow, and the debtor takes
@@ -376,6 +394,8 @@ pub enum ObligationOutcome {
     Abducted,
     /// A hostage was freed under an order.
     Freed,
+    /// A hostage began to work off the debt they are held over.
+    Offered,
     /// The debtor entered servitude by their own act.
     Indentured,
     /// The debtor left a voluntary servitude.
@@ -572,6 +592,26 @@ pub struct Servitude {
     pub until: Tick,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<u64>,
+    /// Who serves in the debtor's place: a hostage held over the debt who
+    /// offered themself. `None` when the debtor serves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub servant: Option<PersonId>,
+    /// No terms: the debt keeps growing and no term ends it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unending: bool,
+}
+
+/// The terms a hostage who offers to work off the debt is given.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum OfferTerms {
+    /// A volunteer's: the debt stands still, the term ends it, and the
+    /// servant may leave, to be held again.
+    Free { term_ticks: u64 },
+    /// The debt stands still and the term ends it, but there is no leaving.
+    Bound { term_ticks: u64 },
+    /// None: work until the debt, which keeps growing, is paid.
+    Unending,
 }
 
 /// An injury and the tick it heals at.
@@ -708,6 +748,7 @@ fn accrue(
     // Time in servitude is not time late: the debt stands still.
     let serving = record
         .servitude
+        .filter(|served| !served.unending)
         .map_or(0, |served| tick.get().saturating_sub(served.since.get()));
     let tick = Tick::new(
         tick.get()
@@ -796,7 +837,8 @@ fn movement(
         ObligationCommand::Remit { custody, .. } => (*custody, terms.creditor, terms.resource),
         ObligationCommand::Take {
             from: Some(from), ..
-        } => (*from, terms.creditor, terms.resource),
+        }
+        | ObligationCommand::Contribute { from, .. } => (*from, terms.creditor, terms.resource),
         _ => (terms.debtor, terms.creditor, terms.resource),
     }
 }
@@ -868,6 +910,7 @@ fn transition(
             Ok(ObligationOutcome::Seized { amount: taken })
         }
         ObligationCommand::Pay { amount, .. }
+        | ObligationCommand::Contribute { amount, .. }
         | ObligationCommand::Garnish { amount, .. }
         | ObligationCommand::Take { amount, .. }
         | ObligationCommand::Remit { amount, .. } => {
@@ -877,7 +920,10 @@ fn transition(
             )?;
             let owed = principal + i128::from(interest.scaled());
             let mut paying = i128::from(amount.scaled()).min(owed);
-            if !matches!(command, ObligationCommand::Pay { .. }) {
+            if !matches!(
+                command,
+                ObligationCommand::Pay { .. } | ObligationCommand::Contribute { .. }
+            ) {
                 ensure(past_grace(record, tick), WorldError::InvalidReference)?;
                 // A forced payment takes what there is: above the protected
                 // balance of a debtor, or all a custody account holds.
@@ -963,6 +1009,8 @@ fn transition(
                     .map(Tick::new)
                     .ok_or(WorldError::Overflow)?,
                 order,
+                servant: None,
+                unending: false,
             });
             Ok(if order.is_some() {
                 ObligationOutcome::Sentenced
@@ -995,6 +1043,44 @@ fn transition(
             ensure(record.hostages.len() < before, WorldError::InvalidBinding)?;
             Ok(ObligationOutcome::Freed)
         }
+        ObligationCommand::Offer {
+            by,
+            obligation,
+            employer,
+            terms,
+        } => {
+            ensure(record.servitude.is_none(), WorldError::InvalidReference)?;
+            let servant = match by {
+                AccountOwner::Person(person)
+                    if record.hostages.iter().any(|held| held.person == *person) =>
+                {
+                    *person
+                }
+                _ => return Err(WorldError::InvalidBinding),
+            };
+            let term = match terms {
+                OfferTerms::Free { term_ticks } | OfferTerms::Bound { term_ticks } => {
+                    ensure(*term_ticks > 0, WorldError::InvalidBinding)?;
+                    *term_ticks
+                }
+                OfferTerms::Unending => 0,
+            };
+            record.servitude = Some(Servitude {
+                obligation: *obligation,
+                forced: !matches!(terms, OfferTerms::Free { .. }),
+                employer: *employer,
+                since: tick,
+                until: tick
+                    .get()
+                    .checked_add(term)
+                    .map(Tick::new)
+                    .ok_or(WorldError::Overflow)?,
+                order: None,
+                servant: Some(servant),
+                unending: matches!(terms, OfferTerms::Unending),
+            });
+            Ok(ObligationOutcome::Offered)
+        }
         ObligationCommand::Leave { .. } => {
             let served = record.servitude.ok_or(WorldError::InvalidReference)?;
             ensure(!served.forced, WorldError::InvalidBinding)?;
@@ -1018,7 +1104,9 @@ fn transition(
         ObligationCommand::WriteOff { .. } | ObligationCommand::Discharge { .. } => {
             if matches!(command, ObligationCommand::Discharge { .. }) {
                 ensure(
-                    record.servitude.is_some_and(|served| tick >= served.until),
+                    record
+                        .servitude
+                        .is_some_and(|served| !served.unending && tick >= served.until),
                     WorldError::InvalidReference,
                 )?;
             }
@@ -1372,11 +1460,15 @@ impl World {
             .filter(|debt| !debt.status.closed())
             .find_map(|debt| {
                 let served = debt.servitude?;
-                self.economy
-                    .accounts
-                    .get(&debt.terms.debtor)
-                    .is_some_and(|account| account.owner == AccountOwner::Person(person))
-                    .then_some(served)
+                match served.servant {
+                    Some(servant) => servant == person,
+                    None => self
+                        .economy
+                        .accounts
+                        .get(&debt.terms.debtor)
+                        .is_some_and(|account| account.owner == AccountOwner::Person(person)),
+                }
+                .then_some(served)
             })
     }
 
@@ -1393,6 +1485,11 @@ impl World {
                         .accounts
                         .get(&debt.terms.creditor)
                         .is_some_and(|account| self.obligation_party_present(account.owner))
+            })
+            // Whoever works the debt off is not merely held.
+            .filter(|debt| {
+                debt.servitude
+                    .is_none_or(|served| served.servant != Some(person))
             })
             .find_map(|debt| debt.hostages.iter().find(|held| held.person == person))
             .copied()
@@ -2060,6 +2157,8 @@ impl World {
             | ObligationCommand::Harm { obligation, .. }
             | ObligationCommand::Slay { obligation, .. }
             | ObligationCommand::Abduct { obligation, .. }
+            | ObligationCommand::Offer { obligation, .. }
+            | ObligationCommand::Contribute { obligation, .. }
             | ObligationCommand::Free { obligation, .. }
             | ObligationCommand::Bind { obligation, .. }
             | ObligationCommand::Seize { obligation, .. }
@@ -2238,6 +2337,33 @@ impl World {
                         }
                     }
                     ObligationCommand::Discharge { .. } => {}
+                    ObligationCommand::Offer { by, employer, .. } => {
+                        // A living hostage bound to nobody, and an account
+                        // of an organization that can employ. That they are
+                        // held over this debt the transition checks.
+                        let free = match by {
+                            AccountOwner::Person(person) => {
+                                self.obligation_party_present(*by)
+                                    && self.bound_employer(*person).is_none()
+                            }
+                            AccountOwner::Organization(_) => false,
+                        };
+                        let employs = self.economy.accounts.get(employer).is_some_and(|account| {
+                            matches!(account.owner, AccountOwner::Organization(_))
+                                && self.obligation_party_present(account.owner)
+                        });
+                        ensure(free && employs, WorldError::InvalidBinding)?;
+                    }
+                    ObligationCommand::Contribute { by, from, .. } => {
+                        let serves = record
+                            .servitude
+                            .and_then(|served| served.servant)
+                            .is_some_and(|servant| AccountOwner::Person(servant) == *by);
+                        ensure(
+                            serves && owner_of(*from)? == *by && self.obligation_party_present(*by),
+                            WorldError::InvalidBinding,
+                        )?;
+                    }
                     ObligationCommand::Pay { by, .. }
                     | ObligationCommand::Indenture { by, .. }
                     | ObligationCommand::Leave { by, .. }
@@ -2255,7 +2381,18 @@ impl World {
                             | ObligationCommand::Leave { .. } => terms.debtor,
                             _ => terms.creditor,
                         };
-                        let owner = owner_of(acting)?;
+                        // Whoever serves in the debtor's place leaves for
+                        // themself.
+                        let owner = match (&input.command, record.servitude) {
+                            (
+                                ObligationCommand::Leave { .. },
+                                Some(Servitude {
+                                    servant: Some(servant),
+                                    ..
+                                }),
+                            ) => AccountOwner::Person(servant),
+                            _ => owner_of(acting)?,
+                        };
                         ensure(
                             owner == *by && self.obligation_party_present(owner),
                             WorldError::InvalidBinding,
@@ -2680,6 +2817,8 @@ impl World {
                 | ObligationCommand::Harm { obligation, .. }
                 | ObligationCommand::Slay { obligation, .. }
                 | ObligationCommand::Abduct { obligation, .. }
+                | ObligationCommand::Offer { obligation, .. }
+                | ObligationCommand::Contribute { obligation, .. }
                 | ObligationCommand::Free { obligation, .. }
                 | ObligationCommand::Bind { obligation, .. }
                 | ObligationCommand::Seize { obligation, .. }
@@ -2746,9 +2885,26 @@ impl World {
                         | ObligationCommand::Bind { taker, .. } => {
                             owner_then(terms.creditor)? == *taker
                         }
+                        ObligationCommand::Leave { by, .. } => {
+                            match record.servitude.and_then(|served| served.servant) {
+                                Some(servant) => AccountOwner::Person(servant) == *by,
+                                None => owner_then(terms.debtor)? == *by,
+                            }
+                        }
+                        ObligationCommand::Offer { by, .. } => {
+                            matches!(by, AccountOwner::Person(_))
+                        }
+                        ObligationCommand::Contribute { by, from, .. } => {
+                            owner_then(*from)? == *by
+                                && record
+                                    .servitude
+                                    .and_then(|served| served.servant)
+                                    .is_some_and(|servant| AccountOwner::Person(servant) == *by)
+                        }
                         ObligationCommand::Pay { by, .. }
-                        | ObligationCommand::Indenture { by, .. }
-                        | ObligationCommand::Leave { by, .. } => owner_then(terms.debtor)? == *by,
+                        | ObligationCommand::Indenture { by, .. } => {
+                            owner_then(terms.debtor)? == *by
+                        }
                         ObligationCommand::Discharge { .. } => true,
                         ObligationCommand::Default { by, .. }
                         | ObligationCommand::WriteOff { by, .. } => {
