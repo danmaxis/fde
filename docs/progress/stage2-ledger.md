@@ -2661,3 +2661,48 @@ and `crates/fde-server`. Not yet reviewed or merged.
   did the act, so a successor inherits that risk; the successor is chosen by lowest
   id, not by any trait.
 - **Verification:** `bash scripts/verify.sh` exit 0, 2981 passed, 0 failed, 17 ignored.
+
+## Arrears — two shipped lending worlds (2026-12-04)
+
+- **Plan:** arrears plan, exposure of the phase in scenarios (the gap "no scenario
+  exposes any recovery feature" carried by every slice so far).
+- **RED:** `cargo test -p fde-runtime --test regime_scenarios` failed to compile: no
+  `LaboratoryKind::DailyLifeLendingBank` / `DailyLifeLendingShark`.
+- **GREEN:** 8 passed (1 new). Two kinds built as the circulation world under the
+  resolute table, with the same world and the same configuration except three parts of
+  the regime table: one lender at the market, its recovery profile, and the offence
+  rule (court 3, term 6 ticks, restitution above 0.5 credit).
+  - **Both:** a resident at the market holding less than 20 credits borrows 12, due
+    after 8 ticks, one loan at a time.
+  - **Bank:** 10% simple per 4 ticks; the court garnishes a tenth above 0.5 credit
+    from 4 ticks late and prosecutes the debtor from 12 ticks late (6 ticks).
+  - **Loan shark:** 50% compound per 4 ticks; the market steward takes the same tenth
+    from debtor and household from 4 ticks late, injures from 8, binds to the market
+    from 12; steps 4 ticks earlier while it holds less than 100 credits; a steward who
+    withholds for 3 periods is dismissed.
+  - Selectable as `daily_life_lending_bank` / `daily_life_lending_shark` in
+    `fde-cli`, `fde-server` (scenario ids `laboratory-daily-life-lending-*`) and the
+    replay's kind list. Each kind states its rules in the scenario assumptions.
+- **Measured (seed 1517, population 8, 80 ticks, no households):**
+
+  | | Bank | Loan shark |
+  |---|---|---|
+  | Loans open or made | 5 | 5 |
+  | Offences on record | 0 | 69 |
+  | Injuries | 0 | 20 |
+  | People bound | 0 | 4 |
+  | Court cases | 5 (debtors) | 5 (the collector) |
+  | Legal orders | 10 | 4 |
+  | Deaths | 0 | 0 |
+
+- **Changed files:** `crates/fde-runtime/src/scenario.rs`,
+  `crates/fde-runtime/tests/regime_scenarios.rs`, `crates/fde-cli/src/main.rs`,
+  `crates/fde-server/src/{main,runtime_backend}.rs`,
+  `lab/replay/src/model/hostCommands.ts`, the plan.
+- **Known gaps:** the replay has no panel for debts, offences, robberies or the
+  collector, and no buttons for the `rob` and `collector_stance` commands: they are
+  reachable through the host command API only; the numbers of the two tables are my
+  choice, taken from the acceptance runs, not tuned; households are off unless the
+  host asks for a household size, so the shark's kin liability does nothing by
+  default; the two kinds were measured at population 8 only.
+- **Verification:** `bash scripts/verify.sh` exit 0, 2982 passed, 0 failed, 17 ignored; `vitest` hostCommands 33 passed.

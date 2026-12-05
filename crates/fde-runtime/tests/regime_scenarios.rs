@@ -301,3 +301,70 @@ fn the_circulation_kinds_bound_the_work_each_employer_buys() {
         }
     }
 }
+
+/// The lending kinds: the circulation world under the resolute table, plus a
+/// lender at the market, its recovery profile and a court that tries
+/// offences. Nothing else differs.
+#[test]
+fn the_lending_kinds_add_a_lender_its_recovery_and_a_court_for_offences() {
+    let base = build(LaboratoryKind::DailyLifeCirculationResolute, 8);
+    let base_regime = base.config.regime.clone().unwrap();
+    assert!(base_regime.lenders.is_empty());
+    for (kind, private) in [
+        (LaboratoryKind::DailyLifeLendingBank, false),
+        (LaboratoryKind::DailyLifeLendingShark, true),
+    ] {
+        let scenario = build(kind, 8);
+        assert_eq!(scenario.world, base.world, "{kind:?}");
+        let regime = scenario.config.regime.clone().unwrap();
+        let mut same = scenario.config.clone();
+        same.regime = Some(base_regime.clone());
+        assert_eq!(same, base.config, "{kind:?}");
+        assert_eq!(regime.employers, base_regime.employers);
+        assert_eq!(regime.lenders.len(), 1);
+        let lender = &regime.lenders[0];
+        let profile = &regime.recovery[0];
+        assert_eq!(lender.recovery.as_deref(), Some(profile.id.as_str()));
+        assert_eq!(profile.private, private);
+        assert_eq!(profile.collector.is_some(), private);
+        let rule = regime.offences.clone().unwrap();
+        assert_eq!(rule.court, COURT);
+        assert!(rule.restitution.is_some());
+        // The bank lends cheaper than the shark and goes through the court.
+        let rate = lender.interest.unwrap().rate_ppm;
+        if private {
+            assert!(rate >= 300_000 && lender.strain.is_some());
+            assert_ne!(profile.issuer, COURT);
+        } else {
+            assert!(rate <= 100_000 && lender.strain.is_none());
+            assert_eq!(profile.issuer, COURT);
+        }
+        assert!(
+            scenario
+                .assumptions
+                .iter()
+                .any(|line| line.contains("lending variant")),
+            "{kind:?}"
+        );
+        // It runs, lends and recovers, and replays to the same state.
+        let mut runtime = Runtime::new(scenario.clone()).unwrap();
+        runtime.step_n(80).unwrap();
+        let count = |name: &str| {
+            runtime
+                .events()
+                .iter()
+                .filter(|event| event.kind == name)
+                .count()
+        };
+        assert!(count("regime_loan") > 0, "{kind:?}");
+        assert!(count("regime_recovery") > 0, "{kind:?}");
+        assert_eq!(runtime.world().offences().is_empty(), !private, "{kind:?}");
+        let mut again = Runtime::new(scenario).unwrap();
+        again.step_n(80).unwrap();
+        assert_eq!(
+            again.state_hash().unwrap(),
+            runtime.state_hash().unwrap(),
+            "{kind:?}"
+        );
+    }
+}

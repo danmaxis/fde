@@ -14,11 +14,11 @@ use fde_core::{
     },
     resources::{Catalogue, ProductionAuthority, ResourceDefinition},
     world::{
-        ActionBinding, ActorBinding, AssetRole, ContractCommand, ContractInput, CurrentPosition,
-        Household, InterestRule, IssuerChannel, IssuerCommand, IssuerInput, OperationalConfig,
-        ProductionAvailability, Provision, RelocationObservation, RouteAvailability, RouteEvidence,
-        RouteObservation, ServiceBinding, ServiceCapacity, ServiceDefinition, ServiceId,
-        ServiceStaffing, World,
+        ActionBinding, ActorBinding, ArrearsTerms, AssetRole, ContractCommand, ContractInput,
+        CurrentPosition, Household, InterestRule, IssuerChannel, IssuerCommand, IssuerInput,
+        OperationalConfig, ProductionAvailability, Provision, RelocationObservation,
+        RouteAvailability, RouteEvidence, RouteObservation, ServiceBinding, ServiceCapacity,
+        ServiceDefinition, ServiceId, ServiceStaffing, World,
     },
 };
 use fde_types::{LocationId, OfficeId, OrganizationId, PersonId, Quantity, ResourceId, Tick};
@@ -27,10 +27,11 @@ use sha2::{Digest, Sha256};
 
 use crate::budget::laboratory_default_events;
 use crate::{
-    Band, Employer, LaneFunding, LaneRemittance, LaneTier, LeaderGate, LeaderTrait,
-    MaintenanceSchedule, Market, Measure, OpeningLane, OverLimit, PRICES_VERSION, PlannerConfig,
-    PriceConfig, ProductionSchedule, REGIME_VERSION, RegimeConfig, RuntimeConfig, RuntimeError,
-    SCHEMA_VERSION, SupplyLane, Vacancies, WorkBound,
+    Band, Discipline, Employer, LaneFunding, LaneRemittance, LaneTier, LeaderGate, LeaderTrait,
+    Lender, MaintenanceSchedule, Market, Measure, OffenceRule, OpeningLane, OverLimit,
+    PRICES_VERSION, PlannerConfig, PriceConfig, ProductionSchedule, REGIME_VERSION, RecoveryKind,
+    RecoveryProfile, RecoveryStep, RegimeConfig, Restitution, RuntimeConfig, RuntimeError,
+    SCHEMA_VERSION, Strain, SupplyLane, Vacancies, WorkBound,
 };
 
 /// Stable factions and cast of the integrated FDE-15 fixture. They are fixed
@@ -162,6 +163,12 @@ pub enum LaboratoryKind {
     DailyLifeCirculationFlexible,
     /// The resolute regime plus wealth-sensitive decisions.
     DailyLifeCirculationResolute,
+    /// The circulation world under the resolute table with a bank at the
+    /// market: moderate interest, recovery through the court.
+    DailyLifeLendingBank,
+    /// The same world with a loan shark at the market: high compound
+    /// interest, recovery by its own collector, outside the law.
+    DailyLifeLendingShark,
 }
 
 impl LaboratoryKind {
@@ -181,7 +188,9 @@ impl LaboratoryKind {
             | Self::DailyLifeRegionalFlexible
             | Self::DailyLifeRegionalResolute
             | Self::DailyLifeCirculationFlexible
-            | Self::DailyLifeCirculationResolute => 3,
+            | Self::DailyLifeCirculationResolute
+            | Self::DailyLifeLendingBank
+            | Self::DailyLifeLendingShark => 3,
         }
     }
 
@@ -200,6 +209,8 @@ impl LaboratoryKind {
                 | Self::DailyLifeRegionalResolute
                 | Self::DailyLifeCirculationFlexible
                 | Self::DailyLifeCirculationResolute
+                | Self::DailyLifeLendingBank
+                | Self::DailyLifeLendingShark
         )
     }
 
@@ -207,7 +218,10 @@ impl LaboratoryKind {
     fn regime_rescues(self) -> Option<bool> {
         match self {
             Self::DailyLifeRegionalFlexible | Self::DailyLifeCirculationFlexible => Some(false),
-            Self::DailyLifeRegionalResolute | Self::DailyLifeCirculationResolute => Some(true),
+            Self::DailyLifeRegionalResolute
+            | Self::DailyLifeCirculationResolute
+            | Self::DailyLifeLendingBank
+            | Self::DailyLifeLendingShark => Some(true),
             _ => None,
         }
     }
@@ -216,8 +230,21 @@ impl LaboratoryKind {
     fn circulation(self) -> bool {
         matches!(
             self,
-            Self::DailyLifeCirculationFlexible | Self::DailyLifeCirculationResolute
+            Self::DailyLifeCirculationFlexible
+                | Self::DailyLifeCirculationResolute
+                | Self::DailyLifeLendingBank
+                | Self::DailyLifeLendingShark
         )
+    }
+
+    /// The lending kinds: `Some(true)` is the loan shark, `Some(false)` the
+    /// bank.
+    fn lending(self) -> Option<bool> {
+        match self {
+            Self::DailyLifeLendingBank => Some(false),
+            Self::DailyLifeLendingShark => Some(true),
+            _ => None,
+        }
     }
 
     /// Whether the kind declares the scarcity catalogue (fuel, spare parts and
@@ -398,7 +425,9 @@ impl Scenario {
             | LaboratoryKind::DailyLifeRegionalFlexible
             | LaboratoryKind::DailyLifeRegionalResolute
             | LaboratoryKind::DailyLifeCirculationFlexible
-            | LaboratoryKind::DailyLifeCirculationResolute => {
+            | LaboratoryKind::DailyLifeCirculationResolute
+            | LaboratoryKind::DailyLifeLendingBank
+            | LaboratoryKind::DailyLifeLendingShark => {
                 Self::build_daily_life_laboratory(seed, options, space, kind)
             }
         }?;
@@ -1941,6 +1970,12 @@ impl Scenario {
                     )?),
                     None => None,
                 };
+                let regime = match (regime, kind.lending()) {
+                    (Some(regime), Some(shark)) => {
+                        Some(daily_life_lending(regime, &prices, shark)?)
+                    }
+                    (regime, _) => regime,
+                };
                 RuntimeConfig {
                     planner: Some(planner),
                     prices: Some(prices),
@@ -2022,6 +2057,15 @@ impl Scenario {
             } else {
                 "The flexible regime creates no credit: every four ticks an employer holding less than its declared payroll of 0.5 credit per resident defers the wages it cannot pay as debts due after 24 ticks at 1% simple interest per 24 ticks, up to eight payrolls owed, and repays them oldest first with what it holds above one payroll".into()
             });
+        }
+        match kind.lending() {
+            Some(false) => assumptions.push(
+                "The lending variant puts a bank at the market: a resident there holding less than 20 credits borrows 12, due after 8 ticks at 10% simple interest per 4 ticks, one loan at a time; from 4 ticks late the court garnishes a tenth of what the debtor holds above 0.5 credit each period, and from 12 ticks late it tries the debtor and holds them for 6 ticks; the court also tries robbery and takings by force and orders what a convicted robber holds returned".into(),
+            ),
+            Some(true) => assumptions.push(
+                "The lending variant puts a loan shark at the market: a resident there holding less than 20 credits borrows 12, due after 8 ticks at 50% compound interest per 4 ticks, one loan at a time; with no court order the market steward takes a tenth of what the debtor and their household hold above 0.5 credit each period from 4 ticks late, injures the debtor from 8 ticks late and binds them to work for the market from 12 ticks late, each step 4 ticks earlier while the shark holds less than 100 credits; every such act is an offence the court tries, holding the collector for 6 ticks, and a steward who withholds for three periods is dismissed".into(),
+            ),
+            None => {}
         }
         if kind.circulation() {
             assumptions.push(
@@ -2261,6 +2305,97 @@ fn daily_life_regime(
         recovery: vec![],
         offences: None,
     })
+}
+
+/// The lending kinds: one lender at the market with its recovery profile,
+/// and the court trying offences and ordering restitution.
+fn daily_life_lending(
+    mut regime: RegimeConfig,
+    prices: &PriceConfig,
+    shark: bool,
+) -> Result<RegimeConfig, RuntimeError> {
+    let market = prices
+        .markets
+        .iter()
+        .find(|market| market.id == "market")
+        .ok_or(RuntimeError::InvalidScenario)?
+        .stock;
+    let quantity = |n: i64| Quantity::from_scaled(n).ok_or(RuntimeError::InvalidScenario);
+    let step = |after_ticks, kind| RecoveryStep { after_ticks, kind };
+    let take = RecoveryKind::Garnish {
+        share_ppm: 100_000,
+        protected: quantity(500)?,
+    };
+    let profile = if shark { "shark" } else { "bank" };
+    regime.lenders = vec![Lender {
+        id: "market-loans".into(),
+        account: market,
+        resource: ResourceId(1),
+        loan: quantity(12_000)?,
+        below: quantity(20_000)?,
+        due_after_ticks: 8,
+        interest: Some(InterestRule {
+            rate_ppm: if shark { 500_000 } else { 100_000 },
+            period_ticks: 4,
+        }),
+        arrears: shark.then(|| ArrearsTerms {
+            compound: true,
+            ..ArrearsTerms::default()
+        }),
+        index: None,
+        max_open: 1,
+        reserve: Quantity::ZERO,
+        recovery: Some(profile.into()),
+        strain: shark
+            .then(|| -> Result<Strain, RuntimeError> {
+                Ok(Strain {
+                    below: quantity(100_000)?,
+                    advance_ticks: 4,
+                })
+            })
+            .transpose()?,
+    }];
+    regime.recovery = vec![RecoveryProfile {
+        id: profile.into(),
+        issuer: if shark { FDE15_MARKET } else { FDE15_COURT },
+        executor: if shark { FDE15_MARKET } else { FDE15_COURT },
+        jurisdiction: FDE15_JURISDICTION.into(),
+        employers: vec![],
+        private: shark,
+        collector: shark.then_some(FDE15_STEWARD),
+        discipline: shark.then_some(Discipline {
+            dismiss_after_turns: 3,
+        }),
+        kin: shark,
+        steps: if shark {
+            vec![
+                step(4, take),
+                step(
+                    8,
+                    RecoveryKind::Injure {
+                        severity: 40,
+                        heal_ticks: 6,
+                    },
+                ),
+                step(12, RecoveryKind::Bond { employer: market }),
+            ]
+        } else {
+            vec![
+                step(4, take),
+                step(12, RecoveryKind::Prosecute { term_ticks: 6 }),
+            ]
+        },
+    }];
+    regime.offences = Some(OffenceRule {
+        court: FDE15_COURT,
+        executor: FDE15_COURT,
+        jurisdiction: FDE15_JURISDICTION.into(),
+        term_ticks: 6,
+        restitution: Some(Restitution {
+            protected: quantity(500)?,
+        }),
+    });
+    Ok(regime)
 }
 
 /// The planner variant's single essentials lane: the generator store's

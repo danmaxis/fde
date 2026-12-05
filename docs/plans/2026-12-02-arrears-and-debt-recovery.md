@@ -280,6 +280,12 @@ dismisses them. Not built: calling debts in before they are due, the lender itse
 arrears, pay withheld from a collector, the collector's own debt, and a stance per
 debtor or per step.
 
+**Exposure, 2026-12-04:** two laboratory kinds ship the phase, selectable in the CLI,
+the server and the replay's kind list: `daily_life_lending_bank` and
+`daily_life_lending_shark` (the circulation world under the resolute table plus one
+lender at the market, its recovery profile, and the court trying offences with
+restitution). The replay shows their events as raw events only; no panel yet.
+
 ## Acceptance for the phase
 
 Two tables on the same shocked world, population 30, three seeds, with one debtor

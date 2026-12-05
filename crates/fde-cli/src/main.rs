@@ -279,12 +279,15 @@ fn parse(args: Vec<OsString>) -> Result<Option<Options>, CliError> {
         Some("daily_life_regional_resolute") => LaboratoryKind::DailyLifeRegionalResolute,
         Some("daily_life_circulation_flexible") => LaboratoryKind::DailyLifeCirculationFlexible,
         Some("daily_life_circulation_resolute") => LaboratoryKind::DailyLifeCirculationResolute,
+        Some("daily_life_lending_bank") => LaboratoryKind::DailyLifeLendingBank,
+        Some("daily_life_lending_shark") => LaboratoryKind::DailyLifeLendingShark,
         _ => {
             return Err(usage(
                 "--laboratory-kind must be standard, fuel_shortage, fde15, daily_life, \
                  daily_life_planner, daily_life_regional, daily_life_regional_flexible, \
-                 daily_life_regional_resolute, daily_life_circulation_flexible or \
-                 daily_life_circulation_resolute",
+                 daily_life_regional_resolute, daily_life_circulation_flexible, \
+                 daily_life_circulation_resolute, daily_life_lending_bank or \
+                 daily_life_lending_shark",
             ));
         }
     };
