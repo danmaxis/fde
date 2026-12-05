@@ -332,6 +332,25 @@ hostage gets the voluntary terms (a share of the wage, freedom to leave) when th
 alternative was captivity; whether the debtor then owes the hostage; and what a court
 does on finding a hostage working for a debt that is not theirs.
 
+**Decided by the user on 2026-12-05 (verbatim answers), for A11 and A12:**
+
+- Which terms a hostage who offers themself gets (a volunteer's, harsher than a
+  volunteer's, or the loan shark's bondage with no terms): "These three modes might
+  depend on how the loan shark personality is or how the faction usually handles (it
+  could be easier on ex-allies and cheaters and harsher on enemies, or even the
+  opposite)".
+  - Read as: all three exist, and which applies is declared by the holder's profile.
+    Choosing by who the debtor is to the holder (ally, former ally, cheater, enemy)
+    needs relations between factions and people that the world does not record yet;
+    not built, to design.
+- The holder forcing a hostage to work with no court order: "A second offence and
+  lawful servitude, depending upon factions or individual (if someone is being kept
+  hostage by a loner)".
+  - Read as: lawful by court order where the holder's faction makes servitude lawful;
+    a second offence otherwise, and always for a holder who is a person alone.
+- Does the debtor owe the hostage what they worked off: "No".
+- The cap on voluntary places: "Keep the cap".
+
 ### A10 — lost credit records (user idea, 2026-12-05)
 
 A creditor's records can be destroyed ("burn books or datacenter explosion"). After
