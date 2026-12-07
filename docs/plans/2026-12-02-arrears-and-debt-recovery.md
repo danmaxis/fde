@@ -375,6 +375,34 @@ does on finding a hostage working for a debt that is not theirs.
   while the debtor holds less than the debt.
 - A court that frees a hostage ends their servitude or bond as well.
 
+### Decisions of 2026-12-07 (user, verbatim) on the open items
+
+Build order: "Tests, then contract arrears (Recommended)" — the untested relationship
+kinds and other test weak spots, then A8, then A10, then the smaller items.
+
+- **Lost credit records (A10):** "Biggest and most recent (Recommended)" — each
+  person who remembers recalls a small declared number of debts, picked by size and
+  recency; a loan shark their own, a faction whichever members handled the loans;
+  the rest is uncollectable until proven some other way. Amounts are not misremembered.
+- **Police refusing an order:** "Yes, by declared stance and also by relationship" —
+  the executing faction has a declared stance per kind of order, and may also refuse
+  by who the order is against.
+- **After a refusal:** "Appoint another executor (Recommended)" — another faction
+  with the authority to execute, if one exists; otherwise the order stands
+  unexecuted and is recorded as refused.
+- **Flight:** "Offence plus pursuit (Recommended)" — leaving a court-ordered
+  servitude is an offence the court can try, the debt resumes growing and the time
+  away does not count; a debtor who leaves the district is out of reach until they
+  return or the lender has someone there.
+- **Indexation during servitude:** "Declared per profile".
+- **Life custody:** "Yes, a court could do this but if they are some faction with
+  little democracy or regard for opposite parties and humano condition". My reading,
+  not confirmed: a lawful last step available only where the ordering faction's
+  recorded character allows it; how that character is read from the world is to be
+  settled against what the institutions record when the slice is built.
+- **Leaving voluntary servitude:** "When they can pay it off (Recommended)" — plus a
+  host command to make a person leave.
+
 ### A10 — lost credit records (user idea, 2026-12-05)
 
 A creditor's records can be destroyed ("burn books or datacenter explosion"). After
