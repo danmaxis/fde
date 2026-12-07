@@ -2176,6 +2176,7 @@ impl World {
             .contracts
             .get(&contract)
             .ok_or(WorldError::InvalidReference)?;
+        let late = bound.late;
         let mut inputs = Vec::new();
         for (index, row) in bound.shortfalls.iter().enumerate() {
             let (debtor, creditor, resource, each) = match row.side {
@@ -2219,10 +2220,25 @@ impl World {
                         creditor,
                         resource,
                         principal,
-                        due_at: tick,
-                        interest: None,
+                        due_at: tick
+                            .get()
+                            .checked_add(late.map_or(0, |late| late.due_after_ticks))
+                            .map(Tick::new)
+                            .ok_or(WorldError::Overflow)?,
+                        interest: late
+                            .filter(|late| late.rate_ppm > 0)
+                            .map(|late| InterestRule {
+                                rate_ppm: late.rate_ppm,
+                                period_ticks: late.interest_period_ticks,
+                            }),
                         index: None,
-                        arrears: None,
+                        arrears: late
+                            .map(|late| ArrearsTerms {
+                                grace_ticks: late.grace_ticks,
+                                late_fee: late.late_fee,
+                                compound: late.compound,
+                            })
+                            .filter(|terms| *terms != ArrearsTerms::default()),
                         cause: "contract_arrears".into(),
                     },
                 },

@@ -535,6 +535,36 @@ pub struct Shortfall {
     pub side: ShortSide,
     pub cause: ShortCause,
 }
+/// The terms the debts of a supply contract are born with when it ends.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LateTerms {
+    /// Ticks after the contract ends before its debts fall due.
+    pub due_after_ticks: u64,
+    /// Interest per `interest_period_ticks` late, in parts per million of
+    /// what is owed. Zero, with a zero period, for none.
+    pub rate_ppm: u32,
+    pub interest_period_ticks: u64,
+    /// Ticks after the due tick before the fee is charged.
+    pub grace_ticks: u64,
+    /// Added once when the grace ends, in the resource the debt is owed in.
+    pub late_fee: Quantity,
+    /// Interest on the interest and fee already owed, not the principal alone.
+    pub compound: bool,
+}
+impl LateTerms {
+    /// Terms a debt can be made with.
+    pub fn is_sound(&self) -> bool {
+        const MAX_TICKS: u64 = 1_000_000;
+        self.due_after_ticks <= MAX_TICKS
+            && self.grace_ticks <= MAX_TICKS
+            && self.interest_period_ticks <= MAX_TICKS
+            && self.rate_ppm <= 1_000_000
+            && (self.rate_ppm == 0) == (self.interest_period_ticks == 0)
+            && (!self.compound || self.rate_ppm > 0)
+            && self.late_fee >= Quantity::ZERO
+    }
+}
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SupplyContract {
     pub id: ContractId,
@@ -565,6 +595,9 @@ pub struct SupplyContract {
     /// Who fell short of the periods in `arrears`, as far as it is known.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shortfalls: Vec<Shortfall>,
+    /// The terms its debts are born with; plain debts due at once without.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub late: Option<LateTerms>,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1475,6 +1508,7 @@ impl Economy {
                 || !self.accounts.contains_key(&c.provider)
                 || c.customer == c.provider
                 || c.period_ticks == 0
+                || c.late.is_some_and(|late| !late.is_sound())
                 || c.shortfalls.iter().any(|row| row.periods == 0)
                 || c.shortfalls
                     .iter()
@@ -3153,6 +3187,7 @@ impl Economy {
                 last_paid_period: None,
                 arrears: 0,
                 shortfalls: vec![],
+                late: None,
                 goods_reservation,
                 payment_reservation,
                 next_period,
@@ -3355,6 +3390,7 @@ impl Economy {
                 last_paid_period: None,
                 arrears: 0,
                 shortfalls: vec![],
+                late: None,
                 goods_reservation: goods,
                 payment_reservation: payment,
                 next_period,
@@ -3812,6 +3848,22 @@ impl Economy {
         });
         c.validate()?;
         *self = c;
+        Ok(())
+    }
+    /// Declare the terms the debts of contract `id` are born with.
+    pub fn set_contract_late_terms(
+        &mut self,
+        id: ContractId,
+        late: Option<LateTerms>,
+    ) -> Result<(), EconomyError> {
+        let contract = self
+            .contracts
+            .get_mut(&id)
+            .ok_or(EconomyError::InvalidState)?;
+        if !contract.active || late.is_some_and(|late| !late.is_sound()) {
+            return Err(EconomyError::InvalidState);
+        }
+        contract.late = late;
         Ok(())
     }
     pub fn defer_contract_period(

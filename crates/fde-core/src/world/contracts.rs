@@ -8,9 +8,9 @@ use serde::{Deserialize, Serialize};
 use super::logistics::{ensure, evidence_usable, max_ownership_sequence, well_formed};
 use super::{RouteEvidence, World, WorldError};
 use crate::economy::{
-    AccountId, AccountOwner, ContractEventKind, ContractId, Economy, EconomyError, LedgerEntry,
-    LedgerId, Reservation, ReservationId, ShipmentEventId, ShipmentId, ShipmentStatus, ShortSide,
-    SupplyContract,
+    AccountId, AccountOwner, ContractEventKind, ContractId, Economy, EconomyError, LateTerms,
+    LedgerEntry, LedgerId, Reservation, ReservationId, ShipmentEventId, ShipmentId, ShipmentStatus,
+    ShortSide, SupplyContract,
 };
 use std::collections::BTreeSet;
 
@@ -316,6 +316,9 @@ pub enum ContractCommand {
         wage_per_period: Quantity,
         period_ticks: u64,
         evidence: RouteEvidence,
+        /// The terms the contract's debts are born with when it ends.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        late: Option<LateTerms>,
     },
     /// Co-located recurring supply. No route, escrow or shipment participates:
     /// the provider's goods and the customer's funds are held locally each
@@ -330,6 +333,9 @@ pub enum ContractCommand {
         quantity_per_period: Quantity,
         wage_per_period: Quantity,
         period_ticks: u64,
+        /// The terms the contract's debts are born with when it ends.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        late: Option<LateTerms>,
     },
     /// Settle one due local period, or record the uncovered periods as arrears.
     /// No `by`: like `DispatchPeriod` this asserts that both owners are active.
@@ -659,8 +665,16 @@ impl World {
                 wage_per_period,
                 period_ticks,
                 evidence,
+                late,
             } => {
                 ensure(evidence_usable(&evidence, tick), WorldError::InvalidRoute)?;
+                self.late_terms_ok(
+                    late,
+                    [
+                        (resource, quantity_per_period),
+                        (payment_resource, wage_per_period),
+                    ],
+                )?;
                 self.ensure_controls(customer_by, &[customer, escrow])?;
                 self.ensure_controls(provider_by, &[provider])?;
                 let id = self
@@ -678,6 +692,9 @@ impl World {
                         evidence.claims,
                         tick,
                     )
+                    .map_err(WorldError::Economy)?;
+                self.economy
+                    .set_contract_late_terms(id, late)
                     .map_err(WorldError::Economy)?;
                 let created = self
                     .economy
@@ -700,7 +717,15 @@ impl World {
                 quantity_per_period,
                 wage_per_period,
                 period_ticks,
+                late,
             } => {
+                self.late_terms_ok(
+                    late,
+                    [
+                        (resource, quantity_per_period),
+                        (payment_resource, wage_per_period),
+                    ],
+                )?;
                 // Economy accepts a contract with no holds at all; that would be
                 // a receipted agreement with no real economic content.
                 ensure(
@@ -721,6 +746,9 @@ impl World {
                         period_ticks,
                         tick,
                     )
+                    .map_err(WorldError::Economy)?;
+                self.economy
+                    .set_contract_late_terms(id, late)
                     .map_err(WorldError::Economy)?;
                 let created = self
                     .economy
@@ -1214,6 +1242,25 @@ impl World {
             vec![provider, customer, escrow],
             consumed,
         ))
+    }
+
+    /// Declared late terms can make a debt in each resource a side owes.
+    fn late_terms_ok(
+        &self,
+        late: Option<LateTerms>,
+        sides: [(ResourceId, Quantity); 2],
+    ) -> Result<(), WorldError> {
+        let Some(late) = late else { return Ok(()) };
+        let fee_ok = late.late_fee == Quantity::ZERO
+            || sides.iter().all(|(resource, each)| {
+                *each == Quantity::ZERO
+                    || self
+                        .economy
+                        .catalogue
+                        .validate_transfer(*resource, late.late_fee)
+                        .is_ok()
+            });
+        ensure(late.is_sound() && fee_ok, WorldError::InvalidBinding)
     }
 
     /// The tick at which a recorded command ended `contract`.

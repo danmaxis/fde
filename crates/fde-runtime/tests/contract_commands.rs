@@ -133,6 +133,7 @@ fn create_local(f: &Fixture, period_ticks: u64) -> ContractCommand {
         quantity_per_period: q(1_000),
         wage_per_period: q(500),
         period_ticks,
+        late: None,
     }
 }
 
@@ -149,6 +150,7 @@ fn create_remote(f: &Fixture) -> ContractCommand {
         wage_per_period: q(500),
         period_ticks: 4,
         evidence: evidence(),
+        late: None,
     }
 }
 

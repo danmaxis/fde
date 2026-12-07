@@ -150,6 +150,7 @@ fn fixture(contracts: usize) -> Fixture {
                     wage_per_period: q(500),
                     period_ticks: 4,
                     evidence: evidence(),
+                    late: None,
                 },
             ))
             .unwrap();

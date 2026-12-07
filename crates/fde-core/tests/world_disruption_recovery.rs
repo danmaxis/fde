@@ -257,6 +257,7 @@ fn remote_contract() -> ContractInput {
             wage_per_period: q(10_000),
             period_ticks: 10,
             evidence: pattern(direct()),
+            late: None,
         },
     )
 }
@@ -281,6 +282,7 @@ fn wage_contract(
             quantity_per_period: Quantity::ZERO,
             wage_per_period: q(wage),
             period_ticks: 10,
+            late: None,
         },
     )
 }

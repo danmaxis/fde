@@ -618,6 +618,50 @@ export interface ContractHoldView {
   readonly purposeText: string | null
 }
 
+export interface ContractShortfall {
+  readonly periods: number
+  readonly side: 'provider' | 'customer' | 'both'
+  readonly cause: 'shortage' | 'deferral' | 'lost_shipment'
+}
+
+/** The terms a contract's debts are born with when it ends. */
+export interface ContractLateTerms {
+  readonly dueAfterTicks: number
+  readonly ratePpm: number
+  readonly interestPeriodTicks: number
+  readonly graceTicks: number
+  readonly lateFee: number
+  readonly compound: boolean
+}
+
+const SHORT_SIDES = ['provider', 'customer', 'both'] as const
+const SHORT_CAUSES = ['shortage', 'deferral', 'lost_shipment'] as const
+
+function contractShortfalls(value: unknown): readonly ContractShortfall[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((entry) => {
+    if (typeof entry !== 'object' || entry === null) return []
+    const row = entry as Record<string, unknown>
+    const periods = asCount(row.periods)
+    const side = SHORT_SIDES.find((name) => name === row.side)
+    const cause = SHORT_CAUSES.find((name) => name === row.cause)
+    return periods === null || periods === 0 || side === undefined || cause === undefined ? [] : [{ periods, side, cause }]
+  })
+}
+
+function contractLateTerms(value: unknown): ContractLateTerms | null {
+  if (typeof value !== 'object' || value === null) return null
+  const row = value as Record<string, unknown>
+  const dueAfterTicks = asCount(row.due_after_ticks)
+  const ratePpm = asCount(row.rate_ppm)
+  const interestPeriodTicks = asCount(row.interest_period_ticks)
+  const graceTicks = asCount(row.grace_ticks)
+  const lateFee = asCount(row.late_fee)
+  if (dueAfterTicks === null || ratePpm === null || interestPeriodTicks === null || graceTicks === null ||
+    lateFee === null || typeof row.compound !== 'boolean') return null
+  return { dueAfterTicks, ratePpm, interestPeriodTicks, graceTicks, lateFee, compound: row.compound }
+}
+
 export interface ContractView {
   readonly id: number
   readonly customerLabel: string
@@ -626,6 +670,10 @@ export interface ContractView {
   readonly lastPaidPeriod: number | null
   readonly nextPeriod: number | null
   readonly arrearsPeriods: number | null
+  /** Who fell short of periods in arrears, where the export records it. */
+  readonly shortfalls: readonly ContractShortfall[]
+  /** Declared late terms; null when the contract declares none. */
+  readonly late: ContractLateTerms | null
   readonly quantityPerPeriod: ScaledValue
   readonly wagePerPeriod: ScaledValue
   readonly periodTicks: number | null
@@ -739,6 +787,8 @@ function contractViews(world: WorldView | null, labels: ReplayLabels): ContractV
           lastPaidPeriod,
           nextPeriod: asCount(contract.next_period),
           arrearsPeriods: asCount(contract.arrears),
+          shortfalls: contractShortfalls(contract.shortfalls),
+          late: contractLateTerms(contract.late),
           quantityPerPeriod: readScaledQuantity(contract.quantity_per_period),
           wagePerPeriod: readScaledQuantity(contract.wage_per_period),
           periodTicks: asCount(contract.period_ticks),

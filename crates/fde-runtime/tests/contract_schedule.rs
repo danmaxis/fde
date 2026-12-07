@@ -47,6 +47,7 @@ fn supply(wage: i64) -> (Scenario, AccountId, AccountId, ContractId) {
                 quantity_per_period: q(1_000),
                 wage_per_period: q(wage),
                 period_ticks: 2,
+                late: None,
             },
         })
         .unwrap();

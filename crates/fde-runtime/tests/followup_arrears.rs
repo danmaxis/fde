@@ -49,6 +49,7 @@ fn scenario() -> (Scenario, ContractId) {
                 quantity_per_period: q(1_000),
                 wage_per_period: q(500),
                 period_ticks: 2,
+                late: None,
             },
         })
         .unwrap();

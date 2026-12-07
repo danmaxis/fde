@@ -161,6 +161,7 @@ fn create(claimed: bool) -> ContractInput {
             wage_per_period: q(1),
             period_ticks: 10,
             evidence: evidence(if claimed { vec![claim(2)] } else { vec![] }),
+            late: None,
         },
     )
 }

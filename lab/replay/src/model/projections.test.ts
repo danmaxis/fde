@@ -14,7 +14,7 @@ import {
   readPeople,
   readShipments,
   selectFrame,
-  stepFrameIndex,
+  stepFrameIndex, readContracts,
 } from './projections'
 import { clone, createFixture } from './testFixture'
 
@@ -224,6 +224,30 @@ describe('contract and shipment projection', () => {
     expect(contract.lastPaidPeriod).toBe(3)
     expect(contract.nextPeriod).toBe(4)
     expect(contract.wagePerPeriod).toEqual({ kind: 'known', scaled: 3_000 })
+  })
+
+  it('reads who fell short of the periods in arrears and the declared late terms', () => {
+    const contract = (extra: Record<string, unknown>) => readContracts({ economy: { contracts: { '1': {
+      id: 1, customer: 2, provider: 1, resource: 2, payment_resource: 3, quantity_per_period: 12_000,
+      wage_per_period: 3_000, period_ticks: 5, last_paid_period: null, arrears: 3, next_period: 4,
+      active: false, suspended: false, failed: true, failure_cause: 'x', ...extra } } } })[0]!
+    const view = contract({
+      shortfalls: [
+        { periods: 2, side: 'provider', cause: 'shortage' },
+        { periods: 1, side: 'both', cause: 'deferral' },
+        { periods: 0, side: 'nobody', cause: 'shortage' },
+      ],
+      late: { due_after_ticks: 5, rate_ppm: 500_000, interest_period_ticks: 4, grace_ticks: 2, late_fee: 1_000, compound: true },
+    })
+    expect(view.shortfalls).toEqual([
+      { periods: 2, side: 'provider', cause: 'shortage' },
+      { periods: 1, side: 'both', cause: 'deferral' },
+    ])
+    expect(view.late).toEqual({ dueAfterTicks: 5, ratePpm: 500_000, interestPeriodTicks: 4, graceTicks: 2, lateFee: 1_000, compound: true })
+    // Absent is "none on record", not an invented row.
+    const bare = contract({})
+    expect(bare.shortfalls).toEqual([])
+    expect(bare.late).toBeNull()
   })
 
   it('shows a suspended contract as suspended and keeps the paid period', () => {

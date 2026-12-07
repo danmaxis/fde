@@ -3126,3 +3126,28 @@ and `crates/fde-server`. Not yet reviewed or merged.
   indexation and follow no recovery profile yet (A8b); the replay does not show
   shortfalls; no runtime world ends a contract with arrears.
 - **Verification:** `bash scripts/verify.sh` exit 0, 3031 passed, 0 failed, 18 ignored.
+
+## Arrears A8b — a contract's own late terms, and the replay (2026-12-07)
+
+- **Built, core:** `LateTerms{due_after_ticks, rate_ppm, interest_period_ticks,
+  grace_ticks, late_fee, compound}` on `SupplyContract.late`, declared by
+  `CreateLocal` and `CreateRemote` (`late`, optional, absent in older inputs). The
+  debts an ending makes are born with them: due that many ticks later, with that
+  interest, grace, fee and compounding. Unsound terms are refused when the contract
+  is made (rate above 100%, a rate without a period or a period without a rate,
+  compounding without interest, a fee the resource cannot carry).
+- **Built, replay:** the economy panel shows who fell short of a contract's periods
+  and the declared terms; `ContractView.shortfalls`, `.late`.
+- **Tests first, observed failing:** core 1 (`a_contract_s_debts_are_born_with_the_
+  late_terms_it_declared`, missing type and field); replay 1 (model).
+- **Changed in existing tests and callers, for compilation only:** `late: None`
+  added to 27 constructions of `CreateLocal`/`CreateRemote` (17 test files, the
+  planner and the scenario). No assertion was changed.
+- **Disclosed:** one refused case in my test asked for a negative fee, which cannot
+  be built at all; replaced by "no rate with a period". The panel markup has no
+  test; only the model is tested.
+- **Left out, mine:** indexation of a contract debt (an indexed debt needs a price
+  level in force when it is made, and an ending must not fail for the lack of one).
+- **Known gaps:** nothing in a running world ends a contract in arrears or pays a
+  supply debt, and supply debts follow no recovery profile: next slice.
+- **Verification:** `bash scripts/verify.sh` exit 0, 3033 passed, 0 failed, 18 ignored; replay `vitest run` 907 passed, 2 skipped; `vue-tsc --noEmit` exit 0.

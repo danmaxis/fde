@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use fde_core::{
     economy::{
-        AccountId, AccountOwner, ContractEventKind, ContractId, Economy, LedgerEntry,
+        AccountId, AccountOwner, ContractEventKind, ContractId, Economy, LateTerms, LedgerEntry,
         ReservationId, RouteSummary, ShortCause, ShortSide, Shortfall, StockLocation,
     },
     institutions::{GovernancePolicy, Institutions, Organization},
@@ -156,6 +156,7 @@ fn local_by(
             quantity_per_period: q(qty),
             wage_per_period: q(wage),
             period_ticks,
+            late: None,
         },
     )
 }
@@ -579,6 +580,7 @@ fn remote_controls_still_reject_local_and_local_commands_reject_remote() {
         wage_per_period: q(1),
         period_ticks: 10,
         evidence: evidence(),
+        late: None,
     };
     let (far_id, _) = create(&mut w, input("remote", 0, remote));
     let (id, _) = create(&mut w, local("local", CUSTOMER, PROVIDER, 1, 1));
@@ -1978,4 +1980,101 @@ fn swept_up_periods_make_no_debt_and_catching_up_clears_the_record() {
     assert!(economy.settle_contract_period(id, Tick::new(30)).unwrap());
     assert!(economy.contracts[&id].shortfalls.is_empty());
     assert_eq!(economy.contracts[&id].arrears, 0);
+}
+
+fn local_late(id: &str, late: LateTerms) -> ContractInput {
+    let mut input = local(id, CUSTOMER, PROVIDER, 1, 1);
+    let ContractCommand::CreateLocal { late: declared, .. } = &mut input.command else {
+        unreachable!()
+    };
+    *declared = Some(late);
+    input
+}
+
+/// A contract declares the terms its debts are born with: when they fall
+/// due, the interest, the grace, the fee and whether interest compounds.
+#[test]
+fn a_contract_s_debts_are_born_with_the_late_terms_it_declared() {
+    use fde_core::world::{ArrearsTerms, InterestRule};
+    let late = LateTerms {
+        due_after_ticks: 5,
+        rate_ppm: 500_000,
+        interest_period_ticks: 4,
+        grace_ticks: 2,
+        late_fee: q(1),
+        compound: true,
+    };
+    let mut w = world(lean);
+    let (id, _) = create(&mut w, local_late("c", late));
+    assert_eq!(w.economy().contracts[&id].late, Some(late));
+    at(&mut w, 20);
+    w.apply_contract(settle("s1", 20, id)).unwrap();
+    at(&mut w, 25);
+    w.apply_contract(cancel("end", 25, ORG1, id)).unwrap();
+    let terms = &w.obligations()[0].terms;
+    assert_eq!((terms.principal, terms.due_at), (q(2), Tick::new(30)));
+    assert_eq!(
+        terms.interest,
+        Some(InterestRule {
+            rate_ppm: 500_000,
+            period_ticks: 4,
+        })
+    );
+    assert_eq!(
+        terms.arrears,
+        Some(ArrearsTerms {
+            grace_ticks: 2,
+            late_fee: q(1),
+            compound: true,
+        })
+    );
+    // Two periods late: the fee once the grace ended, and interest on
+    // interest. 2, then 3 after one period, then fee and half again.
+    at(&mut w, 38);
+    let owed = w
+        .obligation_owed(w.obligations()[0].id, Tick::new(38))
+        .unwrap();
+    assert!(owed.interest > q(2), "{owed:?}");
+    w.validate().unwrap();
+    assert_eq!(rt(&w), w);
+    // No interest declared: none on the debt; no terms at all: a plain debt.
+    let plain = LateTerms {
+        rate_ppm: 0,
+        interest_period_ticks: 0,
+        compound: false,
+        late_fee: q(0),
+        grace_ticks: 0,
+        ..late
+    };
+    let mut w = world(lean);
+    let (id, _) = create(&mut w, local_late("c", plain));
+    at(&mut w, 20);
+    w.apply_contract(settle("s1", 20, id)).unwrap();
+    w.apply_contract(cancel("end", 20, ORG1, id)).unwrap();
+    let terms = &w.obligations()[0].terms;
+    assert_eq!((terms.interest, terms.arrears), (None, None));
+    assert_eq!(terms.due_at, Tick::new(25));
+    // Terms that could not make a debt are refused when the contract is made.
+    for bad in [
+        LateTerms {
+            rate_ppm: 1_000_001,
+            ..late
+        },
+        LateTerms {
+            interest_period_ticks: 0,
+            ..late
+        },
+        LateTerms {
+            rate_ppm: 0,
+            interest_period_ticks: 0,
+            ..late
+        },
+        LateTerms {
+            rate_ppm: 0,
+            ..late
+        },
+    ] {
+        let mut w = world(lean);
+        reject(&mut w, local_late("c", bad));
+    }
 }

@@ -1856,6 +1856,7 @@ impl Scenario {
                     availability: RouteAvailability::Open,
                     expires_at: Tick::new(FDE15_ROUTE_EXPIRY),
                 },
+                late: None,
             }
         } else {
             ContractCommand::CreateLocal {
@@ -1868,6 +1869,7 @@ impl Scenario {
                 quantity_per_period: quantity(FDE15_POWER_PER_PERIOD)?,
                 wage_per_period: quantity(FDE15_POWER_WAGE)?,
                 period_ticks: FDE15_POWER_PERIOD_TICKS,
+                late: None,
             }
         };
         if !daily_life {

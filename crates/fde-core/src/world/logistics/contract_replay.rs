@@ -335,6 +335,7 @@ impl<'a> Replay<'a> {
                 wage_per_period,
                 period_ticks,
                 evidence,
+                late,
             } => {
                 let route = &evidence.route;
                 let id = r.contract.ok_or(WorldError::InvalidReceipt)?;
@@ -417,6 +418,7 @@ impl<'a> Replay<'a> {
                         last_paid_period: None,
                         arrears: 0,
                         shortfalls: vec![],
+                        late: *late,
                         goods_reservation: Some(*goods_id),
                         payment_reservation: Some(*payment_id),
                         next_period,
@@ -453,6 +455,7 @@ impl<'a> Replay<'a> {
                 quantity_per_period,
                 wage_per_period,
                 period_ticks,
+                late,
             } => {
                 let id = r.contract.ok_or(WorldError::InvalidReceipt)?;
                 let location = |account: AccountId| {
@@ -533,6 +536,7 @@ impl<'a> Replay<'a> {
                         last_paid_period: None,
                         arrears: 0,
                         shortfalls: vec![],
+                        late: *late,
                         goods_reservation,
                         payment_reservation,
                         next_period,

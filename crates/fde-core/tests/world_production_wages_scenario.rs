@@ -495,6 +495,7 @@ fn fixture_named_with_observer(
                 wage_per_period: q(10_000),
                 period_ticks: 10,
                 evidence: route(),
+                late: None,
             },
         ))
         .expect("create remote supply")
@@ -517,6 +518,7 @@ fn fixture_named_with_observer(
                 quantity_per_period: Quantity::ZERO,
                 wage_per_period: q(2_000),
                 period_ticks: 10,
+                late: None,
             },
         ))
         .expect("create local wage contract")

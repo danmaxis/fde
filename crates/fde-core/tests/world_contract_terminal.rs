@@ -163,6 +163,7 @@ fn create_with_period(period_ticks: u64) -> ContractInput {
             wage_per_period: q(1),
             period_ticks,
             evidence: evidence(),
+            late: None,
         },
     )
 }

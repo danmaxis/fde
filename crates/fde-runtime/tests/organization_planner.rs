@@ -447,6 +447,7 @@ fn reserved_stock_is_not_cover() {
             quantity_per_period: q(100),
             wage_per_period: Quantity::ZERO,
             period_ticks: 100,
+            late: None,
         },
     };
     submit(
@@ -666,6 +667,7 @@ fn host_inputs_cannot_impersonate_the_planner_or_invent_lanes() {
             wage_per_period: q(10),
             period_ticks: 4,
             evidence: evidence(1),
+            late: None,
         },
     };
     submit(

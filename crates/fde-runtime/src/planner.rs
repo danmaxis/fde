@@ -748,6 +748,7 @@ fn decide(
             wage_per_period: price,
             period_ticks: contract_period(c)?,
             evidence,
+            late: None,
         };
         return Ok(match sized {
             Some(sized) => Decision::Act("create", Box::new(command), fund, Some(sized)),
