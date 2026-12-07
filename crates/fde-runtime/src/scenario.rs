@@ -2386,6 +2386,7 @@ fn daily_life_lending(
         max_open: 1,
         reserve: Quantity::ZERO,
         recovery: Some(profile.into()),
+        memory: None,
         strain: shark
             .then(|| -> Result<Strain, RuntimeError> {
                 Ok(Strain {

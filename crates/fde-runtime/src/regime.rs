@@ -694,6 +694,103 @@ pub struct Lender {
     /// How the lender collects while it is short of cash itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strain: Option<Strain>,
+    /// Who remembers its loans if the records are lost. Nobody without.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<Memory>,
+}
+
+/// Human memory behind a lender's books: each keeper, in the declared
+/// order, recalls `per_person` debts, the biggest first and of equal ones
+/// the most recent. A keeper acts for the lender: the person who lends
+/// alone, or members of the lending organization.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Memory {
+    pub per_person: u32,
+    pub keepers: Vec<PersonId>,
+}
+
+/// A lender's credit records were lost at `at`. Loans made later are on new
+/// books. Of the earlier ones the lender knows only what a living keeper
+/// remembers; the rest are still owed and no longer asked for.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordLoss {
+    pub at: Tick,
+    /// Debt ids each keeper recalls.
+    pub remembered: BTreeMap<PersonId, Vec<u64>>,
+}
+
+/// Per lender id; absent while the records are whole.
+pub type LostRecords = BTreeMap<String, RecordLoss>;
+
+fn living(world: &World, person: PersonId) -> bool {
+    world
+        .people()
+        .get(&person)
+        .is_some_and(|person| person.life == LifeState::Alive)
+}
+
+/// Whether the lender still knows of `debt`.
+fn on_record(world: &World, loss: Option<&RecordLoss>, debt: &fde_core::world::Obligation) -> bool {
+    loss.is_none_or(|loss| {
+        debt.created_at > loss.at
+            || loss
+                .remembered
+                .iter()
+                .any(|(keeper, ids)| ids.contains(&debt.id.0) && living(world, *keeper))
+    })
+}
+
+/// The host command: the lender `id` loses its credit records now.
+pub(super) fn lose_records(
+    world: &World,
+    config: Option<&RegimeConfig>,
+    lost: &LostRecords,
+    id: &str,
+) -> Result<RecordLoss, RuntimeError> {
+    let lender = config
+        .and_then(|config| config.lenders.iter().find(|lender| lender.id == id))
+        .ok_or(RuntimeError::InvalidCommand)?;
+    let tick = world.tick();
+    // What it knew until now, biggest first, then most recent.
+    let mut known = Vec::new();
+    for debt in world.obligations() {
+        if debt.terms.kind == ObligationKind::Loan
+            && debt.terms.creditor == lender.account
+            && debt.terms.resource == lender.resource
+            && matches!(
+                debt.status,
+                ObligationStatus::Open | ObligationStatus::Defaulted
+            )
+            && on_record(world, lost.get(id), debt)
+        {
+            let owed = world.obligation_owed(debt.id, tick)?;
+            known.push((
+                add(owed.principal, owed.interest)?,
+                debt.created_at,
+                debt.id.0,
+            ));
+        }
+    }
+    known.sort_by(|a, b| b.cmp(a));
+    let mut ids = known.into_iter().map(|(_, _, id)| id);
+    let mut remembered = BTreeMap::new();
+    if let Some(memory) = &lender.memory {
+        for keeper in &memory.keepers {
+            if !living(world, *keeper) {
+                continue;
+            }
+            let recalled: Vec<u64> = ids.by_ref().take(memory.per_person as usize).collect();
+            if !recalled.is_empty() {
+                remembered.insert(*keeper, recalled);
+            }
+        }
+    }
+    Ok(RecordLoss {
+        at: tick,
+        remembered,
+    })
 }
 
 /// While the lender holds less than `below`, each step of its recovery
@@ -736,6 +833,18 @@ impl Lender {
                 .index
                 .is_none_or(|index| economy.accounts.contains_key(&index))
             && (1..=MAX_REGIME_LOANS as u32).contains(&self.max_open)
+            && self.memory.as_ref().is_none_or(|memory| {
+                (1..=MAX_REGIME_LOANS as u32).contains(&memory.per_person)
+                    && (1..=16).contains(&memory.keepers.len())
+                    && memory
+                        .keepers
+                        .iter()
+                        .enumerate()
+                        .all(|(index, keeper)| {
+                            !memory.keepers[..index].contains(keeper)
+                                && acts_for(world, self.account, *keeper)
+                        })
+            })
             && self.strain.is_none_or(|strain| {
                 strain.below > Quantity::ZERO
                     && transferable(strain.below)
@@ -4813,7 +4922,9 @@ fn run_lender(
         .iter()
         .map(|(person, wallet)| (*wallet, *person))
         .collect();
-    // This lender's open loans, oldest first, by borrower wallet.
+    // This lender's open loans, oldest first, by borrower wallet: those it
+    // still knows of, where its records were lost.
+    let loss = c.lost_records.get(&lender.id);
     let mut open = BTreeMap::<AccountId, Vec<(ObligationId, Tick)>>::new();
     for debt in c.world.obligations() {
         if debt.terms.kind == ObligationKind::Loan
@@ -4823,6 +4934,7 @@ fn run_lender(
                 debt.status,
                 ObligationStatus::Open | ObligationStatus::Defaulted
             )
+            && on_record(&c.world, loss, debt)
         {
             open.entry(debt.terms.debtor)
                 .or_default()

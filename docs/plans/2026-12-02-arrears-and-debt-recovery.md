@@ -447,6 +447,22 @@ remembers (it stays on the world's record as owed but no step is taken for it, w
 is distinct from written off); and whether a debtor can exploit it. Hostages held for
 a forgotten debt are released.
 
+#### A10 — built 2026-12-07
+
+A lender declares its memory: keepers (the person who lends alone, or members of the
+lending organization) and how many debts each recalls. A host command makes a lender
+lose its records. From then on the lender knows the loans it makes afterwards and, of
+the earlier ones, what a living keeper remembers: each keeper in the declared order
+takes so many of the lender's known open loans, the biggest owed first and of equal
+ones the most recent. What nobody remembers is still owed in the world and no longer
+asked for: no repayment is collected, no recovery step runs, and the lender, not
+knowing of it, lends to that debtor again. A keeper who dies takes what they
+remembered with them.
+
+Not built: proving a forgotten debt some other way (a debtor who admits it, a court
+record, a copy held elsewhere); a keeper who misremembers (the user chose amounts are
+not misremembered).
+
 ### A9 — outside hands (user ideas, 2026-12-03)
 
 The user wants a player to be able to "mess with the simulation, like stealing the money

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   LAB_KINDS, contractPayload, injectPayload, isLabKind, isConfigurationCommandKind, justicePayload,
   parseContractInput, parseJusticeInput, parseRouteObservation, resolveHostCommands, routePayload,
-  collectorStancePayload, robPayload,
+  collectorStancePayload, loseRecordsPayload, robPayload,
   startTravelPayload, statusPayload, summarizeHostPayload, validateHostPayload,
 } from './hostCommands'
 import { LiveClient } from './liveClient'
@@ -393,5 +393,14 @@ describe('outside-hand commands of the lending worlds', () => {
       .toBe('collector 3 of profile shark: carry out')
     expect(summarizeHostPayload(collectorStancePayload({ profile: 'shark', collector: 3, stance: 'delay', until: 40 })))
       .toBe('collector 3 of profile shark: delay until tick 40')
+  })
+
+  it('builds, checks and summarizes a lender losing its credit records', () => {
+    const lose = loseRecordsPayload({ lender: 'market-loans' })
+    expect(lose).toEqual({ kind: 'lose_records', lender: 'market-loans' })
+    expect(() => validateHostPayload(lose)).not.toThrow()
+    expect(() => validateHostPayload({ kind: 'lose_records', lender: ' ' })).toThrow()
+    expect(() => validateHostPayload({ kind: 'lose_records', lender: 4 })).toThrow()
+    expect(summarizeHostPayload(lose)).toBe('lender market-loans loses its credit records')
   })
 })

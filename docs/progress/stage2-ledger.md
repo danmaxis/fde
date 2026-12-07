@@ -3169,3 +3169,30 @@ and `crates/fde-server`. Not yet reviewed or merged.
 - **Open for the user:** whether a shortage in a running world should put a local
   contract in arrears instead of failing it at once (a change to existing core
   behaviour), and whether worlds should lose shipments on their own. Not built.
+
+## Arrears A10 — lost credit records (2026-12-07)
+
+- **Asked:** "Biggest and most recent (Recommended)"; the user's idea of 2026-12-05
+  (burnt books, a destroyed datacenter, falling back on human memory).
+- **Built, regime:** `Lender.memory` (`Memory{per_person, keepers}`; keepers must act
+  for the lender, unique, at most 16); `RecordLoss{at, remembered}`; the lender's
+  turn gathers only the loans it still knows of.
+- **Built, runtime:** host command `lose_records { lender }`, saved state
+  `lost_records`, `Runtime::lost_records()`. The command's result is the loss.
+- **Built, server and replay:** `lose_records` is an admitted host command; the host
+  controls have a field and a button for it.
+- **Tests first, observed failing:** runtime 1 (missing type, field, command); server
+  1 (HTTP 400 `INVALID_CONTROL`); replay 2 (model, controls).
+- **Changed in an existing test:** `HostControls.test.ts` counted 13 disabled
+  buttons with controls unavailable; it now counts 14, the new button included.
+- **Decisions of mine, not confirmed:** a forgotten debt is not repaid by the debtor
+  on their own (nobody asks); the lender lends again to a debtor it forgot; equal
+  debts are ranked by most recent, then highest id; a keeper who dies takes their
+  share with them and nobody re-learns it; a second loss keeps only what was still
+  known; a lender with no declared memory remembers nothing; interest keeps growing
+  on a forgotten debt in the world.
+- **Known gaps:** no way to prove a forgotten debt; a hostage held, or a servitude
+  running, over a forgotten debt is not released by the forgetting; the replay does
+  not show which debts a lender forgot (the snapshot does not carry it); no shipped
+  world declares a memory; nothing loses records on its own.
+- **Verification:** `bash scripts/verify.sh` exit 0, 3035 passed, 0 failed, 18 ignored; replay `vitest run` 908 passed, 2 skipped; `vue-tsc --noEmit` exit 0.

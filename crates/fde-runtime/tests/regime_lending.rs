@@ -76,6 +76,7 @@ fn lender(f: &Fixture, below: i64, reserve: i64) -> Lender {
         reserve: q(reserve),
         recovery: None,
         strain: None,
+        memory: None,
     }
 }
 
@@ -3961,4 +3962,154 @@ fn a_reluctant_hostage_offers_for_a_debtor_who_cannot_pay_and_a_lone_holder_forc
             .iter()
             .all(|debt| debt.servitude.is_none())
     );
+}
+
+/// A lender that loses its credit records collects only what its declared
+/// keepers remember: so many debts each, the biggest and most recent first.
+/// What nobody remembers is still owed but is no longer asked for, and the
+/// lender lends to those debtors again. A keeper who dies takes what they
+/// remembered with them.
+#[test]
+fn a_lender_that_loses_its_records_collects_only_what_its_keepers_remember() {
+    use fde_core::world::{LifeChange, StatusObservation};
+    use fde_runtime::Memory;
+    let f = fixture();
+    let keeper = steward(&f);
+    let mut bank = lender(&f, 1_000_000, 0);
+    bank.recovery = Some("civil".into());
+    bank.memory = Some(Memory {
+        per_person: 1,
+        keepers: vec![keeper],
+    });
+    let mut profile = civil(&f);
+    profile.steps[0].kind = RecoveryKind::Garnish {
+        share_ppm: 100_000,
+        protected: q(500),
+    };
+    // What happened: lose the records at tick 12, and optionally the keeper.
+    let go = |bank: &Lender, lose: bool, keeper_dies: bool| -> Runtime {
+        let mut runtime = run_with(&f, vec![bank.clone()], vec![profile.clone()], 0).unwrap();
+        runtime.step_n(12).unwrap();
+        if lose {
+            let command = Command::new(
+                "burn",
+                &runtime,
+                CommandPayload::LoseRecords {
+                    lender: "market-loans".into(),
+                },
+            );
+            runtime.enqueue(command).unwrap();
+        }
+        runtime.step_n(4).unwrap();
+        if keeper_dies {
+            let observation = StatusObservation {
+                input_id: "dead".into(),
+                subject: keeper,
+                observed_at: Tick::new(runtime.world().tick().get() + 1),
+                change: LifeChange::Dead,
+                source: "host".into(),
+                proof: "confirmed".into(),
+            };
+            let command = Command::new("dead", &runtime, CommandPayload::Status { observation });
+            runtime.enqueue(command).unwrap();
+        }
+        runtime.step_n(28).unwrap();
+        runtime
+    };
+    // Debts garnished after `from`, by debt id.
+    let garnished = |runtime: &Runtime, from: u64| -> std::collections::BTreeSet<u64> {
+        runtime
+            .world()
+            .obligation_receipts()
+            .iter()
+            .filter(|receipt| receipt.tick.get() > from)
+            .filter_map(|receipt| match receipt.input.command {
+                ObligationCommand::Garnish { obligation, .. } => Some(obligation.0),
+                _ => None,
+            })
+            .collect()
+    };
+    let old = |runtime: &Runtime| -> Vec<u64> {
+        runtime
+            .world()
+            .obligations()
+            .iter()
+            .filter(|debt| debt.created_at.get() <= 13)
+            .map(|debt| debt.id.0)
+            .collect()
+    };
+    let kept = go(&bank, false, false);
+    let before = old(&kept);
+    assert!(before.len() >= 3, "{before:?}");
+    assert!(garnished(&kept, 16).len() >= 3);
+    assert!(kept.lost_records().is_empty());
+
+    let lost = go(&bank, true, false);
+    let loss = &lost.lost_records()["market-loans"];
+    assert_eq!(loss.at, Tick::new(13));
+    // One keeper, one debt each: the most recent of the equally big ones.
+    let remembered = *before.last().unwrap();
+    assert_eq!(
+        loss.remembered,
+        std::collections::BTreeMap::from([(keeper, vec![remembered])])
+    );
+    // Only the remembered debt, and loans made on the new books, are asked for.
+    let asked = garnished(&lost, 13);
+    assert!(asked.contains(&remembered), "{asked:?}");
+    for id in &asked {
+        assert!(
+            *id == remembered || !before.contains(id),
+            "debt {id} was forgotten"
+        );
+    }
+    // The forgotten debts are still owed, and their debtors are lent to again.
+    for id in before.iter().filter(|id| **id != remembered) {
+        let debt = &lost.world().obligations()[usize::try_from(*id).unwrap() - 1];
+        assert!(matches!(
+            debt.status,
+            ObligationStatus::Open | ObligationStatus::Defaulted
+        ));
+    }
+    assert!(lost.world().obligations().len() > kept.world().obligations().len());
+    let loaded = Runtime::load_json(&lost.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), lost.state_hash().unwrap());
+    assert_eq!(loaded.lost_records(), lost.lost_records());
+
+    // The keeper dies: nothing from the old books is asked for any more.
+    let orphaned = go(&bank, true, true);
+    let died = orphaned.world().tick().get() - 28;
+    assert!(
+        garnished(&orphaned, died)
+            .iter()
+            .all(|id| !before.contains(id))
+    );
+
+    // No declared memory: nothing is remembered.
+    let mut blank = bank.clone();
+    blank.memory = None;
+    let blank = go(&blank, true, false);
+    assert!(blank.lost_records()["market-loans"].remembered.is_empty());
+    assert!(garnished(&blank, 13).iter().all(|id| !before.contains(id)));
+
+    // A keeper must act for the lender; a lender nobody declared loses nothing.
+    let mut stranger = bank.clone();
+    stranger.memory = Some(Memory {
+        per_person: 1,
+        keepers: vec![PersonId(5)],
+    });
+    assert!(matches!(
+        run_with(&f, vec![stranger], vec![profile.clone()], 0),
+        Err(RuntimeError::InvalidConfig)
+    ));
+    let mut runtime = run_with(&f, vec![bank.clone()], vec![profile.clone()], 4).unwrap();
+    let command = Command::new(
+        "nobody",
+        &runtime,
+        CommandPayload::LoseRecords {
+            lender: "nobody".into(),
+        },
+    );
+    runtime.enqueue(command).unwrap();
+    runtime.step_n(2).unwrap();
+    assert!(runtime.lost_records().is_empty());
 }

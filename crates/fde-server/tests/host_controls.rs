@@ -1550,6 +1550,32 @@ async fn a_robbery_and_a_collector_stance_apply_over_http() {
     assert_eq!(client.events("command_applied").len(), 2);
 }
 
+/// A lender losing its credit records is a host command; a lender the table
+/// does not declare is refused by the runtime, audited.
+#[tokio::test]
+async fn a_lender_losing_its_records_applies_over_http() {
+    let mut client = Client::spatial_fde15(8).await;
+    client
+        .post(
+            "reset",
+            "shark",
+            json!({"seed": 1517, "population": 8, "kind": "daily_life_lending_shark"}),
+        )
+        .await;
+    let lose = |lender: &str| json!({"payload":{"kind":"lose_records","lender":lender}});
+    client
+        .post("command", "burn-the-books", lose("market-loans"))
+        .await;
+    client.step(1).await;
+    assert_eq!(client.events("command_applied").len(), 1);
+    client
+        .post("command", "no-such-lender", lose("nobody"))
+        .await;
+    client.step(1).await;
+    assert_eq!(client.events("command_rejected").len(), 1);
+    assert_eq!(client.events("command_applied").len(), 1);
+}
+
 /// The world where servitude for a debt is lawful is one more laboratory
 /// kind a host can reset to.
 #[tokio::test]

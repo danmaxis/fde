@@ -69,7 +69,7 @@ static exposure. The runtime schedules needs, actions, maintenance/production,
 local contract periods, shipment arrivals, travel, operations and institutions.
 Remote dispatch stays a host input. POST /api/v1/simulation/command accepts
 inject, status, justice, route, observe_lane, set_travel_policy, set_planner,
-set_prices, set_regime, start_travel, rob, collector_stance and contract
+set_prices, set_regime, start_travel, rob, collector_stance, lose_records and contract
 create_remote or dispatch_period: accepted inputs are applied or rejected with runtime audit at
 the next step. Revisioned needs tuning uses /api/v1/simulation/tuning; travel
 policy, planner, price and regime revisions are commands built from the snapshot's

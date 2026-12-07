@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 
 import {
-  collectorStancePayload, contractPayload, hostCommandStateLabel as stateLabel, injectPayload, justicePayload, parseContractInput,
+  collectorStancePayload, loseRecordsPayload, contractPayload, hostCommandStateLabel as stateLabel, injectPayload, justicePayload, parseContractInput,
   parseJusticeInput, parseRouteObservation, robPayload, routePayload, startTravelPayload, statusPayload,
   type CollectorStanceName, type HostCommandView, type HostPayload, type StatusChange,
 } from '../model/hostCommands'
@@ -40,6 +40,7 @@ const robTo = ref('')
 const robResource = ref('1')
 const robAmount = ref('')
 const stanceProfile = ref('')
+const lostLender = ref('')
 const stanceCollector = ref('')
 const stanceUntil = ref('')
 const localError = ref<string | null>(null)
@@ -106,6 +107,12 @@ function rob(): void {
   if (!robValid.value || robAmountScaled.value === null) return
   emit('submit', robPayload({ robber: integer(robber.value), from: integer(robFrom.value), to: integer(robTo.value),
     resource: integer(robResource.value), amount: robAmountScaled.value }))
+}
+
+function loseRecords(): void {
+  localError.value = null
+  if (!lostLender.value.trim()) { localError.value = 'Give the lender ID'; return }
+  emit('submit', loseRecordsPayload({ lender: lostLender.value.trim() }))
 }
 
 function stance(name: CollectorStanceName): void {
@@ -230,6 +237,16 @@ function submitContract(): void {
       <button :disabled="!canControl || !stanceValid" @click="stance('carry_out')">Queue carry out</button>
       <button :disabled="!canControl || !delayValid" @click="stance('delay')">Queue delay</button>
       <button :disabled="!canControl || !stanceValid" @click="stance('refuse')">Queue refusal</button>
+    </fieldset>
+
+    <fieldset>
+      <legend>Lender loses its credit records</legend>
+      <p class="host__hint">
+        Burnt books or a destroyed datacenter. The lender then asks only for the loans its declared keepers
+        remember, and for those it makes afterwards; the rest are still owed but no longer asked for.
+      </p>
+      <label>Lender ID <input v-model="lostLender" type="text" :disabled="!canControl"></label>
+      <button :disabled="!canControl || lostLender.trim().length === 0" @click="loseRecords()">Queue the loss</button>
     </fieldset>
 
     <h3>Accepted commands</h3>

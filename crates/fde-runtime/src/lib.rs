@@ -70,9 +70,9 @@ pub use regime::{
     HostageWorkBy, Indenture, LeaderGate, LeaderTrait, Lender, MAX_REGIME_DUE_TICKS,
     MAX_REGIME_EMPLOYERS, MAX_REGIME_LENDERS, MAX_REGIME_LOANS, MAX_REGIME_MEASURES,
     MAX_REGIME_PERIOD, MAX_REGIME_POSITIONS, MAX_REGIME_RECOVERY_PROFILES,
-    MAX_REGIME_RECOVERY_STEPS, MAX_REGIME_REPAYMENTS, Measure, OffenceRule, OverLimit,
-    REGIME_VERSION, RecoveryKind, RecoveryProfile, RecoveryStep, RegimeConfig, Relation,
-    RelationTerms, Restitution, Strain, TaxRule, TaxSpending, Vacancies, WorkBound,
+    MAX_REGIME_RECOVERY_STEPS, MAX_REGIME_REPAYMENTS, Measure, Memory, OffenceRule, OverLimit,
+    REGIME_VERSION, RecordLoss, RecoveryKind, RecoveryProfile, RecoveryStep, RegimeConfig,
+    Relation, RelationTerms, Restitution, Strain, TaxRule, TaxSpending, Vacancies, WorkBound,
 };
 pub use scenario::{LaboratoryKind, LaboratoryOptions, LaboratorySpace, Scenario};
 pub use travel::{MAX_DESTINATION_COOLDOWN, TRAVEL_POLICY_VERSION, TravelPolicy, TravelWallet};
@@ -480,6 +480,12 @@ pub enum CommandPayload {
         collector: PersonId,
         stance: CollectorStance,
     },
+    /// The lender `lender` of the regime table loses its credit records:
+    /// burnt books, a destroyed datacenter. It then knows only the loans its
+    /// declared keepers remember, and the ones it makes from here on.
+    LoseRecords {
+        lender: String,
+    },
     /// A person takes up to `amount` from an account that is not theirs into
     /// one that is. Core records it as a robbery with a victim.
     Rob {
@@ -731,6 +737,10 @@ struct Canonical {
     /// stance was taken. Omitted when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     collectors: regime::CollectorStates,
+    /// Lenders whose credit records were lost, and what is remembered.
+    /// Omitted when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    lost_records: regime::LostRecords,
     /// Pipeline v2: what retention has sealed out of `events`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sealed: Option<Sealed>,
@@ -878,6 +888,7 @@ impl Runtime {
                 regime_marks: regime::RegimeMarks::new(),
                 regime_queue: regime::RegimeQueue::new(),
                 collectors: regime::CollectorStates::new(),
+                lost_records: regime::LostRecords::new(),
                 sealed: None,
                 folded: None,
                 shipment_causes: BTreeMap::new(),
@@ -901,6 +912,10 @@ impl Runtime {
 
     pub fn world(&self) -> &World {
         &self.canonical.world
+    }
+    /// Lenders whose credit records were lost, and what is remembered.
+    pub fn lost_records(&self) -> &regime::LostRecords {
+        &self.canonical.lost_records
     }
     pub fn scenario(&self) -> &Scenario {
         &self.original
@@ -2493,6 +2508,7 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
     let mut prices_revision = c.prices_revision;
     let mut regime_revision = c.regime_revision;
     let mut collector = None;
+    let mut records = None;
     let mut journal = None;
     let mut price_journal = None;
     let mut dispatched = None;
@@ -2555,6 +2571,13 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
                 )?;
                 let result = serde_json::to_value(&state)?;
                 collector = Some((profile.clone(), state));
+                result
+            }
+            CommandPayload::LoseRecords { lender } => {
+                let loss =
+                    regime::lose_records(&world, config.regime.as_ref(), &c.lost_records, lender)?;
+                let result = serde_json::to_value(&loss)?;
+                records = Some((lender.clone(), loss));
                 result
             }
             CommandPayload::Rob {
@@ -2761,6 +2784,9 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
             c.regime_revision = regime_revision;
             if let Some((profile, state)) = collector {
                 c.collectors.insert(profile, state);
+            }
+            if let Some((lender, loss)) = records {
+                c.lost_records.insert(lender, loss);
             }
             (
                 CommandStatus::Applied,

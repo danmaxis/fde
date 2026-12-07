@@ -168,13 +168,22 @@ export interface CollectorStancePayload {
   readonly stance: CollectorStanceInput
 }
 
+/** A lender of the regime table loses its credit records; it then knows only what its keepers remember. */
+export interface LoseRecordsPayload {
+  readonly kind: 'lose_records'
+  readonly lender: string
+}
+
 export type HostPayload =
   | InjectPayload | StatusPayload | JusticePayload | RoutePayload | StartTravelPayload | ContractPayload
-  | RobPayload | CollectorStancePayload
+  | RobPayload | CollectorStancePayload | LoseRecordsPayload
   | ConfigurationRevisionPayload
 
 export function robPayload(fields: { robber: number; from: number; to: number; resource: number; amount: number }): RobPayload {
   return { kind: 'rob', robber: fields.robber, from: fields.from, to: fields.to, resource: fields.resource, amount: fields.amount }
+}
+export function loseRecordsPayload(fields: { lender: string }): LoseRecordsPayload {
+  return { kind: 'lose_records', lender: fields.lender }
 }
 export function collectorStancePayload(fields: { profile: string; collector: number; stance: CollectorStanceName; until?: number }): CollectorStancePayload {
   const stance: CollectorStanceInput = fields.stance === 'delay' ? { delay: { until: fields.until ?? 0 } } : fields.stance
@@ -408,6 +417,8 @@ export function validateHostPayload(payload: unknown): asserts payload is HostPa
       Object.keys(stance.delay).length === 1 && boundedInteger(stance.delay.until, 1, Number.MAX_SAFE_INTEGER)
     if (stance !== 'carry_out' && stance !== 'refuse' && !delay)
       throw new Error('Collector stance must be carry_out, refuse or a delay until a tick')
+  } else if (payload.kind === 'lose_records') {
+    if (typeof payload.lender !== 'string' || !payload.lender.trim()) throw new Error('Losing records needs a lender ID')
   } else if (payload.kind === 'contract') {
     if (!isRecord(payload.input)) throw new Error('Contract input must be a JSON object')
     const parsed = parseContractInput(JSON.stringify(payload.input))
@@ -416,7 +427,7 @@ export function validateHostPayload(payload: unknown): asserts payload is HostPa
     const problem = configurationRevisionError(payload.kind, payload)
     if (problem !== null) throw new Error(problem)
   } else {
-    throw new Error('Host command kind must be inject, status, justice, route, start_travel, rob, collector_stance, a supported contract or a configuration revision')
+    throw new Error('Host command kind must be inject, status, justice, route, start_travel, rob, collector_stance, lose_records, a supported contract or a configuration revision')
   }
 }
 
@@ -453,6 +464,7 @@ export function summarizeHostPayload(payload: HostPayload): string {
     const stance = typeof payload.stance === 'string' ? payload.stance.replace('_', ' ') : `delay until tick ${payload.stance.delay.until}`
     return `collector ${payload.collector} of profile ${payload.profile}: ${stance}`
   }
+  if (payload.kind === 'lose_records') return `lender ${payload.lender} loses its credit records`
   if (payload.kind === 'contract') {
     const command = payload.input.command
     if (command.kind === 'create_remote')
