@@ -3223,3 +3223,30 @@ and `crates/fde-server`. Not yet reviewed or merged.
   "not offered again" rule reads the obligation receipts, which a checkpoint folds
   away.
 - **Verification:** `bash scripts/verify.sh` exit 0, 3036 passed, 0 failed, 18 ignored; replay `vitest run` 909 passed, 2 skipped; `vue-tsc --noEmit` exit 0.
+
+## Arrears A11c — whether servitude also fixes the price level (2026-12-07)
+
+- **Asked:** indexation during servitude: "Declared per profile".
+- **Found first:** before this slice a servitude froze interest only; an indexed
+  debt still followed the price level while served.
+- **Built, core:** `Servitude.index_frozen`, set by `Indenture`, `Sentence`,
+  `SentenceKin` and `Offer` (`index_frozen`, absent in older inputs, refused with
+  no-terms bondage). While such a servitude lasts the debt is owed at the level in
+  force when it began; once it ends the debt follows prices again.
+- **Built, regime:** `RecoveryProfile.servitude_fixes_prices` (default false, the
+  behaviour so far), passed to every servitude the profile starts.
+- **Tests first, observed failing:** core 1 (missing fields), regime 1 (missing
+  field).
+- **Changed in existing tests and callers, for compilation only:**
+  `index_frozen: false` added to 16 constructions of those commands and of
+  `Servitude` (core tests, the regime); one `RecoveryProfile` literal in the tests
+  and one in the scenario gained the new field. No assertion was changed.
+- **Disclosed:** no running world publishes a price level or indexes a loan, so the
+  effect on what is owed is tested in core only; the regime test checks that the
+  declared setting reaches each servitude.
+- **Decision of mine, not confirmed:** when the servitude ends by leaving or by a
+  court's release, the price rises of the frozen time apply again at once (the
+  level is read, not accumulated). At the end of a served term nothing is left to
+  index.
+- **Known gaps:** the replay does not show the flag.
+- **Verification:** `bash scripts/verify.sh` exit 0, 3039 passed, 0 failed, 18 ignored.

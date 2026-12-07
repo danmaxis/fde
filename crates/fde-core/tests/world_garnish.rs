@@ -1677,6 +1677,7 @@ fn a_debtor_enters_servitude_freely_and_the_debt_stops_growing() {
         obligation: debt,
         employer: FIRM,
         term_ticks: 10,
+        index_frozen: false,
     };
     // Only the debtor, to an employing organization, for a real term.
     let bound = Err(WorldError::InvalidBinding);
@@ -1692,7 +1693,8 @@ fn a_debtor_enters_servitude_freely_and_the_debt_stops_growing() {
                 by: debtor,
                 obligation: debt,
                 employer: KIN_WALLET,
-                term_ticks: 10
+                term_ticks: 10,
+                index_frozen: false,
             }
         ),
         bound
@@ -1705,7 +1707,8 @@ fn a_debtor_enters_servitude_freely_and_the_debt_stops_growing() {
                 by: debtor,
                 obligation: debt,
                 employer: FIRM,
-                term_ticks: 0
+                term_ticks: 0,
+                index_frozen: false,
             }
         ),
         bound
@@ -1724,6 +1727,7 @@ fn a_debtor_enters_servitude_freely_and_the_debt_stops_growing() {
             order: None,
             servant: None,
             unending: false,
+            index_frozen: false,
         })
     );
     // Nobody serves twice at once, on this debt or another.
@@ -1739,7 +1743,8 @@ fn a_debtor_enters_servitude_freely_and_the_debt_stops_growing() {
                 by: debtor,
                 obligation: ObligationId(1),
                 employer: FIRM,
-                term_ticks: 10
+                term_ticks: 10,
+                index_frozen: false,
             }
         ),
         bound
@@ -1804,6 +1809,7 @@ fn a_served_term_writes_off_what_is_left_of_the_debt() {
             obligation: debt,
             employer: FIRM,
             term_ticks: 3,
+            index_frozen: false,
         },
     )
     .unwrap();
@@ -1843,6 +1849,7 @@ fn a_court_orders_servitude_and_its_executor_carries_it_out() {
         obligation: debt,
         employer: FIRM,
         term_ticks: 20,
+        index_frozen: false,
     };
     w.set_tick(Tick::new(6)).unwrap();
     assert_eq!(
@@ -1877,6 +1884,7 @@ fn a_court_orders_servitude_and_its_executor_carries_it_out() {
             order: Some(servitude),
             servant: None,
             unending: false,
+            index_frozen: false,
         })
     );
     assert_eq!(w.start_travel(DEBTOR, "nowhere"), Err(WorldError::Busy));
@@ -2141,6 +2149,7 @@ fn offer(
             obligation: debt,
             employer,
             terms,
+            index_frozen: false,
         },
     )
 }
@@ -2199,6 +2208,7 @@ fn a_hostage_offers_to_work_off_the_debt_they_are_held_over() {
             order: None,
             servant: Some(OTHER),
             unending: false,
+            index_frozen: false,
         })
     );
     // The debtor serves nobody; the hostage is no longer just held.
@@ -2433,6 +2443,7 @@ fn a_court_orders_a_hostage_into_servitude_for_the_relative_s_debt() {
         servant,
         employer: FIRM,
         term_ticks: 6,
+        index_frozen: false,
     };
     let unlawful = Err(WorldError::InvalidLegalOrder);
     assert_eq!(
@@ -2463,6 +2474,7 @@ fn a_court_orders_a_hostage_into_servitude_for_the_relative_s_debt() {
             order: Some(on_hostage),
             servant: Some(OTHER),
             unending: false,
+            index_frozen: false,
         })
     );
     assert_eq!(w.hostage_of(OTHER), None);
@@ -2504,4 +2516,83 @@ fn a_court_orders_a_hostage_into_servitude_for_the_relative_s_debt() {
     .unwrap();
     assert_eq!(w.servitude_of(OTHER), None);
     w.validate().unwrap();
+}
+
+/// A servitude may fix the price level too: while it lasts the debt is owed
+/// at the level it was entered at. Without that, prices still raise what is
+/// owed while interest stands still. Left, the debt follows prices again.
+#[test]
+fn a_servitude_may_hold_the_debt_at_the_price_level_it_was_entered_at() {
+    use fde_core::world::PriceLevelInput;
+    let run = |index_frozen: bool| {
+        let mut w = fixture();
+        let level = |w: &World, id: &str, percent| PriceLevelInput {
+            input_id: id.into(),
+            observed_at: w.tick(),
+            source: "host".into(),
+            proof: format!("proof-{id}"),
+            by: AccountOwner::Organization(LENDER_ORG),
+            account: LENDER,
+            resource: CREDITS,
+            percent,
+        };
+        let first = level(&w, "level-1", 100);
+        w.publish_price_level(first).unwrap();
+        w.set_tick(Tick::new(1)).unwrap();
+        let terms = ObligationTerms {
+            kind: ObligationKind::Loan,
+            debtor: WALLET,
+            creditor: LENDER,
+            resource: CREDITS,
+            principal: q(1_000),
+            due_at: Tick::new(4),
+            interest: Some(InterestRule {
+                rate_ppm: 100_000,
+                period_ticks: 2,
+            }),
+            index: Some(LENDER),
+            arrears: None,
+            cause: "loan".into(),
+        };
+        let by = AccountOwner::Person(DEBTOR);
+        let debt = act(&mut w, "owe", ObligationCommand::Create { by, terms })
+            .unwrap()
+            .obligation;
+        w.set_tick(Tick::new(8)).unwrap();
+        assert_eq!(owed(&w, debt), (1_000, 200));
+        act(
+            &mut w,
+            "enter",
+            ObligationCommand::Indenture {
+                by,
+                obligation: debt,
+                employer: FIRM,
+                term_ticks: 10,
+                index_frozen,
+            },
+        )
+        .unwrap();
+        assert_eq!(w.servitude_of(DEBTOR).unwrap().index_frozen, index_frozen);
+        w.set_tick(Tick::new(9)).unwrap();
+        let dearer = level(&w, "level-2", 150);
+        w.publish_price_level(dearer).unwrap();
+        w.set_tick(Tick::new(12)).unwrap();
+        let serving = owed(&w, debt);
+        w.validate().unwrap();
+        let decoded: World = serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap();
+        assert_eq!(decoded, w);
+        act(
+            &mut w,
+            "leave",
+            ObligationCommand::Leave {
+                by,
+                obligation: debt,
+            },
+        )
+        .unwrap();
+        (serving, owed(&w, debt))
+    };
+    // Interest stands still either way; only the level differs.
+    assert_eq!(run(true), ((1_000, 200), (1_500, 200)));
+    assert_eq!(run(false), ((1_500, 200), (1_500, 200)));
 }

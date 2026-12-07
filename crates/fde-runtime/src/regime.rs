@@ -151,6 +151,10 @@ pub struct RecoveryProfile {
     /// enough works the debt off on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hostage_work: Option<HostageWork>,
+    /// Whether a servitude under this profile also holds the debt at the
+    /// price level it was entered at. Interest stands still either way.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub servitude_fixes_prices: bool,
     /// In ascending `after_ticks`.
     pub steps: Vec<RecoveryStep>,
 }
@@ -3656,6 +3660,8 @@ fn serve_hostages(
                         obligation: *id,
                         employer: work.employer,
                         terms: offer,
+                        index_frozen: profile.servitude_fixes_prices
+                            && !matches!(terms, HostageTerms::Bondage { .. }),
                     };
                     match apply(c, format!("offer:{}", id.0), command)? {
                         Some(_) => {
@@ -3698,6 +3704,7 @@ fn serve_hostages(
                                 servant: hostage,
                                 employer: work.employer,
                                 term_ticks,
+                                index_frozen: profile.servitude_fixes_prices,
                             },
                         )?,
                         None => None,
@@ -3959,6 +3966,7 @@ fn serve(
                                 obligation: *id,
                                 employer,
                                 term_ticks,
+                                index_frozen: profile.servitude_fixes_prices,
                             },
                         )?,
                         None => None,
@@ -4010,6 +4018,7 @@ fn serve(
                         obligation: *id,
                         employer: rule.employer,
                         term_ticks: rule.term_ticks,
+                        index_frozen: profile.servitude_fixes_prices,
                     };
                     if apply(c, format!("indenture:{}", id.0), command)?.is_some() {
                         done.indentured.push(json!({

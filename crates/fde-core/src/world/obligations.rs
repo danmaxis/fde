@@ -341,6 +341,10 @@ pub enum ObligationCommand {
         servant: PersonId,
         employer: AccountId,
         term_ticks: u64,
+        /// While it lasts the debt is owed at the price level it was
+        /// entered at.
+        #[serde(default, skip_serializing_if = "is_false")]
+        index_frozen: bool,
     },
     /// Under the servitude order a hostage serves by, the executor takes
     /// what an account of the servant holds above `protected`.
@@ -361,6 +365,10 @@ pub enum ObligationCommand {
         obligation: ObligationId,
         employer: AccountId,
         terms: OfferTerms,
+        /// While it lasts the debt is owed at the price level it was
+        /// entered at.
+        #[serde(default, skip_serializing_if = "is_false")]
+        index_frozen: bool,
     },
     /// Whoever serves in the debtor's place pays the debt from an account
     /// of their own.
@@ -379,6 +387,10 @@ pub enum ObligationCommand {
         obligation: ObligationId,
         employer: AccountId,
         term_ticks: u64,
+        /// While it lasts the debt is owed at the price level it was
+        /// entered at.
+        #[serde(default, skip_serializing_if = "is_false")]
+        index_frozen: bool,
     },
     /// The debtor walks out of a voluntary servitude. The debt grows again
     /// from here; the time served is never charged.
@@ -396,6 +408,10 @@ pub enum ObligationCommand {
         obligation: ObligationId,
         employer: AccountId,
         term_ticks: u64,
+        /// While it lasts the debt is owed at the price level it was
+        /// entered at.
+        #[serde(default, skip_serializing_if = "is_false")]
+        index_frozen: bool,
     },
     /// The term of a servitude is served: what is left of the debt is
     /// written off. Anybody may ask.
@@ -643,6 +659,10 @@ pub struct Servitude {
     /// No terms: the debt keeps growing and no term ends it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub unending: bool,
+    /// While it lasts the debt is owed at the price level in force when
+    /// it began, not at later ones.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub index_frozen: bool,
 }
 
 /// The terms a hostage who offers to work off the debt is given.
@@ -748,6 +768,11 @@ fn level_at(
 fn factor(record: &Obligation, levels: &[PriceLevelRecord], tick: Tick) -> (i128, i128) {
     match (record.terms.index, record.index_base) {
         (Some(account), Some(base)) => {
+            // A servitude that fixes the level holds it where it began.
+            let tick = record
+                .servitude
+                .filter(|served| served.index_frozen)
+                .map_or(tick, |served| tick.min(served.since));
             let level = level_at(levels, account, record.terms.resource, tick).unwrap_or(base);
             (i128::from(level.max(base)), i128::from(base))
         }
@@ -1034,12 +1059,14 @@ fn transition(
             obligation,
             employer,
             term_ticks,
+            index_frozen,
             ..
         }
         | ObligationCommand::Sentence {
             obligation,
             employer,
             term_ticks,
+            index_frozen,
             ..
         } => {
             let order = match command {
@@ -1064,6 +1091,7 @@ fn transition(
                 order,
                 servant: None,
                 unending: false,
+                index_frozen: *index_frozen,
             });
             Ok(if order.is_some() {
                 ObligationOutcome::Sentenced
@@ -1123,6 +1151,7 @@ fn transition(
             servant,
             employer,
             term_ticks,
+            index_frozen,
             ..
         } => {
             ensure(
@@ -1146,6 +1175,7 @@ fn transition(
                 order: Some(*order),
                 servant: Some(*servant),
                 unending: false,
+                index_frozen: *index_frozen,
             });
             Ok(ObligationOutcome::Sentenced)
         }
@@ -1154,8 +1184,14 @@ fn transition(
             obligation,
             employer,
             terms,
+            index_frozen,
         } => {
             ensure(record.servitude.is_none(), WorldError::InvalidReference)?;
+            // With no terms the debt keeps growing, prices included.
+            ensure(
+                !(*index_frozen && matches!(terms, OfferTerms::Unending)),
+                WorldError::InvalidBinding,
+            )?;
             let servant = match by {
                 AccountOwner::Person(person)
                     if record.hostages.iter().any(|held| held.person == *person) =>
@@ -1184,6 +1220,7 @@ fn transition(
                 order: None,
                 servant: Some(servant),
                 unending: matches!(terms, OfferTerms::Unending),
+                index_frozen: *index_frozen,
             });
             Ok(ObligationOutcome::Offered)
         }

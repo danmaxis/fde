@@ -321,6 +321,7 @@ fn civil(f: &Fixture) -> RecoveryProfile {
         kin: false,
         indenture: None,
         hostage_work: None,
+        servitude_fixes_prices: false,
         steps: vec![RecoveryStep {
             after_ticks: 4,
             kind: RecoveryKind::Garnish {
@@ -4260,4 +4261,60 @@ fn a_volunteer_leaves_servitude_by_paying_the_debt_or_when_a_host_says_so() {
     assert_eq!(runtime.world().obligation_receipts().len(), before);
     let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
     assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+}
+
+/// A profile declares whether servitude also holds the debt at the price
+/// level it was entered at; every servitude it starts carries that.
+#[test]
+fn a_profile_declares_whether_servitude_fixes_the_price_level() {
+    let f = fixture();
+    let step = |after_ticks, kind| RecoveryStep { after_ticks, kind };
+    let mut offered = civil(&f);
+    offered.steps = vec![
+        step(
+            4,
+            RecoveryKind::Garnish {
+                share_ppm: 100_000,
+                protected: q(500),
+            },
+        ),
+        step(12, RecoveryKind::Prosecute { term_ticks: 6 }),
+    ];
+    offered.indenture = Some(Indenture {
+        employer: f.market,
+        term_ticks: 12,
+        share_ppm: 100_000,
+        places: 2,
+    });
+    let mut sentencing = civil(&f);
+    sentencing.steps = vec![step(
+        4,
+        RecoveryKind::Servitude {
+            employer: f.market,
+            term_ticks: 12,
+            protected: q(500),
+        },
+    )];
+    for profile in [offered, sentencing] {
+        for fixes in [false, true] {
+            let mut profile = profile.clone();
+            profile.servitude_fixes_prices = fixes;
+            let runtime = lending(&f, Some(profile), 24);
+            let flags: Vec<bool> = runtime
+                .world()
+                .obligations()
+                .iter()
+                .filter_map(|debt| debt.servitude)
+                .map(|served| served.index_frozen)
+                .collect();
+            assert!(!flags.is_empty(), "nobody serves");
+            assert!(flags.iter().all(|flag| *flag == fixes), "{flags:?}");
+        }
+    }
+    // Omitted, a saved profile reads as not fixing prices.
+    let mut value = serde_json::to_value(civil(&f)).unwrap();
+    assert!(value.get("servitude_fixes_prices").is_none());
+    value["servitude_fixes_prices"] = json!(true);
+    let read: RecoveryProfile = serde_json::from_value(value).unwrap();
+    assert!(read.servitude_fixes_prices);
 }

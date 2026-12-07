@@ -2412,6 +2412,7 @@ fn daily_life_lending(
             dismiss_after_turns: 3,
         }),
         kin: shark,
+        servitude_fixes_prices: false,
         hostage_work: if shark {
             Some(HostageWork {
                 after_ticks: 8,
