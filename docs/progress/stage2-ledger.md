@@ -3089,3 +3089,40 @@ and `crates/fde-server`. Not yet reviewed or merged.
 - **Known gaps:** no shipped world has a person lending alone; nothing else was
   checked for a person as lender beyond this test and the full suite.
 - **Verification:** `bash scripts/verify.sh` exit 0, 3025 passed, 0 failed, 18 ignored.
+
+## Arrears A8a — who fell short of a contract period, and debts when it ends (2026-12-07)
+
+- **Asked:** contract arrears, "All three" (shortage, deferral, lost shipment owed by
+  the provider); plan section "A8 — how it is built".
+- **Built, economy:** `SupplyContract.shortfalls` (`Shortfall{periods, side, cause}`,
+  `ShortSide::{Provider, Customer, Both}`, `ShortCause::{Shortage, Deferral,
+  LostShipment}`), written where periods go into arrears and cleared where the count
+  is; `defer_contract_period_by`. Never more periods on record than in the count.
+- **Built, world:** `CancelLocal`, `Cancel` and `Fail` create, in their own
+  transaction, one `supply` debt per recorded shortfall (provider owes the goods,
+  customer owes the pay, due at once, cause `contract_arrears`), under the reserved
+  source `core.contract`. The contract replay re-derives the shortfalls from the
+  receipts and the ledger, and loading rejects a contract debt the shortfalls of an
+  ended contract do not give.
+- **Tests first, observed failing (missing types and field):**
+  `world_local_contracts` 2 (each side short, both short, swept-up periods, a forged
+  debt rejected, catching up clears the record).
+- **Disclosed:** the remote test (`world_contract_terminal`, deferral and lost
+  shipment) was written after the implementation, and my first expectation in it
+  (two deferred periods) was wrong: one period was due. My catch-up check first
+  settled at a tick that was not due; corrected to the next period.
+- **Departure from the plan:** the plan said the count is cleared when the debts are
+  made. The count is kept: `CancelLocal` documents that earned arrears survive and
+  an existing test asserts it. The debts are the new record; the count is history.
+- **Decisions of mine, not confirmed:** periods both sides missed make no debt; a
+  goods debt is owed in the goods; a side that is gone, or a contract between two
+  accounts of one owner, makes no debt; a recalled (not lost) shipment leaves the
+  record as it was; the periods an ending or a suspension sweeps up are nobody's.
+- **To confirm with the user:** the debt is one-sided, as the plan says: the
+  provider owes the missed goods and is not paid for them; the customer owes the
+  missed pay and receives nothing for it.
+- **Known gaps:** loading checks that every contract debt on record is justified,
+  not that every justified one is on record; the debts carry no interest, fee or
+  indexation and follow no recovery profile yet (A8b); the replay does not show
+  shortfalls; no runtime world ends a contract with arrears.
+- **Verification:** `bash scripts/verify.sh` exit 0, 3031 passed, 0 failed, 18 ignored.

@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use fde_core::{
     economy::{
         AccountId, AccountOwner, ContractEventKind, ContractId, Economy, LedgerEntry,
-        ReservationId, RouteSummary, StockLocation,
+        ReservationId, RouteSummary, ShortCause, ShortSide, Shortfall, StockLocation,
     },
     institutions::{GovernancePolicy, Institutions, Organization},
     justice::{Justice, LegalProfile},
@@ -1874,4 +1874,108 @@ fn rephase(world: &mut serde_json::Value, index: usize, ids: serde_json::Value) 
     if let Some(slot) = world.pointer_mut(&format!("/institutions/history/{index}")) {
         *slot = json!(format!("world_contract_phase:{body}"));
     }
+}
+
+/// What `w` records as owed, as (debtor, creditor, resource, principal, due).
+fn debts(w: &World) -> Vec<(AccountId, AccountId, ResourceId, i64, u64)> {
+    w.obligations()
+        .iter()
+        .map(|debt| {
+            assert_eq!(debt.terms.kind, fde_core::world::ObligationKind::Supply);
+            assert_eq!(debt.terms.cause, "contract_arrears");
+            (
+                debt.terms.debtor,
+                debt.terms.creditor,
+                debt.terms.resource,
+                debt.terms.principal.scaled(),
+                debt.terms.due_at.get(),
+            )
+        })
+        .collect()
+}
+
+fn short(periods: u64, side: ShortSide) -> Shortfall {
+    Shortfall {
+        periods,
+        side,
+        cause: ShortCause::Shortage,
+    }
+}
+
+/// Missed periods name the side that lacked what they needed, and at the
+/// end of the contract that side owes them: goods by the provider, pay by
+/// the customer. Periods both sides missed, and the periods a cancellation
+/// sweeps up, are nobody's debt.
+#[test]
+fn a_cancelled_contract_turns_the_periods_a_side_missed_into_that_side_s_debt() {
+    type Funds = &'static [(AccountId, ResourceId, i64)];
+    let cases: [(Funds, ShortSide, Vec<_>); 3] = [
+        (
+            &[(PROVIDER, FOOD, 1), (CUSTOMER, MONEY, 10)],
+            ShortSide::Provider,
+            vec![(PROVIDER, CUSTOMER, FOOD, 2, 25)],
+        ),
+        (
+            &[(PROVIDER, FOOD, 10), (CUSTOMER, MONEY, 1)],
+            ShortSide::Customer,
+            vec![(CUSTOMER, PROVIDER, MONEY, 2, 25)],
+        ),
+        (
+            &[(PROVIDER, FOOD, 1), (CUSTOMER, MONEY, 1)],
+            ShortSide::Both,
+            vec![],
+        ),
+    ];
+    for (funds, side, owed) in cases {
+        let mut w = world(|economy| fund(economy, funds));
+        let (id, _) = create(&mut w, local("c", CUSTOMER, PROVIDER, 1, 1));
+        at(&mut w, 20);
+        w.apply_contract(settle("s1", 20, id)).unwrap();
+        assert_eq!(w.economy().contracts[&id].shortfalls, [short(2, side)]);
+        assert!(w.obligations().is_empty());
+        let (food, money) = (total(&w, FOOD), total(&w, MONEY));
+        at(&mut w, 25);
+        w.apply_contract(cancel("end", 25, ORG1, id)).unwrap();
+        assert_eq!(debts(&w), owed, "{side:?}");
+        // The count stays as history; nothing moved.
+        let c = &w.economy().contracts[&id];
+        assert_eq!((c.arrears, c.active), (2, false));
+        assert_eq!((total(&w, FOOD), total(&w, MONEY)), (food, money));
+        w.validate().unwrap();
+        assert_eq!(rt(&w), w);
+        // The same cancellation again is the same receipt, not a second debt.
+        w.apply_contract(cancel("end", 25, ORG1, id)).unwrap();
+        assert_eq!(debts(&w), owed);
+    }
+}
+
+/// The period a cancellation sweeps up is nobody's shortfall, and catching
+/// up clears what was recorded.
+#[test]
+fn swept_up_periods_make_no_debt_and_catching_up_clears_the_record() {
+    let mut w = world(lean);
+    let (id, _) = create(&mut w, local("c", CUSTOMER, PROVIDER, 1, 1));
+    at(&mut w, 20);
+    w.apply_contract(settle("s1", 20, id)).unwrap();
+    let mut late = w.clone();
+    at(&mut late, 35);
+    late.apply_contract(cancel("end", 35, ORG2, id)).unwrap();
+    let c = &late.economy().contracts[&id];
+    assert_eq!(c.arrears, 3);
+    assert_eq!(c.shortfalls, [short(2, ShortSide::Provider)]);
+    assert_eq!(debts(&late), [(PROVIDER, CUSTOMER, FOOD, 2, 35)]);
+    late.validate().unwrap();
+    // A forged debt for the contract is not accepted on load.
+    let mut forged = serde_json::to_value(&late).unwrap();
+    let principal = forged
+        .pointer_mut("/obligation_journal/receipts/0/input/command/terms/principal")
+        .unwrap();
+    *principal = json!(3);
+    assert!(serde_json::from_value::<World>(forged).is_err());
+    // Caught up, nothing is on record and a later end owes nothing.
+    let mut economy = w.economy().clone();
+    fund(&mut economy, &[(PROVIDER, FOOD, 5)]);
+    assert!(economy.settle_contract_period(id, Tick::new(30)).unwrap());
+    assert!(economy.contracts[&id].shortfalls.is_empty());
+    assert_eq!(economy.contracts[&id].arrears, 0);
 }

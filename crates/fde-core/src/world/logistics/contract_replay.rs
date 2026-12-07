@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::economy::{
-    ContractEvent, ContractEventKind, ContractId, Reservation, ReservationId, SupplyContract,
+    ContractEvent, ContractEventKind, ContractId, Reservation, ReservationId, ShortCause,
+    ShortSide, Shortfall, SupplyContract,
 };
 use crate::world::contracts::{
     ContractCommand, allocator_id as allocator_id_at, contract_input_shape_ok,
@@ -415,6 +416,7 @@ impl<'a> Replay<'a> {
                         period_ticks: *period_ticks,
                         last_paid_period: None,
                         arrears: 0,
+                        shortfalls: vec![],
                         goods_reservation: Some(*goods_id),
                         payment_reservation: Some(*payment_id),
                         next_period,
@@ -530,6 +532,7 @@ impl<'a> Replay<'a> {
                         period_ticks: *period_ticks,
                         last_paid_period: None,
                         arrears: 0,
+                        shortfalls: vec![],
                         goods_reservation,
                         payment_reservation,
                         next_period,
@@ -637,6 +640,18 @@ impl<'a> Replay<'a> {
                         .ok_or(WorldError::InvalidReceipt)?;
                     k.arrears = k.arrears.checked_add(elapsed).ok_or(WorldError::Overflow)?;
                     k.next_period = period.checked_add(1).ok_or(WorldError::Overflow)?;
+                    k.shortfalls.push(Shortfall {
+                        periods: elapsed,
+                        side: match (
+                            provider_available < required_goods,
+                            customer_available < required_pay,
+                        ) {
+                            (true, true) => ShortSide::Both,
+                            (true, false) => ShortSide::Provider,
+                            _ => ShortSide::Customer,
+                        },
+                        cause: ShortCause::Shortage,
+                    });
                     return Ok(ContractOutcome {
                         accounts,
                         ledger: vec![],
@@ -838,6 +853,7 @@ impl<'a> Replay<'a> {
                 k.last_paid_period = Some(period);
                 k.next_period = period.checked_add(1).ok_or(WorldError::Overflow)?;
                 k.arrears = 0;
+                k.shortfalls.clear();
                 k.goods_reservation = next_goods.map(|hold| hold.id);
                 k.payment_reservation = next_pay.map(|hold| hold.id);
                 if next_failed {
@@ -1156,6 +1172,7 @@ impl<'a> Replay<'a> {
                 settled.payment_reservation = None;
                 settled.next_period = next;
                 settled.arrears = 0;
+                settled.shortfalls.clear();
                 settled.last_paid_period = Some(period);
                 Ok(ContractOutcome {
                     accounts: vec![ship.from, ship.to, hold.account],
@@ -1402,6 +1419,12 @@ impl<'a> Replay<'a> {
                 k.next_period = next_period;
                 k.goods_reservation = None;
                 k.payment_reservation = None;
+                // Only the provider defers.
+                k.shortfalls.push(Shortfall {
+                    periods: elapsed,
+                    side: ShortSide::Provider,
+                    cause: ShortCause::Deferral,
+                });
                 Ok(ContractOutcome {
                     accounts: vec![state.provider, state.customer, escrow],
                     ledger,
@@ -1750,6 +1773,13 @@ impl<'a> Replay<'a> {
         state.payment_reservation = None;
         state.next_period = next;
         state.arrears = t.count;
+        if status == ShipmentStatus::Lost {
+            state.shortfalls = vec![Shortfall {
+                periods: t.count,
+                side: ShortSide::Provider,
+                cause: ShortCause::LostShipment,
+            }];
+        }
         Ok(ContractOutcome {
             accounts: vec![t.ship.from, t.ship.to, t.escrow.account],
             ledger: vec![entry, hold_spec(&hold, "release")],

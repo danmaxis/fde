@@ -826,3 +826,79 @@ fn terminal_cursor_overflow_rolls_back_pending_cargo_and_standing_holds() {
         assert!(state.active && !state.failed);
     }
 }
+
+/// A remote contract that ends owes what its provider put off or lost on
+/// the way: the goods of those periods, to the customer.
+#[test]
+fn a_remote_contract_that_ends_owes_the_periods_the_provider_deferred_or_lost() {
+    use fde_core::economy::{ShortCause, ShortSide, Shortfall};
+    use fde_core::world::ObligationKind;
+    for kind in KINDS {
+        // Deferred by the provider.
+        let mut w = world();
+        let id = w.apply_contract(create()).unwrap().contract.unwrap();
+        w.set_tick(Tick::new(10)).unwrap();
+        w.apply_contract(defer(10, id)).unwrap();
+        assert_eq!(
+            w.economy().contracts[&id].shortfalls,
+            [Shortfall {
+                periods: 1,
+                side: ShortSide::Provider,
+                cause: ShortCause::Deferral,
+            }]
+        );
+        assert!(w.obligations().is_empty());
+        w.set_tick(Tick::new(15)).unwrap();
+        w.apply_contract(terminal(kind, 15, id)).unwrap();
+        let debts = w.obligations();
+        assert_eq!(debts.len(), 1, "{kind:?}");
+        let terms = &debts[0].terms;
+        assert_eq!(
+            (terms.kind, terms.debtor, terms.creditor, terms.resource),
+            (ObligationKind::Supply, PROVIDER, CUSTOMER, FOOD)
+        );
+        assert_eq!((terms.principal, terms.due_at), (q(1), Tick::new(15)));
+        w.validate().unwrap();
+        assert_eq!(roundtrip(&w), w);
+
+        // Lost on the way.
+        let mut w = world();
+        let id = w.apply_contract(create()).unwrap().contract.unwrap();
+        w.set_tick(Tick::new(10)).unwrap();
+        let shipment = w
+            .apply_contract(dispatch(10, id))
+            .unwrap()
+            .shipment
+            .unwrap();
+        w.set_tick(Tick::new(11)).unwrap();
+        w.apply_contract(input(
+            "lose",
+            11,
+            ContractCommand::Lose {
+                shipment,
+                cause: "sunk".into(),
+            },
+        ))
+        .unwrap();
+        let lost = w.economy().contracts[&id].clone();
+        assert_eq!(
+            lost.shortfalls,
+            [Shortfall {
+                periods: lost.arrears,
+                side: ShortSide::Provider,
+                cause: ShortCause::LostShipment,
+            }]
+        );
+        w.set_tick(Tick::new(12)).unwrap();
+        w.apply_contract(terminal(kind, 12, id)).unwrap();
+        let debts = w.obligations();
+        assert_eq!(debts.len(), 1, "{kind:?}");
+        assert_eq!(debts[0].terms.debtor, PROVIDER);
+        assert_eq!(
+            debts[0].terms.principal,
+            q(i64::try_from(lost.arrears).unwrap())
+        );
+        w.validate().unwrap();
+        assert_eq!(roundtrip(&w), w);
+    }
+}

@@ -9,7 +9,7 @@ use super::logistics::{ensure, evidence_usable, max_ownership_sequence, well_for
 use super::{RouteEvidence, World, WorldError};
 use crate::economy::{
     AccountId, AccountOwner, ContractEventKind, ContractId, Economy, EconomyError, LedgerEntry,
-    LedgerId, Reservation, ReservationId, ShipmentEventId, ShipmentId, ShipmentStatus,
+    LedgerId, Reservation, ReservationId, ShipmentEventId, ShipmentId, ShipmentStatus, ShortSide,
     SupplyContract,
 };
 use std::collections::BTreeSet;
@@ -406,6 +406,16 @@ pub struct ContractInput {
     pub source: String,
     pub proof: String,
     pub command: ContractCommand,
+}
+
+/// The command ends a contract for good.
+fn ends(command: &ContractCommand) -> bool {
+    matches!(
+        command,
+        ContractCommand::CancelLocal { .. }
+            | ContractCommand::Cancel { .. }
+            | ContractCommand::Fail { .. }
+    )
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -1071,8 +1081,9 @@ impl World {
                         .into_iter()
                         .flatten()
                         .collect();
+                // Only the provider defers.
                 self.economy
-                    .defer_contract_period(contract, tick, &cause)
+                    .defer_contract_period_by(contract, tick, &cause, Some(ShortSide::Provider))
                     .map_err(WorldError::Economy)?;
                 (Some(contract), None, accounts, holds)
             }
@@ -1085,6 +1096,10 @@ impl World {
                 cause,
             } => self.terminal_contract(by, contract, &cause, true)?,
         };
+        // What a side missed and never made up is owed from here on.
+        if let (true, Some(ended)) = (ends(&input.command), contract) {
+            self.create_contract_debts(ended)?;
+        }
         let mut parties = BTreeMap::new();
         for account in accounts {
             parties.insert(
@@ -1201,7 +1216,17 @@ impl World {
         ))
     }
 
+    /// The tick at which a recorded command ended `contract`.
+    pub(super) fn contract_ended_at(&self, contract: ContractId) -> Option<Tick> {
+        self.contract_journal
+            .receipts
+            .iter()
+            .find(|receipt| receipt.contract == Some(contract) && ends(&receipt.input.command))
+            .map(|receipt| receipt.tick)
+    }
+
     pub(super) fn validate_contracts(&self) -> Result<(), WorldError> {
+        self.validate_contract_debts()?;
         let boot = &self.contract_journal.bootstrap;
         let economy = &self.economy;
         let referenced = |id: ReservationId| {

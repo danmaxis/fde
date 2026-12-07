@@ -507,6 +507,34 @@ pub struct TradeOffer {
     pub failure_cause: Option<String>,
     pub shipment: Option<ShipmentId>,
 }
+/// Which side of a supply contract fell short of a period.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShortSide {
+    Provider,
+    Customer,
+    Both,
+}
+/// Why periods of a supply contract went into arrears.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShortCause {
+    /// A side lacked the goods or the pay at settlement.
+    Shortage,
+    /// A side put the periods off.
+    Deferral,
+    /// The shipment carrying them was lost on the way.
+    LostShipment,
+}
+/// Periods in arrears with the side that fell short of them on record.
+/// Periods in the count with no such record have no known side.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Shortfall {
+    pub periods: u64,
+    pub side: ShortSide,
+    pub cause: ShortCause,
+}
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SupplyContract {
     pub id: ContractId,
@@ -534,6 +562,9 @@ pub struct SupplyContract {
     pub pending_shipment: Option<ShipmentId>,
     #[serde(default)]
     pub capacity_claims: Vec<CapacityClaim>,
+    /// Who fell short of the periods in `arrears`, as far as it is known.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shortfalls: Vec<Shortfall>,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1444,6 +1475,11 @@ impl Economy {
                 || !self.accounts.contains_key(&c.provider)
                 || c.customer == c.provider
                 || c.period_ticks == 0
+                || c.shortfalls.iter().any(|row| row.periods == 0)
+                || c.shortfalls
+                    .iter()
+                    .try_fold(0u64, |sum, row| sum.checked_add(row.periods))
+                    .is_none_or(|sum| sum > c.arrears)
                 || u8::from(c.active) + u8::from(c.suspended) + u8::from(c.failed) > 1
                 || c.failed != c.failure_cause.is_some()
             {
@@ -3116,6 +3152,7 @@ impl Economy {
                 period_ticks,
                 last_paid_period: None,
                 arrears: 0,
+                shortfalls: vec![],
                 goods_reservation,
                 payment_reservation,
                 next_period,
@@ -3317,6 +3354,7 @@ impl Economy {
                 period_ticks,
                 last_paid_period: None,
                 arrears: 0,
+                shortfalls: vec![],
                 goods_reservation: goods,
                 payment_reservation: payment,
                 next_period,
@@ -3542,10 +3580,19 @@ impl Economy {
         } else {
             Quantity::ZERO
         };
-        if c.available(x.provider, x.resource) < required_goods
-            || c.available(x.customer, x.payment_resource) < required_pay
-        {
+        let provider_short = c.available(x.provider, x.resource) < required_goods;
+        let customer_short = c.available(x.customer, x.payment_resource) < required_pay;
+        if provider_short || customer_short {
             let k = c.contracts.get_mut(&id).unwrap();
+            k.shortfalls.push(Shortfall {
+                periods: elapsed,
+                side: match (provider_short, customer_short) {
+                    (true, true) => ShortSide::Both,
+                    (true, false) => ShortSide::Provider,
+                    _ => ShortSide::Customer,
+                },
+                cause: ShortCause::Shortage,
+            });
             k.arrears = k
                 .arrears
                 .checked_add(elapsed)
@@ -3596,6 +3643,7 @@ impl Economy {
             k.last_paid_period = Some(period);
             k.next_period = period.checked_add(1).ok_or(EconomyError::Overflow)?;
             k.arrears = 0;
+            k.shortfalls.clear();
             k.goods_reservation = None;
             k.payment_reservation = None;
         }
@@ -3772,6 +3820,17 @@ impl Economy {
         t: Tick,
         cause: &str,
     ) -> Result<(), EconomyError> {
+        self.defer_contract_period_by(id, t, cause, None)
+    }
+    /// As `defer_contract_period`, recording `side` as the one that put the
+    /// periods off. `None` where nobody did: the periods an ending sweeps up.
+    pub fn defer_contract_period_by(
+        &mut self,
+        id: ContractId,
+        t: Tick,
+        cause: &str,
+        side: Option<ShortSide>,
+    ) -> Result<(), EconomyError> {
         if cause.trim().is_empty() {
             return Err(EconomyError::InvalidReason);
         }
@@ -3806,6 +3865,13 @@ impl Economy {
         k.next_period = period.checked_add(1).ok_or(EconomyError::Overflow)?;
         k.goods_reservation = None;
         k.payment_reservation = None;
+        if let Some(side) = side {
+            k.shortfalls.push(Shortfall {
+                periods: elapsed,
+                side,
+                cause: ShortCause::Deferral,
+            });
+        }
         c.contract_events.push(ContractEvent {
             contract: id,
             tick: t,
@@ -4168,6 +4234,7 @@ impl Economy {
             contract.payment_reservation = None;
             contract.next_period = next;
             contract.arrears = 0;
+            contract.shortfalls.clear();
             contract.last_paid_period = Some(next - 1);
             c.contract_events.push(ContractEvent {
                 contract: contract_id,
@@ -4407,7 +4474,7 @@ impl Economy {
             "shipment_cancel",
         )?;
         c.record_shipment_event(id, t, ShipmentEventKind::Cancelled, cause)?;
-        c.record_remote_failure(&s, t, cause)?;
+        c.record_remote_failure(&s, t, cause, false)?;
         c.validate()?;
         *self = c;
         Ok(())
@@ -4445,7 +4512,7 @@ impl Economy {
         }
         c.entry(t, s.resource, s.quantity, Some(s.from), None, cause, "loss")?;
         c.record_shipment_event(id, t, ShipmentEventKind::Lost, cause)?;
-        c.record_remote_failure(&s, t, cause)?;
+        c.record_remote_failure(&s, t, cause, true)?;
         c.validate()?;
         *self = c;
         Ok(())
@@ -4521,6 +4588,7 @@ impl Economy {
         s: &Shipment,
         t: Tick,
         cause: &str,
+        lost: bool,
     ) -> Result<(), EconomyError> {
         let (Some(contract_id), Some(start), Some(count), Some(escrow)) = (
             s.contract,
@@ -4544,6 +4612,16 @@ impl Economy {
             .and_then(|period| period.checked_add(1))
             .ok_or(EconomyError::Overflow)?;
         contract.arrears = count;
+        // A lost shipment carried every period it covered: the provider
+        // failed to deliver them all. A recalled one leaves the record as
+        // it was.
+        if lost {
+            contract.shortfalls = vec![Shortfall {
+                periods: count,
+                side: ShortSide::Provider,
+                cause: ShortCause::LostShipment,
+            }];
+        }
         self.contract_events.push(ContractEvent {
             contract: contract_id,
             tick: t,
