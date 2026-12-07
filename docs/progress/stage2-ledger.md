@@ -3151,3 +3151,21 @@ and `crates/fde-server`. Not yet reviewed or merged.
 - **Known gaps:** nothing in a running world ends a contract in arrears or pays a
   supply debt, and supply debts follow no recovery profile: next slice.
 - **Verification:** `bash scripts/verify.sh` exit 0, 3033 passed, 0 failed, 18 ignored; replay `vitest run` 907 passed, 2 skipped; `vue-tsc --noEmit` exit 0.
+
+## Arrears A8 — finding before a runtime rule (2026-12-07)
+
+- No code. Checked what in a running world can put a contract in arrears or end it.
+- **Local contracts never go into arrears there.** The runtime settles each period
+  on its first tick, and core fails a contract outright when a settled period
+  cannot reserve the next one (`funded_settlement_with_unfunded_next_period_fails_
+  the_contract`); `crates/fde-runtime/tests/followup_arrears.rs` pins that the
+  arrears branch is unreachable through valid runtime inputs.
+- **Nothing in the runtime loses a shipment, defers a period, cancels or fails a
+  contract.** The planner only suspends and resumes. Those commands reach a world
+  only as host commands (`CommandPayload::Contract`).
+- **So:** the debts of A8a/A8b arise in a running world only when a host loses a
+  shipment or defers a period and then cancels or fails the contract. A rule that
+  fails a contract after so many missed periods would have nothing to act on today.
+- **Open for the user:** whether a shortage in a running world should put a local
+  contract in arrears instead of failing it at once (a change to existing core
+  behaviour), and whether worlds should lose shipments on their own. Not built.
