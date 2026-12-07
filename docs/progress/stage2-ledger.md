@@ -3318,3 +3318,26 @@ and `crates/fde-server`. Not yet reviewed or merged.
   to work for a private lender; the replay does not mark a fugitive in "Held now";
   a checkpoint does not affect cases (they live in justice state).
 - **Verification:** `bash scripts/verify.sh` exit 0, 3044 passed, 0 failed, 18 ignored; replay `vitest run` 913 passed, 2 skipped; `vue-tsc --noEmit` exit 0.
+
+## Arrears A15 — custody for life (2026-12-07)
+
+- **Asked:** "Yes, a court could do this but if they are some faction with little
+  democracy or regard for opposite parties and humano condition".
+- **Built, regime:** step `RecoveryKind::LifeCustody`: the court tries the unpaid
+  debt exactly as `Prosecute` does, and whoever is found guilty is never released.
+  Lawful profiles only; refused unless the issuer's recorded governance is
+  `Hierarchical` or `Charismatic`; not in the same profile as `Prosecute`. An
+  executor may refuse the custody order like any other.
+- **Test first, observed failing:** regime 1 (missing step).
+- **Reading of mine, not confirmed:** "little democracy" is read from the form of
+  government the faction already records: rule by one office or one leader allows
+  it; council, democracy, board and decentralized do not. Nothing recorded speaks
+  to "regard for opposite parties and human condition", so that half of the
+  condition is not checked. The check is made when the configuration is accepted;
+  a court that changes its government later keeps the step.
+- **Decision of mine, not confirmed:** paying the debt afterwards does not release
+  the person; only death ends it. No pardon or host release exists.
+- **Known gaps:** no shipped scenario declares it; the replay shows it as an
+  ordinary detention with no end; a private creditor cannot hold for life (the
+  plan's "or by the creditor").
+- **Verification:** `bash scripts/verify.sh` exit 0, 3045 passed, 0 failed, 18 ignored. A first run stopped at the format check; reformatted and run again.

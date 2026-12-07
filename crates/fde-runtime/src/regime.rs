@@ -490,6 +490,10 @@ pub enum RecoveryKind {
     /// `term_ticks`; otherwise innocent. Release ends the custody, not the
     /// debt, and money is still taken by the other steps meanwhile.
     Prosecute { term_ticks: u64 },
+    /// As `Prosecute`, but whoever is found guilty is never released.
+    /// Lawful profiles only, and only where the issuer is ruled by one
+    /// office or one leader. Not together with `Prosecute`.
+    LifeCustody,
     /// The debtor is killed under a death order the issuer issues and the
     /// executor carries out. What they held pays the debt as far as it goes
     /// and the creditor writes off the rest.
@@ -539,6 +543,7 @@ impl RecoveryKind {
         matches!(
             self,
             Self::Prosecute { .. }
+                | Self::LifeCustody
                 | Self::Exile
                 | Self::Injure { .. }
                 | Self::Bond { .. }
@@ -551,7 +556,11 @@ impl RecoveryKind {
     fn harsh(&self) -> bool {
         matches!(
             self,
-            Self::Prosecute { .. } | Self::Kill | Self::Exile | Self::Servitude { .. }
+            Self::Prosecute { .. }
+                | Self::LifeCustody
+                | Self::Kill
+                | Self::Exile
+                | Self::Servitude { .. }
         )
     }
 }
@@ -757,6 +766,19 @@ impl RecoveryProfile {
                         }
                         RecoveryKind::Prosecute { term_ticks } => {
                             (1..=1_000_000).contains(&term_ticks)
+                        }
+                        RecoveryKind::LifeCustody => {
+                            !self.private
+                                && organizations.get(&self.issuer).is_some_and(|court| {
+                                    matches!(
+                                court.governance,
+                                fde_core::institutions::GovernancePolicy::Hierarchical { .. }
+                                    | fde_core::institutions::GovernancePolicy::Charismatic { .. }
+                            )
+                                })
+                                && self.steps.iter().all(|other| {
+                                    !matches!(other.kind, RecoveryKind::Prosecute { .. })
+                                })
                         }
                         RecoveryKind::Injure {
                             severity,
@@ -2272,6 +2294,7 @@ fn recover_wages(
                 }
             }
             RecoveryKind::Prosecute { .. }
+            | RecoveryKind::LifeCustody
             | RecoveryKind::Kill
             | RecoveryKind::Slay
             | RecoveryKind::Hostage
@@ -2778,6 +2801,7 @@ fn recover(
                     protected,
                 } => (share_ppm, protected),
                 RecoveryKind::Prosecute { .. }
+                | RecoveryKind::LifeCustody
                 | RecoveryKind::Exile
                 | RecoveryKind::Injure { .. }
                 | RecoveryKind::Bond { .. }
@@ -4674,6 +4698,8 @@ fn prosecute(
 ) -> Result<(), RuntimeError> {
     let step = profile.steps.iter().rev().find_map(|step| match step.kind {
         RecoveryKind::Prosecute { term_ticks } => Some((step.after_ticks, term_ticks)),
+        // No tick is ever late enough to release.
+        RecoveryKind::LifeCustody => Some((step.after_ticks, u64::MAX)),
         _ => None,
     });
     let loan_of = |world: &World, id: u64| {

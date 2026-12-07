@@ -4617,3 +4617,73 @@ fn a_servant_who_flees_a_sentence_is_pursued_brought_back_and_tried() {
         })
     });
 }
+
+/// Custody for life: the court tries the unpaid debt as it does for a
+/// prosecution, and the one found guilty is never released. Only a table
+/// whose court is ruled by one office or one leader may declare it.
+#[test]
+fn a_court_ruled_by_one_holds_a_debtor_for_life() {
+    let f = fixture();
+    let court = court_of(&f);
+    let mut profile = civil(&f);
+    profile.steps[0].kind = RecoveryKind::LifeCustody;
+    let acts = |runtime: &Runtime, act: &str| {
+        listed(runtime, "prosecuted")
+            .into_iter()
+            .filter(|entry| entry["act"] == act)
+            .collect::<Vec<_>>()
+    };
+    let detained_now = |runtime: &Runtime| {
+        runtime
+            .world()
+            .people()
+            .values()
+            .filter(|person| {
+                matches!(
+                    person.legal_status,
+                    fde_core::people::LegalStatus::Detained { .. }
+                )
+            })
+            .count()
+    };
+    // A term ends; the same table with a term releases everybody it held.
+    let term = lending(&f, Some(prosecuting(&f, 6)), 80);
+    assert!(!acts(&term, "released").is_empty());
+    let life = lending(&f, Some(profile.clone()), 80);
+    let held = acts(&life, "detained");
+    assert!(!held.is_empty(), "nobody was held");
+    assert!(acts(&life, "released").is_empty());
+    assert!(acts(&life, "closed").is_empty());
+    assert_eq!(detained_now(&life), held.len());
+    assert!(life.world().offences().is_empty(), "a court ordered it");
+
+    let refuse = |f: &Fixture, profile: RecoveryProfile| {
+        let mut lender = lender(f, 1_000_000, 0);
+        lender.recovery = Some(profile.id.clone());
+        assert_eq!(
+            run_with(f, vec![lender], vec![profile], 0).map(|_| ()),
+            Err(RuntimeError::InvalidConfig)
+        );
+    };
+    // Not together with a term of custody for the same debt.
+    let mut both = profile.clone();
+    both.steps.push(RecoveryStep {
+        after_ticks: 12,
+        kind: RecoveryKind::Prosecute { term_ticks: 6 },
+    });
+    refuse(&f, both);
+    // A court that decides by council does not hold for life.
+    let mut raw = serde_json::to_value(&f.scenario.world).unwrap();
+    let governance = &mut raw["institutions"]["organizations"][court.0.to_string()]["governance"];
+    assert_eq!(governance["policy"], "hierarchical");
+    *governance = json!({"policy": "council", "quorum": 1, "majority": 1});
+    let mut council = Fixture {
+        scenario: f.scenario.clone(),
+        market: f.market,
+        court: f.court,
+    };
+    council.scenario.world = serde_json::from_value(raw).unwrap();
+    refuse(&council, profile.clone());
+    // The same table with a term is sound there.
+    lending(&council, Some(prosecuting(&council, 6)), 0);
+}
