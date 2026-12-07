@@ -239,7 +239,7 @@ pub enum Relation {
 
 impl HostageWork {
     /// The terms for a hostage held over a debt of `debtor`.
-    fn terms_for(&self, world: &World, holder: AccountOwner, debtor: PersonId) -> HostageTerms {
+    pub fn terms_for(&self, world: &World, holder: AccountOwner, debtor: PersonId) -> HostageTerms {
         let membership = world
             .people()
             .get(&debtor)
@@ -717,9 +717,12 @@ impl Lender {
                     .is_ok()
         };
         valid_id(&self.id)
-            && economy.accounts.get(&self.account).is_some_and(|account| {
-                matches!(account.owner, AccountOwner::Organization(_)) && account.location.is_some()
-            })
+            // An organization's account, or the purse of a person who lends
+            // alone.
+            && economy
+                .accounts
+                .get(&self.account)
+                .is_some_and(|account| account.location.is_some())
             && self.loan > Quantity::ZERO
             && [self.loan, self.below, self.reserve]
                 .into_iter()

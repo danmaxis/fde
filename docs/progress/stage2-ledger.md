@@ -3063,3 +3063,29 @@ and `crates/fde-server`. Not yet reviewed or merged.
 - **Known gaps:** a lone holder's forced path is not tested in the regime (core
   only); a police that refuses; leaving in the regime; host commands for these.
 - **Verification:** `bash scripts/verify.sh` exit 0, 3020 passed, 0 failed, 18 ignored; ignored acceptance `at_population_30_hostages_of_the_loan_shark_work_the_debt_off` 1 passed (217 s); replay `vitest run` 906 passed, 2 skipped; `vue-tsc --noEmit` exit 0.
+
+## Arrears A12c — the test weak spots of A12b, and a person who lends alone (2026-12-07)
+
+- **Asked:** "Lets deal with these gaps"; order chosen: "Tests, then contract arrears
+  (Recommended)".
+- **Tests added:** `crates/fde-runtime/tests/regime_relations.rs` (4): own faction
+  and former member (through the world's joining and departure), ally, enemy and
+  named faction (membership and the holder organization's relation set in the
+  serialized world), robber (through the world's robbery), first match wins, a lone
+  holder has no faction. `regime_lending` (1): a reluctant hostage does offer once
+  the debtor holds less than the debt; a holder who is a person alone forces even
+  where a court is declared.
+- **Found by the last test:** a lender had to be an organization
+  (`InvalidConfig`), so a person lending alone could not exist in the regime and
+  the "person alone forces" rule was unreachable. `Lender::is_valid` now accepts
+  any account with a location. Observed failing first, then passing (8 taken,
+  4 forced, none sentenced, every offence by the person).
+- **Changed for testing:** `HostageWork::terms_for` is public.
+- **Disclosed:** the relation tests were written after the code and passed at once
+  (they found no defect); a first version of the former-member test fabricated a
+  membership row and was rejected by the world's own validation, so it now uses the
+  real joining and departure. The reluctant case needed 50% interest per 4 ticks to
+  make the debt outgrow what the debtor holds.
+- **Known gaps:** no shipped world has a person lending alone; nothing else was
+  checked for a person as lender beyond this test and the full suite.
+- **Verification:** `bash scripts/verify.sh` exit 0, 3025 passed, 0 failed, 18 ignored.

@@ -3848,3 +3848,117 @@ fn a_hostage_is_put_to_work_by_force_or_by_order_on_terms_that_depend_on_the_deb
         ));
     }
 }
+
+/// A hostage who offers only when the debtor cannot pay does offer once the
+/// debtor is left with less than the debt; and a holder who is a person
+/// alone forces a hostage to work even where a court is declared.
+#[test]
+fn a_reluctant_hostage_offers_for_a_debtor_who_cannot_pay_and_a_lone_holder_forces() {
+    let mut f = fixture();
+    let AccountOwner::Organization(market) = f.scenario.world.economy().accounts[&f.market].owner
+    else {
+        panic!("the market account belongs to an organization")
+    };
+    let court = court_of(&f);
+    f.scenario
+        .world
+        .declare_households(vec![
+            Household {
+                id: 1,
+                members: vec![PersonId(5), PersonId(6)],
+            },
+            Household {
+                id: 2,
+                members: vec![PersonId(7), PersonId(8)],
+            },
+        ])
+        .unwrap();
+    let mut shark = lender(&f, 1_000_000, 0);
+    shark.loan = q(12_000);
+    shark.recovery = Some("civil".into());
+    let mut profile = civil(&f);
+    profile.issuer = market;
+    profile.executor = market;
+    profile.private = true;
+    profile.collector = Some(steward(&f));
+    // Half as much again every four ticks: the debt outgrows what the
+    // debtor holds.
+    shark.interest = Some(InterestRule {
+        rate_ppm: 500_000,
+        period_ticks: 4,
+    });
+    profile.steps = vec![
+        RecoveryStep {
+            after_ticks: 4,
+            kind: RecoveryKind::Garnish {
+                share_ppm: 100_000,
+                protected: q(500),
+            },
+        },
+        RecoveryStep {
+            after_ticks: 8,
+            kind: RecoveryKind::Hostage,
+        },
+    ];
+    let work = HostageWork {
+        after_ticks: 4,
+        employer: f.market,
+        terms: HostageTerms::Bondage { protected: q(500) },
+        by: HostageWorkBy::Offer,
+        relations: vec![],
+        unless_debtor_can_pay: true,
+    };
+    profile.hostage_work = Some(work.clone());
+    let reluctant = run_with(&f, vec![shark.clone()], vec![profile.clone()], 44).unwrap();
+    let offered = listed(&reluctant, "offered");
+    assert!(!offered.is_empty(), "no hostage offered");
+    for entry in &offered {
+        assert!(entry["debtor_holds"].as_i64().unwrap() < entry["owed"].as_i64().unwrap());
+    }
+    // The lender is a person alone: the declared court is not theirs.
+    let alone = steward(&f);
+    let purse = f
+        .scenario
+        .world
+        .economy()
+        .accounts
+        .values()
+        .find(|account| {
+            account.owner == AccountOwner::Person(alone) && account.balances.contains_key(&CREDITS)
+        })
+        .unwrap()
+        .id;
+    let mut loner = shark.clone();
+    loner.account = purse;
+    loner.loan = q(2_500);
+    profile.hostage_work = Some(HostageWork {
+        terms: HostageTerms::Harsh {
+            term_ticks: 12,
+            protected: q(500),
+        },
+        by: HostageWorkBy::Court {
+            issuer: court,
+            executor: court,
+            jurisdiction: "district".into(),
+        },
+        unless_debtor_can_pay: false,
+        ..work
+    });
+    let forced = run_with(&f, vec![loner], vec![profile], 44).unwrap();
+    assert!(!listed(&forced, "pressed").is_empty(), "nobody was forced");
+    assert!(listed(&forced, "sentenced").is_empty());
+    assert!(
+        forced
+            .world()
+            .offences()
+            .iter()
+            .all(|offence| offence.offender == AccountOwner::Person(alone))
+    );
+    assert!(
+        forced
+            .world()
+            .obligations()
+            .iter()
+            .all(|debt| debt.servitude.is_none())
+    );
+}

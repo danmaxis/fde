@@ -266,6 +266,38 @@ side that fell short (goods owed by the provider, pay owed by the customer), and
 count is cleared. That requires recording, per period in arrears, which side was short.
 From there the debts follow the ladder like any other.
 
+#### A8 — how it is built (2026-12-07)
+
+Two slices.
+
+**A8a — who fell short, and debts at the end.** Each time periods go into arrears the
+contract records how many, which side fell short and why:
+
+| Why | Side recorded |
+|---|---|
+| shortage at settlement | whichever side lacked what the periods needed: provider (goods), customer (pay), or both |
+| deferral (`DeferPeriod`) | the side that deferred |
+| lost shipment | the provider |
+| the uncovered periods a cancellation or suspension sweeps up | nobody: the reason is the ending, not a shortfall |
+
+Catching up clears the record with the count. When a contract is cancelled or fails,
+each recorded shortfall becomes a debt in the same transaction: the provider owes the
+customer the goods of those periods, the customer owes the provider the pay of those
+periods, due at once, kind `supply`. Periods where both fell short, and periods with no
+side on record (older snapshots, swept-up periods), make no debt and stay in the count:
+unknown is not treated as somebody's fault. The attributed periods leave the count.
+
+Decisions of mine, not confirmed: "both short" makes no debt; a debt for goods is owed
+in the goods themselves, not in money; the debts carry no interest until A8b.
+
+Consequence to confirm with the user: a debt for a missed period is one-sided, as the
+plan says. A provider who later hands over the missed goods is not paid for them, and
+a customer who pays for a missed period receives nothing for it.
+
+**A8b — late terms and recovery.** A contract declares the late terms its debts are
+born with (interest, grace, fee, compounding, indexation), and supply debts follow a
+regime recovery profile like wage and tax debts; the replay shows them.
+
 ### A11 — lawful servitude, voluntary and forced (user request, 2026-12-05)
 
 The user asked (verbatim): "Is there a scenario where the faction supports voluntary
