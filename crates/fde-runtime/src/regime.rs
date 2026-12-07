@@ -155,6 +155,15 @@ pub struct RecoveryProfile {
     /// price level it was entered at. Interest stands still either way.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub servitude_fixes_prices: bool,
+    /// Lawful profiles only: the orders an executor of this table will not
+    /// carry out. At most 16.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refusals: Vec<Refusal>,
+    /// Lawful profiles only: who the table appoints, in this order, when
+    /// `executor` refuses an order. Each needs the authority to execute in
+    /// `jurisdiction`. With none willing the order stands unexecuted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub substitutes: Vec<OrganizationId>,
     /// In ascending `after_ticks`.
     pub steps: Vec<RecoveryStep>,
 }
@@ -244,49 +253,138 @@ pub enum Relation {
 impl HostageWork {
     /// The terms for a hostage held over a debt of `debtor`.
     pub fn terms_for(&self, world: &World, holder: AccountOwner, debtor: PersonId) -> HostageTerms {
-        let membership = world
-            .people()
-            .get(&debtor)
-            .and_then(|person| person.relations.membership);
-        let own = match holder {
-            AccountOwner::Organization(id) => world.institutions().organizations.get(&id),
-            AccountOwner::Person(_) => None,
-        };
-        let stance = |ally: bool| {
-            own.zip(membership).is_some_and(|(own, other)| {
-                own.relations.iter().any(|relation| {
-                    relation.target == other
-                        && if ally {
-                            relation.trust > relation.hostility
-                        } else {
-                            relation.hostility > relation.trust
-                        }
-                })
-            })
-        };
         self.relations
             .iter()
-            .find(|entry| match entry.who {
-                Relation::OwnFaction => own.is_some_and(|own| Some(own.id) == membership),
-                Relation::FormerMember => own.is_some_and(|own| {
-                    Some(own.id) != membership
-                        && own
-                            .members
-                            .iter()
-                            .any(|row| row.person == debtor && row.left.is_some())
-                }),
-                Relation::Robber => world
-                    .robberies()
-                    .iter()
-                    .any(|robbery| robbery.input.robber == debtor && robbery.victim == holder),
-                Relation::Ally => stance(true),
-                Relation::Enemy => stance(false),
-                Relation::Faction { organization } => membership == Some(organization),
-                Relation::Person { person } => person == debtor,
-                Relation::Unaffiliated => membership.is_none(),
-            })
+            .find(|entry| related(world, holder, entry.who, debtor))
             .map_or(self.terms, |entry| entry.terms)
     }
+}
+
+/// A kind of order an executor carries out against a person.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OrderKind {
+    Garnish,
+    Seize,
+    Servitude,
+    Custody,
+    Exile,
+    Death,
+}
+
+impl OrderKind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Garnish => "garnish",
+            Self::Seize => "seize",
+            Self::Servitude => "servitude",
+            Self::Custody => "custody",
+            Self::Exile => "exile",
+            Self::Death => "death",
+        }
+    }
+}
+
+/// An executor's declared stance: it carries out no order of the kinds in
+/// `orders` (every kind when empty) against the people in `against`
+/// (anybody when empty), each relation read from the executor's side.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Refusal {
+    pub executor: OrganizationId,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub orders: Vec<OrderKind>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub against: Vec<Relation>,
+}
+
+/// Whether `person` stands in relation `who` to `holder`.
+fn related(world: &World, holder: AccountOwner, who: Relation, person: PersonId) -> bool {
+    let membership = world
+        .people()
+        .get(&person)
+        .and_then(|person| person.relations.membership);
+    let own = match holder {
+        AccountOwner::Organization(id) => world.institutions().organizations.get(&id),
+        AccountOwner::Person(_) => None,
+    };
+    let stance = |ally: bool| {
+        own.zip(membership).is_some_and(|(own, other)| {
+            own.relations.iter().any(|relation| {
+                relation.target == other
+                    && if ally {
+                        relation.trust > relation.hostility
+                    } else {
+                        relation.hostility > relation.trust
+                    }
+            })
+        })
+    };
+    match who {
+        Relation::OwnFaction => own.is_some_and(|own| Some(own.id) == membership),
+        Relation::FormerMember => own.is_some_and(|own| {
+            Some(own.id) != membership
+                && own
+                    .members
+                    .iter()
+                    .any(|row| row.person == person && row.left.is_some())
+        }),
+        Relation::Robber => world
+            .robberies()
+            .iter()
+            .any(|robbery| robbery.input.robber == person && robbery.victim == holder),
+        Relation::Ally => stance(true),
+        Relation::Enemy => stance(false),
+        Relation::Faction { organization } => membership == Some(organization),
+        Relation::Person { person: named } => named == person,
+        Relation::Unaffiliated => membership.is_none(),
+    }
+}
+
+/// Who carries out an order of `kind` against `person` over `obligation`:
+/// the profile's executor, or the first substitute that does not refuse it.
+/// A refusal goes on `refused`, with whoever was appointed instead.
+fn appoint(
+    world: &World,
+    profile: &RecoveryProfile,
+    kind: OrderKind,
+    (obligation, person, tick): (ObligationId, PersonId, Tick),
+    refused: &mut Vec<Value>,
+) -> Option<OrganizationId> {
+    if profile.refusals.is_empty() {
+        return Some(profile.executor);
+    }
+    let refuses = |executor: OrganizationId| {
+        profile.refusals.iter().any(|stance| {
+            stance.executor == executor
+                && (stance.orders.is_empty() || stance.orders.contains(&kind))
+                && (stance.against.is_empty()
+                    || stance.against.iter().any(|who| {
+                        related(world, AccountOwner::Organization(executor), *who, person)
+                    }))
+        })
+    };
+    let mut refused_by = Vec::new();
+    let mut acting = None;
+    for executor in std::iter::once(profile.executor).chain(profile.substitutes.iter().copied()) {
+        if refuses(executor) {
+            refused_by.push(executor);
+        } else {
+            acting = Some(executor);
+            break;
+        }
+    }
+    if !refused_by.is_empty() {
+        refused.push(json!({
+            "obligation": obligation.0,
+            "debtor": person,
+            "order": kind.name(),
+            "refused_by": refused_by,
+            "executor": acting,
+            "tick": tick,
+        }));
+    }
+    acting
 }
 
 /// The terms a holder gives a hostage who works off the debt.
@@ -535,6 +633,19 @@ impl RecoveryProfile {
             && self.jurisdiction.len() <= 64
             && self.private == self.collector.is_some()
             && (self.private || !self.kin)
+            && (!self.private || (self.refusals.is_empty() && self.substitutes.is_empty()))
+            && self.refusals.len() <= 16
+            && self.substitutes.len() <= 4
+            && self.substitutes.iter().enumerate().all(|(index, id)| {
+                *id != self.executor
+                    && organizations.contains_key(id)
+                    && !self.substitutes[..index].contains(id)
+            })
+            && self.refusals.iter().all(|stance| {
+                (stance.executor == self.executor || self.substitutes.contains(&stance.executor))
+                    && stance.orders.len() <= 6
+                    && stance.against.len() <= 16
+            })
             && self.hostage_work.as_ref().is_none_or(|work| {
                 let every = || {
                     std::iter::once(work.terms).chain(work.relations.iter().map(|row| row.terms))
@@ -2569,6 +2680,7 @@ fn recover(
     let mut garnished = Vec::new();
     let mut seized = Vec::new();
     let mut killed = Vec::new();
+    let mut refused = Vec::new();
     let mut blocked = 0u64;
     // Servitude first: the debts of those who serve are out of every other
     // step.
@@ -2654,6 +2766,17 @@ fn recover(
                         obligation: *id,
                         order,
                     };
+                    let who = (*id, person, tick);
+                    let Some(executor) =
+                        appoint(&c.world, profile, OrderKind::Death, who, &mut refused)
+                    else {
+                        continue;
+                    };
+                    let appointed = RecoveryProfile {
+                        executor,
+                        ..profile.clone()
+                    };
+                    let profile = &appointed;
                     match kill_and_settle(c, tick, lender, profile, &target, &input_id)? {
                         Some(entry) => killed.push(entry),
                         None => blocked += 1,
@@ -2666,8 +2789,14 @@ fn recover(
                     unit_price,
                     custody,
                 } => {
+                    let who = (*id, person, tick);
+                    let Some(executor) =
+                        appoint(&c.world, profile, OrderKind::Seize, who, &mut refused)
+                    else {
+                        continue;
+                    };
                     let sale = Sale {
-                        executor: profile.executor,
+                        executor,
                         order,
                         obligation: *id,
                         wallet: *wallet,
@@ -2699,6 +2828,11 @@ fn recover(
             if amount <= Quantity::ZERO {
                 continue;
             }
+            let who = (*id, person, tick);
+            let Some(executor) = appoint(&c.world, profile, OrderKind::Garnish, who, &mut refused)
+            else {
+                continue;
+            };
             let receipt = c.world.apply_obligation(ObligationInput {
                 input_id: input_id(&format!("garnish:{}", id.0)),
                 observed_at: tick,
@@ -2715,7 +2849,7 @@ fn recover(
                     }
                 } else {
                     ObligationCommand::Garnish {
-                        executor: profile.executor,
+                        executor,
                         order,
                         obligation: *id,
                         amount,
@@ -2899,10 +3033,17 @@ fn recover(
         profile,
         open,
         &mut prosecuted,
-        &mut blocked,
+        (&mut blocked, &mut refused),
     )?;
     let mut exiled = Vec::new();
-    exile(c, tick, profile, open, &mut exiled, &mut blocked)?;
+    exile(
+        c,
+        tick,
+        profile,
+        open,
+        &mut exiled,
+        (&mut blocked, &mut refused),
+    )?;
     let mut injured = Vec::new();
     let violence = profile.steps.iter().rev().find_map(|step| match step.kind {
         RecoveryKind::Injure {
@@ -3294,6 +3435,8 @@ fn recover(
         && prosecuted.is_empty()
         && exiled.is_empty()
         && servitude.is_empty()
+        && refused.is_empty()
+        && servitude.refused.is_empty()
         && blocked == 0
     {
         return Ok(());
@@ -3332,6 +3475,12 @@ fn recover(
                     ("served", servitude.served),
                     ("discharged", servitude.discharged),
                     ("left", servitude.left),
+                    ("refused", {
+                        // Servitude runs first.
+                        let mut all = servitude.refused;
+                        all.append(&mut refused);
+                        all
+                    }),
                 ],
             ),
             effects: vec![],
@@ -3348,7 +3497,7 @@ fn recover(
 /// Expel from their organization each debtor with a late loan whose exile
 /// step is reached.
 /// The event names the advance only when the lender was under strain.
-fn inputs_with_advance(mut inputs: Value, advance: u64, lists: [(&str, Vec<Value>); 9]) -> Value {
+fn inputs_with_advance(mut inputs: Value, advance: u64, lists: [(&str, Vec<Value>); 10]) -> Value {
     if advance > 0 {
         inputs["advance_ticks"] = json!(advance);
     }
@@ -3372,6 +3521,7 @@ struct Servitudes {
     served: Vec<Value>,
     discharged: Vec<Value>,
     left: Vec<Value>,
+    refused: Vec<Value>,
 }
 
 impl Servitudes {
@@ -3860,13 +4010,25 @@ fn serve(
                     let protected = forced_step.map_or(Quantity::ZERO, |step| step.3);
                     let free = has.checked_sub(protected).unwrap_or(Quantity::ZERO);
                     let amount = floored(&c.world, resource, i128::from(free.scaled()))?.min(owed);
-                    (amount > Quantity::ZERO).then_some(ObligationCommand::Garnish {
-                        executor: profile.executor,
-                        order,
-                        obligation: *id,
-                        amount,
-                        protected,
-                    })
+                    let who = (*id, person, tick);
+                    (amount > Quantity::ZERO)
+                        .then(|| {
+                            appoint(
+                                &c.world,
+                                profile,
+                                OrderKind::Garnish,
+                                who,
+                                &mut done.refused,
+                            )
+                        })
+                        .flatten()
+                        .map(|executor| ObligationCommand::Garnish {
+                            executor,
+                            order,
+                            obligation: *id,
+                            amount,
+                            protected,
+                        })
                 }
                 (false, _, Some(rule)) => {
                     let share = floored(
@@ -3956,12 +4118,28 @@ fn serve(
                         person,
                         OrderAction::Servitude,
                     )?;
+                    let who = (*id, person, tick);
+                    let Some(executor) = order.and_then(|_| {
+                        appoint(
+                            &c.world,
+                            profile,
+                            OrderKind::Servitude,
+                            who,
+                            &mut done.refused,
+                        )
+                    }) else {
+                        // Issued and refused, the order stands unexecuted.
+                        if order.is_none() {
+                            *blocked += 1;
+                        }
+                        break;
+                    };
                     let receipt = match order {
                         Some(order) => apply(
                             c,
                             format!("sentence:{}", id.0),
                             ObligationCommand::Sentence {
-                                executor: profile.executor,
+                                executor,
                                 order,
                                 obligation: *id,
                                 employer,
@@ -4051,7 +4229,7 @@ fn exile(
     profile: &RecoveryProfile,
     open: &BTreeMap<AccountId, Vec<(ObligationId, Tick)>>,
     acts: &mut Vec<Value>,
-    blocked: &mut u64,
+    (blocked, refused): (&mut u64, &mut Vec<Value>),
 ) -> Result<(), RuntimeError> {
     let Some(after) = profile
         .steps
@@ -4142,6 +4320,10 @@ fn exile(
             *blocked += 1;
             continue;
         };
+        let who = (*id, person, tick);
+        let Some(executor) = appoint(&c.world, profile, OrderKind::Exile, who, refused) else {
+            continue;
+        };
         if !super::justice::apply_for_regime(
             c,
             &act,
@@ -4149,7 +4331,7 @@ fn exile(
                 order_id,
                 target: person,
                 action: OrderAction::Exile,
-                executor: profile.executor,
+                executor,
                 confirmation: WorldConfirmation::Confirmed,
             },
             tick,
@@ -4344,7 +4526,7 @@ fn prosecute(
     profile: &RecoveryProfile,
     open: &BTreeMap<AccountId, Vec<(ObligationId, Tick)>>,
     acts: &mut Vec<Value>,
-    blocked: &mut u64,
+    (blocked, refused): (&mut u64, &mut Vec<Value>),
 ) -> Result<(), RuntimeError> {
     let step = profile.steps.iter().rev().find_map(|step| match step.kind {
         RecoveryKind::Prosecute { term_ticks } => Some((step.after_ticks, term_ticks)),
@@ -4416,11 +4598,16 @@ fn prosecute(
         if acts.len() >= MAX_REGIME_LOANS {
             break;
         }
+        // With nobody to take the debtor into custody there is no case.
+        let who = (ObligationId(id), person, tick);
+        let Some(executor) = appoint(&c.world, profile, OrderKind::Custody, who, refused) else {
+            continue;
+        };
         let charge = Charge {
             case_id: format!("debt:{id}"),
             person,
             court,
-            executor: profile.executor,
+            executor,
             jurisdiction: &profile.jurisdiction,
             term,
             allegation: UNPAID_DEBT,

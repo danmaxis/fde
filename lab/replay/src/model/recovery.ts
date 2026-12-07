@@ -108,6 +108,19 @@ export interface HeldView {
 }
 
 export type CustodyWhat = 'abducted' | 'offered' | 'pressed' | 'sentenced' | 'indentured' | 'served' | 'discharged' | 'left' | 'freed'
+/** An order its executor would not carry out, as the event states it. */
+export interface RefusedView {
+  readonly eventId: number | null
+  readonly tick: number
+  readonly obligation: number
+  readonly debtor: number
+  /** The kind of order, as recorded. */
+  readonly order: string
+  /** Organizations that refused it, in the order they were asked. */
+  readonly refusedBy: readonly number[]
+  /** The organization appointed instead; `null` when the order stands unexecuted. */
+  readonly executor: number | null
+}
 /** One recorded step of a servitude or a holding, as the event states it. */
 export interface CustodyView {
   readonly eventId: number | null
@@ -139,6 +152,8 @@ export interface RecoveryView {
   readonly held: readonly HeldView[]
   /** Servitude and hostage steps the recorded events state, in order. */
   readonly custody: readonly CustodyView[]
+  /** Orders an executor refused, in order. */
+  readonly refused: readonly RefusedView[]
   /** World rows that could not be read. */
   readonly skipped: number
 }
@@ -284,6 +299,7 @@ export function readRecovery(world: unknown, events: readonly unknown[] | null |
     }
   }
   const custody: CustodyView[] = []
+  const refused: RefusedView[] = []
   for (const value of Array.isArray(events) ? events : []) {
     const event = record(value)
     const inputs = record(event?.inputs)
@@ -308,6 +324,18 @@ export function readRecovery(world: unknown, events: readonly unknown[] | null |
       }
     }
     if (event.kind !== 'regime_recovery') continue
+    for (const entry of list(inputs.refused)) {
+      const row = record(entry)
+      const obligation = count(row?.obligation)
+      const debtor = count(row?.debtor)
+      const by = list(row?.refused_by).map(count)
+      if (row === null || obligation === null || debtor === null || typeof row.order !== 'string' ||
+        by.length === 0 || by.some((id) => id === null)) { skipped += 1; continue }
+      refused.push({
+        eventId, tick: count(row.tick) ?? at, obligation, debtor, order: row.order,
+        refusedBy: by as number[], executor: count(row.executor),
+      })
+    }
     const advance = count(inputs.advance_ticks)
     if (advance !== null && advance > 0 && typeof inputs.lender === 'string')
       strain.push({ eventId, tick: at, lender: inputs.lender, advanceTicks: advance })
@@ -323,5 +351,5 @@ export function readRecovery(world: unknown, events: readonly unknown[] | null |
       noSuccessor: withheld.no_successor === true,
     })
   }
-  return { recorded: journal !== null, tick, debts, offences, robberies, collector, strain, held, custody, skipped }
+  return { recorded: journal !== null, tick, debts, offences, robberies, collector, strain, held, custody, refused, skipped }
 }

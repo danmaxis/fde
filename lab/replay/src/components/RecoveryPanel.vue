@@ -165,6 +165,17 @@ function detail(offence: OffenceView): string {
       </ul>
     </template>
 
+    <template v-if="view.refused.length > 0">
+      <h3>Orders an executor refused</h3>
+      <ul>
+        <li v-for="(row, index) in view.refused" :key="index">
+          Tick {{ row.tick }} · {{ row.order }} order against Person {{ row.debtor }} · debt {{ row.obligation }}
+          · refused by {{ row.refusedBy.map((id) => `Organization ${id}`).join(', ') }}
+          · {{ row.executor === null ? 'nobody else appointed: the order stands unexecuted' : `carried out by Organization ${row.executor}` }}
+        </li>
+      </ul>
+    </template>
+
     <template v-if="view.strain.length > 0">
       <h3>Lender under strain</h3>
       <ul>

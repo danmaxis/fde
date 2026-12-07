@@ -72,6 +72,21 @@ describe('RecoveryPanel', () => {
     expect(none).not.toContain('Servitude and hostages, as recorded')
   })
 
+  it('shows refused orders with the executor appointed instead, or that none was', async () => {
+    const world = { tick: 30, obligation_journal: { obligations: [], offences: [] } }
+    const html = await render({ world, events: [
+      { id: 4, tick: 20, kind: 'regime_recovery', inputs: { lender: 'bank', refused: [
+        { obligation: 3, debtor: 10, order: 'servitude', refused_by: [5], executor: 2, tick: 20 },
+        { obligation: 4, debtor: 11, order: 'garnish', refused_by: [5, 2], executor: null, tick: 20 },
+      ] } },
+    ] })
+    for (const text of [
+      'Orders an executor refused', 'servitude order against Person 10', 'refused by Organization 5',
+      'carried out by Organization 2', 'refused by Organization 5, Organization 2', 'stands unexecuted',
+    ]) expect(html).toContain(text)
+    expect(await render({ world, events: [] })).not.toContain('Orders an executor refused')
+  })
+
   it('says "not recorded" for a world without the journal and "none" for an empty one', async () => {
     const absent = await render({ world: { tick: 3 }, events: [] })
     expect(absent).toContain('This snapshot does not record debts')

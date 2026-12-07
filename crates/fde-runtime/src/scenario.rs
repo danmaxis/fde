@@ -2413,6 +2413,8 @@ fn daily_life_lending(
         }),
         kin: shark,
         servitude_fixes_prices: false,
+        refusals: vec![],
+        substitutes: vec![],
         hostage_work: if shark {
             Some(HostageWork {
                 after_ticks: 8,

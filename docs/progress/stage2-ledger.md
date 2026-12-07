@@ -3250,3 +3250,33 @@ and `crates/fde-server`. Not yet reviewed or merged.
   index.
 - **Known gaps:** the replay does not show the flag.
 - **Verification:** `bash scripts/verify.sh` exit 0, 3039 passed, 0 failed, 18 ignored.
+
+## Arrears A13 — an executor refuses an order (2026-12-07)
+
+- **Asked:** police refusing an order: "Yes, by declared stance and also by
+  relationship"; after a refusal: "Appoint another executor (Recommended)".
+- **Built, regime:** `RecoveryProfile.refusals` (`Refusal { executor, orders,
+  against }`: the kinds of order, every kind when empty, against the listed
+  relations, anybody when empty, read from the executor's side with the same
+  `Relation` kinds as hostage terms) and `RecoveryProfile.substitutes` (asked in
+  order). Applies to garnish, seize, servitude, custody (prosecution), exile and
+  death orders against a person. Each refusal is listed under `refused` on
+  `regime_recovery` with who refused and who was appointed; with nobody willing
+  the order is issued and stands unexecuted. Lawful profiles only; a stance names
+  only the profile's executor or a substitute; substitutes are unique, at most 4.
+- **Built, replay:** "Orders an executor refused" in the recovery panel.
+- **Refactor:** `HostageWork::terms_for` now uses the shared `related` reading.
+- **Tests first, observed failing:** regime 1 (missing types), replay 2.
+- **Disclosed:** the test for refused custody, death and exile orders was written
+  after the code and was not seen failing. The stance is declared on the recovery
+  profile, not once per faction: a faction named by two profiles needs it in both.
+  A refusal is listed every turn it happens, so a substitute garnishing each
+  period adds a row each period.
+- **Decisions of mine, not confirmed:** with no executor willing to take a debtor
+  into custody, no case is opened at all; a substitute needs its own authority to
+  execute in the jurisdiction (core refuses it otherwise, counted as blocked).
+- **Known gaps:** wage recovery against organizations, restitution and tax orders,
+  and the court-ordered work of a private lender's hostages are not refusable; no
+  shipped scenario declares a refusal; an executor cannot change its stance during
+  a run.
+- **Verification:** `bash scripts/verify.sh` exit 0, 3041 passed, 0 failed, 18 ignored; replay `vitest run` 911 passed, 2 skipped; `vue-tsc --noEmit` exit 0.

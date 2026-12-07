@@ -14,8 +14,9 @@ use fde_core::{
 use fde_runtime::{
     CausalEvent, CollectorStance, Command, CommandPayload, Discipline, Employer, HostageTerms,
     HostageWork, HostageWorkBy, Indenture, LaboratoryKind, LaboratoryOptions, Lender, Measure,
-    OffenceRule, OverLimit, RecoveryKind, RecoveryProfile, RecoveryStep, RegimeConfig, Relation,
-    RelationTerms, Restitution, Runtime, RuntimeError, Scenario, Strain, Vacancies, WorkBound,
+    OffenceRule, OrderKind, OverLimit, RecoveryKind, RecoveryProfile, RecoveryStep, Refusal,
+    RegimeConfig, Relation, RelationTerms, Restitution, Runtime, RuntimeError, Scenario, Strain,
+    Vacancies, WorkBound,
 };
 use fde_types::{PersonId, Quantity, ResourceId, Tick};
 use serde_json::json;
@@ -322,6 +323,8 @@ fn civil(f: &Fixture) -> RecoveryProfile {
         indenture: None,
         hostage_work: None,
         servitude_fixes_prices: false,
+        refusals: vec![],
+        substitutes: vec![],
         steps: vec![RecoveryStep {
             after_ticks: 4,
             kind: RecoveryKind::Garnish {
@@ -4317,4 +4320,170 @@ fn a_profile_declares_whether_servitude_fixes_the_price_level() {
     value["servitude_fixes_prices"] = json!(true);
     let read: RecoveryProfile = serde_json::from_value(value).unwrap();
     assert!(read.servitude_fixes_prices);
+}
+
+/// A police may refuse to carry out an order: by its declared stance on the
+/// kind of order, and by who the order is against. The table then appoints
+/// the next executor it names; with none willing the order stands
+/// unexecuted, on record as refused.
+#[test]
+fn a_police_that_refuses_an_order_is_replaced_or_the_order_goes_unexecuted() {
+    let (f, police) = policed(&fixture());
+    let court = court_of(&f);
+    let step = |after_ticks, kind| RecoveryStep { after_ticks, kind };
+    let mut profile = civil(&f);
+    profile.executor = police;
+    profile.steps = vec![
+        step(
+            4,
+            RecoveryKind::Garnish {
+                share_ppm: 100_000,
+                protected: q(500),
+            },
+        ),
+        step(
+            8,
+            RecoveryKind::Servitude {
+                employer: f.market,
+                term_ticks: 12,
+                protected: q(500),
+            },
+        ),
+    ];
+    let base = lending(&f, Some(profile.clone()), 40);
+    let sentenced = listed(&base, "sentenced");
+    assert!(!sentenced.is_empty(), "nobody was sentenced");
+    assert!(listed(&base, "refused").is_empty());
+
+    // By stance: the police carries out no servitude; the court does.
+    let mut stance = profile.clone();
+    stance.refusals = vec![Refusal {
+        executor: police,
+        orders: vec![OrderKind::Servitude],
+        against: vec![],
+    }];
+    stance.substitutes = vec![court];
+    let runtime = lending(&f, Some(stance.clone()), 40);
+    assert_eq!(listed(&runtime, "sentenced"), sentenced);
+    let refused = listed(&runtime, "refused");
+    assert_eq!(refused.len(), sentenced.len(), "{refused:?}");
+    for (entry, refusal) in sentenced.iter().zip(&refused) {
+        assert_eq!(
+            *refusal,
+            json!({
+                "obligation": entry["obligation"],
+                "debtor": entry["debtor"],
+                "order": "servitude",
+                "refused_by": [police],
+                "executor": court,
+                "tick": entry["tick"],
+            })
+        );
+    }
+    assert!(runtime.world().offences().is_empty());
+
+    // Nobody else named: the order stands unexecuted and nobody serves.
+    stance.substitutes = vec![];
+    let runtime = lending(&f, Some(stance.clone()), 40);
+    assert!(listed(&runtime, "sentenced").is_empty());
+    let refused = listed(&runtime, "refused");
+    assert!(!refused.is_empty());
+    assert!(
+        refused
+            .iter()
+            .all(|entry| entry["executor"].is_null() && entry["order"] == "servitude")
+    );
+    let world = runtime.world();
+    assert!(
+        world
+            .obligations()
+            .iter()
+            .all(|debt| debt.servitude.is_none())
+    );
+    // The earlier step it does not refuse still runs.
+    assert!(!listed(&runtime, "garnished").is_empty());
+
+    // By relationship: no order at all against one named debtor.
+    let spared = sentenced[0]["debtor"].as_u64().unwrap();
+    let mut relation = profile.clone();
+    relation.refusals = vec![Refusal {
+        executor: police,
+        orders: vec![],
+        against: vec![Relation::Person {
+            person: fde_types::PersonId(spared),
+        }],
+    }];
+    let runtime = lending(&f, Some(relation.clone()), 40);
+    let of_spared = |name: &str| {
+        listed(&runtime, name)
+            .into_iter()
+            .filter(|entry| entry["debtor"] == spared)
+            .count()
+    };
+    assert_eq!(of_spared("sentenced"), 0);
+    assert_eq!(of_spared("garnished"), 0);
+    assert!(of_spared("refused") > 0);
+    assert!(!listed(&runtime, "sentenced").is_empty());
+    assert!(
+        listed(&runtime, "refused")
+            .iter()
+            .all(|entry| entry["debtor"] == spared)
+    );
+
+    // Only a lawful table has executors to refuse, and only its own.
+    let lender_with = |profile: RecoveryProfile| {
+        let mut lender = lender(&f, 1_000_000, 0);
+        lender.recovery = Some(profile.id.clone());
+        run_with(&f, vec![lender], vec![profile], 0).map(|_| ())
+    };
+    let mut stranger = stance.clone();
+    stranger.refusals[0].executor = court;
+    assert_eq!(lender_with(stranger), Err(RuntimeError::InvalidConfig));
+    let mut twice = stance.clone();
+    twice.substitutes = vec![police];
+    assert_eq!(lender_with(twice), Err(RuntimeError::InvalidConfig));
+    let saved = serde_json::to_value(&profile).unwrap();
+    assert!(saved.get("refusals").is_none() && saved.get("substitutes").is_none());
+}
+
+/// Custody, death and exile are orders an executor may refuse like any
+/// other: with nobody else appointed nobody is tried, killed or expelled.
+#[test]
+fn a_refused_custody_death_or_exile_order_is_not_carried_out() {
+    let (f, police) = policed(&fixture());
+    for (kind, order, list) in [
+        (
+            RecoveryKind::Prosecute { term_ticks: 6 },
+            OrderKind::Custody,
+            "prosecuted",
+        ),
+        (RecoveryKind::Kill, OrderKind::Death, "killed"),
+        (RecoveryKind::Exile, OrderKind::Exile, "exiled"),
+    ] {
+        let mut profile = civil(&f);
+        profile.steps[0].kind = kind;
+        let done = listed(&lending(&f, Some(profile.clone()), 24), list).len();
+        assert!(done > 0, "{list}: nothing to refuse");
+        profile.refusals = vec![Refusal {
+            executor: profile.executor,
+            orders: vec![order],
+            against: vec![],
+        }];
+        let runtime = lending(&f, Some(profile.clone()), 24);
+        assert!(listed(&runtime, list).is_empty(), "{list}");
+        let refused = listed(&runtime, "refused");
+        assert_eq!(refused.is_empty(), done == 0, "{list}");
+        let name = serde_json::to_value(order).unwrap();
+        assert!(
+            refused
+                .iter()
+                .all(|entry| entry["order"] == name && entry["executor"].is_null())
+        );
+        // Another kind of order is no concern of that stance.
+        profile.refusals[0].orders = vec![OrderKind::Seize];
+        profile.substitutes = vec![police];
+        let runtime = lending(&f, Some(profile), 24);
+        assert_eq!(listed(&runtime, list).len(), done, "{list}");
+        assert!(listed(&runtime, "refused").is_empty());
+    }
 }

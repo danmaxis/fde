@@ -180,6 +180,22 @@ describe('readRecovery', () => {
     expect(view.skipped).toBe(1)
   })
 
+  it('lists the orders an executor refused and who was appointed instead', () => {
+    const view = readRecovery({ tick: 30, obligation_journal: { obligations: [], offences: [] } }, [
+      { id: 4, tick: 20, kind: 'regime_recovery', inputs: { lender: 'bank', refused: [
+        { obligation: 3, debtor: 10, order: 'servitude', refused_by: [5], executor: 2, tick: 20 },
+        { obligation: 4, debtor: 11, order: 'garnish', refused_by: [5, 2], executor: null, tick: 20 },
+        { obligation: 5, debtor: 12, order: 7, refused_by: [5], executor: null, tick: 20 },
+      ] } },
+    ])
+    expect(view.refused).toEqual([
+      { eventId: 4, tick: 20, obligation: 3, debtor: 10, order: 'servitude', refusedBy: [5], executor: 2 },
+      { eventId: 4, tick: 20, obligation: 4, debtor: 11, order: 'garnish', refusedBy: [5, 2], executor: null },
+    ])
+    expect(view.skipped).toBe(1)
+    expect(readRecovery({ tick: 1 }, []).refused).toEqual([])
+  })
+
   it('shows each robbery with what was returned and what is outstanding', () => {
     expect(view.robberies).toEqual([
       { sequence: 1, tick: 19, robber: 8, victim: { kind: 'organization', id: 2 }, from: 2, to: 14, resource: 1,
