@@ -58,6 +58,7 @@ function custodyLine(row: CustodyView): string {
     case 'indentured': return `Entered servitude on their own${employer}${until}`
     case 'served': return `Paid from their work: ${paid}`
     case 'discharged': return `Term served, written off: ${paid}`
+    case 'left': return `Paid the debt off and left: ${paid}`
     case 'freed': return row.order === null ? 'Freed' : `Freed by order ${row.order}`
   }
 }

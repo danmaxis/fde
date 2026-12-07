@@ -3327,6 +3327,7 @@ fn recover(
                     ("indentured", servitude.indentured),
                     ("served", servitude.served),
                     ("discharged", servitude.discharged),
+                    ("left", servitude.left),
                 ],
             ),
             effects: vec![],
@@ -3343,7 +3344,7 @@ fn recover(
 /// Expel from their organization each debtor with a late loan whose exile
 /// step is reached.
 /// The event names the advance only when the lender was under strain.
-fn inputs_with_advance(mut inputs: Value, advance: u64, lists: [(&str, Vec<Value>); 8]) -> Value {
+fn inputs_with_advance(mut inputs: Value, advance: u64, lists: [(&str, Vec<Value>); 9]) -> Value {
     if advance > 0 {
         inputs["advance_ticks"] = json!(advance);
     }
@@ -3366,6 +3367,7 @@ struct Servitudes {
     indentured: Vec<Value>,
     served: Vec<Value>,
     discharged: Vec<Value>,
+    left: Vec<Value>,
 }
 
 impl Servitudes {
@@ -3376,6 +3378,7 @@ impl Servitudes {
             && self.indentured.is_empty()
             && self.served.is_empty()
             && self.discharged.is_empty()
+            && self.left.is_empty()
     }
 }
 
@@ -3864,7 +3867,8 @@ fn serve(
                         resource,
                         i128::from(has.scaled()) * i128::from(rule.share_ppm) / 1_000_000,
                     )?;
-                    let amount = share.min(owed);
+                    // Whoever can pay the debt off pays it and leaves.
+                    let amount = if has >= owed { owed } else { share.min(owed) };
                     (amount > Quantity::ZERO).then_some(ObligationCommand::Pay {
                         by: AccountOwner::Person(person),
                         obligation: *id,
@@ -3883,14 +3887,23 @@ fn serve(
                         interest,
                     } = receipt.outcome
                     {
+                        let taken = add(principal, interest)?;
                         done.served.push(json!({
                             "obligation": id.0,
                             "debtor": person,
                             "forced": served.forced,
                             "held": has,
-                            "taken": add(principal, interest)?,
+                            "taken": taken,
                             "tick": tick,
                         }));
+                        if !served.forced && taken >= owed {
+                            done.left.push(json!({
+                                "obligation": id.0,
+                                "debtor": person,
+                                "paid": taken,
+                                "tick": tick,
+                            }));
+                        }
                     }
                 }
                 None => *blocked += 1,
@@ -3985,10 +3998,13 @@ fn serve(
                         .count();
                     u32::try_from(serving).is_ok_and(|serving| serving < rule.places)
                 };
-                if let Some(rule) = profile
-                    .indenture
-                    .filter(|rule| ahead.is_some_and(|step| step.kind.harsh()) && room(rule))
-                {
+                // Whoever left it once is not offered it again for that debt.
+                let walked = c.world.obligation_receipts().iter().any(|receipt| {
+                    receipt.obligation == *id && receipt.outcome == ObligationOutcome::Left
+                });
+                if let Some(rule) = profile.indenture.filter(|rule| {
+                    !walked && ahead.is_some_and(|step| step.kind.harsh()) && room(rule)
+                }) {
                     let command = ObligationCommand::Indenture {
                         by: AccountOwner::Person(person),
                         obligation: *id,

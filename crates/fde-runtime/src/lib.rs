@@ -486,6 +486,13 @@ pub enum CommandPayload {
     LoseRecords {
         lender: String,
     },
+    /// `person` leaves the servitude they entered on their own for the debt
+    /// `obligation`. The debt grows again from here. Nobody leaves a
+    /// servitude a court ordered.
+    LeaveServitude {
+        person: PersonId,
+        obligation: u64,
+    },
     /// A person takes up to `amount` from an account that is not theirs into
     /// one that is. Core records it as a robbery with a victim.
     Rob {
@@ -2579,6 +2586,18 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
                 let result = serde_json::to_value(&loss)?;
                 records = Some((lender.clone(), loss));
                 result
+            }
+            CommandPayload::LeaveServitude { person, obligation } => {
+                serde_json::to_value(world.apply_obligation(fde_core::world::ObligationInput {
+                    input_id: format!("command:{}", record.command.command_id),
+                    observed_at: world.tick(),
+                    source: "host".into(),
+                    proof: record.command.command_id.clone(),
+                    command: fde_core::world::ObligationCommand::Leave {
+                        by: fde_core::economy::AccountOwner::Person(*person),
+                        obligation: fde_core::world::ObligationId(*obligation),
+                    },
+                })?)?
             }
             CommandPayload::Rob {
                 robber,

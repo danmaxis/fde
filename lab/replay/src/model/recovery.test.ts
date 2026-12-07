@@ -161,7 +161,8 @@ describe('readRecovery', () => {
         sentenced: [{ obligation: 3, debtor: 9, servant: 10, employer: 3, order: 2, until: 52, tick: 28 },
           { obligation: 4, debtor: 11, employer: 3, order: 3, until: 52, tick: 28 }],
         served: [{ obligation: 1, servant: 6, forced: false, held: 900, taken: 400, tick: 28 }, { obligation: 'x' }],
-        discharged: [{ obligation: 4, debtor: 11, forced: true, written_off: 700, tick: 28 }] } },
+        discharged: [{ obligation: 4, debtor: 11, forced: true, written_off: 700, tick: 28 }],
+        left: [{ obligation: 7, debtor: 9, paid: 900, tick: 28 }] } },
       { id: 7, tick: 28, kind: 'regime_offences', inputs: {
         freed: [{ offence: 2, hostage: 6, obligation: 1, order: 9, tick: 28 }] } },
     ])
@@ -169,12 +170,13 @@ describe('readRecovery', () => {
       [20, 'abducted', 1, 6, true], [20, 'indentured', 7, 9, false],
       [28, 'offered', 1, 6, true], [28, 'pressed', 2, 8, true],
       [28, 'sentenced', 3, 10, true], [28, 'sentenced', 4, 11, false],
-      [28, 'served', 1, 6, true], [28, 'discharged', 4, 11, false], [28, 'freed', 1, 6, true],
+      [28, 'served', 1, 6, true], [28, 'discharged', 4, 11, false], [28, 'left', 7, 9, false], [28, 'freed', 1, 6, true],
     ])
     expect(view.custody[2]).toMatchObject({ eventId: 6, terms: 'harsh', employer: 3 })
     expect(view.custody[4]).toMatchObject({ order: 2, until: 52 })
     expect(view.custody[6]).toMatchObject({ amount: 400 })
     expect(view.custody[7]).toMatchObject({ amount: 700 })
+    expect(view.custody[8]).toMatchObject({ amount: 900 })
     expect(view.skipped).toBe(1)
   })
 

@@ -4113,3 +4113,151 @@ fn a_lender_that_loses_its_records_collects_only_what_its_keepers_remember() {
     runtime.step_n(2).unwrap();
     assert!(runtime.lost_records().is_empty());
 }
+
+/// A volunteer leaves servitude once what they hold covers the debt, by
+/// paying it. A host can make one leave: the debt grows again from there and
+/// they are not offered servitude for it a second time.
+#[test]
+fn a_volunteer_leaves_servitude_by_paying_the_debt_or_when_a_host_says_so() {
+    let f = fixture();
+    let step = |after_ticks, kind| RecoveryStep { after_ticks, kind };
+    let mut offered = civil(&f);
+    offered.steps = vec![
+        step(
+            4,
+            RecoveryKind::Garnish {
+                share_ppm: 100_000,
+                protected: q(500),
+            },
+        ),
+        step(40, RecoveryKind::Prosecute { term_ticks: 6 }),
+    ];
+    offered.indenture = Some(Indenture {
+        employer: f.market,
+        term_ticks: 40,
+        share_ppm: 100_000,
+        places: 8,
+    });
+    let mut bank = lender(&f, 1_000_000, 0);
+    bank.loan = q(12_000);
+    bank.recovery = Some("civil".into());
+    // Half as much again every four ticks: more is owed than a borrower
+    // holds, so none can simply pay.
+    bank.interest = Some(InterestRule {
+        rate_ppm: 500_000,
+        period_ticks: 4,
+    });
+    let mut runtime = run_with(&f, vec![bank], vec![offered], 0).unwrap();
+    while listed(&runtime, "indentured").len() < 2 {
+        runtime.step_n(1).unwrap();
+        assert!(
+            runtime.world().tick().get() < 60,
+            "nobody entered servitude"
+        );
+    }
+    let entered = listed(&runtime, "indentured");
+    let field = |entry: &serde_json::Value, name: &str| entry[name].as_u64().unwrap();
+    let (rich, sent) = (&entered[0], &entered[1]);
+    let debt_of = |runtime: &Runtime, entry: &serde_json::Value| {
+        runtime.world().obligations()[usize::try_from(field(entry, "obligation")).unwrap() - 1]
+            .clone()
+    };
+    // One is given enough to pay; the other is told to leave.
+    let wallet = debt_of(&runtime, rich).terms.debtor;
+    let gift = Command::new(
+        "gift",
+        &runtime,
+        CommandPayload::Inject {
+            account: wallet,
+            resource: CREDITS,
+            amount: q(500_000),
+            cause: "windfall".into(),
+        },
+    );
+    runtime.enqueue(gift).unwrap();
+    let leave = Command::new(
+        "leave",
+        &runtime,
+        CommandPayload::LeaveServitude {
+            person: PersonId(field(sent, "debtor")),
+            obligation: field(sent, "obligation"),
+        },
+    );
+    runtime.enqueue(leave).unwrap();
+    runtime.step_n(1).unwrap();
+    let left_at = runtime.world().tick();
+    let walked = debt_of(&runtime, sent);
+    assert!(
+        walked.servitude.is_none(),
+        "the host's order did not end it"
+    );
+    assert!(matches!(
+        walked.status,
+        ObligationStatus::Open | ObligationStatus::Defaulted
+    ));
+    let owed_then = runtime.world().obligation_owed(walked.id, left_at).unwrap();
+    runtime.step_n(12).unwrap();
+    // Paid in full at the lender's next turn, and free.
+    let left = listed(&runtime, "left");
+    assert!(
+        left.iter()
+            .any(|entry| entry["obligation"] == rich["obligation"])
+    );
+    // Exactly those who held enough left, each by paying all that was owed.
+    for entry in listed(&runtime, "served") {
+        let gone = left
+            .iter()
+            .find(|row| row["obligation"] == entry["obligation"] && row["tick"] == entry["tick"]);
+        match gone {
+            Some(row) => {
+                assert_eq!(row["paid"], entry["taken"]);
+                assert!(entry["held"].as_i64() >= entry["taken"].as_i64());
+                let debt = debt_of(&runtime, &entry);
+                assert_eq!(debt.status, ObligationStatus::Settled);
+            }
+            None => assert!(entry["taken"].as_i64() < entry["held"].as_i64()),
+        }
+    }
+    assert!(
+        left.iter()
+            .all(|entry| entry["obligation"] != sent["obligation"])
+    );
+    let paid = debt_of(&runtime, rich);
+    assert_eq!(paid.status, ObligationStatus::Settled);
+    assert_eq!(
+        runtime
+            .world()
+            .servitude_of(PersonId(field(rich, "debtor"))),
+        None
+    );
+    // The one who walked owes more again and was not taken back.
+    let now = runtime.world().tick();
+    let owed_now = runtime.world().obligation_owed(walked.id, now).unwrap();
+    assert!(
+        owed_now.interest > owed_then.interest,
+        "{owed_then:?} {owed_now:?}"
+    );
+    assert!(debt_of(&runtime, sent).servitude.is_none());
+    assert_eq!(
+        listed(&runtime, "indentured")
+            .iter()
+            .filter(|entry| entry["obligation"] == sent["obligation"])
+            .count(),
+        1
+    );
+    // Somebody who serves nothing cannot be told to leave.
+    let nobody = Command::new(
+        "nobody",
+        &runtime,
+        CommandPayload::LeaveServitude {
+            person: PersonId(field(rich, "debtor")),
+            obligation: field(rich, "obligation"),
+        },
+    );
+    runtime.enqueue(nobody).unwrap();
+    let before = runtime.world().obligation_receipts().len();
+    runtime.step_n(1).unwrap();
+    assert_eq!(runtime.world().obligation_receipts().len(), before);
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+}

@@ -3196,3 +3196,30 @@ and `crates/fde-server`. Not yet reviewed or merged.
   not show which debts a lender forgot (the snapshot does not carry it); no shipped
   world declares a memory; nothing loses records on its own.
 - **Verification:** `bash scripts/verify.sh` exit 0, 3035 passed, 0 failed, 18 ignored; replay `vitest run` 908 passed, 2 skipped; `vue-tsc --noEmit` exit 0.
+
+## Arrears A11b — leaving voluntary servitude (2026-12-07)
+
+- **Asked:** "When they can pay it off (Recommended)", plus a host command.
+- **Built, regime:** a volunteer who holds at least what the debt stands at pays it
+  in full at the lender's turn instead of their share; `left` list on
+  `regime_recovery`. A debt whose servitude was left is not offered servitude again.
+- **Built, runtime, server, replay:** host command `leave_servitude { person,
+  obligation }` (core `Leave`); admitted by the server; a control in the host
+  panel; "Paid the debt off and left" in the recovery panel's list.
+- **Tests first, observed failing:** runtime 1 (missing command); replay 3 (payload,
+  controls, the `left` event).
+- **Disclosed:** the server check for the command was written after the server
+  already admitted it, so it was not seen failing. My test first assumed only a
+  debtor given money could pay; in this fixture every borrower holds more than they
+  owe, so all four paid off at once. The assertions now check the rule (who held
+  enough left, by paying all that was owed) instead of a count. The count of
+  disabled buttons in `HostControls.test.ts` went from 14 to 15.
+- **Consequence to tell the user:** where borrowers still hold the borrowed money,
+  as in the test fixtures, a volunteer pays off at the first turn and voluntary
+  servitude lasts one period. They did not repay before entering because a lender's
+  `below` threshold makes residents keep that much; the pay-off rule ignores it,
+  as the chosen wording says.
+- **Known gaps:** a hostage working on voluntary terms does not pay off early; the
+  "not offered again" rule reads the obligation receipts, which a checkpoint folds
+  away.
+- **Verification:** `bash scripts/verify.sh` exit 0, 3036 passed, 0 failed, 18 ignored; replay `vitest run` 909 passed, 2 skipped; `vue-tsc --noEmit` exit 0.

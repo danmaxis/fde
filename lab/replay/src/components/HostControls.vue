@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 
 import {
-  collectorStancePayload, loseRecordsPayload, contractPayload, hostCommandStateLabel as stateLabel, injectPayload, justicePayload, parseContractInput,
+  collectorStancePayload, leaveServitudePayload, loseRecordsPayload, contractPayload, hostCommandStateLabel as stateLabel, injectPayload, justicePayload, parseContractInput,
   parseJusticeInput, parseRouteObservation, robPayload, routePayload, startTravelPayload, statusPayload,
   type CollectorStanceName, type HostCommandView, type HostPayload, type StatusChange,
 } from '../model/hostCommands'
@@ -41,6 +41,8 @@ const robResource = ref('1')
 const robAmount = ref('')
 const stanceProfile = ref('')
 const lostLender = ref('')
+const leavePerson = ref('')
+const leaveDebt = ref('')
 const stanceCollector = ref('')
 const stanceUntil = ref('')
 const localError = ref<string | null>(null)
@@ -107,6 +109,14 @@ function rob(): void {
   if (!robValid.value || robAmountScaled.value === null) return
   emit('submit', robPayload({ robber: integer(robber.value), from: integer(robFrom.value), to: integer(robTo.value),
     resource: integer(robResource.value), amount: robAmountScaled.value }))
+}
+
+const leaveValid = computed(() => Number.isSafeInteger(integer(leavePerson.value)) && integer(leavePerson.value) >= 0 &&
+  Number.isSafeInteger(integer(leaveDebt.value)) && integer(leaveDebt.value) >= 1)
+function leaveServitude(): void {
+  localError.value = null
+  if (!leaveValid.value) { localError.value = 'Give the person ID and the debt ID'; return }
+  emit('submit', leaveServitudePayload({ person: integer(leavePerson.value), obligation: integer(leaveDebt.value) }))
 }
 
 function loseRecords(): void {
@@ -247,6 +257,17 @@ function submitContract(): void {
       </p>
       <label>Lender ID <input v-model="lostLender" type="text" :disabled="!canControl"></label>
       <button :disabled="!canControl || lostLender.trim().length === 0" @click="loseRecords()">Queue the loss</button>
+    </fieldset>
+
+    <fieldset>
+      <legend>Leave voluntary servitude</legend>
+      <p class="host__hint">
+        Somebody who entered servitude for a debt on their own may leave it: the debt grows again from there and
+        they are not offered servitude for it again. Nobody leaves a servitude a court ordered.
+      </p>
+      <label>Person ID <input v-model="leavePerson" type="text" inputmode="numeric" :disabled="!canControl"></label>
+      <label>Debt ID <input v-model="leaveDebt" type="text" inputmode="numeric" :disabled="!canControl"></label>
+      <button :disabled="!canControl || !leaveValid" @click="leaveServitude()">Queue leaving</button>
     </fieldset>
 
     <h3>Accepted commands</h3>

@@ -107,7 +107,7 @@ export interface HeldView {
   readonly employer: number | null
 }
 
-export type CustodyWhat = 'abducted' | 'offered' | 'pressed' | 'sentenced' | 'indentured' | 'served' | 'discharged' | 'freed'
+export type CustodyWhat = 'abducted' | 'offered' | 'pressed' | 'sentenced' | 'indentured' | 'served' | 'discharged' | 'left' | 'freed'
 /** One recorded step of a servitude or a holding, as the event states it. */
 export interface CustodyView {
   readonly eventId: number | null
@@ -121,7 +121,7 @@ export interface CustodyView {
   readonly terms: string | null
   readonly order: number | null
   readonly until: number | null
-  /** Paid for `served`, written off for `discharged`. */
+  /** Paid for `served` and `left`, written off for `discharged`. */
   readonly amount: number | null
   readonly offence: number | null
 }
@@ -157,7 +157,7 @@ function party(value: unknown): Party | null {
 }
 
 const CLOSED = new Set(['settled', 'written_off'])
-const CUSTODY: readonly CustodyWhat[] = ['abducted', 'indentured', 'offered', 'pressed', 'sentenced', 'served', 'discharged']
+const CUSTODY: readonly CustodyWhat[] = ['abducted', 'indentured', 'offered', 'pressed', 'sentenced', 'served', 'discharged', 'left']
 
 /** `null` for no servitude; `undefined` when the record cannot be read. */
 function servitude(value: unknown): ServitudeView | null | undefined {
@@ -302,7 +302,7 @@ export function readRecovery(world: unknown, events: readonly unknown[] | null |
           eventId, tick: count(row.tick) ?? at, what, obligation, person, hostage: other !== null,
           employer: count(row.employer), terms: typeof row.terms === 'string' ? row.terms : null,
           order: count(row.order), until: count(row.until),
-          amount: what === 'served' ? count(row.taken) : what === 'discharged' ? count(row.written_off) : null,
+          amount: what === 'served' ? count(row.taken) : what === 'discharged' ? count(row.written_off) : what === 'left' ? count(row.paid) : null,
           offence: count(row.offence),
         })
       }
