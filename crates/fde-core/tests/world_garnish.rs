@@ -1728,6 +1728,7 @@ fn a_debtor_enters_servitude_freely_and_the_debt_stops_growing() {
             servant: None,
             unending: false,
             index_frozen: false,
+            fled_at: None,
         })
     );
     // Nobody serves twice at once, on this debt or another.
@@ -1885,6 +1886,7 @@ fn a_court_orders_servitude_and_its_executor_carries_it_out() {
             servant: None,
             unending: false,
             index_frozen: false,
+            fled_at: None,
         })
     );
     assert_eq!(w.start_travel(DEBTOR, "nowhere"), Err(WorldError::Busy));
@@ -2209,6 +2211,7 @@ fn a_hostage_offers_to_work_off_the_debt_they_are_held_over() {
             servant: Some(OTHER),
             unending: false,
             index_frozen: false,
+            fled_at: None,
         })
     );
     // The debtor serves nobody; the hostage is no longer just held.
@@ -2475,6 +2478,7 @@ fn a_court_orders_a_hostage_into_servitude_for_the_relative_s_debt() {
             servant: Some(OTHER),
             unending: false,
             index_frozen: false,
+            fled_at: None,
         })
     );
     assert_eq!(w.hostage_of(OTHER), None);
@@ -2595,4 +2599,143 @@ fn a_servitude_may_hold_the_debt_at_the_price_level_it_was_entered_at() {
     // Interest stands still either way; only the level differs.
     assert_eq!(run(true), ((1_000, 200), (1_500, 200)));
     assert_eq!(run(false), ((1_500, 200), (1_500, 200)));
+}
+
+/// Flight: a servant sentenced by a court walks out. While away they are
+/// out of the order's reach, the debt grows again and the term does not
+/// run. An executor with the authority brings them back under the same
+/// order to serve what was left.
+#[test]
+fn a_sentenced_servant_who_flees_is_out_of_reach_until_brought_back() {
+    let mut w = fixture();
+    let debt = interest_debt(&mut w);
+    let servitude = order(&mut w, DEBTOR, OrderAction::Servitude, None);
+    let debtor = AccountOwner::Person(DEBTOR);
+    let flee = |by| ObligationCommand::Flee {
+        by,
+        obligation: debt,
+    };
+    let back = |executor| ObligationCommand::Recapture {
+        executor,
+        order: servitude,
+        obligation: debt,
+    };
+    let take = ObligationCommand::Garnish {
+        executor: COURT,
+        order: servitude,
+        obligation: debt,
+        amount: q(100),
+        protected: q(0),
+    };
+    w.set_tick(Tick::new(8)).unwrap();
+    // Nobody flees what they are not sentenced to.
+    assert_eq!(
+        act(&mut w, "free", flee(debtor)),
+        Err(WorldError::InvalidReference)
+    );
+    act(
+        &mut w,
+        "sentence",
+        ObligationCommand::Sentence {
+            executor: COURT,
+            order: servitude,
+            obligation: debt,
+            employer: FIRM,
+            term_ticks: 10,
+            index_frozen: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(owed(&w, debt), (1_000, 200));
+    w.set_tick(Tick::new(12)).unwrap();
+    assert_eq!(owed(&w, debt), (1_000, 200));
+    assert_eq!(
+        act(&mut w, "nobody-back", back(COURT)),
+        Err(WorldError::InvalidReference)
+    );
+    assert_eq!(
+        act(&mut w, "other", flee(AccountOwner::Person(OTHER))),
+        Err(WorldError::InvalidBinding)
+    );
+    let receipt = act(&mut w, "flee", flee(debtor)).unwrap();
+    assert_eq!(receipt.outcome, ObligationOutcome::Fled);
+    assert!(w.offences().is_empty(), "flight takes nothing from anybody");
+    let served = w.servitude_of(DEBTOR).unwrap();
+    assert_eq!(served.fled_at, Some(Tick::new(12)));
+    assert_eq!(w.bound_employer(DEBTOR), None);
+    assert_ne!(w.start_travel(DEBTOR, "nowhere"), Err(WorldError::Busy));
+    assert_eq!(
+        act(&mut w, "again", flee(debtor)),
+        Err(WorldError::InvalidReference)
+    );
+    // Out of reach: the order takes nothing from a fugitive.
+    assert_eq!(
+        act(&mut w, "take", take.clone()),
+        Err(WorldError::InvalidLegalOrder)
+    );
+    // The debt grows again from the flight on.
+    w.set_tick(Tick::new(16)).unwrap();
+    assert_eq!(owed(&w, debt), (1_000, 400));
+    // The term does not run out while they are away.
+    w.set_tick(Tick::new(18)).unwrap();
+    let discharge = ObligationCommand::Discharge { obligation: debt };
+    assert_eq!(
+        act(&mut w, "served", discharge.clone()),
+        Err(WorldError::InvalidReference)
+    );
+    assert_eq!(
+        act(&mut w, "no-police", back(LENDER_ORG)),
+        Err(WorldError::InvalidLegalOrder)
+    );
+    let receipt = act(&mut w, "back", back(COURT)).unwrap();
+    assert_eq!(receipt.outcome, ObligationOutcome::Recaptured);
+    let served = w.servitude_of(DEBTOR).unwrap();
+    // Six of the ten ticks were still to serve.
+    assert_eq!(
+        (served.since, served.until, served.fled_at),
+        (Tick::new(18), Tick::new(24), None)
+    );
+    assert_eq!(w.bound_employer(DEBTOR), Some(FIRM));
+    assert_eq!(owed(&w, debt), (1_000, 500));
+    act(&mut w, "take-2", take).unwrap();
+    w.set_tick(Tick::new(23)).unwrap();
+    assert_eq!(owed(&w, debt), (1_000, 400));
+    assert_eq!(
+        act(&mut w, "early", discharge.clone()),
+        Err(WorldError::InvalidReference)
+    );
+    w.validate().unwrap();
+    let decoded: World = serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap();
+    assert_eq!(decoded, w);
+    w.set_tick(Tick::new(24)).unwrap();
+    act(&mut w, "done", discharge).unwrap();
+    w.validate().unwrap();
+
+    // A volunteer leaves; they do not flee.
+    let mut w = fixture();
+    let debt = interest_debt(&mut w);
+    w.set_tick(Tick::new(8)).unwrap();
+    act(
+        &mut w,
+        "enter",
+        ObligationCommand::Indenture {
+            by: debtor,
+            obligation: debt,
+            employer: FIRM,
+            term_ticks: 10,
+            index_frozen: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        act(
+            &mut w,
+            "flee",
+            ObligationCommand::Flee {
+                by: debtor,
+                obligation: debt
+            }
+        ),
+        Err(WorldError::InvalidBinding)
+    );
 }

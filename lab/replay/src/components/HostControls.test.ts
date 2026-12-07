@@ -40,7 +40,7 @@ describe('HostControls', () => {
       'Robbery resource', 'Robbery amount, at most', 'Queue robbery',
       'Collector of a private recovery profile', 'Recovery profile ID', 'Collector (person ID)',
       'Lender loses its credit records', 'Lender ID', 'Queue the loss',
-      'Leave voluntary servitude', 'Debt ID', 'Queue leaving',
+      'Leave voluntary servitude', 'Debt ID', 'Queue leaving', 'Queue flight',
       'Delay until tick', 'Queue carry out', 'Queue delay', 'Queue refusal'])
       expect(html).toContain(text)
   })
@@ -75,7 +75,7 @@ describe('HostControls', () => {
 
   it('disables every submit control while controls are unavailable', async () => {
     const html = await render({ canControl: false })
-    expect(html.match(/<button[^>]*disabled/g)?.length).toBe(15)
+    expect(html.match(/<button[^>]*disabled/g)?.length).toBe(16)
   })
 
   it('keeps expert route and contract inputs clearly separated from accepted runtime outcomes', async () => {

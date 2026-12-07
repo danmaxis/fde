@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 
 import {
-  collectorStancePayload, leaveServitudePayload, loseRecordsPayload, contractPayload, hostCommandStateLabel as stateLabel, injectPayload, justicePayload, parseContractInput,
+  collectorStancePayload, fleeServitudePayload, leaveServitudePayload, loseRecordsPayload, contractPayload, hostCommandStateLabel as stateLabel, injectPayload, justicePayload, parseContractInput,
   parseJusticeInput, parseRouteObservation, robPayload, routePayload, startTravelPayload, statusPayload,
   type CollectorStanceName, type HostCommandView, type HostPayload, type StatusChange,
 } from '../model/hostCommands'
@@ -117,6 +117,12 @@ function leaveServitude(): void {
   localError.value = null
   if (!leaveValid.value) { localError.value = 'Give the person ID and the debt ID'; return }
   emit('submit', leaveServitudePayload({ person: integer(leavePerson.value), obligation: integer(leaveDebt.value) }))
+}
+
+function fleeServitude(): void {
+  localError.value = null
+  if (!leaveValid.value) { localError.value = 'Give the person ID and the debt ID'; return }
+  emit('submit', fleeServitudePayload({ person: integer(leavePerson.value), obligation: integer(leaveDebt.value) }))
 }
 
 function loseRecords(): void {
@@ -268,6 +274,11 @@ function submitContract(): void {
       <label>Person ID <input v-model="leavePerson" type="text" inputmode="numeric" :disabled="!canControl"></label>
       <label>Debt ID <input v-model="leaveDebt" type="text" inputmode="numeric" :disabled="!canControl"></label>
       <button :disabled="!canControl || !leaveValid" @click="leaveServitude()">Queue leaving</button>
+      <p class="host__hint">
+        A servitude a court ordered can only be fled: the person is out of reach and the debt grows again until
+        the table's executor brings them back, if it pursues.
+      </p>
+      <button :disabled="!canControl || !leaveValid" @click="fleeServitude()">Queue flight</button>
     </fieldset>
 
     <h3>Accepted commands</h3>

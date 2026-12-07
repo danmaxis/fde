@@ -180,6 +180,16 @@ describe('readRecovery', () => {
     expect(view.skipped).toBe(1)
   })
 
+  it('lists a fugitive brought back with how long they were away', () => {
+    const view = readRecovery({ tick: 30, obligation_journal: { obligations: [], offences: [] } }, [
+      { id: 4, tick: 24, kind: 'regime_recovery', inputs: { lender: 'bank', recaptured: [
+        { obligation: 3, debtor: 10, executor: 5, fled: 16, away: 8, until: 60, tick: 24 }] } },
+    ])
+    expect(view.custody).toEqual([expect.objectContaining({
+      tick: 24, what: 'recaptured', obligation: 3, person: 10, hostage: false, until: 60, away: 8,
+    })])
+  })
+
   it('lists the orders an executor refused and who was appointed instead', () => {
     const view = readRecovery({ tick: 30, obligation_journal: { obligations: [], offences: [] } }, [
       { id: 4, tick: 20, kind: 'regime_recovery', inputs: { lender: 'bank', refused: [

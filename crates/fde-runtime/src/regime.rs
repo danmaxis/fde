@@ -164,6 +164,10 @@ pub struct RecoveryProfile {
     /// `jurisdiction`. With none willing the order stands unexecuted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub substitutes: Vec<OrganizationId>,
+    /// Lawful profiles only: what the table does about a servant who flees
+    /// a servitude it ordered. Without it a fugitive stays at large.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pursuit: Option<Pursuit>,
     /// In ascending `after_ticks`.
     pub steps: Vec<RecoveryStep>,
 }
@@ -259,6 +263,21 @@ impl HostageWork {
             .map_or(self.terms, |entry| entry.terms)
     }
 }
+
+/// Pursuit of a servant who fled a court-ordered servitude.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pursuit {
+    /// The fugitive is found and brought back once this long away.
+    pub after_ticks: u64,
+    /// The court tries the flight once they are back; found guilty, they
+    /// are held this long. `None`: the flight is not tried.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custody_ticks: Option<u64>,
+}
+
+/// The allegation of every case the regime opens for a flight.
+const FLIGHT: &str = "flight_from_servitude";
 
 /// A kind of order an executor carries out against a person.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
@@ -634,6 +653,13 @@ impl RecoveryProfile {
             && self.private == self.collector.is_some()
             && (self.private || !self.kin)
             && (!self.private || (self.refusals.is_empty() && self.substitutes.is_empty()))
+            && self.pursuit.is_none_or(|rule| {
+                !self.private
+                    && rule.after_ticks <= MAX_REGIME_DUE_TICKS
+                    && rule
+                        .custody_ticks
+                        .is_none_or(|term| (1..=1_000_000).contains(&term))
+            })
             && self.refusals.len() <= 16
             && self.substitutes.len() <= 4
             && self.substitutes.iter().enumerate().all(|(index, id)| {
@@ -3475,6 +3501,8 @@ fn recover(
                     ("served", servitude.served),
                     ("discharged", servitude.discharged),
                     ("left", servitude.left),
+                    ("recaptured", std::mem::take(&mut servitude.recaptured)),
+                    ("flight", std::mem::take(&mut servitude.flight)),
                     ("refused", {
                         // Servitude runs first.
                         let mut all = servitude.refused;
@@ -3497,7 +3525,7 @@ fn recover(
 /// Expel from their organization each debtor with a late loan whose exile
 /// step is reached.
 /// The event names the advance only when the lender was under strain.
-fn inputs_with_advance(mut inputs: Value, advance: u64, lists: [(&str, Vec<Value>); 10]) -> Value {
+fn inputs_with_advance(mut inputs: Value, advance: u64, lists: [(&str, Vec<Value>); 12]) -> Value {
     if advance > 0 {
         inputs["advance_ticks"] = json!(advance);
     }
@@ -3522,6 +3550,8 @@ struct Servitudes {
     discharged: Vec<Value>,
     left: Vec<Value>,
     refused: Vec<Value>,
+    recaptured: Vec<Value>,
+    flight: Vec<Value>,
 }
 
 impl Servitudes {
@@ -3533,6 +3563,8 @@ impl Servitudes {
             && self.served.is_empty()
             && self.discharged.is_empty()
             && self.left.is_empty()
+            && self.recaptured.is_empty()
+            && self.flight.is_empty()
     }
 }
 
@@ -3957,6 +3989,8 @@ fn serve(
         Err(_) => Ok(None),
     };
     let mut rest = BTreeMap::new();
+    // Fugitives brought back this turn: debt, tick of the flight, person.
+    let mut back = Vec::<(u64, u64, PersonId)>::new();
     for (wallet, debts) in open {
         let Some(AccountOwner::Person(person)) = c
             .world
@@ -3980,6 +4014,48 @@ fn serve(
             }) else {
                 continue;
             };
+            // A fugitive is out of reach: nothing is taken and the term
+            // does not end. A table that pursues brings them back.
+            if let Some(fled) = served.fled_at {
+                let away = tick.get().saturating_sub(fled.get());
+                let (Some(_), Some(order)) = (
+                    profile.pursuit.filter(|rule| away >= rule.after_ticks),
+                    served.order,
+                ) else {
+                    continue;
+                };
+                let who = (*id, person, tick);
+                let Some(executor) = appoint(
+                    &c.world,
+                    profile,
+                    OrderKind::Servitude,
+                    who,
+                    &mut done.refused,
+                ) else {
+                    continue;
+                };
+                let command = ObligationCommand::Recapture {
+                    executor,
+                    order,
+                    obligation: *id,
+                };
+                match apply(c, format!("recapture:{}", id.0), command)? {
+                    Some(_) => {
+                        done.recaptured.push(json!({
+                            "obligation": id.0,
+                            "debtor": person,
+                            "executor": executor,
+                            "fled": fled,
+                            "away": away,
+                            "until": c.world.servitude_of(person).map(|served| served.until),
+                            "tick": tick,
+                        }));
+                        back.push((id.0, fled.get(), person));
+                    }
+                    None => *blocked += 1,
+                }
+                continue;
+            }
             if tick >= served.until {
                 let command = ObligationCommand::Discharge { obligation: *id };
                 match apply(c, format!("discharge:{}", id.0), command)? {
@@ -4220,7 +4296,75 @@ fn serve(
             rest.insert(*wallet, debts.clone());
         }
     }
+    try_flights(c, tick, lender, profile, &back, done, blocked)?;
     Ok(rest)
+}
+
+/// The court's turn on flights from this lender's servitudes: cases under
+/// way go on, and each fugitive brought back this turn gets one. The
+/// receipt of the flight is the evidence and the finding is guilty.
+fn try_flights(
+    c: &mut Canonical,
+    tick: Tick,
+    lender: &Lender,
+    profile: &RecoveryProfile,
+    back: &[(u64, u64, PersonId)],
+    done: &mut Servitudes,
+    blocked: &mut u64,
+) -> Result<(), RuntimeError> {
+    let Some(term) = profile.pursuit.and_then(|rule| rule.custody_ticks) else {
+        return Ok(());
+    };
+    let ours = |world: &World, id: u64| {
+        world
+            .obligations()
+            .iter()
+            .any(|debt| debt.id.0 == id && debt.terms.creditor == lender.account)
+    };
+    let mut work = BTreeMap::<(u64, u64), PersonId>::new();
+    for case in c.world.justice().cases.values() {
+        if case.allegation == FLIGHT
+            && case.jurisdiction == profile.jurisdiction
+            && case.stage != CaseStage::Finalized
+            && let Some((id, fled)) = case
+                .id
+                .strip_prefix("flight:")
+                .and_then(|rest| rest.split_once(':'))
+            && let (Ok(id), Ok(fled)) = (id.parse(), fled.parse())
+            && ours(&c.world, id)
+        {
+            work.insert((id, fled), case.subject);
+        }
+    }
+    for (id, fled, person) in back {
+        work.insert((*id, *fled), *person);
+    }
+    for ((id, fled), person) in work {
+        let who = (ObligationId(id), person, tick);
+        let Some(executor) = appoint(
+            &c.world,
+            profile,
+            OrderKind::Custody,
+            who,
+            &mut done.refused,
+        ) else {
+            continue;
+        };
+        let charge = Charge {
+            case_id: format!("flight:{id}:{fled}"),
+            person,
+            court: profile.issuer,
+            executor,
+            jurisdiction: &profile.jurisdiction,
+            term,
+            allegation: FLIGHT,
+            evidence: format!("obligation:{id}:fled:{fled}"),
+            origin: "obligations_ledger",
+            entry: json!({"obligation": id, "debtor": person, "fled": fled}),
+        };
+        pursue(c, tick, &charge, &|_| Ok(true), &mut done.flight, blocked)?;
+    }
+    Ok(())
 }
 
 fn exile(

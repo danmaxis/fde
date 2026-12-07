@@ -181,13 +181,23 @@ export interface LeaveServitudePayload {
   readonly obligation: number
 }
 
+/** A person flees the servitude a court ordered them into; out of reach until brought back. */
+export interface FleeServitudePayload {
+  readonly kind: 'flee_servitude'
+  readonly person: number
+  readonly obligation: number
+}
+
 export type HostPayload =
   | InjectPayload | StatusPayload | JusticePayload | RoutePayload | StartTravelPayload | ContractPayload
-  | RobPayload | CollectorStancePayload | LoseRecordsPayload | LeaveServitudePayload
+  | RobPayload | CollectorStancePayload | LoseRecordsPayload | LeaveServitudePayload | FleeServitudePayload
   | ConfigurationRevisionPayload
 
 export function robPayload(fields: { robber: number; from: number; to: number; resource: number; amount: number }): RobPayload {
   return { kind: 'rob', robber: fields.robber, from: fields.from, to: fields.to, resource: fields.resource, amount: fields.amount }
+}
+export function fleeServitudePayload(fields: { person: number; obligation: number }): FleeServitudePayload {
+  return { kind: 'flee_servitude', person: fields.person, obligation: fields.obligation }
 }
 export function leaveServitudePayload(fields: { person: number; obligation: number }): LeaveServitudePayload {
   return { kind: 'leave_servitude', person: fields.person, obligation: fields.obligation }
@@ -427,7 +437,7 @@ export function validateHostPayload(payload: unknown): asserts payload is HostPa
       Object.keys(stance.delay).length === 1 && boundedInteger(stance.delay.until, 1, Number.MAX_SAFE_INTEGER)
     if (stance !== 'carry_out' && stance !== 'refuse' && !delay)
       throw new Error('Collector stance must be carry_out, refuse or a delay until a tick')
-  } else if (payload.kind === 'leave_servitude') {
+  } else if (payload.kind === 'leave_servitude' || payload.kind === 'flee_servitude') {
     if (!boundedInteger(payload.person, 0, Number.MAX_SAFE_INTEGER) || !boundedInteger(payload.obligation, 1, Number.MAX_SAFE_INTEGER))
       throw new Error('Leaving servitude needs a nonnegative person ID and a debt ID')
   } else if (payload.kind === 'lose_records') {
@@ -440,7 +450,7 @@ export function validateHostPayload(payload: unknown): asserts payload is HostPa
     const problem = configurationRevisionError(payload.kind, payload)
     if (problem !== null) throw new Error(problem)
   } else {
-    throw new Error('Host command kind must be inject, status, justice, route, start_travel, rob, collector_stance, lose_records, leave_servitude, a supported contract or a configuration revision')
+    throw new Error('Host command kind must be inject, status, justice, route, start_travel, rob, collector_stance, lose_records, leave_servitude, flee_servitude, a supported contract or a configuration revision')
   }
 }
 
@@ -477,6 +487,7 @@ export function summarizeHostPayload(payload: HostPayload): string {
     const stance = typeof payload.stance === 'string' ? payload.stance.replace('_', ' ') : `delay until tick ${payload.stance.delay.until}`
     return `collector ${payload.collector} of profile ${payload.profile}: ${stance}`
   }
+  if (payload.kind === 'flee_servitude') return `person ${payload.person} flees the servitude ordered for debt ${payload.obligation}`
   if (payload.kind === 'leave_servitude') return `person ${payload.person} leaves the servitude for debt ${payload.obligation}`
   if (payload.kind === 'lose_records') return `lender ${payload.lender} loses its credit records`
   if (payload.kind === 'contract') {

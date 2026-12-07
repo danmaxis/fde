@@ -59,6 +59,7 @@ function custodyLine(row: CustodyView): string {
     case 'served': return `Paid from their work: ${paid}`
     case 'discharged': return `Term served, written off: ${paid}`
     case 'left': return `Paid the debt off and left: ${paid}`
+    case 'recaptured': return `Fled and brought back after ${row.away ?? '?'} ticks away${until}`
     case 'freed': return row.order === null ? 'Freed' : `Freed by order ${row.order}`
   }
 }

@@ -71,9 +71,9 @@ pub use regime::{
     MAX_REGIME_EMPLOYERS, MAX_REGIME_LENDERS, MAX_REGIME_LOANS, MAX_REGIME_MEASURES,
     MAX_REGIME_PERIOD, MAX_REGIME_POSITIONS, MAX_REGIME_RECOVERY_PROFILES,
     MAX_REGIME_RECOVERY_STEPS, MAX_REGIME_REPAYMENTS, Measure, Memory, OffenceRule, OrderKind,
-    OverLimit, REGIME_VERSION, RecordLoss, RecoveryKind, RecoveryProfile, RecoveryStep, Refusal,
-    RegimeConfig, Relation, RelationTerms, Restitution, Strain, TaxRule, TaxSpending, Vacancies,
-    WorkBound,
+    OverLimit, Pursuit, REGIME_VERSION, RecordLoss, RecoveryKind, RecoveryProfile, RecoveryStep,
+    Refusal, RegimeConfig, Relation, RelationTerms, Restitution, Strain, TaxRule, TaxSpending,
+    Vacancies, WorkBound,
 };
 pub use scenario::{LaboratoryKind, LaboratoryOptions, LaboratorySpace, Scenario};
 pub use travel::{MAX_DESTINATION_COOLDOWN, TRAVEL_POLICY_VERSION, TravelPolicy, TravelWallet};
@@ -491,6 +491,13 @@ pub enum CommandPayload {
     /// `obligation`. The debt grows again from here. Nobody leaves a
     /// servitude a court ordered.
     LeaveServitude {
+        person: PersonId,
+        obligation: u64,
+    },
+    /// `person` flees the servitude a court ordered them into for the debt
+    /// `obligation`. They are out of reach and the debt grows again until
+    /// they are brought back.
+    FleeServitude {
         person: PersonId,
         obligation: u64,
     },
@@ -2595,6 +2602,18 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
                     source: "host".into(),
                     proof: record.command.command_id.clone(),
                     command: fde_core::world::ObligationCommand::Leave {
+                        by: fde_core::economy::AccountOwner::Person(*person),
+                        obligation: fde_core::world::ObligationId(*obligation),
+                    },
+                })?)?
+            }
+            CommandPayload::FleeServitude { person, obligation } => {
+                serde_json::to_value(world.apply_obligation(fde_core::world::ObligationInput {
+                    input_id: format!("command:{}", record.command.command_id),
+                    observed_at: world.tick(),
+                    source: "host".into(),
+                    proof: record.command.command_id.clone(),
+                    command: fde_core::world::ObligationCommand::Flee {
                         by: fde_core::economy::AccountOwner::Person(*person),
                         obligation: fde_core::world::ObligationId(*obligation),
                     },

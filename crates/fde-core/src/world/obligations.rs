@@ -413,6 +413,20 @@ pub enum ObligationCommand {
         #[serde(default, skip_serializing_if = "is_false")]
         index_frozen: bool,
     },
+    /// Whoever serves under a court's order walks out. They are out of the
+    /// order's reach, the debt grows again and the term stops running
+    /// until they are brought back.
+    Flee {
+        by: AccountOwner,
+        obligation: ObligationId,
+    },
+    /// An executor brings a fugitive back under the servitude order they
+    /// fled, to serve what was left of the term.
+    Recapture {
+        executor: OrganizationId,
+        order: u64,
+        obligation: ObligationId,
+    },
     /// The term of a servitude is served: what is left of the debt is
     /// written off. Anybody may ask.
     Discharge { obligation: ObligationId },
@@ -460,6 +474,8 @@ pub enum ObligationOutcome {
     Indentured,
     /// The debtor left a voluntary servitude.
     Left,
+    Fled,
+    Recaptured,
     /// A court's servitude order was carried out.
     Sentenced,
     Paid {
@@ -663,6 +679,9 @@ pub struct Servitude {
     /// it began, not at later ones.
     #[serde(default, skip_serializing_if = "is_false")]
     pub index_frozen: bool,
+    /// Since when the servant is a fugitive from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fled_at: Option<Tick>,
 }
 
 /// The terms a hostage who offers to work off the debt is given.
@@ -771,7 +790,7 @@ fn factor(record: &Obligation, levels: &[PriceLevelRecord], tick: Tick) -> (i128
             // A servitude that fixes the level holds it where it began.
             let tick = record
                 .servitude
-                .filter(|served| served.index_frozen)
+                .filter(|served| served.index_frozen && served.fled_at.is_none())
                 .map_or(tick, |served| tick.min(served.since));
             let level = level_at(levels, account, record.terms.resource, tick).unwrap_or(base);
             (i128::from(level.max(base)), i128::from(base))
@@ -818,7 +837,14 @@ fn accrue(
     let serving = record
         .servitude
         .filter(|served| !served.unending)
-        .map_or(0, |served| tick.get().saturating_sub(served.since.get()));
+        .map_or(0, |served| {
+            // A fugitive's time away is time late again.
+            served
+                .fled_at
+                .map_or(tick, |fled| fled.min(tick))
+                .get()
+                .saturating_sub(served.since.get())
+        });
     let tick = Tick::new(
         tick.get()
             .saturating_sub(record.frozen_ticks.saturating_add(serving)),
@@ -944,6 +970,9 @@ fn forced(
             executor, order, ..
         }
         | ObligationCommand::GarnishServant {
+            executor, order, ..
+        }
+        | ObligationCommand::Recapture {
             executor, order, ..
         } => Some((*executor, *order, None, None)),
         _ => None,
@@ -1092,6 +1121,7 @@ fn transition(
                 servant: None,
                 unending: false,
                 index_frozen: *index_frozen,
+                fled_at: None,
             });
             Ok(if order.is_some() {
                 ObligationOutcome::Sentenced
@@ -1176,6 +1206,7 @@ fn transition(
                 servant: Some(*servant),
                 unending: false,
                 index_frozen: *index_frozen,
+                fled_at: None,
             });
             Ok(ObligationOutcome::Sentenced)
         }
@@ -1221,6 +1252,7 @@ fn transition(
                 servant: Some(servant),
                 unending: matches!(terms, OfferTerms::Unending),
                 index_frozen: *index_frozen,
+                fled_at: None,
             });
             Ok(ObligationOutcome::Offered)
         }
@@ -1233,6 +1265,37 @@ fn transition(
                 .ok_or(WorldError::Overflow)?;
             record.servitude = None;
             Ok(ObligationOutcome::Left)
+        }
+        ObligationCommand::Flee { .. } => {
+            let served = record
+                .servitude
+                .as_mut()
+                .ok_or(WorldError::InvalidReference)?;
+            ensure(
+                served.forced && served.order.is_some(),
+                WorldError::InvalidBinding,
+            )?;
+            ensure(served.fled_at.is_none(), WorldError::InvalidReference)?;
+            served.fled_at = Some(tick);
+            Ok(ObligationOutcome::Fled)
+        }
+        ObligationCommand::Recapture { .. } => {
+            let mut served = record.servitude.ok_or(WorldError::InvalidReference)?;
+            let fled = served.fled_at.ok_or(WorldError::InvalidReference)?;
+            // What was served stays served; the rest of the term starts now.
+            record.frozen_ticks = record
+                .frozen_ticks
+                .checked_add(fled.get().saturating_sub(served.since.get()))
+                .ok_or(WorldError::Overflow)?;
+            served.until = tick
+                .get()
+                .checked_add(served.until.get().saturating_sub(fled.get()))
+                .map(Tick::new)
+                .ok_or(WorldError::Overflow)?;
+            served.since = tick;
+            served.fled_at = None;
+            record.servitude = Some(served);
+            Ok(ObligationOutcome::Recaptured)
         }
         ObligationCommand::Default { .. } => {
             let grace = record.terms.arrears.map_or(0, |terms| terms.grace_ticks);
@@ -1247,9 +1310,9 @@ fn transition(
         ObligationCommand::WriteOff { .. } | ObligationCommand::Discharge { .. } => {
             if matches!(command, ObligationCommand::Discharge { .. }) {
                 ensure(
-                    record
-                        .servitude
-                        .is_some_and(|served| !served.unending && tick >= served.until),
+                    record.servitude.is_some_and(|served| {
+                        !served.unending && served.fled_at.is_none() && tick >= served.until
+                    }),
                     WorldError::InvalidReference,
                 )?;
             }
@@ -1315,12 +1378,20 @@ impl World {
         }
         // A hostage is sentenced, and then garnished, under an order that
         // names the hostage.
+        if let ObligationCommand::Recapture { .. } = command {
+            let served = record
+                .servitude
+                .filter(|served| served.order == Some(order))?;
+            let named = served.servant.map_or(debtor, AccountOwner::Person);
+            return self.order_stands(order, OrderAction::Servitude, named, tick);
+        }
+        // A fugitive is out of the order's reach.
         let named = match command {
             ObligationCommand::SentenceKin { servant, .. } => Some(Some(*servant)),
             ObligationCommand::GarnishServant { .. } => Some(
                 record
                     .servitude
-                    .filter(|served| served.order == Some(order))
+                    .filter(|served| served.order == Some(order) && served.fled_at.is_none())
                     .and_then(|served| served.servant),
             ),
             _ => None,
@@ -1337,7 +1408,7 @@ impl World {
             ObligationCommand::Sentence { .. } => true,
             ObligationCommand::Garnish { .. } => record
                 .servitude
-                .is_some_and(|served| served.order == Some(order)),
+                .is_some_and(|served| served.order == Some(order) && served.fled_at.is_none()),
             _ => false,
         };
         if servitude {
@@ -1660,6 +1731,7 @@ impl World {
     /// servitude or a debt bond in force.
     pub fn bound_employer(&self, person: PersonId) -> Option<AccountId> {
         self.servitude_of(person)
+            .filter(|served| served.fled_at.is_none())
             .map(|served| served.employer)
             .or_else(|| self.bond_of(person).map(|bond| bond.employer))
     }
@@ -2490,6 +2562,8 @@ impl World {
             | ObligationCommand::Remit { obligation, .. }
             | ObligationCommand::Indenture { obligation, .. }
             | ObligationCommand::Leave { obligation, .. }
+            | ObligationCommand::Flee { obligation, .. }
+            | ObligationCommand::Recapture { obligation, .. }
             | ObligationCommand::Sentence { obligation, .. }
             | ObligationCommand::Discharge { obligation }
             | ObligationCommand::Default { obligation, .. }
@@ -2509,6 +2583,7 @@ impl World {
                     | ObligationCommand::Sentence { .. }
                     | ObligationCommand::SentenceKin { .. }
                     | ObligationCommand::GarnishServant { .. }
+                    | ObligationCommand::Recapture { .. }
                     | ObligationCommand::Free { .. }) => {
                         let (executor, order, from, custody) =
                             forced(command).ok_or(WorldError::InvalidReceipt)?;
@@ -2718,6 +2793,7 @@ impl World {
                     ObligationCommand::Pay { by, .. }
                     | ObligationCommand::Indenture { by, .. }
                     | ObligationCommand::Leave { by, .. }
+                    | ObligationCommand::Flee { by, .. }
                     | ObligationCommand::Default { by, .. }
                     | ObligationCommand::WriteOff { by, .. } => {
                         if let ObligationCommand::Indenture { employer, .. } = &input.command {
@@ -2729,14 +2805,15 @@ impl World {
                         let acting = match input.command {
                             ObligationCommand::Pay { .. }
                             | ObligationCommand::Indenture { .. }
-                            | ObligationCommand::Leave { .. } => terms.debtor,
+                            | ObligationCommand::Leave { .. }
+                            | ObligationCommand::Flee { .. } => terms.debtor,
                             _ => terms.creditor,
                         };
                         // Whoever serves in the debtor's place leaves for
                         // themself.
                         let owner = match (&input.command, record.servitude) {
                             (
-                                ObligationCommand::Leave { .. },
+                                ObligationCommand::Leave { .. } | ObligationCommand::Flee { .. },
                                 Some(Servitude {
                                     servant: Some(servant),
                                     ..
@@ -3181,6 +3258,8 @@ impl World {
                 | ObligationCommand::Remit { obligation, .. }
                 | ObligationCommand::Indenture { obligation, .. }
                 | ObligationCommand::Leave { obligation, .. }
+                | ObligationCommand::Flee { obligation, .. }
+                | ObligationCommand::Recapture { obligation, .. }
                 | ObligationCommand::Sentence { obligation, .. }
                 | ObligationCommand::Discharge { obligation }
                 | ObligationCommand::Default { obligation, .. }
@@ -3199,6 +3278,7 @@ impl World {
                         | ObligationCommand::Sentence { .. }
                         | ObligationCommand::SentenceKin { .. }
                         | ObligationCommand::GarnishServant { .. }
+                        | ObligationCommand::Recapture { .. }
                         | ObligationCommand::Free { .. } => {
                             let (executor, order, from, custody) =
                                 forced(command).ok_or(invalid.clone())?;
@@ -3250,7 +3330,8 @@ impl World {
                         | ObligationCommand::Bind { taker, .. } => {
                             owner_then(terms.creditor)? == *taker
                         }
-                        ObligationCommand::Leave { by, .. } => {
+                        ObligationCommand::Leave { by, .. }
+                        | ObligationCommand::Flee { by, .. } => {
                             match record.servitude.and_then(|served| served.servant) {
                                 Some(servant) => AccountOwner::Person(servant) == *by,
                                 None => owner_then(terms.debtor)? == *by,

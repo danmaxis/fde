@@ -1580,6 +1580,11 @@ async fn a_lender_losing_its_records_applies_over_http() {
     client.post("command", "nobody-serves", leave).await;
     client.step(1).await;
     assert_eq!(client.events("command_rejected").len(), 2);
+    // So is fleeing one a court ordered.
+    let flee = json!({"payload":{"kind":"flee_servitude","person":5,"obligation":1}});
+    client.post("command", "nobody-flees", flee).await;
+    client.step(1).await;
+    assert_eq!(client.events("command_rejected").len(), 3);
 }
 
 /// The world where servitude for a debt is lawful is one more laboratory

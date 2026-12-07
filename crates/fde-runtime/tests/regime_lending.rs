@@ -14,9 +14,9 @@ use fde_core::{
 use fde_runtime::{
     CausalEvent, CollectorStance, Command, CommandPayload, Discipline, Employer, HostageTerms,
     HostageWork, HostageWorkBy, Indenture, LaboratoryKind, LaboratoryOptions, Lender, Measure,
-    OffenceRule, OrderKind, OverLimit, RecoveryKind, RecoveryProfile, RecoveryStep, Refusal,
-    RegimeConfig, Relation, RelationTerms, Restitution, Runtime, RuntimeError, Scenario, Strain,
-    Vacancies, WorkBound,
+    OffenceRule, OrderKind, OverLimit, Pursuit, RecoveryKind, RecoveryProfile, RecoveryStep,
+    Refusal, RegimeConfig, Relation, RelationTerms, Restitution, Runtime, RuntimeError, Scenario,
+    Strain, Vacancies, WorkBound,
 };
 use fde_types::{PersonId, Quantity, ResourceId, Tick};
 use serde_json::json;
@@ -325,6 +325,7 @@ fn civil(f: &Fixture) -> RecoveryProfile {
         servitude_fixes_prices: false,
         refusals: vec![],
         substitutes: vec![],
+        pursuit: None,
         steps: vec![RecoveryStep {
             after_ticks: 4,
             kind: RecoveryKind::Garnish {
@@ -4486,4 +4487,133 @@ fn a_refused_custody_death_or_exile_order_is_not_carried_out() {
         assert_eq!(listed(&runtime, list).len(), done, "{list}");
         assert!(listed(&runtime, "refused").is_empty());
     }
+}
+
+/// Flight from a servitude a court ordered. On a host's command the servant
+/// walks out: nothing is taken from them, the debt grows again. A table that
+/// declares pursuit has its executor bring them back after the declared
+/// ticks, to serve the rest of the term, and its court tries the flight.
+/// A table that declares none leaves them at large.
+#[test]
+fn a_servant_who_flees_a_sentence_is_pursued_brought_back_and_tried() {
+    let (f, police) = policed(&fixture());
+    let step = |after_ticks, kind| RecoveryStep { after_ticks, kind };
+    let mut profile = civil(&f);
+    profile.executor = police;
+    profile.steps = vec![step(
+        4,
+        RecoveryKind::Servitude {
+            employer: f.market,
+            term_ticks: 60,
+            protected: q(500),
+        },
+    )];
+    let field = |entry: &serde_json::Value, name: &str| entry[name].as_u64().unwrap();
+    let run = |pursuit: Option<Pursuit>| {
+        let mut profile = profile.clone();
+        profile.pursuit = pursuit;
+        let mut runtime = lending(&f, Some(profile), 0);
+        while listed(&runtime, "sentenced").is_empty() {
+            assert!(runtime.world().tick().get() < 60, "nobody was sentenced");
+            runtime.step_n(4).unwrap();
+        }
+        let sent = listed(&runtime, "sentenced")[0].clone();
+        let (person, obligation) = (PersonId(field(&sent, "debtor")), field(&sent, "obligation"));
+        let flee = Command::new(
+            "flee",
+            &runtime,
+            CommandPayload::FleeServitude { person, obligation },
+        );
+        runtime.enqueue(flee).unwrap();
+        runtime.step_n(1).unwrap();
+        (runtime, sent)
+    };
+    let debt = |runtime: &Runtime, sent: &serde_json::Value| {
+        runtime.world().obligations()[usize::try_from(field(sent, "obligation")).unwrap() - 1]
+            .clone()
+    };
+    let owed = |runtime: &Runtime, sent: &serde_json::Value| {
+        let world = runtime.world();
+        let owed = world
+            .obligation_owed(debt(runtime, sent).id, world.tick())
+            .unwrap();
+        owed.principal.scaled() + owed.interest.scaled()
+    };
+    let of = |runtime: &Runtime, name: &str, sent: &serde_json::Value| -> Vec<serde_json::Value> {
+        listed(runtime, name)
+            .into_iter()
+            .filter(|entry| entry["obligation"] == sent["obligation"])
+            .collect()
+    };
+
+    // No pursuit declared: at large, owing more, out of reach.
+    let (mut runtime, sent) = run(None);
+    let fled = debt(&runtime, &sent).servitude.unwrap().fled_at;
+    assert_eq!(fled, Some(runtime.world().tick()));
+    let (owed_then, taken_then) = (owed(&runtime, &sent), of(&runtime, "served", &sent).len());
+    runtime.step_n(24).unwrap();
+    assert_eq!(debt(&runtime, &sent).servitude.unwrap().fled_at, fled);
+    assert!(owed(&runtime, &sent) > owed_then);
+    assert_eq!(of(&runtime, "served", &sent).len(), taken_then);
+    assert!(of(&runtime, "recaptured", &sent).is_empty());
+    assert!(of(&runtime, "flight", &sent).is_empty());
+    assert!(runtime.world().offences().is_empty());
+
+    // Pursuit: found after eight ticks, brought back, tried.
+    let (mut runtime, sent) = run(Some(Pursuit {
+        after_ticks: 8,
+        custody_ticks: Some(4),
+    }));
+    let before = debt(&runtime, &sent).servitude.unwrap();
+    let fled = before.fled_at.unwrap().get();
+    runtime.step_n(40).unwrap();
+    let back = of(&runtime, "recaptured", &sent);
+    assert_eq!(back.len(), 1, "{back:?}");
+    let at = field(&back[0], "tick");
+    assert!(at >= fled + 8 && at < fled + 12, "{back:?}");
+    assert_eq!(back[0]["executor"], json!(police));
+    assert_eq!(field(&back[0], "away"), at - fled);
+    let served = debt(&runtime, &sent).servitude.unwrap();
+    assert_eq!(served.fled_at, None);
+    // The time away is not time served.
+    assert_eq!(served.until.get(), before.until.get() + (at - fled));
+    assert_eq!(field(&back[0], "until"), served.until.get());
+    assert!(
+        of(&runtime, "served", &sent)
+            .iter()
+            .all(|entry| !(fled..at).contains(&field(entry, "tick")))
+    );
+    let acts: Vec<String> = of(&runtime, "flight", &sent)
+        .iter()
+        .map(|entry| entry["act"].as_str().unwrap().to_string())
+        .collect();
+    assert!(acts.contains(&"opened".to_string()), "{acts:?}");
+    assert!(acts.contains(&"detained".to_string()), "{acts:?}");
+    let case = &runtime.world().justice().cases[&format!("flight:{}:{fled}", sent["obligation"])];
+    assert_eq!(case.allegation, "flight_from_servitude");
+    assert_eq!(case.subject, PersonId(field(&sent, "debtor")));
+
+    // Pursuit belongs to a lawful table and is found in bounded time.
+    let refuse = |edit: &dyn Fn(&mut RecoveryProfile)| {
+        let mut profile = profile.clone();
+        edit(&mut profile);
+        let mut lender = lender(&f, 1_000_000, 0);
+        lender.recovery = Some(profile.id.clone());
+        assert_eq!(
+            run_with(&f, vec![lender], vec![profile], 0).map(|_| ()),
+            Err(RuntimeError::InvalidConfig)
+        );
+    };
+    refuse(&|profile| {
+        profile.pursuit = Some(Pursuit {
+            after_ticks: 2_000_000,
+            custody_ticks: None,
+        })
+    });
+    refuse(&|profile| {
+        profile.pursuit = Some(Pursuit {
+            after_ticks: 4,
+            custody_ticks: Some(0),
+        })
+    });
 }

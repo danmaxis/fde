@@ -107,7 +107,7 @@ export interface HeldView {
   readonly employer: number | null
 }
 
-export type CustodyWhat = 'abducted' | 'offered' | 'pressed' | 'sentenced' | 'indentured' | 'served' | 'discharged' | 'left' | 'freed'
+export type CustodyWhat = 'abducted' | 'offered' | 'pressed' | 'sentenced' | 'indentured' | 'served' | 'discharged' | 'left' | 'recaptured' | 'freed'
 /** An order its executor would not carry out, as the event states it. */
 export interface RefusedView {
   readonly eventId: number | null
@@ -137,6 +137,8 @@ export interface CustodyView {
   /** Paid for `served` and `left`, written off for `discharged`. */
   readonly amount: number | null
   readonly offence: number | null
+  /** Ticks a fugitive was away, for `recaptured`. */
+  readonly away: number | null
 }
 
 export interface RecoveryView {
@@ -172,7 +174,7 @@ function party(value: unknown): Party | null {
 }
 
 const CLOSED = new Set(['settled', 'written_off'])
-const CUSTODY: readonly CustodyWhat[] = ['abducted', 'indentured', 'offered', 'pressed', 'sentenced', 'served', 'discharged', 'left']
+const CUSTODY: readonly CustodyWhat[] = ['abducted', 'indentured', 'offered', 'pressed', 'sentenced', 'served', 'discharged', 'left', 'recaptured']
 
 /** `null` for no servitude; `undefined` when the record cannot be read. */
 function servitude(value: unknown): ServitudeView | null | undefined {
@@ -319,7 +321,7 @@ export function readRecovery(world: unknown, events: readonly unknown[] | null |
           employer: count(row.employer), terms: typeof row.terms === 'string' ? row.terms : null,
           order: count(row.order), until: count(row.until),
           amount: what === 'served' ? count(row.taken) : what === 'discharged' ? count(row.written_off) : what === 'left' ? count(row.paid) : null,
-          offence: count(row.offence),
+          offence: count(row.offence), away: what === 'recaptured' ? count(row.away) : null,
         })
       }
     }

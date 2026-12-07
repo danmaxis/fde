@@ -3280,3 +3280,41 @@ and `crates/fde-server`. Not yet reviewed or merged.
   shipped scenario declares a refusal; an executor cannot change its stance during
   a run.
 - **Verification:** `bash scripts/verify.sh` exit 0, 3041 passed, 0 failed, 18 ignored; replay `vitest run` 911 passed, 2 skipped; `vue-tsc --noEmit` exit 0.
+
+## Arrears A14 — flight from a court-ordered servitude (2026-12-07)
+
+- **Asked:** flight: "Offence plus pursuit (Recommended)" — leaving a court-ordered
+  servitude is an offence the court can try, the debt resumes growing and the time
+  away does not count; out of reach until return.
+- **Built, core:** `Flee { by, obligation }` (the servant of a servitude under a
+  court's order only; outcome `Fled`, `Servitude.fled_at`) and `Recapture {
+  executor, order, obligation }` (same order, executor with authority; outcome
+  `Recaptured`). While fled: the debt accrues again, a price level fixed by the
+  servitude follows prices again, the servitude order garnishes nothing, the term
+  cannot be discharged, the person is bound to no employer and may travel. Brought
+  back, what was served stays served and the rest of the term starts then.
+- **Built, runtime:** host command `flee_servitude { person, obligation }`;
+  `RecoveryProfile.pursuit` (`Pursuit { after_ticks, custody_ticks }`, lawful
+  profiles only): after that long away the executor (subject to refusals) brings
+  the fugitive back, listed under `recaptured`; with `custody_ticks` the court then
+  tries the flight (case `flight:<debt>:<tick fled>`, allegation
+  `flight_from_servitude`, finding guilty, custody for the term), acts listed under
+  `flight`. Without pursuit the fugitive stays at large.
+- **Built, server, replay:** the command is admitted; "Queue flight" control;
+  "Fled and brought back" in the recovery panel's list.
+- **Tests first, observed failing:** core 1, runtime 1, server 1, replay 4.
+- **Corrected in my own new test:** it expected the flight one tick earlier than a
+  host command applies.
+- **Changed in existing tests, for compilation or count only:** `fled_at: None` on 4
+  `Servitude` literals; `pursuit: None` on one profile literal; the disabled-button
+  count in `HostControls.test.ts` 15 to 16.
+- **Decisions of mine, not confirmed:** nobody flees on their own: flight happens
+  only on a host's command. "Out of reach until they return" is a declared number
+  of ticks away after which the fugitive is found, not a place: core has no district
+  a person can leave. Flight is recorded as a case of the court, not in the journal
+  of takings without authority. A fugitive in custody for the flight still has the
+  servitude term running.
+- **Known gaps:** kin liability for a fugitive's debt; flight of a hostage sentenced
+  to work for a private lender; the replay does not mark a fugitive in "Held now";
+  a checkpoint does not affect cases (they live in justice state).
+- **Verification:** `bash scripts/verify.sh` exit 0, 3044 passed, 0 failed, 18 ignored; replay `vitest run` 913 passed, 2 skipped; `vue-tsc --noEmit` exit 0.

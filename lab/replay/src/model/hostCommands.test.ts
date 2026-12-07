@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   LAB_KINDS, contractPayload, injectPayload, isLabKind, isConfigurationCommandKind, justicePayload,
   parseContractInput, parseJusticeInput, parseRouteObservation, resolveHostCommands, routePayload,
-  collectorStancePayload, leaveServitudePayload, loseRecordsPayload, robPayload,
+  collectorStancePayload, fleeServitudePayload, leaveServitudePayload, loseRecordsPayload, robPayload,
   startTravelPayload, statusPayload, summarizeHostPayload, validateHostPayload,
 } from './hostCommands'
 import { LiveClient } from './liveClient'
@@ -411,5 +411,13 @@ describe('outside-hand commands of the lending worlds', () => {
     expect(() => validateHostPayload({ kind: 'leave_servitude', person: -1, obligation: 3 })).toThrow()
     expect(() => validateHostPayload({ kind: 'leave_servitude', person: 6, obligation: 0 })).toThrow()
     expect(summarizeHostPayload(leave)).toBe('person 6 leaves the servitude for debt 3')
+  })
+
+  it('builds, checks and summarizes a person fleeing a court-ordered servitude', () => {
+    const flee = fleeServitudePayload({ person: 6, obligation: 3 })
+    expect(flee).toEqual({ kind: 'flee_servitude', person: 6, obligation: 3 })
+    expect(() => validateHostPayload(flee)).not.toThrow()
+    expect(() => validateHostPayload({ kind: 'flee_servitude', person: 6, obligation: 0 })).toThrow()
+    expect(summarizeHostPayload(flee)).toBe('person 6 flees the servitude ordered for debt 3')
   })
 })
