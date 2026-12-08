@@ -98,6 +98,7 @@ fn regime(employers: Vec<Employer>) -> RegimeConfig {
         lenders: vec![],
         recovery: vec![],
         offences: None,
+        disregard: Vec::new(),
     }
 }
 

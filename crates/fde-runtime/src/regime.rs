@@ -64,6 +64,11 @@ pub struct RegimeConfig {
     /// Who prosecutes a taking by force. Omitted while nobody does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offences: Option<OffenceRule>,
+    /// The factions that declare no regard for the human condition. Only a
+    /// court of one of them may hold a debtor for life. Sorted and unique,
+    /// at most 16.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disregard: Vec<OrganizationId>,
 }
 
 /// The court that prosecutes takings without legal authority: the person
@@ -1503,6 +1508,19 @@ impl RegimeConfig {
                 .offences
                 .as_ref()
                 .is_none_or(|rule| rule.is_valid(world))
+            && self.disregard.len() <= 16
+            && self.disregard.windows(2).all(|pair| pair[0] < pair[1])
+            && self
+                .disregard
+                .iter()
+                .all(|id| world.institutions().organizations.contains_key(id))
+            && self.recovery.iter().all(|profile| {
+                self.disregard.contains(&profile.issuer)
+                    || profile
+                        .steps
+                        .iter()
+                        .all(|step| !matches!(step.kind, RecoveryKind::LifeCustody))
+            })
             && self.recovery.len() <= MAX_REGIME_RECOVERY_PROFILES
             && self.recovery.windows(2).all(|pair| pair[0].id < pair[1].id)
             && self.recovery.iter().all(|profile| {

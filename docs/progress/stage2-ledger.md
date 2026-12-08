@@ -3378,3 +3378,25 @@ and `crates/fde-server`. Not yet reviewed or merged.
   paid each turn is still a share of everything held, as before.
 - **Known gap:** the replay does not show the amount kept.
 - **Verification:** pending.
+
+## Arrears A15b — custody for life needs a declared stance (2026-12-08)
+
+- **Asked:** "Government form plus a declared stance (Recommended)" — the faction
+  must be ruled by one office or one leader and also declare that it disregards the
+  human condition.
+- **Built, regime:** `RegimeConfig.disregard`, the factions that declare no regard
+  for the human condition (sorted, unique, existing, at most 16; not written while
+  empty). A profile with the custody-for-life step is refused unless its issuing
+  court is one of them, as well as ruled by one office or one leader.
+- **Test first, observed failing:** regime 1 (the existing custody-for-life test,
+  extended; missing field).
+- **Changed in existing tests:** the custody-for-life test now declares the stance
+  for the runs that are meant to be accepted or refused for another reason;
+  `disregard` on 5 `RegimeConfig` literals for compilation.
+- **Decision of mine, not confirmed:** the declaration lives in the regime table,
+  which is versioned configuration a host changes by a recorded revision, not on
+  the organization record in core. It is one flag per faction and says nothing
+  about regard for opposing parties separately.
+- **Known gaps:** no shipped scenario declares it; nothing else reads the stance
+  yet (an executor's refusals are still declared per profile).
+- **Verification:** pending.

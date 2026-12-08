@@ -2339,6 +2339,7 @@ fn daily_life_regime(
         lenders: vec![],
         recovery: vec![],
         offences: None,
+        disregard: Vec::new(),
     })
 }
 

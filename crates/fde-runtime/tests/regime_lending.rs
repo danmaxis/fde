@@ -18,7 +18,7 @@ use fde_runtime::{
     Refusal, RegimeConfig, Relation, RelationTerms, Restitution, Runtime, RuntimeError, Scenario,
     Strain, Vacancies, WorkBound,
 };
-use fde_types::{PersonId, Quantity, ResourceId, Tick};
+use fde_types::{OrganizationId, PersonId, Quantity, ResourceId, Tick};
 use serde_json::json;
 
 const CREDITS: ResourceId = ResourceId(1);
@@ -91,6 +91,18 @@ fn run_with(
     recovery: Vec<RecoveryProfile>,
     ticks: u32,
 ) -> Result<Runtime, RuntimeError> {
+    run_declaring(f, lenders, recovery, vec![], ticks)
+}
+
+/// As `run_with`, with the factions that declare no regard for the human
+/// condition.
+fn run_declaring(
+    f: &Fixture,
+    lenders: Vec<Lender>,
+    recovery: Vec<RecoveryProfile>,
+    disregard: Vec<OrganizationId>,
+    ticks: u32,
+) -> Result<Runtime, RuntimeError> {
     let mut scenario = f.scenario.clone();
     scenario.config.regime = Some(RegimeConfig {
         version: 1,
@@ -113,6 +125,7 @@ fn run_with(
         lenders,
         recovery,
         offences: None,
+        disregard,
     });
     let mut runtime = Runtime::new(scenario)?;
     if ticks > 0 {
@@ -1037,6 +1050,7 @@ fn firm(f: &Fixture, recovery: Vec<RecoveryProfile>) -> Scenario {
         lenders: vec![],
         recovery,
         offences: None,
+        disregard: vec![],
     });
     scenario
 }
@@ -4755,7 +4769,21 @@ fn a_court_ruled_by_one_holds_a_debtor_for_life() {
     // A term ends; the same table with a term releases everybody it held.
     let term = lending(&f, Some(prosecuting(&f, 6)), 80);
     assert!(!acts(&term, "released").is_empty());
-    let life = lending(&f, Some(profile.clone()), 80);
+    let bank = |f: &Fixture, profile: &RecoveryProfile| {
+        let mut lender = lender(f, 1_000_000, 0);
+        lender.loan = q(12_000);
+        lender.recovery = Some(profile.id.clone());
+        vec![lender]
+    };
+    let declared = vec![court];
+    let life = run_declaring(
+        &f,
+        bank(&f, &profile),
+        vec![profile.clone()],
+        declared.clone(),
+        80,
+    )
+    .unwrap();
     let held = acts(&life, "detained");
     assert!(!held.is_empty(), "nobody was held");
     assert!(acts(&life, "released").is_empty());
@@ -4763,21 +4791,31 @@ fn a_court_ruled_by_one_holds_a_debtor_for_life() {
     assert_eq!(detained_now(&life), held.len());
     assert!(life.world().offences().is_empty(), "a court ordered it");
 
-    let refuse = |f: &Fixture, profile: RecoveryProfile| {
-        let mut lender = lender(f, 1_000_000, 0);
-        lender.recovery = Some(profile.id.clone());
+    let refuse = |f: &Fixture, profile: RecoveryProfile, disregard: &[OrganizationId]| {
         assert_eq!(
-            run_with(f, vec![lender], vec![profile], 0).map(|_| ()),
+            run_declaring(f, bank(f, &profile), vec![profile], disregard.to_vec(), 0).map(|_| ()),
             Err(RuntimeError::InvalidConfig)
         );
     };
+    // Rule by one office is not enough: the faction must also declare that
+    // it has no regard for the human condition.
+    refuse(&f, profile.clone(), &[]);
+    // Only a faction of the world declares it, and once.
+    refuse(&f, profile.clone(), &[OrganizationId(9_999)]);
+    refuse(&f, profile.clone(), &[court, court]);
+    // The declaration reads back, and is not written while nobody declares.
+    let saved = serde_json::to_value(life.config().regime.as_ref().unwrap()).unwrap();
+    assert_eq!(saved["disregard"], json!([court]));
+    let plain = lending(&f, Some(prosecuting(&f, 6)), 0);
+    let saved = serde_json::to_value(plain.config().regime.as_ref().unwrap()).unwrap();
+    assert!(saved.get("disregard").is_none());
     // Not together with a term of custody for the same debt.
     let mut both = profile.clone();
     both.steps.push(RecoveryStep {
         after_ticks: 12,
         kind: RecoveryKind::Prosecute { term_ticks: 6 },
     });
-    refuse(&f, both);
+    refuse(&f, both, &declared);
     // A court that decides by council does not hold for life.
     let mut raw = serde_json::to_value(&f.scenario.world).unwrap();
     let governance = &mut raw["institutions"]["organizations"][court.0.to_string()]["governance"];
@@ -4789,7 +4827,7 @@ fn a_court_ruled_by_one_holds_a_debtor_for_life() {
         court: f.court,
     };
     council.scenario.world = serde_json::from_value(raw).unwrap();
-    refuse(&council, profile.clone());
+    refuse(&council, profile.clone(), &declared);
     // The same table with a term is sound there.
     lending(&council, Some(prosecuting(&council, 6)), 0);
 }
