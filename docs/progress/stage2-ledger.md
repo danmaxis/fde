@@ -3362,3 +3362,19 @@ and `crates/fde-server`. Not yet reviewed or merged.
   and is charged rises while away.
 - **Not tested separately:** the hostage freed by a court while serving.
 - **Verification:** `bash scripts/verify.sh` exit 0, 3045 passed, 0 failed, 18 ignored.
+
+## Arrears A11e — what a volunteer keeps before paying the debt off (2026-12-08)
+
+- **Asked:** "Declared per profile" — each recovery profile states whether any money
+  held counts or only money above what the person keeps to live on.
+- **Built, regime:** `Indenture.keeps`, an amount (nothing when omitted, and then
+  not written). A volunteer pays the whole debt and leaves only when what they hold
+  above it covers the debt; otherwise they go on paying the share.
+- **Test first, observed failing:** regime 1 (missing field).
+- **Changed in existing tests, for compilation only:** `keeps` on 3 `Indenture`
+  literals.
+- **Decision of mine, not confirmed:** the amount kept is declared on the profile's
+  offer of servitude, not taken from the lender's own repayment threshold. The share
+  paid each turn is still a share of everything held, as before.
+- **Known gap:** the replay does not show the amount kept.
+- **Verification:** pending.

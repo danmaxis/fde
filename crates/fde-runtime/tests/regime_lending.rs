@@ -3218,6 +3218,7 @@ fn a_borrower_enters_servitude_freely_rather_than_face_the_next_step() {
         term_ticks: 12,
         share_ppm: 500_000,
         places: 8,
+        keeps: q(0),
     });
     let tried = lending(&f, Some(harsh), 60);
     let runtime = lending(&f, Some(offered.clone()), 60);
@@ -4142,6 +4143,7 @@ fn a_volunteer_leaves_servitude_by_paying_the_debt_or_when_a_host_says_so() {
         term_ticks: 40,
         share_ppm: 100_000,
         places: 8,
+        keeps: q(0),
     });
     let mut bank = lender(&f, 1_000_000, 0);
     bank.loan = q(12_000);
@@ -4267,6 +4269,109 @@ fn a_volunteer_leaves_servitude_by_paying_the_debt_or_when_a_host_says_so() {
     assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
 }
 
+/// A profile declares what a volunteer keeps to live on: only money above
+/// it counts towards paying the debt off and leaving. With nothing declared
+/// any money held counts.
+#[test]
+fn a_profile_declares_what_a_volunteer_keeps_before_paying_the_debt_off() {
+    let f = fixture();
+    let step = |after_ticks, kind| RecoveryStep { after_ticks, kind };
+    let run = |keeps: i64| {
+        let mut offered = civil(&f);
+        offered.steps = vec![
+            step(
+                4,
+                RecoveryKind::Garnish {
+                    share_ppm: 100_000,
+                    protected: q(500),
+                },
+            ),
+            step(40, RecoveryKind::Prosecute { term_ticks: 6 }),
+        ];
+        offered.indenture = Some(Indenture {
+            employer: f.market,
+            term_ticks: 40,
+            share_ppm: 100_000,
+            places: 8,
+            keeps: q(keeps),
+        });
+        let mut bank = lender(&f, 1_000_000, 0);
+        bank.loan = q(12_000);
+        bank.recovery = Some("civil".into());
+        bank.interest = Some(InterestRule {
+            rate_ppm: 500_000,
+            period_ticks: 4,
+        });
+        let mut runtime = run_with(&f, vec![bank], vec![offered], 0).unwrap();
+        while listed(&runtime, "indentured").len() < 2 {
+            runtime.step_n(1).unwrap();
+            assert!(
+                runtime.world().tick().get() < 60,
+                "nobody entered servitude"
+            );
+        }
+        let rich = listed(&runtime, "indentured")[0].clone();
+        let at = usize::try_from(rich["obligation"].as_u64().unwrap()).unwrap() - 1;
+        let gift = Command::new(
+            "gift",
+            &runtime,
+            CommandPayload::Inject {
+                account: runtime.world().obligations()[at].terms.debtor,
+                resource: CREDITS,
+                amount: q(500_000),
+                cause: "windfall".into(),
+            },
+        );
+        runtime.enqueue(gift).unwrap();
+        runtime.step_n(12).unwrap();
+        (runtime, rich)
+    };
+    // Nothing kept back: whoever holds the debt's amount pays and leaves.
+    let (runtime, rich) = run(0);
+    let freely = listed(&runtime, "left");
+    assert!(freely.len() > 1, "{freely:?}");
+    assert!(
+        freely
+            .iter()
+            .any(|entry| entry["obligation"] == rich["obligation"])
+    );
+    // A hundred thousand kept back: only the one given a fortune can.
+    let (runtime, rich) = run(100_000);
+    let left = listed(&runtime, "left");
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0]["obligation"], rich["obligation"]);
+    let mut stayed = 0;
+    for entry in listed(&runtime, "served") {
+        let gone = left
+            .iter()
+            .any(|row| row["obligation"] == entry["obligation"] && row["tick"] == entry["tick"]);
+        let (held, taken) = (
+            entry["held"].as_i64().unwrap(),
+            entry["taken"].as_i64().unwrap(),
+        );
+        if gone {
+            assert!(held - 100_000 >= taken, "{entry}");
+        } else {
+            // Held enough for the whole debt, but not above what is kept.
+            stayed += i32::from(held >= 12_000);
+            assert!(taken < held, "{entry}");
+        }
+    }
+    assert!(stayed > 0, "nobody stayed who could have paid outright");
+    // Omitted, a saved profile keeps nothing back.
+    let mut value = serde_json::to_value(civil(&f)).unwrap();
+    value["indenture"] = json!({
+        "employer": f.market, "term_ticks": 4, "share_ppm": 1, "places": 1
+    });
+    let read: RecoveryProfile = serde_json::from_value(value).unwrap();
+    assert_eq!(read.indenture.unwrap().keeps, q(0));
+    assert!(
+        serde_json::to_value(&read).unwrap()["indenture"]
+            .get("keeps")
+            .is_none()
+    );
+}
+
 /// A profile declares whether servitude also holds the debt at the price
 /// level it was entered at; every servitude it starts carries that.
 #[test]
@@ -4289,6 +4394,7 @@ fn a_profile_declares_whether_servitude_fixes_the_price_level() {
         term_ticks: 12,
         share_ppm: 100_000,
         places: 2,
+        keeps: q(0),
     });
     let mut sentencing = civil(&f);
     sentencing.steps = vec![step(

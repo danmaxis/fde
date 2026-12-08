@@ -2456,6 +2456,7 @@ fn daily_life_lending(
             term_ticks: 24,
             share_ppm: 500_000,
             places: 2,
+            keeps: Quantity::ZERO,
         }),
         steps: if servitude {
             vec![

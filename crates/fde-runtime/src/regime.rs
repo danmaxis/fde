@@ -448,6 +448,14 @@ pub struct Indenture {
     pub term_ticks: u64,
     pub share_ppm: u32,
     pub places: u32,
+    /// What a volunteer keeps to live on: only what they hold above it
+    /// counts towards paying the debt off and leaving. Nothing by default.
+    #[serde(default, skip_serializing_if = "keeps_nothing")]
+    pub keeps: Quantity,
+}
+
+fn keeps_nothing(keeps: &Quantity) -> bool {
+    *keeps == Quantity::ZERO
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -729,6 +737,7 @@ impl RecoveryProfile {
                     && (1..=1_000_000).contains(&rule.term_ticks)
                     && (1..=1_000_000).contains(&rule.share_ppm)
                     && (1..=1_000_000).contains(&rule.places)
+                    && rule.keeps >= Quantity::ZERO
             })
             && self.discipline.is_none_or(|discipline| {
                 self.private && (1..=1_000).contains(&discipline.dismiss_after_turns)
@@ -4137,7 +4146,8 @@ fn serve(
                         i128::from(has.scaled()) * i128::from(rule.share_ppm) / 1_000_000,
                     )?;
                     // Whoever can pay the debt off pays it and leaves.
-                    let amount = if has >= owed { owed } else { share.min(owed) };
+                    let spare = has.checked_sub(rule.keeps).unwrap_or(Quantity::ZERO);
+                    let amount = if spare >= owed { owed } else { share.min(owed) };
                     (amount > Quantity::ZERO).then_some(ObligationCommand::Pay {
                         by: AccountOwner::Person(person),
                         obligation: *id,
