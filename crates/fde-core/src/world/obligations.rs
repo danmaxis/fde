@@ -799,6 +799,36 @@ fn factor(record: &Obligation, levels: &[PriceLevelRecord], tick: Tick) -> (i128
     }
 }
 
+/// A servitude that fixed the level has ended at `tick`: what prices rose
+/// while it was served stays forgiven, so the base moves up by that rise
+/// (rounded up, in the debtor's favour) and only later rises count.
+fn forgive(
+    record: &mut Obligation,
+    served: Servitude,
+    tick: Tick,
+    levels: &[PriceLevelRecord],
+) -> Result<(), WorldError> {
+    let (Some(account), Some(base)) = (record.terms.index, record.index_base) else {
+        return Ok(());
+    };
+    if !served.index_frozen || served.fled_at.is_some() {
+        return Ok(());
+    }
+    let at = |tick| {
+        u64::from(
+            level_at(levels, account, record.terms.resource, tick)
+                .unwrap_or(base)
+                .max(base),
+        )
+    };
+    let (held, now) = (at(tick.min(served.since)), at(tick));
+    if now > held {
+        let raised = (u64::from(base) * now).div_ceil(held);
+        record.index_base = Some(u32::try_from(raised).map_err(|_| WorldError::Overflow)?);
+    }
+    Ok(())
+}
+
 /// `principal` at the level `factor`, rounded down to the resource's step.
 fn indexed(principal: Quantity, factor: (i128, i128), step: i128) -> Result<i128, WorldError> {
     Ok(i128::from(principal.scaled())
@@ -1163,6 +1193,7 @@ fn transition(
                         .checked_add(tick.get().saturating_sub(served.since.get()))
                         .ok_or(WorldError::Overflow)?;
                 }
+                forgive(record, served, tick, levels)?;
                 record.servitude = None;
             }
             Ok(ObligationOutcome::Freed)
@@ -1263,6 +1294,7 @@ fn transition(
                 .frozen_ticks
                 .checked_add(tick.get().saturating_sub(served.since.get()))
                 .ok_or(WorldError::Overflow)?;
+            forgive(record, served, tick, levels)?;
             record.servitude = None;
             Ok(ObligationOutcome::Left)
         }
@@ -1276,7 +1308,10 @@ fn transition(
                 WorldError::InvalidBinding,
             )?;
             ensure(served.fled_at.is_none(), WorldError::InvalidReference)?;
+            let held = *served;
             served.fled_at = Some(tick);
+            // What was served under the fixed level stays fixed.
+            forgive(record, held, tick, levels)?;
             Ok(ObligationOutcome::Fled)
         }
         ObligationCommand::Recapture { .. } => {

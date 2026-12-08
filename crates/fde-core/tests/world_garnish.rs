@@ -2528,7 +2528,7 @@ fn a_court_orders_a_hostage_into_servitude_for_the_relative_s_debt() {
 #[test]
 fn a_servitude_may_hold_the_debt_at_the_price_level_it_was_entered_at() {
     use fde_core::world::PriceLevelInput;
-    let run = |index_frozen: bool| {
+    let run = |index_frozen: bool, flees: bool| {
         let mut w = fixture();
         let level = |w: &World, id: &str, percent| PriceLevelInput {
             input_id: id.into(),
@@ -2562,20 +2562,27 @@ fn a_servitude_may_hold_the_debt_at_the_price_level_it_was_entered_at() {
         let debt = act(&mut w, "owe", ObligationCommand::Create { by, terms })
             .unwrap()
             .obligation;
+        let sentence = flees.then(|| order(&mut w, DEBTOR, OrderAction::Servitude, None));
         w.set_tick(Tick::new(8)).unwrap();
         assert_eq!(owed(&w, debt), (1_000, 200));
-        act(
-            &mut w,
-            "enter",
-            ObligationCommand::Indenture {
+        let enter = match sentence {
+            Some(order) => ObligationCommand::Sentence {
+                executor: COURT,
+                order,
+                obligation: debt,
+                employer: FIRM,
+                term_ticks: 10,
+                index_frozen,
+            },
+            None => ObligationCommand::Indenture {
                 by,
                 obligation: debt,
                 employer: FIRM,
                 term_ticks: 10,
                 index_frozen,
             },
-        )
-        .unwrap();
+        };
+        act(&mut w, "enter", enter).unwrap();
         assert_eq!(w.servitude_of(DEBTOR).unwrap().index_frozen, index_frozen);
         w.set_tick(Tick::new(9)).unwrap();
         let dearer = level(&w, "level-2", 150);
@@ -2585,20 +2592,32 @@ fn a_servitude_may_hold_the_debt_at_the_price_level_it_was_entered_at() {
         w.validate().unwrap();
         let decoded: World = serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap();
         assert_eq!(decoded, w);
-        act(
-            &mut w,
-            "leave",
-            ObligationCommand::Leave {
-                by,
-                obligation: debt,
-            },
-        )
-        .unwrap();
-        (serving, owed(&w, debt))
+        let obligation = debt;
+        let leave = if flees {
+            ObligationCommand::Flee { by, obligation }
+        } else {
+            ObligationCommand::Leave { by, obligation }
+        };
+        act(&mut w, "leave", leave).unwrap();
+        let left = owed(&w, debt);
+        w.validate().unwrap();
+        // Dearer again after the servitude: that rise counts for both.
+        let dearest = level(&w, "level-3", 300);
+        w.publish_price_level(dearest).unwrap();
+        w.set_tick(Tick::new(13)).unwrap();
+        let later = owed(&w, debt).0;
+        w.validate().unwrap();
+        let decoded: World = serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap();
+        assert_eq!(decoded, w);
+        (serving, left, later)
     };
-    // Interest stands still either way; only the level differs.
-    assert_eq!(run(true), ((1_000, 200), (1_500, 200)));
-    assert_eq!(run(false), ((1_500, 200), (1_500, 200)));
+    // Interest stands still either way; only the level differs. The rise
+    // held back while serving stays forgiven once the servitude has ended.
+    // Leaving and fleeing end the fixed stretch alike.
+    for flees in [false, true] {
+        assert_eq!(run(true, flees), ((1_000, 200), (1_000, 200), 2_000));
+        assert_eq!(run(false, flees), ((1_500, 200), (1_500, 200), 3_000));
+    }
 }
 
 /// Flight: a servant sentenced by a court walks out. While away they are

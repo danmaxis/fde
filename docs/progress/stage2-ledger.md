@@ -3341,3 +3341,24 @@ and `crates/fde-server`. Not yet reviewed or merged.
   ordinary detention with no end; a private creditor cannot hold for life (the
   plan's "or by the creditor").
 - **Verification:** `bash scripts/verify.sh` exit 0, 3045 passed, 0 failed, 18 ignored. A first run stopped at the format check; reformatted and run again.
+
+## Arrears A11d — price rises held back by servitude stay forgiven (2026-12-08)
+
+- **Asked:** "Forgive them (Recommended)" — time served under fixed prices stays
+  fixed for good; only price rises after the servitude ends count.
+- **Built, core:** when a servitude that fixes the price level ends by leaving, by
+  a court freeing the hostage who serves, or by flight, the debt's base level moves
+  up by the rise of the time served, so the amount owed does not jump and later
+  rises apply from there. A recaptured servant holds the level of the recapture.
+- **Test first, observed failing:** core 1 (the existing price-level test, for
+  leaving and for fleeing; the fleeing half was seen failing with its one line
+  removed).
+- **Changed in an existing test, deliberately:** it asserted the rise came back on
+  leaving (1,500); it now asserts it does not (1,000) and that a later rise counts
+  (2,000 against 3,000 without the fix). This is the rule the user changed.
+- **Decisions of mine, not confirmed:** the new base is rounded up, in the debtor's
+  favour. A fall in prices after the servitude does not lower the debt below its
+  nominal amount (as before). A fugitive keeps what was forgiven up to the flight
+  and is charged rises while away.
+- **Not tested separately:** the hostage freed by a court while serving.
+- **Verification:** `bash scripts/verify.sh` exit 0, 3045 passed, 0 failed, 18 ignored.

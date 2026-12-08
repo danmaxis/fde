@@ -435,6 +435,35 @@ kinds and other test weak spots, then A8, then A10, then the smaller items.
 - **Leaving voluntary servitude:** "When they can pay it off (Recommended)" — plus a
   host command to make a person leave.
 
+### Decisions of 2026-12-08 (user, verbatim) on what the 2026-12-07 slices left open
+
+- **Catching up on a missed contract period:** "Catching up revives the exchange
+  (Recommended)" — when the provider delivers the missed goods the customer owes the
+  price for them; when the customer pays late the provider owes the goods.
+- **Shortage on a local contract:** "Arrears, then fail after a limit (Recommended)" —
+  a shortage creates a debt for the missed goods; the contract fails only after a
+  declared number of missed periods in a row.
+- **Lost shipments:** "Yes, from declared route risk (Recommended)" — a scenario
+  declares a loss rate per route, drawn from the world's seed; a route with no
+  declared risk loses nothing.
+- **When a volunteer can pay the debt off:** "Declared per profile" — each recovery
+  profile states whether any money held counts or only money above what the person
+  keeps to live on.
+- **Price rises held back by a price-fixing servitude that ends early:** "Forgive
+  them (Recommended)" — time served under fixed prices stays fixed; only rises after
+  the servitude ends count.
+- **Custody for life:** "Government form plus a declared stance (Recommended)" — the
+  faction must be ruled by one office or one leader and also declare that it
+  disregards the human condition.
+- **Servants fleeing on their own:** "It should depend on profile. Some people just
+  wont accept any enprisonment and some will give up hope and comply." My reading,
+  not confirmed: "profile" is the person's own character, so a table declares which
+  recorded trait of the servant decides, and a servant on the unwilling side of it
+  flees while one on the other side serves the term out.
+- **Custody that every executor refuses:** "Try in absence, sentence waits
+  (Recommended)" — the case is opened and decided; the sentence is recorded as
+  unexecuted and carried out if an executor later accepts.
+
 ### A10 — lost credit records (user idea, 2026-12-05)
 
 A creditor's records can be destroyed ("burn books or datacenter explosion"). After
