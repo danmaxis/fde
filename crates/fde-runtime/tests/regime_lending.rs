@@ -12,11 +12,11 @@ use fde_core::{
     },
 };
 use fde_runtime::{
-    CausalEvent, CollectorStance, Command, CommandPayload, Discipline, Employer, HostageTerms,
-    HostageWork, HostageWorkBy, Indenture, LaboratoryKind, LaboratoryOptions, Lender, Measure,
-    OffenceRule, OrderKind, OverLimit, Pursuit, RecoveryKind, RecoveryProfile, RecoveryStep,
-    Refusal, RegimeConfig, Relation, RelationTerms, Restitution, Runtime, RuntimeError, Scenario,
-    Strain, Vacancies, WorkBound,
+    CausalEvent, CollectorStance, Command, CommandPayload, Discipline, Employer, Flight,
+    HostageTerms, HostageWork, HostageWorkBy, Indenture, LaboratoryKind, LaboratoryOptions,
+    LeaderTrait, Lender, Measure, OffenceRule, OrderKind, OverLimit, Pursuit, RecoveryKind,
+    RecoveryProfile, RecoveryStep, Refusal, RegimeConfig, Relation, RelationTerms, Restitution,
+    Runtime, RuntimeError, Scenario, Strain, Vacancies, WorkBound,
 };
 use fde_types::{OrganizationId, PersonId, Quantity, ResourceId, Tick};
 use serde_json::json;
@@ -339,6 +339,7 @@ fn civil(f: &Fixture) -> RecoveryProfile {
         refusals: vec![],
         substitutes: vec![],
         pursuit: None,
+        flight: None,
         steps: vec![RecoveryStep {
             after_ticks: 4,
             kind: RecoveryKind::Garnish {
@@ -4827,6 +4828,128 @@ fn a_servant_who_flees_a_sentence_is_pursued_brought_back_and_tried() {
             custody_ticks: Some(0),
         })
     });
+}
+
+/// Who flees is a matter of the servant's own character. A table declares
+/// which recorded trait decides and within what bounds: a sentenced servant
+/// inside them walks out once they have served the declared ticks, and
+/// again after being brought back; one outside them serves the term.
+#[test]
+fn a_sentenced_servant_flees_or_complies_by_their_own_character() {
+    let (f, police) = policed(&fixture());
+    // Every other person is unruly, the rest are disciplined.
+    let mut raw = serde_json::to_value(&f.scenario.world).unwrap();
+    for (id, person) in raw["people"].as_object_mut().unwrap() {
+        let unruly = id.parse::<u64>().unwrap() % 2 == 0;
+        person["traits"]["discipline"] = json!(if unruly { -50 } else { 50 });
+    }
+    let mut f = f;
+    f.scenario.world = serde_json::from_value(raw).unwrap();
+    let mut profile = civil(&f);
+    profile.executor = police;
+    profile.steps = vec![RecoveryStep {
+        after_ticks: 4,
+        kind: RecoveryKind::Servitude {
+            employer: f.market,
+            term_ticks: 60,
+            protected: q(500),
+        },
+    }];
+    let rule = Flight {
+        servant_trait: LeaderTrait::Discipline,
+        at_least: None,
+        at_most: Some(-1),
+        // Before the police first take what the servant holds.
+        after_ticks: 4,
+    };
+    let unruly = |runtime: &Runtime, entry: &serde_json::Value| {
+        let person = PersonId(entry["debtor"].as_u64().unwrap());
+        runtime.world().people()[&person].traits.discipline <= -1
+    };
+    let tick_of = |entry: &serde_json::Value| entry["tick"].as_u64().unwrap();
+
+    // Nothing declared: nobody flees on their own.
+    let quiet = lending(&f, Some(profile.clone()), 60);
+    assert!(!listed(&quiet, "sentenced").is_empty());
+    assert!(listed(&quiet, "fled").is_empty());
+
+    // Declared, with no pursuit: the unruly walk out and stay away.
+    profile.flight = Some(rule);
+    let runtime = lending(&f, Some(profile.clone()), 60);
+    let (sentenced, fled) = (listed(&runtime, "sentenced"), listed(&runtime, "fled"));
+    let (mut ran, mut stayed) = (0, 0);
+    for entry in &sentenced {
+        let flights: Vec<_> = fled
+            .iter()
+            .filter(|row| row["obligation"] == entry["obligation"])
+            .collect();
+        let due = tick_of(entry) + 4 <= 60;
+        if unruly(&runtime, entry) && due {
+            ran += 1;
+            assert_eq!(flights.len(), 1, "{entry} {flights:?}");
+            let at = tick_of(flights[0]);
+            // At the lender's first turn once four ticks are served.
+            assert!((tick_of(entry) + 4..tick_of(entry) + 8).contains(&at));
+            assert_eq!(flights[0]["debtor"], entry["debtor"]);
+            assert_eq!(flights[0]["discipline"], json!(-50));
+            let at_large = runtime.world().obligations()
+                [usize::try_from(entry["obligation"].as_u64().unwrap()).unwrap() - 1]
+                .servitude
+                .unwrap();
+            assert_eq!(at_large.fled_at.map(Tick::get), Some(at));
+        } else {
+            stayed += i32::from(!unruly(&runtime, entry));
+            assert!(flights.is_empty(), "{entry} {flights:?}");
+        }
+    }
+    assert!(ran > 0 && stayed > 0, "{ran} fled, {stayed} complied");
+    assert!(runtime.world().offences().is_empty());
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+
+    // Pursued and brought back, the same person walks out again.
+    profile.pursuit = Some(Pursuit {
+        after_ticks: 4,
+        custody_ticks: None,
+    });
+    let runtime = lending(&f, Some(profile.clone()), 80);
+    let fled = listed(&runtime, "fled");
+    let again = fled.iter().any(|row| {
+        fled.iter()
+            .filter(|other| other["obligation"] == row["obligation"])
+            .count()
+            > 1
+    });
+    assert!(again, "{fled:?}");
+    assert!(!listed(&runtime, "recaptured").is_empty());
+    assert!(fled.iter().all(|row| unruly(&runtime, row)));
+
+    // The rule reads back; it needs a bound, a lawful table and a bounded
+    // wait.
+    let value = serde_json::to_value(&profile).unwrap();
+    assert_eq!(
+        value["flight"],
+        json!({"servant_trait": "discipline", "at_most": -1, "after_ticks": 4})
+    );
+    assert!(
+        serde_json::to_value(civil(&f))
+            .unwrap()
+            .get("flight")
+            .is_none()
+    );
+    let refuse = |edit: &dyn Fn(&mut RecoveryProfile)| {
+        let mut profile = profile.clone();
+        edit(&mut profile);
+        let mut lender = lender(&f, 1_000_000, 0);
+        lender.recovery = Some(profile.id.clone());
+        assert_eq!(
+            run_with(&f, vec![lender], vec![profile], 0).map(|_| ()),
+            Err(RuntimeError::InvalidConfig)
+        );
+    };
+    refuse(&|profile| profile.flight.as_mut().unwrap().at_most = None);
+    refuse(&|profile| profile.flight.as_mut().unwrap().at_most = Some(101));
+    refuse(&|profile| profile.flight.as_mut().unwrap().after_ticks = u64::MAX);
 }
 
 /// Custody for life: the court tries the unpaid debt as it does for a

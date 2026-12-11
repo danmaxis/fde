@@ -3428,3 +3428,31 @@ and `crates/fde-server`. Not yet reviewed or merged.
 - **Known gaps:** the replay does not show cases or the `unexecuted` act; death and
   exile refused are still simply not carried out, with no trial.
 - **Verification:** `bash scripts/verify.sh` exit 0, 3047 passed, 0 failed, 18 ignored (this run also covers A11e and A15b). An earlier run was cut off when the host shut down.
+
+## Arrears A14b — servants flee or comply by their own character (2026-12-08)
+
+- **Asked:** "It should depend on profile. Some people just wont accept any
+  enprisonment and some will give up hope and comply."
+- **Reading of mine, not confirmed:** "profile" is the person's own character, which
+  the world records as four traits (risk aversion, altruism, discipline,
+  opportunism).
+- **Built, regime:** `RecoveryProfile.flight` (`Flight { servant_trait, at_least,
+  at_most, after_ticks }`), lawful tables only. A servant sentenced by the court
+  whose own trait is within the bounds walks out at the lender's first turn once
+  they have served `after_ticks`, before anything is taken that turn; the others
+  serve the term. The flight is the same core act a host can command, listed under
+  `fled` with the trait value that decided. Pursuit, recapture and trial follow as
+  already built.
+- **Test first, observed failing:** regime 1 (missing field).
+- **Corrected in my own new test:** it waited eight ticks, by which time the police
+  had taken the whole debt and the servitude was over; it now waits four.
+- **Changed in existing tests, for compilation only:** `flight: None` on one profile
+  literal.
+- **Decisions of mine, not confirmed:** the table, not the person, names which trait
+  and bounds decide. A servant brought back flees again after the same wait, every
+  time. A servant who "gives up hope" is simply one outside the bounds: nothing
+  changes a person's mind over time.
+- **Known gaps:** custody (prison) cannot be fled, only servitude; volunteers and
+  hostages do not flee by character; the replay does not list `fled`; no shipped
+  scenario declares it.
+- **Verification:** `bash scripts/verify.sh` exit 0, 3048 passed, 0 failed, 18 ignored.

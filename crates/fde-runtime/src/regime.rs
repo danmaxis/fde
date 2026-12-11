@@ -173,6 +173,11 @@ pub struct RecoveryProfile {
     /// a servitude it ordered. Without it a fugitive stays at large.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pursuit: Option<Pursuit>,
+    /// Lawful profiles only: which servants walk out of a servitude this
+    /// table ordered, by their own character. Without it nobody flees
+    /// unless a host says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flight: Option<Flight>,
     /// In ascending `after_ticks`.
     pub steps: Vec<RecoveryStep>,
 }
@@ -279,6 +284,31 @@ pub struct Pursuit {
     /// are held this long. `None`: the flight is not tried.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custody_ticks: Option<u64>,
+}
+
+/// Who flees a court-ordered servitude: a servant whose own recorded
+/// `servant_trait` is within the bounds walks out once they have served
+/// `after_ticks`, and again that long after being brought back. A servant
+/// outside the bounds serves the term.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Flight {
+    pub servant_trait: LeaderTrait,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_least: Option<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_most: Option<i16>,
+    pub after_ticks: u64,
+}
+
+impl Flight {
+    fn gate(&self) -> LeaderGate {
+        LeaderGate {
+            leader_trait: self.servant_trait,
+            at_least: self.at_least,
+            at_most: self.at_most,
+        }
+    }
 }
 
 /// The allegation of every case the regime opens for a flight.
@@ -675,6 +705,9 @@ impl RecoveryProfile {
             && self.private == self.collector.is_some()
             && (self.private || !self.kin)
             && (!self.private || (self.refusals.is_empty() && self.substitutes.is_empty()))
+            && self.flight.is_none_or(|rule| {
+                !self.private && rule.gate().is_valid() && rule.after_ticks <= MAX_REGIME_DUE_TICKS
+            })
             && self.pursuit.is_none_or(|rule| {
                 !self.private
                     && rule.after_ticks <= MAX_REGIME_DUE_TICKS
@@ -1258,6 +1291,17 @@ pub enum LeaderTrait {
     Opportunism,
 }
 
+impl LeaderTrait {
+    fn name(self) -> &'static str {
+        match self {
+            Self::RiskAversion => "risk_aversion",
+            Self::Altruism => "altruism",
+            Self::Discipline => "discipline",
+            Self::Opportunism => "opportunism",
+        }
+    }
+}
+
 /// The measure applies only while the employer's living leader has the trait
 /// within the declared bounds. An employer without one fails every gate.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -1289,12 +1333,19 @@ impl LeaderGate {
         if person.life != fde_core::people::LifeState::Alive {
             return false;
         }
-        let value = match self.leader_trait {
+        self.holds(self.value(person))
+    }
+
+    fn value(&self, person: &fde_core::people::Individual) -> i16 {
+        match self.leader_trait {
             LeaderTrait::RiskAversion => person.traits.risk_aversion,
             LeaderTrait::Altruism => person.traits.altruism,
             LeaderTrait::Discipline => person.traits.discipline,
             LeaderTrait::Opportunism => person.traits.opportunism,
-        };
+        }
+    }
+
+    fn holds(&self, value: i16) -> bool {
         self.at_least.is_none_or(|low| value >= low)
             && self.at_most.is_none_or(|high| value <= high)
     }
@@ -3552,6 +3603,7 @@ fn recover(
                     ("served", servitude.served),
                     ("discharged", servitude.discharged),
                     ("left", servitude.left),
+                    ("fled", servitude.fled),
                     ("recaptured", std::mem::take(&mut servitude.recaptured)),
                     ("flight", std::mem::take(&mut servitude.flight)),
                     ("refused", {
@@ -3576,7 +3628,7 @@ fn recover(
 /// Expel from their organization each debtor with a late loan whose exile
 /// step is reached.
 /// The event names the advance only when the lender was under strain.
-fn inputs_with_advance(mut inputs: Value, advance: u64, lists: [(&str, Vec<Value>); 12]) -> Value {
+fn inputs_with_advance(mut inputs: Value, advance: u64, lists: [(&str, Vec<Value>); 13]) -> Value {
     if advance > 0 {
         inputs["advance_ticks"] = json!(advance);
     }
@@ -3603,6 +3655,7 @@ struct Servitudes {
     refused: Vec<Value>,
     recaptured: Vec<Value>,
     flight: Vec<Value>,
+    fled: Vec<Value>,
 }
 
 impl Servitudes {
@@ -3616,6 +3669,7 @@ impl Servitudes {
             && self.left.is_empty()
             && self.recaptured.is_empty()
             && self.flight.is_empty()
+            && self.fled.is_empty()
     }
 }
 
@@ -4102,6 +4156,36 @@ fn serve(
                             "tick": tick,
                         }));
                         back.push((id.0, fled.get(), person));
+                    }
+                    None => *blocked += 1,
+                }
+                continue;
+            }
+            // Whoever will not bear it walks out, the term not yet served.
+            if let (Some(rule), Some(_), true) = (profile.flight, served.order, served.forced)
+                && tick < served.until
+                && tick.get().saturating_sub(served.since.get()) >= rule.after_ticks
+                && let Some(value) = c
+                    .world
+                    .people()
+                    .get(&person)
+                    .map(|servant| rule.gate().value(servant))
+                && rule.gate().holds(value)
+            {
+                let command = ObligationCommand::Flee {
+                    by: AccountOwner::Person(person),
+                    obligation: *id,
+                };
+                match apply(c, format!("flee:{}", id.0), command)? {
+                    Some(_) => {
+                        let mut entry = json!({
+                            "obligation": id.0,
+                            "debtor": person,
+                            "served": tick.get().saturating_sub(served.since.get()),
+                            "tick": tick,
+                        });
+                        entry[rule.servant_trait.name()] = json!(value);
+                        done.fled.push(entry);
                     }
                     None => *blocked += 1,
                 }
