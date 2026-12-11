@@ -551,6 +551,14 @@ pub struct LateTerms {
     pub late_fee: Quantity,
     /// Interest on the interest and fee already owed, not the principal alone.
     pub compound: bool,
+    /// Local contracts: how many periods in a row may be missed for want of
+    /// goods or pay before the contract fails. Until then a shortage puts
+    /// the contract in arrears. Zero: a shortage fails it at once.
+    #[serde(default, skip_serializing_if = "no_missed_limit")]
+    pub missed_limit: u64,
+}
+fn no_missed_limit(limit: &u64) -> bool {
+    *limit == 0
 }
 impl LateTerms {
     /// Terms a debt can be made with.
@@ -563,6 +571,7 @@ impl LateTerms {
             && (self.rate_ppm == 0) == (self.interest_period_ticks == 0)
             && (!self.compound || self.rate_ppm > 0)
             && self.late_fee >= Quantity::ZERO
+            && self.missed_limit <= 1_000
     }
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -3634,6 +3643,15 @@ impl Economy {
                 .checked_add(elapsed)
                 .ok_or(EconomyError::Overflow)?;
             k.next_period = period.checked_add(1).ok_or(EconomyError::Overflow)?;
+            let limit = x.late.map_or(0, |late| late.missed_limit);
+            let at_limit = limit > 0 && k.arrears >= limit;
+            if at_limit {
+                k.active = false;
+                k.failed = true;
+                k.failure_cause = Some("missed_periods_limit".into());
+                k.goods_reservation = None;
+                k.payment_reservation = None;
+            }
             c.contract_events.push(ContractEvent {
                 contract: id,
                 tick: t,
@@ -3641,6 +3659,22 @@ impl Economy {
                 kind: ContractEventKind::Arrears,
                 cause: "insufficient_resources".into(),
             });
+            if at_limit {
+                // As many periods missed in a row as the contract allows.
+                for r in [x.goods_reservation, x.payment_reservation]
+                    .into_iter()
+                    .flatten()
+                {
+                    c.release(r, t)?;
+                }
+                c.contract_events.push(ContractEvent {
+                    contract: id,
+                    tick: t,
+                    period,
+                    kind: ContractEventKind::Failed,
+                    cause: "missed_periods_limit".into(),
+                });
+            }
             c.validate()?;
             *self = c;
             return Ok(false);
@@ -3716,15 +3750,20 @@ impl Economy {
         } else {
             None
         };
-        let next_failed = (x.quantity_per_period != Quantity::ZERO && next_goods.is_none())
+        let next_short = (x.quantity_per_period != Quantity::ZERO && next_goods.is_none())
             || (x.wage_per_period != Quantity::ZERO && next_pay.is_none());
-        if next_failed {
+        // A contract that declares a limit of missed periods goes on
+        // without holds; the next period finds whoever is short.
+        let next_failed = next_short && x.late.is_none_or(|late| late.missed_limit == 0);
+        if next_short {
             if let Some(r) = next_goods.take() {
                 attempt.release(r, t)?;
             }
             if let Some(r) = next_pay.take() {
                 attempt.release(r, t)?;
             }
+        }
+        if next_failed {
             attempt.contract_events.push(ContractEvent {
                 contract: id,
                 tick: t,

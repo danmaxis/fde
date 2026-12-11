@@ -3488,3 +3488,35 @@ and `crates/fde-server`. Not yet reviewed or merged.
   debt, so this happens only on a host's payment command; the replay does not tell
   the two causes apart.
 - **Verification:** `bash scripts/verify.sh` exit 0, 3050 passed, 0 failed, 18 ignored.
+
+## Arrears A8d — a shortage puts a local contract in arrears, up to a declared limit (2026-12-08)
+
+- **Asked:** "Arrears, then fail after a limit (Recommended)" — a shortage creates a
+  debt for the missed goods; the contract fails only after a declared number of
+  missed periods in a row.
+- **Built, core:** `LateTerms.missed_limit` (0 to 1,000; zero when omitted, and then
+  not written). With a limit, a settlement whose next period cannot be held leaves
+  the contract active without holds instead of failing it; each later period that
+  finds a side short is recorded as arrears against that side, as before; a period
+  that is funded again catches up everything. When the periods missed in a row
+  reach the limit the settlement releases any standing holds, records the failure
+  (`missed_periods_limit`) and, in the same transaction, the missed periods become
+  that side's debts. The contract replay re-derives all of it, and a contract that
+  failed at settlement counts as ended at that settlement.
+- **Tests:** core 1, written first; I ran it only after the implementation and then
+  confirmed it fails without it (missing field). Runtime 1
+  (`followup_arrears.rs`): arrears and failure events, reasons, causes, debts,
+  replay and reload in a running world. It passed on first run because the runtime
+  already reported these outcomes; that file's note asked for this test once the
+  branch became reachable.
+- **Changed in existing tests, for compilation only:** `missed_limit: 0` on one
+  `LateTerms` literal.
+- **Decisions of mine, not confirmed:** a contract that declares no limit still
+  fails at once, as every existing contract does: the change applies only where a
+  limit is declared. The limit lives with the contract's late terms. Deferred
+  periods count towards the limit too, since they are in the same count. Debts
+  arise at the failure, not at each missed period (as A8a built).
+- **Known gaps:** remote (shipped) contracts have no limit; no shipped scenario or
+  planner contract declares one, so running worlds change only where a host or
+  scenario does; the replay does not show the limit.
+- **Verification:** `bash scripts/verify.sh` exit 0, 3053 passed, 0 failed, 18 ignored.

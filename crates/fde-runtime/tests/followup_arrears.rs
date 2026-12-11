@@ -8,11 +8,17 @@
 //! death is terminal, so no later settlement can follow. These tests pin that
 //! chain; if any link changes, the arrears branch becomes reachable and needs
 //! its own end-to-end test (event kind, effects, reason, causes, replay).
+//!
+//! A contract that declares a limit of missed periods (`LateTerms.missed_limit`)
+//! is the exception: it goes on without holds after a shortage, so its next
+//! period does go into arrears. The last test here is that end-to-end test.
 use fde_core::{
-    economy::{AccountOwner, ContractEventKind, ContractId},
+    economy::{AccountOwner, ContractEventKind, ContractId, LateTerms},
     world::{ContractCommand, ContractInput, LifeChange, StatusObservation},
 };
-use fde_runtime::{Command, CommandPayload, CommandStatus, LaboratoryOptions, Runtime, Scenario};
+use fde_runtime::{
+    Command, CommandPayload, CommandStatus, LaboratoryOptions, ReasonCode, Runtime, Scenario,
+};
 use fde_types::{OrganizationId, PersonId, Quantity, ResourceId, Tick};
 
 const CREDITS: ResourceId = ResourceId(1);
@@ -159,4 +165,112 @@ fn a_dead_party_cannot_be_restored_so_no_later_period_follows() {
             .iter()
             .all(|event| event.kind != "contract_period_arrears")
     );
+}
+
+/// A contract that declares a limit of missed periods, in a running world.
+/// The customer can pay one period only: that period settles, the next two
+/// go into arrears, and at the limit the contract fails and the customer
+/// owes the provider the pay of the two missed periods.
+#[test]
+fn a_declared_limit_makes_arrears_reachable_and_ends_in_debts() {
+    let (mut scenario, _) = scenario();
+    let (provider, customer) = (scenario.accounts[0], scenario.accounts[1]);
+    let held = scenario.world.economy().accounts[&customer].balances[&CREDITS]
+        .available
+        .scaled();
+    // More than half of what is left after the first contract's hold: one
+    // period can be held, never a second.
+    let wage = q(held / 2 + 1);
+    let receipt = scenario
+        .world
+        .apply_contract(ContractInput {
+            input_id: "create:limited".into(),
+            observed_at: Tick::ZERO,
+            source: "scenario.v1".into(),
+            proof: "limited".into(),
+            command: ContractCommand::CreateLocal {
+                customer_by: AccountOwner::Person(PersonId(1)),
+                provider_by: AccountOwner::Organization(OrganizationId(1)),
+                customer,
+                provider,
+                resource: FOOD,
+                payment_resource: CREDITS,
+                quantity_per_period: q(0),
+                wage_per_period: wage,
+                period_ticks: 2,
+                late: Some(LateTerms {
+                    due_after_ticks: 0,
+                    rate_ppm: 0,
+                    interest_period_ticks: 0,
+                    grace_ticks: 0,
+                    late_fee: q(0),
+                    compound: false,
+                    missed_limit: 2,
+                }),
+            },
+        })
+        .unwrap();
+    let limited = receipt.contract.unwrap();
+    let mut runtime = Runtime::new(scenario).unwrap();
+    let mut seen = Vec::new();
+    for _ in 0..10 {
+        let result = runtime.step().unwrap();
+        for event in &result.events {
+            if event.rule_id == "world.contracts.v1" && event.inputs["contract"] == limited.0 {
+                seen.push(event.clone());
+            }
+        }
+    }
+    let kinds: Vec<(&str, u64)> = seen
+        .iter()
+        .map(|event| (event.kind.as_str(), event.tick.get()))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            ("contract_period_settled", 2),
+            ("contract_period_arrears", 4),
+            ("contract_period_arrears", 6),
+            ("contract_failed", 6),
+        ]
+    );
+    for event in &seen[1..3] {
+        assert_eq!(event.reason_code, ReasonCode::InsufficientResources);
+        assert!(!event.effects.is_empty());
+    }
+    assert_eq!(seen[3].caused_by, [seen[2].id]);
+    assert_eq!(seen[3].inputs["cause"], "missed_periods_limit");
+    let ended = &runtime.world().economy().contracts[&limited];
+    assert!(!ended.active && ended.failed && ended.arrears == 2);
+    let owed: Vec<_> = runtime
+        .world()
+        .obligations()
+        .iter()
+        .map(|debt| {
+            (
+                debt.terms.debtor,
+                debt.terms.creditor,
+                debt.terms.resource,
+                debt.terms.principal,
+                debt.terms.cause.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        owed,
+        [(customer, provider, CREDITS, wage, "contract_arrears"); 2]
+    );
+    let replayed = Runtime::replay(
+        runtime.scenario().clone(),
+        runtime.epoch(),
+        runtime.input_log(),
+        runtime.world().tick(),
+    )
+    .unwrap();
+    assert_eq!(
+        replayed.state_hash().unwrap(),
+        runtime.state_hash().unwrap()
+    );
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
 }

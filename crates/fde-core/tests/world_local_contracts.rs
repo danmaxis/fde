@@ -2095,6 +2095,110 @@ fn local_late(id: &str, late: LateTerms) -> ContractInput {
     input
 }
 
+/// A contract that declares how many periods in a row it may miss does not
+/// fail on a shortage. Each missed period is recorded against the side that
+/// was short; supplied again in time the contract catches up and goes on;
+/// at the limit it fails and the missed periods become that side's debts.
+#[test]
+fn a_declared_limit_puts_a_short_contract_in_arrears_and_fails_it_at_the_limit() {
+    let late = LateTerms {
+        due_after_ticks: 0,
+        rate_ppm: 0,
+        interest_period_ticks: 0,
+        grace_ticks: 0,
+        late_fee: q(0),
+        compound: false,
+        missed_limit: 2,
+    };
+    // The provider holds food for the first period only.
+    let mut w = world(lean);
+    let (id, _) = create(&mut w, local_late("c", late));
+    at(&mut w, 10);
+    let done = w.apply_contract(settle("s1", 10, id)).unwrap();
+    assert_eq!(
+        ops(&w, &done),
+        [
+            "reserved_transfer",
+            "reserved_transfer",
+            "reserve",
+            "release"
+        ]
+    );
+    assert_eq!(done.contract_event_count, 1);
+    let c = &w.economy().contracts[&id];
+    assert!(c.active && !c.failed && c.failure_cause.is_none());
+    assert!(c.goods_reservation.is_none() && c.payment_reservation.is_none());
+    assert_eq!((c.arrears, c.shortfalls.len()), (0, 0));
+    w.validate().unwrap();
+    assert_eq!(rt(&w), w);
+    // The next period finds the provider short: arrears, not failure.
+    at(&mut w, 20);
+    assert_eq!(w.due_local_contract_periods(), [id]);
+    let missed = w.apply_contract(settle("s2", 20, id)).unwrap();
+    assert!(ops(&w, &missed).is_empty());
+    let c = &w.economy().contracts[&id];
+    assert!(c.active && !c.failed);
+    assert_eq!(c.arrears, 1);
+    assert_eq!(c.shortfalls, [short(1, ShortSide::Provider)]);
+    assert!(w.obligations().is_empty());
+    w.validate().unwrap();
+    assert_eq!(rt(&w), w);
+    let mut supplied = w.clone();
+
+    // A second period missed in a row is the limit.
+    at(&mut w, 30);
+    let failed = w.apply_contract(settle("s3", 30, id)).unwrap();
+    assert_eq!(failed.contract_event_count, 2);
+    let c = &w.economy().contracts[&id];
+    assert!(!c.active && c.failed);
+    assert_eq!(c.failure_cause.as_deref(), Some("missed_periods_limit"));
+    assert_eq!(c.arrears, 2);
+    assert_eq!(
+        debts(&w),
+        [
+            (PROVIDER, CUSTOMER, FOOD, 1, 30),
+            (PROVIDER, CUSTOMER, FOOD, 1, 30)
+        ]
+    );
+    assert!(w.due_local_contract_periods().is_empty());
+    reject(&mut w, settle("again", 30, id));
+    w.validate().unwrap();
+    assert_eq!(rt(&w), w);
+    // A debt of the failure with a changed amount is not accepted on load.
+    let mut forged = serde_json::to_value(&w).unwrap();
+    let principal = forged
+        .pointer_mut("/obligation_journal/receipts/0/input/command/terms/principal")
+        .unwrap();
+    *principal = json!(3);
+    assert!(serde_json::from_value::<World>(forged).is_err());
+
+    // Supplied again before the limit, it catches up and goes on.
+    at(&mut supplied, 25);
+    supplied
+        .inject_resource(PROVIDER, FOOD, q(5), "harvest")
+        .unwrap();
+    at(&mut supplied, 30);
+    supplied.apply_contract(settle("s3", 30, id)).unwrap();
+    let c = &supplied.economy().contracts[&id];
+    assert!(c.active && !c.failed);
+    assert_eq!((c.arrears, c.shortfalls.len()), (0, 0));
+    assert!(c.goods_reservation.is_some() && c.payment_reservation.is_some());
+    assert_eq!(bal(&supplied, CUSTOMER, FOOD), (3, 0));
+    assert!(supplied.obligations().is_empty());
+    supplied.validate().unwrap();
+    assert_eq!(rt(&supplied), supplied);
+
+    // Without a declared limit a shortage still fails the contract at once
+    // (`funded_settlement_with_unfunded_next_period_fails_the_contract`),
+    // and a limit beyond a thousand periods is refused.
+    let mut w = world(lean);
+    let beyond = LateTerms {
+        missed_limit: 1_001,
+        ..late
+    };
+    reject(&mut w, local_late("far", beyond));
+}
+
 /// A contract declares the terms its debts are born with: when they fall
 /// due, the interest, the grace, the fee and whether interest compounds.
 #[test]
@@ -2107,6 +2211,7 @@ fn a_contract_s_debts_are_born_with_the_late_terms_it_declared() {
         grace_ticks: 2,
         late_fee: q(1),
         compound: true,
+        missed_limit: 0,
     };
     let mut w = world(lean);
     let (id, _) = create(&mut w, local_late("c", late));

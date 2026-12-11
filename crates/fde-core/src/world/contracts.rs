@@ -800,14 +800,23 @@ impl World {
                 // branch changes state, and it appends exactly one event; the
                 // already-paid and not-yet-due branches are no-ops and must not
                 // consume a receipt.
-                let arrears = self.economy.contract_events.len() == event_len + 1
-                    && self
-                        .economy
-                        .contract_events
-                        .get(event_len)
-                        .is_some_and(|event| {
-                            event.contract == contract && event.kind == ContractEventKind::Arrears
-                        });
+                // At a declared limit of missed periods the arrears event is
+                // followed by the failure.
+                let fresh = self
+                    .economy
+                    .contract_events
+                    .get(event_len..)
+                    .unwrap_or_default();
+                let arrears = fresh.first().is_some_and(|event| {
+                    event.contract == contract && event.kind == ContractEventKind::Arrears
+                }) && match fresh.get(1) {
+                    None => true,
+                    Some(event) => {
+                        fresh.len() == 2
+                            && event.contract == contract
+                            && event.kind == ContractEventKind::Failed
+                    }
+                };
                 ensure(
                     settled != arrears,
                     WorldError::Economy(EconomyError::InvalidState),
@@ -1125,7 +1134,15 @@ impl World {
             } => self.terminal_contract(by, contract, &cause, true)?,
         };
         // What a side missed and never made up is owed from here on.
-        if let (true, Some(ended)) = (ends(&input.command), contract) {
+        let fell = |contract: ContractId| {
+            matches!(input.command, ContractCommand::SettleLocalPeriod { .. })
+                && self
+                    .economy
+                    .contracts
+                    .get(&contract)
+                    .is_some_and(|bound| bound.failed)
+        };
+        if let Some(ended) = contract.filter(|id| ends(&input.command) || fell(*id)) {
             self.create_contract_debts(ended)?;
         }
         let mut parties = BTreeMap::new();
@@ -1265,10 +1282,26 @@ impl World {
 
     /// The tick at which a recorded command ended `contract`.
     pub(super) fn contract_ended_at(&self, contract: ContractId) -> Option<Tick> {
-        self.contract_journal
-            .receipts
+        let of = |receipt: &&ContractReceipt| receipt.contract == Some(contract);
+        let receipts = &self.contract_journal.receipts;
+        receipts
             .iter()
-            .find(|receipt| receipt.contract == Some(contract) && ends(&receipt.input.command))
+            .filter(of)
+            .find(|receipt| ends(&receipt.input.command))
+            // A local contract that failed at settlement ended with its
+            // last settlement: none can follow a failure.
+            .or_else(|| {
+                receipts.iter().filter(of).rfind(|receipt| {
+                    matches!(
+                        receipt.input.command,
+                        ContractCommand::SettleLocalPeriod { .. }
+                    ) && self
+                        .economy
+                        .contracts
+                        .get(&contract)
+                        .is_some_and(|bound| bound.failed)
+                })
+            })
             .map(|receipt| receipt.tick)
     }
 

@@ -635,8 +635,45 @@ impl<'a> Replay<'a> {
                 let accounts = vec![state.customer, state.provider];
                 if !funded {
                     // Economy records one Arrears event, keeps every standing hold
-                    // and writes no ledger row for this outcome.
-                    require(r.reservation_ids.is_empty())?;
+                    // and writes no ledger row for this outcome, unless the
+                    // contract's declared limit of missed periods is reached:
+                    // then it releases the standing holds and fails.
+                    let limit = state.late.map_or(0, |late| late.missed_limit);
+                    let at_limit = limit > 0
+                        && state
+                            .arrears
+                            .checked_add(elapsed)
+                            .ok_or(WorldError::Overflow)?
+                            >= limit;
+                    let mut ledger = Vec::new();
+                    let mut events = vec![ContractEvent {
+                        contract: *contract,
+                        tick,
+                        period,
+                        kind: ContractEventKind::Arrears,
+                        cause: "insufficient_resources".into(),
+                    }];
+                    if at_limit {
+                        let standing: Vec<ReservationId> =
+                            [state.goods_reservation, state.payment_reservation]
+                                .into_iter()
+                                .flatten()
+                                .collect();
+                        require(r.reservation_ids == standing)?;
+                        for id in standing {
+                            let held = self.contract_state.remove(id)?;
+                            ledger.push(hold_spec(&held, "release"));
+                        }
+                        events.push(ContractEvent {
+                            contract: *contract,
+                            tick,
+                            period,
+                            kind: ContractEventKind::Failed,
+                            cause: "missed_periods_limit".into(),
+                        });
+                    } else {
+                        require(r.reservation_ids.is_empty())?;
+                    }
                     let k = self
                         .contract_state
                         .contracts
@@ -656,17 +693,18 @@ impl<'a> Replay<'a> {
                         },
                         cause: ShortCause::Shortage,
                     });
+                    if at_limit {
+                        k.active = false;
+                        k.failed = true;
+                        k.failure_cause = Some("missed_periods_limit".into());
+                        k.goods_reservation = None;
+                        k.payment_reservation = None;
+                    }
                     return Ok(ContractOutcome {
                         accounts,
-                        ledger: vec![],
+                        ledger,
                         event: None,
-                        events: vec![ContractEvent {
-                            contract: *contract,
-                            tick,
-                            period,
-                            kind: ContractEventKind::Arrears,
-                            cause: "insufficient_resources".into(),
-                        }],
+                        events,
                     });
                 }
                 // Available balance for the next-period holds, folded exactly as
@@ -822,10 +860,12 @@ impl<'a> Replay<'a> {
                     expected.push(id);
                     next_pay = Some(hold);
                 }
-                let next_failed = (state.quantity_per_period != Quantity::ZERO
+                let next_short = (state.quantity_per_period != Quantity::ZERO
                     && next_goods.is_none())
                     || (state.wage_per_period != Quantity::ZERO && next_pay.is_none());
-                if next_failed {
+                let next_failed =
+                    next_short && state.late.is_none_or(|late| late.missed_limit == 0);
+                if next_short {
                     for hold in [next_goods.take(), next_pay.take()].into_iter().flatten() {
                         let held = self.contract_state.remove(hold.id)?;
                         require(held == hold)?;
