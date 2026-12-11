@@ -184,6 +184,36 @@ pub struct RuntimeConfig {
     /// retained).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retention: Option<Retention>,
+    /// The routes that lose shipments, and how often. Sorted and unique by
+    /// (`from`, `to`), at most 64. A route not named here loses nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub route_losses: Vec<RouteLoss>,
+}
+
+pub const MAX_ROUTE_LOSSES: usize = 64;
+
+/// Shipments travelling from `from` to `to` are lost at this rate, in parts
+/// per million. Whether one is lost is drawn from the run's seed and the
+/// shipment's id when it is due to arrive, so a run replays exactly.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RouteLoss {
+    pub from: fde_core::economy::StockLocation,
+    pub to: fde_core::economy::StockLocation,
+    pub loss_ppm: u32,
+}
+
+/// A number in 0..1,000,000 fixed by the run's seed and the shipment
+/// (SplitMix64 over both).
+fn loss_draw(seed: u64, shipment: ShipmentId) -> u32 {
+    let mix = |value: u64| {
+        let mut z = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    };
+    // Below a million, so it fits.
+    (mix(mix(seed) ^ shipment.0) % 1_000_000) as u32
 }
 
 pub const MAX_RETENTION_TICKS: u64 = 10_000;
@@ -355,6 +385,15 @@ impl RuntimeConfig {
             || self
                 .retention
                 .is_some_and(|retention| !retention.is_valid())
+            || self.route_losses.len() > MAX_ROUTE_LOSSES
+            || self
+                .route_losses
+                .windows(2)
+                .any(|pair| (pair[0].from, pair[0].to) >= (pair[1].from, pair[1].to))
+            || self
+                .route_losses
+                .iter()
+                .any(|route| route.from == route.to || !(1..=1_000_000).contains(&route.loss_ppm))
             || self.actors.windows(2).any(|pair| pair[0] >= pair[1])
             || self
                 .actors
@@ -2092,6 +2131,7 @@ fn same_tick_command_causes(c: &Canonical, tick: Tick) -> Vec<u64> {
 /// claim them and pre-empt the scheduled work.
 const SETTLE_INPUT_PREFIX: &str = "contract:settle:";
 const ARRIVE_INPUT_PREFIX: &str = "contract:arrive:";
+const LOSE_INPUT_PREFIX: &str = "contract:lose:";
 
 /// Settle one due local contract period through the core contract input. A
 /// domain refusal (for example a party that no longer controls its account)
@@ -2209,24 +2249,48 @@ fn arrive_shipment(
     shipment: ShipmentId,
     tick: Tick,
 ) -> Result<(), RuntimeError> {
-    let input_id = format!("{ARRIVE_INPUT_PREFIX}{}:{}", shipment.0, tick.get());
-    let contract = c
-        .world
-        .economy()
-        .shipments
-        .get(&shipment)
-        .and_then(|ship| ship.contract);
+    let ship = c.world.economy().shipments.get(&shipment);
+    let contract = ship.and_then(|ship| ship.contract);
+    // On a route declared to lose shipments the seed decides this one's fate.
+    let lost = ship
+        .and_then(|ship| {
+            let ends = (*ship.route.first()?, *ship.route.last()?);
+            c.config
+                .route_losses
+                .iter()
+                .find(|route| (route.from, route.to) == ends)
+        })
+        .map(|route| (route.loss_ppm, loss_draw(c.seed, shipment)))
+        .filter(|(loss_ppm, draw)| draw < loss_ppm);
+    let (prefix, command, done, refused) = match lost {
+        Some(_) => (
+            LOSE_INPUT_PREFIX,
+            ContractCommand::Lose {
+                shipment,
+                cause: "lost_on_route".into(),
+            },
+            "contract_shipment_lost",
+            "contract_loss_rejected",
+        ),
+        None => (
+            ARRIVE_INPUT_PREFIX,
+            ContractCommand::Arrive { shipment },
+            "contract_shipment_arrived",
+            "contract_arrival_rejected",
+        ),
+    };
+    let input_id = format!("{prefix}{}:{}", shipment.0, tick.get());
     let input = ContractInput {
         input_id: input_id.clone(),
         observed_at: tick,
         source: "runtime.contracts.v1".into(),
         proof: format!("pipeline.v{PIPELINE_VERSION}"),
-        command: ContractCommand::Arrive { shipment },
+        command,
     };
     let before = serde_json::to_value(&c.world)?;
     let (kind, reason, effects, detail) = match c.world.apply_contract(input) {
         Ok(receipt) => (
-            "contract_shipment_arrived",
+            done,
             ReasonCode::Applied,
             changes("", &before, &serde_json::to_value(&c.world)?),
             serde_json::json!({"receipt_sequence": receipt.sequence}),
@@ -2235,7 +2299,7 @@ fn arrive_shipment(
         Err(error) => {
             let error = RuntimeError::World(error);
             (
-                "contract_arrival_rejected",
+                refused,
                 command_reason(&error),
                 vec![],
                 serde_json::json!({"error": format!("{error:?}")}),
@@ -2244,6 +2308,16 @@ fn arrive_shipment(
     };
     let mut causes = same_tick_command_causes(c, tick);
     causes.extend(c.shipment_causes.get(&shipment).copied());
+    let mut inputs = serde_json::json!({
+        "shipment": shipment.0,
+        "contract": contract.map(|id| id.0),
+        "input_id": input_id,
+        "result": detail,
+    });
+    if let Some((loss_ppm, draw)) = lost {
+        inputs["loss_ppm"] = loss_ppm.into();
+        inputs["draw"] = draw.into();
+    }
     emit(
         c,
         EventSpec {
@@ -2251,18 +2325,13 @@ fn arrive_shipment(
             actor: None,
             causes,
             rule: "world.contracts.v1",
-            inputs: serde_json::json!({
-                "shipment": shipment.0,
-                "contract": contract.map(|id| id.0),
-                "input_id": input_id,
-                "result": detail,
-            }),
+            inputs,
             effects,
             reason,
             message: format!("Scheduled contract shipment {} arrival", shipment.0),
         },
     )?;
-    if kind == "contract_shipment_arrived" {
+    if kind == done {
         c.shipment_causes.remove(&shipment);
     }
     Ok(())
@@ -2730,6 +2799,7 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
                     || input.input_id.starts_with(planner::PLANNER_INPUT_PREFIX)
                     || input.input_id.starts_with(SETTLE_INPUT_PREFIX)
                     || input.input_id.starts_with(ARRIVE_INPUT_PREFIX)
+                    || input.input_id.starts_with(LOSE_INPUT_PREFIX)
                     || matches!(
                         input.command,
                         ContractCommand::SettleLocalPeriod { .. } | ContractCommand::Arrive { .. }

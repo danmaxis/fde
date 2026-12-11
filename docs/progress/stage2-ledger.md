@@ -3520,3 +3520,33 @@ and `crates/fde-server`. Not yet reviewed or merged.
   planner contract declares one, so running worlds change only where a host or
   scenario does; the replay does not show the limit.
 - **Verification:** `bash scripts/verify.sh` exit 0, 3053 passed, 0 failed, 18 ignored.
+
+## Arrears A8e — routes that lose shipments on their own (2026-12-08)
+
+- **Asked:** "Yes, from declared route risk (Recommended)" — a scenario declares a
+  loss rate per route, drawn from the world's seed; a route with no declared risk
+  loses nothing.
+- **Built, runtime:** `RuntimeConfig.route_losses` (`RouteLoss { from, to,
+  loss_ppm }`, sorted and unique by the two end locations, at most 64, rate 1 to
+  1,000,000; not written while empty). When a shipment is due to arrive on a
+  declared route, a number below a million fixed by the run's seed and the
+  shipment's id decides: below the rate, the runtime applies core's existing
+  `Lose` command instead of `Arrive` and records `contract_shipment_lost` with the
+  rate and the draw; otherwise the shipment arrives as before. The provider goes
+  on record as having fallen short of that period, as for a host's loss. The
+  input id prefix `contract:lose:` is reserved to the scheduler.
+- **Test first, observed failing:** runtime 1 (missing field): nothing declared,
+  the opposite direction, certain loss, half loss, same seed twice, another seed,
+  replay, reload, refused declarations.
+- **Corrected in my own new test:** it dispatched eight shipments where the
+  fixture's route carries five at once.
+- **Decisions of mine, not confirmed:** a route is named by where it starts and
+  ends, not by the places in between. The fate is decided when the shipment is
+  due, not when it leaves, so a lost shipment is known lost at its arrival tick.
+  The draw depends on the seed and the shipment only, so the same shipment has the
+  same fate whatever else happens in the run. The route's own `risk` number, which
+  dispatch already checks against what the parties accept, plays no part.
+- **Known gaps:** no shipped scenario declares a loss rate; the replay shows the
+  event only in the raw event list; shipments outside contracts follow the same
+  rule only if they pass through the scheduled arrival phase.
+- **Verification:** `bash scripts/verify.sh` exit 0, 3054 passed, 0 failed, 18 ignored.

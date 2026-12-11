@@ -1009,6 +1009,7 @@ impl Scenario {
             prices: None,
             regime: None,
             retention: None,
+            route_losses: Vec::new(),
         };
         let assumptions = if fuel_shortage {
             vec![
@@ -1932,6 +1933,7 @@ impl Scenario {
             prices: None,
             regime: None,
             retention: None,
+            route_losses: Vec::new(),
         };
         // The connected form keeps the full automated cast. A person's bound
         // wallet is a single physical store and does not travel with them, so a

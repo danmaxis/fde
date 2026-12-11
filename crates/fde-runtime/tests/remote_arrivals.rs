@@ -604,3 +604,141 @@ fn an_arithmetic_failure_on_arrival_discards_the_tick_instead_of_auditing_a_reje
     assert!(runtime.step().is_err(), "an overflow must not be audited");
     assert_eq!(runtime.save_json().unwrap(), before);
 }
+
+/// A scenario may declare that a route loses shipments, at a rate. Each
+/// shipment due on such a route is lost or delivered by a draw from the
+/// world's seed, so a run replays exactly; a route with nothing declared
+/// loses nothing.
+#[test]
+fn a_declared_route_loses_shipments_by_a_draw_from_the_seed() {
+    use fde_core::economy::{ShortCause, ShortSide};
+    use fde_runtime::{RouteLoss, RuntimeError};
+    // As many as the route carries at once.
+    const SHIPMENTS: usize = 5;
+    let run = |losses: Vec<RouteLoss>, seed: u64| {
+        let mut scenario = fixture(SHIPMENTS).scenario;
+        scenario.seed = seed;
+        scenario.config.route_losses = losses;
+        let mut runtime = Runtime::new(scenario).unwrap();
+        advance_to(&mut runtime, 3);
+        for index in 1..=SHIPMENTS as u64 {
+            let command = dispatch(&runtime, &format!("dispatch:{index}"), ContractId(index));
+            runtime.enqueue(command).unwrap();
+        }
+        let mut events = Vec::new();
+        for _ in 0..5 {
+            events.extend(tick(&mut runtime));
+        }
+        (runtime, events)
+    };
+    let on = |from, to, loss_ppm| RouteLoss {
+        from: StockLocation(from),
+        to: StockLocation(to),
+        loss_ppm,
+    };
+    let counts = |events: &[CausalEvent]| {
+        (
+            named(events, "contract_shipment_arrived").len(),
+            named(events, "contract_shipment_lost").len(),
+        )
+    };
+    let food = |r: &Runtime| {
+        r.world().economy().accounts[&AccountId(2)].balances[&FOOD]
+            .available
+            .scaled()
+    };
+
+    // Nothing declared, or only for the way back: everything arrives.
+    let (plain, events) = run(vec![], 5);
+    assert_eq!(counts(&events), (SHIPMENTS, 0));
+    let (_, events) = run(vec![on(2, 1, 1_000_000)], 5);
+    assert_eq!(counts(&events), (SHIPMENTS, 0));
+
+    // A route that loses everything.
+    let (runtime, events) = run(vec![on(1, 2, 1_000_000)], 5);
+    assert_eq!(counts(&events), (0, SHIPMENTS));
+    for event in named(&events, "contract_shipment_lost") {
+        assert_eq!(event.tick, Tick::new(7));
+        assert_eq!(event.rule_id, "world.contracts.v1");
+        assert_eq!(event.reason_code, ReasonCode::Applied);
+        assert_eq!(event.inputs["loss_ppm"], 1_000_000);
+        assert!(event.inputs["draw"].as_u64().unwrap() < 1_000_000);
+        assert!(!event.effects.is_empty() && !event.caused_by.is_empty());
+    }
+    let economy = runtime.world().economy();
+    assert!(
+        economy
+            .shipments
+            .values()
+            .all(|shipment| shipment.status == ShipmentStatus::Lost)
+    );
+    assert_eq!(food(&runtime), food(&plain) - 1_000 * SHIPMENTS as i64);
+    // The provider is on record as having fallen short of that period.
+    for contract in economy.contracts.values() {
+        let [row] = contract.shortfalls.as_slice() else {
+            panic!("{:?}", contract.shortfalls);
+        };
+        assert_eq!(
+            (row.side, row.cause),
+            (ShortSide::Provider, ShortCause::LostShipment)
+        );
+    }
+
+    // Half lost: the draw decides, the same way every time.
+    let (runtime, events) = run(vec![on(1, 2, 500_000)], 5);
+    let (arrived, lost) = counts(&events);
+    assert_eq!(arrived + lost, SHIPMENTS);
+    assert!(arrived > 0 && lost > 0, "{arrived} arrived, {lost} lost");
+    let drawn = |events: &[CausalEvent]| -> Vec<(u64, u64)> {
+        named(events, "contract_shipment_lost")
+            .iter()
+            .map(|event| {
+                (
+                    event.inputs["shipment"].as_u64().unwrap(),
+                    event.inputs["draw"].as_u64().unwrap(),
+                )
+            })
+            .collect()
+    };
+    assert!(drawn(&events).iter().all(|(_, draw)| *draw < 500_000));
+    assert_eq!(food(&runtime), food(&plain) - 1_000 * lost as i64);
+    let (again, events_again) = run(vec![on(1, 2, 500_000)], 5);
+    assert_eq!(drawn(&events_again), drawn(&events));
+    assert_eq!(again.state_hash().unwrap(), runtime.state_hash().unwrap());
+    let replayed = Runtime::replay(
+        runtime.scenario().clone(),
+        runtime.epoch(),
+        runtime.input_log(),
+        runtime.world().tick(),
+    )
+    .unwrap();
+    assert_eq!(
+        replayed.state_hash().unwrap(),
+        runtime.state_hash().unwrap()
+    );
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+    // Another seed, another draw.
+    let lost_under = |seed| {
+        let (_, events) = run(vec![on(1, 2, 500_000)], seed);
+        drawn(&events)
+    };
+    assert!((6..16).any(|seed| lost_under(seed) != drawn(&events)));
+
+    // A rate is above nothing and at most certain; a route goes somewhere
+    // and is declared once, in order.
+    for bad in [
+        vec![on(1, 2, 0)],
+        vec![on(1, 2, 1_000_001)],
+        vec![on(1, 1, 10)],
+        vec![on(1, 2, 10), on(1, 2, 20)],
+        vec![on(2, 1, 10), on(1, 2, 10)],
+    ] {
+        let mut scenario = fixture(1).scenario;
+        scenario.config.route_losses = bad;
+        assert!(matches!(
+            Runtime::new(scenario),
+            Err(RuntimeError::InvalidConfig)
+        ));
+    }
+}
