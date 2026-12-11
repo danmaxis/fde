@@ -1982,6 +1982,110 @@ fn swept_up_periods_make_no_debt_and_catching_up_clears_the_record() {
     assert_eq!(economy.contracts[&id].arrears, 0);
 }
 
+/// Making good what was missed, after the end, revives the exchange: the
+/// provider who hands over the missed goods is owed their price, and the
+/// customer who pays the missed pay is owed the goods. The half that comes
+/// back is an ordinary debt and revives nothing further.
+#[test]
+fn making_good_a_missed_period_after_the_end_revives_the_exchange() {
+    use fde_core::world::{ObligationCommand, ObligationInput, ObligationKind, ObligationStatus};
+    type Funds = &'static [(AccountId, ResourceId, i64)];
+    // (funds, who fell short, what they owe, the other side, what comes back)
+    type Case = (
+        Funds,
+        AccountId,
+        (ResourceId, i64),
+        AccountId,
+        (ResourceId, i64),
+    );
+    let cases: [Case; 2] = [
+        (
+            &[(PROVIDER, FOOD, 1), (CUSTOMER, MONEY, 10)],
+            PROVIDER,
+            (FOOD, 2),
+            CUSTOMER,
+            (MONEY, 2),
+        ),
+        (
+            &[(PROVIDER, FOOD, 10), (CUSTOMER, MONEY, 1)],
+            CUSTOMER,
+            (MONEY, 2),
+            PROVIDER,
+            (FOOD, 2),
+        ),
+    ];
+    let pay = |w: &mut World, id: &str, by: AccountId, debt: usize, amount: i64| {
+        let input = ObligationInput {
+            input_id: id.into(),
+            observed_at: w.tick(),
+            source: "host".into(),
+            proof: format!("proof-{id}"),
+            command: ObligationCommand::Pay {
+                by: owner(by),
+                obligation: w.obligations()[debt].id,
+                amount: q(amount),
+            },
+        };
+        w.apply_obligation(input).unwrap()
+    };
+    for (funds, short_side, (owed, amount), other, (back, price)) in cases {
+        let mut w = world(|economy| fund(economy, funds));
+        // One unit of food for one of money, each period.
+        let (id, _) = create(&mut w, local("c", CUSTOMER, PROVIDER, 1, 1));
+        at(&mut w, 20);
+        w.apply_contract(settle("s1", 20, id)).unwrap();
+        at(&mut w, 25);
+        w.apply_contract(cancel("end", 25, ORG1, id)).unwrap();
+        assert_eq!(w.obligations().len(), 1);
+        at(&mut w, 30);
+        w.inject_resource(short_side, owed, q(amount), "windfall")
+            .unwrap();
+        // Part of it revives nothing yet.
+        pay(&mut w, "part", short_side, 0, 1);
+        assert_eq!(w.obligations().len(), 1);
+        at(&mut w, 32);
+        pay(&mut w, "rest", short_side, 0, amount - 1);
+        let debts = w.obligations();
+        assert_eq!(debts.len(), 2, "{short_side:?}");
+        assert_eq!(debts[0].status, ObligationStatus::Settled);
+        let terms = &debts[1].terms;
+        assert_eq!(
+            (terms.kind, terms.cause.as_str()),
+            (ObligationKind::Supply, "contract_catch_up")
+        );
+        assert_eq!(
+            (terms.debtor, terms.creditor, terms.resource),
+            (other, short_side, back)
+        );
+        assert_eq!((terms.principal, terms.due_at), (q(price), Tick::new(32)));
+        assert_eq!(debts[1].status, ObligationStatus::Open);
+        w.validate().unwrap();
+        assert_eq!(rt(&w), w);
+        // A changed amount for what comes back is not accepted on load.
+        let mut forged = serde_json::to_value(&w).unwrap();
+        let last = forged["obligation_journal"]["receipts"]
+            .as_array()
+            .unwrap()
+            .len()
+            - 1;
+        let principal = forged
+            .pointer_mut(&format!(
+                "/obligation_journal/receipts/{last}/input/command/terms/principal"
+            ))
+            .unwrap();
+        *principal = json!(1);
+        assert!(serde_json::from_value::<World>(forged).is_err());
+        // The other half is paid like any debt and brings nothing back.
+        w.inject_resource(other, back, q(price), "windfall")
+            .unwrap();
+        pay(&mut w, "back", other, 1, price);
+        assert_eq!(w.obligations().len(), 2);
+        assert_eq!(w.obligations()[1].status, ObligationStatus::Settled);
+        w.validate().unwrap();
+        assert_eq!(rt(&w), w);
+    }
+}
+
 fn local_late(id: &str, late: LateTerms) -> ContractInput {
     let mut input = local(id, CUSTOMER, PROVIDER, 1, 1);
     let ContractCommand::CreateLocal { late: declared, .. } = &mut input.command else {

@@ -16,7 +16,9 @@ use serde::{Deserialize, Serialize};
 use super::logistics::{ensure, max_ownership_sequence, well_formed};
 use super::split::AvailableSweep;
 use super::{World, WorldError};
-use crate::economy::{AccountId, AccountOwner, ContractId, LedgerId, LedgerMovement, ShortSide};
+use crate::economy::{
+    AccountId, AccountOwner, ContractId, LateTerms, LedgerId, LedgerMovement, ShortSide,
+};
 use crate::justice::{Competency, OrderAction};
 use crate::people::{IntentId, LegalStatus, LifeState};
 
@@ -185,6 +187,35 @@ pub struct Obligation {
     /// Ticks of servitude already left behind, never charged as late.
     #[serde(default, skip_serializing_if = "is_zero_ticks")]
     pub frozen_ticks: u64,
+    /// The missed contract periods this debt stands for. Paid in full, it
+    /// revives the exchange: the other side then owes its half of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract: Option<ContractShortfall>,
+}
+
+/// One recorded shortfall of an ended supply contract, by its position.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ContractShortfall {
+    pub contract: ContractId,
+    pub index: u32,
+}
+
+/// What comes back when a contract debt is made good is named after it.
+const RETURN_SUFFIX: &str = ":return";
+
+/// The shortfall a debt made by a contract's ending stands for.
+fn contract_origin(input: &ObligationInput) -> Option<ContractShortfall> {
+    if input.source != CONTRACT_SOURCE {
+        return None;
+    }
+    let (contract, index) = input
+        .input_id
+        .strip_prefix(CONTRACT_PREFIX)?
+        .split_once(':')?;
+    Some(ContractShortfall {
+        contract: ContractId(contract.parse().ok()?),
+        index: index.parse().ok()?,
+    })
 }
 
 /// What is owed at a tick, including interest not yet added to the record
@@ -2341,54 +2372,149 @@ impl World {
             if each <= Quantity::ZERO {
                 continue;
             }
-            let principal = i64::try_from(row.periods)
-                .ok()
-                .and_then(|periods| each.scaled().checked_mul(periods))
-                .and_then(Quantity::from_scaled)
-                .ok_or(WorldError::Overflow)?;
             let input_id = format!("{CONTRACT_PREFIX}{}:{index}", contract.0);
-            inputs.push(ObligationInput {
-                proof: input_id.clone(),
+            let owed = (debtor, creditor, resource, each);
+            inputs.push(self.contract_debt_input(
+                (late, row.periods, tick),
                 input_id,
-                observed_at: tick,
-                source: CONTRACT_SOURCE.into(),
-                command: ObligationCommand::Create {
-                    by: self
-                        .economy
-                        .account(debtor)
-                        .map_err(WorldError::Economy)?
-                        .owner,
-                    terms: ObligationTerms {
-                        kind: ObligationKind::Supply,
-                        debtor,
-                        creditor,
-                        resource,
-                        principal,
-                        due_at: tick
-                            .get()
-                            .checked_add(late.map_or(0, |late| late.due_after_ticks))
-                            .map(Tick::new)
-                            .ok_or(WorldError::Overflow)?,
-                        interest: late
-                            .filter(|late| late.rate_ppm > 0)
-                            .map(|late| InterestRule {
-                                rate_ppm: late.rate_ppm,
-                                period_ticks: late.interest_period_ticks,
-                            }),
-                        index: None,
-                        arrears: late
-                            .map(|late| ArrearsTerms {
-                                grace_ticks: late.grace_ticks,
-                                late_fee: late.late_fee,
-                                compound: late.compound,
-                            })
-                            .filter(|terms| *terms != ArrearsTerms::default()),
-                        cause: "contract_arrears".into(),
-                    },
-                },
-            });
+                owed,
+                "contract_arrears",
+            )?);
         }
         Ok(inputs)
+    }
+
+    /// The debt for `periods` periods of `each`, on the contract's late
+    /// terms, counted from `tick`.
+    fn contract_debt_input(
+        &self,
+        (late, periods, tick): (Option<LateTerms>, u64, Tick),
+        input_id: String,
+        (debtor, creditor, resource, each): (AccountId, AccountId, ResourceId, Quantity),
+        cause: &str,
+    ) -> Result<ObligationInput, WorldError> {
+        let principal = i64::try_from(periods)
+            .ok()
+            .and_then(|periods| each.scaled().checked_mul(periods))
+            .and_then(Quantity::from_scaled)
+            .ok_or(WorldError::Overflow)?;
+        Ok(ObligationInput {
+            proof: input_id.clone(),
+            input_id,
+            observed_at: tick,
+            source: CONTRACT_SOURCE.into(),
+            command: ObligationCommand::Create {
+                by: self
+                    .economy
+                    .account(debtor)
+                    .map_err(WorldError::Economy)?
+                    .owner,
+                terms: ObligationTerms {
+                    kind: ObligationKind::Supply,
+                    debtor,
+                    creditor,
+                    resource,
+                    principal,
+                    due_at: tick
+                        .get()
+                        .checked_add(late.map_or(0, |late| late.due_after_ticks))
+                        .map(Tick::new)
+                        .ok_or(WorldError::Overflow)?,
+                    interest: late
+                        .filter(|late| late.rate_ppm > 0)
+                        .map(|late| InterestRule {
+                            rate_ppm: late.rate_ppm,
+                            period_ticks: late.interest_period_ticks,
+                        }),
+                    index: None,
+                    arrears: late
+                        .map(|late| ArrearsTerms {
+                            grace_ticks: late.grace_ticks,
+                            late_fee: late.late_fee,
+                            compound: late.compound,
+                        })
+                        .filter(|terms| *terms != ArrearsTerms::default()),
+                    cause: cause.into(),
+                },
+            },
+        })
+    }
+
+    /// The other half of the exchange for a shortfall made good at `tick`:
+    /// the customer owes the pay of the periods whose goods the provider has
+    /// now handed over, the provider owes the goods of the periods the
+    /// customer has now paid. Nothing where that half was nothing.
+    fn contract_return_input(
+        &self,
+        origin: ContractShortfall,
+        tick: Tick,
+    ) -> Result<Option<ObligationInput>, WorldError> {
+        let bound = self
+            .economy
+            .contracts
+            .get(&origin.contract)
+            .ok_or(WorldError::InvalidReference)?;
+        let row = usize::try_from(origin.index)
+            .ok()
+            .and_then(|index| bound.shortfalls.get(index));
+        let owed = match row.map(|row| row.side) {
+            Some(ShortSide::Provider) => (
+                bound.customer,
+                bound.provider,
+                bound.payment_resource,
+                bound.wage_per_period,
+            ),
+            Some(ShortSide::Customer) => (
+                bound.provider,
+                bound.customer,
+                bound.resource,
+                bound.quantity_per_period,
+            ),
+            Some(ShortSide::Both) | None => return Ok(None),
+        };
+        let Some(row) = row.filter(|_| owed.3 > Quantity::ZERO) else {
+            return Ok(None);
+        };
+        let input_id = format!(
+            "{CONTRACT_PREFIX}{}:{}{RETURN_SUFFIX}",
+            origin.contract.0, origin.index
+        );
+        self.contract_debt_input(
+            (bound.late, row.periods, tick),
+            input_id,
+            owed,
+            "contract_catch_up",
+        )
+        .map(Some)
+    }
+
+    /// A contract debt was just paid in full: the other side now owes its
+    /// half of those periods. Runs inside the payment's own transaction. A
+    /// side that is gone, or that would owe itself, owes nothing.
+    fn revive_exchange(&mut self, paid: ObligationId) -> Result<(), WorldError> {
+        let record = self.obligation(paid)?;
+        let (Some(origin), ObligationStatus::Settled) = (record.contract, record.status) else {
+            return Ok(());
+        };
+        let Some(input) = self.contract_return_input(origin, self.tick)? else {
+            return Ok(());
+        };
+        let ObligationCommand::Create { by, terms } = &input.command else {
+            return Ok(());
+        };
+        let creditor = self
+            .economy
+            .account(terms.creditor)
+            .map_err(WorldError::Economy)?
+            .owner;
+        if creditor == *by
+            || !self.obligation_party_present(*by)
+            || self.obligation_input_used(&input.input_id)
+        {
+            return Ok(());
+        }
+        self.apply_obligation_inner(input)?;
+        Ok(())
     }
 
     /// Turn the recorded shortfalls of a contract that just ended into debts.
@@ -2420,8 +2546,33 @@ impl World {
     /// contract's ending made: the contract ended at that tick and its
     /// recorded shortfalls give exactly that debt.
     pub(super) fn validate_contract_debts(&self) -> Result<(), WorldError> {
-        for receipt in &self.obligation_journal.receipts {
+        let receipts = &self.obligation_journal.receipts;
+        for (at, receipt) in receipts.iter().enumerate() {
             if receipt.input.source != CONTRACT_SOURCE {
+                continue;
+            }
+            // What came back for a debt made good: that debt is settled, by
+            // the receipt just before, and this is exactly its other half.
+            if let Some(made_good) = receipt.input.input_id.strip_suffix(RETURN_SUFFIX) {
+                let origin = contract_origin(&ObligationInput {
+                    input_id: made_good.into(),
+                    ..receipt.input.clone()
+                })
+                .ok_or(WorldError::InvalidReceipt)?;
+                let before = at.checked_sub(1).and_then(|at| receipts.get(at));
+                let settled = self.obligation_journal.obligations.iter().any(|debt| {
+                    debt.contract == Some(origin)
+                        && debt.status == ObligationStatus::Settled
+                        && before.is_some_and(|before| {
+                            before.obligation == debt.id && before.tick == receipt.tick
+                        })
+                });
+                ensure(
+                    settled
+                        && self.contract_return_input(origin, receipt.tick)?.as_ref()
+                            == Some(&receipt.input),
+                    WorldError::InvalidReceipt,
+                )?;
                 continue;
             }
             let contract = receipt
@@ -2577,6 +2728,7 @@ impl World {
                     servitude: None,
                     hostages: Vec::new(),
                     frozen_ticks: 0,
+                    contract: contract_origin(&input),
                 });
                 (id, ObligationOutcome::Created)
             }
@@ -2983,6 +3135,9 @@ impl World {
             self.obligation_journal.offences.push(offence);
         }
         self.obligation_journal.receipts.push(receipt.clone());
+        if !matches!(receipt.outcome, ObligationOutcome::Created) {
+            self.revive_exchange(id)?;
+        }
         Ok(receipt)
     }
 
@@ -3273,6 +3428,7 @@ impl World {
                         servitude: None,
                         hostages: Vec::new(),
                         frozen_ticks: 0,
+                        contract: contract_origin(&receipt.input),
                     });
                     ObligationOutcome::Created
                 }

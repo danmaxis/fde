@@ -3456,3 +3456,35 @@ and `crates/fde-server`. Not yet reviewed or merged.
   hostages do not flee by character; the replay does not list `fled`; no shipped
   scenario declares it.
 - **Verification:** `bash scripts/verify.sh` exit 0, 3048 passed, 0 failed, 18 ignored.
+
+## Arrears A8c — making good a missed period revives the exchange (2026-12-08)
+
+- **Asked:** "Catching up revives the exchange (Recommended)" — when the provider
+  delivers the missed goods the customer owes the price for them; when the customer
+  pays late the provider owes the goods.
+- **Built, core:** a debt made by a contract's ending records which shortfall it
+  stands for (`Obligation.contract`, `ContractShortfall { contract, index }`). When
+  such a debt is paid in full, by any means that settles it, core creates in the
+  same transaction the other half as a new `supply` debt, cause `contract_catch_up`:
+  the customer owes the pay of those periods, or the provider their goods, on the
+  contract's late terms counted from that tick. Paying only part brings nothing back
+  yet. What comes back is an ordinary debt and revives nothing further. Loading
+  rejects such a debt unless the debt it answers is settled by the receipt just
+  before it and the terms are exactly the other half.
+- **Test first, observed failing:** core 1 (both sides, part payment, forged amount,
+  the other half paid).
+- **Corrected in my own new test:** it priced a period at three, which the customer
+  with one unit could not even reserve; both halves are now two units, told apart by
+  resource and by who owes whom.
+- **Decisions of mine, not confirmed:** nothing comes back until the whole debt is
+  paid, and interest or fees paid on it buy nothing. A debt written off or
+  discharged revives nothing. A side that is gone, or one owner on both sides, is
+  owed nothing back. A debt for periods both sides missed still does not exist.
+- **Break to disclose:** a save made before this change that already holds a
+  contract debt no longer loads (the record lacks the new field and the replay
+  rejects the difference). No shipped scenario or fixture holds one.
+- **Known gaps:** loading checks that every revived debt on record is justified, not
+  that every justified one is on record; nothing in a running world pays a supply
+  debt, so this happens only on a host's payment command; the replay does not tell
+  the two causes apart.
+- **Verification:** `bash scripts/verify.sh` exit 0, 3050 passed, 0 failed, 18 ignored.
