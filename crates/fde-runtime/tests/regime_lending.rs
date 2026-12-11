@@ -4570,14 +4570,9 @@ fn a_police_that_refuses_an_order_is_replaced_or_the_order_goes_unexecuted() {
 /// Custody, death and exile are orders an executor may refuse like any
 /// other: with nobody else appointed nobody is tried, killed or expelled.
 #[test]
-fn a_refused_custody_death_or_exile_order_is_not_carried_out() {
+fn a_refused_death_or_exile_order_is_not_carried_out() {
     let (f, police) = policed(&fixture());
     for (kind, order, list) in [
-        (
-            RecoveryKind::Prosecute { term_ticks: 6 },
-            OrderKind::Custody,
-            "prosecuted",
-        ),
         (RecoveryKind::Kill, OrderKind::Death, "killed"),
         (RecoveryKind::Exile, OrderKind::Exile, "exiled"),
     ] {
@@ -4607,6 +4602,102 @@ fn a_refused_custody_death_or_exile_order_is_not_carried_out() {
         assert_eq!(listed(&runtime, list).len(), done, "{list}");
         assert!(listed(&runtime, "refused").is_empty());
     }
+}
+
+/// Custody nobody will carry out. The court tries the debtor all the same;
+/// found guilty, the sentence stands unexecuted and nobody is held, however
+/// long it waits. Once an executor accepts, it is carried out for its whole
+/// term.
+#[test]
+fn a_debtor_is_tried_though_nobody_will_take_them_into_custody() {
+    let f = fixture();
+    let mut profile = prosecuting(&f, 6);
+    let willing = profile.clone();
+    profile.refusals = vec![Refusal {
+        executor: profile.executor,
+        orders: vec![OrderKind::Custody],
+        against: vec![],
+    }];
+    let mut runtime = lending(&f, Some(profile), 40);
+    let acts = |runtime: &Runtime, act: &str| -> Vec<serde_json::Value> {
+        listed(runtime, "prosecuted")
+            .into_iter()
+            .filter(|entry| entry["act"] == act)
+            .collect()
+    };
+    let of = |rows: &[serde_json::Value], case: &serde_json::Value| {
+        rows.iter()
+            .find(|row| row["case"] == *case)
+            .map(|row| row["tick"].as_u64().unwrap())
+    };
+    let detained_now = |runtime: &Runtime| {
+        runtime
+            .world()
+            .people()
+            .values()
+            .filter(|person| matches!(person.legal_status, LegalStatus::Detained { .. }))
+            .count()
+    };
+    let convicted = acts(&runtime, "convicted");
+    assert!(!convicted.is_empty(), "nobody was tried");
+    let waiting = acts(&runtime, "unexecuted");
+    assert_eq!(waiting.len(), convicted.len());
+    let (closed, changed_at) = (acts(&runtime, "closed"), runtime.world().tick().get());
+    let mut long_waiting = 0;
+    for case in &convicted {
+        assert_eq!(of(&waiting, &case["case"]), of(&convicted, &case["case"]));
+        // Even long past the six ticks of the term, the sentence waits.
+        long_waiting += i32::from(of(&convicted, &case["case"]).unwrap() + 6 < changed_at);
+        assert_eq!(of(&closed, &case["case"]), None);
+    }
+    assert!(
+        long_waiting > 0,
+        "no sentence has waited longer than its term"
+    );
+    assert!(acts(&runtime, "detained").is_empty());
+    assert_eq!(detained_now(&runtime), 0);
+    let refused = listed(&runtime, "refused");
+    assert!(!refused.is_empty());
+    assert!(
+        refused
+            .iter()
+            .all(|entry| entry["order"] == "custody" && entry["executor"].is_null())
+    );
+    assert!(runtime.world().offences().is_empty());
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+
+    // The host changes the table: the executor no longer refuses.
+    let mut config = runtime.config().regime.clone().unwrap();
+    config.recovery = vec![willing];
+    let change = Command::new(
+        "accept",
+        &runtime,
+        CommandPayload::SetRegime {
+            revision: 1,
+            config,
+        },
+    );
+    runtime.enqueue(change).unwrap();
+    runtime.step_n(20).unwrap();
+    let (detained, released, closed) = (
+        acts(&runtime, "detained"),
+        acts(&runtime, "released"),
+        acts(&runtime, "closed"),
+    );
+    for case in &convicted {
+        let held_at = of(&detained, &case["case"]).expect("the sentence was not carried out");
+        assert!(held_at > changed_at);
+        // The whole term from the tick they were taken, to the lender's
+        // first turn after it (every four ticks).
+        let out = of(&released, &case["case"]).expect("never released");
+        assert!(
+            (held_at + 6..held_at + 10).contains(&out),
+            "{held_at} {out}"
+        );
+        assert_eq!(of(&closed, &case["case"]), Some(out));
+    }
+    assert_eq!(detained_now(&runtime), 0);
 }
 
 /// Flight from a servitude a court ordered. On a host's command the servant

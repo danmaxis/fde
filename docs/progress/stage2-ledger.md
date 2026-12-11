@@ -3377,7 +3377,7 @@ and `crates/fde-server`. Not yet reviewed or merged.
   offer of servitude, not taken from the lender's own repayment threshold. The share
   paid each turn is still a share of everything held, as before.
 - **Known gap:** the replay does not show the amount kept.
-- **Verification:** pending.
+- **Verification:** `cargo test -p fde-runtime --test regime_lending` 46 passed and clippy before the commit; covered by the full run recorded under A13b.
 
 ## Arrears A15b — custody for life needs a declared stance (2026-12-08)
 
@@ -3399,4 +3399,32 @@ and `crates/fde-server`. Not yet reviewed or merged.
   about regard for opposing parties separately.
 - **Known gaps:** no shipped scenario declares it; nothing else reads the stance
   yet (an executor's refusals are still declared per profile).
-- **Verification:** pending.
+- **Verification:** `cargo test -p fde-runtime --test regime_lending` 46 passed and clippy before the commit; covered by the full run recorded under A13b.
+
+## Arrears A13b — a debtor is tried though nobody will take them into custody (2026-12-08)
+
+- **Asked:** "Try in absence, sentence waits (Recommended)" — the case is opened and
+  decided; the sentence is recorded as unexecuted and carried out if an executor
+  later accepts.
+- **Built, regime:** a case for an unpaid debt, and a case for flight, no longer
+  needs a willing executor. The court hears it and finds; on a guilty finding with
+  nobody willing the act `unexecuted` is recorded, no custody order is issued and
+  nobody is held. The case stays open however long that lasts. When an executor of
+  the table accepts (here: a host's regime revision drops the refusal), the order
+  is issued and carried out, and the term counts from that tick.
+- **Test first, observed failing:** regime 1.
+- **Corrected in my own new test, twice:** it assumed every conviction was older
+  than the term, and that release falls on the exact tick the term ends rather
+  than on the lender's first turn after it (as it always has).
+- **Changed in an existing test, deliberately:** the test of refused custody, death
+  and exile orders no longer covers custody (renamed to match), because custody
+  refused now opens a case; the new test covers it.
+- **Changed for every case, not only waiting ones:** the custody term counts from
+  the tick the order is issued. That is the conviction tick whenever an executor
+  is willing, as before.
+- **Decisions of mine, not confirmed:** paying the debt while the sentence waits
+  does not lift it (same as for custody for life). A sentence waits without limit.
+  The refusal is listed again on each of the lender's turns while it lasts.
+- **Known gaps:** the replay does not show cases or the `unexecuted` act; death and
+  exile refused are still simply not carried out, with no trial.
+- **Verification:** `bash scripts/verify.sh` exit 0, 3047 passed, 0 failed, 18 ignored (this run also covers A11e and A15b). An earlier run was cut off when the host shut down.

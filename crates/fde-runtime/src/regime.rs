@@ -4393,15 +4393,13 @@ fn try_flights(
     }
     for ((id, fled), person) in work {
         let who = (ObligationId(id), person, tick);
-        let Some(executor) = appoint(
+        let executor = appoint(
             &c.world,
             profile,
             OrderKind::Custody,
             who,
             &mut done.refused,
-        ) else {
-            continue;
-        };
+        );
         let charge = Charge {
             case_id: format!("flight:{id}:{fled}"),
             person,
@@ -4796,11 +4794,10 @@ fn prosecute(
         if acts.len() >= MAX_REGIME_LOANS {
             break;
         }
-        // With nobody to take the debtor into custody there is no case.
+        // With nobody to take the debtor into custody the case is tried
+        // all the same and the sentence waits.
         let who = (ObligationId(id), person, tick);
-        let Some(executor) = appoint(&c.world, profile, OrderKind::Custody, who, refused) else {
-            continue;
-        };
+        let executor = appoint(&c.world, profile, OrderKind::Custody, who, refused);
         let charge = Charge {
             case_id: format!("debt:{id}"),
             person,
@@ -4905,7 +4902,7 @@ fn run_offences(c: &mut Canonical, tick: Tick, rule: &OffenceRule) -> Result<(),
             case_id: format!("{prefix}:{sequence}"),
             person,
             court: rule.court,
-            executor: rule.executor,
+            executor: Some(rule.executor),
             jurisdiction: &rule.jurisdiction,
             term: rule.term_ticks,
             allegation,
@@ -5121,9 +5118,12 @@ struct Charge<'a> {
     case_id: String,
     person: PersonId,
     court: OrganizationId,
-    executor: OrganizationId,
+    /// Who takes the guilty into custody. With nobody willing the case is
+    /// tried all the same and the sentence waits for somebody who is.
+    executor: Option<OrganizationId>,
     jurisdiction: &'a str,
-    /// Custody after a guilty finding, in ticks.
+    /// Custody after a guilty finding, in ticks, from the tick the order
+    /// for it is issued.
     term: u64,
     allegation: &'a str,
     evidence: String,
@@ -5178,20 +5178,27 @@ fn pursue(
             .people()
             .get(&person)
             .is_some_and(|person| matches!(person.legal_status, LegalStatus::Detained { .. }));
-        let release_at = Tick::new(since.get().saturating_add(term));
-        let custody_order = c
-            .world
-            .justice()
-            .orders
-            .iter()
-            .find(|order| {
+        // The custody order of this conviction: issued with it, or later
+        // when the sentence had to wait for an executor.
+        let custody = |late: bool| {
+            let due = Tick::new(since.get().saturating_add(term));
+            c.world.justice().orders.iter().find(|order| {
                 order.action == OrderAction::Custody
                     && order.target == person
                     && order.issuer == court
                     && order.jurisdiction == *jurisdiction
-                    && order.expiry == Some(release_at)
+                    && if late {
+                        order.issued > since && order.expiry.is_some()
+                    } else {
+                        order.expiry == Some(due)
+                    }
             })
-            .map(|order| order.id);
+        };
+        let custody = custody(false).or_else(|| custody(true));
+        let custody_order = custody.map(|order| order.id);
+        let release_at = custody
+            .and_then(|order| order.expiry)
+            .unwrap_or(Tick::new(since.get().saturating_add(term)));
         let mut last = false;
         let (command, act) = match stage {
             None => {
@@ -5254,7 +5261,9 @@ fn pursue(
                     Some(act),
                 )
             }
-            Some(CaseStage::Convicted) if tick >= release_at => {
+            Some(CaseStage::Convicted)
+                if tick >= release_at && (custody_order.is_some() || term == 0) =>
+            {
                 if detained && custody_order.is_some() {
                     if !super::justice::release_for_regime(c, case_id, person, tick)? {
                         *blocked += 1;
@@ -5268,17 +5277,27 @@ fn pursue(
             Some(CaseStage::Convicted) => match custody_order {
                 Some(_) if detained => break,
                 Some(order_id) => {
+                    let Some(executor) = *executor else {
+                        break;
+                    };
                     last = true;
                     (
                         JusticeCommand::ExecuteOrder {
                             order_id,
                             target: person,
                             action: OrderAction::Custody,
-                            executor: *executor,
+                            executor,
                             confirmation: WorldConfirmation::Confirmed,
                         },
                         Some("detained"),
                     )
+                }
+                // Nobody will carry it out: the sentence waits, unexecuted.
+                None if executor.is_none() => {
+                    if since == tick {
+                        note("unexecuted");
+                    }
+                    break;
                 }
                 None => (
                     JusticeCommand::IssueOrder {
@@ -5286,7 +5305,7 @@ fn pursue(
                         target: person,
                         action: OrderAction::Custody,
                         jurisdiction: jurisdiction.to_string(),
-                        expiry: Some(release_at),
+                        expiry: Some(Tick::new(tick.get().saturating_add(term))),
                     },
                     None,
                 ),
