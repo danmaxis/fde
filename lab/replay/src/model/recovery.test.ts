@@ -79,8 +79,8 @@ describe('readRecovery', () => {
       debt(4, { forced: 'yes' }),
     ] } }, [])
     expect(view.debts.map((row) => row.servitude)).toEqual([
-      { forced: false, employer: 2, since: 16, until: 40, order: null, servant: null, unending: false },
-      { forced: true, employer: 2, since: 20, until: 44, order: 6, servant: null, unending: false },
+      { forced: false, employer: 2, since: 16, until: 40, order: null, servant: null, unending: false, fledAt: null },
+      { forced: true, employer: 2, since: 20, until: 44, order: 6, servant: null, unending: false, fledAt: null },
       null,
     ])
     expect(view.skipped).toBe(1)
@@ -88,7 +88,7 @@ describe('readRecovery', () => {
       debt(1, { obligation: 1, forced: true, employer: 2, since: 24, until: 24, servant: 6, unending: true }),
     ] } }, [])
     expect(hostage.debts[0]?.servitude).toEqual(
-      { forced: true, employer: 2, since: 24, until: 24, order: null, servant: 6, unending: true })
+      { forced: true, employer: 2, since: 24, until: 24, order: null, servant: 6, unending: true, fledAt: null })
   })
 
   it('names each act without legal authority by what it was', () => {
@@ -238,5 +238,65 @@ describe('readRecovery', () => {
     expect(odd.robberies).toEqual([])
     expect(odd.collector).toEqual([])
     expect(odd.skipped).toBe(5)
+  })
+  it('lists what a court did in each case, with the acts of a custody', () => {
+    const court = readRecovery({ tick: 60, obligation_journal: { obligations: [], offences: [] } }, [
+      { id: 3, tick: 20, kind: 'regime_recovery', inputs: { prosecuted: [
+        { obligation: 4, debtor: 6, case: 'debt:4', act: 'convicted', tick: 20 },
+        { obligation: 4, debtor: 6, case: 'debt:4', act: 'unexecuted', tick: 20 },
+        { obligation: 5, debtor: 7, case: 'debt:5', act: 'resisted', tick: 20 },
+      ], flight: [{ obligation: 2, debtor: 8, fled: 12, case: 'flight:2:12', act: 'detained', tick: 20 }] } },
+      { id: 5, tick: 24, kind: 'regime_offences', inputs: { prosecuted: [
+        { offence: 1, offender: 3, kind: 'offence', case: 'offence:1', act: 'misconduct', tick: 24 },
+        { case: 'offence:2', act: 'opened' }, 7,
+      ] } },
+      { id: 8, tick: 28, kind: 'regime_recovery', inputs: { prosecuted: [
+        { obligation: 4, debtor: 6, case: 'debt:4', act: 'lapsed', tick: 28 },
+        { obligation: 5, debtor: 7, case: 'debt:5', act: 'detained', tick: 28 },
+        { obligation: 5, debtor: 7, case: 'debt:5', act: 'escaped', tick: 28 },
+      ] } },
+    ])
+    expect(court.cases.map((row) => `${row.tick} ${row.caseId} ${row.act} ${row.person} ${row.obligation}`)).toEqual([
+      '20 debt:4 convicted 6 4', '20 debt:4 unexecuted 6 4', '20 debt:5 resisted 7 5', '20 flight:2:12 detained 8 2',
+      '24 offence:1 misconduct 3 null', '28 debt:4 lapsed 6 4', '28 debt:5 detained 7 5', '28 debt:5 escaped 7 5',
+    ])
+    expect(court.cases[0]?.eventId).toBe(3)
+    expect(court.skipped).toBe(2)
+    // Out of custody and not brought back: at large.
+    expect(court.atLarge).toEqual([{ person: 7, since: 28, from: 'custody', caseId: 'debt:5', obligation: 5 }])
+  })
+
+  it('lists flights from servitude and who is still at large', () => {
+    const fled = readRecovery({ tick: 50, obligation_journal: { offences: [], obligations: [
+      { id: 2, terms: { kind: 'loan', debtor: 6, creditor: 2, resource: 1, principal: 12000, due_at: 12 },
+        debtor_owner: person(8), creditor_owner: organization(2), created_at: 4, status: 'open',
+        principal_outstanding: 12000, interest_outstanding: 0,
+        servitude: { forced: true, employer: 2, since: 20, until: 44, order: 3, fled_at: 30 } },
+    ] } }, [
+      { id: 4, tick: 30, kind: 'regime_recovery', inputs: { fled: [{ obligation: 2, debtor: 8, tick: 30, discipline: -50 }] } },
+    ])
+    expect(fled.debts[0]?.servitude?.fledAt).toBe(30)
+    expect(fled.custody.map((row) => `${row.tick} ${row.what} ${row.person}`)).toEqual(['30 fled 8'])
+    expect(fled.atLarge).toEqual([{ person: 8, since: 30, from: 'servitude', caseId: null, obligation: 2 }])
+  })
+
+  it('names a contract penalty and lists shipments lost on the way', () => {
+    const supply = readRecovery({ tick: 50, obligation_journal: { offences: [], obligations: [
+      { id: 1, terms: { kind: 'supply', debtor: 2, creditor: 1, resource: 1, principal: 2000, due_at: 33, cause: 'contract_penalty' },
+        debtor_owner: organization(2), creditor_owner: organization(1), created_at: 30, status: 'open',
+        principal_outstanding: 2000, interest_outstanding: 0 },
+      { id: 2, terms: { kind: 'supply', debtor: 2, creditor: 1, resource: 1, principal: 5000, due_at: 33, cause: 'contract_failure_penalty' },
+        debtor_owner: organization(2), creditor_owner: organization(1), created_at: 30, status: 'open',
+        principal_outstanding: 5000, interest_outstanding: 0 },
+    ] } }, [
+      { id: 6, tick: 12, kind: 'contract_shipment_lost', inputs: { shipment: 3, loss_ppm: 250000, draw: 1234 } },
+      { id: 7, tick: 13, kind: 'contract_shipment_arrived', inputs: { shipment: 4 } },
+      { id: 8, tick: 14, kind: 'contract_shipment_lost', inputs: { loss_ppm: 250000 } },
+    ])
+    expect(supply.debts.map((row) => row.cause)).toEqual(['contract_penalty', 'contract_failure_penalty'])
+    expect(view.debts[0]?.cause).toBe('loan from market-loans')
+    expect(view.debts[1]?.cause).toBeNull()
+    expect(supply.lostShipments).toEqual([{ eventId: 6, tick: 12, shipment: 3, lossPpm: 250000, draw: 1234 }])
+    expect(supply.skipped).toBe(1)
   })
 })

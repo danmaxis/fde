@@ -174,6 +174,18 @@ export interface LoseRecordsPayload {
   readonly lender: string
 }
 
+/** A court of the regime table loses its records; a sentence that waited may be gone with them. */
+export interface LoseCourtRecordsPayload {
+  readonly kind: 'lose_court_records'
+  readonly court: number
+}
+
+/** A place is destroyed: who is there dies, and courts and lenders seated there lose their records. */
+export interface DestroyLocationPayload {
+  readonly kind: 'destroy_location'
+  readonly location: number
+}
+
 /** A person leaves the servitude they entered on their own for a debt; the debt grows again. */
 export interface LeaveServitudePayload {
   readonly kind: 'leave_servitude'
@@ -190,7 +202,8 @@ export interface FleeServitudePayload {
 
 export type HostPayload =
   | InjectPayload | StatusPayload | JusticePayload | RoutePayload | StartTravelPayload | ContractPayload
-  | RobPayload | CollectorStancePayload | LoseRecordsPayload | LeaveServitudePayload | FleeServitudePayload
+  | RobPayload | CollectorStancePayload | LoseRecordsPayload | LoseCourtRecordsPayload | DestroyLocationPayload
+  | LeaveServitudePayload | FleeServitudePayload
   | ConfigurationRevisionPayload
 
 export function robPayload(fields: { robber: number; from: number; to: number; resource: number; amount: number }): RobPayload {
@@ -204,6 +217,12 @@ export function leaveServitudePayload(fields: { person: number; obligation: numb
 }
 export function loseRecordsPayload(fields: { lender: string }): LoseRecordsPayload {
   return { kind: 'lose_records', lender: fields.lender }
+}
+export function loseCourtRecordsPayload(fields: { court: number }): LoseCourtRecordsPayload {
+  return { kind: 'lose_court_records', court: fields.court }
+}
+export function destroyLocationPayload(fields: { location: number }): DestroyLocationPayload {
+  return { kind: 'destroy_location', location: fields.location }
 }
 export function collectorStancePayload(fields: { profile: string; collector: number; stance: CollectorStanceName; until?: number }): CollectorStancePayload {
   const stance: CollectorStanceInput = fields.stance === 'delay' ? { delay: { until: fields.until ?? 0 } } : fields.stance
@@ -442,6 +461,10 @@ export function validateHostPayload(payload: unknown): asserts payload is HostPa
       throw new Error('Leaving servitude needs a nonnegative person ID and a debt ID')
   } else if (payload.kind === 'lose_records') {
     if (typeof payload.lender !== 'string' || !payload.lender.trim()) throw new Error('Losing records needs a lender ID')
+  } else if (payload.kind === 'lose_court_records') {
+    if (!boundedInteger(payload.court, 0, Number.MAX_SAFE_INTEGER)) throw new Error('A court losing its records needs a nonnegative organization ID')
+  } else if (payload.kind === 'destroy_location') {
+    if (!boundedInteger(payload.location, 0, Number.MAX_SAFE_INTEGER)) throw new Error('Destroying a place needs a nonnegative location ID')
   } else if (payload.kind === 'contract') {
     if (!isRecord(payload.input)) throw new Error('Contract input must be a JSON object')
     const parsed = parseContractInput(JSON.stringify(payload.input))
@@ -450,7 +473,7 @@ export function validateHostPayload(payload: unknown): asserts payload is HostPa
     const problem = configurationRevisionError(payload.kind, payload)
     if (problem !== null) throw new Error(problem)
   } else {
-    throw new Error('Host command kind must be inject, status, justice, route, start_travel, rob, collector_stance, lose_records, leave_servitude, flee_servitude, a supported contract or a configuration revision')
+    throw new Error('Host command kind must be inject, status, justice, route, start_travel, rob, collector_stance, lose_records, lose_court_records, destroy_location, leave_servitude, flee_servitude, a supported contract or a configuration revision')
   }
 }
 
@@ -490,6 +513,8 @@ export function summarizeHostPayload(payload: HostPayload): string {
   if (payload.kind === 'flee_servitude') return `person ${payload.person} flees the servitude ordered for debt ${payload.obligation}`
   if (payload.kind === 'leave_servitude') return `person ${payload.person} leaves the servitude for debt ${payload.obligation}`
   if (payload.kind === 'lose_records') return `lender ${payload.lender} loses its credit records`
+  if (payload.kind === 'lose_court_records') return `court ${payload.court} loses its records`
+  if (payload.kind === 'destroy_location') return `location ${payload.location} is destroyed`
   if (payload.kind === 'contract') {
     const command = payload.input.command
     if (command.kind === 'create_remote')

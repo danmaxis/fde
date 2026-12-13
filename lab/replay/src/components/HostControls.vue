@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 
 import {
-  collectorStancePayload, fleeServitudePayload, leaveServitudePayload, loseRecordsPayload, contractPayload, hostCommandStateLabel as stateLabel, injectPayload, justicePayload, parseContractInput,
+  collectorStancePayload, fleeServitudePayload, leaveServitudePayload, loseRecordsPayload, loseCourtRecordsPayload, destroyLocationPayload, contractPayload, hostCommandStateLabel as stateLabel, injectPayload, justicePayload, parseContractInput,
   parseJusticeInput, parseRouteObservation, robPayload, routePayload, startTravelPayload, statusPayload,
   type CollectorStanceName, type HostCommandView, type HostPayload, type StatusChange,
 } from '../model/hostCommands'
@@ -41,6 +41,8 @@ const robResource = ref('1')
 const robAmount = ref('')
 const stanceProfile = ref('')
 const lostLender = ref('')
+const lostCourt = ref('')
+const destroyed = ref('')
 const leavePerson = ref('')
 const leaveDebt = ref('')
 const stanceCollector = ref('')
@@ -129,6 +131,18 @@ function loseRecords(): void {
   localError.value = null
   if (!lostLender.value.trim()) { localError.value = 'Give the lender ID'; return }
   emit('submit', loseRecordsPayload({ lender: lostLender.value.trim() }))
+}
+
+const isId = (text: string) => /^\d+$/.test(text.trim()) && Number.isSafeInteger(Number(text.trim()))
+function loseCourtRecords(): void {
+  localError.value = null
+  if (!isId(lostCourt.value)) { localError.value = 'Give the court organization ID'; return }
+  emit('submit', loseCourtRecordsPayload({ court: Number(lostCourt.value.trim()) }))
+}
+function destroyLocation(): void {
+  localError.value = null
+  if (!isId(destroyed.value)) { localError.value = 'Give the location ID'; return }
+  emit('submit', destroyLocationPayload({ location: Number(destroyed.value.trim()) }))
 }
 
 function stance(name: CollectorStanceName): void {
@@ -263,6 +277,26 @@ function submitContract(): void {
       </p>
       <label>Lender ID <input v-model="lostLender" type="text" :disabled="!canControl"></label>
       <button :disabled="!canControl || lostLender.trim().length === 0" @click="loseRecords()">Queue the loss</button>
+    </fieldset>
+
+    <fieldset>
+      <legend>Court loses its records</legend>
+      <p class="host__hint">
+        A sentence still waiting, or a trial under way, stands only while the court's records exist or somebody
+        living there, or the creditor, still knows of it. Otherwise it lapses.
+      </p>
+      <label>Court (organization ID) <input v-model="lostCourt" type="text" inputmode="numeric" :disabled="!canControl"></label>
+      <button :disabled="!canControl || !isId(lostCourt)" @click="loseCourtRecords()">Queue the court's loss</button>
+    </fieldset>
+
+    <fieldset>
+      <legend>Destroy a place</legend>
+      <p class="host__hint">
+        Everybody there dies; people on the road are spared. A court or lender whose members all lived there loses
+        its records with them. This cannot be undone in the run.
+      </p>
+      <label>Location ID <input v-model="destroyed" type="text" inputmode="numeric" :disabled="!canControl"></label>
+      <button :disabled="!canControl || !isId(destroyed)" @click="destroyLocation()">Queue the destruction</button>
     </fieldset>
 
     <fieldset>

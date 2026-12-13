@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   LAB_KINDS, contractPayload, injectPayload, isLabKind, isConfigurationCommandKind, justicePayload,
   parseContractInput, parseJusticeInput, parseRouteObservation, resolveHostCommands, routePayload,
-  collectorStancePayload, fleeServitudePayload, leaveServitudePayload, loseRecordsPayload, robPayload,
+  collectorStancePayload, destroyLocationPayload, fleeServitudePayload, leaveServitudePayload, loseCourtRecordsPayload,
+  loseRecordsPayload, robPayload,
   startTravelPayload, statusPayload, summarizeHostPayload, validateHostPayload,
 } from './hostCommands'
 import { LiveClient } from './liveClient'
@@ -402,6 +403,20 @@ describe('outside-hand commands of the lending worlds', () => {
     expect(() => validateHostPayload({ kind: 'lose_records', lender: ' ' })).toThrow()
     expect(() => validateHostPayload({ kind: 'lose_records', lender: 4 })).toThrow()
     expect(summarizeHostPayload(lose)).toBe('lender market-loans loses its credit records')
+  })
+
+  it('builds, checks and summarizes a court losing its records and a place destroyed', () => {
+    const court = loseCourtRecordsPayload({ court: 3 })
+    expect(court).toEqual({ kind: 'lose_court_records', court: 3 })
+    expect(() => validateHostPayload(court)).not.toThrow()
+    expect(() => validateHostPayload({ kind: 'lose_court_records', court: -1 })).toThrow()
+    expect(() => validateHostPayload({ kind: 'lose_court_records', court: 'x' })).toThrow()
+    expect(summarizeHostPayload(court)).toBe('court 3 loses its records')
+    const place = destroyLocationPayload({ location: 2 })
+    expect(place).toEqual({ kind: 'destroy_location', location: 2 })
+    expect(() => validateHostPayload(place)).not.toThrow()
+    expect(() => validateHostPayload({ kind: 'destroy_location', location: 1.5 })).toThrow()
+    expect(summarizeHostPayload(place)).toBe('location 2 is destroyed')
   })
 
   it('builds, checks and summarizes a person leaving voluntary servitude', () => {

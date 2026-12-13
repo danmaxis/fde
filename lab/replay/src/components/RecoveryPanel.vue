@@ -10,7 +10,7 @@
 import { computed } from 'vue'
 
 import { formatQuantity } from '../model/quantity'
-import { readRecovery, type CustodyView, type DebtView, type HeldView, type OffenceView, type Party } from '../model/recovery'
+import { readRecovery, type AtLargeView, type CustodyView, type DebtView, type HeldView, type LostShipmentView, type OffenceView, type Party } from '../model/recovery'
 
 const props = withDefaults(defineProps<{
   /** Serialized World (replay frame or live snapshot); may be unreadable. */
@@ -25,6 +25,29 @@ const amount = (scaled: number) => formatQuantity(scaled, props.quantityScale)
 const who = (party: Party | null) => party === null ? 'Unknown' : `${party.kind === 'person' ? 'Person' : 'Organization'} ${party.id}`
 const ACTS: Record<OffenceView['act'], string> = { taking: 'Taking', injury: 'Injury', bondage: 'Bondage', killing: 'Killing', hostage: 'Hostage taken' }
 
+const COURT_ACTS: Record<string, string> = {
+  opened: 'Case opened', hearing: 'Hearing', convicted: 'Found guilty', acquitted: 'Found innocent',
+  detained: 'Taken into custody', released: 'Released: term served', closed: 'Case closed',
+  unexecuted: 'Sentence stands: nobody will carry it out',
+  lapsed: 'Lapsed: the records are gone and nobody is left who knows of it',
+  resisted: 'Resisted being taken', misconduct: 'Misconduct in custody', escaped: 'Escaped from custody',
+  recaptured: 'Brought back to custody', walked_free: 'Walked free: nobody is left to hold them',
+}
+/** The recorded act in words; an act this view does not know is shown as recorded. */
+const courtAct = (act: string) => COURT_ACTS[act] ?? act
+function kind(debt: DebtView): string {
+  if (debt.cause === 'contract_penalty') return `${debt.kind} (penalty)`
+  if (debt.cause === 'contract_failure_penalty') return `${debt.kind} (penalty for failing the contract)`
+  return debt.kind
+}
+function atLargeLine(row: AtLargeView): string {
+  return row.from === 'custody'
+    ? `Person ${row.person} · escaped from custody at tick ${row.since} · case ${row.caseId}`
+    : `Person ${row.person} · fled servitude at tick ${row.since} · debt ${row.obligation}`
+}
+function lostLine(row: LostShipmentView): string {
+  return `Shipment ${row.shipment} · lost at tick ${row.tick} · route loses ${row.lossPpm / 10_000}% · draw ${row.draw}`
+}
 function terms(debt: DebtView): string {
   if (debt.ratePpm === null) return 'no interest'
   const percent = debt.ratePpm / 10_000
@@ -59,6 +82,7 @@ function custodyLine(row: CustodyView): string {
     case 'served': return `Paid from their work: ${paid}`
     case 'discharged': return `Term served, written off: ${paid}`
     case 'left': return `Paid the debt off and left: ${paid}`
+    case 'fled': return 'Fled the servitude'
     case 'recaptured': return `Fled and brought back after ${row.away ?? '?'} ticks away${until}`
     case 'freed': return row.order === null ? 'Freed' : `Freed by order ${row.order}`
   }
@@ -98,7 +122,7 @@ function detail(offence: OffenceView): string {
           </thead>
           <tbody>
             <tr v-for="debt in view.debts" :key="debt.id" :data-status="debt.status">
-              <td>{{ debt.id }}</td><td>{{ debt.kind }}</td><td>{{ who(debt.debtor) }}</td><td>{{ who(debt.creditor) }}</td>
+              <td>{{ debt.id }}</td><td>{{ kind(debt) }}</td><td>{{ who(debt.debtor) }}</td><td>{{ who(debt.creditor) }}</td>
               <td class="num">{{ amount(debt.principal) }}</td><td class="num">{{ amount(debt.owedPrincipal) }}</td>
               <td class="num">{{ amount(debt.owedInterest) }}</td><td>{{ terms(debt) }}</td><td class="num">{{ debt.dueAt }}</td>
               <td>{{ debt.status }}</td><td>{{ lateness(debt) }}</td><td>{{ servitude(debt) }}</td><td>{{ hostages(debt) }}</td>
@@ -174,6 +198,30 @@ function detail(offence: OffenceView): string {
           · refused by {{ row.refusedBy.map((id) => `Organization ${id}`).join(', ') }}
           · {{ row.executor === null ? 'nobody else appointed: the order stands unexecuted' : `carried out by Organization ${row.executor}` }}
         </li>
+      </ul>
+    </template>
+
+    <template v-if="view.cases.length > 0">
+      <h3>Court cases, as recorded</h3>
+      <ul>
+        <li v-for="(row, index) in view.cases" :key="index">
+          Tick {{ row.tick }} · case {{ row.caseId }} · Person {{ row.person }}<span v-if="row.obligation !== null"> · debt {{ row.obligation }}</span>
+          · {{ courtAct(row.act) }}
+        </li>
+      </ul>
+    </template>
+
+    <template v-if="view.atLarge.length > 0">
+      <h3>At large</h3>
+      <ul>
+        <li v-for="(row, index) in view.atLarge" :key="index">{{ atLargeLine(row) }}</li>
+      </ul>
+    </template>
+
+    <template v-if="view.lostShipments.length > 0">
+      <h3>Shipments lost on the way</h3>
+      <ul>
+        <li v-for="row in view.lostShipments" :key="row.shipment">{{ lostLine(row) }}</li>
       </ul>
     </template>
 

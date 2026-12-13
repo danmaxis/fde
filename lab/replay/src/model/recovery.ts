@@ -27,6 +27,8 @@ export interface DebtView {
   readonly lateTicks: number | null
   readonly ratePpm: number | null
   readonly compound: boolean
+  /** Why the debt exists, as recorded; null when the record does not say. */
+  readonly cause: string | null
   /** The servitude the debt is worked off under; null when there is none. */
   readonly servitude: ServitudeView | null
   /** Relatives of the debtor on record as held over this debt. */
@@ -46,6 +48,8 @@ export interface ServitudeView {
   readonly servant: number | null
   /** No terms: the debt keeps growing and no term ends it. */
   readonly unending: boolean
+  /** The tick the servant fled at, while they are away; null otherwise. */
+  readonly fledAt: number | null
 }
 
 export type OffenceAct = 'taking' | 'injury' | 'bondage' | 'killing' | 'hostage'
@@ -107,7 +111,34 @@ export interface HeldView {
   readonly employer: number | null
 }
 
-export type CustodyWhat = 'abducted' | 'offered' | 'pressed' | 'sentenced' | 'indentured' | 'served' | 'discharged' | 'left' | 'recaptured' | 'freed'
+export type CustodyWhat = 'abducted' | 'offered' | 'pressed' | 'sentenced' | 'indentured' | 'served' | 'discharged' | 'left' | 'fled' | 'recaptured' | 'freed'
+/** One recorded act of a court in a case, as the event states it. */
+export interface CaseActView {
+  readonly eventId: number | null
+  readonly tick: number
+  readonly caseId: string
+  /** The act as recorded: opened, convicted, unexecuted, lapsed, resisted, escaped, ... */
+  readonly act: string
+  /** The person tried. */
+  readonly person: number
+  readonly obligation: number | null
+}
+/** Somebody who fled a servitude or escaped custody and has not been brought back. */
+export interface AtLargeView {
+  readonly person: number
+  readonly since: number
+  readonly from: 'servitude' | 'custody'
+  readonly caseId: string | null
+  readonly obligation: number | null
+}
+/** A shipment a declared route lost, with the draw that decided it. */
+export interface LostShipmentView {
+  readonly eventId: number | null
+  readonly tick: number
+  readonly shipment: number
+  readonly lossPpm: number
+  readonly draw: number
+}
 /** An order its executor would not carry out, as the event states it. */
 export interface RefusedView {
   readonly eventId: number | null
@@ -156,6 +187,12 @@ export interface RecoveryView {
   readonly custody: readonly CustodyView[]
   /** Orders an executor refused, in order. */
   readonly refused: readonly RefusedView[]
+  /** What courts did in their cases, in order. */
+  readonly cases: readonly CaseActView[]
+  /** Who is away from a servitude or a custody now. */
+  readonly atLarge: readonly AtLargeView[]
+  /** Shipments lost on a declared route, in order. */
+  readonly lostShipments: readonly LostShipmentView[]
   /** World rows that could not be read. */
   readonly skipped: number
 }
@@ -174,7 +211,7 @@ function party(value: unknown): Party | null {
 }
 
 const CLOSED = new Set(['settled', 'written_off'])
-const CUSTODY: readonly CustodyWhat[] = ['abducted', 'indentured', 'offered', 'pressed', 'sentenced', 'served', 'discharged', 'left', 'recaptured']
+const CUSTODY: readonly CustodyWhat[] = ['abducted', 'indentured', 'offered', 'pressed', 'sentenced', 'served', 'discharged', 'left', 'fled', 'recaptured']
 
 /** `null` for no servitude; `undefined` when the record cannot be read. */
 function servitude(value: unknown): ServitudeView | null | undefined {
@@ -184,7 +221,7 @@ function servitude(value: unknown): ServitudeView | null | undefined {
   const since = count(row?.since)
   const until = count(row?.until)
   if (row === null || typeof row.forced !== 'boolean' || employer === null || since === null || until === null) return undefined
-  return { forced: row.forced, employer, since, until, order: count(row.order), servant: count(row.servant), unending: row.unending === true }
+  return { forced: row.forced, employer, since, until, order: count(row.order), servant: count(row.servant), unending: row.unending === true, fledAt: count(row.fled_at) }
 }
 
 function debt(value: unknown, tick: number | null): DebtView | null {
@@ -210,6 +247,7 @@ function debt(value: unknown, tick: number | null): DebtView | null {
     lateTicks: closed || tick === null ? null : Math.max(0, tick - dueAt),
     ratePpm: count(record(terms.interest)?.rate_ppm),
     compound: record(terms.arrears)?.compound === true,
+    cause: typeof terms.cause === 'string' ? terms.cause : null,
     servitude: served,
     hostages: list(row.hostages).flatMap((value) => {
       const held = record(value)
@@ -302,12 +340,31 @@ export function readRecovery(world: unknown, events: readonly unknown[] | null |
   }
   const custody: CustodyView[] = []
   const refused: RefusedView[] = []
+  const cases: CaseActView[] = []
+  const lostShipments: LostShipmentView[] = []
   for (const value of Array.isArray(events) ? events : []) {
     const event = record(value)
     const inputs = record(event?.inputs)
     const at = count(event?.tick)
     if (event === null || inputs === null || at === null) continue
     const eventId = count(event.id)
+    if (event.kind === 'contract_shipment_lost') {
+      const shipment = count(inputs.shipment)
+      const lossPpm = count(inputs.loss_ppm)
+      const draw = count(inputs.draw)
+      if (shipment === null || lossPpm === null || draw === null) skipped += 1
+      else lostShipments.push({ eventId, tick: at, shipment, lossPpm, draw })
+      continue
+    }
+    const courts = event.kind === 'regime_recovery' ? ['prosecuted', 'flight'] : event.kind === 'regime_offences' ? ['prosecuted'] : []
+    for (const name of courts) {
+      for (const entry of list(inputs[name])) {
+        const row = record(entry)
+        const person = count(row?.debtor) ?? count(row?.offender)
+        if (row === null || person === null || typeof row.case !== 'string' || typeof row.act !== 'string') { skipped += 1; continue }
+        cases.push({ eventId, tick: count(row.tick) ?? at, caseId: row.case, act: row.act, person, obligation: count(row.obligation) })
+      }
+    }
     const names: readonly CustodyWhat[] = event.kind === 'regime_recovery' ? CUSTODY : event.kind === 'regime_offences' ? ['freed'] : []
     for (const what of names) {
       for (const entry of list(inputs[what])) {
@@ -353,5 +410,19 @@ export function readRecovery(world: unknown, events: readonly unknown[] | null |
       noSuccessor: withheld.no_successor === true,
     })
   }
-  return { recorded: journal !== null, tick, debts, offences, robberies, collector, strain, held, custody, refused, skipped }
+  // Out of a custody and not brought back since, then away from a servitude.
+  const out = new Map<string, CaseActView | null>()
+  for (const row of cases) {
+    if (row.act === 'escaped') out.set(row.caseId, row)
+    else if (['recaptured', 'released', 'walked_free', 'closed', 'lapsed'].includes(row.act)) out.set(row.caseId, null)
+  }
+  const atLarge: AtLargeView[] = []
+  for (const row of out.values())
+    if (row !== null) atLarge.push({ person: row.person, since: row.tick, from: 'custody', caseId: row.caseId, obligation: row.obligation })
+  for (const row of debts) {
+    if (CLOSED.has(row.status) || row.servitude === null || row.servitude.fledAt === null) continue
+    const person = row.servitude.servant ?? (row.debtor.kind === 'person' ? row.debtor.id : null)
+    if (person !== null) atLarge.push({ person, since: row.servitude.fledAt, from: 'servitude', caseId: null, obligation: row.id })
+  }
+  return { recorded: journal !== null, tick, debts, offences, robberies, collector, strain, held, custody, refused, cases, atLarge, lostShipments, skipped }
 }

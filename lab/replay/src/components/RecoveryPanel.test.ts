@@ -102,4 +102,40 @@ describe('RecoveryPanel', () => {
     const html = await render({ world: { tick: 3, obligation_journal: { obligations: [{ id: 'x' }], offences: [] } }, events: [] })
     expect(html).toContain('1 row could not be read')
   })
+  it('shows court cases, who is at large, penalties and lost shipments', async () => {
+    const html = await render({
+      world: { tick: 50, obligation_journal: { offences: [], obligations: [
+        { id: 1, terms: { kind: 'supply', debtor: 2, creditor: 1, resource: 1, principal: 2000, due_at: 33, cause: 'contract_penalty' },
+          debtor_owner: organization(2), creditor_owner: organization(1), created_at: 30, status: 'open',
+          principal_outstanding: 2000, interest_outstanding: 0 },
+        { id: 2, terms: { kind: 'loan', debtor: 6, creditor: 2, resource: 1, principal: 12000, due_at: 12 },
+          debtor_owner: person(8), creditor_owner: organization(2), created_at: 4, status: 'open',
+          principal_outstanding: 12000, interest_outstanding: 0,
+          servitude: { forced: true, employer: 2, since: 20, until: 44, order: 3, fled_at: 30 } },
+      ] } },
+      events: [
+        { id: 3, tick: 20, kind: 'regime_recovery', inputs: {
+          fled: [{ obligation: 2, debtor: 8, tick: 30 }],
+          prosecuted: [
+            { obligation: 4, debtor: 6, case: 'debt:4', act: 'unexecuted', tick: 20 },
+            { obligation: 4, debtor: 6, case: 'debt:4', act: 'lapsed', tick: 24 },
+            { obligation: 5, debtor: 7, case: 'debt:5', act: 'resisted', tick: 20 },
+            { obligation: 5, debtor: 7, case: 'debt:5', act: 'misconduct', tick: 24 },
+            { obligation: 5, debtor: 7, case: 'debt:5', act: 'escaped', tick: 28 },
+            { obligation: 6, debtor: 9, case: 'debt:6', act: 'recaptured', tick: 28 },
+            { obligation: 6, debtor: 9, case: 'debt:6', act: 'walked_free', tick: 32 },
+          ] } },
+        { id: 6, tick: 12, kind: 'contract_shipment_lost', inputs: { shipment: 3, loss_ppm: 250000, draw: 1234 } },
+      ],
+    })
+    for (const text of [
+      'supply (penalty)', 'Court cases, as recorded', 'debt:4', 'Sentence stands: nobody will carry it out',
+      'Lapsed: the records are gone and nobody is left who knows of it', 'Resisted being taken',
+      'Misconduct in custody', 'Escaped from custody', 'Brought back to custody',
+      'Walked free: nobody is left to hold them', 'Fled the servitude',
+      'At large', 'Person 7 · escaped from custody at tick 28 · case debt:5',
+      'Person 8 · fled servitude at tick 30 · debt 2',
+      'Shipments lost on the way', 'Shipment 3 · lost at tick 12 · route loses 25% · draw 1234',
+    ]) expect(html).toContain(text)
+  })
 })
