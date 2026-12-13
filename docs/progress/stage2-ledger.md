@@ -3550,3 +3550,122 @@ and `crates/fde-server`. Not yet reviewed or merged.
   event only in the raw event list; shipments outside contracts follow the same
   rule only if they pass through the scheduled arrival phase.
 - **Verification:** `bash scripts/verify.sh` exit 0, 3054 passed, 0 failed, 18 ignored.
+
+## Arrears A8f — penalties a contract declares (2026-12-12)
+
+- **Asked:** "contracts detailed enough should allow some penalties on faulty doings
+  or not fulfullings".
+- **Built, core:** `LateTerms.penalties` (`Penalties { shortage, deferral,
+  lost_shipment, failure }`, sums in the contract's pay, none negative, not written
+  while absent). When the contract ends, each recorded shortfall with one side at
+  fault makes, beside the debt for the goods or pay, a penalty debt of that side to
+  the other: the sum for the reason the periods were missed, times the periods
+  (cause `contract_penalty`). A contract that failed with a shortage of one side as
+  its last recorded shortfall makes one more debt of `failure` (cause
+  `contract_failure_penalty`). Penalty debts are born with the contract's late
+  terms, are checked on load like the other contract debts, and paying one brings
+  nothing back.
+- **Test first, observed failing:** core 1 (first the missing type, then, with the
+  type added, only the goods owed).
+- **Corrected in my own new test:** it built a negative sum with a helper that
+  cannot make one; it now tries the negative sum through the wire form.
+- **Changed in existing tests, for compilation only:** `penalties: None` on 3
+  `LateTerms` literals.
+- **Decisions of mine, not confirmed:** penalties fall due when the contract ends,
+  with the missed-period debts, not at the moment of the fault, so a contract that
+  catches up in time owes none. Periods both sides missed carry no penalty. The
+  failure penalty needs the last shortfall on record to be one side's shortage.
+  Penalties are in the contract's pay, whichever side owes them.
+- **Known gaps:** no shipped scenario declares penalties; nothing in a running
+  world pays supply debts yet (as before); the replay shows them only as debts
+  with their cause; no penalty for goods of the wrong kind or quality, which the
+  world does not record.
+- **Verification:** `cargo test -p fde-core` all passed before the full run recorded under A16.
+
+## Arrears A15c — a faction's disregard is its own and names for whom (2026-12-12)
+
+- **Asked:** "stance: whatever is more diverse and close to real world dealings".
+- **Choice of mine, not confirmed:** `RegimeConfig.disregard` is now a list of
+  `Disregard { faction, of }`: each faction declares for whom it has no regard.
+  `of` uses the relations an executor's refusals already use (own faction, former
+  member, robber, ally, enemy, a named faction, a named person, unaffiliated), read
+  from the faction's own record; empty means everybody. The declaration stays in
+  the versioned regime table rather than on the organization record in core, so a
+  change of stance is a recorded revision.
+- **Built, regime:** a court holds for life only the debtors its faction disregards.
+  A profile may now declare a term beside custody for life, for everybody else;
+  that is refused where the faction disregards everybody (the term could never
+  apply). At most 16 relations per faction.
+- **Test first, observed failing:** regime 1 (refused as invalid configuration).
+- **Changed in an existing test, deliberately:** the custody-for-life test declares
+  the stance in the new form and reads it back as `[{"faction": …}]`; its other
+  assertions are unchanged.
+- **Contract change:** the saved form of `disregard` changed from a list of ids to
+  a list of objects. It was added on 2026-12-08 and no shipped scenario declares
+  it.
+- **Known gaps:** only custody for life reads the stance; no shipped scenario
+  declares it; the replay does not show it.
+
+## Arrears A16 — a waiting sentence dies with its records and witnesses (2026-12-12)
+
+- **Asked:** "waiting sentence, if the process still exists somewhere, in a document
+  or persons still remember it, it is valid. But if a whole city is vanished where
+  the judge is located, and the records are gone, the sentence disappears too".
+- **Built, runtime:** host command `lose_court_records { court }` (a court of the
+  table: the issuer of a lawful profile or the offences court), saved state
+  `court_records_lost` (court, tick), part of the state hash; admitted by the
+  server.
+- **Built, regime:** a guilty finding passed at or before the loss and not yet
+  ordered into custody lapses (act `lapsed`, the case is closed, nobody is held,
+  no later executor carries it out) unless the process exists somewhere else: the
+  lender's books or a living keeper of them still show the debt; or, for a taking
+  by force, the victim lives or has a living member; or a living member of the
+  court was a member when the finding was made.
+- **Test first, observed failing:** regime 1 (no sentence lapsed), server 1 (the
+  command refused as unsupported).
+- **Corrected in my own new test:** it required the kept cases to stay open, though
+  a sentence carried out is closed when its term ends.
+- **Decisions of mine, not confirmed:** there is no single command that destroys a
+  city; a host sends the loss of the court's records, the loss of the lender's
+  records and the deaths. The debtor's own memory does not keep the sentence
+  alive. Only sentences that wait are affected: a trial under way goes on, and
+  somebody already held stays held. The debt itself is untouched.
+- **Found, not changed:** the state hash does not cover `collectors` or
+  `lost_records` (both older). The events that set them are hashed, so two runs
+  still differ, but the fields themselves are not in the digest.
+- **Known gaps:** the replay has no control for the command and does not show
+  `lapsed`; death and exile have no waiting sentence to lapse. The offences court
+  always has an executor, so none of its sentences wait and the victim rule there
+  is not exercised by a test.
+
+## Arrears A17 — resistance, misconduct and escape in custody (2026-12-12)
+
+- **Asked:** "About flight, enprisonment should be expanded to have such behaviours
+  such as flight, resistance or bad behaviours".
+- **Built, regime:** `RecoveryProfile.conduct` (`Conduct { resistance, misconduct,
+  escape }`, lawful tables only), each with `who`: a trait of the convict and
+  bounds. Resistance: the order is issued, act `resisted`; the executor takes them
+  `delay_ticks` later and the custody is `added_ticks` longer. Misconduct: one
+  incident each `every_ticks` held (act `misconduct`), `at_most` per custody, each
+  `added_ticks` longer. Escape: out once held `after_ticks` (act `escaped`),
+  `at_most` times, after which they serve; where `recaptured_after` is declared
+  the executor brings them back that long after (act `recaptured`) under a new
+  order that adds the time away and `added_ticks`; without it they stay at large
+  and the case stays open. Saved state `custody` (per open case), part of the
+  state hash.
+- **Test first, observed failing:** regime 1 (first the missing types, then, with
+  the types added, nobody resisted).
+- **Changed in existing tests, for compilation only:** `conduct: None` on one
+  profile literal.
+- **Changed for every custody:** the custody order of a conviction is now found
+  among orders issued at the conviction tick or later (was: strictly later, or
+  with the exact expected expiry), so that a longer order for a resister is found.
+- **Decisions of mine, not confirmed:** the table names which trait and bounds
+  decide each behaviour. An escape is not tried as a new offence; it lengthens the
+  custody by a declared amount. Core records an escape as the person no longer
+  being held; that it was an escape is the regime's record. Good behaviour does
+  not shorten a term.
+- **Known gaps:** the offences court (takings by force) passes no conduct, so its
+  convicts behave as before; servitude keeps its own flight rule; the replay shows
+  none of the new acts; no shipped scenario declares any.
+- **Verification (A8f, A15c, A16, A17 together):** `bash scripts/verify.sh` exit 0, 3060 passed, 0 failed, 18 ignored.

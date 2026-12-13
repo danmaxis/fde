@@ -464,6 +464,36 @@ kinds and other test weak spots, then A8, then A10, then the smaller items.
   (Recommended)" — the case is opened and decided; the sentence is recorded as
   unexecuted and carried out if an executor later accepts.
 
+### Decisions of 2026-12-12 (user, verbatim) on what the 2026-12-08 slices left open
+
+- **Behaviour in custody:** "About flight, enprisonment should be expanded to have
+  such behaviours such as flight, resistance or bad behaviours". Built as three
+  behaviours a table declares for the people its court holds, each decided by the
+  prisoner's own recorded trait: resisting being taken (taken later, held longer),
+  misconduct inside (each incident lengthens the custody, up to a declared count),
+  and escape (out after a declared wait, the time away does not count, each escape
+  lengthens the custody, a declared number of attempts, brought back only where the
+  table has somebody go after them).
+- **Contract penalties:** "contracts detailed enough should allow some penalties on
+  faulty doings or not fulfullings". Built as penalties a contract declares in its
+  late terms, in its pay: per period missed for a shortage, per period put off, per
+  period lost on the way, and once for the side whose shortage failed the contract.
+- **A sentence that waits:** "waiting sentence, if the process still exists
+  somewhere, in a document or persons still remember it, it is valid. But if a whole
+  city is vanished where the judge is located, and the records are gone, the
+  sentence disappears too". Built: a host command makes a court lose its records. A
+  sentence passed before that and not yet carried out stays valid while the
+  creditor's books (or a living keeper of them) show the debt, or a living member
+  of the court was there; with none of these it lapses.
+- **Where a faction's stance lives:** "stance: whatever is more diverse and close to
+  real world dealings". My choice: each faction declares its own disregard and for
+  whom (everybody, or kinds of people read from its own record of members, friends
+  and enemies, or named factions and persons). Its court holds those people for
+  life and anybody else for a term. The declaration stays in the versioned regime
+  table, so a faction changing its stance is a recorded revision.
+- **Reviving the exchange:** the user asked for a plain explanation; nothing to
+  build.
+
 ### A10 — lost credit records (user idea, 2026-12-05)
 
 A creditor's records can be destroyed ("burn books or datacenter explosion"). After
