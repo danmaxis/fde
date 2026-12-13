@@ -13,10 +13,10 @@ use fde_core::{
 };
 use fde_runtime::{
     CausalEvent, CollectorStance, Command, CommandPayload, Conduct, Discipline, Disregard,
-    Employer, Escape, Flight, HostageTerms, HostageWork, HostageWorkBy, Indenture, LaboratoryKind,
-    LaboratoryOptions, LeaderGate, LeaderTrait, Lender, Measure, Misconduct, OffenceRule,
-    OrderKind, OverLimit, Pursuit, RecoveryKind, RecoveryProfile, RecoveryStep, Refusal,
-    RegimeConfig, Relation, RelationTerms, Resistance, Restitution, Runtime, RuntimeError,
+    Employer, Escape, Flight, GoodConduct, HostageTerms, HostageWork, HostageWorkBy, Indenture,
+    LaboratoryKind, LaboratoryOptions, LeaderGate, LeaderTrait, Lender, Measure, Misconduct,
+    OffenceRule, OrderKind, OverLimit, Pursuit, RecoveryKind, RecoveryProfile, RecoveryStep,
+    Refusal, RegimeConfig, Relation, RelationTerms, Resistance, Restitution, Runtime, RuntimeError,
     Scenario, Strain, Vacancies, WorkBound,
 };
 use fde_types::{OrganizationId, PersonId, Quantity, ResourceId, Tick};
@@ -1530,6 +1530,7 @@ fn the_collector_is_prosecuted_for_a_taking_and_takes_nothing_from_custody() {
         jurisdiction: civil.jurisdiction.clone(),
         term_ticks: 12,
         restitution: None,
+        conduct: None,
     };
     let unpunished = run_shark(&f, None, 44);
     let runtime = run_shark(&f, Some(rule.clone()), 44);
@@ -2202,6 +2203,7 @@ fn a_robber_of_the_lender_is_on_the_record_and_prosecuted() {
         jurisdiction: civil.jurisdiction.clone(),
         term_ticks: 12,
         restitution: None,
+        conduct: None,
     };
     let go = |offences: Option<OffenceRule>| -> Runtime {
         let probe = run_with(&f, vec![lender(&f, 1_000_000, 0)], vec![], 0).unwrap();
@@ -2360,6 +2362,7 @@ fn a_bank_recovers_through_the_court_and_a_loan_shark_by_force() {
             jurisdiction: court.jurisdiction.clone(),
             term_ticks: 6,
             restitution: None,
+            conduct: None,
         });
         let mut scenario = f.scenario.clone();
         scenario.config.regime = Some(regime);
@@ -2527,6 +2530,7 @@ fn a_convicted_robber_returns_the_loot_where_the_rule_orders_restitution() {
             jurisdiction: civil.jurisdiction.clone(),
             term_ticks: 12,
             restitution,
+            conduct: None,
         });
         let mut scenario = f.scenario.clone();
         scenario.config.regime = Some(regime);
@@ -3419,6 +3423,7 @@ fn a_loan_shark_holds_a_relative_hostage_and_a_court_frees_them() {
         jurisdiction: "district".into(),
         term_ticks: 6,
         restitution: None,
+        conduct: None,
     };
     let tried = go(&profile, Some(rule), 60);
     let freed: Vec<_> = tried
@@ -4785,8 +4790,13 @@ fn a_waiting_sentence_dies_with_the_records_and_everybody_who_knew_of_it() {
 
     // Everything gone: the court's records, the lender's books, the judge.
     let (gone, waiting) = go(true, true, true);
+    // Every waiting sentence lapsed; anything else that lapsed was a trial
+    // still under way, which stops undecided.
     let lapsed = acts(&gone, "lapsed");
-    assert_eq!(lapsed, waiting);
+    assert!(waiting.iter().all(|case| lapsed.contains(case)));
+    for case in lapsed.iter().filter(|case| !waiting.contains(case)) {
+        assert_ne!(stage(&gone, case), CaseStage::Finalized, "{case}");
+    }
     let detained = acts(&gone, "detained");
     for case in &waiting {
         assert_eq!(stage(&gone, case), CaseStage::Finalized);
@@ -4820,6 +4830,265 @@ fn a_waiting_sentence_dies_with_the_records_and_everybody_who_knew_of_it() {
     runtime.enqueue(command).unwrap();
     runtime.step_n(2).unwrap();
     assert!(runtime.court_records_lost().is_empty());
+}
+
+/// One host command destroys a place: everybody there dies, and every court
+/// and lender seated there (all its members lived there) loses its records.
+/// People who are elsewhere or on the road are spared.
+#[test]
+fn destroying_a_location_kills_who_is_there_and_takes_the_records_seated_there() {
+    use fde_core::world::CurrentPosition;
+    use fde_types::LocationId;
+    let f = fixture();
+    let court = court_of(&f);
+    let mut refusing = prosecuting(&f, 6);
+    refusing.refusals = vec![Refusal {
+        executor: refusing.executor,
+        orders: vec![OrderKind::Custody],
+        against: vec![],
+    }];
+    let acts = |runtime: &Runtime, act: &str| -> Vec<String> {
+        listed(runtime, "prosecuted")
+            .into_iter()
+            .filter(|entry| entry["act"] == act)
+            .map(|entry| entry["case"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let home = |runtime: &Runtime, organization: OrganizationId| {
+        let world = runtime.world();
+        let person = world.institutions().organizations[&organization].members[0].person;
+        world.people()[&person].relations.residence.unwrap()
+    };
+    let alive = |runtime: &Runtime| -> Vec<PersonId> {
+        runtime
+            .world()
+            .people()
+            .values()
+            .filter(|person| person.life == LifeState::Alive)
+            .map(|person| person.id)
+            .collect()
+    };
+    let present = |runtime: &Runtime, location: LocationId| -> Vec<PersonId> {
+        alive(runtime)
+            .into_iter()
+            .filter(|person| {
+                runtime.world().current_position(*person)
+                    == Some(CurrentPosition::KnownAt(location))
+            })
+            .collect()
+    };
+    let destroy = |runtime: &mut Runtime, id: &str, location: LocationId| {
+        let payload = CommandPayload::DestroyLocation { location };
+        let command = Command::new(id, runtime, payload);
+        runtime.enqueue(command).unwrap();
+        runtime.step_n(1).unwrap();
+    };
+    let mut runtime = lending(&f, Some(refusing), 40);
+    let waiting = acts(&runtime, "unexecuted");
+    assert!(!waiting.is_empty(), "no sentence waits");
+    let AccountOwner::Organization(market) = runtime.world().economy().accounts[&f.market].owner
+    else {
+        panic!("the market account belongs to an organization")
+    };
+    let (seat, shop) = (home(&runtime, court), home(&runtime, market));
+    assert_ne!(seat, shop);
+
+    // The court's seat goes: who was there is dead, the archive is gone,
+    // the lender's books are whole and everybody elsewhere lives.
+    let (before, there) = (alive(&runtime), present(&runtime, seat));
+    assert!(!there.is_empty(), "nobody is at the court");
+    destroy(&mut runtime, "seat", seat);
+    assert_eq!(
+        runtime
+            .events()
+            .iter()
+            .filter(|e| e.kind == "command_applied")
+            .count(),
+        1
+    );
+    let after = alive(&runtime);
+    for person in &before {
+        assert_eq!(
+            after.contains(person),
+            !there.contains(person),
+            "{person:?}"
+        );
+    }
+    assert!(runtime.court_records_lost().contains_key(&court));
+    assert!(runtime.lost_records().is_empty());
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+    runtime.step_n(8).unwrap();
+    // The books still show the debts: no sentence is gone.
+    assert!(acts(&runtime, "lapsed").is_empty());
+
+    // The lender's seat goes too: now nothing is left of the processes.
+    let (before, there) = (alive(&runtime), present(&runtime, shop));
+    destroy(&mut runtime, "shop", shop);
+    let after = alive(&runtime);
+    for person in &before {
+        assert_eq!(
+            after.contains(person),
+            !there.contains(person),
+            "{person:?}"
+        );
+    }
+    assert!(runtime.lost_records().contains_key("market-loans"));
+    runtime.step_n(8).unwrap();
+    let lapsed = acts(&runtime, "lapsed");
+    for case in &waiting {
+        assert!(lapsed.contains(case), "{case} still waits");
+    }
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+
+    // A place with nobody in it and nothing seated there is refused.
+    let rejected = |runtime: &Runtime| {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "command_rejected")
+            .count()
+    };
+    assert_eq!(rejected(&runtime), 0);
+    destroy(&mut runtime, "nowhere", LocationId(9_999));
+    assert_eq!(rejected(&runtime), 1);
+}
+
+/// With the court's records gone and nobody left who knows of the process,
+/// a trial under way ends too, and somebody already held stays held only
+/// while their jailer has a living member.
+#[test]
+fn a_trial_lapses_and_a_prisoner_walks_free_when_nobody_is_left_who_knows() {
+    use fde_core::world::{LifeChange, StatusObservation};
+    let (f, police) = policed(&fixture());
+    let court = court_of(&f);
+    let members = |organization| -> Vec<PersonId> {
+        f.scenario.world.institutions().organizations[&organization]
+            .members
+            .iter()
+            .map(|row| row.person)
+            .collect()
+    };
+    let acts = |runtime: &Runtime, act: &str| -> Vec<String> {
+        listed(runtime, "prosecuted")
+            .into_iter()
+            .filter(|entry| entry["act"] == act)
+            .map(|entry| entry["case"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let detained_now = |runtime: &Runtime| {
+        runtime
+            .world()
+            .people()
+            .values()
+            .filter(|person| matches!(person.legal_status, LegalStatus::Detained { .. }))
+            .count()
+    };
+    // The archive and the books burn and the named people die.
+    let ruin = |runtime: &mut Runtime, dead: &[PersonId]| {
+        let payload = CommandPayload::LoseCourtRecords { court };
+        let command = Command::new("court-burns", runtime, payload);
+        runtime.enqueue(command).unwrap();
+        let payload = CommandPayload::LoseRecords {
+            lender: "market-loans".into(),
+        };
+        let command = Command::new("books-burn", runtime, payload);
+        runtime.enqueue(command).unwrap();
+        for person in dead {
+            let observation = StatusObservation {
+                input_id: format!("dead-{}", person.0),
+                subject: *person,
+                observed_at: Tick::new(runtime.world().tick().get() + 1),
+                change: LifeChange::Dead,
+                source: "host".into(),
+                proof: "confirmed".into(),
+            };
+            let id = format!("dead-{}", person.0);
+            let command = Command::new(&id, runtime, CommandPayload::Status { observation });
+            runtime.enqueue(command).unwrap();
+        }
+    };
+    let mut profile = prosecuting(&f, 60);
+    profile.executor = police;
+
+    // A trial under way: opened, not yet decided.
+    let mut runtime = lending(&f, Some(profile.clone()), 0);
+    while acts(&runtime, "opened").is_empty() {
+        assert!(runtime.world().tick().get() < 60, "no case was opened");
+        runtime.step_n(4).unwrap();
+    }
+    let open = acts(&runtime, "opened");
+    assert!(acts(&runtime, "convicted").is_empty());
+    let mut kept = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    ruin(&mut runtime, &members(court));
+    runtime.step_n(40).unwrap();
+    // Each stops where it stood, once: a court with nobody alive decides
+    // nothing, so the case is never closed and nobody is convicted.
+    let lapsed = acts(&runtime, "lapsed");
+    for case in &open {
+        assert_eq!(
+            lapsed.iter().filter(|other| *other == case).count(),
+            1,
+            "{case}"
+        );
+        assert_ne!(
+            runtime.world().justice().cases[case].stage,
+            CaseStage::Finalized
+        );
+        assert!(runtime.custody()[case].lapsed);
+    }
+    let lapsed_at = listed(&runtime, "prosecuted")
+        .iter()
+        .filter(|entry| entry["act"] == "lapsed")
+        .map(|entry| entry["tick"].as_u64().unwrap())
+        .max()
+        .unwrap();
+    // Nothing more is asked of the court for them.
+    assert!(!runtime.events().iter().any(|event| {
+        event.tick.get() > lapsed_at
+            && event.kind.starts_with("justice_")
+            && open
+                .iter()
+                .any(|case| event.inputs["schedule_id"] == case.as_str())
+    }));
+    assert!(acts(&runtime, "convicted").is_empty());
+    assert_eq!(detained_now(&runtime), 0);
+    // With the judge alive the same trials go on to a conviction.
+    ruin(&mut kept, &[]);
+    kept.step_n(40).unwrap();
+    assert!(acts(&kept, "lapsed").is_empty());
+    assert!(!acts(&kept, "convicted").is_empty());
+
+    // Somebody already held, for sixty ticks.
+    let mut runtime = lending(&f, Some(profile.clone()), 0);
+    while acts(&runtime, "detained").is_empty() {
+        assert!(runtime.world().tick().get() < 80, "nobody was held");
+        runtime.step_n(4).unwrap();
+    }
+    let held = acts(&runtime, "detained");
+    let mut jailed = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    // The court and the books are gone but the police live: still held.
+    ruin(&mut jailed, &members(court));
+    jailed.step_n(12).unwrap();
+    assert!(acts(&jailed, "walked_free").is_empty());
+    assert!(detained_now(&jailed) >= held.len());
+    // The police gone too: they walk free and the case is closed.
+    let mut everybody = members(court);
+    everybody.extend(members(police));
+    ruin(&mut runtime, &everybody);
+    runtime.step_n(12).unwrap();
+    let free = acts(&runtime, "walked_free");
+    for case in &held {
+        assert!(free.contains(case), "{case} is still held");
+        assert_eq!(
+            runtime.world().justice().cases[case].stage,
+            CaseStage::Finalized
+        );
+    }
+    assert!(acts(&runtime, "released").is_empty());
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
 }
 
 /// Flight from a servitude a court ordered. On a host's command the servant
@@ -5098,6 +5367,7 @@ fn prisoners_resist_misbehave_or_escape_by_their_own_character() {
         resistance: None,
         misconduct: None,
         escape: None,
+        good: None,
     };
     // Per case: the debtor, and the ticks of each act.
     type Cases = BTreeMap<String, (u64, BTreeMap<String, Vec<u64>>)>;
@@ -5224,6 +5494,7 @@ fn prisoners_resist_misbehave_or_escape_by_their_own_character() {
             added_ticks: 4,
             at_most: 1,
             recaptured_after,
+            tried: None,
         }),
         ..none
     };
@@ -5329,6 +5600,213 @@ fn prisoners_resist_misbehave_or_escape_by_their_own_character() {
             added_ticks: 4,
             at_most: 0,
             recaptured_after: None,
+            tried: None,
+        }),
+        ..none
+    });
+}
+
+/// More of custody, each as the table declares: an escape may be tried as
+/// its own offence, served after the first custody ends; good conduct lets
+/// a prisoner off a share of the term; and the court for takings by force
+/// declares the conduct of the people it holds too.
+#[test]
+fn an_escape_is_tried_good_conduct_shortens_a_term_and_offenders_behave_too() {
+    use std::collections::BTreeMap;
+    let f = fixture();
+    let mut raw = serde_json::to_value(&f.scenario.world).unwrap();
+    for (id, person) in raw["people"].as_object_mut().unwrap() {
+        let unruly = id.parse::<u64>().unwrap() % 2 == 0;
+        person["traits"]["discipline"] = json!(if unruly { -50 } else { 50 });
+    }
+    let mut f = f;
+    f.scenario.world = serde_json::from_value(raw).unwrap();
+    let gate = |at_least, at_most| LeaderGate {
+        leader_trait: LeaderTrait::Discipline,
+        at_least,
+        at_most,
+    };
+    let none = Conduct {
+        resistance: None,
+        misconduct: None,
+        escape: None,
+        good: None,
+    };
+    type Acts = BTreeMap<String, Vec<u64>>;
+    let run = |conduct: Conduct, ticks: u32| -> BTreeMap<String, (u64, Acts)> {
+        let mut profile = prosecuting(&f, 8);
+        profile.conduct = Some(conduct);
+        let runtime = lending(&f, Some(profile), ticks);
+        let mut cases = BTreeMap::<String, (u64, Acts)>::new();
+        for entry in listed(&runtime, "prosecuted") {
+            let case = cases
+                .entry(entry["case"].as_str().unwrap().into())
+                .or_insert((entry["debtor"].as_u64().unwrap(), BTreeMap::new()));
+            case.1
+                .entry(entry["act"].as_str().unwrap().into())
+                .or_default()
+                .push(entry["tick"].as_u64().unwrap());
+        }
+        let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+        assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+        cases
+    };
+    let at = |acts: &Acts, act: &str| -> Vec<u64> { acts.get(act).cloned().unwrap_or_default() };
+    let early = |acts: &Acts| {
+        at(acts, "convicted")
+            .first()
+            .is_some_and(|tick| *tick <= 40)
+    };
+
+    // Good conduct: the calm are let off half of the eight ticks.
+    let good = Conduct {
+        good: Some(GoodConduct {
+            who: gate(Some(1), None),
+            off_ppm: 500_000,
+        }),
+        ..none
+    };
+    let cases = run(good, 80);
+    let (mut calm, mut wild) = (0, 0);
+    for (case, (debtor, acts)) in &cases {
+        if !case.starts_with("debt:") || !early(acts) {
+            continue;
+        }
+        let (taken, out) = (at(acts, "detained")[0], at(acts, "released"));
+        assert_eq!(out.len(), 1, "{acts:?}");
+        if debtor % 2 == 0 {
+            wild += 1;
+            assert!((taken + 8..taken + 12).contains(&out[0]), "{acts:?}");
+        } else {
+            calm += 1;
+            assert!((taken + 4..taken + 8).contains(&out[0]), "{acts:?}");
+        }
+    }
+    assert!(calm > 0 && wild > 0, "{calm} calm, {wild} unruly");
+
+    // An escape tried: brought back, they serve what was left; the court
+    // tries the escape meanwhile and its eight ticks follow the first
+    // custody.
+    let tried = Conduct {
+        escape: Some(Escape {
+            who: gate(None, Some(-1)),
+            after_ticks: 4,
+            added_ticks: 0,
+            at_most: 1,
+            recaptured_after: Some(4),
+            tried: Some(8),
+        }),
+        ..none
+    };
+    let cases = run(tried, 140);
+    let mut trials = 0;
+    for (case, (debtor, acts)) in &cases {
+        if !case.starts_with("debt:") || !early(acts) {
+            continue;
+        }
+        let trial = cases.get(&format!("escape:{case}:1"));
+        if debtor % 2 != 0 {
+            assert!(
+                at(acts, "escaped").is_empty() && trial.is_none(),
+                "{acts:?}"
+            );
+            continue;
+        }
+        let (gone, back) = (at(acts, "escaped")[0], at(acts, "recaptured")[0]);
+        let taken = at(acts, "detained")[0];
+        let due = taken + 8 + (back - gone);
+        let out = at(acts, "released")[0];
+        assert!((due..due + 4).contains(&out), "{acts:?}");
+        let (offender, trial) = trial.expect("the escape was not tried");
+        assert_eq!(offender, debtor);
+        trials += 1;
+        assert!(at(trial, "opened")[0] >= back, "{trial:?}");
+        assert_eq!(at(trial, "convicted").len(), 1, "{trial:?}");
+        // Served after the first custody, for its own eight ticks.
+        let again = at(trial, "detained");
+        assert_eq!(again.len(), 1, "{trial:?}");
+        assert!(again[0] >= out, "{trial:?} {acts:?}");
+        let free = at(trial, "released");
+        assert_eq!(free.len(), 1, "{trial:?}");
+        assert!(
+            (again[0] + 8..again[0] + 12).contains(&free[0]),
+            "{trial:?}"
+        );
+        assert!(at(trial, "escaped").is_empty(), "{trial:?}");
+    }
+    assert!(trials > 0, "no escape was tried");
+
+    // The court for takings by force: the collector resists being taken.
+    let civil = civil(&f);
+    let rule = OffenceRule {
+        court: civil.issuer,
+        executor: civil.executor,
+        jurisdiction: civil.jurisdiction.clone(),
+        term_ticks: 12,
+        restitution: None,
+        conduct: Some(Conduct {
+            resistance: Some(Resistance {
+                who: gate(Some(-100), None),
+                delay_ticks: 4,
+                added_ticks: 0,
+            }),
+            ..none
+        }),
+    };
+    let runtime = run_shark(&f, Some(rule), 60);
+    let acts: Vec<(String, u64)> = runtime
+        .events()
+        .iter()
+        .filter(|event| event.kind == "regime_offences")
+        .flat_map(|event| {
+            event.inputs["prosecuted"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .filter(|act| act["case"] == format!("offence:{}", runtime.world().offences()[0].sequence))
+        .map(|act| {
+            (
+                act["act"].as_str().unwrap().into(),
+                act["tick"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    let tick_of = |name: &str| {
+        acts.iter()
+            .find(|(act, _)| act == name)
+            .map(|(_, tick)| *tick)
+    };
+    let convicted = tick_of("convicted").expect("convicted");
+    assert_eq!(tick_of("resisted"), Some(convicted));
+    assert!(
+        tick_of("detained").expect("detained") >= convicted + 4,
+        "{acts:?}"
+    );
+
+    // Good conduct needs a share to let off, and an escape that is tried a
+    // term.
+    let refuse = |conduct: Conduct| {
+        let mut profile = prosecuting(&f, 8);
+        profile.conduct = Some(conduct);
+        let mut lender = lender(&f, 1_000_000, 0);
+        lender.recovery = Some(profile.id.clone());
+        assert_eq!(
+            run_with(&f, vec![lender], vec![profile], 0).map(|_| ()),
+            Err(RuntimeError::InvalidConfig)
+        );
+    };
+    refuse(Conduct {
+        good: Some(GoodConduct {
+            who: gate(Some(1), None),
+            off_ppm: 0,
+        }),
+        ..none
+    });
+    refuse(Conduct {
+        escape: Some(Escape {
+            tried: Some(0),
+            ..tried.escape.unwrap()
         }),
         ..none
     });

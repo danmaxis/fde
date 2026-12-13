@@ -98,6 +98,10 @@ pub struct OffenceRule {
     /// the account robbed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restitution: Option<Restitution>,
+    /// How the people this court holds behave in custody, by their own
+    /// character.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conduct: Option<Conduct>,
 }
 
 /// Restitution after a robbery: each offences turn the executor returns what
@@ -119,6 +123,7 @@ impl OffenceRule {
             && self
                 .restitution
                 .is_none_or(|restitution| restitution.protected >= Quantity::ZERO)
+            && self.conduct.is_none_or(|conduct| conduct.is_valid())
     }
 }
 
@@ -211,6 +216,18 @@ pub struct Conduct {
     pub misconduct: Option<Misconduct>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub escape: Option<Escape>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub good: Option<GoodConduct>,
+}
+
+/// Good conduct: a convict within the bounds who has no incident and no
+/// escape in this custody is let off `off_ppm` of the term. Never of
+/// custody for life.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GoodConduct {
+    pub who: LeaderGate,
+    pub off_ppm: u32,
 }
 
 /// Resisting being taken: the executor gets them only `delay_ticks` after
@@ -248,6 +265,11 @@ pub struct Escape {
     pub at_most: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recaptured_after: Option<u64>,
+    /// The court tries each escape as its own offence once they are back:
+    /// found guilty, they are held this long after the first custody ends.
+    /// `None`: an escape only makes the custody `added_ticks` longer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tried: Option<u64>,
 }
 
 impl Conduct {
@@ -270,7 +292,12 @@ impl Conduct {
                 && rule
                     .recaptured_after
                     .is_none_or(|after| after <= MAX_REGIME_DUE_TICKS)
-        })
+                && rule
+                    .tried
+                    .is_none_or(|term| (1..=1_000_000).contains(&term))
+        }) && self
+            .good
+            .is_none_or(|rule| rule.who.is_valid() && (1..=1_000_000).contains(&rule.off_ppm))
     }
 }
 
@@ -291,6 +318,9 @@ pub struct CustodyRecord {
     pub incidents: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_incident: Option<Tick>,
+    /// The trial stopped undecided: nobody is left who knows of it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub lapsed: bool,
 }
 
 /// Per case id.
@@ -427,6 +457,8 @@ impl Flight {
 
 /// The allegation of every case the regime opens for a flight.
 const FLIGHT: &str = "flight_from_servitude";
+/// The allegation of every case the regime opens for an escape from custody.
+const ESCAPE: &str = "escape_from_custody";
 
 /// A kind of order an executor carries out against a person.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
@@ -4656,6 +4688,7 @@ fn try_flights(
             entry: json!({"obligation": id, "debtor": person, "fled": fled}),
             known: books_show(c, lender, id),
             conduct: profile.conduct,
+            consecutive: false,
         };
         pursue(c, tick, &charge, &|_| Ok(true), &mut done.flight, blocked)?;
     }
@@ -5087,6 +5120,7 @@ fn prosecute(
             entry: json!({"obligation": id, "debtor": person}),
             known: books_show(c, lender, id),
             conduct: profile.conduct,
+            consecutive: false,
         };
         // Guilty only of a debt still owed.
         let owing = |c: &Canonical| -> Result<bool, RuntimeError> {
@@ -5105,6 +5139,79 @@ fn prosecute(
             })
         };
         pursue(c, tick, &charge, &owing, acts, blocked)?;
+    }
+    // Escapes from the custody of these cases, where the table tries them:
+    // trials under way, then each escape somebody was brought back from.
+    let Some(term) = profile
+        .conduct
+        .and_then(|conduct| conduct.escape)
+        .and_then(|rule| rule.tried)
+    else {
+        return Ok(());
+    };
+    let debt_of = |case_id: &str| -> Option<u64> {
+        case_id.strip_prefix("debt:").and_then(|id| id.parse().ok())
+    };
+    let mut trials = BTreeMap::<String, (u64, PersonId)>::new();
+    for case in c.world.justice().cases.values() {
+        if case.allegation == ESCAPE
+            && case.jurisdiction == profile.jurisdiction
+            && case.stage != CaseStage::Finalized
+            && let Some(id) = case
+                .id
+                .strip_prefix("escape:")
+                .and_then(|rest| rest.rsplit_once(':'))
+                .and_then(|(first, _)| debt_of(first))
+            && loan_of(&c.world, id).is_some()
+        {
+            trials.insert(case.id.clone(), (id, case.subject));
+        }
+    }
+    for (case_id, record) in &c.custody {
+        let trial = format!("escape:{case_id}:{}", record.escapes);
+        if record.escapes > 0
+            && record.escaped_at.is_none()
+            && !record.returning
+            && !c.world.justice().cases.contains_key(&trial)
+            && let Some(id) = debt_of(case_id)
+            && let Some((_, wallet)) = loan_of(&c.world, id)
+            && let Some(AccountOwner::Person(person)) = c
+                .world
+                .economy()
+                .accounts
+                .get(&wallet)
+                .map(|account| account.owner)
+        {
+            trials.insert(trial, (id, person));
+        }
+    }
+    // Somebody tried for an escape does not escape that custody too.
+    let conduct = profile.conduct.map(|conduct| Conduct {
+        escape: None,
+        ..conduct
+    });
+    for (case_id, (id, person)) in trials {
+        if acts.len() >= MAX_REGIME_LOANS {
+            break;
+        }
+        let who = (ObligationId(id), person, tick);
+        let executor = appoint(&c.world, profile, OrderKind::Custody, who, refused);
+        let charge = Charge {
+            evidence: format!("custody:{case_id}"),
+            case_id,
+            person,
+            court,
+            executor,
+            jurisdiction: &profile.jurisdiction,
+            term,
+            allegation: ESCAPE,
+            origin: "custody_record",
+            entry: json!({"obligation": id, "debtor": person}),
+            known: books_show(c, lender, id),
+            conduct,
+            consecutive: true,
+        };
+        pursue(c, tick, &charge, &|_| Ok(true), acts, blocked)?;
     }
     Ok(())
 }
@@ -5201,7 +5308,8 @@ fn run_offences(c: &mut Canonical, tick: Tick, rule: &OffenceRule) -> Result<(),
             origin: "offence_record",
             entry: json!({"offence": sequence, "offender": person, "kind": prefix}),
             known: victim.is_some_and(|victim| can_tell(&c.world, victim)),
-            conduct: None,
+            conduct: rule.conduct,
+            consecutive: false,
         };
         pursue(c, tick, &charge, &|_| Ok(true), &mut acts, &mut blocked)?;
     }
@@ -5428,6 +5536,9 @@ struct Charge<'a> {
     known: bool,
     /// How the convict behaves in custody, where the table says.
     conduct: Option<Conduct>,
+    /// The custody of this case starts only once the person is no longer
+    /// held for something else.
+    consecutive: bool,
 }
 
 /// Whether a sentence of `court` passed at `since` and not yet carried out
@@ -5493,6 +5604,7 @@ fn pursue(
         entry,
         known,
         conduct,
+        consecutive,
     } = charge;
     let (person, court, term) = (*person, *court, *term);
     let mut note = |act: &str| {
@@ -5556,10 +5668,61 @@ fn pursue(
         let custody_order = custody.map(|order| order.id);
         let issued = custody.map_or(tick, |order| order.issued);
         let expiry = custody.and_then(|order| order.expiry).unwrap_or(due);
-        // Each incident inside made it longer.
-        let release_at = Tick::new(expiry.get().saturating_add(misbehaves.map_or(0, |rule| {
+        // Each incident inside made it longer; a clean custody of somebody
+        // of good conduct is shorter by the declared share of the term.
+        let longer = misbehaves.map_or(0, |rule| {
             rule.added_ticks.saturating_mul(u64::from(record.incidents))
-        })));
+        });
+        let off = conduct
+            .and_then(|conduct| conduct.good)
+            .filter(|rule| {
+                within(&rule.who)
+                    && term != u64::MAX
+                    && record.incidents == 0
+                    && record.escapes == 0
+            })
+            .map_or(0, |rule| {
+                u64::try_from(u128::from(term) * u128::from(rule.off_ppm) / 1_000_000)
+                    .unwrap_or(u64::MAX)
+            });
+        let release_at = Tick::new(
+            expiry
+                .get()
+                .saturating_add(longer)
+                .saturating_sub(off)
+                .max(since.get()),
+        );
+        // Whoever holds them, and whether anybody at all still knows why.
+        let jailer = custody.and_then(|order| order.executor);
+        let opened = case.as_ref().map_or(tick, |case| case.opened);
+        let trial_forgotten = sentence_forgotten(c, court, opened, *known);
+        let walks = detained
+            && custody_order.is_some()
+            && sentence_forgotten(c, court, since, *known)
+            && jailer.is_none_or(|jailer| !can_tell(&c.world, AccountOwner::Organization(jailer)));
+        // A trial nobody is left to know of stops where it stands. A court
+        // with nobody alive cannot decide it either way, so the case is
+        // never closed; the regime only stops working on it.
+        if record.lapsed {
+            break;
+        }
+        if trial_forgotten
+            && matches!(
+                stage,
+                Some(
+                    CaseStage::Observed
+                        | CaseStage::Reported
+                        | CaseStage::Investigating
+                        | CaseStage::Accused
+                        | CaseStage::Hearing
+                )
+            )
+        {
+            record.lapsed = true;
+            c.custody.insert(case_id.clone(), record);
+            note("lapsed");
+            break;
+        }
         let mut keep = None;
         let mut last = false;
         let (command, act) = match stage {
@@ -5575,6 +5738,10 @@ fn pursue(
                 (JusticeCommand::EnqueueCase { case }, Some("opened"))
             }
             Some(CaseStage::Observed) => (transition(CaseStage::Reported), None),
+            Some(CaseStage::Archived) => {
+                last = true;
+                (transition(CaseStage::Finalized), Some("closed"))
+            }
             Some(CaseStage::Reported) => (transition(CaseStage::Investigating), None),
             Some(CaseStage::Investigating)
                 if case.as_ref().is_some_and(|case| case.evidence.is_empty()) =>
@@ -5625,7 +5792,7 @@ fn pursue(
             }
             Some(CaseStage::Convicted)
                 if record.escaped_at.is_none()
-                    && tick >= release_at
+                    && (tick >= release_at || walks)
                     && (custody_order.is_some() || term == 0) =>
             {
                 if detained && custody_order.is_some() {
@@ -5633,7 +5800,7 @@ fn pursue(
                         *blocked += 1;
                         break;
                     }
-                    note("released");
+                    note(if walks { "walked_free" } else { "released" });
                 }
                 last = true;
                 (transition(CaseStage::Finalized), Some("closed"))
@@ -5730,6 +5897,8 @@ fn pursue(
                 }
                 // The records are gone and nobody is left who knew of it:
                 // the sentence is gone too.
+                // Held for something else: this custody follows it.
+                None if *consecutive && detained => break,
                 None if sentence_forgotten(c, court, since, *known) => {
                     last = true;
                     (transition(CaseStage::Finalized), Some("lapsed"))

@@ -67,13 +67,13 @@ pub use prices::{
 };
 pub use regime::{
     CollectorStance, CollectorState, Conduct, CustodyRecord, Discipline, Disregard, Employer,
-    Escape, Flight, HostageTerms, HostageWork, HostageWorkBy, Indenture, LeaderGate, LeaderTrait,
-    Lender, MAX_REGIME_DUE_TICKS, MAX_REGIME_EMPLOYERS, MAX_REGIME_LENDERS, MAX_REGIME_LOANS,
-    MAX_REGIME_MEASURES, MAX_REGIME_PERIOD, MAX_REGIME_POSITIONS, MAX_REGIME_RECOVERY_PROFILES,
-    MAX_REGIME_RECOVERY_STEPS, MAX_REGIME_REPAYMENTS, Measure, Memory, Misconduct, OffenceRule,
-    OrderKind, OverLimit, Pursuit, REGIME_VERSION, RecordLoss, RecoveryKind, RecoveryProfile,
-    RecoveryStep, Refusal, RegimeConfig, Relation, RelationTerms, Resistance, Restitution, Strain,
-    TaxRule, TaxSpending, Vacancies, WorkBound,
+    Escape, Flight, GoodConduct, HostageTerms, HostageWork, HostageWorkBy, Indenture, LeaderGate,
+    LeaderTrait, Lender, MAX_REGIME_DUE_TICKS, MAX_REGIME_EMPLOYERS, MAX_REGIME_LENDERS,
+    MAX_REGIME_LOANS, MAX_REGIME_MEASURES, MAX_REGIME_PERIOD, MAX_REGIME_POSITIONS,
+    MAX_REGIME_RECOVERY_PROFILES, MAX_REGIME_RECOVERY_STEPS, MAX_REGIME_REPAYMENTS, Measure,
+    Memory, Misconduct, OffenceRule, OrderKind, OverLimit, Pursuit, REGIME_VERSION, RecordLoss,
+    RecoveryKind, RecoveryProfile, RecoveryStep, Refusal, RegimeConfig, Relation, RelationTerms,
+    Resistance, Restitution, Strain, TaxRule, TaxSpending, Vacancies, WorkBound,
 };
 pub use scenario::{LaboratoryKind, LaboratoryOptions, LaboratorySpace, Scenario};
 pub use travel::{MAX_DESTINATION_COOLDOWN, TRAVEL_POLICY_VERSION, TravelPolicy, TravelWallet};
@@ -532,6 +532,13 @@ pub enum CommandPayload {
     /// in the living members of the court; with neither it is gone too.
     LoseCourtRecords {
         court: fde_types::OrganizationId,
+    },
+    /// The place `location` is destroyed. Everybody known to be there dies,
+    /// and so does anybody of unknown whereabouts who lives there; people
+    /// elsewhere or on the road are spared. Every court and lender of the
+    /// regime table whose members all lived there loses its records.
+    DestroyLocation {
+        location: fde_types::LocationId,
     },
     /// `person` leaves the servitude they entered on their own for the debt
     /// `obligation`. The debt grows again from here. Nobody leaves a
@@ -2617,6 +2624,11 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
     let mut collector = None;
     let mut records = None;
     let mut court_loss = None;
+    // A destroyed place: who died with the cause of what they were doing,
+    // and the records lost with it.
+    let mut razed: Vec<(PersonId, Option<u64>)> = Vec::new();
+    let mut razed_records = Vec::new();
+    let mut razed_courts = Vec::new();
     let mut journal = None;
     let mut price_journal = None;
     let mut dispatched = None;
@@ -2694,6 +2706,103 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
                 }
                 court_loss = Some((*court, world.tick()));
                 serde_json::json!({ "court": court, "at": world.tick() })
+            }
+            CommandPayload::DestroyLocation { location } => {
+                let tick = world.tick();
+                let lives_there = |world: &World, person: PersonId| {
+                    world
+                        .people()
+                        .get(&person)
+                        .and_then(|person| person.relations.residence)
+                        == Some(*location)
+                };
+                // Known to be there, or of unknown whereabouts and living
+                // there. Somebody on the road is spared.
+                let victims: Vec<PersonId> = world
+                    .people()
+                    .values()
+                    .filter(|person| person.life == LifeState::Alive)
+                    .filter(|person| match world.current_position(person.id) {
+                        Some(CurrentPosition::KnownAt(at)) => at == *location,
+                        Some(CurrentPosition::InTransit { .. }) => false,
+                        Some(CurrentPosition::Unknown) | None => {
+                            person.relations.residence == Some(*location)
+                        }
+                    })
+                    .map(|person| person.id)
+                    .collect();
+                // Seated there: every current member lived there.
+                let seated = |world: &World, owner: fde_core::economy::AccountOwner| match owner {
+                    fde_core::economy::AccountOwner::Person(person) => lives_there(world, person),
+                    fde_core::economy::AccountOwner::Organization(id) => world
+                        .institutions()
+                        .organizations
+                        .get(&id)
+                        .is_some_and(|organization| {
+                            let mut current = organization
+                                .members
+                                .iter()
+                                .filter(|row| row.left.is_none())
+                                .peekable();
+                            current.peek().is_some()
+                                && current.all(|row| lives_there(world, row.person))
+                        }),
+                };
+                let courts: Vec<fde_types::OrganizationId> = world
+                    .institutions()
+                    .organizations
+                    .keys()
+                    .copied()
+                    .filter(|id| {
+                        regime::is_court(config.regime.as_ref(), *id)
+                            && seated(&world, fde_core::economy::AccountOwner::Organization(*id))
+                    })
+                    .collect();
+                let lenders: Vec<String> = config
+                    .regime
+                    .iter()
+                    .flat_map(|table| table.lenders.iter())
+                    .filter(|lender| {
+                        world
+                            .economy()
+                            .accounts
+                            .get(&lender.account)
+                            .is_some_and(|account| seated(&world, account.owner))
+                    })
+                    .map(|lender| lender.id.clone())
+                    .collect();
+                if victims.is_empty() && courts.is_empty() && lenders.is_empty() {
+                    return Err(RuntimeError::InvalidCommand);
+                }
+                for person in &victims {
+                    let busy = c.world.people().get(person).is_some_and(|person| {
+                        person.activity.is_some() || person.suspended_activity.is_some()
+                    });
+                    razed.push((
+                        *person,
+                        c.action_causes.get(person).copied().filter(|_| busy),
+                    ));
+                    world.apply_status(fde_core::world::StatusObservation {
+                        input_id: format!("command:{}:{}", record.command.command_id, person.0),
+                        subject: *person,
+                        observed_at: tick,
+                        change: fde_core::world::LifeChange::Dead,
+                        source: "host".into(),
+                        proof: record.command.command_id.clone(),
+                    })?;
+                }
+                // What a keeper who just died remembered went with them.
+                for lender in &lenders {
+                    let loss = regime::lose_records(
+                        &world,
+                        config.regime.as_ref(),
+                        &c.lost_records,
+                        lender,
+                    )?;
+                    razed_records.push((lender.clone(), loss));
+                }
+                razed_courts.extend(courts.iter().map(|court| (*court, tick)));
+                serde_json::json!({ "dead": victims, "courts": courts, "lenders": lenders })
             }
             CommandPayload::LeaveServitude { person, obligation } => {
                 serde_json::to_value(world.apply_obligation(fde_core::world::ObligationInput {
@@ -2931,6 +3040,8 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
             if let Some((court, at)) = court_loss {
                 c.court_records_lost.insert(court, at);
             }
+            c.lost_records.extend(razed_records);
+            c.court_records_lost.extend(razed_courts);
             (
                 CommandStatus::Applied,
                 ReasonCode::Applied,
@@ -3015,6 +3126,12 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
     if activity_transition {
         causes.extend(prior_cause);
     }
+    // Each death in a destroyed place ends what that person was doing.
+    if status == CommandStatus::Applied && !razed.is_empty() {
+        causes.extend(razed.iter().filter_map(|(_, cause)| *cause));
+        causes.sort_unstable();
+        causes.dedup();
+    }
     let id = emit(
         c,
         EventSpec {
@@ -3083,6 +3200,19 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
             c.action_causes.remove(&actor);
         } else if activity_transition {
             c.action_causes.insert(actor, id);
+        }
+    }
+    if status == CommandStatus::Applied {
+        for (person, _) in razed {
+            c.travel_causes.remove(&person);
+            let idle = c
+                .world
+                .people()
+                .get(&person)
+                .is_none_or(|p| p.activity.is_none() && p.suspended_activity.is_none());
+            if idle {
+                c.action_causes.remove(&person);
+            }
         }
     }
     Ok(())
@@ -3207,6 +3337,9 @@ fn hash(
     }
 
     field!("action_causes", &canonical.action_causes);
+    if !canonical.collectors.is_empty() {
+        field!("collectors", &canonical.collectors);
+    }
     field!("config", &canonical.config);
     if !canonical.court_records_lost.is_empty() {
         field!("court_records_lost", &canonical.court_records_lost);
@@ -3247,6 +3380,9 @@ fn hash(
     }
     if !canonical.justice_pending.is_empty() {
         field!("justice_pending", &canonical.justice_pending);
+    }
+    if !canonical.lost_records.is_empty() {
+        field!("lost_records", &canonical.lost_records);
     }
     if !canonical.maintenance_jobs.is_empty() {
         field!("maintenance_jobs", &canonical.maintenance_jobs);
@@ -3364,6 +3500,33 @@ mod seal_tests {
         let sealed = runtime.canonical.sealed.as_mut().expect("sealed by tick 4");
         sealed.digest = "0".repeat(64);
         assert_ne!(runtime.state_hash().unwrap(), before);
+    }
+
+    /// Who holds a collector's role and what a lender has lost of its
+    /// records are canonical state, so the hash must cover them.
+    #[test]
+    fn the_state_hash_covers_collectors_and_lost_records() {
+        let mut runtime = Runtime::new(Scenario::laboratory(7).unwrap()).unwrap();
+        let before = runtime.state_hash().unwrap();
+        runtime.canonical.collectors.insert(
+            "shark".into(),
+            regime::CollectorState {
+                acting: fde_types::PersonId(1),
+                stance: regime::CollectorStance::Refuse,
+                withheld_turns: 0,
+                dismissed: vec![],
+            },
+        );
+        let held = runtime.state_hash().unwrap();
+        assert_ne!(held, before);
+        runtime.canonical.lost_records.insert(
+            "bank".into(),
+            regime::RecordLoss {
+                at: Tick::new(0),
+                remembered: BTreeMap::new(),
+            },
+        );
+        assert_ne!(runtime.state_hash().unwrap(), held);
     }
 
     fn folding(kind: LaboratoryKind) -> Runtime {

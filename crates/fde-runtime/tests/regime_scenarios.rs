@@ -381,6 +381,89 @@ fn the_lending_kinds_add_a_lender_its_recovery_and_a_court_for_offences() {
     }
 }
 
+/// The servitude kind also shows people behaving by their own character:
+/// its residents differ in their traits, the unruly flee a sentence and are
+/// brought back and tried, and those the court holds resist, misbehave,
+/// escape or earn time off as the table declares.
+#[test]
+fn the_servitude_kind_declares_flight_pursuit_and_conduct_in_custody() {
+    let scenario = build(LaboratoryKind::DailyLifeLendingServitude, 16);
+    let profile = &scenario.config.regime.as_ref().unwrap().recovery[0];
+    assert!(profile.flight.is_some());
+    assert!(
+        profile
+            .pursuit
+            .is_some_and(|rule| rule.custody_ticks.is_some())
+    );
+    let conduct = profile.conduct.expect("conduct in custody");
+    assert!(conduct.resistance.is_some() && conduct.misconduct.is_some());
+    assert!(conduct.escape.is_some_and(|rule| rule.tried.is_some()));
+    assert!(conduct.good.is_some());
+    // Residents are not all alike, and the same seed gives the same people.
+    let disciplines = |scenario: &Scenario| -> Vec<i16> {
+        scenario
+            .world
+            .people()
+            .values()
+            .map(|person| person.traits.discipline)
+            .collect()
+    };
+    let values = disciplines(&scenario);
+    assert!(values.iter().any(|value| *value < 0) && values.iter().any(|value| *value > 0));
+    assert!(values.iter().all(|value| (-100..=100).contains(value)));
+    assert_eq!(
+        values,
+        disciplines(&build(LaboratoryKind::DailyLifeLendingServitude, 16))
+    );
+    // The bank's world keeps everybody alike.
+    assert!(
+        disciplines(&build(LaboratoryKind::DailyLifeLendingBank, 16))
+            .iter()
+            .all(|value| *value == 0)
+    );
+    assert!(
+        scenario
+            .assumptions
+            .iter()
+            .any(|line| line.contains("flee") && line.contains("custody"))
+    );
+    let mut runtime = Runtime::new(scenario).unwrap();
+    runtime.step_n(160).unwrap();
+    let listed = |name: &str| -> Vec<serde_json::Value> {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_recovery")
+            .flat_map(|event| event.inputs[name].as_array().cloned().unwrap_or_default())
+            .collect()
+    };
+    let who = |name: &str| -> std::collections::BTreeSet<u64> {
+        listed(name)
+            .iter()
+            .map(|row| row["debtor"].as_u64().unwrap())
+            .collect()
+    };
+    let (sentenced, fled) = (who("sentenced"), who("fled"));
+    assert!(!fled.is_empty(), "nobody fled");
+    assert!(fled.len() < sentenced.len(), "everybody sentenced fled");
+    assert!(!listed("recaptured").is_empty(), "nobody was brought back");
+    let acts = |act: &str| {
+        listed("flight")
+            .iter()
+            .filter(|row| row["act"] == act)
+            .count()
+    };
+    assert!(acts("convicted") > 0, "no flight was tried");
+    assert!(acts("detained") > 0, "nobody was held for a flight");
+    let behaved = ["resisted", "misconduct", "escaped"]
+        .iter()
+        .map(|act| acts(act))
+        .sum::<usize>();
+    assert!(behaved > 0, "no convict resisted, misbehaved or escaped");
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+}
+
 /// The servitude kind: the bank's world where the table makes servitude for
 /// a debt lawful. The court orders it and the Generator Directorate, which
 /// is not the court, carries it out; the table also offers it to debtors.

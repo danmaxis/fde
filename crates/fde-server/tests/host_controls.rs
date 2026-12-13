@@ -1613,6 +1613,16 @@ async fn a_court_losing_its_records_applies_over_http() {
     client.step(1).await;
     assert_eq!(client.events("command_rejected").len(), 1);
     assert_eq!(client.events("command_applied").len(), 1);
+    // So is the destruction of a place; one with nobody and nothing in it is
+    // refused by the runtime.
+    let destroy =
+        |location: u64| json!({"payload":{"kind":"destroy_location","location":location}});
+    client.post("command", "raze", destroy(3)).await;
+    client.step(1).await;
+    assert_eq!(client.events("command_applied").len(), 2);
+    client.post("command", "raze-nowhere", destroy(9_999)).await;
+    client.step(1).await;
+    assert_eq!(client.events("command_rejected").len(), 2);
 }
 
 /// The world where servitude for a debt is lawful is one more laboratory

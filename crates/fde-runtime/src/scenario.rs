@@ -1208,6 +1208,15 @@ impl Scenario {
             }
             // Stable faction membership: the cast is assigned by person ID, not
             // by the seed. Everyone else stays independent.
+            // Where servitude is lawful residents differ in character, by
+            // the same identity-derived digest as their needs.
+            if kind.servitude() {
+                let character = |byte: u8| i16::from(byte % 201) - 100;
+                person.traits.risk_aversion = character(digest[8]);
+                person.traits.altruism = character(digest[9]);
+                person.traits.discipline = character(digest[10]);
+                person.traits.opportunism = character(digest[11]);
+            }
             person.relations.membership = match actor {
                 FDE15_COMMANDER | FDE15_DEPUTY => Some(FDE15_GENERATOR),
                 FDE15_STEWARD => Some(FDE15_MARKET),
@@ -2104,6 +2113,11 @@ impl Scenario {
             ),
             None => {}
         }
+        if kind.servitude() {
+            assumptions.push(
+                "Where servitude is lawful residents differ in character (risk aversion, altruism, discipline and opportunism between -100 and 100, from the seed and the person's id): a sentenced servant whose discipline is at most -20 flees after 4 ticks, is brought back by the police 4 ticks later and tried for the flight, 8 ticks of custody if guilty; in custody somebody whose risk aversion is at most -20 resists and is taken 4 ticks late and held 2 more, somebody whose discipline is at most -50 misbehaves every 4 ticks, twice at most, 2 ticks more each time, somebody whose opportunism is at least 40 escapes once after 4 ticks, is brought back 4 ticks later and tried for it, 6 ticks more after the first custody, and somebody whose discipline is at least 40 and who did none of these is let off a quarter of the term".into(),
+            );
+        }
         if kind.circulation() {
             assumptions.push(
                 "The circulation variant makes decisions wealth-sensitive: as a person's own credits rise from nothing to 20, the pull of paid work falls linearly to nothing and the weight of a price in credits falls to half".into(),
@@ -2418,9 +2432,61 @@ fn daily_life_lending(
         servitude_fixes_prices: false,
         refusals: vec![],
         substitutes: vec![],
-        pursuit: None,
-        flight: None,
-        conduct: None,
+        // Where servitude is lawful people act by their own character: the
+        // undisciplined walk out of a sentence, are brought back and tried,
+        // and those the court holds resist, misbehave, escape or earn time
+        // off.
+        pursuit: servitude.then_some(crate::Pursuit {
+            after_ticks: 4,
+            custody_ticks: Some(8),
+        }),
+        flight: servitude.then_some(crate::Flight {
+            servant_trait: LeaderTrait::Discipline,
+            at_least: None,
+            at_most: Some(-20),
+            after_ticks: 4,
+        }),
+        conduct: servitude.then_some(crate::Conduct {
+            resistance: Some(crate::Resistance {
+                who: LeaderGate {
+                    leader_trait: LeaderTrait::RiskAversion,
+                    at_least: None,
+                    at_most: Some(-20),
+                },
+                delay_ticks: 4,
+                added_ticks: 2,
+            }),
+            misconduct: Some(crate::Misconduct {
+                who: LeaderGate {
+                    leader_trait: LeaderTrait::Discipline,
+                    at_least: None,
+                    at_most: Some(-50),
+                },
+                every_ticks: 4,
+                added_ticks: 2,
+                at_most: 2,
+            }),
+            escape: Some(crate::Escape {
+                who: LeaderGate {
+                    leader_trait: LeaderTrait::Opportunism,
+                    at_least: Some(40),
+                    at_most: None,
+                },
+                after_ticks: 4,
+                added_ticks: 0,
+                at_most: 1,
+                recaptured_after: Some(4),
+                tried: Some(6),
+            }),
+            good: Some(crate::GoodConduct {
+                who: LeaderGate {
+                    leader_trait: LeaderTrait::Discipline,
+                    at_least: Some(40),
+                    at_most: None,
+                },
+                off_ppm: 250_000,
+            }),
+        }),
         hostage_work: if shark {
             Some(HostageWork {
                 after_ticks: 8,
@@ -2503,6 +2569,7 @@ fn daily_life_lending(
         restitution: Some(Restitution {
             protected: quantity(500)?,
         }),
+        conduct: None,
     });
     Ok(regime)
 }
