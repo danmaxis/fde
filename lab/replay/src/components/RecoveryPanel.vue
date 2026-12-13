@@ -34,9 +34,15 @@ const COURT_ACTS: Record<string, string> = {
   lapsed: 'Lapsed: the records are gone and nobody is left who knows of it',
   resisted: 'Resisted being taken', misconduct: 'Misconduct in custody', escaped: 'Escaped from custody',
   recaptured: 'Brought back to custody', walked_free: 'Walked free: nobody is left to hold them',
+  escape_failed: 'Tried to escape and failed',
 }
 /** The recorded act in words; an act this view does not know is shown as recorded. */
-const courtAct = (act: string) => COURT_ACTS[act] ?? act
+function courtAct(row: { act: string; guard: number | null }): string {
+  const guard = row.guard === null ? 'a guard' : `guard Person ${row.guard}`
+  if (row.act === 'guard_injured') return `Injured ${guard} breaking out`
+  if (row.act === 'guard_killed') return `Killed ${guard} breaking out`
+  return COURT_ACTS[row.act] ?? row.act
+}
 function kind(debt: DebtView): string {
   if (debt.cause === 'contract_penalty') return `${debt.kind} (penalty)`
   if (debt.cause === 'contract_failure_penalty') return `${debt.kind} (penalty for failing the contract)`
@@ -208,7 +214,7 @@ function detail(offence: OffenceView): string {
       <ul>
         <li v-for="(row, index) in view.cases" :key="index">
           Tick {{ row.tick }} · case {{ row.caseId }} · Person {{ row.person }}<span v-if="row.obligation !== null"> · debt {{ row.obligation }}</span>
-          · {{ courtAct(row.act) }}
+          · {{ courtAct(row) }}
         </li>
       </ul>
     </template>

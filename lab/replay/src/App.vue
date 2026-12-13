@@ -8,6 +8,7 @@ import InspectorPanel from './components/InspectorPanel.vue'
 import LoadError from './components/LoadError.vue'
 import LiveSimulation from './components/LiveSimulation.vue'
 import OverviewPanel from './components/OverviewPanel.vue'
+import ReplayDebts from './components/ReplayDebts.vue'
 import ReplayMapTab from './components/ReplayMapTab.vue'
 import ReplayTabs from './components/ReplayTabs.vue'
 import ReplayTopBar from './components/ReplayTopBar.vue'
@@ -334,6 +335,7 @@ onBeforeUnmount(() => {
             :selected-account-id="selectedAccountId"
             @select-account="selectedAccountId = $event"
           />
+          <ReplayDebts :frame="selection.frame" :quantity-scale="document.quantityScale" />
         </section>
 
         <section

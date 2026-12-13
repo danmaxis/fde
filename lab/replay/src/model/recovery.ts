@@ -122,6 +122,8 @@ export interface CaseActView {
   /** The person tried. */
   readonly person: number
   readonly obligation: number | null
+  /** The guard attacked, where the act was an attack on one in a breakout. */
+  readonly guard: number | null
 }
 /** Somebody who fled a servitude or escaped custody and has not been brought back. */
 export interface AtLargeView {
@@ -367,7 +369,7 @@ export function readRecovery(world: unknown, events: readonly unknown[] | null |
         const row = record(entry)
         const person = count(row?.debtor) ?? count(row?.offender)
         if (row === null || person === null || typeof row.case !== 'string' || typeof row.act !== 'string') { skipped += 1; continue }
-        cases.push({ eventId, tick: count(row.tick) ?? at, caseId: row.case, act: row.act, person, obligation: count(row.obligation) })
+        cases.push({ eventId, tick: count(row.tick) ?? at, caseId: row.case, act: row.act, person, obligation: count(row.obligation), guard: count(row.guard) })
       }
     }
     const names: readonly CustodyWhat[] = event.kind === 'regime_recovery' ? CUSTODY : event.kind === 'regime_offences' ? ['freed'] : []
