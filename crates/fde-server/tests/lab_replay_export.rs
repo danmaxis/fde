@@ -338,6 +338,9 @@ async fn lab_replay_document() -> Value {
             "description": description,
             "tick": target,
             "world": world,
+            // What the regime keeps beside the world at this tick: each
+            // custody under way, who used up their escapes, what was lost.
+            "regime_state": current["scenario"]["regime_state"],
             "assessment": assessment(&current["world"]),
             "evidence": { "ledger_ids": ledger_ids, "receipts": receipts },
         }));
@@ -407,6 +410,8 @@ async fn export_lab_replay() {
         assert!(frame["tick"].as_u64().is_some());
         assert!(frame["id"].as_str().is_some_and(|id| !id.trim().is_empty()));
         assert!(frame["world"].is_object());
+        assert!(frame["regime_state"]["custody"].is_object());
+        assert!(frame["regime_state"]["escapers"].is_array());
         assert!(frame["assessment"]["potential"].as_u64().is_some());
         assert!(frame["assessment"]["binding"].is_array());
         assert!(frame["evidence"]["ledger_ids"].is_array());

@@ -83,6 +83,12 @@
         "receipts": []
       },
       "id": "tick-000",
+      "regime_state": {
+        "court_records_lost": {},
+        "custody": {},
+        "escapers": [],
+        "razed": []
+      },
       "tick": 0,
       "title": "Opening of the daily-life run",
       "world": {
@@ -19224,6 +19230,12 @@
         ]
       },
       "id": "tick-001",
+      "regime_state": {
+        "court_records_lost": {},
+        "custody": {},
+        "escapers": [],
+        "razed": []
+      },
       "tick": 1,
       "title": "Daily life at tick 1",
       "world": {
@@ -40477,6 +40489,12 @@
         "receipts": []
       },
       "id": "tick-004",
+      "regime_state": {
+        "court_records_lost": {},
+        "custody": {},
+        "escapers": [],
+        "razed": []
+      },
       "tick": 4,
       "title": "Daily life at tick 4",
       "world": {
@@ -67177,6 +67195,12 @@
         ]
       },
       "id": "tick-008",
+      "regime_state": {
+        "court_records_lost": {},
+        "custody": {},
+        "escapers": [],
+        "razed": []
+      },
       "tick": 8,
       "title": "Daily life at tick 8",
       "world": {

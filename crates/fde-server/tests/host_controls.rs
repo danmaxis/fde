@@ -1614,6 +1614,9 @@ async fn a_court_losing_its_records_applies_over_http() {
     let state = &client.snapshot["scenario"]["regime_state"];
     assert!(state["court_records_lost"][court.to_string()].is_u64());
     assert!(state["custody"].is_object());
+    // And who used up their escapes and which places were destroyed.
+    assert_eq!(state["escapers"], json!([]));
+    assert_eq!(state["razed"], json!([]));
     client.post("command", "no-such-court", lose(9_999)).await;
     client.step(1).await;
     assert_eq!(client.events("command_rejected").len(), 1);
@@ -1625,6 +1628,10 @@ async fn a_court_losing_its_records_applies_over_http() {
     client.post("command", "raze", destroy(3)).await;
     client.step(1).await;
     assert_eq!(client.events("command_applied").len(), 2);
+    assert_eq!(
+        client.snapshot["scenario"]["regime_state"]["razed"],
+        json!([3])
+    );
     client.post("command", "raze-nowhere", destroy(9_999)).await;
     client.step(1).await;
     assert_eq!(client.events("command_rejected").len(), 2);

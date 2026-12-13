@@ -62,6 +62,12 @@ export interface Frame {
   readonly tick: number
   /** Serialized `World` (or whatever the exporter wrote); may be unreadable. */
   readonly world: unknown
+  /**
+   * What the regime kept beside the world at this frame (each custody under
+   * way, who used up their escapes, what was lost), as the exporter wrote it.
+   * Undefined in a file that saved none: unknown, not empty.
+   */
+  readonly regimeState?: unknown
   readonly assessment: FrameAssessment
   readonly evidence: FrameEvidence
 }
@@ -238,6 +244,13 @@ function readFrame(
     errors.push(`${where}.description must be a string when present`)
   }
 
+  const regimeState = value.regime_state
+  if (regimeState !== undefined && regimeState !== null
+    && (typeof regimeState !== 'object' || Array.isArray(regimeState))) {
+    errors.push(`${where}.regime_state must be an object when present`)
+    return null
+  }
+
   if (!evidence || !assessment) return null
 
   return {
@@ -246,6 +259,7 @@ function readFrame(
     description: typeof description === 'string' ? description : '',
     tick,
     world: value.world,
+    ...(regimeState === undefined || regimeState === null ? {} : { regimeState }),
     assessment,
     evidence,
   }
