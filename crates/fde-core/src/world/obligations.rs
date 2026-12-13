@@ -17,7 +17,7 @@ use super::logistics::{ensure, max_ownership_sequence, well_formed};
 use super::split::AvailableSweep;
 use super::{World, WorldError};
 use crate::economy::{
-    AccountId, AccountOwner, ContractId, LateTerms, LedgerId, LedgerMovement, ShortSide,
+    AccountId, AccountOwner, ContractId, LateTerms, LedgerId, LedgerMovement, ShortCause, ShortSide,
 };
 use crate::justice::{Competency, OrderAction};
 use crate::people::{IntentId, LegalStatus, LifeState};
@@ -202,6 +202,11 @@ pub struct ContractShortfall {
 
 /// What comes back when a contract debt is made good is named after it.
 const RETURN_SUFFIX: &str = ":return";
+/// The penalty for a recorded shortfall is named after it, and the penalty
+/// for failing the contract after the contract. Neither stands for goods or
+/// pay, so paying one brings nothing back.
+const PENALTY_SUFFIX: &str = ":penalty";
+const FAILURE_SUFFIX: &str = ":failure";
 
 /// The shortfall a debt made by a contract's ending stands for.
 fn contract_origin(input: &ObligationInput) -> Option<ContractShortfall> {
@@ -2352,6 +2357,7 @@ impl World {
             .get(&contract)
             .ok_or(WorldError::InvalidReference)?;
         let late = bound.late;
+        let penalties = late.and_then(|late| late.penalties);
         let mut inputs = Vec::new();
         for (index, row) in bound.shortfalls.iter().enumerate() {
             let (debtor, creditor, resource, each) = match row.side {
@@ -2369,17 +2375,49 @@ impl World {
                 ),
                 ShortSide::Both => continue,
             };
-            if each <= Quantity::ZERO {
-                continue;
+            if each > Quantity::ZERO {
+                let input_id = format!("{CONTRACT_PREFIX}{}:{index}", contract.0);
+                let owed = (debtor, creditor, resource, each);
+                inputs.push(self.contract_debt_input(
+                    (late, row.periods, tick),
+                    input_id,
+                    owed,
+                    "contract_arrears",
+                )?);
             }
-            let input_id = format!("{CONTRACT_PREFIX}{}:{index}", contract.0);
-            let owed = (debtor, creditor, resource, each);
-            inputs.push(self.contract_debt_input(
-                (late, row.periods, tick),
-                input_id,
-                owed,
-                "contract_arrears",
-            )?);
+            // The declared penalty for the reason the periods were missed.
+            let penalty = penalties.map_or(Quantity::ZERO, |sums| sums.per_period(row.cause));
+            if penalty > Quantity::ZERO {
+                let input_id = format!("{CONTRACT_PREFIX}{}:{index}{PENALTY_SUFFIX}", contract.0);
+                inputs.push(self.contract_debt_input(
+                    (late, row.periods, tick),
+                    input_id,
+                    (debtor, creditor, bound.payment_resource, penalty),
+                    "contract_penalty",
+                )?);
+            }
+        }
+        // The side whose shortage failed the contract owes the failure
+        // penalty once.
+        let failure = penalties.map_or(Quantity::ZERO, |sums| sums.failure);
+        if bound.failed
+            && failure > Quantity::ZERO
+            && let Some(last) = bound.shortfalls.last()
+            && last.cause == ShortCause::Shortage
+        {
+            let parties = match last.side {
+                ShortSide::Provider => Some((bound.provider, bound.customer)),
+                ShortSide::Customer => Some((bound.customer, bound.provider)),
+                ShortSide::Both => None,
+            };
+            if let Some((debtor, creditor)) = parties {
+                inputs.push(self.contract_debt_input(
+                    (late, 1, tick),
+                    format!("{CONTRACT_PREFIX}{}{FAILURE_SUFFIX}", contract.0),
+                    (debtor, creditor, bound.payment_resource, failure),
+                    "contract_failure_penalty",
+                )?);
+            }
         }
         Ok(inputs)
     }

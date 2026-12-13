@@ -206,6 +206,7 @@ fn a_declared_limit_makes_arrears_reachable_and_ends_in_debts() {
                     late_fee: q(0),
                     compound: false,
                     missed_limit: 2,
+                    penalties: None,
                 }),
             },
         })

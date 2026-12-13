@@ -556,6 +556,35 @@ pub struct LateTerms {
     /// the contract in arrears. Zero: a shortage fails it at once.
     #[serde(default, skip_serializing_if = "no_missed_limit")]
     pub missed_limit: u64,
+    /// What the side at fault owes beside the goods or pay themselves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub penalties: Option<Penalties>,
+}
+/// A contract's declared penalties, in its pay. At the end of the contract
+/// the side on record as short of a period owes the other side the sum for
+/// the reason it was missed, for each such period; the side whose shortage
+/// failed the contract owes `failure` once. Zero for none.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Penalties {
+    /// Per period missed for want of goods or pay.
+    pub shortage: Quantity,
+    /// Per period a side put off.
+    pub deferral: Quantity,
+    /// Per period whose shipment was lost on the way.
+    pub lost_shipment: Quantity,
+    /// Once, when a shortage fails the contract.
+    pub failure: Quantity,
+}
+impl Penalties {
+    /// The penalty for one period missed for `cause`.
+    pub fn per_period(&self, cause: ShortCause) -> Quantity {
+        match cause {
+            ShortCause::Shortage => self.shortage,
+            ShortCause::Deferral => self.deferral,
+            ShortCause::LostShipment => self.lost_shipment,
+        }
+    }
 }
 fn no_missed_limit(limit: &u64) -> bool {
     *limit == 0
@@ -572,6 +601,16 @@ impl LateTerms {
             && (!self.compound || self.rate_ppm > 0)
             && self.late_fee >= Quantity::ZERO
             && self.missed_limit <= 1_000
+            && self.penalties.is_none_or(|penalties| {
+                [
+                    penalties.shortage,
+                    penalties.deferral,
+                    penalties.lost_shipment,
+                    penalties.failure,
+                ]
+                .iter()
+                .all(|sum| *sum >= Quantity::ZERO)
+            })
     }
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
