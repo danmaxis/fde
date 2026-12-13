@@ -18,6 +18,7 @@ use crate::{
 };
 
 mod actions;
+mod assault;
 mod assets;
 mod capacity;
 mod cases;
@@ -56,6 +57,7 @@ pub use actions::{
     ActionBinding, ActionOutcome, ActionTransition, ActorBinding, BoundActionResult,
     DeferredPayout, ProgressedAction, Provision, SettlementReceipt,
 };
+pub use assault::{AssaultHarm, AssaultInput, AssaultReceipt};
 use capacity::CapacityStore;
 pub use capacity::{CapacityPoolInput, CapacityReceipt};
 pub use cases::{
@@ -244,6 +246,8 @@ pub struct World {
     household_store: households::HouseholdStore,
     #[serde(default, skip_serializing_if = "robbery::RobberyStore::is_empty")]
     robbery_journal: robbery::RobberyStore,
+    #[serde(default, skip_serializing_if = "assault::AssaultStore::is_empty")]
+    assault_journal: assault::AssaultStore,
     /// ADR-0007: present from the first history checkpoint on.
     #[serde(skip_serializing_if = "Option::is_none")]
     checkpoint: Option<HistoryCheckpoint>,
@@ -347,6 +351,7 @@ impl World {
             join_journal: joining::JoinStore::default(),
             household_store: households::HouseholdStore::default(),
             robbery_journal: robbery::RobberyStore::default(),
+            assault_journal: assault::AssaultStore::default(),
             checkpoint: None,
         };
         world.refresh_resources()?;
@@ -398,6 +403,7 @@ impl World {
         self.validate_joinings()?;
         self.validate_households()?;
         self.validate_robberies()?;
+        self.validate_assaults()?;
         self.validate_cases()?;
         self.validate_movement()?;
         self.validate_travel_cargo()?;

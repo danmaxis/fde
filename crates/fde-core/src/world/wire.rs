@@ -105,6 +105,8 @@ struct WorldWire {
     #[serde(default, deserialize_with = "explicit")]
     robbery_journal: Option<super::robbery::RobberyStore>,
     #[serde(default, deserialize_with = "explicit")]
+    assault_journal: Option<super::assault::AssaultStore>,
+    #[serde(default, deserialize_with = "explicit")]
     checkpoint: Option<super::HistoryCheckpoint>,
 }
 
@@ -341,6 +343,7 @@ impl<'de> Deserialize<'de> for World {
             join_journal: wire.join_journal.unwrap_or_default(),
             household_store: wire.household_store.unwrap_or_default(),
             robbery_journal: wire.robbery_journal.unwrap_or_default(),
+            assault_journal: wire.assault_journal.unwrap_or_default(),
             checkpoint: wire.checkpoint,
         };
         world.migrate_legacy_schema(has_assets && has_asset_bootstrap)?;

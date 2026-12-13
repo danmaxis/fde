@@ -410,6 +410,16 @@ pub enum ObligationCommand {
         #[serde(default, skip_serializing_if = "is_false")]
         index_frozen: bool,
     },
+    /// The debtor pays `min(amount, owed)` from another account of its own:
+    /// goods or money it brought to the creditor's site, since only accounts
+    /// at one site can pay each other. `by` must own both the debtor
+    /// account and `from`.
+    Deliver {
+        by: AccountOwner,
+        from: AccountId,
+        obligation: ObligationId,
+        amount: Quantity,
+    },
     /// Whoever serves in the debtor's place pays the debt from an account
     /// of their own.
     Contribute {
@@ -1004,6 +1014,7 @@ fn movement(
             from: Some(from), ..
         }
         | ObligationCommand::Contribute { from, .. }
+        | ObligationCommand::Deliver { from, .. }
         | ObligationCommand::GarnishServant { from, .. } => (*from, terms.creditor, terms.resource),
         _ => (terms.debtor, terms.creditor, terms.resource),
     }
@@ -1086,6 +1097,7 @@ fn transition(
         }
         ObligationCommand::Pay { amount, .. }
         | ObligationCommand::Contribute { amount, .. }
+        | ObligationCommand::Deliver { amount, .. }
         | ObligationCommand::GarnishServant { amount, .. }
         | ObligationCommand::Garnish { amount, .. }
         | ObligationCommand::Take { amount, .. }
@@ -1098,7 +1110,9 @@ fn transition(
             let mut paying = i128::from(amount.scaled()).min(owed);
             if !matches!(
                 command,
-                ObligationCommand::Pay { .. } | ObligationCommand::Contribute { .. }
+                ObligationCommand::Pay { .. }
+                    | ObligationCommand::Contribute { .. }
+                    | ObligationCommand::Deliver { .. }
             ) {
                 ensure(past_grace(record, tick), WorldError::InvalidReference)?;
                 // A forced payment takes what there is: above the protected
@@ -2976,6 +2990,7 @@ impl World {
             | ObligationCommand::GarnishServant { obligation, .. }
             | ObligationCommand::Offer { obligation, .. }
             | ObligationCommand::Contribute { obligation, .. }
+            | ObligationCommand::Deliver { obligation, .. }
             | ObligationCommand::Free { obligation, .. }
             | ObligationCommand::Bind { obligation, .. }
             | ObligationCommand::Seize { obligation, .. }
@@ -3199,6 +3214,14 @@ impl World {
                                 && self.obligation_party_present(account.owner)
                         });
                         ensure(free && employs, WorldError::InvalidBinding)?;
+                    }
+                    ObligationCommand::Deliver { by, from, .. } => {
+                        ensure(
+                            owner_of(terms.debtor)? == *by
+                                && owner_of(*from)? == *by
+                                && self.obligation_party_present(*by),
+                            WorldError::InvalidBinding,
+                        )?;
                     }
                     ObligationCommand::Contribute { by, from, .. } => {
                         let serves = record
@@ -3676,6 +3699,7 @@ impl World {
                 | ObligationCommand::GarnishServant { obligation, .. }
                 | ObligationCommand::Offer { obligation, .. }
                 | ObligationCommand::Contribute { obligation, .. }
+                | ObligationCommand::Deliver { obligation, .. }
                 | ObligationCommand::Free { obligation, .. }
                 | ObligationCommand::Bind { obligation, .. }
                 | ObligationCommand::Seize { obligation, .. }
@@ -3763,6 +3787,9 @@ impl World {
                         }
                         ObligationCommand::Offer { by, .. } => {
                             matches!(by, AccountOwner::Person(_))
+                        }
+                        ObligationCommand::Deliver { by, from, .. } => {
+                            owner_then(*from)? == *by && owner_then(terms.debtor)? == *by
                         }
                         ObligationCommand::Contribute { by, from, .. } => {
                             owner_then(*from)? == *by

@@ -330,3 +330,102 @@ fn acting_cover_becomes_successor_when_suspended_titular_dies() {
     );
     world.validate().unwrap();
 }
+
+/// One person attacks another, with no order and no debt: core lets it
+/// happen and keeps the record of who did what to whom. The victim is
+/// injured for a time or dies; a death has everything any death has.
+#[test]
+fn an_attack_injures_or_kills_and_stays_on_record() {
+    use fde_core::people::Health;
+    use fde_core::world::{AssaultHarm, AssaultInput, WorldError};
+    let mut world = fixture(false);
+    world.set_tick(Tick::new(5)).unwrap();
+    let attack = |id: &str, attacker: u64, victim: u64, harm| AssaultInput {
+        input_id: id.into(),
+        observed_at: Tick::new(5),
+        source: "host".into(),
+        proof: "seen".into(),
+        attacker: PersonId(attacker),
+        victim: PersonId(victim),
+        harm,
+    };
+    let hurt = AssaultHarm::Injure {
+        severity: 40,
+        heal_ticks: 6,
+    };
+    let receipt = world.assault(attack("a1", 2, 3, hurt)).unwrap();
+    assert_eq!((receipt.sequence, receipt.tick), (1, Tick::new(5)));
+    assert_eq!(world.people()[&PersonId(3)].health, Health::Injured(40));
+    assert_eq!(
+        world.people()[&PersonId(3)].injured_until,
+        Some(Tick::new(11))
+    );
+    // A resend is the same receipt; a different act under the same id is not.
+    assert_eq!(world.assault(attack("a1", 2, 3, hurt)).unwrap(), receipt);
+    assert_eq!(
+        world.assault(attack("a1", 2, 1, hurt)),
+        Err(WorldError::ConflictingInput)
+    );
+    // Nobody attacks themself, nobody unknown or dead attacks or is attacked,
+    // and an injury has a severity and a time.
+    for wrong in [
+        attack("w1", 2, 2, hurt),
+        attack("w2", 9, 3, hurt),
+        attack("w3", 2, 9, hurt),
+        attack(
+            "w4",
+            2,
+            3,
+            AssaultHarm::Injure {
+                severity: 0,
+                heal_ticks: 6,
+            },
+        ),
+        attack(
+            "w5",
+            2,
+            3,
+            AssaultHarm::Injure {
+                severity: 101,
+                heal_ticks: 6,
+            },
+        ),
+        attack(
+            "w6",
+            2,
+            3,
+            AssaultHarm::Injure {
+                severity: 40,
+                heal_ticks: 0,
+            },
+        ),
+    ] {
+        let before = world.clone();
+        assert!(world.assault(wrong).is_err());
+        assert_eq!(world, before);
+    }
+    // A killing: the commander dies, and the office is vacated as for any
+    // death.
+    let killed = world
+        .assault(attack("a2", 3, 1, AssaultHarm::Kill))
+        .unwrap();
+    assert_eq!(killed.sequence, 2);
+    assert!(matches!(
+        world.people()[&PersonId(1)].life,
+        LifeState::Dead { .. }
+    ));
+    assert!(world.assault(attack("w7", 1, 2, hurt)).is_err());
+    assert!(world.assault(attack("w8", 2, 1, hurt)).is_err());
+    assert_eq!(world.assaults().len(), 2);
+    world.validate().unwrap();
+    let decoded: World = serde_json::from_value(serde_json::to_value(&world).unwrap()).unwrap();
+    assert_eq!(decoded, world);
+    // A forged record is refused.
+    let mut forged = serde_json::to_value(&world).unwrap();
+    forged["assault_journal"]["receipts"][0]["input"]["victim"] = serde_json::json!(2);
+    forged["assault_journal"]["receipts"][0]["input"]["attacker"] = serde_json::json!(2);
+    assert!(serde_json::from_value::<World>(forged).is_err());
+    // A world nobody was attacked in writes no such store.
+    let quiet = serde_json::to_value(fixture(false)).unwrap();
+    assert!(quiet.get("assault_journal").is_none());
+}
