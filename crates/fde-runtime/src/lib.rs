@@ -66,14 +66,14 @@ pub use prices::{
     MAX_PRICE_MULTIPLIER, MAX_PRICE_PERIOD, Market, PRICES_VERSION, PriceConfig,
 };
 pub use regime::{
-    CollectorStance, CollectorState, Discipline, Employer, Flight, HostageTerms, HostageWork,
-    HostageWorkBy, Indenture, LeaderGate, LeaderTrait, Lender, MAX_REGIME_DUE_TICKS,
-    MAX_REGIME_EMPLOYERS, MAX_REGIME_LENDERS, MAX_REGIME_LOANS, MAX_REGIME_MEASURES,
-    MAX_REGIME_PERIOD, MAX_REGIME_POSITIONS, MAX_REGIME_RECOVERY_PROFILES,
-    MAX_REGIME_RECOVERY_STEPS, MAX_REGIME_REPAYMENTS, Measure, Memory, OffenceRule, OrderKind,
-    OverLimit, Pursuit, REGIME_VERSION, RecordLoss, RecoveryKind, RecoveryProfile, RecoveryStep,
-    Refusal, RegimeConfig, Relation, RelationTerms, Restitution, Strain, TaxRule, TaxSpending,
-    Vacancies, WorkBound,
+    CollectorStance, CollectorState, Conduct, CustodyRecord, Discipline, Disregard, Employer,
+    Escape, Flight, HostageTerms, HostageWork, HostageWorkBy, Indenture, LeaderGate, LeaderTrait,
+    Lender, MAX_REGIME_DUE_TICKS, MAX_REGIME_EMPLOYERS, MAX_REGIME_LENDERS, MAX_REGIME_LOANS,
+    MAX_REGIME_MEASURES, MAX_REGIME_PERIOD, MAX_REGIME_POSITIONS, MAX_REGIME_RECOVERY_PROFILES,
+    MAX_REGIME_RECOVERY_STEPS, MAX_REGIME_REPAYMENTS, Measure, Memory, Misconduct, OffenceRule,
+    OrderKind, OverLimit, Pursuit, REGIME_VERSION, RecordLoss, RecoveryKind, RecoveryProfile,
+    RecoveryStep, Refusal, RegimeConfig, Relation, RelationTerms, Resistance, Restitution, Strain,
+    TaxRule, TaxSpending, Vacancies, WorkBound,
 };
 pub use scenario::{LaboratoryKind, LaboratoryOptions, LaboratorySpace, Scenario};
 pub use travel::{MAX_DESTINATION_COOLDOWN, TRAVEL_POLICY_VERSION, TravelPolicy, TravelWallet};
@@ -526,6 +526,13 @@ pub enum CommandPayload {
     LoseRecords {
         lender: String,
     },
+    /// The court `court` of the regime table loses its records: the archive
+    /// burns, the city it sat in is gone. A sentence of its that still
+    /// waited to be carried out then lives only in the creditor's books and
+    /// in the living members of the court; with neither it is gone too.
+    LoseCourtRecords {
+        court: fde_types::OrganizationId,
+    },
     /// `person` leaves the servitude they entered on their own for the debt
     /// `obligation`. The debt grows again from here. Nobody leaves a
     /// servitude a court ordered.
@@ -795,6 +802,12 @@ struct Canonical {
     /// Omitted when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     lost_records: regime::LostRecords,
+    /// Courts whose records were lost, and when. Omitted when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    court_records_lost: regime::CourtLosses,
+    /// What each custody under way has been through. Omitted when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    custody: regime::Custodies,
     /// Pipeline v2: what retention has sealed out of `events`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sealed: Option<Sealed>,
@@ -943,6 +956,8 @@ impl Runtime {
                 regime_queue: regime::RegimeQueue::new(),
                 collectors: regime::CollectorStates::new(),
                 lost_records: regime::LostRecords::new(),
+                court_records_lost: regime::CourtLosses::new(),
+                custody: regime::Custodies::new(),
                 sealed: None,
                 folded: None,
                 shipment_causes: BTreeMap::new(),
@@ -970,6 +985,14 @@ impl Runtime {
     /// Lenders whose credit records were lost, and what is remembered.
     pub fn lost_records(&self) -> &regime::LostRecords {
         &self.canonical.lost_records
+    }
+    /// What each custody under way has been through, by case id.
+    pub fn custody(&self) -> &regime::Custodies {
+        &self.canonical.custody
+    }
+    /// Courts whose records were lost, and the tick of the loss.
+    pub fn court_records_lost(&self) -> &regime::CourtLosses {
+        &self.canonical.court_records_lost
     }
     pub fn scenario(&self) -> &Scenario {
         &self.original
@@ -2593,6 +2616,7 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
     let mut regime_revision = c.regime_revision;
     let mut collector = None;
     let mut records = None;
+    let mut court_loss = None;
     let mut journal = None;
     let mut price_journal = None;
     let mut dispatched = None;
@@ -2663,6 +2687,13 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
                 let result = serde_json::to_value(&loss)?;
                 records = Some((lender.clone(), loss));
                 result
+            }
+            CommandPayload::LoseCourtRecords { court } => {
+                if !regime::is_court(config.regime.as_ref(), *court) {
+                    return Err(RuntimeError::InvalidCommand);
+                }
+                court_loss = Some((*court, world.tick()));
+                serde_json::json!({ "court": court, "at": world.tick() })
             }
             CommandPayload::LeaveServitude { person, obligation } => {
                 serde_json::to_value(world.apply_obligation(fde_core::world::ObligationInput {
@@ -2896,6 +2927,9 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
             }
             if let Some((lender, loss)) = records {
                 c.lost_records.insert(lender, loss);
+            }
+            if let Some((court, at)) = court_loss {
+                c.court_records_lost.insert(court, at);
             }
             (
                 CommandStatus::Applied,
@@ -3174,6 +3208,12 @@ fn hash(
 
     field!("action_causes", &canonical.action_causes);
     field!("config", &canonical.config);
+    if !canonical.court_records_lost.is_empty() {
+        field!("court_records_lost", &canonical.court_records_lost);
+    }
+    if !canonical.custody.is_empty() {
+        field!("custody", &canonical.custody);
+    }
     // Events come from the value-ordered JSON cache. Only events appended since
     // the cache was filled are rendered here.
     if !empty {

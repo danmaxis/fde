@@ -2420,6 +2420,7 @@ fn daily_life_lending(
         substitutes: vec![],
         pursuit: None,
         flight: None,
+        conduct: None,
         hostage_work: if shark {
             Some(HostageWork {
                 after_ticks: 8,

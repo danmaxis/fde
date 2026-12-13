@@ -1587,6 +1587,34 @@ async fn a_lender_losing_its_records_applies_over_http() {
     assert_eq!(client.events("command_rejected").len(), 3);
 }
 
+/// A court losing its records is a host command; an organization that is no
+/// court of the table is refused by the runtime, audited.
+#[tokio::test]
+async fn a_court_losing_its_records_applies_over_http() {
+    let mut client = Client::spatial_fde15(8).await;
+    client
+        .post(
+            "reset",
+            "servitude",
+            json!({"seed": 1517, "population": 8, "kind": "daily_life_lending_servitude"}),
+        )
+        .await;
+    let court =
+        client.snapshot["scenario"]["configuration"]["regime"]["config"]["recovery"][0]["issuer"]
+            .as_u64()
+            .expect("a court");
+    let lose = |court: u64| json!({"payload":{"kind":"lose_court_records","court":court}});
+    client
+        .post("command", "burn-the-archive", lose(court))
+        .await;
+    client.step(1).await;
+    assert_eq!(client.events("command_applied").len(), 1);
+    client.post("command", "no-such-court", lose(9_999)).await;
+    client.step(1).await;
+    assert_eq!(client.events("command_rejected").len(), 1);
+    assert_eq!(client.events("command_applied").len(), 1);
+}
+
 /// The world where servitude for a debt is lawful is one more laboratory
 /// kind a host can reset to.
 #[tokio::test]

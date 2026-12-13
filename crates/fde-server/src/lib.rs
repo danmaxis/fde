@@ -834,6 +834,7 @@ fn host_payload(value: &Value) -> Option<CommandPayload> {
         "rob",
         "collector_stance",
         "lose_records",
+        "lose_court_records",
         "leave_servitude",
         "flee_servitude",
     ]
@@ -856,6 +857,7 @@ fn host_payload(value: &Value) -> Option<CommandPayload> {
         | CommandPayload::Rob { .. }
         | CommandPayload::CollectorStance { .. }
         | CommandPayload::LoseRecords { .. }
+        | CommandPayload::LoseCourtRecords { .. }
         | CommandPayload::LeaveServitude { .. }
         | CommandPayload::FleeServitude { .. } => true,
         CommandPayload::Contract { input } => serde_json::to_value(&input.command)

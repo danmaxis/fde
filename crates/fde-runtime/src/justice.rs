@@ -364,10 +364,31 @@ pub(crate) fn release_for_regime(
     person: PersonId,
     tick: Tick,
 ) -> Result<bool, RuntimeError> {
+    leave_custody(c, id, "release", person, tick)
+}
+
+/// A person the regime holds gets out on their own. Core knows only that
+/// they are no longer held; that it was an escape is the regime's record.
+pub(crate) fn escape_for_regime(
+    c: &mut Canonical,
+    id: &str,
+    person: PersonId,
+    tick: Tick,
+) -> Result<bool, RuntimeError> {
+    leave_custody(c, id, "escape", person, tick)
+}
+
+fn leave_custody(
+    c: &mut Canonical,
+    id: &str,
+    slug: &str,
+    person: PersonId,
+    tick: Tick,
+) -> Result<bool, RuntimeError> {
     apply_now(
         c,
         id,
-        "release",
+        slug,
         Some(person),
         &|world, input_id| {
             world

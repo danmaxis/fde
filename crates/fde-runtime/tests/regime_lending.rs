@@ -12,11 +12,12 @@ use fde_core::{
     },
 };
 use fde_runtime::{
-    CausalEvent, CollectorStance, Command, CommandPayload, Discipline, Employer, Flight,
-    HostageTerms, HostageWork, HostageWorkBy, Indenture, LaboratoryKind, LaboratoryOptions,
-    LeaderTrait, Lender, Measure, OffenceRule, OrderKind, OverLimit, Pursuit, RecoveryKind,
-    RecoveryProfile, RecoveryStep, Refusal, RegimeConfig, Relation, RelationTerms, Restitution,
-    Runtime, RuntimeError, Scenario, Strain, Vacancies, WorkBound,
+    CausalEvent, CollectorStance, Command, CommandPayload, Conduct, Discipline, Disregard,
+    Employer, Escape, Flight, HostageTerms, HostageWork, HostageWorkBy, Indenture, LaboratoryKind,
+    LaboratoryOptions, LeaderGate, LeaderTrait, Lender, Measure, Misconduct, OffenceRule,
+    OrderKind, OverLimit, Pursuit, RecoveryKind, RecoveryProfile, RecoveryStep, Refusal,
+    RegimeConfig, Relation, RelationTerms, Resistance, Restitution, Runtime, RuntimeError,
+    Scenario, Strain, Vacancies, WorkBound,
 };
 use fde_types::{OrganizationId, PersonId, Quantity, ResourceId, Tick};
 use serde_json::json;
@@ -100,7 +101,7 @@ fn run_declaring(
     f: &Fixture,
     lenders: Vec<Lender>,
     recovery: Vec<RecoveryProfile>,
-    disregard: Vec<OrganizationId>,
+    disregard: Vec<Disregard>,
     ticks: u32,
 ) -> Result<Runtime, RuntimeError> {
     let mut scenario = f.scenario.clone();
@@ -340,6 +341,7 @@ fn civil(f: &Fixture) -> RecoveryProfile {
         substitutes: vec![],
         pursuit: None,
         flight: None,
+        conduct: None,
         steps: vec![RecoveryStep {
             after_ticks: 4,
             kind: RecoveryKind::Garnish {
@@ -4701,6 +4703,125 @@ fn a_debtor_is_tried_though_nobody_will_take_them_into_custody() {
     assert_eq!(detained_now(&runtime), 0);
 }
 
+/// A sentence that waits is valid while the process exists somewhere: in
+/// the court's records, in the lender's books, or in a living member of the
+/// court. With the records gone and nobody left who knew of it, the
+/// sentence is gone too, and no executor who accepts later carries it out.
+#[test]
+fn a_waiting_sentence_dies_with_the_records_and_everybody_who_knew_of_it() {
+    use fde_core::world::{LifeChange, StatusObservation};
+    let f = fixture();
+    let court = court_of(&f);
+    let judges: Vec<PersonId> = f.scenario.world.institutions().organizations[&court]
+        .members
+        .iter()
+        .map(|row| row.person)
+        .collect();
+    assert_eq!(judges.len(), 1);
+    let willing = prosecuting(&f, 6);
+    let mut refusing = willing.clone();
+    refusing.refusals = vec![Refusal {
+        executor: refusing.executor,
+        orders: vec![OrderKind::Custody],
+        against: vec![],
+    }];
+    let acts = |runtime: &Runtime, act: &str| -> Vec<String> {
+        listed(runtime, "prosecuted")
+            .into_iter()
+            .filter(|entry| entry["act"] == act)
+            .map(|entry| entry["case"].as_str().unwrap().to_string())
+            .collect()
+    };
+    // What happens at tick 40, while the sentences wait; four ticks later
+    // the executor accepts.
+    let go = |court_burns: bool, books_burn: bool, judge_dies: bool| -> (Runtime, Vec<String>) {
+        let mut runtime = lending(&f, Some(refusing.clone()), 40);
+        let waiting = acts(&runtime, "unexecuted");
+        assert!(!waiting.is_empty(), "no sentence waits");
+        if court_burns {
+            let payload = CommandPayload::LoseCourtRecords { court };
+            let command = Command::new("court-burns", &runtime, payload);
+            runtime.enqueue(command).unwrap();
+        }
+        if books_burn {
+            let payload = CommandPayload::LoseRecords {
+                lender: "market-loans".into(),
+            };
+            let command = Command::new("books-burn", &runtime, payload);
+            runtime.enqueue(command).unwrap();
+        }
+        if judge_dies {
+            let observation = StatusObservation {
+                input_id: "dead".into(),
+                subject: judges[0],
+                observed_at: Tick::new(runtime.world().tick().get() + 1),
+                change: LifeChange::Dead,
+                source: "host".into(),
+                proof: "confirmed".into(),
+            };
+            let command = Command::new("dead", &runtime, CommandPayload::Status { observation });
+            runtime.enqueue(command).unwrap();
+        }
+        runtime.step_n(4).unwrap();
+        assert_eq!(
+            runtime.court_records_lost().get(&court).is_some(),
+            court_burns
+        );
+        let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+        assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+        assert_eq!(loaded.court_records_lost(), runtime.court_records_lost());
+        let mut config = runtime.config().regime.clone().unwrap();
+        config.recovery = vec![willing.clone()];
+        let payload = CommandPayload::SetRegime {
+            revision: 1,
+            config,
+        };
+        let change = Command::new("accept", &runtime, payload);
+        runtime.enqueue(change).unwrap();
+        runtime.step_n(20).unwrap();
+        (runtime, waiting)
+    };
+    let stage = |runtime: &Runtime, case: &str| runtime.world().justice().cases[case].stage;
+
+    // Everything gone: the court's records, the lender's books, the judge.
+    let (gone, waiting) = go(true, true, true);
+    let lapsed = acts(&gone, "lapsed");
+    assert_eq!(lapsed, waiting);
+    let detained = acts(&gone, "detained");
+    for case in &waiting {
+        assert_eq!(stage(&gone, case), CaseStage::Finalized);
+        assert!(!detained.contains(case), "{case} was carried out");
+    }
+
+    // Any one of the three left keeps every sentence alive.
+    for (court_burns, books_burn, judge_dies) in [
+        (false, true, true),
+        (true, false, true),
+        (true, true, false),
+        (false, false, false),
+    ] {
+        let (kept, _) = go(court_burns, books_burn, judge_dies);
+        let what = format!("{court_burns} {books_burn} {judge_dies}");
+        assert!(acts(&kept, "lapsed").is_empty(), "{what}");
+    }
+    // And with the judge alive it is carried out once somebody accepts.
+    let (kept, waiting) = go(true, true, false);
+    let detained = acts(&kept, "detained");
+    for case in &waiting {
+        assert!(detained.contains(case), "{case} was not carried out");
+    }
+
+    // Only a court of the table loses its records this way.
+    let mut runtime = lending(&f, Some(refusing.clone()), 4);
+    let payload = CommandPayload::LoseCourtRecords {
+        court: OrganizationId(9_999),
+    };
+    let command = Command::new("nobody", &runtime, payload);
+    runtime.enqueue(command).unwrap();
+    runtime.step_n(2).unwrap();
+    assert!(runtime.court_records_lost().is_empty());
+}
+
 /// Flight from a servitude a court ordered. On a host's command the servant
 /// walks out: nothing is taken from them, the debt grows again. A table that
 /// declares pursuit has its executor bring them back after the declared
@@ -4952,6 +5073,267 @@ fn a_sentenced_servant_flees_or_complies_by_their_own_character() {
     refuse(&|profile| profile.flight.as_mut().unwrap().after_ticks = u64::MAX);
 }
 
+/// Custody has its own behaviours, each by the prisoner's own character:
+/// resisting being taken, misconduct inside, and escape. A table declares
+/// which trait decides each and what it costs; prisoners outside the bounds
+/// are taken at once, serve the plain term and go.
+#[test]
+fn prisoners_resist_misbehave_or_escape_by_their_own_character() {
+    use std::collections::BTreeMap;
+    let f = fixture();
+    // Every other person is unruly, the rest are disciplined.
+    let mut raw = serde_json::to_value(&f.scenario.world).unwrap();
+    for (id, person) in raw["people"].as_object_mut().unwrap() {
+        let unruly = id.parse::<u64>().unwrap() % 2 == 0;
+        person["traits"]["discipline"] = json!(if unruly { -50 } else { 50 });
+    }
+    let mut f = f;
+    f.scenario.world = serde_json::from_value(raw).unwrap();
+    let unruly = LeaderGate {
+        leader_trait: LeaderTrait::Discipline,
+        at_least: None,
+        at_most: Some(-1),
+    };
+    let none = Conduct {
+        resistance: None,
+        misconduct: None,
+        escape: None,
+    };
+    // Per case: the debtor, and the ticks of each act.
+    type Cases = BTreeMap<String, (u64, BTreeMap<String, Vec<u64>>)>;
+    let run = |conduct: Option<Conduct>, ticks: u32| -> (Runtime, Cases) {
+        let mut profile = prosecuting(&f, 8);
+        profile.conduct = conduct;
+        let runtime = lending(&f, Some(profile), ticks);
+        let mut cases = Cases::new();
+        for entry in listed(&runtime, "prosecuted") {
+            let case = cases
+                .entry(entry["case"].as_str().unwrap().into())
+                .or_insert((entry["debtor"].as_u64().unwrap(), BTreeMap::new()));
+            case.1
+                .entry(entry["act"].as_str().unwrap().into())
+                .or_default()
+                .push(entry["tick"].as_u64().unwrap());
+        }
+        assert!(runtime.world().offences().is_empty());
+        let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+        assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+        (runtime, cases)
+    };
+    let at = |acts: &BTreeMap<String, Vec<u64>>, act: &str| -> Vec<u64> {
+        acts.get(act).cloned().unwrap_or_default()
+    };
+    // Cases convicted early enough for everything to have played out.
+    let settled = |cases: &Cases| -> Vec<(bool, BTreeMap<String, Vec<u64>>)> {
+        let rows: Vec<_> = cases
+            .values()
+            .filter(|(_, acts)| {
+                at(acts, "convicted")
+                    .first()
+                    .is_some_and(|tick| *tick <= 40)
+            })
+            .map(|(debtor, acts)| (debtor % 2 == 0, acts.clone()))
+            .collect();
+        assert!(rows.iter().any(|(unruly, _)| *unruly), "no unruly convict");
+        assert!(rows.iter().any(|(unruly, _)| !*unruly), "no calm convict");
+        rows
+    };
+    // The plain term: taken when convicted, out at the lender's first turn
+    // (every four ticks) once eight ticks are served.
+    let plain = |acts: &BTreeMap<String, Vec<u64>>| {
+        let convicted = at(acts, "convicted")[0];
+        assert_eq!(at(acts, "detained"), [convicted], "{acts:?}");
+        let out = at(acts, "released");
+        assert_eq!(out.len(), 1, "{acts:?}");
+        assert!(
+            (convicted + 8..convicted + 12).contains(&out[0]),
+            "{acts:?}"
+        );
+        for act in ["resisted", "misconduct", "escaped", "recaptured"] {
+            assert!(at(acts, act).is_empty(), "{act} {acts:?}");
+        }
+    };
+
+    // Nothing declared: everybody serves the plain term.
+    let (_, cases) = run(None, 80);
+    for (_, acts) in settled(&cases) {
+        plain(&acts);
+    }
+
+    // Resistance: the unruly are taken four ticks late and held four more.
+    let resistance = Conduct {
+        resistance: Some(Resistance {
+            who: unruly,
+            delay_ticks: 4,
+            added_ticks: 4,
+        }),
+        ..none
+    };
+    let (_, cases) = run(Some(resistance), 80);
+    for (wild, acts) in settled(&cases) {
+        if !wild {
+            plain(&acts);
+            continue;
+        }
+        let convicted = at(&acts, "convicted")[0];
+        assert_eq!(at(&acts, "resisted"), [convicted], "{acts:?}");
+        let taken = at(&acts, "detained");
+        assert_eq!(taken.len(), 1, "{acts:?}");
+        assert!(
+            (convicted + 4..convicted + 8).contains(&taken[0]),
+            "{acts:?}"
+        );
+        let out = at(&acts, "released");
+        assert_eq!(out.len(), 1, "{acts:?}");
+        assert!(
+            (convicted + 16..convicted + 20).contains(&out[0]),
+            "{acts:?}"
+        );
+    }
+
+    // Misconduct: every four ticks inside, twice at most, each adds four.
+    let misconduct = Conduct {
+        misconduct: Some(Misconduct {
+            who: unruly,
+            every_ticks: 4,
+            added_ticks: 4,
+            at_most: 2,
+        }),
+        ..none
+    };
+    let (_, cases) = run(Some(misconduct), 80);
+    for (wild, acts) in settled(&cases) {
+        if !wild {
+            plain(&acts);
+            continue;
+        }
+        let taken = at(&acts, "detained")[0];
+        assert_eq!(at(&acts, "misconduct").len(), 2, "{acts:?}");
+        let out = at(&acts, "released");
+        assert_eq!(out.len(), 1, "{acts:?}");
+        assert!((taken + 16..taken + 20).contains(&out[0]), "{acts:?}");
+    }
+
+    // Escape, pursued: out after four ticks inside, brought back four ticks
+    // later; the time away does not count and the escape adds four. Having
+    // tried once they serve the rest.
+    let escape = |recaptured_after| Conduct {
+        escape: Some(Escape {
+            who: unruly,
+            after_ticks: 4,
+            added_ticks: 4,
+            at_most: 1,
+            recaptured_after,
+        }),
+        ..none
+    };
+    let (_, cases) = run(Some(escape(Some(4))), 80);
+    for (wild, acts) in settled(&cases) {
+        if !wild {
+            plain(&acts);
+            continue;
+        }
+        let taken = at(&acts, "detained")[0];
+        let (gone, back) = (at(&acts, "escaped"), at(&acts, "recaptured"));
+        assert_eq!((gone.len(), back.len()), (1, 1), "{acts:?}");
+        assert!((taken + 4..taken + 8).contains(&gone[0]), "{acts:?}");
+        assert!((gone[0] + 4..gone[0] + 8).contains(&back[0]), "{acts:?}");
+        // Eight of term, the ticks away, four for the escape.
+        let due = taken + 8 + (back[0] - gone[0]) + 4;
+        let out = at(&acts, "released");
+        assert_eq!(out.len(), 1, "{acts:?}");
+        assert!((due..due + 4).contains(&out[0]), "{acts:?}");
+    }
+
+    // Escape with nobody pursuing: they stay at large and the case stays
+    // open.
+    let (runtime, cases) = run(Some(escape(None)), 80);
+    for ((debtor, _), (wild, acts)) in cases
+        .values()
+        .filter(|(_, acts)| {
+            at(acts, "convicted")
+                .first()
+                .is_some_and(|tick| *tick <= 40)
+        })
+        .zip(settled(&cases))
+    {
+        if !wild {
+            plain(&acts);
+            continue;
+        }
+        assert_eq!(at(&acts, "escaped").len(), 1, "{acts:?}");
+        assert!(at(&acts, "recaptured").is_empty(), "{acts:?}");
+        assert!(at(&acts, "released").is_empty(), "{acts:?}");
+        assert!(at(&acts, "closed").is_empty(), "{acts:?}");
+        assert!(!matches!(
+            runtime.world().people()[&PersonId(*debtor)].legal_status,
+            LegalStatus::Detained { .. }
+        ));
+    }
+
+    // The table reads back; a private table declares none, and each
+    // behaviour needs a bound and sound numbers.
+    let mut profile = prosecuting(&f, 8);
+    profile.conduct = Some(escape(Some(4)));
+    assert_eq!(
+        serde_json::to_value(&profile).unwrap()["conduct"],
+        json!({"escape": {
+            "who": {"leader_trait": "discipline", "at_most": -1},
+            "after_ticks": 4,
+            "added_ticks": 4,
+            "at_most": 1,
+            "recaptured_after": 4,
+        }})
+    );
+    assert!(
+        serde_json::to_value(prosecuting(&f, 8))
+            .unwrap()
+            .get("conduct")
+            .is_none()
+    );
+    let refuse = |conduct: Conduct| {
+        let mut profile = prosecuting(&f, 8);
+        profile.conduct = Some(conduct);
+        let mut lender = lender(&f, 1_000_000, 0);
+        lender.recovery = Some(profile.id.clone());
+        assert_eq!(
+            run_with(&f, vec![lender], vec![profile], 0).map(|_| ()),
+            Err(RuntimeError::InvalidConfig)
+        );
+    };
+    let unbounded = LeaderGate {
+        at_most: None,
+        ..unruly
+    };
+    refuse(Conduct {
+        resistance: Some(Resistance {
+            who: unbounded,
+            delay_ticks: 4,
+            added_ticks: 4,
+        }),
+        ..none
+    });
+    refuse(Conduct {
+        misconduct: Some(Misconduct {
+            who: unruly,
+            every_ticks: 0,
+            added_ticks: 4,
+            at_most: 2,
+        }),
+        ..none
+    });
+    refuse(Conduct {
+        escape: Some(Escape {
+            who: unruly,
+            after_ticks: 4,
+            added_ticks: 4,
+            at_most: 0,
+            recaptured_after: None,
+        }),
+        ..none
+    });
+}
+
 /// Custody for life: the court tries the unpaid debt as it does for a
 /// prosecution, and the one found guilty is never released. Only a table
 /// whose court is ruled by one office or one leader may declare it.
@@ -4989,7 +5371,12 @@ fn a_court_ruled_by_one_holds_a_debtor_for_life() {
         lender.recovery = Some(profile.id.clone());
         vec![lender]
     };
-    let declared = vec![court];
+    // The faction disregards everybody.
+    let all = |faction| Disregard {
+        faction,
+        of: vec![],
+    };
+    let declared = vec![all(court)];
     let life = run_declaring(
         &f,
         bank(&f, &profile),
@@ -5005,7 +5392,7 @@ fn a_court_ruled_by_one_holds_a_debtor_for_life() {
     assert_eq!(detained_now(&life), held.len());
     assert!(life.world().offences().is_empty(), "a court ordered it");
 
-    let refuse = |f: &Fixture, profile: RecoveryProfile, disregard: &[OrganizationId]| {
+    let refuse = |f: &Fixture, profile: RecoveryProfile, disregard: &[Disregard]| {
         assert_eq!(
             run_declaring(f, bank(f, &profile), vec![profile], disregard.to_vec(), 0).map(|_| ()),
             Err(RuntimeError::InvalidConfig)
@@ -5015,11 +5402,11 @@ fn a_court_ruled_by_one_holds_a_debtor_for_life() {
     // it has no regard for the human condition.
     refuse(&f, profile.clone(), &[]);
     // Only a faction of the world declares it, and once.
-    refuse(&f, profile.clone(), &[OrganizationId(9_999)]);
-    refuse(&f, profile.clone(), &[court, court]);
+    refuse(&f, profile.clone(), &[all(OrganizationId(9_999))]);
+    refuse(&f, profile.clone(), &[all(court), all(court)]);
     // The declaration reads back, and is not written while nobody declares.
     let saved = serde_json::to_value(life.config().regime.as_ref().unwrap()).unwrap();
-    assert_eq!(saved["disregard"], json!([court]));
+    assert_eq!(saved["disregard"], json!([{"faction": court}]));
     let plain = lending(&f, Some(prosecuting(&f, 6)), 0);
     let saved = serde_json::to_value(plain.config().regime.as_ref().unwrap()).unwrap();
     assert!(saved.get("disregard").is_none());
@@ -5044,4 +5431,81 @@ fn a_court_ruled_by_one_holds_a_debtor_for_life() {
     refuse(&council, profile.clone(), &declared);
     // The same table with a term is sound there.
     lending(&council, Some(prosecuting(&council, 6)), 0);
+}
+
+/// A faction's disregard is its own and may be for some people only: its
+/// court holds those for life and everybody else for the declared term.
+#[test]
+fn a_court_holds_for_life_only_the_people_its_faction_disregards() {
+    let f = fixture();
+    let court = court_of(&f);
+    let acts = |runtime: &Runtime, act: &str| -> Vec<u64> {
+        listed(runtime, "prosecuted")
+            .into_iter()
+            .filter(|entry| entry["act"] == act)
+            .map(|entry| entry["debtor"].as_u64().unwrap())
+            .collect()
+    };
+    let bank = |profile: &RecoveryProfile| {
+        let mut lender = lender(&f, 1_000_000, 0);
+        lender.loan = q(12_000);
+        lender.recovery = Some(profile.id.clone());
+        vec![lender]
+    };
+    // Who a term alone would hold.
+    let term = lending(&f, Some(prosecuting(&f, 6)), 80);
+    let tried = acts(&term, "detained");
+    assert!(tried.len() > 1, "{tried:?}");
+    let marked = tried[0];
+    let mut profile = civil(&f);
+    profile.steps = vec![
+        RecoveryStep {
+            after_ticks: 4,
+            kind: RecoveryKind::LifeCustody,
+        },
+        RecoveryStep {
+            after_ticks: 5,
+            kind: RecoveryKind::Prosecute { term_ticks: 6 },
+        },
+    ];
+    let of = |of: Vec<Relation>| vec![Disregard { faction: court, of }];
+    let only = of(vec![Relation::Person {
+        person: PersonId(marked),
+    }]);
+    let run = run_declaring(&f, bank(&profile), vec![profile.clone()], only.clone(), 80).unwrap();
+    let held = acts(&run, "detained");
+    assert!(held.contains(&marked), "{held:?}");
+    assert!(held.iter().any(|debtor| *debtor != marked), "{held:?}");
+    // Everybody else serves the term and goes; the one disregarded stays.
+    let released = acts(&run, "released");
+    assert!(!released.is_empty());
+    assert!(!released.contains(&marked), "{released:?}");
+    assert!(!acts(&run, "closed").contains(&marked));
+    let detained = |person: u64| {
+        matches!(
+            run.world().people()[&PersonId(person)].legal_status,
+            LegalStatus::Detained { .. }
+        )
+    };
+    assert!(detained(marked));
+    for debtor in &released {
+        assert!(!detained(*debtor), "{debtor}");
+    }
+    assert!(run.world().offences().is_empty(), "a court ordered it");
+    // It reads back with whom it is for.
+    let saved = serde_json::to_value(run.config().regime.as_ref().unwrap()).unwrap();
+    assert_eq!(
+        saved["disregard"],
+        json!([{"faction": court, "of": [{"kind": "person", "person": marked}]}])
+    );
+    // A term beside custody for life is dead where the faction disregards
+    // everybody, and whom it is for is a short list.
+    let refuse = |disregard: Vec<Disregard>| {
+        assert_eq!(
+            run_declaring(&f, bank(&profile), vec![profile.clone()], disregard, 0).map(|_| ()),
+            Err(RuntimeError::InvalidConfig)
+        );
+    };
+    refuse(of(vec![]));
+    refuse(of(vec![Relation::Unaffiliated; 17]));
 }
