@@ -399,6 +399,13 @@ pub enum JusticeEffect {
         resource: fde_types::ResourceId,
         amount: Quantity,
     },
+    /// The case was closed as lapsed, with no verdict: whatever it held
+    /// over its subject is let go.
+    CaseLapsed {
+        case_id: String,
+        subject: PersonId,
+        tick: Tick,
+    },
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct Justice {
@@ -797,6 +804,22 @@ impl Justice {
                         return Err("cost intent lacks matching case stage".into());
                     }
                 }
+                JusticeEffect::CaseLapsed {
+                    case_id,
+                    subject,
+                    tick,
+                } => {
+                    if !self.cases.get(case_id).is_some_and(|case| {
+                        case.subject == *subject
+                            && case.stage == CaseStage::Lapsed
+                            && case
+                                .filings
+                                .last()
+                                .is_some_and(|f| f.stage == CaseStage::Lapsed && f.tick == *tick)
+                    }) {
+                        return Err("lapse effect has no matching lapsed case".into());
+                    }
+                }
             }
         }
         for case in self.cases.values() {
@@ -812,6 +835,18 @@ impl Justice {
                         return Err("finding filing/effect cardinality mismatch".into());
                     }
                 }
+            }
+        }
+        for case in self.cases.values() {
+            let lapses = self
+                .effects
+                .iter()
+                .filter(|effect| {
+                    matches!(effect, JusticeEffect::CaseLapsed { case_id, .. } if case_id == &case.id)
+                })
+                .count();
+            if lapses != usize::from(case.stage == CaseStage::Lapsed) {
+                return Err("lapsed case/effect cardinality mismatch".into());
             }
         }
         for order in &self.orders {
@@ -1139,6 +1174,14 @@ impl Justice {
                 stage: to,
                 resource: cost.resource,
                 amount: cost.amount,
+            });
+        }
+        if to == CaseStage::Lapsed {
+            let subject = self.cases[id].subject;
+            self.effects.push(JusticeEffect::CaseLapsed {
+                case_id: id.to_owned(),
+                subject,
+                tick: t,
             });
         }
         self.history.push(format!("{id}:{to:?}:{}", t.get()));

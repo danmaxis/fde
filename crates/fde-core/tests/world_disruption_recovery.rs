@@ -2451,3 +2451,100 @@ fn forged_org_total(
         resources.sort_by_key(|entry| entry[0].as_u64());
     }
 }
+
+/// Only accounts at one site can pay each other. A remote contract's money
+/// is the customer's payment account at the provider's site, so the money
+/// a side owes for falling short is owed to or from that account and can be
+/// paid there.
+#[test]
+fn a_remote_contract_owes_its_penalty_where_its_money_is_and_it_can_be_paid() {
+    use fde_core::economy::{LateTerms, Penalties, PenaltyDue};
+    use fde_core::world::{ObligationCommand, ObligationInput, ObligationStatus};
+    let Fixture { mut world, .. } = fixture();
+    let mut input = remote_contract();
+    let ContractCommand::CreateRemote { late, .. } = &mut input.command else {
+        unreachable!()
+    };
+    *late = Some(LateTerms {
+        due_after_ticks: 0,
+        rate_ppm: 0,
+        interest_period_ticks: 0,
+        grace_ticks: 0,
+        late_fee: Quantity::ZERO,
+        compound: false,
+        missed_limit: 0,
+        penalties: Some(Penalties {
+            shortage: Quantity::ZERO,
+            deferral: Quantity::ZERO,
+            lost_shipment: q(4_000),
+            failure: Quantity::ZERO,
+            due: PenaltyDue::AtFault,
+        }),
+    });
+    let created = world
+        .apply_contract(input)
+        .expect("create remote supply")
+        .contract
+        .expect("remote contract id");
+    at(&mut world, 10);
+    let shipment = world
+        .apply_contract(contract(
+            "period one",
+            10,
+            ContractCommand::DispatchPeriod {
+                contract: created,
+                evidence: pattern(direct()),
+            },
+        ))
+        .expect("dispatch period one")
+        .shipment
+        .expect("a real shipment");
+    at(&mut world, 11);
+    world
+        .apply_contract(contract(
+            "lose period one",
+            11,
+            ContractCommand::Lose {
+                shipment,
+                cause: "storm".into(),
+            },
+        ))
+        .expect("record the loss");
+    let [debt] = world.obligations() else {
+        panic!("{:?}", world.obligations());
+    };
+    assert_eq!(debt.terms.cause, "contract_penalty");
+    assert_eq!(
+        (debt.terms.debtor, debt.terms.creditor, debt.terms.principal),
+        (SUPPLY, ESCROW, q(4_000))
+    );
+    let (id, supplier, escrow) = (
+        debt.id,
+        balance(&world, SUPPLY, CREDITS).available,
+        balance(&world, ESCROW, CREDITS).available,
+    );
+    world
+        .apply_obligation(ObligationInput {
+            input_id: "pay the penalty".into(),
+            observed_at: Tick::new(11),
+            source: "host".into(),
+            proof: "seen".into(),
+            command: ObligationCommand::Pay {
+                by: owner(SUPPLIER),
+                obligation: id,
+                amount: q(4_000),
+            },
+        })
+        .expect("the penalty is paid at the provider's site");
+    assert_eq!(world.obligations()[0].status, ObligationStatus::Settled);
+    assert_eq!(
+        balance(&world, SUPPLY, CREDITS).available,
+        supplier.checked_sub(q(4_000)).unwrap()
+    );
+    assert_eq!(
+        balance(&world, ESCROW, CREDITS).available,
+        escrow.checked_add(q(4_000)).unwrap()
+    );
+    world.validate().expect("final world is valid");
+    roundtrip(&world);
+}

@@ -378,3 +378,35 @@ fn an_allowance_of_nothing_means_no_paid_work() {
     assert_eq!(balance(&w, SHOP), 10_000);
     roundtrip(&w);
 }
+
+/// A worker who dies in the middle of paid work is never paid: the wage
+/// that was counted when the work started goes back to the allowance.
+#[test]
+fn a_wage_never_paid_because_the_worker_died_returns_to_the_allowance() {
+    use fde_core::world::{LifeChange, StatusObservation};
+    let mut w = fixture(10_000);
+    allow(&mut w, "a1", allowance(100_000, 2)).unwrap();
+    work_once(&mut w);
+    w.start_action(WORKER, WORK).unwrap();
+    let record = &w.wage_allowances()[0];
+    assert_eq!((record.used_amount, record.used_payouts), (q(2_000), 2));
+    let dead = StatusObservation {
+        input_id: "dead".into(),
+        subject: WORKER,
+        observed_at: w.tick(),
+        change: LifeChange::Dead,
+        source: "host".into(),
+        proof: "seen".into(),
+    };
+    assert_eq!(w.apply_status(dead), Ok(true));
+    let record = &w.wage_allowances()[0];
+    assert_eq!((record.used_amount, record.used_payouts), (q(1_000), 1));
+    // One wage was paid; the hold for the second is free again.
+    assert_eq!(balance(&w, SHOP), 9_000);
+    w.validate().unwrap();
+    roundtrip(&w);
+    // A use that is not derivable from the work on record is refused.
+    rejects(&w, |save| {
+        save["obligation_journal"]["allowances"][0]["used_payouts"] = json!(2);
+    });
+}

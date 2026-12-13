@@ -3052,3 +3052,113 @@ fn a_case_under_way_can_be_closed_as_lapsed_without_a_verdict_or_free_staff() {
     );
     assert_eq!(world, before);
 }
+
+/// A case that lapses holds nobody's office any longer: the holder suspended
+/// over it returns once free and the temporary holder ends service. The
+/// record says the case lapsed; no innocence was found.
+#[test]
+fn a_lapsed_case_returns_the_suspended_holder_and_ends_temporary_service() {
+    let status = |world: &mut World, input_id: &str, at: u64, change: LifeChange| {
+        world
+            .apply_status(fde_core::world::StatusObservation {
+                input_id: input_id.into(),
+                subject: SUBJECT,
+                observed_at: Tick::new(at),
+                change,
+                source: "host".into(),
+                proof: format!("proof:{input_id}"),
+            })
+            .unwrap();
+    };
+    let to_hearing = |world: &mut World, id: &str| {
+        world.enqueue_case(case(id)).unwrap();
+        world
+            .associate_case_offices(id, COURT, &[OfficeId(1)])
+            .unwrap();
+        world
+            .transition_case(id, CaseStage::Reported, COURT)
+            .unwrap();
+        world
+            .transition_case(id, CaseStage::Investigating, COURT)
+            .unwrap();
+        world
+            .add_case_evidence(id, incriminating("proof", id))
+            .unwrap();
+        world
+            .transition_case(id, CaseStage::Accused, COURT)
+            .unwrap();
+        world
+            .transition_case(id, CaseStage::Hearing, COURT)
+            .unwrap();
+    };
+    let holder = |world: &World| {
+        world.institutions().organizations[&COURT].offices[0]
+            .titular
+            .iter()
+            .find(|a| a.person == SUBJECT && a.end.is_none())
+            .cloned()
+            .expect("still the titular holder")
+    };
+    let temporary_serving = |world: &World| {
+        world.institutions().organizations[&COURT].offices[0]
+            .acting
+            .iter()
+            .any(|a| a.temporary && a.end.is_none())
+    };
+
+    // Still held when the case lapses: the return waits for the release.
+    let (mut held, _) = fixture(profile(LegalCost::default()), 1, 0);
+    status(&mut held, "detained", 0, LifeChange::Detained);
+    to_hearing(&mut held, "lapse");
+    held.set_tick(Tick::new(1)).unwrap();
+    held.transition_case("lapse", CaseStage::Lapsed, COURT)
+        .unwrap();
+    held.validate().unwrap();
+    assert!(holder(&held).suspended);
+    assert!(temporary_serving(&held));
+    let waiting = held.clone();
+    held.set_tick(Tick::new(2)).unwrap();
+    status(&mut held, "release", 2, LifeChange::Released);
+    assert!(!holder(&held).suspended);
+    assert!(!temporary_serving(&held));
+    held.validate().unwrap();
+    let case = &held.justice().cases["lapse"];
+    assert_eq!((case.stage, case.outcome), (CaseStage::Lapsed, None));
+    let restored: Vec<&String> = held
+        .justice()
+        .history
+        .iter()
+        .filter(|event| event.starts_with("world_case_office_restored:"))
+        .collect();
+    assert_eq!(restored.len(), 1, "{restored:?}");
+    assert!(restored[0].contains("\"kind\":\"lapse\""), "{restored:?}");
+    for world in [&waiting, &held] {
+        let value = serde_json::to_value(world).unwrap();
+        assert_eq!(&serde_json::from_value::<World>(value).unwrap(), world);
+    }
+    // The return cannot be taken out of the record.
+    let mut forged = serde_json::to_value(&held).unwrap();
+    forged["cases"]["assignments"] = serde_json::json!([]);
+    assert!(serde_json::from_value::<World>(forged).is_err());
+    // A pending return needs its lapsed case.
+    let mut forged = serde_json::to_value(&waiting).unwrap();
+    forged["justice"]["cases"]["lapse"]["stage"] = serde_json::json!("hearing");
+    assert!(serde_json::from_value::<World>(forged).is_err());
+
+    // Free again before the case lapses: the office stays suspended while
+    // the case is open, and the lapse returns it at once.
+    let (mut free, _) = fixture(profile(LegalCost::default()), 1, 0);
+    status(&mut free, "detained", 0, LifeChange::Detained);
+    to_hearing(&mut free, "lapse");
+    free.set_tick(Tick::new(1)).unwrap();
+    status(&mut free, "release", 1, LifeChange::Released);
+    assert!(holder(&free).suspended, "the case still holds the office");
+    free.set_tick(Tick::new(2)).unwrap();
+    free.transition_case("lapse", CaseStage::Lapsed, COURT)
+        .unwrap();
+    assert!(!holder(&free).suspended);
+    assert!(!temporary_serving(&free));
+    free.validate().unwrap();
+    let value = serde_json::to_value(&free).unwrap();
+    assert_eq!(serde_json::from_value::<World>(value).unwrap(), free);
+}

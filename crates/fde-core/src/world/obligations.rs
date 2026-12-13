@@ -2256,6 +2256,34 @@ impl World {
         Ok(())
     }
 
+    /// Give back one cash wage of work started at `started` that will never
+    /// be paid. Only the allowance in force counts it, and only for work
+    /// started since it was declared.
+    pub(super) fn return_wage_allowance(
+        &mut self,
+        account: AccountId,
+        resource: ResourceId,
+        amount: Quantity,
+        started: Tick,
+    ) -> Result<(), WorldError> {
+        let Some(index) = self.active_wage_allowance_index(account, resource) else {
+            return Ok(());
+        };
+        let record = &mut self.obligation_journal.allowances[index];
+        if started < record.tick {
+            return Ok(());
+        }
+        record.used_amount = record
+            .used_amount
+            .checked_sub(amount)
+            .ok_or(WorldError::InvalidReceipt)?;
+        record.used_payouts = record
+            .used_payouts
+            .checked_sub(1)
+            .ok_or(WorldError::InvalidReceipt)?;
+        Ok(())
+    }
+
     pub fn wage_deferrals(&self) -> &[WageDeferralRecord] {
         &self.obligation_journal.deferrals
     }
@@ -2362,6 +2390,9 @@ impl World {
             .ok_or(WorldError::InvalidReference)?;
         let late = bound.late;
         let penalties = late.and_then(|late| late.penalties);
+        // Money is owed where the contract's money is: a remote contract's
+        // customer pays and is paid at its account at the provider's site.
+        let purse = bound.payment_account.unwrap_or(bound.customer);
         let mut inputs = Vec::new();
         for (index, row) in bound.shortfalls.iter().enumerate() {
             let (debtor, creditor, resource, each) = match row.side {
@@ -2372,7 +2403,7 @@ impl World {
                     bound.quantity_per_period,
                 ),
                 ShortSide::Customer => (
-                    bound.customer,
+                    purse,
                     bound.provider,
                     bound.payment_resource,
                     bound.wage_per_period,
@@ -2396,6 +2427,11 @@ impl World {
                 .map_or(Quantity::ZERO, |sums| sums.per_period(row.cause));
             if penalty > Quantity::ZERO {
                 let input_id = format!("{CONTRACT_PREFIX}{}:{index}{PENALTY_SUFFIX}", contract.0);
+                // The penalty is money, whatever the side owes besides.
+                let (debtor, creditor) = match row.side {
+                    ShortSide::Provider => (debtor, purse),
+                    _ => (debtor, creditor),
+                };
                 inputs.push(self.contract_debt_input(
                     (late, row.periods, tick),
                     input_id,
@@ -2413,8 +2449,8 @@ impl World {
             && last.cause == ShortCause::Shortage
         {
             let parties = match last.side {
-                ShortSide::Provider => Some((bound.provider, bound.customer)),
-                ShortSide::Customer => Some((bound.customer, bound.provider)),
+                ShortSide::Provider => Some((bound.provider, purse)),
+                ShortSide::Customer => Some((purse, bound.provider)),
                 ShortSide::Both => None,
             };
             if let Some((debtor, creditor)) = parties {
@@ -2503,8 +2539,9 @@ impl World {
             .ok()
             .and_then(|index| bound.shortfalls.get(index));
         let owed = match row.map(|row| row.side) {
+            // Pay is owed where the contract's money is.
             Some(ShortSide::Provider) => (
-                bound.customer,
+                bound.payment_account.unwrap_or(bound.customer),
                 bound.provider,
                 bound.payment_resource,
                 bound.wage_per_period,
@@ -2584,9 +2621,12 @@ impl World {
         else {
             return Ok(None);
         };
+        // Money is owed where the contract's money is: a remote contract's
+        // customer pays and is paid at its account at the provider's site.
+        let purse = bound.payment_account.unwrap_or(bound.customer);
         let (debtor, creditor, side) = match row.side {
-            ShortSide::Provider => (bound.provider, bound.customer, 'p'),
-            ShortSide::Customer => (bound.customer, bound.provider, 'c'),
+            ShortSide::Provider => (bound.provider, purse, 'p'),
+            ShortSide::Customer => (purse, bound.provider, 'c'),
             ShortSide::Both => return Ok(None),
         };
         let penalty = sums.per_period(row.cause);

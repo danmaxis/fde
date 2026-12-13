@@ -1741,6 +1741,24 @@ impl World {
                     .stage_release(*reservation, self.tick)
                     .map_err(WorldError::Economy)?;
             }
+            // The wages of this work are never paid: they go back to the
+            // allowance they were counted against when it started.
+            let snapshot = self.rule_snapshot(pending.rules_revision)?;
+            let payers = snapshot
+                .bindings
+                .iter()
+                .find(|binding| {
+                    binding.actor == actor && binding.action_id == pending.intent.action_id
+                })
+                .ok_or(WorldError::InvalidBinding)?
+                .payout_accounts
+                .clone();
+            let started = pending.intent.intent_id.tick;
+            for (index, (payout, payer)) in pending.intent.payouts.iter().zip(&payers).enumerate() {
+                if pending.deferred.iter().all(|entry| entry.payout != index) {
+                    self.return_wage_allowance(*payer, payout.resource, payout.amount, started)?;
+                }
+            }
             self.pending.remove(&actor);
             self.finish_service(actor, false)?;
             return Ok(());
