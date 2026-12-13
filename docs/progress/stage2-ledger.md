@@ -3669,3 +3669,119 @@ and `crates/fde-server`. Not yet reviewed or merged.
   convicts behave as before; servitude keeps its own flight rule; the replay shows
   none of the new acts; no shipped scenario declares any.
 - **Verification (A8f, A15c, A16, A17 together):** `bash scripts/verify.sh` exit 0, 3060 passed, 0 failed, 18 ignored.
+
+## Arrears, second round of 2026-12-12 — closing the gaps left by A8f, A15c, A16, A17 (2026-12-13)
+
+The user asked: "Clear those gaps. Make interactive questions things you might
+think I should pick". The eight answers are quoted in the plan under "Decisions
+of 2026-12-12, second round". Each slice below had its test written first and
+observed failing.
+
+### State hash — collectors and lost records are part of it
+
+- **Gap:** the state hash left out `collectors` and `lost_records`, so two
+  states differing only there hashed alike.
+- **Built:** the hash covers `collectors`, `court_records_lost`, `custody` and
+  `lost_records`.
+- **Test first, observed failing:** `seal_tests::the_state_hash_covers_collectors_and_lost_records`.
+- **Consequence:** hashes of states that carry any of these differ from those of
+  earlier builds.
+
+### A8g — a penalty is due at the end or at the fault ("Declared per contract")
+
+- **Built, core:** `Penalties.due: PenaltyDue { AtEnd (default), AtFault }`. At
+  the fault, each short period charges its penalty as a debt of its own at the
+  command that records it (cause `contract_penalty`, id
+  `contract-arrears:<contract>:fault:<receipt>:<side>:<cause>:<periods>`); at the
+  end, as before, with the contract's closing debts.
+- **Test first, observed failing:** `a_contract_may_charge_its_penalties_at_the_moment_of_the_fault`.
+- **Decision of mine, not confirmed:** on load an at-fault penalty is checked
+  against the side, cause and periods its id states and the contract receipt it
+  names.
+
+### A17b — an escape is tried, good conduct shortens, offenders behave too
+
+- **Asked:** escape cost "Declared per table"; good conduct "Yes, declared per
+  table".
+- **Built, regime:** `Escape.tried: Option<u64>`: a recaptured escapee is tried
+  for `escape_from_custody` (case `escape:debt:<id>:<n>`) and, guilty, serves
+  that many ticks after the first custody. `Conduct.good: GoodConduct { who,
+  off_ppm }`: a convict within the bounds who did not resist, misbehave or escape
+  is released earlier by that share of the term; never from life custody.
+  `OffenceRule.conduct`: the offences court's convicts behave by the same rules.
+- **Test first, observed failing:** `an_escape_is_tried_good_conduct_shortens_a_term_and_offenders_behave_too`.
+- **Decisions of mine, not confirmed:** `added_ticks` of an escape still applies
+  beside the trial; the custody of an escape trial is consecutive, and the
+  convict does not escape it again.
+- **Known gap:** with `at_most` above 1 together with `tried`, finding the order
+  of each case is untested.
+
+### A16b — trials lapse, and a prisoner walks free when the jailer is gone
+
+- **Asked:** open trials "They lapse too, by the same rule"; held prisoners "Held
+  until the jailer is gone too".
+- **Built, regime:** a trial under way whose court lost its records, with nobody
+  left who knows of it, stops: act `lapsed`, once, and nothing further is done in
+  it. Somebody held under a forgotten sentence stays held while the organization
+  holding them has a living member; once it has none they are released, act
+  `walked_free`, and the case is closed.
+- **Test first, observed failing:** `a_trial_lapses_and_a_prisoner_walks_free_when_nobody_is_left_who_knows`.
+- **Changed in an existing test:** `a_waiting_sentence_dies_with_the_records_and_everybody_who_knew_of_it`
+  asserted that exactly the waiting sentences lapsed. Trials under way lapse now
+  too, so it asserts that every waiting sentence lapsed and that anything else
+  that lapsed is a case not finalized. Found by the full verification, which
+  failed on it first.
+- **Decision of mine, not confirmed:** core refuses a finding from a court with
+  no living staff, so a lapsed trial is left undecided and open in core, marked
+  lapsed in the regime's own record, rather than closed.
+
+### A16c — a place destroyed ("Yes, one command per location")
+
+- **Built, runtime and server:** `CommandPayload::DestroyLocation { location }`,
+  admitted by the server as `destroy_location`. Everybody alive and known to be
+  there dies, as does somebody of unknown position who resides there; a court or
+  lender of the table whose living members all resided there loses its records.
+  Rejected when nobody and nothing is there. One audited command, replayable.
+- **Test first, observed failing:** `destroying_a_location_kills_who_is_there_and_takes_the_records_seated_there`;
+  server `a_court_losing_its_records_applies_over_http` extended.
+- **Decisions of mine, not confirmed:** people on the road, and residents who are
+  elsewhere, are spared (the option read "residing there"). Stock, sites and
+  routes of the place are left as they are.
+
+### A18 — the servitude world shows it ("Add them to the servitude world")
+
+- **Built, scenario:** in `DailyLifeLendingServitude` residents differ in
+  character (four traits from -100 to 100, from the seed and the person's id); the
+  table declares flight (discipline at most -20, after 4 ticks), pursuit (back
+  after 4, tried, 8 ticks of custody) and conduct: resistance (risk aversion at
+  most -20), misconduct (discipline at most -50), escape tried (opportunism at
+  least 40) and good conduct (discipline at least 40, a quarter off). Declared in
+  the scenario's assumptions.
+- **Test first, observed failing:** `the_servitude_kind_declares_flight_pursuit_and_conduct_in_custody`
+  (16 people, 160 ticks: some but not all of the sentenced flee, are brought back,
+  tried and held, and some resist, misbehave or escape).
+- **Consequence:** runs of this kind differ from earlier builds, since people now
+  have traits there. Other kinds are unchanged.
+- **Decisions of mine, not confirmed:** every number above. Traits are set only
+  in this kind.
+- **Not added:** disregard (the table has no life-custody step, so it would do
+  nothing), and contract penalties and route losses (the daily-life worlds have no
+  supply contract or route to lose shipments on).
+
+### Replay — "Everything in the debts panel"
+
+- **Built, lab/replay:** the debts panel lists court cases with each recorded act
+  in words (including sentence not carried out, lapsed, resisted, misconduct,
+  escaped, brought back, walked free), who is at large (escaped custody and not
+  brought back, or away from a servitude), flights, penalties named in the debt's
+  kind, and shipments lost with the route's rate and the draw. Host controls for
+  a court losing its records and for destroying a place.
+- **Tests first, observed failing:** recovery model 3, panel 1, host commands 1,
+  host controls 1.
+- **Changed in existing tests:** three exact servitude shapes gained
+  `fledAt: null`; the count of disabled buttons went from 16 to 18.
+- **Known gaps:** an act the panel does not know is shown as recorded. "At large"
+  is read from the events in the window, so an escape older than the window is
+  not listed.
+
+- **Verification (second round together):** `bash scripts/verify.sh` exit 0, 3067 passed, 0 failed, 18 ignored; `lab/replay` Vitest 918 passed, 2 skipped, type check and build clean.

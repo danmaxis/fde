@@ -494,6 +494,32 @@ kinds and other test weak spots, then A8, then A10, then the smaller items.
 - **Reviving the exchange:** the user asked for a plain explanation; nothing to
   build.
 
+### Decisions of 2026-12-12, second round (user, verbatim answers)
+
+The user asked: "Clear those gaps. Make interactive questions things you might think
+I should pick".
+
+- **When a contract penalty falls due:** "Declared per contract" — each contract
+  states whether a penalty is owed at the moment of the fault or only at the end for
+  periods never made good.
+- **What an escape from prison costs:** "Declared per table" — each table states
+  whether an escape is tried as its own offence or only lengthens the custody.
+- **Good behaviour:** "Yes, declared per table (Recommended)" — a table may declare
+  a trait and bounds for well-behaved prisoners and a share of the term they are let
+  off; never for custody for life.
+- **One command that destroys a place:** "Yes, one command per location
+  (Recommended)" — naming a location kills everybody residing there and destroys
+  the records of every court and lender whose members all lived there.
+- **Trials under way when a court's records are lost:** "They lapse too, by the same
+  rule (Recommended)".
+- **Prisoners already held:** "Held until the jailer is gone too" — they stay held
+  only while the executing faction has a living member.
+- **Which shipped world declares the new options:** "Add them to the servitude
+  world".
+- **The replay:** "Everything in the debts panel (Recommended)" — cases with their
+  acts, fugitives, penalties, lost shipments, and a control for a court losing its
+  records.
+
 ### A10 — lost credit records (user idea, 2026-12-05)
 
 A creditor's records can be destroyed ("burn books or datacenter explosion"). After
