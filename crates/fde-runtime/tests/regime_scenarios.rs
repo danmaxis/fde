@@ -464,6 +464,97 @@ fn the_servitude_kind_declares_flight_pursuit_and_conduct_in_custody() {
     assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
 }
 
+/// The servitude kind also shows trade going wrong and a court without
+/// regard for somebody: its food lanes run over roads that lose some
+/// shipments, and the court holds for life the outlaw on its record
+/// instead of sentencing them to work. No penalty is owed for a lost
+/// shipment there: both ends of a lane are the market's own.
+#[test]
+fn the_servitude_kind_loses_shipments_and_holds_the_disregarded_for_life() {
+    use fde_core::justice::CaseStage;
+    use fde_core::people::LegalStatus;
+    use fde_runtime::{RecoveryKind, Relation};
+    const OUTLAW: PersonId = PersonId(5);
+    let scenario = build(LaboratoryKind::DailyLifeLendingServitude, 12);
+    assert!(!scenario.config.route_losses.is_empty());
+    let regime = scenario.config.regime.as_ref().unwrap();
+    let profile = &regime.recovery[0];
+    assert!(
+        profile
+            .steps
+            .iter()
+            .any(|step| matches!(step.kind, RecoveryKind::LifeCustody))
+    );
+    let stance = regime
+        .disregard
+        .iter()
+        .find(|entry| entry.faction == profile.issuer)
+        .expect("the court declares its disregard");
+    assert!(stance.of.contains(&Relation::Person { person: OUTLAW }));
+    // The bank's world has none of it.
+    let bank = build(LaboratoryKind::DailyLifeLendingBank, 12);
+    assert!(bank.config.route_losses.is_empty());
+    assert!(bank.config.regime.as_ref().unwrap().disregard.is_empty());
+    assert!(
+        scenario
+            .assumptions
+            .iter()
+            .any(|line| line.contains("lose") && line.contains("for life"))
+    );
+
+    let mut runtime = Runtime::new(scenario).unwrap();
+    runtime.step_n(240).unwrap();
+    let lost = runtime
+        .events()
+        .iter()
+        .filter(|event| event.kind == "contract_shipment_lost")
+        .count();
+    let arrived = runtime
+        .events()
+        .iter()
+        .filter(|event| event.kind == "contract_shipment_arrived")
+        .count();
+    assert!(lost > 0, "no shipment was lost");
+    assert!(arrived > 0, "{arrived} arrived, {lost} lost");
+    // The outlaw is tried for the unpaid debt and held, never sentenced to
+    // work; everybody else is sentenced to work and nobody else is held
+    // for a debt.
+    let listed = |name: &str| -> Vec<serde_json::Value> {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_recovery")
+            .flat_map(|event| event.inputs[name].as_array().cloned().unwrap_or_default())
+            .collect()
+    };
+    let tried: Vec<_> = listed("prosecuted");
+    assert!(!tried.is_empty(), "nobody was tried for a debt");
+    assert!(
+        tried.iter().all(|row| row["debtor"] == OUTLAW.0),
+        "{tried:?}"
+    );
+    let acts = |act: &str| tried.iter().filter(|row| row["act"] == act).count();
+    assert!(acts("detained") > 0, "the outlaw was never held");
+    assert_eq!(acts("released"), 0);
+    assert!(matches!(
+        runtime.world().people()[&OUTLAW].legal_status,
+        LegalStatus::Detained { .. }
+    ));
+    assert!(
+        runtime
+            .world()
+            .justice()
+            .cases
+            .values()
+            .any(|case| case.subject == OUTLAW && case.stage == CaseStage::Convicted)
+    );
+    let sentenced = listed("sentenced");
+    assert!(!sentenced.is_empty(), "nobody was sentenced to work");
+    assert!(sentenced.iter().all(|row| row["debtor"] != OUTLAW.0));
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+}
+
 /// The servitude kind: the bank's world where the table makes servitude for
 /// a debt lawful. The court orders it and the Generator Directorate, which
 /// is not the court, carries it out; the table also offers it to debtors.
@@ -471,8 +562,10 @@ fn the_servitude_kind_declares_flight_pursuit_and_conduct_in_custody() {
 fn the_servitude_kind_has_a_court_that_orders_and_a_police_that_executes() {
     use fde_core::justice::Competency;
     use fde_runtime::RecoveryKind;
-    let scenario = build(LaboratoryKind::DailyLifeLendingServitude, 8);
-    let bank = build(LaboratoryKind::DailyLifeLendingBank, 8);
+    // Twelve people: with eight, and the outlaw not offered servitude, the
+    // offer's places are enough for everybody and nobody is sentenced.
+    let scenario = build(LaboratoryKind::DailyLifeLendingServitude, 12);
+    let bank = build(LaboratoryKind::DailyLifeLendingBank, 12);
     let regime = scenario.config.regime.clone().unwrap();
     let profile = &regime.recovery[0];
     assert_eq!(regime.lenders, {
@@ -554,10 +647,18 @@ fn the_servitude_kind_has_a_court_that_orders_and_a_police_that_executes() {
     }
 
     assert!(runtime.world().offences().is_empty());
-    assert!(
-        runtime.world().justice().cases.is_empty(),
-        "nobody is tried"
-    );
+    // Nobody is tried for an unpaid debt but the outlaw the court has no
+    // regard for; the only other trials are for a flight or an escape.
+    for case in runtime.world().justice().cases.values() {
+        assert!(
+            case.subject == PersonId(5)
+                || case.id.starts_with("flight:")
+                || case.id.starts_with("escape:"),
+            "{} tries {:?}",
+            case.id,
+            case.subject
+        );
+    }
     let mut again = Runtime::new(scenario).unwrap();
     again.step_n(80).unwrap();
     assert_eq!(again.state_hash().unwrap(), runtime.state_hash().unwrap());

@@ -2771,8 +2771,56 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
                     })
                     .map(|lender| lender.id.clone())
                     .collect();
-                if victims.is_empty() && courts.is_empty() && lenders.is_empty() {
+                // What is stored there, and the roads through it still open.
+                let goods: Vec<(
+                    fde_core::economy::AccountId,
+                    fde_types::ResourceId,
+                    fde_types::Quantity,
+                )> = world
+                    .economy()
+                    .accounts
+                    .values()
+                    .filter(|account| account.location.map(|at| at.0) == Some(location.0))
+                    .flat_map(|account| {
+                        account
+                            .balances
+                            .iter()
+                            .filter(|(_, balance)| balance.available > fde_types::Quantity::ZERO)
+                            .map(|(resource, balance)| (account.id, *resource, balance.available))
+                    })
+                    .collect();
+                let roads: Vec<fde_core::world::RouteObservation> = world
+                    .route_observations()
+                    .filter(|route| {
+                        route.status != fde_core::world::RouteAvailability::Blocked
+                            && route.path.contains(location)
+                    })
+                    .cloned()
+                    .collect();
+                if victims.is_empty()
+                    && courts.is_empty()
+                    && lenders.is_empty()
+                    && goods.is_empty()
+                    && roads.is_empty()
+                {
                     return Err(RuntimeError::InvalidCommand);
+                }
+                for (account, resource, amount) in &goods {
+                    world.destroy_stock(*account, *resource, *amount, "location_destroyed")?;
+                }
+                for road in &roads {
+                    world.apply_route_observation(fde_core::world::RouteObservation {
+                        input_id: format!(
+                            "command:{}:road:{}",
+                            record.command.command_id, road.route_id
+                        ),
+                        status: fde_core::world::RouteAvailability::Blocked,
+                        observed_at: tick,
+                        expires_at: road.expires_at.max(tick),
+                        source: "host".into(),
+                        proof: record.command.command_id.clone(),
+                        ..road.clone()
+                    })?;
                 }
                 for person in &victims {
                     let busy = c.world.people().get(person).is_some_and(|person| {
@@ -2802,7 +2850,18 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
                     razed_records.push((lender.clone(), loss));
                 }
                 razed_courts.extend(courts.iter().map(|court| (*court, tick)));
-                serde_json::json!({ "dead": victims, "courts": courts, "lenders": lenders })
+                serde_json::json!({
+                    "dead": victims,
+                    "courts": courts,
+                    "lenders": lenders,
+                    "destroyed": goods
+                        .iter()
+                        .map(|(account, resource, amount)| serde_json::json!({
+                            "account": account, "resource": resource, "amount": amount,
+                        }))
+                        .collect::<Vec<_>>(),
+                    "roads_closed": roads.iter().map(|road| &road.route_id).collect::<Vec<_>>(),
+                })
             }
             CommandPayload::LeaveServitude { person, obligation } => {
                 serde_json::to_value(world.apply_obligation(fde_core::world::ObligationInput {

@@ -44,6 +44,9 @@ const FDE15_COMMANDER: PersonId = PersonId(1);
 const FDE15_DEPUTY: PersonId = PersonId(2);
 const FDE15_STEWARD: PersonId = PersonId(3);
 const FDE15_JUDGE: PersonId = PersonId(4);
+/// The first resident outside the cast: where servitude is lawful, the
+/// outlaw on the court's record.
+const FDE15_OUTLAW: PersonId = PersonId(5);
 /// Office IDs are globally unique across organizations.
 const FDE15_COMMANDER_OFFICE: OfficeId = OfficeId(1);
 const FDE15_JUDGE_OFFICE: OfficeId = OfficeId(2);
@@ -1181,7 +1184,17 @@ impl Scenario {
                     },
                     OpeningStock {
                         resource: food,
-                        quantity: quantity(market_opening)?,
+                        // Where servitude is lawful the shelf opens small,
+                        // 2.5 food per resident, so that the market orders
+                        // from the stores early and trade is seen.
+                        quantity: quantity(if kind.servitude() {
+                            i64::try_from(population)
+                                .ok()
+                                .and_then(|people| people.checked_mul(2_500))
+                                .ok_or(RuntimeError::InvalidScenario)?
+                        } else {
+                            market_opening
+                        })?,
                         cause: "finite market food opening stock".into(),
                     },
                 ],
@@ -2019,10 +2032,26 @@ impl Scenario {
                     )?),
                     (regime, _) => regime,
                 };
+                // Where servitude is lawful trade goes wrong too: each road
+                // to the market loses three in ten of what travels it. Both
+                // ends of a food lane are the market's own, so no penalty
+                // can be owed for it.
+                let mut route_losses = Vec::new();
+                if kind.servitude() {
+                    for from in [FDE15_GENERATOR_SITE, FDE15_COURT_SITE] {
+                        route_losses.push(crate::RouteLoss {
+                            from: StockLocation(from.0),
+                            to: StockLocation(FDE15_MARKET_SITE.0),
+                            loss_ppm: 300_000,
+                        });
+                    }
+                    route_losses.sort_by_key(|loss| (loss.from, loss.to));
+                }
                 RuntimeConfig {
                     planner: Some(planner),
                     prices: Some(prices),
                     regime,
+                    route_losses,
                     ..config
                 }
             }
@@ -2114,6 +2143,9 @@ impl Scenario {
             None => {}
         }
         if kind.servitude() {
+            assumptions.push(
+                "Where servitude is lawful the market's shelf opens with 2.5 food per resident instead of its opening funds' worth, so it orders from the site stores early; each road to the market loses three in ten of the shipments that travel it, by a draw from the seed and the shipment, and the market, which owns both ends of each food lane, bears the loss itself; the court has no regard for Person 5, an outlaw on its record, for whoever robbed it and for whoever left it: such a debtor is neither offered servitude nor sentenced to it, and from 16 ticks late it tries them and holds them for life".into(),
+            );
             assumptions.push(
                 "Where servitude is lawful residents differ in character (risk aversion, altruism, discipline and opportunism between -100 and 100, from the seed and the person's id): a sentenced servant whose discipline is at most -20 flees after 4 ticks, is brought back by the police 4 ticks later and tried for the flight, 8 ticks of custody if guilty; in custody somebody whose risk aversion is at most -20 resists and is taken 4 ticks late and held 2 more, somebody whose discipline is at most -50 misbehaves every 4 ticks, twice at most, 2 ticks more each time, somebody whose opportunism is at least 40 escapes once after 4 ticks, is brought back 4 ticks later and tried for it, 6 ticks more after the first custody, and somebody whose discipline is at least 40 and who did none of these is let off a quarter of the term".into(),
             );
@@ -2540,6 +2572,9 @@ fn daily_life_lending(
                         protected: quantity(500)?,
                     },
                 ),
+                // Only for those the court has no regard for, who are not
+                // sentenced to work.
+                step(16, RecoveryKind::LifeCustody),
             ]
         } else if shark {
             vec![
@@ -2571,6 +2606,20 @@ fn daily_life_lending(
         }),
         conduct: None,
     });
+    // Where servitude is lawful the court has no regard for the outlaw on
+    // its record, for whoever robbed it and for whoever left it.
+    if servitude {
+        regime.disregard = vec![crate::Disregard {
+            faction: FDE15_COURT,
+            of: vec![
+                Relation::FormerMember,
+                Relation::Robber,
+                Relation::Person {
+                    person: FDE15_OUTLAW,
+                },
+            ],
+        }];
+    }
     Ok(regime)
 }
 

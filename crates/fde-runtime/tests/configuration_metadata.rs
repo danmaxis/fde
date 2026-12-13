@@ -467,3 +467,105 @@ fn the_regime_bounds_are_enforced_and_reachable() {
         assert_eq!(section(&runtime, "regime")["revision"], 3);
     }
 }
+
+/// Where a table declares who flees, resists, misbehaves, escapes or earns
+/// time off, the section lists those numbers, the signed trait bounds
+/// among them, with the bounds the runtime itself enforces; a revision of
+/// one of them is applied and audited like any other.
+#[test]
+fn the_regime_section_lists_the_conduct_a_table_declares_with_signed_bounds() {
+    let mut runtime = circulation(LaboratoryKind::DailyLifeLendingServitude);
+    let described = section(&runtime, "regime");
+    let listed: Vec<&Value> = described["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|parameter| {
+            parameter["pointer"]
+                .as_str()
+                .unwrap()
+                .starts_with("/recovery/0/")
+        })
+        .collect();
+    let find = |pointer: &str| {
+        listed
+            .iter()
+            .find(|parameter| parameter["pointer"] == pointer)
+            .unwrap_or_else(|| panic!("{pointer} is not listed"))
+    };
+    let flee = find("/recovery/0/flight/at_most");
+    assert_eq!(
+        (&flee["min"], &flee["max"], &flee["value"], &flee["type"]),
+        (&json!(-100), &json!(100), &json!(-20), &json!("integer"))
+    );
+    assert_eq!(flee["group"], "recovery servitude");
+    for pointer in [
+        "/recovery/0/flight/after_ticks",
+        "/recovery/0/pursuit/after_ticks",
+        "/recovery/0/pursuit/custody_ticks",
+        "/recovery/0/conduct/resistance/who/at_most",
+        "/recovery/0/conduct/resistance/delay_ticks",
+        "/recovery/0/conduct/resistance/added_ticks",
+        "/recovery/0/conduct/misconduct/who/at_most",
+        "/recovery/0/conduct/misconduct/every_ticks",
+        "/recovery/0/conduct/misconduct/added_ticks",
+        "/recovery/0/conduct/misconduct/at_most",
+        "/recovery/0/conduct/escape/who/at_least",
+        "/recovery/0/conduct/escape/after_ticks",
+        "/recovery/0/conduct/escape/at_most",
+        "/recovery/0/conduct/escape/recaptured_after",
+        "/recovery/0/conduct/escape/tried",
+        "/recovery/0/conduct/good/who/at_least",
+        "/recovery/0/conduct/good/off_ppm",
+    ] {
+        find(pointer);
+    }
+    // A bound the table does not declare is not listed.
+    assert!(
+        !listed
+            .iter()
+            .any(|parameter| parameter["pointer"] == "/recovery/0/flight/at_least")
+    );
+    // One step outside any listed bound is refused.
+    let mut attempts = 0;
+    for parameter in &listed {
+        let pointer = parameter["pointer"].as_str().unwrap();
+        for value in [
+            parameter["min"].as_i64().map(|min| min - 1),
+            parameter["max"].as_i64().map(|max| max + 1),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let mut body = live(&runtime, "regime");
+            *body.pointer_mut(pointer).unwrap() = Value::from(value);
+            attempts += 1;
+            assert_eq!(
+                submit(&mut runtime, &described, body, &format!("out-{attempts}")),
+                CommandStatus::Rejected,
+                "{pointer} = {value}"
+            );
+        }
+    }
+    assert!(attempts >= 30, "{attempts}");
+    assert_eq!(runtime.regime_revision(), 0);
+    // Fewer people flee: only the very undisciplined.
+    let mut body = live(&runtime, "regime");
+    *body.pointer_mut("/recovery/0/flight/at_most").unwrap() = json!(-60);
+    assert_eq!(
+        submit(&mut runtime, &described, body, "fewer-flee"),
+        CommandStatus::Applied
+    );
+    assert_eq!(runtime.regime_revision(), 1);
+    let after = section(&runtime, "regime");
+    let flee = after["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|parameter| parameter["pointer"] == "/recovery/0/flight/at_most")
+        .unwrap();
+    assert_eq!(
+        (&flee["value"], &flee["default"]),
+        (&json!(-60), &json!(-20))
+    );
+}

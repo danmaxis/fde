@@ -1609,6 +1609,11 @@ async fn a_court_losing_its_records_applies_over_http() {
         .await;
     client.step(1).await;
     assert_eq!(client.events("command_applied").len(), 1);
+    // The snapshot shows what the regime keeps beside the world: which
+    // courts lost their records, and each custody under way.
+    let state = &client.snapshot["scenario"]["regime_state"];
+    assert!(state["court_records_lost"][court.to_string()].is_u64());
+    assert!(state["custody"].is_object());
     client.post("command", "no-such-court", lose(9_999)).await;
     client.step(1).await;
     assert_eq!(client.events("command_rejected").len(), 1);

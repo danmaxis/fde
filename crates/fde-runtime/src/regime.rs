@@ -295,6 +295,8 @@ impl Conduct {
                 && rule
                     .tried
                     .is_none_or(|term| (1..=1_000_000).contains(&term))
+                // The flat time or a trial, never both.
+                && (rule.tried.is_none() || rule.added_ticks == 0)
         }) && self
             .good
             .is_none_or(|rule| rule.who.is_valid() && (1..=1_000_000).contains(&rule.off_ppm))
@@ -311,6 +313,9 @@ pub struct CustodyRecord {
     pub escaped_at: Option<Tick>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub escapes: u32,
+    /// The latest custody order this case issued.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<u64>,
     /// An order to bring them back is out.
     #[serde(default, skip_serializing_if = "is_false")]
     pub returning: bool,
@@ -318,9 +323,6 @@ pub struct CustodyRecord {
     pub incidents: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_incident: Option<Tick>,
-    /// The trial stopped undecided: nobody is left who knows of it.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub lapsed: bool,
 }
 
 /// Per case id.
@@ -4490,6 +4492,12 @@ fn serve(
             .get(&person)
             .is_some_and(|person| person.life == LifeState::Alive);
         let mut entered = false;
+        // Somebody the court has no regard for is held for life where the
+        // table says so: no servitude is offered to them or ordered.
+        if faces_life(c, profile, person) {
+            rest.insert(*wallet, debts.clone());
+            continue;
+        }
         if alive && c.world.bound_employer(person).is_none() {
             for (id, due_at) in debts {
                 let Some(debt) = c.world.obligations().iter().find(|debt| debt.id == *id) else {
@@ -4652,7 +4660,7 @@ fn try_flights(
     for case in c.world.justice().cases.values() {
         if case.allegation == FLIGHT
             && case.jurisdiction == profile.jurisdiction
-            && case.stage != CaseStage::Finalized
+            && !matches!(case.stage, CaseStage::Finalized | CaseStage::Lapsed)
             && let Some((id, fled)) = case
                 .id
                 .strip_prefix("flight:")
@@ -5051,7 +5059,7 @@ fn prosecute(
     for case in c.world.justice().cases.values() {
         if case.allegation == UNPAID_DEBT
             && case.jurisdiction == profile.jurisdiction
-            && case.stage != CaseStage::Finalized
+            && !matches!(case.stage, CaseStage::Finalized | CaseStage::Lapsed)
             && let Some(id) = case.id.strip_prefix("debt:").and_then(|id| id.parse().ok())
             && loan_of(&c.world, id).is_some()
         {
@@ -5156,12 +5164,11 @@ fn prosecute(
     for case in c.world.justice().cases.values() {
         if case.allegation == ESCAPE
             && case.jurisdiction == profile.jurisdiction
-            && case.stage != CaseStage::Finalized
+            && !matches!(case.stage, CaseStage::Finalized | CaseStage::Lapsed)
             && let Some(id) = case
                 .id
                 .strip_prefix("escape:")
-                .and_then(|rest| rest.rsplit_once(':'))
-                .and_then(|(first, _)| debt_of(first))
+                .and_then(|_| debt_of(sentence_of(&case.id)))
             && loan_of(&c.world, id).is_some()
         {
             trials.insert(case.id.clone(), (id, case.subject));
@@ -5173,7 +5180,7 @@ fn prosecute(
             && record.escaped_at.is_none()
             && !record.returning
             && !c.world.justice().cases.contains_key(&trial)
-            && let Some(id) = debt_of(case_id)
+            && let Some(id) = debt_of(sentence_of(case_id))
             && let Some((_, wallet)) = loan_of(&c.world, id)
             && let Some(AccountOwner::Person(person)) = c
                 .world
@@ -5185,11 +5192,9 @@ fn prosecute(
             trials.insert(trial, (id, person));
         }
     }
-    // Somebody tried for an escape does not escape that custody too.
-    let conduct = profile.conduct.map(|conduct| Conduct {
-        escape: None,
-        ..conduct
-    });
+    // The custody for an escape may be escaped from too, while the
+    // sentence it began with has escapes left.
+    let conduct = profile.conduct;
     for (case_id, (id, person)) in trials {
         if acts.len() >= MAX_REGIME_LOANS {
             break;
@@ -5243,7 +5248,7 @@ fn run_offences(c: &mut Canonical, tick: Tick, rule: &OffenceRule) -> Result<(),
     let mut waiting = Vec::new();
     for (prefix, allegation, sequence, hand) in acts_on_record {
         match c.world.justice().cases.get(&format!("{prefix}:{sequence}")) {
-            Some(case) if case.stage == CaseStage::Finalized => {}
+            Some(case) if matches!(case.stage, CaseStage::Finalized | CaseStage::Lapsed) => {}
             Some(case) => {
                 busy.insert(case.subject);
                 work.push((prefix, allegation, sequence, case.subject));
@@ -5654,17 +5659,29 @@ fn pursue(
         };
         let orders = &c.world.justice().orders;
         let due = Tick::new(since.get().saturating_add(term));
-        let custody = orders
+        // An order another case of this person issued is not ours.
+        let theirs: BTreeSet<u64> = c
+            .custody
             .iter()
-            .filter(ours)
-            .find(|order| record.escapes == 0 && order.expiry == Some(due))
-            .or_else(|| {
-                orders
-                    .iter()
-                    .filter(ours)
-                    .filter(|order| order.issued >= since && order.expiry.is_some())
-                    .max_by_key(|order| order.id)
-            });
+            .filter(|(other, _)| *other != case_id)
+            .filter_map(|(_, other)| other.order)
+            .collect();
+        let custody = match record.order {
+            Some(id) => orders.iter().find(|order| order.id == id),
+            None => orders
+                .iter()
+                .filter(ours)
+                .filter(|order| !theirs.contains(&order.id))
+                .find(|order| record.escapes == 0 && order.expiry == Some(due))
+                .or_else(|| {
+                    orders
+                        .iter()
+                        .filter(ours)
+                        .filter(|order| !theirs.contains(&order.id))
+                        .filter(|order| order.issued >= since && order.expiry.is_some())
+                        .max_by_key(|order| order.id)
+                }),
+        };
         let custody_order = custody.map(|order| order.id);
         let issued = custody.map_or(tick, |order| order.issued);
         let expiry = custody.and_then(|order| order.expiry).unwrap_or(due);
@@ -5700,29 +5717,6 @@ fn pursue(
             && custody_order.is_some()
             && sentence_forgotten(c, court, since, *known)
             && jailer.is_none_or(|jailer| !can_tell(&c.world, AccountOwner::Organization(jailer)));
-        // A trial nobody is left to know of stops where it stands. A court
-        // with nobody alive cannot decide it either way, so the case is
-        // never closed; the regime only stops working on it.
-        if record.lapsed {
-            break;
-        }
-        if trial_forgotten
-            && matches!(
-                stage,
-                Some(
-                    CaseStage::Observed
-                        | CaseStage::Reported
-                        | CaseStage::Investigating
-                        | CaseStage::Accused
-                        | CaseStage::Hearing
-                )
-            )
-        {
-            record.lapsed = true;
-            c.custody.insert(case_id.clone(), record);
-            note("lapsed");
-            break;
-        }
         let mut keep = None;
         let mut last = false;
         let (command, act) = match stage {
@@ -5737,6 +5731,19 @@ fn pursue(
                 case.allegation = allegation.to_string();
                 (JusticeCommand::EnqueueCase { case }, Some("opened"))
             }
+            // A trial nobody is left to know of is closed as lapsed, with
+            // no verdict: a court with nobody alive cannot decide it.
+            Some(
+                CaseStage::Observed
+                | CaseStage::Reported
+                | CaseStage::Investigating
+                | CaseStage::Accused
+                | CaseStage::Hearing,
+            ) if trial_forgotten => {
+                last = true;
+                (transition(CaseStage::Lapsed), Some("lapsed"))
+            }
+            Some(CaseStage::Lapsed) => break,
             Some(CaseStage::Observed) => (transition(CaseStage::Reported), None),
             Some(CaseStage::Archived) => {
                 last = true;
@@ -5836,7 +5843,7 @@ fn pursue(
                 Some(_) if detained => {
                     let held = held_since.map_or(0, |since| tick.get().saturating_sub(since.get()));
                     if let Some(rule) = escapes
-                        && record.escapes < rule.at_most
+                        && escapes_of_sentence(c, case_id) < rule.at_most
                         && held >= rule.after_ticks
                     {
                         if !super::justice::escape_for_regime(c, case_id, person, tick)? {
@@ -5941,6 +5948,22 @@ fn pursue(
         if let Some(record) = keep {
             c.custody.insert(case_id.clone(), record);
         }
+        if let JusticeCommand::IssueOrder { .. } = command {
+            let issued = c
+                .world
+                .justice()
+                .orders
+                .iter()
+                .filter(|order| {
+                    order.action == OrderAction::Custody
+                        && order.target == person
+                        && order.issuer == court
+                        && order.jurisdiction == *jurisdiction
+                })
+                .map(|order| order.id)
+                .max();
+            c.custody.entry(case_id.clone()).or_default().order = issued;
+        }
         if matches!(act, Some("closed" | "lapsed")) {
             c.custody.remove(case_id);
         }
@@ -5952,6 +5975,76 @@ fn pursue(
         }
     }
     Ok(())
+}
+
+/// Whether the table holds this debtor for life: it declares the step and
+/// the court's faction declares no regard for them.
+fn faces_life(c: &Canonical, profile: &RecoveryProfile, person: PersonId) -> bool {
+    profile
+        .steps
+        .iter()
+        .any(|step| matches!(step.kind, RecoveryKind::LifeCustody))
+        && c.config
+            .regime
+            .as_ref()
+            .and_then(|table| {
+                table
+                    .disregard
+                    .iter()
+                    .find(|entry| entry.faction == profile.issuer)
+            })
+            .is_some_and(|entry| {
+                entry.of.is_empty()
+                    || entry.of.iter().any(|who| {
+                        related(
+                            &c.world,
+                            AccountOwner::Organization(entry.faction),
+                            *who,
+                            person,
+                        )
+                    })
+            })
+}
+
+/// The case of the sentence an escape trial goes back to: itself for any
+/// other case. An escape from `<case>` is tried as `escape:<case>:<n>`.
+fn sentence_of(case_id: &str) -> &str {
+    let mut id = case_id;
+    while let Some((first, _)) = id
+        .strip_prefix("escape:")
+        .and_then(|rest| rest.rsplit_once(':'))
+    {
+        id = first;
+    }
+    id
+}
+
+/// Escapes so far from every custody that goes back to the sentence of
+/// this case: those on the custody records still kept, and for a custody
+/// that is over, those it was tried for.
+fn escapes_of_sentence(c: &Canonical, case_id: &str) -> u32 {
+    let sentence = sentence_of(case_id);
+    let cases = &c.world.justice().cases;
+    let mut family: BTreeSet<&str> = cases
+        .keys()
+        .map(String::as_str)
+        .filter(|id| sentence_of(id) == sentence)
+        .collect();
+    family.extend(
+        c.custody
+            .keys()
+            .map(String::as_str)
+            .filter(|id| sentence_of(id) == sentence),
+    );
+    family
+        .iter()
+        .map(|id| match c.custody.get(*id) {
+            Some(record) => record.escapes,
+            None => (1..)
+                .take_while(|n| cases.contains_key(&format!("escape:{id}:{n}")))
+                .count() as u32,
+        })
+        .fold(0, u32::saturating_add)
 }
 
 /// A lender's turn: borrowers repay due loans from what they hold above the

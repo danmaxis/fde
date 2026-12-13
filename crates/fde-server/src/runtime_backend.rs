@@ -362,6 +362,9 @@ impl LabBackend for RuntimeBackend {
                     // that revises each section; derived by the runtime.
                     "metadata":fde_runtime::describe_configuration(runtime),
                 },
+                // What the regime keeps beside the world: each custody
+                // under way by case, and the courts that lost their records.
+                "regime_state":{"custody":runtime.custody(),"court_records_lost":runtime.court_records_lost()},
                 "population":runtime.world().people().len(),
                 "map":self.laboratory_map.as_ref().map(LabWorld::snapshot_view),
                 "map_authority":if runtime.scenario().laboratory_space.is_some() { "synthetic-logical-locations" } else { "geometry-only" },

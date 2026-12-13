@@ -37,10 +37,11 @@ pub struct ConfigurationParameter {
     #[serde(rename = "type")]
     pub kind: ConfigurationKind,
     pub unit: String,
+    /// Negative only for a signed scalar, such as a bound on a trait.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub min: Option<u64>,
+    pub min: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max: Option<u64>,
+    pub max: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub choices: Option<Vec<Value>>,
     pub value: Value,
@@ -81,7 +82,7 @@ impl Builder<'_> {
         group: &str,
         kind: ConfigurationKind,
         unit: &str,
-        bounds: (Option<u64>, Option<u64>),
+        bounds: (Option<i64>, Option<i64>),
     ) {
         let Some(value) = self.live.pointer(pointer).filter(|value| !value.is_null()) else {
             return;
@@ -100,6 +101,13 @@ impl Builder<'_> {
     }
 
     fn integer(&mut self, pointer: &str, group: &str, unit: &str, min: u64, max: u64) {
+        // Every listed ceiling is far below the signed range.
+        let signed = |value: u64| i64::try_from(value).unwrap_or(i64::MAX);
+        self.signed(pointer, group, unit, signed(min), signed(max));
+    }
+
+    /// An integer that may be negative: a bound on a trait.
+    fn signed(&mut self, pointer: &str, group: &str, unit: &str, min: i64, max: i64) {
         self.add(
             pointer,
             group,
@@ -109,7 +117,7 @@ impl Builder<'_> {
         );
     }
 
-    fn quantity(&mut self, pointer: &str, group: &str, min: u64) {
+    fn quantity(&mut self, pointer: &str, group: &str, min: i64) {
         self.add(
             pointer,
             group,
@@ -279,6 +287,88 @@ fn regime(b: &mut Builder) {
             debt_terms(b, &at, &group);
         }
     }
+    // Who flees a sentence, who is brought back, and how the people a
+    // court holds behave, where a table declares any of it.
+    for profile in 0..b.len("/recovery") {
+        let at = format!("/recovery/{profile}");
+        let group = format!("recovery {}", b.name(&format!("{at}/id")));
+        let ticks = |b: &mut Builder, pointer: String, min: u64, max: u64| {
+            b.integer(&pointer, &group, "ticks", min, max);
+        };
+        let gate = |b: &mut Builder, at: &str| {
+            for bound in ["at_least", "at_most"] {
+                b.signed(&format!("{at}/{bound}"), &group, "trait points", -100, 100);
+            }
+        };
+        gate(b, &format!("{at}/flight"));
+        ticks(
+            b,
+            format!("{at}/flight/after_ticks"),
+            0,
+            MAX_REGIME_DUE_TICKS,
+        );
+        ticks(
+            b,
+            format!("{at}/pursuit/after_ticks"),
+            0,
+            MAX_REGIME_DUE_TICKS,
+        );
+        ticks(b, format!("{at}/pursuit/custody_ticks"), 1, 1_000_000);
+        let conduct = format!("{at}/conduct");
+        gate(b, &format!("{conduct}/resistance/who"));
+        ticks(
+            b,
+            format!("{conduct}/resistance/delay_ticks"),
+            0,
+            MAX_REGIME_DUE_TICKS,
+        );
+        ticks(b, format!("{conduct}/resistance/added_ticks"), 0, 1_000_000);
+        gate(b, &format!("{conduct}/misconduct/who"));
+        ticks(
+            b,
+            format!("{conduct}/misconduct/every_ticks"),
+            1,
+            MAX_REGIME_DUE_TICKS,
+        );
+        ticks(b, format!("{conduct}/misconduct/added_ticks"), 0, 1_000_000);
+        b.integer(
+            &format!("{conduct}/misconduct/at_most"),
+            &group,
+            "incidents per custody",
+            1,
+            1_000,
+        );
+        gate(b, &format!("{conduct}/escape/who"));
+        ticks(
+            b,
+            format!("{conduct}/escape/after_ticks"),
+            0,
+            MAX_REGIME_DUE_TICKS,
+        );
+        ticks(b, format!("{conduct}/escape/added_ticks"), 0, 1_000_000);
+        b.integer(
+            &format!("{conduct}/escape/at_most"),
+            &group,
+            "escapes per sentence",
+            1,
+            1_000,
+        );
+        ticks(
+            b,
+            format!("{conduct}/escape/recaptured_after"),
+            0,
+            MAX_REGIME_DUE_TICKS,
+        );
+        ticks(b, format!("{conduct}/escape/tried"), 1, 1_000_000);
+        gate(b, &format!("{conduct}/good/who"));
+        b.integer(
+            &format!("{conduct}/good/off_ppm"),
+            &group,
+            "parts per million",
+            1,
+            1_000_000,
+        );
+    }
 }
 
 const TRAVEL_RULES: &[&str] = &[
@@ -304,6 +394,8 @@ const REGIME_RULES: &[&str] = &[
     "Each period an employer commits to at most `positions` wages, totalling at most what people paid it in the previous period plus up to reserve_draw_per_period taken from what it holds above reserve_floor.",
     "A rescue's max_total is at least its max_per_period.",
     "A leader gate's at_least and at_most lie in -100..=100 with at_least <= at_most; being signed, they are not listed as parameters.",
+    "A recovery profile's flight, pursuit and conduct are listed where the table declares them: a trait bound lies in -100..=100, and where both bounds are declared at_least <= at_most.",
+    "An escape costs the flat added_ticks or a trial (tried), not both: with tried declared, added_ticks stays 0.",
     "An employer has one source of wage deferral: a deferring work bound or a deferral measure, not both.",
     "The kind of a measure and of a bound's over_limit, the issuer and the leader are not listed here; a revision may still change them.",
     "A revision governs from each employer's next turn; debts already owed keep their terms.",

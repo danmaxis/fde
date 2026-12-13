@@ -4791,11 +4791,11 @@ fn a_waiting_sentence_dies_with_the_records_and_everybody_who_knew_of_it() {
     // Everything gone: the court's records, the lender's books, the judge.
     let (gone, waiting) = go(true, true, true);
     // Every waiting sentence lapsed; anything else that lapsed was a trial
-    // still under way, which stops undecided.
+    // still under way, which is closed without a verdict.
     let lapsed = acts(&gone, "lapsed");
     assert!(waiting.iter().all(|case| lapsed.contains(case)));
     for case in lapsed.iter().filter(|case| !waiting.contains(case)) {
-        assert_ne!(stage(&gone, case), CaseStage::Finalized, "{case}");
+        assert_eq!(stage(&gone, case), CaseStage::Lapsed, "{case}");
     }
     let detained = acts(&gone, "detained");
     for case in &waiting {
@@ -4922,9 +4922,77 @@ fn destroying_a_location_kills_who_is_there_and_takes_the_records_seated_there()
     // The books still show the debts: no sentence is gone.
     assert!(acts(&runtime, "lapsed").is_empty());
 
-    // The lender's seat goes too: now nothing is left of the processes.
+    // Two roads are known: one to the shop, one between places far away.
+    let road = |runtime: &mut Runtime, id: &str, from: LocationId, to: LocationId| {
+        let at = Tick::new(runtime.world().tick().get() + 1);
+        let observation = fde_core::world::RouteObservation {
+            input_id: format!("route:{id}"),
+            route_id: id.into(),
+            from,
+            to,
+            path: vec![from, to],
+            duration: 4,
+            costs: vec![],
+            fees: vec![],
+            status: fde_core::world::RouteAvailability::Open,
+            schema_version: 1,
+            observed_at: at,
+            expires_at: Tick::new(at.get() + 1_000),
+            source: "synthetic.v1".into(),
+            proof: format!("road:{id}"),
+        };
+        let command = Command::new(id, runtime, CommandPayload::Route { observation });
+        runtime.enqueue(command).unwrap();
+        runtime.step_n(1).unwrap();
+    };
+    road(&mut runtime, "to-shop", seat, shop);
+    road(&mut runtime, "far", LocationId(7_001), LocationId(7_002));
+    let stored = |runtime: &Runtime, location: LocationId| -> i64 {
+        runtime
+            .world()
+            .economy()
+            .accounts
+            .values()
+            .filter(|account| account.location.map(|at| at.0) == Some(location.0))
+            .flat_map(|account| account.balances.values())
+            .map(|balance| balance.available.scaled())
+            .sum()
+    };
+    let destroyed = |runtime: &Runtime| -> i64 {
+        runtime
+            .world()
+            .economy()
+            .ledger
+            .iter()
+            .filter(|entry| entry.cause == "location_destroyed")
+            .map(|entry| {
+                assert!(entry.to.is_none(), "{entry:?}");
+                entry.quantity.scaled()
+            })
+            .sum()
+    };
+    let goods = stored(&runtime, shop);
+    assert!(goods > 0, "nothing is stored at the shop");
+    // What was stored at the court's seat went with it.
+    let already = destroyed(&runtime);
+    assert!(already > 0, "nothing was destroyed at the court's seat");
+
+    // The lender's seat goes too: now nothing is left of the processes,
+    // of what was stored there, or of the road to it.
     let (before, there) = (alive(&runtime), present(&runtime, shop));
     destroy(&mut runtime, "shop", shop);
+    // Everything that was available there left through the ledger, named.
+    assert_eq!(destroyed(&runtime), already + goods);
+    let status =
+        |runtime: &Runtime, id: &str| runtime.world().route_observation(id).unwrap().status;
+    assert_eq!(
+        status(&runtime, "to-shop"),
+        fde_core::world::RouteAvailability::Blocked
+    );
+    assert_eq!(
+        status(&runtime, "far"),
+        fde_core::world::RouteAvailability::Open
+    );
     let after = alive(&runtime);
     for person in &before {
         assert_eq!(
@@ -5023,8 +5091,8 @@ fn a_trial_lapses_and_a_prisoner_walks_free_when_nobody_is_left_who_knows() {
     let mut kept = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
     ruin(&mut runtime, &members(court));
     runtime.step_n(40).unwrap();
-    // Each stops where it stood, once: a court with nobody alive decides
-    // nothing, so the case is never closed and nobody is convicted.
+    // Each is closed as lapsed, once: a court with nobody alive decides
+    // nothing, so there is no verdict and nobody is convicted.
     let lapsed = acts(&runtime, "lapsed");
     for case in &open {
         assert_eq!(
@@ -5032,11 +5100,9 @@ fn a_trial_lapses_and_a_prisoner_walks_free_when_nobody_is_left_who_knows() {
             1,
             "{case}"
         );
-        assert_ne!(
-            runtime.world().justice().cases[case].stage,
-            CaseStage::Finalized
-        );
-        assert!(runtime.custody()[case].lapsed);
+        let closed = &runtime.world().justice().cases[case];
+        assert_eq!(closed.stage, CaseStage::Lapsed);
+        assert_eq!(closed.outcome, None);
     }
     let lapsed_at = listed(&runtime, "prosecuted")
         .iter()
@@ -5736,6 +5802,59 @@ fn an_escape_is_tried_good_conduct_shortens_a_term_and_offenders_behave_too() {
     }
     assert!(trials > 0, "no escape was tried");
 
+    // Up to two escapes for one sentence, from the first custody or from
+    // the custody served for an earlier escape: each is tried as a case of
+    // its own, and no third follows.
+    let twice = Conduct {
+        escape: Some(Escape {
+            at_most: 2,
+            ..tried.escape.unwrap()
+        }),
+        ..none
+    };
+    let cases = run(twice, 200);
+    let mut repeated = 0;
+    for (case, (debtor, acts)) in &cases {
+        if !case.starts_with("debt:") || !early(acts) || debtor % 2 != 0 {
+            continue;
+        }
+        let family: Vec<(&String, &Acts)> = cases
+            .iter()
+            .filter(|(id, _)| {
+                *id == case
+                    || id.strip_prefix("escape:").is_some_and(|rest| {
+                        rest.trim_start_matches("escape:")
+                            .starts_with(&format!("{case}:"))
+                    })
+            })
+            .map(|(id, (who, acts))| {
+                assert_eq!(who, debtor, "{id}");
+                (id, acts)
+            })
+            .collect();
+        let escapes: usize = family
+            .iter()
+            .map(|(_, acts)| at(acts, "escaped").len())
+            .sum();
+        assert_eq!(escapes, 2, "{family:?}");
+        let trials: Vec<_> = family.iter().filter(|(id, _)| *id != case).collect();
+        assert_eq!(trials.len(), 2, "{family:?}");
+        for (id, trial) in trials {
+            assert_eq!(at(trial, "convicted").len(), 1, "{id} {trial:?}");
+            assert_eq!(at(trial, "detained").len(), 1, "{id} {trial:?}");
+        }
+        // Never two custodies at once: each is taken after the one before
+        // let them go or lost them.
+        let mut taken: Vec<u64> = family
+            .iter()
+            .flat_map(|(_, acts)| at(acts, "detained"))
+            .collect();
+        taken.sort_unstable();
+        assert!(taken.windows(2).all(|pair| pair[0] < pair[1]), "{family:?}");
+        repeated += 1;
+    }
+    assert!(repeated > 0, "nobody escaped twice");
+
     // The court for takings by force: the collector resists being taken.
     let civil = civil(&f);
     let rule = OffenceRule {
@@ -5806,6 +5925,14 @@ fn an_escape_is_tried_good_conduct_shortens_a_term_and_offenders_behave_too() {
     refuse(Conduct {
         escape: Some(Escape {
             tried: Some(0),
+            ..tried.escape.unwrap()
+        }),
+        ..none
+    });
+    // An escape costs the flat time or a trial, never both.
+    refuse(Conduct {
+        escape: Some(Escape {
+            added_ticks: 2,
             ..tried.escape.unwrap()
         }),
         ..none
