@@ -299,4 +299,26 @@ describe('readRecovery', () => {
     expect(supply.lostShipments).toEqual([{ eventId: 6, tick: 12, shipment: 3, lossPpm: 250000, draw: 1234 }])
     expect(supply.skipped).toBe(1)
   })
+  it('reads who escaped custody from the saved custody state when the snapshot has it', () => {
+    const world = { tick: 90, obligation_journal: { obligations: [], offences: [] },
+      justice: { cases: { 'debt:5': { subject: 7 }, 'escape:debt:5:1': { subject: 7 }, 'offence:2': { subject: 3 } } } }
+    // The escape happened before the event window: no event tells of it.
+    const state = { custody: { 'debt:5': { escapes: 1 }, 'escape:debt:5:1': { escaped_at: 60, escapes: 1 },
+      'offence:2': { escaped_at: 70, escapes: 1 }, 'debt:9': { escaped_at: 80 }, 'debt:8': 4 } }
+    const view = readRecovery(world, [], state)
+    expect(view.atLarge).toEqual([
+      { person: 7, since: 60, from: 'custody', caseId: 'escape:debt:5:1', obligation: 5 },
+      { person: 3, since: 70, from: 'custody', caseId: 'offence:2', obligation: null },
+    ])
+    // A case with no subject on record and an unreadable record are counted, not shown.
+    expect(view.skipped).toBe(2)
+    // Saved state wins over the events: somebody the events show as escaped is back.
+    const back = readRecovery(world, [{ id: 3, tick: 20, kind: 'regime_recovery', inputs: { prosecuted: [
+      { obligation: 5, debtor: 7, case: 'debt:5', act: 'escaped', tick: 20 }] } }], { custody: {} })
+    expect(back.atLarge).toEqual([])
+    // Without the state the events are all there is.
+    const old = readRecovery(world, [{ id: 3, tick: 20, kind: 'regime_recovery', inputs: { prosecuted: [
+      { obligation: 5, debtor: 7, case: 'debt:5', act: 'escaped', tick: 20 }] } }])
+    expect(old.atLarge.map((row) => row.caseId)).toEqual(['debt:5'])
+  })
 })

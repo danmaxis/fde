@@ -115,6 +115,23 @@ describe('parameter validation', () => {
     expect(parameterBoundsText(custom({ type: 'integer', min: 0, max: 10 }))).toBe('0–10')
   })
 
+  it('accepts a negative integer only where the advertised minimum is negative', () => {
+    const trait = custom({ type: 'integer', unit: 'trait points', min: -100, max: 100, value: -20, default: -20 })
+    expect(validateParameterValue(trait, -60)).toBeNull()
+    expect(validateParameterValue(trait, -100)).toBeNull()
+    expect(validateParameterValue(trait, 100)).toBeNull()
+    expect(validateParameterValue(trait, -101)).toContain('-100–100')
+    expect(validateParameterValue(trait, 101)).toContain('-100–100')
+    expect(parseParameterText(trait, '-60')).toEqual({ ok: true, value: -60 })
+    expect(parseParameterText(trait, '40')).toEqual({ ok: true, value: 40 })
+    expect(parseParameterText(trait, '-101').ok).toBe(false)
+    expect(parseParameterText(trait, '--5').ok).toBe(false)
+    expect(parseParameterText(trait, '-').ok).toBe(false)
+    expect(parameterBoundsText(trait)).toBe('-100–100')
+    // An unsigned count still refuses a sign.
+    expect(parseParameterText(custom({ type: 'integer', min: 0, max: 10 }), '-1').ok).toBe(false)
+  })
+
   it('checks quantities as nonnegative scaled integers with no invented maximum', () => {
     const p = parameter('prices', '/markets/0/base_price')
     expect(validateParameterValue(p, 1_000)).toBeNull()

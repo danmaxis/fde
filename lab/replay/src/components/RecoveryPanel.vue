@@ -18,9 +18,11 @@ const props = withDefaults(defineProps<{
   /** Runtime-recorded event window. */
   events?: readonly unknown[]
   quantityScale: number
-}>(), { events: () => [] })
+  /** The snapshot's `scenario.regime_state`; absent from a server that does not give it. */
+  regimeState?: unknown
+}>(), { events: () => [], regimeState: undefined })
 
-const view = computed(() => readRecovery(props.world, props.events))
+const view = computed(() => readRecovery(props.world, props.events, props.regimeState))
 const amount = (scaled: number) => formatQuantity(scaled, props.quantityScale)
 const who = (party: Party | null) => party === null ? 'Unknown' : `${party.kind === 'person' ? 'Person' : 'Organization'} ${party.id}`
 const ACTS: Record<OffenceView['act'], string> = { taking: 'Taking', injury: 'Injury', bondage: 'Bondage', killing: 'Killing', hostage: 'Hostage taken' }

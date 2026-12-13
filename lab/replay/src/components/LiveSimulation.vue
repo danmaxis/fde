@@ -515,6 +515,7 @@ onUnmounted(() => {
           <EconomyTab
             :world="view.snapshot.world"
             :events="mergedEvents"
+            :regime-state="view.snapshot.scenario.regime_state"
             :quantity-scale="CANONICAL_QUANTITY_SCALE"
             :cursor-tick="cursorTick"
             :cursor-notice="cursorNotice"

@@ -16,6 +16,8 @@ defineProps<{
   world: Record<string, unknown>
   events: readonly unknown[]
   quantityScale: number
+  /** What the regime keeps beside the world, where the snapshot gives it. */
+  regimeState?: unknown
   cursorTick?: number | null
   /** "Only records at cursor", shared by both panels on this tab. */
   onlyAtCursor?: boolean
@@ -74,7 +76,7 @@ const open = ref({ economy: false, work: false, recovery: false })
         <span class="group__title">Debts and recovery</span>
         <span class="group__hint">Debts, takings by force, injuries, bondage, robberies and the collector</span>
       </summary>
-      <RecoveryPanel :world="world" :events="events" :quantity-scale="quantityScale" />
+      <RecoveryPanel :world="world" :events="events" :quantity-scale="quantityScale" :regime-state="regimeState" />
     </details>
   </div>
 </template>

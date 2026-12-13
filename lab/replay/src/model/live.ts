@@ -48,6 +48,8 @@ export interface LiveSnapshot {
     readonly map?: unknown
     /** Additive, versioned Stage 2 configuration; absent means an older server. */
     readonly configuration?: LiveConfiguration
+    /** What the regime keeps beside the world; absent means an older server. Read defensively where shown. */
+    readonly regime_state?: unknown
   }
   readonly world: JsonRecord
   readonly events: readonly JsonRecord[]
@@ -235,8 +237,10 @@ function isConfigurationParameter(value: unknown): value is ConfigurationParamet
     !nonempty(value.group) || !isConfigurationType(value.type) || typeof value.unit !== 'string') return false
   const min = value.min
   const max = value.max
-  if (min !== undefined && !safeCount(min)) return false
-  if (max !== undefined && !safeCount(max)) return false
+  // Only an integer may have a negative bound: a signed scalar such as a bound on a trait.
+  const bound = (limit: unknown): limit is number | undefined => limit === undefined ||
+    (value.type === 'integer' ? typeof limit === 'number' && Number.isSafeInteger(limit) : safeCount(limit))
+  if (!bound(min) || !bound(max)) return false
   if (min !== undefined && max !== undefined && min > max) return false
   let choices: readonly string[] | undefined
   if (value.type === 'choice') {

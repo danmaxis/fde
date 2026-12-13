@@ -202,6 +202,11 @@ export function initialDraftTexts(section: ConfigurationSection): Record<string,
   ]))
 }
 
+/** Whether the runtime advertises a negative minimum for this integer. */
+function signed(parameter: ConfigurationParameter): boolean {
+  return parameter.type === 'integer' && parameter.min !== undefined && parameter.min < 0
+}
+
 function boundError(parameter: ConfigurationParameter, value: number): string | null {
   if (parameter.min !== undefined && value < parameter.min) {
     if (parameter.type === 'quantity') {
@@ -238,8 +243,9 @@ export function validateParameterValue(
       : 'must be an integer'
   }
   if (parameter.type === 'quantity' && value < 0) return 'must be a nonnegative scaled integer'
-  // Every revisable integer in this contract is an unsigned count (ticks, orders, percent).
-  if (parameter.type === 'integer' && value < 0) return 'must be a nonnegative integer'
+  // A revisable integer is an unsigned count (ticks, orders, percent) unless
+  // the runtime advertises a negative minimum for it, as for a trait bound.
+  if (parameter.type === 'integer' && value < 0 && !signed(parameter)) return 'must be a nonnegative integer'
   return boundError(parameter, value)
 }
 
@@ -264,7 +270,8 @@ export function parseParameterText(
     const complaint = validateParameterValue(parameter, scaled)
     return complaint === null ? { ok: true, value: scaled } : fail(complaint)
   }
-  if (!/^\d+$/.test(text)) return fail('must be a nonnegative integer')
+  if (signed(parameter) ? !/^-?\d+$/.test(text) : !/^\d+$/.test(text))
+    return fail(signed(parameter) ? 'must be an integer' : 'must be a nonnegative integer')
   const value = Number(text)
   const complaint = validateParameterValue(parameter, value)
   return complaint === null ? { ok: true, value } : fail(complaint)

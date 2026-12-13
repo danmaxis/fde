@@ -295,7 +295,12 @@ function robbery(value: unknown, returned: ReadonlyMap<number, number>): Robbery
   return { sequence, tick, robber, victim, from, to, resource, taken, returned: back, outstanding: Math.max(0, taken - back) }
 }
 
-export function readRecovery(world: unknown, events: readonly unknown[] | null | undefined): RecoveryView {
+/**
+ * `regimeState` is the snapshot's `scenario.regime_state` where the server
+ * gives it: who escaped custody is then read from its saved custody records
+ * and not from the events, which only reach back as far as their window.
+ */
+export function readRecovery(world: unknown, events: readonly unknown[] | null | undefined, regimeState?: unknown): RecoveryView {
   const root = record(world)
   const journal = record(root?.obligation_journal)
   const tick = count(root?.tick)
@@ -417,8 +422,25 @@ export function readRecovery(world: unknown, events: readonly unknown[] | null |
     else if (['recaptured', 'released', 'walked_free', 'closed', 'lapsed'].includes(row.act)) out.set(row.caseId, null)
   }
   const atLarge: AtLargeView[] = []
-  for (const row of out.values())
-    if (row !== null) atLarge.push({ person: row.person, since: row.tick, from: 'custody', caseId: row.caseId, obligation: row.obligation })
+  const saved = record(record(regimeState)?.custody)
+  if (saved === null) {
+    for (const row of out.values())
+      if (row !== null) atLarge.push({ person: row.person, since: row.tick, from: 'custody', caseId: row.caseId, obligation: row.obligation })
+  } else {
+    const legal = record(record(root?.justice)?.cases)
+    for (const [caseId, value] of Object.entries(saved)) {
+      const kept = record(value)
+      if (kept === null) { skipped += 1; continue }
+      const since = count(kept.escaped_at)
+      if (since === null) continue
+      const person = count(record(legal?.[caseId])?.subject)
+      if (person === null) { skipped += 1; continue }
+      // The debt of the sentence the custody goes back to, where there is one.
+      const debt = /(?:^|:)debt:(\d+)/.exec(caseId)
+      atLarge.push({ person, since, from: 'custody', caseId, obligation: debt === null ? null : Number(debt[1]) })
+    }
+    atLarge.sort((a, b) => a.since - b.since)
+  }
   for (const row of debts) {
     if (CLOSED.has(row.status) || row.servitude === null || row.servitude.fledAt === null) continue
     const person = row.servitude.servant ?? (row.debtor.kind === 'person' ? row.debtor.id : null)

@@ -613,6 +613,23 @@ describe('typed Stage 2 scenario configuration', () => {
     expect(prices?.rules.length).toBeGreaterThan(0)
   })
 
+  it('accepts a signed integer parameter, and a negative bound on nothing else', () => {
+    const signed = { pointer: '/recovery/0/flight/at_most', group: 'recovery servitude', type: 'integer', unit: 'trait points', min: -100, max: 100, value: -20, default: -20 }
+    const withParameter = (parameter: unknown) => {
+      const raw: any = clone(liveConfigurationFixture())
+      raw.metadata.sections.find((candidate: any) => candidate.id === 'travel').parameters.push(parameter)
+      return parseLiveSnapshot(withConfiguration(raw))
+    }
+    const parsed = withParameter(signed)
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) throw new Error(parsed.error)
+    const travel = parsed.snapshot.scenario.configuration?.metadata.sections.find((section) => section.id === 'travel')
+    expect(travel?.parameters.at(-1)).toMatchObject({ min: -100, max: 100, value: -20 })
+    expect(withParameter({ ...signed, value: -101 }).ok).toBe(false)
+    expect(withParameter({ ...signed, min: -100.5 }).ok).toBe(false)
+    expect(withParameter({ ...signed, type: 'quantity', unit: 'scaled 1/1000', value: 5, default: 5 }).ok).toBe(false)
+  })
+
   it('accepts an undeclared section as declared false with no parameters', () => {
     const parsed = parseLiveSnapshot(withConfiguration(undeclaredLiveConfigurationFixture()))
     expect(parsed.ok).toBe(true)
