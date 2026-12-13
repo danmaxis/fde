@@ -652,6 +652,20 @@ impl World {
             self.economy.shipment_events.len(),
             self.economy.contract_events.len(),
         );
+        // Contracts that charge a penalty the moment a period is missed, with
+        // what was on record before this command.
+        let watched: BTreeMap<ContractId, Vec<crate::economy::Shortfall>> = self
+            .economy
+            .contracts
+            .iter()
+            .filter(|(_, bound)| {
+                bound
+                    .late
+                    .and_then(|late| late.penalties)
+                    .is_some_and(|sums| sums.due == crate::economy::PenaltyDue::AtFault)
+            })
+            .map(|(id, bound)| (*id, bound.shortfalls.clone()))
+            .collect();
         let (contract, shipment, accounts, reservation_ids) = match input.command.clone() {
             ContractCommand::CreateRemote {
                 customer_by,
@@ -1133,6 +1147,11 @@ impl World {
                 cause,
             } => self.terminal_contract(by, contract, &cause, true)?,
         };
+        if let Some(id) = contract
+            && let Some(before) = watched.get(&id)
+        {
+            self.create_fault_penalty(id, before, sequence)?;
+        }
         // What a side missed and never made up is owed from here on.
         let fell = |contract: ContractId| {
             matches!(input.command, ContractCommand::SettleLocalPeriod { .. })

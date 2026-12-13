@@ -17,7 +17,8 @@ use super::logistics::{ensure, max_ownership_sequence, well_formed};
 use super::split::AvailableSweep;
 use super::{World, WorldError};
 use crate::economy::{
-    AccountId, AccountOwner, ContractId, LateTerms, LedgerId, LedgerMovement, ShortCause, ShortSide,
+    AccountId, AccountOwner, ContractId, LateTerms, LedgerId, LedgerMovement, PenaltyDue,
+    ShortCause, ShortSide, Shortfall,
 };
 use crate::justice::{Competency, OrderAction};
 use crate::people::{IntentId, LegalStatus, LifeState};
@@ -207,6 +208,9 @@ const RETURN_SUFFIX: &str = ":return";
 /// pay, so paying one brings nothing back.
 const PENALTY_SUFFIX: &str = ":penalty";
 const FAILURE_SUFFIX: &str = ":failure";
+/// A penalty charged at the moment of the fault names the contract command
+/// that recorded it and the row.
+const FAULT_INFIX: &str = ":fault:";
 
 /// The shortfall a debt made by a contract's ending stands for.
 fn contract_origin(input: &ObligationInput) -> Option<ContractShortfall> {
@@ -2385,8 +2389,11 @@ impl World {
                     "contract_arrears",
                 )?);
             }
-            // The declared penalty for the reason the periods were missed.
-            let penalty = penalties.map_or(Quantity::ZERO, |sums| sums.per_period(row.cause));
+            // The declared penalty for the reason the periods were missed,
+            // unless it was charged when they were.
+            let penalty = penalties
+                .filter(|sums| sums.due == PenaltyDue::AtEnd)
+                .map_or(Quantity::ZERO, |sums| sums.per_period(row.cause));
             if penalty > Quantity::ZERO {
                 let input_id = format!("{CONTRACT_PREFIX}{}:{index}{PENALTY_SUFFIX}", contract.0);
                 inputs.push(self.contract_debt_input(
@@ -2555,6 +2562,147 @@ impl World {
         Ok(())
     }
 
+    /// The penalty owed at once for `row`, recorded by the contract command
+    /// with receipt `sequence`. The input is named after the receipt and
+    /// the row, so it can be made again from its name.
+    fn fault_penalty_input(
+        &self,
+        contract: ContractId,
+        sequence: u64,
+        row: Shortfall,
+        tick: Tick,
+    ) -> Result<Option<ObligationInput>, WorldError> {
+        let bound = self
+            .economy
+            .contracts
+            .get(&contract)
+            .ok_or(WorldError::InvalidReference)?;
+        let Some(sums) = bound
+            .late
+            .and_then(|late| late.penalties)
+            .filter(|sums| sums.due == PenaltyDue::AtFault)
+        else {
+            return Ok(None);
+        };
+        let (debtor, creditor, side) = match row.side {
+            ShortSide::Provider => (bound.provider, bound.customer, 'p'),
+            ShortSide::Customer => (bound.customer, bound.provider, 'c'),
+            ShortSide::Both => return Ok(None),
+        };
+        let penalty = sums.per_period(row.cause);
+        if penalty <= Quantity::ZERO {
+            return Ok(None);
+        }
+        let cause = match row.cause {
+            ShortCause::Shortage => 's',
+            ShortCause::Deferral => 'd',
+            ShortCause::LostShipment => 'l',
+        };
+        let input_id = format!(
+            "{CONTRACT_PREFIX}{}{FAULT_INFIX}{sequence}:{side}:{cause}:{}",
+            contract.0, row.periods
+        );
+        self.contract_debt_input(
+            (bound.late, row.periods, tick),
+            input_id,
+            (debtor, creditor, bound.payment_resource, penalty),
+            "contract_penalty",
+        )
+        .map(Some)
+    }
+
+    /// A contract command with receipt `sequence` just changed the recorded
+    /// shortfalls of `contract` from `before`: where the contract charges
+    /// its penalties at once, the row it recorded makes its debt now.
+    pub(super) fn create_fault_penalty(
+        &mut self,
+        contract: ContractId,
+        before: &[Shortfall],
+        sequence: u64,
+    ) -> Result<(), WorldError> {
+        let Some(bound) = self.economy.contracts.get(&contract) else {
+            return Ok(());
+        };
+        let after = &bound.shortfalls;
+        let recorded = after.as_slice() != before
+            && (after.len() > before.len() || after.last() != before.last());
+        let Some(row) = after.last().copied().filter(|_| recorded) else {
+            return Ok(());
+        };
+        let Some(input) = self.fault_penalty_input(contract, sequence, row, self.tick)? else {
+            return Ok(());
+        };
+        let ObligationCommand::Create { by, terms } = &input.command else {
+            return Ok(());
+        };
+        let creditor = self
+            .economy
+            .account(terms.creditor)
+            .map_err(WorldError::Economy)?
+            .owner;
+        if creditor == *by || !self.obligation_party_present(*by) {
+            return Ok(());
+        }
+        ensure(
+            !self.obligation_input_used(&input.input_id),
+            WorldError::ConflictingInput,
+        )?;
+        self.apply_obligation_inner(input)?;
+        Ok(())
+    }
+
+    /// Whether `receipt` is the penalty its name says a contract command
+    /// charged at once: that command is on the journal at that tick for
+    /// that contract, and the name gives exactly this debt.
+    fn fault_penalty_valid(&self, receipt: &ObligationReceipt) -> Result<bool, WorldError> {
+        let parsed = (|| {
+            let (contract, rest) = receipt
+                .input
+                .input_id
+                .strip_prefix(CONTRACT_PREFIX)?
+                .split_once(FAULT_INFIX)?;
+            let mut parts = rest.split(':');
+            let sequence: u64 = parts.next()?.parse().ok()?;
+            let side = match parts.next()? {
+                "p" => ShortSide::Provider,
+                "c" => ShortSide::Customer,
+                _ => return None,
+            };
+            let cause = match parts.next()? {
+                "s" => ShortCause::Shortage,
+                "d" => ShortCause::Deferral,
+                "l" => ShortCause::LostShipment,
+                _ => return None,
+            };
+            let periods: u64 = parts.next()?.parse().ok()?;
+            parts.next().is_none().then_some((
+                ContractId(contract.parse().ok()?),
+                sequence,
+                Shortfall {
+                    periods,
+                    side,
+                    cause,
+                },
+            ))
+        })();
+        let Some((contract, sequence, row)) = parsed else {
+            return Ok(false);
+        };
+        let journal = &self.contract_journal;
+        let commanded = sequence <= journal.folded
+            || journal.receipts.iter().any(|command| {
+                command.sequence == sequence
+                    && command.contract == Some(contract)
+                    && command.tick == receipt.tick
+            });
+        Ok(row.periods > 0
+            && commanded
+            && self
+                .fault_penalty_input(contract, sequence, row, receipt.tick)?
+                .as_ref()
+                == Some(&receipt.input))
+    }
+
     /// Turn the recorded shortfalls of a contract that just ended into debts.
     /// Runs inside the contract command's own transaction. A side that is
     /// gone, or that would owe itself, owes nothing.
@@ -2609,6 +2757,13 @@ impl World {
                     settled
                         && self.contract_return_input(origin, receipt.tick)?.as_ref()
                             == Some(&receipt.input),
+                    WorldError::InvalidReceipt,
+                )?;
+                continue;
+            }
+            if receipt.input.input_id.contains(FAULT_INFIX) {
+                ensure(
+                    self.fault_penalty_valid(receipt)?,
                     WorldError::InvalidReceipt,
                 )?;
                 continue;

@@ -575,6 +575,24 @@ pub struct Penalties {
     pub lost_shipment: Quantity,
     /// Once, when a shortage fails the contract.
     pub failure: Quantity,
+    /// When the penalty for a period is owed.
+    #[serde(default, skip_serializing_if = "PenaltyDue::is_end")]
+    pub due: PenaltyDue,
+}
+/// When a contract's penalty for a missed period is owed.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PenaltyDue {
+    /// When the contract ends, for the periods never made good.
+    #[default]
+    AtEnd,
+    /// At once, when the period is missed; catching up does not undo it.
+    AtFault,
+}
+impl PenaltyDue {
+    fn is_end(&self) -> bool {
+        *self == Self::AtEnd
+    }
 }
 impl Penalties {
     /// The penalty for one period missed for `cause`.
