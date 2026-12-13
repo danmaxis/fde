@@ -47,6 +47,9 @@ pub enum CaseStage {
     Acquitted,
     Appeal,
     Finalized,
+    /// Closed without a verdict: nobody is left who can decide it. Neither
+    /// guilt nor innocence; the filings before it are kept.
+    Lapsed,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Evidence {
@@ -138,6 +141,14 @@ fn valid_case_transition(from: CaseStage, to: CaseStage) -> bool {
                 CaseStage::Appeal
             )
             | (CaseStage::Appeal, CaseStage::Hearing)
+            | (
+                CaseStage::Observed
+                    | CaseStage::Reported
+                    | CaseStage::Investigating
+                    | CaseStage::Accused
+                    | CaseStage::Hearing,
+                CaseStage::Lapsed
+            )
             | (
                 CaseStage::Convicted
                     | CaseStage::Acquitted
@@ -553,7 +564,8 @@ impl Justice {
                 || c.stage_since < c.opened
                 || c.deadline.is_some_and(|deadline| {
                     deadline < c.opened
-                        || (c.stage != CaseStage::Archived && deadline < c.stage_since)
+                        || (!matches!(c.stage, CaseStage::Archived | CaseStage::Lapsed)
+                            && deadline < c.stage_since)
                 })
                 || c.evidence.iter().any(|e| {
                     e.id.is_empty()
@@ -587,7 +599,8 @@ impl Justice {
                                 CaseStage::Hearing
                                 | CaseStage::Convicted
                                 | CaseStage::Acquitted
-                                | CaseStage::Finalized => Competency::Judge,
+                                | CaseStage::Finalized
+                                | CaseStage::Lapsed => Competency::Judge,
                             },
                             &c.jurisdiction,
                         )
@@ -671,6 +684,7 @@ impl Justice {
                         | CaseStage::Acquitted
                         | CaseStage::Appeal
                         | CaseStage::Finalized
+                        | CaseStage::Lapsed
                 ) && self.queue.contains(id))
                 || (c.stage == CaseStage::Investigating && !self.processing.contains(id))
                 || (self.processing.contains(id)
@@ -991,6 +1005,7 @@ impl Justice {
                 | CaseStage::Archived
                 | CaseStage::InsufficientEvidence
                 | CaseStage::Accused
+                | CaseStage::Lapsed
         ) {
             return Err("evidence intake closed".into());
         }
@@ -1017,7 +1032,9 @@ impl Justice {
         if t < c.stage_since || c.filings.last().is_some_and(|f| t < f.tick) {
             return Err("non-monotonic case tick".into());
         }
-        if c.deadline.is_some_and(|deadline| t > deadline) && to != CaseStage::Archived {
+        if c.deadline.is_some_and(|deadline| t > deadline)
+            && !matches!(to, CaseStage::Archived | CaseStage::Lapsed)
+        {
             return Err("case deadline elapsed; only archival is allowed".into());
         }
         if to == CaseStage::Investigating
@@ -1045,6 +1062,15 @@ impl Justice {
                 | CaseStage::Archived
                 | CaseStage::InsufficientEvidence,
             ) => Competency::Judge,
+            // Only a case nobody has decided lapses; a verdict is finalized.
+            (
+                CaseStage::Lapsed,
+                CaseStage::Observed
+                | CaseStage::Reported
+                | CaseStage::Investigating
+                | CaseStage::Accused
+                | CaseStage::Hearing,
+            ) if c.outcome.is_none() && !c.appeal_pending => Competency::Judge,
             _ => return Err("illegal lifecycle transition".into()),
         };
         self.authorize(actor, competency, &c.jurisdiction)?;
@@ -1087,12 +1113,16 @@ impl Justice {
                 | CaseStage::Archived
                 | CaseStage::InsufficientEvidence
                 | CaseStage::Accused
+                | CaseStage::Lapsed
         ) {
             self.queue.retain(|x| x != id)
         }
         if matches!(
             to,
-            CaseStage::Accused | CaseStage::InsufficientEvidence | CaseStage::Archived
+            CaseStage::Accused
+                | CaseStage::InsufficientEvidence
+                | CaseStage::Archived
+                | CaseStage::Lapsed
         ) {
             self.processing.retain(|x| x != id);
         }

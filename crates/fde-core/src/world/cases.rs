@@ -363,6 +363,14 @@ fn competency_for_transition(
             | CaseStage::InsufficientEvidence,
         ) => Ok(Competency::Judge),
         (CaseStage::Appeal, CaseStage::Convicted | CaseStage::Acquitted) => Ok(Competency::Appeal),
+        (
+            CaseStage::Lapsed,
+            CaseStage::Observed
+            | CaseStage::Reported
+            | CaseStage::Investigating
+            | CaseStage::Accused
+            | CaseStage::Hearing,
+        ) => Ok(Competency::Judge),
         _ => Err(WorldError::InvalidCase),
     }
 }

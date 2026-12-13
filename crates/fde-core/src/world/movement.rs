@@ -297,6 +297,11 @@ impl World {
         self.movement.routes.get(route_id)
     }
 
+    /// Every currently observed route, by id.
+    pub fn route_observations(&self) -> impl Iterator<Item = &RouteObservation> {
+        self.movement.routes.values()
+    }
+
     /// Destination of the currently observed route, if any.
     pub(super) fn movement_route_target(&self, route_id: &str) -> Option<LocationId> {
         self.movement.routes.get(route_id).map(|route| route.to)

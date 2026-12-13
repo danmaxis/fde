@@ -2934,3 +2934,121 @@ fn another_courts_case_does_not_reduce_this_courts_operations() {
         .unwrap();
     world.validate().unwrap();
 }
+
+/// A case nobody can decide any more is closed as lapsed: a stage of its
+/// own, without a verdict, that needs no free legal staff. It is final, it
+/// is refused once a verdict exists, and the history is kept.
+#[test]
+fn a_case_under_way_can_be_closed_as_lapsed_without_a_verdict_or_free_staff() {
+    let (mut world, _) = fixture(profile(LegalCost::default()), 2, 0);
+    world.enqueue_case(case("trial")).unwrap();
+    world
+        .add_case_evidence("trial", incriminating("ev", "trial"))
+        .unwrap();
+    for stage in [
+        CaseStage::Reported,
+        CaseStage::Investigating,
+        CaseStage::Accused,
+        CaseStage::Hearing,
+    ] {
+        world.transition_case("trial", stage, COURT).unwrap();
+    }
+    // Nobody of the court is alive to decide.
+    for id in 1..=2 {
+        world
+            .apply_status(fde_core::world::StatusObservation {
+                input_id: format!("dead-{id}"),
+                subject: PersonId(id),
+                observed_at: Tick::ZERO,
+                change: LifeChange::Dead,
+                source: "host".into(),
+                proof: format!("dead-proof-{id}"),
+            })
+            .unwrap();
+    }
+    assert!(
+        world
+            .record_case_finding("trial", COURT, Finding::Guilty)
+            .is_err()
+    );
+    world
+        .transition_case("trial", CaseStage::Lapsed, COURT)
+        .unwrap();
+    let lapsed = &world.justice().cases["trial"];
+    assert_eq!(lapsed.stage, CaseStage::Lapsed);
+    assert_eq!(lapsed.outcome, None);
+    assert_eq!(
+        lapsed.filings.iter().map(|f| f.stage).collect::<Vec<_>>(),
+        vec![
+            CaseStage::Reported,
+            CaseStage::Investigating,
+            CaseStage::Accused,
+            CaseStage::Hearing,
+            CaseStage::Lapsed,
+        ]
+    );
+    assert!(!world.queued_cases().contains(&"trial".to_owned()));
+    // Final: nothing follows it.
+    for next in [
+        CaseStage::Hearing,
+        CaseStage::Finalized,
+        CaseStage::Archived,
+    ] {
+        let before = world.clone();
+        assert!(world.transition_case("trial", next, COURT).is_err());
+        assert_eq!(world, before);
+    }
+    assert!(
+        world
+            .record_case_finding("trial", COURT, Finding::Innocent)
+            .is_err()
+    );
+    let value = serde_json::to_value(&world).unwrap();
+    assert_eq!(value["justice"]["cases"]["trial"]["stage"], "lapsed");
+    assert_eq!(
+        serde_json::from_value::<World>(value.clone()).unwrap(),
+        world
+    );
+    // A lapsed case with a verdict is not a valid state.
+    let mut forged = value;
+    forged["justice"]["cases"]["trial"]["outcome"] = serde_json::json!("guilty");
+    assert!(serde_json::from_value::<World>(forged).is_err());
+
+    // A case waiting in the queue lapses too and leaves the queue.
+    let (mut world, _) = fixture(profile(LegalCost::default()), 2, 0);
+    world.enqueue_case(case("queued")).unwrap();
+    world
+        .transition_case("queued", CaseStage::Reported, COURT)
+        .unwrap();
+    world
+        .transition_case("queued", CaseStage::Lapsed, COURT)
+        .unwrap();
+    assert!(!world.queued_cases().contains(&"queued".to_owned()));
+    serde_json::from_value::<World>(serde_json::to_value(&world).unwrap()).unwrap();
+
+    // Once there is a verdict the case is not lapsed: it is finalized.
+    let (mut world, _) = fixture(profile(LegalCost::default()), 2, 0);
+    world.enqueue_case(case("decided")).unwrap();
+    world
+        .add_case_evidence("decided", incriminating("ev", "decided"))
+        .unwrap();
+    for stage in [
+        CaseStage::Reported,
+        CaseStage::Investigating,
+        CaseStage::Accused,
+        CaseStage::Hearing,
+    ] {
+        world.transition_case("decided", stage, COURT).unwrap();
+    }
+    world.set_tick(Tick::new(1)).unwrap();
+    world
+        .record_case_finding("decided", COURT, Finding::Guilty)
+        .unwrap();
+    let before = world.clone();
+    assert!(
+        world
+            .transition_case("decided", CaseStage::Lapsed, COURT)
+            .is_err()
+    );
+    assert_eq!(world, before);
+}
