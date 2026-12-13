@@ -148,6 +148,7 @@ pub(crate) fn run_due(c: &mut Canonical, tick: Tick) -> Result<(), RuntimeError>
         .maintenance
         .iter()
         .filter(|schedule| schedule.due_at(tick.get()))
+        .filter(|schedule| !crate::is_razed(c, schedule.account))
         .cloned()
         .collect();
     for schedule in due {

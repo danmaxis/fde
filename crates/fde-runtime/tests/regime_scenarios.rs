@@ -465,16 +465,22 @@ fn the_servitude_kind_declares_flight_pursuit_and_conduct_in_custody() {
 }
 
 /// The servitude kind also shows trade going wrong and a court without
-/// regard for somebody: its food lanes run over roads that lose some
-/// shipments, and the court holds for life the outlaw on its record
-/// instead of sentencing them to work. No penalty is owed for a lost
-/// shipment there: both ends of a lane are the market's own.
+/// regard for somebody. Its food lanes run over roads that lose some
+/// shipments; the generator site's store is a firm of its own that owes
+/// the market a penalty for what it loses and pays it. The court has no
+/// regard for the outlaw on its record nor for whoever used up their
+/// escapes: they are not offered servitude, the court may still sentence
+/// them to it, and custody for life waits for whoever is late enough and
+/// not serving.
 #[test]
-fn the_servitude_kind_loses_shipments_and_holds_the_disregarded_for_life() {
-    use fde_core::justice::CaseStage;
-    use fde_core::people::LegalStatus;
+fn the_servitude_kind_loses_shipments_owes_for_them_and_disregards_some() {
+    use fde_core::economy::PenaltyDue;
+    use fde_core::world::{ObligationKind, ObligationStatus};
     use fde_runtime::{RecoveryKind, Relation};
+    use fde_types::Quantity;
     const OUTLAW: PersonId = PersonId(5);
+    const MARKET: OrganizationId = OrganizationId(2);
+    const SUPPLIER: OrganizationId = OrganizationId(4);
     let scenario = build(LaboratoryKind::DailyLifeLendingServitude, 12);
     assert!(!scenario.config.route_losses.is_empty());
     let regime = scenario.config.regime.as_ref().unwrap();
@@ -491,34 +497,115 @@ fn the_servitude_kind_loses_shipments_and_holds_the_disregarded_for_life() {
         .find(|entry| entry.faction == profile.issuer)
         .expect("the court declares its disregard");
     assert!(stance.of.contains(&Relation::Person { person: OUTLAW }));
+    assert!(stance.of.contains(&Relation::Escaper));
+    assert!(profile.conduct.as_ref().unwrap().reckoning.is_some());
+    // The generator site's store is a firm of its own. It sells to the
+    // market, is paid from a purse the market keeps at its site, and owes
+    // for what the road loses.
+    let economy = scenario.world.economy();
+    let owner = |account| economy.accounts[&account].owner;
+    let organizations = &scenario.world.institutions().organizations;
+    assert!(organizations.contains_key(&SUPPLIER));
+    let planner = scenario.config.planner.as_ref().unwrap();
+    let lane = planner
+        .lanes
+        .iter()
+        .find(|lane| lane.id == "food-generator-market")
+        .unwrap();
+    assert_eq!(owner(lane.provider), AccountOwner::Organization(SUPPLIER));
+    assert_eq!(owner(lane.customer), AccountOwner::Organization(MARKET));
+    let funding = lane.funding.as_ref().unwrap();
+    assert_eq!(owner(funding.account), owner(lane.customer));
+    assert_eq!(
+        economy.accounts[&funding.account].location,
+        economy.accounts[&lane.provider].location
+    );
+    let sums = lane.late.unwrap().penalties.unwrap();
+    assert!(sums.lost_shipment > Quantity::ZERO);
+    assert_eq!(sums.due, PenaltyDue::AtFault);
+    // The court's lane is the market's own at both ends: nothing is owed.
+    let own = planner
+        .lanes
+        .iter()
+        .find(|lane| lane.id == "food-court-market")
+        .unwrap();
+    assert_eq!(owner(own.provider), owner(own.customer));
+    assert!(own.late.is_none());
     // The bank's world has none of it.
     let bank = build(LaboratoryKind::DailyLifeLendingBank, 12);
     assert!(bank.config.route_losses.is_empty());
     assert!(bank.config.regime.as_ref().unwrap().disregard.is_empty());
     assert!(
-        scenario
-            .assumptions
+        !bank
+            .world
+            .institutions()
+            .organizations
+            .contains_key(&SUPPLIER)
+    );
+    assert!(
+        bank.config
+            .planner
+            .as_ref()
+            .unwrap()
+            .lanes
             .iter()
-            .any(|line| line.contains("lose") && line.contains("for life"))
+            .all(|lane| lane.late.is_none())
+    );
+    assert!(
+        scenario.assumptions.iter().any(|line| line.contains("lose")
+            && line.contains("for life")
+            && line.contains("owes"))
     );
 
+    let store = lane.provider;
+    let escrow = lane.escrow;
     let mut runtime = Runtime::new(scenario).unwrap();
     runtime.step_n(240).unwrap();
-    let lost = runtime
-        .events()
-        .iter()
-        .filter(|event| event.kind == "contract_shipment_lost")
-        .count();
-    let arrived = runtime
-        .events()
-        .iter()
-        .filter(|event| event.kind == "contract_shipment_arrived")
-        .count();
+    let count = |kind: &str| {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == kind)
+            .count()
+    };
+    let lost = count("contract_shipment_lost");
+    let arrived = count("contract_shipment_arrived");
     assert!(lost > 0, "no shipment was lost");
     assert!(arrived > 0, "{arrived} arrived, {lost} lost");
-    // The outlaw is tried for the unpaid debt and held, never sentenced to
-    // work; everybody else is sentenced to work and nobody else is held
-    // for a debt.
+    // The firm owed for what it lost, to the market's escrow at its site,
+    // and paid.
+    let penalties: Vec<_> = runtime
+        .world()
+        .obligations()
+        .iter()
+        .filter(|debt| {
+            debt.terms.kind == ObligationKind::Supply && debt.terms.cause == "contract_penalty"
+        })
+        .collect();
+    assert!(!penalties.is_empty(), "the firm never owed a penalty");
+    assert!(
+        penalties
+            .iter()
+            .all(|debt| debt.terms.debtor == store && debt.terms.creditor == escrow)
+    );
+    assert!(
+        penalties
+            .iter()
+            .any(|debt| debt.status == ObligationStatus::Settled),
+        "no penalty was paid"
+    );
+    assert!(count("planner_debt_paid") > 0);
+    // The firm's store still pays its workers and sells.
+    assert!(
+        runtime
+            .world()
+            .receipts()
+            .iter()
+            .any(|receipt| receipt.intent.action_id == 10),
+        "nobody worked for the firm"
+    );
+    // The outlaw is never offered servitude; the court sentences them to
+    // work like anybody else, before the step of custody for life.
     let listed = |name: &str| -> Vec<serde_json::Value> {
         runtime
             .events()
@@ -527,30 +614,30 @@ fn the_servitude_kind_loses_shipments_and_holds_the_disregarded_for_life() {
             .flat_map(|event| event.inputs[name].as_array().cloned().unwrap_or_default())
             .collect()
     };
-    let tried: Vec<_> = listed("prosecuted");
-    assert!(!tried.is_empty(), "nobody was tried for a debt");
-    assert!(
-        tried.iter().all(|row| row["debtor"] == OUTLAW.0),
-        "{tried:?}"
-    );
-    let acts = |act: &str| tried.iter().filter(|row| row["act"] == act).count();
-    assert!(acts("detained") > 0, "the outlaw was never held");
-    assert_eq!(acts("released"), 0);
-    assert!(matches!(
-        runtime.world().people()[&OUTLAW].legal_status,
-        LegalStatus::Detained { .. }
-    ));
-    assert!(
-        runtime
-            .world()
-            .justice()
-            .cases
-            .values()
-            .any(|case| case.subject == OUTLAW && case.stage == CaseStage::Convicted)
-    );
+    let offered = listed("indentured");
+    assert!(!offered.is_empty(), "nobody volunteered");
+    assert!(offered.iter().all(|row| row["debtor"] != OUTLAW.0));
     let sentenced = listed("sentenced");
-    assert!(!sentenced.is_empty(), "nobody was sentenced to work");
-    assert!(sentenced.iter().all(|row| row["debtor"] != OUTLAW.0));
+    assert!(
+        sentenced.iter().any(|row| row["debtor"] == OUTLAW.0),
+        "the outlaw was never sentenced to work"
+    );
+    assert!(sentenced.iter().any(|row| row["debtor"] != OUTLAW.0));
+    // Whoever is disregarded for their escapes is not offered it either.
+    for person in runtime.escapers() {
+        let since = listed("prosecuted")
+            .iter()
+            .filter(|row| row["debtor"] == person.0 && row["act"] == "escaped")
+            .filter_map(|row| row["tick"].as_u64())
+            .max()
+            .unwrap_or(0);
+        assert!(
+            offered
+                .iter()
+                .all(|row| row["debtor"] != person.0 || row["tick"].as_u64().unwrap() <= since),
+            "{person:?} volunteered after using up their escapes"
+        );
+    }
     let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
     assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
 }
@@ -752,4 +839,237 @@ fn at_population_30_hostages_of_the_loan_shark_work_the_debt_off() {
     assert!(!recovery_list(&runtime, "regime_recovery", "abducted").is_empty());
     assert!(!recovery_list(&runtime, "regime_recovery", "offered").is_empty());
     assert!(!recovery_list(&runtime, "regime_recovery", "discharged").is_empty());
+}
+
+/// A destroyed place is dead for good: what was held there is destroyed,
+/// reserved or not, what was on its way there is lost, and the businesses
+/// seated there stop (production, upkeep, the employer, the market, the
+/// lender, every supply lane that touches it). What is owed to or by them
+/// stays on the books.
+#[test]
+fn a_destroyed_place_loses_what_it_held_what_was_coming_and_its_businesses() {
+    use fde_core::economy::{AccountId, ShipmentStatus};
+    use fde_core::world::ObligationStatus;
+    use fde_runtime::{Command, CommandPayload};
+    use fde_types::LocationId;
+    let destroy = |runtime: &mut Runtime, location: LocationId| -> serde_json::Value {
+        let payload = CommandPayload::DestroyLocation { location };
+        let command = Command::new("raze", runtime, payload);
+        runtime.enqueue(command).unwrap();
+        runtime.step_n(1).unwrap();
+        let applied = runtime
+            .events()
+            .iter()
+            .rev()
+            .find(|event| event.kind == "command_applied")
+            .expect("the place was destroyed");
+        serde_json::to_value(applied).unwrap()
+    };
+    let held_at = |runtime: &Runtime, location: u64| -> Vec<(AccountId, i64, i64)> {
+        runtime
+            .world()
+            .economy()
+            .accounts
+            .values()
+            .filter(|account| account.location.map(|at| at.0) == Some(location))
+            .flat_map(|account| {
+                account.balances.values().map(|balance| {
+                    (
+                        account.id,
+                        balance.available.scaled(),
+                        balance.reserved.scaled(),
+                    )
+                })
+            })
+            .filter(|(_, available, reserved)| *available != 0 || *reserved != 0)
+            .collect()
+    };
+    let since = |runtime: &Runtime, tick: u64, kind: &str, key: &str, value: &str| -> usize {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| {
+                event.kind == kind && event.tick.get() > tick && event.inputs[key] == value
+            })
+            .count()
+    };
+
+    // The generator site: a producer, its upkeep, an employer, a market
+    // stock and the supplying end of a lane.
+    let mut runtime = Runtime::new(build(LaboratoryKind::DailyLifeLendingServitude, 12)).unwrap();
+    runtime.step_n(60).unwrap();
+    assert!(!held_at(&runtime, 1).is_empty());
+    for (kind, key, value) in [
+        ("production_completed", "schedule_id", "generator"),
+        ("maintenance_completed", "schedule_id", "overhaul"),
+        ("regime_allowance", "employer", "generator"),
+    ] {
+        assert!(since(&runtime, 0, kind, key, value) > 0, "{kind} {value}");
+    }
+    let applied = destroy(&mut runtime, LocationId(1));
+    let at = runtime.world().tick().get();
+    let text = applied.to_string();
+    for closed in [
+        "\"production\":[\"generator\"]",
+        "\"maintenance\":[\"overhaul\"]",
+        "\"employers\":[\"generator\"]",
+        "\"markets\":[\"generator\"]",
+        "\"lanes\":[\"food-generator-market\"]",
+    ] {
+        assert!(text.contains(closed), "{closed} not in {text}");
+    }
+    assert_eq!(
+        held_at(&runtime, 1),
+        vec![],
+        "something is still held there"
+    );
+    assert!(runtime.razed().contains(&LocationId(1)));
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+    assert_eq!(loaded.razed(), runtime.razed());
+    runtime.step_n(60).unwrap();
+    for (kind, key, value) in [
+        ("production_completed", "schedule_id", "generator"),
+        ("maintenance_completed", "schedule_id", "overhaul"),
+        ("regime_allowance", "employer", "generator"),
+        ("price_changed", "market", "generator"),
+        ("planner_order", "lane", "food-generator-market"),
+    ] {
+        assert_eq!(since(&runtime, at, kind, key, value), 0, "{kind} {value}");
+    }
+    assert!(
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "planner_run" && event.tick.get() > at)
+            .all(|event| !event.inputs.to_string().contains("food-generator-market")),
+        "the lane is still planned"
+    );
+    assert_eq!(
+        held_at(&runtime, 1),
+        vec![],
+        "something arrived there later"
+    );
+    // Elsewhere life goes on.
+    assert!(since(&runtime, at, "production_completed", "schedule_id", "farm") > 0);
+    assert!(since(&runtime, at, "regime_allowance", "employer", "market") > 0);
+    // Destroying it again changes nothing and is refused.
+    let again = Command::new(
+        "again",
+        &runtime,
+        CommandPayload::DestroyLocation {
+            location: LocationId(1),
+        },
+    );
+    runtime.enqueue(again).unwrap();
+    runtime.step_n(1).unwrap();
+    assert_eq!(
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "command_applied")
+            .count(),
+        1
+    );
+
+    // The market, while a shipment is on its way there: the shipment is
+    // lost, the lender stops, and its loans stay open.
+    let mut runtime = Runtime::new(build(LaboratoryKind::DailyLifeLendingServitude, 12)).unwrap();
+    let coming = |runtime: &Runtime| {
+        runtime
+            .world()
+            .economy()
+            .shipments
+            .values()
+            .find(|shipment| {
+                shipment.status == ShipmentStatus::InTransit && shipment.to == AccountId(2)
+            })
+            .map(|shipment| shipment.id)
+    };
+    let mut shipment = None;
+    for _ in 0..200 {
+        runtime.step_n(1).unwrap();
+        shipment = coming(&runtime);
+        if shipment.is_some() && runtime.world().tick().get() > 40 {
+            break;
+        }
+    }
+    let shipment = shipment.expect("no shipment was ever on its way to the market");
+    let loans = |runtime: &Runtime| -> Vec<u64> {
+        runtime
+            .world()
+            .obligations()
+            .iter()
+            .filter(|debt| {
+                debt.terms.creditor == AccountId(2)
+                    && matches!(
+                        debt.status,
+                        ObligationStatus::Open | ObligationStatus::Defaulted
+                    )
+            })
+            .map(|debt| debt.id.0)
+            .collect()
+    };
+    let open = loans(&runtime);
+    assert!(!open.is_empty(), "no loan is open");
+    let applied = destroy(&mut runtime, LocationId(2));
+    let at = runtime.world().tick().get();
+    let text = applied.to_string();
+    assert!(text.contains("\"lenders\":[\"market-loans\"]"), "{text}");
+    // Everything that was on its way is lost, and the record names it.
+    fn find<'a>(value: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+        match value {
+            serde_json::Value::Object(map) => map
+                .get(key)
+                .or_else(|| map.values().find_map(|inner| find(inner, key))),
+            serde_json::Value::Array(rows) => rows.iter().find_map(|inner| find(inner, key)),
+            _ => None,
+        }
+    }
+    let lost: Vec<u64> = find(&applied, "shipments_lost")
+        .and_then(|rows| rows.as_array())
+        .expect("the record names what was lost")
+        .iter()
+        .map(|id| id.as_u64().unwrap())
+        .collect();
+    assert!(lost.contains(&shipment.0), "{lost:?}");
+    for id in &lost {
+        assert_eq!(
+            runtime.world().economy().shipments[&fde_core::economy::ShipmentId(*id)].status,
+            ShipmentStatus::Lost
+        );
+    }
+    assert!(coming(&runtime).is_none(), "something is still on its way");
+    assert_eq!(held_at(&runtime, 2), vec![]);
+    runtime.step_n(40).unwrap();
+    assert_eq!(
+        since(&runtime, at, "regime_loan", "lender", "market-loans"),
+        0
+    );
+    // Nothing is collected for it any more; a process that was under way
+    // may still end.
+    for event in runtime
+        .events()
+        .iter()
+        .filter(|event| event.kind == "regime_recovery" && event.tick.get() > at)
+    {
+        for name in [
+            "garnished",
+            "seized",
+            "offered",
+            "pressed",
+            "sentenced",
+            "indentured",
+            "served",
+            "bonded",
+            "injured",
+            "killed",
+            "exiled",
+        ] {
+            let rows = event.inputs[name].as_array().cloned().unwrap_or_default();
+            assert!(rows.is_empty(), "{name}: {rows:?}");
+        }
+    }
+    assert_eq!(loans(&runtime), open, "a loan was closed or written off");
+    assert_eq!(held_at(&runtime, 2), vec![]);
 }

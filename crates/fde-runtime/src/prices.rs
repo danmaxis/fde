@@ -280,6 +280,10 @@ pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
         return Ok(0);
     }
     for market in &config.markets {
+        // A market at a destroyed place trades no more.
+        if crate::is_razed(c, market.stock) {
+            continue;
+        }
         let before = c.prices.get(&market.id).copied().unwrap_or(BASE_MULTIPLIER);
         let available = c
             .world

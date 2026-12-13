@@ -218,6 +218,32 @@ pub struct Conduct {
     pub escape: Option<Escape>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub good: Option<GoodConduct>,
+    /// What a prisoner outside the bounds of character makes of the
+    /// numbers and of what they stand to lose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reckoning: Option<Reckoning>,
+}
+
+/// A prisoner's own reckoning. The chance they perceive of getting away,
+/// in percent, is `base_chance` plus `chance_per_step` for each whole
+/// `per_guard` people held for each guard (a living member of the
+/// executor who is free). They try, to escape or to resist being taken,
+/// when that chance is at least `dare_at`, plus `per_punishment_tick` for
+/// each tick the table adds for it, plus `caution` scaled by their own
+/// aversion to risk (all of it at 100, its opposite at -100). With
+/// `breakout_at` people or more held for each guard, everybody held who
+/// may still escape gets out at once.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reckoning {
+    pub per_guard: u32,
+    pub base_chance: u8,
+    pub chance_per_step: u8,
+    pub dare_at: u8,
+    pub per_punishment_tick: u8,
+    pub caution: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breakout_at: Option<u32>,
 }
 
 /// Good conduct: a convict within the bounds who has no incident and no
@@ -300,7 +326,93 @@ impl Conduct {
         }) && self
             .good
             .is_none_or(|rule| rule.who.is_valid() && (1..=1_000_000).contains(&rule.off_ppm))
+            && self.reckoning.is_none_or(|rule| {
+                (self.escape.is_some() || self.resistance.is_some())
+                    && (1..=1_000).contains(&rule.per_guard)
+                    && [
+                        rule.base_chance,
+                        rule.chance_per_step,
+                        rule.dare_at,
+                        rule.per_punishment_tick,
+                        rule.caution,
+                    ]
+                    .iter()
+                    .all(|percent| *percent <= 100)
+                    && rule
+                        .breakout_at
+                        .is_none_or(|held| (1..=100_000).contains(&held))
+            })
     }
+}
+
+impl Reckoning {
+    /// The chance of getting away, in percent, that somebody perceives
+    /// with `held` people held by `guards` guards.
+    fn chance(&self, held: u64, guards: u64) -> u64 {
+        let steps = match guards.checked_mul(u64::from(self.per_guard)) {
+            Some(0) | None => u64::MAX,
+            Some(per_step) => held / per_step,
+        };
+        u64::from(self.base_chance)
+            .saturating_add(steps.saturating_mul(u64::from(self.chance_per_step)))
+            .min(100)
+    }
+
+    /// Whether somebody of this aversion to risk tries, at `punishment`
+    /// ticks added for it, with `held` held by `guards`.
+    fn dares(&self, risk_aversion: i16, punishment: u64, held: u64, guards: u64) -> bool {
+        let weight = punishment
+            .saturating_mul(u64::from(self.per_punishment_tick))
+            .min(1_000);
+        let need = i64::from(self.dare_at)
+            + i64::try_from(weight).unwrap_or(1_000)
+            + i64::from(self.caution) * i64::from(risk_aversion.clamp(-100, 100)) / 100;
+        i64::try_from(self.chance(held, guards)).unwrap_or(100) >= need
+    }
+
+    /// Whether so many are held for each guard that all get out at once.
+    fn breaks_out(&self, held: u64, guards: u64) -> bool {
+        self.breakout_at.is_some_and(|per_guard| {
+            held > 0 && held >= guards.saturating_mul(u64::from(per_guard))
+        })
+    }
+}
+
+/// How many `jailer` holds, and how many of its living members are free
+/// to guard them.
+fn crowd(world: &World, jailer: OrganizationId) -> (u64, u64) {
+    let detained = |person: PersonId| {
+        world.people().get(&person).is_some_and(|person| {
+            person.life == LifeState::Alive
+                && matches!(person.legal_status, LegalStatus::Detained { .. })
+        })
+    };
+    let held: BTreeSet<PersonId> = world
+        .justice()
+        .orders
+        .iter()
+        .filter(|order| {
+            order.action == OrderAction::Custody
+                && order.executed
+                && order.executor == Some(jailer)
+                && detained(order.target)
+        })
+        .map(|order| order.target)
+        .collect();
+    let guards = world
+        .institutions()
+        .organizations
+        .get(&jailer)
+        .map_or(0, |organization| {
+            organization
+                .members
+                .iter()
+                .filter(|row| {
+                    row.left.is_none() && living(world, row.person) && !detained(row.person)
+                })
+                .count()
+        });
+    (held.len() as u64, guards as u64)
 }
 
 /// What a custody under way has been through, by case. Kept while the case
@@ -327,6 +439,9 @@ pub struct CustodyRecord {
 
 /// Per case id.
 pub type Custodies = BTreeMap<String, CustodyRecord>;
+
+/// Everybody who has escaped custody as often as a table allowed.
+pub type Escapers = BTreeSet<PersonId>;
 
 /// A hostage held for `after_ticks` offers to work off the debt for the
 /// organization that owns `employer`, on the holder's `terms`. The offer is
@@ -408,6 +523,9 @@ pub enum Relation {
     Person { person: PersonId },
     /// A member of no organization.
     Unaffiliated,
+    /// Somebody who has escaped custody as often as a table allowed. Read
+    /// only where a faction declares whom it has no regard for.
+    Escaper,
 }
 
 impl HostageWork {
@@ -540,6 +658,8 @@ fn related(world: &World, holder: AccountOwner, who: Relation, person: PersonId)
         Relation::Faction { organization } => membership == Some(organization),
         Relation::Person { person: named } => named == person,
         Relation::Unaffiliated => membership.is_none(),
+        // The runtime's own record, read where a court asks.
+        Relation::Escaper => false,
     }
 }
 
@@ -877,6 +997,8 @@ impl RecoveryProfile {
                 (stance.executor == self.executor || self.substitutes.contains(&stance.executor))
                     && stance.orders.len() <= 6
                     && stance.against.len() <= 16
+                    // Who escaped is the court's record, not an executor's.
+                    && !stance.against.contains(&Relation::Escaper)
             })
             && self.hostage_work.as_ref().is_none_or(|work| {
                 let every = || {
@@ -889,6 +1011,10 @@ impl RecoveryProfile {
                         .any(|step| matches!(step.kind, RecoveryKind::Hostage))
                     && work.after_ticks <= MAX_REGIME_DUE_TICKS
                     && work.relations.len() <= 16
+                    && work
+                        .relations
+                        .iter()
+                        .all(|row| row.who != Relation::Escaper)
                     && (!work.unless_debtor_can_pay || work.by == HostageWorkBy::Offer)
                     && every().all(|terms| match terms {
                         HostageTerms::Voluntary {
@@ -1948,6 +2074,10 @@ pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
         }
     };
     for employer in &config.employers {
+        // An employer at a destroyed place pays and hires no more.
+        if crate::is_razed(c, employer.account) {
+            continue;
+        }
         let account = c
             .world
             .economy()
@@ -2171,7 +2301,11 @@ pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
     }
     for profile in &config.recovery {
         for id in &profile.employers {
-            if let Some(employer) = config.employers.iter().find(|employer| employer.id == *id) {
+            if let Some(employer) = config
+                .employers
+                .iter()
+                .find(|employer| employer.id == *id && !crate::is_razed(c, employer.account))
+            {
                 recover_wages(c, tick, employer, profile)?;
             }
         }
@@ -3026,6 +3160,10 @@ fn recover(
         else {
             continue;
         };
+        // Nothing is taken from somebody held for life: the debt stays open.
+        if held_for_life(&c.world, person) {
+            continue;
+        }
         for (id, due_at) in debts {
             if garnished.len() + seized.len() + killed.len() >= MAX_REGIME_LOANS {
                 break;
@@ -4493,11 +4631,9 @@ fn serve(
             .is_some_and(|person| person.life == LifeState::Alive);
         let mut entered = false;
         // Somebody the court has no regard for is held for life where the
-        // table says so: no servitude is offered to them or ordered.
-        if faces_life(c, profile, person) {
-            rest.insert(*wallet, debts.clone());
-            continue;
-        }
+        // table says so. Servitude is not offered to them; the court still
+        // orders it while the step of custody for life is ahead.
+        let life = life_step(c, profile, person);
         if alive && c.world.bound_employer(person).is_none() {
             for (id, due_at) in debts {
                 let Some(debt) = c.world.obligations().iter().find(|debt| debt.id == *id) else {
@@ -4520,7 +4656,7 @@ fn serve(
                 let owed = c.world.obligation_owed(*id, tick)?;
                 let owed = add(owed.principal, owed.interest)?;
                 if let Some((_, employer, term_ticks, _)) =
-                    forced_step.filter(|step| step.0 <= late)
+                    forced_step.filter(|step| step.0 <= late && life.is_none_or(|at| late < at))
                 {
                     let order = standing_order_for(
                         c,
@@ -4600,7 +4736,10 @@ fn serve(
                     receipt.obligation == *id && receipt.outcome == ObligationOutcome::Left
                 });
                 if let Some(rule) = profile.indenture.filter(|rule| {
-                    !walked && ahead.is_some_and(|step| step.kind.harsh()) && room(rule)
+                    life.is_none()
+                        && !walked
+                        && ahead.is_some_and(|step| step.kind.harsh())
+                        && room(rule)
                 }) {
                     let command = ObligationCommand::Indenture {
                         by: AccountOwner::Person(person),
@@ -4696,7 +4835,6 @@ fn try_flights(
             entry: json!({"obligation": id, "debtor": person, "fled": fled}),
             known: books_show(c, lender, id),
             conduct: profile.conduct,
-            consecutive: false,
         };
         pursue(c, tick, &charge, &|_| Ok(true), &mut done.flight, blocked)?;
     }
@@ -5010,25 +5148,8 @@ fn prosecute(
 ) -> Result<(), RuntimeError> {
     // Custody for life is for the people the court's faction declares no
     // regard for; anybody else gets the term, where one is declared.
-    let stance = c.config.regime.as_ref().and_then(|table| {
-        table
-            .disregard
-            .iter()
-            .find(|entry| entry.faction == profile.issuer)
-            .cloned()
-    });
-    let step_for = |world: &World, person: PersonId| {
-        let disregarded = stance.as_ref().is_some_and(|entry| {
-            entry.of.is_empty()
-                || entry.of.iter().any(|who| {
-                    related(
-                        world,
-                        AccountOwner::Organization(entry.faction),
-                        *who,
-                        person,
-                    )
-                })
-        });
+    let step_for = |c: &Canonical, person: PersonId| {
+        let disregarded = disregarded(c, profile.issuer, person);
         let life = profile
             .steps
             .iter()
@@ -5077,7 +5198,7 @@ fn prosecute(
             else {
                 continue;
             };
-            let Some((after, _)) = step_for(&c.world, person) else {
+            let Some((after, _)) = step_for(c, person) else {
                 continue;
             };
             for (id, due_at) in debts {
@@ -5110,7 +5231,7 @@ fn prosecute(
         if acts.len() >= MAX_REGIME_LOANS {
             break;
         }
-        let term = step_for(&c.world, person).map_or(0, |(_, term)| term);
+        let term = step_for(c, person).map_or(0, |(_, term)| term);
         // With nobody to take the debtor into custody the case is tried
         // all the same and the sentence waits.
         let who = (ObligationId(id), person, tick);
@@ -5128,7 +5249,6 @@ fn prosecute(
             entry: json!({"obligation": id, "debtor": person}),
             known: books_show(c, lender, id),
             conduct: profile.conduct,
-            consecutive: false,
         };
         // Guilty only of a debt still owed.
         let owing = |c: &Canonical| -> Result<bool, RuntimeError> {
@@ -5214,11 +5334,27 @@ fn prosecute(
             entry: json!({"obligation": id, "debtor": person}),
             known: books_show(c, lender, id),
             conduct,
-            consecutive: true,
         };
         pursue(c, tick, &charge, &|_| Ok(true), acts, blocked)?;
     }
     Ok(())
+}
+
+/// Who the act on record `prefix:sequence` was done to.
+fn victim_of(world: &World, prefix: &str, sequence: u64) -> Option<AccountOwner> {
+    if prefix == "offence" {
+        world
+            .offences()
+            .iter()
+            .find(|offence| offence.sequence == sequence)
+            .map(|offence| offence.victim)
+    } else {
+        world
+            .robberies()
+            .iter()
+            .find(|robbery| robbery.sequence == sequence)
+            .map(|robbery| robbery.victim)
+    }
 }
 
 const TAKING_BY_FORCE: &str = "taking_by_force";
@@ -5288,19 +5424,7 @@ fn run_offences(c: &mut Canonical, tick: Tick, rule: &OffenceRule) -> Result<(),
     let mut acts = Vec::new();
     let mut blocked = 0u64;
     for (prefix, allegation, sequence, person) in work.into_iter().take(MAX_REGIME_LOANS) {
-        let victim = if prefix == "offence" {
-            c.world
-                .offences()
-                .iter()
-                .find(|offence| offence.sequence == sequence)
-                .map(|offence| offence.victim)
-        } else {
-            c.world
-                .robberies()
-                .iter()
-                .find(|robbery| robbery.sequence == sequence)
-                .map(|robbery| robbery.victim)
-        };
+        let victim = victim_of(&c.world, prefix, sequence);
         let charge = Charge {
             case_id: format!("{prefix}:{sequence}"),
             person,
@@ -5314,9 +5438,71 @@ fn run_offences(c: &mut Canonical, tick: Tick, rule: &OffenceRule) -> Result<(),
             entry: json!({"offence": sequence, "offender": person, "kind": prefix}),
             known: victim.is_some_and(|victim| can_tell(&c.world, victim)),
             conduct: rule.conduct,
-            consecutive: false,
         };
         pursue(c, tick, &charge, &|_| Ok(true), &mut acts, &mut blocked)?;
+    }
+    // Escapes from the custody of these cases, where the rule tries them:
+    // trials under way, then each escape somebody was brought back from.
+    if let Some(term) = rule
+        .conduct
+        .and_then(|conduct| conduct.escape)
+        .and_then(|escape| escape.tried)
+    {
+        // The act on record a sentence of this court was for.
+        let act_of = |case_id: &str| -> Option<(&'static str, u64)> {
+            let (prefix, sequence) = sentence_of(case_id).split_once(':')?;
+            let prefix = ["offence", "robbery"]
+                .into_iter()
+                .find(|known| *known == prefix)?;
+            Some((prefix, sequence.parse().ok()?))
+        };
+        let mut trials = BTreeMap::<String, PersonId>::new();
+        for case in c.world.justice().cases.values() {
+            if case.allegation == ESCAPE
+                && case.jurisdiction == rule.jurisdiction
+                && !matches!(case.stage, CaseStage::Finalized | CaseStage::Lapsed)
+                && case.id.starts_with("escape:")
+                && act_of(&case.id).is_some()
+            {
+                trials.insert(case.id.clone(), case.subject);
+            }
+        }
+        for (case_id, record) in &c.custody {
+            let trial = format!("escape:{case_id}:{}", record.escapes);
+            if record.escapes > 0
+                && record.escaped_at.is_none()
+                && !record.returning
+                && !c.world.justice().cases.contains_key(&trial)
+                && act_of(case_id).is_some()
+                && let Some(case) = c.world.justice().cases.get(case_id)
+            {
+                trials.insert(trial, case.subject);
+            }
+        }
+        for (case_id, person) in trials {
+            if acts.len() >= MAX_REGIME_LOANS {
+                break;
+            }
+            let Some((prefix, sequence)) = act_of(&case_id) else {
+                continue;
+            };
+            let victim = victim_of(&c.world, prefix, sequence);
+            let charge = Charge {
+                evidence: format!("custody:{case_id}"),
+                case_id,
+                person,
+                court: rule.court,
+                executor: Some(rule.executor),
+                jurisdiction: &rule.jurisdiction,
+                term,
+                allegation: ESCAPE,
+                origin: "custody_record",
+                entry: json!({"offence": sequence, "offender": person, "kind": prefix}),
+                known: victim.is_some_and(|victim| can_tell(&c.world, victim)),
+                conduct: rule.conduct,
+            };
+            pursue(c, tick, &charge, &|_| Ok(true), &mut acts, &mut blocked)?;
+        }
     }
     let mut restored = Vec::new();
     if let Some(restitution) = rule.restitution {
@@ -5541,9 +5727,6 @@ struct Charge<'a> {
     known: bool,
     /// How the convict behaves in custody, where the table says.
     conduct: Option<Conduct>,
-    /// The custody of this case starts only once the person is no longer
-    /// held for something else.
-    consecutive: bool,
 }
 
 /// Whether a sentence of `court` passed at `since` and not yet carried out
@@ -5609,7 +5792,6 @@ fn pursue(
         entry,
         known,
         conduct,
-        consecutive,
     } = charge;
     let (person, court, term) = (*person, *court, *term);
     let mut note = |act: &str| {
@@ -5639,15 +5821,31 @@ fn pursue(
         // character makes of it where the table says.
         let mut record = c.custody.get(case_id).cloned().unwrap_or_default();
         let within = |who: &LeaderGate| convict.is_some_and(|person| who.holds(who.value(person)));
+        // Somebody outside the bounds still tries where the table has them
+        // reckon: by how many are held for each guard, what being caught
+        // adds, and their own aversion to risk.
+        let reckoning = conduct
+            .and_then(|conduct| conduct.reckoning)
+            .zip(*executor)
+            .map(|(rule, jailer)| (rule, crowd(&c.world, jailer)));
+        let dares = |punishment: u64| {
+            reckoning
+                .zip(convict)
+                .is_some_and(|((rule, (held, guards)), person)| {
+                    rule.dares(person.traits.risk_aversion, punishment, held, guards)
+                })
+        };
+        let breakout =
+            reckoning.is_some_and(|(rule, (held, guards))| rule.breaks_out(held, guards));
         let resists = conduct
             .and_then(|conduct| conduct.resistance)
-            .filter(|rule| within(&rule.who));
+            .filter(|rule| within(&rule.who) || dares(rule.added_ticks));
         let misbehaves = conduct
             .and_then(|conduct| conduct.misconduct)
             .filter(|rule| within(&rule.who));
-        let escapes = conduct
-            .and_then(|conduct| conduct.escape)
-            .filter(|rule| within(&rule.who));
+        let escapes = conduct.and_then(|conduct| conduct.escape).filter(|rule| {
+            breakout || within(&rule.who) || dares(rule.tried.unwrap_or(rule.added_ticks))
+        });
         // The custody order of this conviction: issued with it, or later
         // when the sentence had to wait for an executor, the convict
         // resisted, or they were brought back from an escape (the latest).
@@ -5683,6 +5881,8 @@ fn pursue(
                 }),
         };
         let custody_order = custody.map(|order| order.id);
+        // Held, but not under the order of this case: for something else.
+        let held_elsewhere = detained && !custody.is_some_and(|order| order.executed);
         let issued = custody.map_or(tick, |order| order.issued);
         let expiry = custody.and_then(|order| order.expiry).unwrap_or(due);
         // Each incident inside made it longer; a clean custody of somebody
@@ -5797,6 +5997,8 @@ fn pursue(
                     Some(act),
                 )
             }
+            // Nobody is held twice at once: this custody follows the other.
+            Some(CaseStage::Convicted) if held_elsewhere => break,
             Some(CaseStage::Convicted)
                 if record.escaped_at.is_none()
                     && (tick >= release_at || walks)
@@ -5844,7 +6046,7 @@ fn pursue(
                     let held = held_since.map_or(0, |since| tick.get().saturating_sub(since.get()));
                     if let Some(rule) = escapes
                         && escapes_of_sentence(c, case_id) < rule.at_most
-                        && held >= rule.after_ticks
+                        && (breakout || held >= rule.after_ticks)
                     {
                         if !super::justice::escape_for_regime(c, case_id, person, tick)? {
                             *blocked += 1;
@@ -5853,6 +6055,10 @@ fn pursue(
                         record.escaped_at = Some(tick);
                         record.escapes += 1;
                         c.custody.insert(case_id.clone(), record);
+                        // Out as often as the table allows: on record.
+                        if escapes_of_sentence(c, case_id) >= rule.at_most {
+                            c.escapers.insert(person);
+                        }
                         note("escaped");
                         break;
                     }
@@ -5904,8 +6110,6 @@ fn pursue(
                 }
                 // The records are gone and nobody is left who knew of it:
                 // the sentence is gone too.
-                // Held for something else: this custody follows it.
-                None if *consecutive && detained => break,
                 None if sentence_forgotten(c, court, since, *known) => {
                     last = true;
                     (transition(CaseStage::Finalized), Some("lapsed"))
@@ -5977,33 +6181,49 @@ fn pursue(
     Ok(())
 }
 
-/// Whether the table holds this debtor for life: it declares the step and
-/// the court's faction declares no regard for them.
-fn faces_life(c: &Canonical, profile: &RecoveryProfile, person: PersonId) -> bool {
+/// Whether the faction of `court` declares no regard for `person`.
+fn disregarded(c: &Canonical, court: OrganizationId, person: PersonId) -> bool {
+    c.config
+        .regime
+        .as_ref()
+        .and_then(|table| table.disregard.iter().find(|entry| entry.faction == court))
+        .is_some_and(|entry| {
+            entry.of.is_empty()
+                || entry.of.iter().any(|who| match who {
+                    Relation::Escaper => c.escapers.contains(&person),
+                    who => related(
+                        &c.world,
+                        AccountOwner::Organization(entry.faction),
+                        *who,
+                        person,
+                    ),
+                })
+        })
+}
+
+/// How late a debt of this debtor is when the table holds them for life:
+/// it declares the step and the court's faction declares no regard for them.
+fn life_step(c: &Canonical, profile: &RecoveryProfile, person: PersonId) -> Option<u64> {
     profile
         .steps
         .iter()
-        .any(|step| matches!(step.kind, RecoveryKind::LifeCustody))
-        && c.config
-            .regime
-            .as_ref()
-            .and_then(|table| {
-                table
-                    .disregard
-                    .iter()
-                    .find(|entry| entry.faction == profile.issuer)
-            })
-            .is_some_and(|entry| {
-                entry.of.is_empty()
-                    || entry.of.iter().any(|who| {
-                        related(
-                            &c.world,
-                            AccountOwner::Organization(entry.faction),
-                            *who,
-                            person,
-                        )
-                    })
-            })
+        .find(|step| matches!(step.kind, RecoveryKind::LifeCustody))
+        .filter(|_| disregarded(c, profile.issuer, person))
+        .map(|step| step.after_ticks)
+}
+
+/// Whether `person` is held under an order of custody for life.
+fn held_for_life(world: &World, person: PersonId) -> bool {
+    world
+        .people()
+        .get(&person)
+        .is_some_and(|convict| matches!(convict.legal_status, LegalStatus::Detained { .. }))
+        && world.justice().orders.iter().any(|order| {
+            order.action == OrderAction::Custody
+                && order.target == person
+                && order.executed
+                && order.expiry == Some(Tick::new(u64::MAX))
+        })
 }
 
 /// The case of the sentence an escape trial goes back to: itself for any
@@ -6168,8 +6388,11 @@ fn run_lender(
                 .or(profile.collector)
         });
     let mut lent = Vec::new();
+    // A lender at a destroyed place lends no more. What it is owed stays on
+    // the books, and what was under way for it runs its course.
+    let razed = crate::is_razed(c, lender.account);
     for (person, wallet) in &residents {
-        if lent.len() >= MAX_REGIME_LOANS {
+        if razed || lent.len() >= MAX_REGIME_LOANS {
             break;
         }
         if Some(*person) == collector {

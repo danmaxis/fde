@@ -161,6 +161,7 @@ fn fixture(setup: Setup) -> Fixture {
             price_per_unit: None,
             funding: None,
             remittance: None,
+            late: None,
         }],
         ..PlannerConfig::default()
     });
@@ -2457,4 +2458,151 @@ fn a_revision_keeps_a_travelling_remittance_declared() {
     revise(&mut runtime, "drop-later", 2, dropped);
     assert_eq!(outcome(&runtime, "drop-later").0, CommandStatus::Applied);
     assert!(journal(&runtime)["lanes"].get(RETURN).is_none());
+}
+
+/// A lane may declare what a side owes for falling short. The contract the
+/// planner makes carries those terms, a shipment lost on the way makes the
+/// provider owe the declared penalty at once, and each period the planner
+/// pays what has fallen due between the two ends of a lane from what the
+/// debtor holds.
+#[test]
+fn a_lane_declares_penalties_and_the_planner_pays_what_has_fallen_due() {
+    use fde_core::economy::{LateTerms, Penalties, PenaltyDue};
+    use fde_core::world::{ObligationKind, ObligationStatus};
+    use fde_runtime::RouteLoss;
+    let terms = LateTerms {
+        due_after_ticks: 0,
+        rate_ppm: 0,
+        interest_period_ticks: 0,
+        grace_ticks: 0,
+        late_fee: Quantity::ZERO,
+        compound: false,
+        missed_limit: 0,
+        penalties: Some(Penalties {
+            shortage: Quantity::ZERO,
+            deferral: Quantity::ZERO,
+            lost_shipment: q(3),
+            failure: Quantity::ZERO,
+            due: PenaltyDue::AtFault,
+        }),
+    };
+    let build = |late: Option<LateTerms>, provider_credits: i64| {
+        let mut f = fixture(Setup {
+            provider_credits,
+            ..Setup::default()
+        });
+        let planner = f.scenario.config.planner.as_mut().unwrap();
+        planner.lanes[0].late = late;
+        f.scenario.config.route_losses = vec![RouteLoss {
+            from: StockLocation(1),
+            to: StockLocation(2),
+            loss_ppm: 1_000_000,
+        }];
+        f
+    };
+    let run = |f: &Fixture| {
+        let mut runtime = Runtime::new(f.scenario.clone()).unwrap();
+        observe(&mut runtime, "lane-1", LANE, evidence(1));
+        runtime.step_n(16).unwrap();
+        runtime
+    };
+    let penalties = |runtime: &Runtime| -> Vec<(ObligationStatus, Quantity)> {
+        runtime
+            .world()
+            .obligations()
+            .iter()
+            .filter(|debt| {
+                debt.terms.kind == ObligationKind::Supply && debt.terms.cause == "contract_penalty"
+            })
+            .map(|debt| (debt.status, debt.terms.principal))
+            .collect()
+    };
+    // Nothing declared: shipments are lost and nothing is owed for it.
+    let plain = build(None, 20);
+    let runtime = run(&plain);
+    let lost = of_kind(&runtime, "contract_shipment_lost").len();
+    assert!(lost > 0, "nothing was lost");
+    assert!(penalties(&runtime).is_empty());
+    assert_eq!(bucket(&runtime, plain.provider, CREDITS).0, q(20));
+
+    // Declared: the provider owes for each loss, and pays.
+    let f = build(Some(terms), 20);
+    let runtime = run(&f);
+    let contract = runtime.world().economy().contracts.values().next().unwrap();
+    assert_eq!(contract.late, Some(terms));
+    let owed = penalties(&runtime);
+    assert!(!owed.is_empty(), "no penalty was owed");
+    let total_owed = owed
+        .iter()
+        .try_fold(Quantity::ZERO, |sum, (_, each)| sum.checked_add(*each))
+        .unwrap();
+    assert!(total_owed >= q(3) && total_owed <= q(20), "{owed:?}");
+    // Whatever fell due before the last planner period is paid.
+    let settled: Vec<_> = owed
+        .iter()
+        .filter(|(status, _)| *status == ObligationStatus::Settled)
+        .collect();
+    assert!(!settled.is_empty(), "{owed:?}");
+    let paid = settled
+        .iter()
+        .try_fold(Quantity::ZERO, |sum, (_, each)| sum.checked_add(*each))
+        .unwrap();
+    assert_eq!(
+        bucket(&runtime, f.provider, CREDITS).0,
+        q(20).checked_sub(paid).unwrap()
+    );
+    // It is paid where the contract's money is: into the customer's escrow.
+    let (held, reserved) = bucket(&runtime, f.escrow, CREDITS);
+    assert_eq!(
+        held.checked_add(reserved),
+        q(100).checked_add(paid),
+        "nothing arrived, so nothing was paid for"
+    );
+    let events = of_kind(&runtime, "planner_debt_paid");
+    assert_eq!(events.len(), settled.len());
+    for event in &events {
+        assert_eq!(event.rule_id, "runtime.planner.v1");
+        assert_eq!(event.inputs["lane"], LANE);
+        assert!(!event.effects.is_empty());
+    }
+    let replayed = Runtime::replay(
+        runtime.scenario().clone(),
+        runtime.epoch(),
+        runtime.input_log(),
+        runtime.world().tick(),
+    )
+    .unwrap();
+    assert_eq!(
+        replayed.state_hash().unwrap(),
+        runtime.state_hash().unwrap()
+    );
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+
+    // A provider with nothing pays nothing; the debt stays open.
+    let broke = build(Some(terms), 0);
+    let runtime = run(&broke);
+    let owed = penalties(&runtime);
+    assert!(!owed.is_empty());
+    assert!(
+        owed.iter()
+            .all(|(status, _)| *status != ObligationStatus::Settled),
+        "{owed:?}"
+    );
+    assert!(of_kind(&runtime, "planner_debt_paid").is_empty());
+
+    // Terms no debt can be made with are refused.
+    let mut unsound = build(
+        Some(LateTerms {
+            rate_ppm: 5,
+            ..terms
+        }),
+        20,
+    );
+    assert_eq!(
+        Runtime::new(unsound.scenario.clone()).map(|_| ()),
+        Err(RuntimeError::InvalidConfig)
+    );
+    unsound.scenario.config.planner.as_mut().unwrap().lanes[0].late = None;
+    assert!(Runtime::new(unsound.scenario).is_ok());
 }

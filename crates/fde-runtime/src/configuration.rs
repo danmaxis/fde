@@ -368,6 +368,30 @@ fn regime(b: &mut Builder) {
             1,
             1_000_000,
         );
+        let reckoning = format!("{conduct}/reckoning");
+        b.integer(
+            &format!("{reckoning}/per_guard"),
+            &group,
+            "held per guard for one step",
+            1,
+            1_000,
+        );
+        for (field, unit) in [
+            ("base_chance", "percent"),
+            ("chance_per_step", "percent per step"),
+            ("dare_at", "percent"),
+            ("per_punishment_tick", "percent per added tick"),
+            ("caution", "percent at full risk aversion"),
+        ] {
+            b.integer(&format!("{reckoning}/{field}"), &group, unit, 0, 100);
+        }
+        b.integer(
+            &format!("{reckoning}/breakout_at"),
+            &group,
+            "held per guard",
+            1,
+            100_000,
+        );
     }
 }
 

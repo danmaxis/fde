@@ -517,6 +517,13 @@ fn the_regime_section_lists_the_conduct_a_table_declares_with_signed_bounds() {
         "/recovery/0/conduct/escape/tried",
         "/recovery/0/conduct/good/who/at_least",
         "/recovery/0/conduct/good/off_ppm",
+        "/recovery/0/conduct/reckoning/per_guard",
+        "/recovery/0/conduct/reckoning/base_chance",
+        "/recovery/0/conduct/reckoning/chance_per_step",
+        "/recovery/0/conduct/reckoning/dare_at",
+        "/recovery/0/conduct/reckoning/per_punishment_tick",
+        "/recovery/0/conduct/reckoning/caution",
+        "/recovery/0/conduct/reckoning/breakout_at",
     ] {
         find(pointer);
     }

@@ -12,12 +12,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use fde_core::{
     economy::{
-        AccountId, AccountOwner, ContractId, ReservationId, ShipmentId, ShipmentStatus,
+        AccountId, AccountOwner, ContractId, LateTerms, ReservationId, ShipmentId, ShipmentStatus,
         SupplyContract, TariffSettlement,
     },
     world::{
-        ContractCommand, ContractInput, LogisticsCommand, LogisticsInput, RouteAvailability,
-        RouteEvidence, World, WorldError,
+        ContractCommand, ContractInput, LogisticsCommand, LogisticsInput, ObligationCommand,
+        ObligationInput, ObligationKind, ObligationStatus, RouteAvailability, RouteEvidence, World,
+        WorldError,
     },
 };
 use fde_types::{Quantity, ResourceId, Tick};
@@ -133,6 +134,21 @@ pub struct SupplyLane {
     /// Where the funder is replenished from when it runs short.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remittance: Option<LaneRemittance>,
+    /// What a side owes for falling short, on every contract the planner
+    /// makes for the lane. Each period the planner also pays what has
+    /// fallen due between the lane's two ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub late: Option<LateTerms>,
+}
+
+impl SupplyLane {
+    /// Every account the lane moves goods or money through.
+    pub(crate) fn accounts(&self) -> impl Iterator<Item = AccountId> + '_ {
+        [self.customer, self.provider, self.escrow]
+            .into_iter()
+            .chain(self.funding.as_ref().map(|funding| funding.account))
+            .chain(self.remittance.as_ref().map(|remittance| remittance.source))
+    }
 }
 
 /// Credits ride the corridor: when the lane's funder cannot front one period
@@ -308,6 +324,7 @@ impl PlannerConfig {
                                     && site(remittance.source) == Some((escrow.0, customer.1))
                             })
                     })
+                    && lane.late.is_none_or(|late| late.is_sound())
             })
     }
 
@@ -748,7 +765,7 @@ fn decide(
             wage_per_period: price,
             period_ticks: contract_period(c)?,
             evidence,
-            late: None,
+            late: lane.late,
         };
         return Ok(match sized {
             Some(sized) => Decision::Act("create", Box::new(command), fund, Some(sized)),
@@ -908,6 +925,11 @@ pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
     if c.pipeline_version != TRAVEL_PIPELINE_VERSION {
         return Err(RuntimeError::InvalidSnapshot);
     }
+    // A lane with an end at a destroyed place is closed.
+    let mut config = config;
+    config
+        .lanes
+        .retain(|lane| !lane.accounts().any(|account| crate::is_razed(c, account)));
     let due = tick.get() != 0 && tick.get().is_multiple_of(config.period_ticks);
     land_remittances(c, tick, due)?;
     if !due {
@@ -915,6 +937,7 @@ pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
     }
     let mut acting = Vec::new();
     let remitted = remit(c, &config, tick, &mut acting)?;
+    settle(c, &config, tick, &mut acting)?;
     let mut decisions = Vec::new();
     let mut run_orders = 0u32;
     let mut org_orders: BTreeMap<AccountOwner, u32> = BTreeMap::new();
@@ -1297,6 +1320,114 @@ fn remit(
         decisions.push(entry);
     }
     Ok(decisions)
+}
+
+/// The debts pass of one planner period, in lane id order: where a lane
+/// declares what a side owes for falling short, whatever money has fallen
+/// due between the provider and the customer's escrow is paid, oldest
+/// first, from what the debtor holds.
+fn settle(
+    c: &mut Canonical,
+    config: &PlannerConfig,
+    tick: Tick,
+    acting: &mut Vec<u64>,
+) -> Result<(), RuntimeError> {
+    for lane in &config.lanes {
+        if lane.late.is_none() {
+            continue;
+        }
+        // A remote contract's money is the customer's escrow at the
+        // provider's site.
+        let ends = [lane.provider, lane.escrow];
+        let due: Vec<_> = c
+            .world
+            .obligations()
+            .iter()
+            .filter(|debt| {
+                debt.terms.kind == ObligationKind::Supply
+                    && matches!(
+                        debt.status,
+                        ObligationStatus::Open | ObligationStatus::Defaulted
+                    )
+                    && debt.terms.due_at <= tick
+                    && debt.terms.resource == lane.payment_resource
+                    && debt.terms.debtor != debt.terms.creditor
+                    && ends.contains(&debt.terms.debtor)
+                    && ends.contains(&debt.terms.creditor)
+            })
+            .map(|debt| (debt.id, debt.terms.debtor, debt.terms.creditor))
+            .collect();
+        for (id, debtor, creditor) in due {
+            let held = available(&c.world, debtor, lane.payment_resource);
+            if held <= Quantity::ZERO {
+                continue;
+            }
+            let owed = c.world.obligation_owed(id, tick)?;
+            let owed = owed
+                .principal
+                .checked_add(owed.interest)
+                .ok_or(RuntimeError::Overflow)?;
+            let amount = owed.min(held);
+            if amount <= Quantity::ZERO {
+                continue;
+            }
+            let by = c
+                .world
+                .economy()
+                .accounts
+                .get(&debtor)
+                .map(|account| account.owner)
+                .ok_or(RuntimeError::InvalidSnapshot)?;
+            let input_id = format!(
+                "{PLANNER_INPUT_PREFIX}{}:{}:pay:{}",
+                lane.id,
+                tick.get(),
+                id.0
+            );
+            let before = serde_json::to_value(&c.world)?;
+            let receipt = c.world.apply_obligation(ObligationInput {
+                input_id: input_id.clone(),
+                observed_at: tick,
+                source: PLANNER_RULE.into(),
+                proof: format!("pipeline.v{TRAVEL_PIPELINE_VERSION}"),
+                command: ObligationCommand::Pay {
+                    by,
+                    obligation: id,
+                    amount,
+                },
+            });
+            match receipt {
+                Ok(_) => {
+                    let effects = changes("", &before, &serde_json::to_value(&c.world)?);
+                    acting.push(emit(
+                        c,
+                        EventSpec {
+                            kind: "planner_debt_paid",
+                            actor: None,
+                            causes: vec![],
+                            rule: PLANNER_RULE,
+                            inputs: json!({
+                                "lane": lane.id,
+                                "obligation": id.0,
+                                "debtor": debtor,
+                                "creditor": creditor,
+                                "owed": owed,
+                                "amount": amount,
+                                "input_id": input_id,
+                            }),
+                            effects,
+                            reason: ReasonCode::Applied,
+                            message: format!("Planner paid a debt of supply lane {}", lane.id),
+                        },
+                    )?);
+                }
+                Err(error) if is_fatal_scheduled(&error) => return Err(RuntimeError::World(error)),
+                // A refused payment leaves the debt as it stood.
+                Err(_) => {}
+            }
+        }
+    }
+    Ok(())
 }
 
 fn new_commitment(verb: &str) -> bool {

@@ -71,9 +71,9 @@ pub use regime::{
     LeaderTrait, Lender, MAX_REGIME_DUE_TICKS, MAX_REGIME_EMPLOYERS, MAX_REGIME_LENDERS,
     MAX_REGIME_LOANS, MAX_REGIME_MEASURES, MAX_REGIME_PERIOD, MAX_REGIME_POSITIONS,
     MAX_REGIME_RECOVERY_PROFILES, MAX_REGIME_RECOVERY_STEPS, MAX_REGIME_REPAYMENTS, Measure,
-    Memory, Misconduct, OffenceRule, OrderKind, OverLimit, Pursuit, REGIME_VERSION, RecordLoss,
-    RecoveryKind, RecoveryProfile, RecoveryStep, Refusal, RegimeConfig, Relation, RelationTerms,
-    Resistance, Restitution, Strain, TaxRule, TaxSpending, Vacancies, WorkBound,
+    Memory, Misconduct, OffenceRule, OrderKind, OverLimit, Pursuit, REGIME_VERSION, Reckoning,
+    RecordLoss, RecoveryKind, RecoveryProfile, RecoveryStep, Refusal, RegimeConfig, Relation,
+    RelationTerms, Resistance, Restitution, Strain, TaxRule, TaxSpending, Vacancies, WorkBound,
 };
 pub use scenario::{LaboratoryKind, LaboratoryOptions, LaboratorySpace, Scenario};
 pub use travel::{MAX_DESTINATION_COOLDOWN, TRAVEL_POLICY_VERSION, TravelPolicy, TravelWallet};
@@ -815,6 +815,14 @@ struct Canonical {
     /// What each custody under way has been through. Omitted when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     custody: regime::Custodies,
+    /// Who has escaped custody as often as a table allowed. Omitted when
+    /// empty.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    escapers: regime::Escapers,
+    /// Places a host destroyed: whatever is seated there has stopped for
+    /// good. Omitted when empty.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    razed: BTreeSet<fde_types::LocationId>,
     /// Pipeline v2: what retention has sealed out of `events`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sealed: Option<Sealed>,
@@ -965,6 +973,8 @@ impl Runtime {
                 lost_records: regime::LostRecords::new(),
                 court_records_lost: regime::CourtLosses::new(),
                 custody: regime::Custodies::new(),
+                escapers: regime::Escapers::new(),
+                razed: BTreeSet::new(),
                 sealed: None,
                 folded: None,
                 shipment_causes: BTreeMap::new(),
@@ -996,6 +1006,14 @@ impl Runtime {
     /// What each custody under way has been through, by case id.
     pub fn custody(&self) -> &regime::Custodies {
         &self.canonical.custody
+    }
+    /// The places a host destroyed.
+    pub fn razed(&self) -> &BTreeSet<fde_types::LocationId> {
+        &self.canonical.razed
+    }
+    /// Who has escaped custody as often as a table allowed.
+    pub fn escapers(&self) -> &regime::Escapers {
+        &self.canonical.escapers
     }
     /// Courts whose records were lost, and the tick of the loss.
     pub fn court_records_lost(&self) -> &regime::CourtLosses {
@@ -1466,6 +1484,7 @@ impl Runtime {
             .production
             .iter()
             .filter(|schedule| schedule.due_at(next.get()))
+            .filter(|schedule| !is_razed(&candidate, schedule.account))
             .cloned()
             .collect();
         let contracts = candidate.world.due_local_contract_periods();
@@ -2055,6 +2074,17 @@ impl Runtime {
     }
 }
 
+/// Whether `account` is kept at a place a host destroyed.
+pub(crate) fn is_razed(c: &Canonical, account: fde_core::economy::AccountId) -> bool {
+    !c.razed.is_empty()
+        && c.world
+            .economy()
+            .accounts
+            .get(&account)
+            .and_then(|account| account.location)
+            .is_some_and(|at| c.razed.contains(&fde_types::LocationId(at.0)))
+}
+
 /// Issue one due schedule as a core production input and record its receipt.
 fn run_production(
     c: &mut Canonical,
@@ -2629,6 +2659,7 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
     let mut razed: Vec<(PersonId, Option<u64>)> = Vec::new();
     let mut razed_records = Vec::new();
     let mut razed_courts = Vec::new();
+    let mut razed_place = None;
     let mut journal = None;
     let mut price_journal = None;
     let mut dispatched = None;
@@ -2708,7 +2739,19 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
                 serde_json::json!({ "court": court, "at": world.tick() })
             }
             CommandPayload::DestroyLocation { location } => {
+                // A place is destroyed once.
+                if c.razed.contains(location) {
+                    return Err(RuntimeError::InvalidCommand);
+                }
                 let tick = world.tick();
+                let there = |world: &World, account: fde_core::economy::AccountId| {
+                    world
+                        .economy()
+                        .accounts
+                        .get(&account)
+                        .and_then(|account| account.location)
+                        .is_some_and(|at| at.0 == location.0)
+                };
                 let lives_there = |world: &World, person: PersonId| {
                     world
                         .people()
@@ -2797,16 +2840,157 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
                     })
                     .cloned()
                     .collect();
+                // The businesses kept there: they stop for good.
+                let mut closed = std::collections::BTreeMap::<&str, Vec<String>>::new();
+                closed.insert(
+                    "production",
+                    config
+                        .production
+                        .iter()
+                        .filter(|schedule| there(&world, schedule.account))
+                        .map(|schedule| schedule.id.clone())
+                        .collect(),
+                );
+                closed.insert(
+                    "maintenance",
+                    config
+                        .maintenance
+                        .iter()
+                        .filter(|schedule| there(&world, schedule.account))
+                        .map(|schedule| schedule.id.clone())
+                        .collect(),
+                );
+                closed.insert(
+                    "markets",
+                    config
+                        .prices
+                        .iter()
+                        .flat_map(|prices| prices.markets.iter())
+                        .filter(|market| there(&world, market.stock))
+                        .map(|market| market.id.clone())
+                        .collect(),
+                );
+                closed.insert(
+                    "lanes",
+                    config
+                        .planner
+                        .iter()
+                        .flat_map(|planner| planner.lanes.iter())
+                        .filter(|lane| lane.accounts().any(|account| there(&world, account)))
+                        .map(|lane| lane.id.clone())
+                        .collect(),
+                );
+                closed.insert(
+                    "employers",
+                    config
+                        .regime
+                        .iter()
+                        .flat_map(|table| table.employers.iter())
+                        .filter(|employer| there(&world, employer.account))
+                        .map(|employer| employer.id.clone())
+                        .collect(),
+                );
+                closed.insert(
+                    "lenders",
+                    config
+                        .regime
+                        .iter()
+                        .flat_map(|table| table.lenders.iter())
+                        .filter(|lender| there(&world, lender.account))
+                        .map(|lender| lender.id.clone())
+                        .collect(),
+                );
+                closed.retain(|_, ids| !ids.is_empty());
+                // What is on its way there never arrives.
+                let coming: Vec<(fde_core::economy::ShipmentId, bool)> = world
+                    .economy()
+                    .shipments
+                    .values()
+                    .filter(|shipment| {
+                        matches!(
+                            shipment.status,
+                            fde_core::economy::ShipmentStatus::InTransit
+                                | fde_core::economy::ShipmentStatus::Blocked
+                                | fde_core::economy::ShipmentStatus::Diverted
+                        ) && there(&world, shipment.to)
+                    })
+                    .map(|shipment| (shipment.id, shipment.contract.is_some()))
+                    .collect();
+                // The supply contracts with an end there.
+                let contracts: Vec<(
+                    fde_core::economy::ContractId,
+                    fde_core::economy::AccountOwner,
+                )> = world
+                    .economy()
+                    .contracts
+                    .values()
+                    .filter(|contract| contract.active && !contract.failed)
+                    .filter_map(|contract| {
+                        [contract.provider, contract.customer]
+                            .into_iter()
+                            .find(|account| there(&world, *account))
+                            .and_then(|account| world.economy().accounts.get(&account))
+                            .map(|account| (contract.id, account.owner))
+                    })
+                    .collect();
                 if victims.is_empty()
                     && courts.is_empty()
                     && lenders.is_empty()
                     && goods.is_empty()
                     && roads.is_empty()
+                    && closed.is_empty()
+                    && coming.is_empty()
                 {
                     return Err(RuntimeError::InvalidCommand);
                 }
-                for (account, resource, amount) in &goods {
-                    world.destroy_stock(*account, *resource, *amount, "location_destroyed")?;
+                let command_id = &record.command.command_id;
+                let mut shipments_lost = Vec::new();
+                for (shipment, contracted) in &coming {
+                    let input_id = format!("command:{command_id}:shipment:{}", shipment.0);
+                    let cause = "location_destroyed".to_string();
+                    if *contracted {
+                        world.apply_contract(fde_core::world::ContractInput {
+                            input_id,
+                            observed_at: tick,
+                            source: "host".into(),
+                            proof: command_id.clone(),
+                            command: fde_core::world::ContractCommand::Lose {
+                                shipment: *shipment,
+                                cause,
+                            },
+                        })?;
+                    } else {
+                        world.apply_logistics(fde_core::world::LogisticsInput {
+                            input_id,
+                            observed_at: tick,
+                            source: "host".into(),
+                            proof: command_id.clone(),
+                            command: fde_core::world::LogisticsCommand::Lose {
+                                shipment: *shipment,
+                                cause,
+                            },
+                        })?;
+                    }
+                    shipments_lost.push(shipment.0);
+                }
+                // A contract nobody is left to end stays as it is: no lane
+                // serves it any more.
+                let mut contracts_ended = Vec::new();
+                for (contract, by) in &contracts {
+                    let ended = world.apply_contract(fde_core::world::ContractInput {
+                        input_id: format!("command:{command_id}:contract:{}", contract.0),
+                        observed_at: tick,
+                        source: "host".into(),
+                        proof: command_id.clone(),
+                        command: fde_core::world::ContractCommand::Fail {
+                            by: *by,
+                            contract: *contract,
+                            cause: "location_destroyed".into(),
+                        },
+                    });
+                    if ended.is_ok() {
+                        contracts_ended.push(contract.0);
+                    }
                 }
                 for road in &roads {
                     world.apply_route_observation(fde_core::world::RouteObservation {
@@ -2839,6 +3023,29 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
                         proof: record.command.command_id.clone(),
                     })?;
                 }
+                // What is held there now, with what the dead and the ended
+                // contracts let go of.
+                let goods: Vec<(
+                    fde_core::economy::AccountId,
+                    fde_types::ResourceId,
+                    fde_types::Quantity,
+                )> = world
+                    .economy()
+                    .accounts
+                    .values()
+                    .filter(|account| account.location.map(|at| at.0) == Some(location.0))
+                    .flat_map(|account| {
+                        account
+                            .balances
+                            .iter()
+                            .filter(|(_, balance)| balance.available > fde_types::Quantity::ZERO)
+                            .map(|(resource, balance)| (account.id, *resource, balance.available))
+                    })
+                    .collect();
+                for (account, resource, amount) in &goods {
+                    world.destroy_stock(*account, *resource, *amount, "location_destroyed")?;
+                }
+                razed_place = Some(*location);
                 // What a keeper who just died remembered went with them.
                 for lender in &lenders {
                     let loss = regime::lose_records(
@@ -2861,6 +3068,9 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
                         }))
                         .collect::<Vec<_>>(),
                     "roads_closed": roads.iter().map(|road| &road.route_id).collect::<Vec<_>>(),
+                    "closed": closed,
+                    "shipments_lost": shipments_lost,
+                    "contracts_ended": contracts_ended,
                 })
             }
             CommandPayload::LeaveServitude { person, obligation } => {
@@ -3101,6 +3311,7 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
             }
             c.lost_records.extend(razed_records);
             c.court_records_lost.extend(razed_courts);
+            c.razed.extend(razed_place);
             (
                 CommandStatus::Applied,
                 ReasonCode::Applied,
@@ -3406,6 +3617,9 @@ fn hash(
     if !canonical.custody.is_empty() {
         field!("custody", &canonical.custody);
     }
+    if !canonical.escapers.is_empty() {
+        field!("escapers", &canonical.escapers);
+    }
     // Events come from the value-ordered JSON cache. Only events appended since
     // the cache was filled are rendered here.
     if !empty {
@@ -3463,6 +3677,9 @@ fn hash(
     }
     if canonical.prices_revision != 0 {
         field!("prices_revision", canonical.prices_revision);
+    }
+    if !canonical.razed.is_empty() {
+        field!("razed", &canonical.razed);
     }
     if !canonical.regime.is_empty() {
         field!("regime", &canonical.regime);
