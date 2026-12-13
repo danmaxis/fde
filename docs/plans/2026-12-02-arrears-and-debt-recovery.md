@@ -520,6 +520,33 @@ I should pick".
   acts, fugitives, penalties, lost shipments, and a control for a court losing its
   records.
 
+### Decisions of 2026-12-13 (user, verbatim answers) on what the second round left open
+
+Asked: "Clear those gaps too, ask me what I should pick".
+
+1. Where penalties and lost shipments are shown: "Add to servitude world (Recommended)"
+   — a supply contract over a route that loses some shipments, penalties declared.
+2. Disregard shown in a world: "Yes, in the servitude world (Recommended)" — a last
+   step of life custody only for those the court's faction disregards.
+3. A destroyed place: "Stock and routes go too (Recommended)" — goods there are
+   destroyed, recorded as a loss, and routes to and from it close.
+4. Travellers and residents away: "All spared, as now (Recommended)".
+5. A lapsed trial: "Closed as lapsed (Recommended)" — a distinct core outcome, closed
+   without a verdict, neither guilty nor innocent, history kept.
+6. Escape cost: "Only one applies (Recommended)" — a table declares the flat extra
+   time or the trial, not both.
+7. Repeat escapes: "Yes, up to the table's limit (Recommended)" — each tried as its
+   own case.
+8. Character numbers: "Keep, tunable in replay, but we can keep in kind that this
+   will depend also on NPC personality and perceived chance and risks. 300 people
+   inprisoned by one guard might just flee or submit the guard."
+
+Direction noted from answer 8, not built in this round: whether somebody held flees,
+resists or submits should come to depend on their personality together with the chance
+and the risk they perceive, including how many are held against how many hold them; a
+large number held by one guard may flee or overpower the guard. Today the rule is a
+trait within declared bounds and nothing else.
+
 ### A10 — lost credit records (user idea, 2026-12-05)
 
 A creditor's records can be destroyed ("burn books or datacenter explosion"). After

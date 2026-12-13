@@ -3785,3 +3785,132 @@ observed failing.
   not listed.
 
 - **Verification (second round together):** `bash scripts/verify.sh` exit 0, 3067 passed, 0 failed, 18 ignored; `lab/replay` Vitest 918 passed, 2 skipped, type check and build clean.
+
+## Arrears, round of 2026-12-13 — the gaps the second round left (2026-12-13)
+
+The user asked: "Clear those gaps too, ask me what I should pick". The eight
+answers are quoted in the plan under "Decisions of 2026-12-13". Each slice had
+its test written first and observed failing.
+
+### A16d — a case closed as lapsed ("Closed as lapsed")
+
+- **Built, core:** `CaseStage::Lapsed`, a final stage without a verdict. A case
+  that is observed, reported, under investigation, accused or at its first
+  hearing, with no finding and no appeal pending, may be moved to it by an
+  authority that judges in its jurisdiction. It needs no free legal staff, may
+  come after the case's deadline, takes the case out of the queue, closes its
+  evidence, and nothing follows it. A lapsed case with a verdict is not a valid
+  state.
+- **Built, regime:** a trial nobody is left to know of is closed with that
+  transition, act `lapsed`. `CustodyRecord.lapsed` is gone (it was never in a
+  released build). A lapsed case counts as closed wherever the regime looks for
+  cases under way.
+- **Tests first, observed failing:** core `a_case_under_way_can_be_closed_as_lapsed_without_a_verdict_or_free_staff`;
+  regime `a_trial_lapses_and_a_prisoner_walks_free_when_nobody_is_left_who_knows`
+  and `a_waiting_sentence_dies_with_the_records_and_everybody_who_knew_of_it`
+  changed to expect stage `Lapsed` with no outcome where they expected an open
+  case.
+- **Decisions of mine, not confirmed:** a case under appeal, or back at a hearing
+  after one, cannot lapse (it has a finding on record). The filing is the
+  court's own, under its standing authority, though nobody of it is alive.
+- **Known gap:** an office suspended over a case that lapses stays as it was.
+
+### A17c — one cost for an escape, and escapes up to the table's limit
+
+- **Asked:** "Only one applies"; repeat escapes "Yes, up to the table's limit".
+- **Built, regime:** a table declaring `tried` with `added_ticks` above zero is
+  refused. The custody served for an escape may be escaped from too; the limit
+  `at_most` counts every escape that goes back to the same sentence, and each is
+  tried as its own case (`escape:<case>:<n>`, nested for an escape from an
+  escape's custody). Each case now records the custody order it issued
+  (`CustodyRecord.order`), so that two cases of one person never read each
+  other's order.
+- **Test first, observed failing:** `an_escape_is_tried_good_conduct_shortens_a_term_and_offenders_behave_too`
+  extended (two escapes, two trials, never two custodies at once; both costs
+  refused).
+- **Known gaps:** the offences court still does not try escapes. A custody
+  record made before this build has no order on it and is matched as before.
+
+### A16e — a destroyed place loses its goods and its roads
+
+- **Asked:** "Stock and routes go too"; travellers "All spared, as now".
+- **Built, core:** `World::destroy_stock` (a sink ledger entry naming its cause)
+  and `World::route_observations`.
+- **Built, runtime:** `DestroyLocation` also destroys what is available in every
+  account at the place (ledger cause `location_destroyed`, listed in the
+  command's outcome) and blocks every observed route whose path passes through
+  it. A place with only goods or a road is no longer refused.
+- **Test first, observed failing:** `destroying_a_location_kills_who_is_there_and_takes_the_records_seated_there`
+  extended.
+- **Known gaps, found while building:** what is reserved or in transit at the
+  place is not destroyed and is released there later; scheduled production,
+  employers, markets and lenders of the place keep running, so goods appear
+  there again; supply lanes to and from it are not closed (only observed travel
+  routes are). People on the road to it arrive.
+
+### A18b — the servitude world: lost shipments and the outlaw
+
+- **Asked:** penalties and lost shipments "Add to servitude world"; disregard
+  "Yes, in the servitude world".
+- **Built, scenario:** in `DailyLifeLendingServitude` the market's shelf opens
+  with 2.5 food per resident (it opened with far more than 160 ticks of sales,
+  so no shipment ever travelled); each road to the market loses three in ten
+  shipments; the table has a life-custody step at 16 ticks late (after the servitude step, so that step keeps its place in the table) and the court
+  declares no regard for Person 5 (the first resident outside the cast), for
+  whoever robbed it and for whoever left it.
+- **Built, regime:** somebody the court disregards, on a table with a
+  life-custody step, is neither offered voluntary servitude nor sentenced to
+  work. Found by the test: the outlaw volunteered at 4 ticks late and was never
+  tried.
+- **Test first, observed failing:** `the_servitude_kind_loses_shipments_and_holds_the_disregarded_for_life`
+  (12 people, 240 ticks).
+- **Changed in an existing test, found by the full verification failing on it:**
+  `the_servitude_kind_has_a_court_that_orders_and_a_police_that_executes` ran 8
+  people and asserted that somebody is sentenced and that no case exists. With
+  the outlaw not offered servitude, 8 people all fit the offer's two places in
+  turn and nobody is sentenced, so it runs 12 people, its assertions on
+  volunteers and sentences unchanged. "No case exists" no longer holds by
+  decision (the outlaw is tried; flights and escapes are tried); it now asserts
+  that every case is the outlaw's or is for a flight or an escape.
+- **Seen, not changed:** the outlaw held for life is still garnished each period
+  for the open debt.
+- **Not built, and why:** penalties cannot be shown in this world. Both ends of
+  each food lane belong to the Market Cooperative, and nobody owes themself a
+  penalty; core rightly makes no such debt. Showing one needs a supplier that is
+  another organization. I added terms to the lanes, saw no penalty, found this,
+  and took the terms out again.
+- **Decisions of mine, not confirmed:** every number above; who the court
+  disregards (no resident stands in any declared relation to the court, so I
+  named one person); the rule about servitude for the disregarded.
+- **Consequence:** runs of this kind differ again from earlier builds.
+
+### Replay and server — tunable numbers, and who is at large from saved state
+
+- **Asked:** "Keep, tunable in replay".
+- **Built, runtime:** the regime section of the configuration metadata lists,
+  for each recovery profile that declares them, flight, pursuit and conduct:
+  trait bounds as signed integers in -100..=100, ticks, counts and the share for
+  good conduct, with the bounds validation enforces. `ConfigurationParameter.min`
+  and `max` are signed. A revision is the ordinary audited `set_regime`.
+- **Built, server:** the snapshot has `scenario.regime_state` (`custody` by case,
+  `court_records_lost`).
+- **Built, lab/replay:** the Configuration tab accepts a negative integer where
+  the advertised minimum is negative, and the snapshot parser accepts such a
+  parameter (it refused it, which would have made the servitude world
+  unreadable). The debts panel reads who escaped custody from the saved custody
+  state where the snapshot has it, and from the events otherwise.
+- **Tests first, observed failing:** runtime `the_regime_section_lists_the_conduct_a_table_declares_with_signed_bounds`;
+  server `a_court_losing_its_records_applies_over_http` extended; replay
+  configuration 1, live 1, recovery 1.
+- **Known gaps:** the list shows a bound only where the table declares it; a
+  bound cannot be added or a trait changed from the tab. A recorded replay file
+  has no `regime_state`, so there the events are still all there is.
+
+### Direction noted, not built
+
+- The user, on the numbers: "we can keep in kind that this will depend also on
+  NPC personality and perceived chance and risks. 300 people inprisoned by one
+  guard might just flee or submit the guard." Recorded in the plan. Today the
+  rule is a trait within declared bounds and nothing else.
+
+- **Verification (round of 2026-12-13 together):** `bash scripts/verify.sh` exit 0, 3071 passed, 0 failed, 18 ignored; `lab/replay` Vitest 921 passed, 2 skipped, type check and build clean.
