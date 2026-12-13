@@ -520,6 +520,47 @@ fn the_servitude_kind_loses_shipments_owes_for_them_and_disregards_some() {
         economy.accounts[&funding.account].location,
         economy.accounts[&lane.provider].location
     );
+    // The firm's people are those who live at its site and belong nowhere
+    // else, one of them its leader.
+    let site = economy.accounts[&lane.provider].location.unwrap();
+    let firm = &organizations[&SUPPLIER];
+    let residents: Vec<PersonId> = scenario
+        .world
+        .people()
+        .values()
+        .filter(|person| {
+            person.relations.residence.map(|place| place.0) == Some(site.0)
+                && person.relations.membership.is_none_or(|id| id == SUPPLIER)
+        })
+        .map(|person| person.id)
+        .collect();
+    assert!(residents.len() > 1, "{residents:?}");
+    let members: Vec<PersonId> = firm
+        .members
+        .iter()
+        .filter(|row| row.left.is_none())
+        .map(|row| row.person)
+        .collect();
+    assert_eq!(members, residents);
+    for person in &residents {
+        assert_eq!(
+            scenario.world.people()[person].relations.membership,
+            Some(SUPPLIER)
+        );
+    }
+    let fde_core::institutions::GovernancePolicy::Hierarchical { office } = firm.governance else {
+        panic!("the firm has no leader: {:?}", firm.governance);
+    };
+    let leader = firm.active_holder(office).expect("the firm has a leader");
+    assert!(residents.contains(&leader));
+    // What the firm owes in goods it delivers from an account of its own
+    // at the market.
+    let landing = lane.landing.expect("the firm has an account at the market");
+    assert_eq!(owner(landing), AccountOwner::Organization(SUPPLIER));
+    assert_eq!(
+        economy.accounts[&landing].location,
+        economy.accounts[&lane.customer].location
+    );
     let sums = lane.late.unwrap().penalties.unwrap();
     assert!(sums.lost_shipment > Quantity::ZERO);
     assert_eq!(sums.due, PenaltyDue::AtFault);
@@ -559,6 +600,7 @@ fn the_servitude_kind_loses_shipments_owes_for_them_and_disregards_some() {
 
     let store = lane.provider;
     let escrow = lane.escrow;
+    let scenario_note = scenario.assumptions.join(" ");
     let mut runtime = Runtime::new(scenario).unwrap();
     runtime.step_n(240).unwrap();
     let count = |kind: &str| {
@@ -638,6 +680,29 @@ fn the_servitude_kind_loses_shipments_owes_for_them_and_disregards_some() {
             "{person:?} volunteered after using up their escapes"
         );
     }
+    // Somebody the court has no regard for walked out of the servitude it
+    // sentenced them to, was brought back with the debt unpaid, and is held
+    // for life.
+    let flights = listed("flight");
+    let lifers: Vec<u64> = flights
+        .iter()
+        .filter(|row| row["act"] == "detained")
+        .filter_map(|row| row["debtor"].as_u64())
+        .filter(|debtor| {
+            flights
+                .iter()
+                .all(|row| row["debtor"] != *debtor || row["act"] != "released")
+                && matches!(
+                    runtime.world().people()[&PersonId(*debtor)].legal_status,
+                    fde_core::people::LegalStatus::Detained { .. }
+                )
+        })
+        .collect();
+    assert!(!lifers.is_empty(), "nobody is held for life: {flights:?}");
+    assert!(
+        scenario_note.contains("walked out"),
+        "the world does not say who is held for life"
+    );
     let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
     assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
 }
@@ -1002,6 +1067,7 @@ fn a_destroyed_place_loses_what_it_held_what_was_coming_and_its_businesses() {
             .iter()
             .filter(|debt| {
                 debt.terms.creditor == AccountId(2)
+                    && debt.terms.kind == fde_core::world::ObligationKind::Loan
                     && matches!(
                         debt.status,
                         ObligationStatus::Open | ObligationStatus::Defaulted
@@ -1041,6 +1107,32 @@ fn a_destroyed_place_loses_what_it_held_what_was_coming_and_its_businesses() {
     }
     assert!(coming(&runtime).is_none(), "something is still on its way");
     assert_eq!(held_at(&runtime, 2), vec![]);
+    // Every supply contract with an end there is over, whichever end it
+    // was, and the record names each.
+    let ended: Vec<u64> = find(&applied, "contracts_ended")
+        .and_then(|rows| rows.as_array())
+        .expect("the record names the contracts ended")
+        .iter()
+        .map(|id| id.as_u64().unwrap())
+        .collect();
+    assert!(!ended.is_empty(), "no contract was ended");
+    let economy = runtime.world().economy();
+    for contract in economy.contracts.values() {
+        let there = [contract.provider, contract.customer]
+            .iter()
+            .any(|account| economy.accounts[account].location.map(|at| at.0) == Some(2));
+        if there {
+            assert!(
+                !contract.active && !contract.suspended,
+                "contract {} still runs",
+                contract.id.0
+            );
+        }
+    }
+    assert_eq!(
+        find(&applied, "contracts_left"),
+        Some(&serde_json::json!([]))
+    );
     runtime.step_n(40).unwrap();
     assert_eq!(
         since(&runtime, at, "regime_loan", "lender", "market-loans"),

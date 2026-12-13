@@ -15,13 +15,13 @@ use fde_core::{
     economy::{AccountId, AccountOwner},
     justice::{CaseStage, Evidence, EvidencePolarity, Finding, LegalCase, OrderAction},
     people::{LegalStatus, LifeState},
-    world::WorldConfirmation,
     world::{
         ArrearsTerms, DissolutionWarrant, InterestRule, IssuerChannel, IssuerCommand, IssuerInput,
         LifecycleRequest, ObligationCommand, ObligationId, ObligationInput, ObligationKind,
         ObligationOutcome, ObligationStatus, OfferCommand, OfferInput, WageAllowance,
         WageAllowanceInput, WageDeferral, WageDeferralInput, World, WorldError,
     },
+    world::{AssaultHarm, AssaultInput, WorldConfirmation},
 };
 use fde_types::{OrganizationId, PersonId, Quantity, ResourceId, Tick};
 use serde::{Deserialize, Serialize};
@@ -244,6 +244,46 @@ pub struct Reckoning {
     pub caution: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub breakout_at: Option<u32>,
+    /// Ticks added to the custody of somebody whose attempt to escape
+    /// failed. An attempt succeeds by a draw from the run's seed at the
+    /// chance above; a breakout needs no draw.
+    #[serde(default, skip_serializing_if = "is_zero_ticks")]
+    pub failed_ticks: u64,
+    /// What a breakout does to the guards.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub violence: Option<Violence>,
+}
+
+fn is_zero_ticks(ticks: &u64) -> bool {
+    *ticks == 0
+}
+
+/// What the people breaking out do to the free guards. Most only run. With
+/// `injure_at` people or more held for each guard the crowd injures every
+/// guard, at `severity` for `heal_ticks`; with `kill_at` or more it kills
+/// them. Whatever the numbers, somebody with a grudge against a guard (their
+/// own organization and the guards' are hostile to each other, or the guard
+/// is on record as having attacked them) settles it then, as `grudge` says.
+/// An injured guard guards nobody until healed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Violence {
+    pub severity: u8,
+    pub heal_ticks: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub injure_at: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kill_at: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grudge: Option<GrudgeHarm>,
+}
+
+/// What somebody does to a guard they have a grudge against.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GrudgeHarm {
+    Injure,
+    Kill,
 }
 
 /// Good conduct: a convict within the bounds who has no incident and no
@@ -341,6 +381,18 @@ impl Conduct {
                     && rule
                         .breakout_at
                         .is_none_or(|held| (1..=100_000).contains(&held))
+                    && rule.failed_ticks <= 1_000_000
+                    && rule.violence.is_none_or(|harm| {
+                        rule.breakout_at.is_some()
+                            && (1..=100).contains(&harm.severity)
+                            && (1..=1_000_000).contains(&harm.heal_ticks)
+                            && [harm.injure_at, harm.kill_at]
+                                .iter()
+                                .all(|at| at.is_none_or(|held| (1..=100_000).contains(&held)))
+                            && (harm.injure_at.is_some()
+                                || harm.kill_at.is_some()
+                                || harm.grudge.is_some())
+                    })
             })
     }
 }
@@ -370,6 +422,18 @@ impl Reckoning {
         i64::try_from(self.chance(held, guards)).unwrap_or(100) >= need
     }
 
+    /// Whether the attempt of `person` at `tick` succeeds: a draw from the
+    /// run's seed at the chance with `held` held by `guards`.
+    fn succeeds(&self, seed: u64, person: PersonId, tick: Tick, held: u64, guards: u64) -> bool {
+        let mix = |value: u64| {
+            let mut z = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        };
+        mix(mix(mix(seed) ^ person.0) ^ tick.get()) % 100 < self.chance(held, guards)
+    }
+
     /// Whether so many are held for each guard that all get out at once.
     fn breaks_out(&self, held: u64, guards: u64) -> bool {
         self.breakout_at.is_some_and(|per_guard| {
@@ -381,13 +445,107 @@ impl Reckoning {
 /// How many `jailer` holds, and how many of its living members are free
 /// to guard them.
 fn crowd(world: &World, jailer: OrganizationId) -> (u64, u64) {
+    (
+        crowd_held(world, jailer).len() as u64,
+        guards(world, jailer).len() as u64,
+    )
+}
+
+/// The living members of `jailer` who are free and fit to guard.
+fn guards(world: &World, jailer: OrganizationId) -> Vec<PersonId> {
+    world
+        .institutions()
+        .organizations
+        .get(&jailer)
+        .map_or_else(Vec::new, |organization| {
+            organization
+                .members
+                .iter()
+                .filter(|row| row.left.is_none())
+                .map(|row| row.person)
+                .filter(|person| {
+                    world.people().get(person).is_some_and(|person| {
+                        person.life == LifeState::Alive
+                            && person.injured_until.is_none()
+                            && !matches!(person.legal_status, LegalStatus::Detained { .. })
+                    })
+                })
+                .collect()
+        })
+}
+
+/// What `person`, breaking out of the custody of `jailer`, does to each
+/// guard fit to guard: the worst of what the crowd does and what a grudge of
+/// their own asks.
+fn breakout_harm(
+    world: &World,
+    violence: Violence,
+    (held, guards_then): (u64, u64),
+    jailer: OrganizationId,
+    person: PersonId,
+) -> Vec<(PersonId, AssaultHarm)> {
+    let injure = AssaultHarm::Injure {
+        severity: u16::from(violence.severity),
+        heal_ticks: violence.heal_ticks,
+    };
+    let reached = |at: Option<u32>| {
+        at.is_some_and(|per_guard| held >= guards_then.saturating_mul(u64::from(per_guard)))
+    };
+    let crowd = if reached(violence.kill_at) {
+        Some(AssaultHarm::Kill)
+    } else if reached(violence.injure_at) {
+        Some(injure)
+    } else {
+        None
+    };
+    let organizations = &world.institutions().organizations;
+    let own = world
+        .people()
+        .get(&person)
+        .and_then(|person| person.relations.membership);
+    let hostile = |from: OrganizationId, to: OrganizationId| {
+        organizations.get(&from).is_some_and(|organization| {
+            organization
+                .relations
+                .iter()
+                .any(|relation| relation.target == to && relation.hostility > relation.trust)
+        })
+    };
+    let feud =
+        own.is_some_and(|own| own != jailer && (hostile(own, jailer) || hostile(jailer, own)));
+    guards(world, jailer)
+        .into_iter()
+        .filter_map(|guard| {
+            let attacked = world
+                .assaults()
+                .iter()
+                .any(|receipt| receipt.input.attacker == guard && receipt.input.victim == person);
+            let grudge = violence
+                .grudge
+                .filter(|_| feud || attacked)
+                .map(|harm| match harm {
+                    GrudgeHarm::Kill => AssaultHarm::Kill,
+                    GrudgeHarm::Injure => injure,
+                });
+            let harm = match (crowd, grudge) {
+                (Some(AssaultHarm::Kill), _) | (_, Some(AssaultHarm::Kill)) => AssaultHarm::Kill,
+                (Some(harm), _) | (None, Some(harm)) => harm,
+                (None, None) => return None,
+            };
+            Some((guard, harm))
+        })
+        .collect()
+}
+
+/// Everybody `jailer` holds.
+fn crowd_held(world: &World, jailer: OrganizationId) -> BTreeSet<PersonId> {
     let detained = |person: PersonId| {
         world.people().get(&person).is_some_and(|person| {
             person.life == LifeState::Alive
                 && matches!(person.legal_status, LegalStatus::Detained { .. })
         })
     };
-    let held: BTreeSet<PersonId> = world
+    world
         .justice()
         .orders
         .iter()
@@ -398,21 +556,7 @@ fn crowd(world: &World, jailer: OrganizationId) -> (u64, u64) {
                 && detained(order.target)
         })
         .map(|order| order.target)
-        .collect();
-    let guards = world
-        .institutions()
-        .organizations
-        .get(&jailer)
-        .map_or(0, |organization| {
-            organization
-                .members
-                .iter()
-                .filter(|row| {
-                    row.left.is_none() && living(world, row.person) && !detained(row.person)
-                })
-                .count()
-        });
-    (held.len() as u64, guards as u64)
+        .collect()
 }
 
 /// What a custody under way has been through, by case. Kept while the case
@@ -435,6 +579,11 @@ pub struct CustodyRecord {
     pub incidents: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_incident: Option<Tick>,
+    /// Attempts to escape that failed, and the tick of the latest.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub failed: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_attempt: Option<Tick>,
 }
 
 /// Per case id.
@@ -4450,9 +4599,22 @@ fn serve(
             }) else {
                 continue;
             };
+            // Somebody a court holds neither walks out of a servitude nor
+            // is brought back to it, and nothing is taken from somebody
+            // held for life.
+            let jailed =
+                c.world.people().get(&person).is_some_and(|person| {
+                    matches!(person.legal_status, LegalStatus::Detained { .. })
+                });
+            if held_for_life(&c.world, person) {
+                continue;
+            }
             // A fugitive is out of reach: nothing is taken and the term
             // does not end. A table that pursues brings them back.
             if let Some(fled) = served.fled_at {
+                if jailed {
+                    continue;
+                }
                 let away = tick.get().saturating_sub(fled.get());
                 let (Some(_), Some(order)) = (
                     profile.pursuit.filter(|rule| away >= rule.after_ticks),
@@ -4493,7 +4655,8 @@ fn serve(
                 continue;
             }
             // Whoever will not bear it walks out, the term not yet served.
-            if let (Some(rule), Some(_), true) = (profile.flight, served.order, served.forced)
+            if let (Some(rule), Some(_), true, false) =
+                (profile.flight, served.order, served.forced, jailed)
                 && tick < served.until
                 && tick.get().saturating_sub(served.since.get()) >= rule.after_ticks
                 && let Some(value) = c
@@ -4822,6 +4985,9 @@ fn try_flights(
             who,
             &mut done.refused,
         );
+        // Somebody the court has no regard for who walked out of a
+        // sentence is held for life where the table has that step.
+        let term = life_step(c, profile, person).map_or(term, |_| u64::MAX);
         let charge = Charge {
             case_id: format!("flight:{id}:{fled}"),
             person,
@@ -5794,6 +5960,8 @@ fn pursue(
         conduct,
     } = charge;
     let (person, court, term) = (*person, *court, *term);
+    // What was done to guards in a breakout, told after the other acts.
+    let mut harmed = Vec::<Value>::new();
     let mut note = |act: &str| {
         let mut entry = entry.clone();
         entry["case"] = json!(case_id);
@@ -5887,9 +6055,13 @@ fn pursue(
         let expiry = custody.and_then(|order| order.expiry).unwrap_or(due);
         // Each incident inside made it longer; a clean custody of somebody
         // of good conduct is shorter by the declared share of the term.
-        let longer = misbehaves.map_or(0, |rule| {
-            rule.added_ticks.saturating_mul(u64::from(record.incidents))
-        });
+        let longer = misbehaves
+            .map_or(0, |rule| {
+                rule.added_ticks.saturating_mul(u64::from(record.incidents))
+            })
+            .saturating_add(reckoning.map_or(0, |(rule, _)| {
+                rule.failed_ticks.saturating_mul(u64::from(record.failed))
+            }));
         let off = conduct
             .and_then(|conduct| conduct.good)
             .filter(|rule| {
@@ -6045,9 +6217,22 @@ fn pursue(
                 Some(_) if detained => {
                     let held = held_since.map_or(0, |since| tick.get().saturating_sub(since.get()));
                     if let Some(rule) = escapes
-                        && escapes_of_sentence(c, case_id) < rule.at_most
+                        && escapes_of_sentence(c, case_id).saturating_add(record.failed)
+                            < rule.at_most
                         && (breakout || held >= rule.after_ticks)
                     {
+                        // Outside a breakout, whether it works is a draw
+                        // at the chance the numbers give.
+                        if let Some((reckoning, (held, guards))) = reckoning
+                            && !breakout
+                            && !reckoning.succeeds(c.seed, person, tick, held, guards)
+                        {
+                            record.failed += 1;
+                            record.last_attempt = Some(tick);
+                            c.custody.insert(case_id.clone(), record);
+                            note("escape_failed");
+                            break;
+                        }
                         if !super::justice::escape_for_regime(c, case_id, person, tick)? {
                             *blocked += 1;
                             break;
@@ -6060,6 +6245,45 @@ fn pursue(
                             c.escapers.insert(person);
                         }
                         note("escaped");
+                        if let Some(((rule, crowd), jailer)) =
+                            reckoning.filter(|_| breakout).zip(*executor)
+                            && let Some(violence) = rule.violence
+                        {
+                            for (guard, harm) in
+                                breakout_harm(&c.world, violence, crowd, jailer, person)
+                            {
+                                let done = c.world.assault(AssaultInput {
+                                    input_id: format!("regime:breakout:{case_id}:{}", guard.0),
+                                    observed_at: tick,
+                                    source: SOURCE.into(),
+                                    proof: REGIME_RULE.into(),
+                                    attacker: person,
+                                    victim: guard,
+                                    harm,
+                                });
+                                match done {
+                                    Ok(_) => {
+                                        let mut row = entry.clone();
+                                        row["case"] = json!(case_id);
+                                        row["tick"] = json!(tick);
+                                        row["guard"] = json!(guard);
+                                        row["by"] = json!(person);
+                                        row["act"] = json!(match harm {
+                                            AssaultHarm::Kill => "guard_killed",
+                                            AssaultHarm::Injure { .. } => {
+                                                row["severity"] = json!(violence.severity);
+                                                "guard_injured"
+                                            }
+                                        });
+                                        harmed.push(row);
+                                    }
+                                    Err(error) if is_fatal_scheduled(&error) => {
+                                        return Err(RuntimeError::World(error));
+                                    }
+                                    Err(_) => {}
+                                }
+                            }
+                        }
                         break;
                     }
                     let quiet = record
@@ -6178,6 +6402,7 @@ fn pursue(
             break;
         }
     }
+    acts.extend(harmed);
     Ok(())
 }
 

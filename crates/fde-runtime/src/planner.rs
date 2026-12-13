@@ -139,6 +139,11 @@ pub struct SupplyLane {
     /// fallen due between the lane's two ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub late: Option<LateTerms>,
+    /// An account of the provider's owner at the customer's site. Where one
+    /// is declared, goods the provider still owes the customer after a
+    /// contract ended are shipped there and the debt is delivered from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landing: Option<AccountId>,
 }
 
 impl SupplyLane {
@@ -148,6 +153,7 @@ impl SupplyLane {
             .into_iter()
             .chain(self.funding.as_ref().map(|funding| funding.account))
             .chain(self.remittance.as_ref().map(|remittance| remittance.source))
+            .chain(self.landing)
     }
 }
 
@@ -325,6 +331,9 @@ impl PlannerConfig {
                             })
                     })
                     && lane.late.is_none_or(|late| late.is_sound())
+                    && lane.landing.is_none_or(|landing| {
+                        landing != lane.customer && site(landing) == Some((provider.0, customer.1))
+                    })
             })
     }
 
@@ -932,12 +941,14 @@ pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
         .retain(|lane| !lane.accounts().any(|account| crate::is_razed(c, account)));
     let due = tick.get() != 0 && tick.get().is_multiple_of(config.period_ticks);
     land_remittances(c, tick, due)?;
+    land_goods(c, &config, tick)?;
     if !due {
         return Ok(0);
     }
     let mut acting = Vec::new();
     let remitted = remit(c, &config, tick, &mut acting)?;
     settle(c, &config, tick, &mut acting)?;
+    make_good(c, &config, tick, &mut acting)?;
     let mut decisions = Vec::new();
     let mut run_orders = 0u32;
     let mut org_orders: BTreeMap<AccountOwner, u32> = BTreeMap::new();
@@ -1425,6 +1436,292 @@ fn settle(
                 // A refused payment leaves the debt as it stood.
                 Err(_) => {}
             }
+        }
+    }
+    Ok(())
+}
+
+/// The shipments of owed goods under way on `lane`: from its provider to
+/// its landing account.
+fn goods_under_way(world: &World, lane: &SupplyLane) -> Vec<(ShipmentId, Tick, Quantity)> {
+    let Some(landing) = lane.landing else {
+        return Vec::new();
+    };
+    world
+        .economy()
+        .shipments
+        .values()
+        .filter(|shipment| {
+            shipment.status == ShipmentStatus::InTransit
+                && shipment.contract.is_none()
+                && shipment.from == lane.provider
+                && shipment.to == landing
+                && shipment.resource == lane.resource
+        })
+        .map(|shipment| (shipment.id, shipment.arrival_at, shipment.quantity))
+        .collect()
+}
+
+/// Land, or lose on a road declared to lose shipments, every shipment of
+/// owed goods that is due.
+fn land_goods(c: &mut Canonical, config: &PlannerConfig, tick: Tick) -> Result<(), RuntimeError> {
+    for lane in &config.lanes {
+        for (shipment, arrival_at, quantity) in goods_under_way(&c.world, lane) {
+            if arrival_at > tick {
+                continue;
+            }
+            let lost = crate::route_loss(c, shipment);
+            let (verb, kind, command) = match lost {
+                Some(_) => (
+                    "goods-lose",
+                    "planner_goods_lost",
+                    LogisticsCommand::Lose {
+                        shipment,
+                        cause: "lost_on_route".into(),
+                    },
+                ),
+                None => (
+                    "goods-arrive",
+                    "planner_goods_arrived",
+                    LogisticsCommand::Arrive { shipment },
+                ),
+            };
+            let input_id = format!(
+                "{PLANNER_INPUT_PREFIX}{}:{}:{verb}:{}",
+                lane.id,
+                tick.get(),
+                shipment.0
+            );
+            let mut inputs = json!({
+                "lane": lane.id,
+                "shipment": shipment,
+                "quantity": quantity,
+                "input_id": input_id,
+            });
+            if let Some((loss_ppm, draw)) = lost {
+                inputs["loss_ppm"] = loss_ppm.into();
+                inputs["draw"] = draw.into();
+            }
+            let before = serde_json::to_value(&c.world)?;
+            let applied = c.world.apply_logistics(LogisticsInput {
+                input_id,
+                observed_at: tick,
+                source: PLANNER_RULE.into(),
+                proof: format!("pipeline.v{TRAVEL_PIPELINE_VERSION}"),
+                command,
+            });
+            match applied {
+                Ok(_) => {
+                    let effects = changes("", &before, &serde_json::to_value(&c.world)?);
+                    let causes = c.shipment_causes.remove(&shipment).into_iter().collect();
+                    emit(
+                        c,
+                        EventSpec {
+                            kind,
+                            actor: None,
+                            causes,
+                            rule: PLANNER_RULE,
+                            inputs,
+                            effects,
+                            reason: ReasonCode::Applied,
+                            message: format!("Owed goods of supply lane {}", lane.id),
+                        },
+                    )?;
+                }
+                Err(error) if is_fatal_scheduled(&error) => return Err(RuntimeError::World(error)),
+                // Refused: the shipment stays due.
+                Err(_) => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The goods pass of one planner period, in lane id order, for each lane
+/// with a landing account: the provider delivers what it owes the customer
+/// from what has landed, oldest debt first, and ships what is still owed
+/// and not yet under way, as far as it has the stock and the lane's observed
+/// road can carry it.
+fn make_good(
+    c: &mut Canonical,
+    config: &PlannerConfig,
+    tick: Tick,
+    acting: &mut Vec<u64>,
+) -> Result<(), RuntimeError> {
+    for lane in &config.lanes {
+        let Some(landing) = lane.landing else {
+            continue;
+        };
+        let due: Vec<_> = c
+            .world
+            .obligations()
+            .iter()
+            .filter(|debt| {
+                debt.terms.kind == ObligationKind::Supply
+                    && matches!(
+                        debt.status,
+                        ObligationStatus::Open | ObligationStatus::Defaulted
+                    )
+                    && debt.terms.due_at <= tick
+                    && debt.terms.resource == lane.resource
+                    && debt.terms.debtor == lane.provider
+                    && debt.terms.creditor == lane.customer
+            })
+            .map(|debt| debt.id)
+            .collect();
+        if due.is_empty() {
+            continue;
+        }
+        let by = c
+            .world
+            .economy()
+            .accounts
+            .get(&lane.provider)
+            .map(|account| account.owner)
+            .ok_or(RuntimeError::InvalidSnapshot)?;
+        let mut still_owed = Quantity::ZERO;
+        for id in due {
+            let owed = c.world.obligation_owed(id, tick)?;
+            let owed = owed
+                .principal
+                .checked_add(owed.interest)
+                .ok_or(RuntimeError::Overflow)?;
+            let amount = owed.min(available(&c.world, landing, lane.resource));
+            let mut left = owed;
+            if amount > Quantity::ZERO {
+                let input_id = format!(
+                    "{PLANNER_INPUT_PREFIX}{}:{}:deliver:{}",
+                    lane.id,
+                    tick.get(),
+                    id.0
+                );
+                let before = serde_json::to_value(&c.world)?;
+                let receipt = c.world.apply_obligation(ObligationInput {
+                    input_id: input_id.clone(),
+                    observed_at: tick,
+                    source: PLANNER_RULE.into(),
+                    proof: format!("pipeline.v{TRAVEL_PIPELINE_VERSION}"),
+                    command: ObligationCommand::Deliver {
+                        by,
+                        from: landing,
+                        obligation: id,
+                        amount,
+                    },
+                });
+                match receipt {
+                    Ok(_) => {
+                        left = owed.checked_sub(amount).ok_or(RuntimeError::Overflow)?;
+                        let effects = changes("", &before, &serde_json::to_value(&c.world)?);
+                        acting.push(emit(
+                            c,
+                            EventSpec {
+                                kind: "planner_debt_paid",
+                                actor: None,
+                                causes: vec![],
+                                rule: PLANNER_RULE,
+                                inputs: json!({
+                                    "lane": lane.id,
+                                    "obligation": id.0,
+                                    "debtor": lane.provider,
+                                    "creditor": lane.customer,
+                                    "from": landing,
+                                    "owed": owed,
+                                    "amount": amount,
+                                    "input_id": input_id,
+                                }),
+                                effects,
+                                reason: ReasonCode::Applied,
+                                message: format!(
+                                    "Planner delivered goods owed on supply lane {}",
+                                    lane.id
+                                ),
+                            },
+                        )?);
+                    }
+                    Err(error) if is_fatal_scheduled(&error) => {
+                        return Err(RuntimeError::World(error));
+                    }
+                    Err(_) => {}
+                }
+            }
+            still_owed = still_owed.checked_add(left).ok_or(RuntimeError::Overflow)?;
+        }
+        // What is under way or landed already counts against what is owed.
+        let mut covered = available(&c.world, landing, lane.resource);
+        for (_, _, quantity) in goods_under_way(&c.world, lane) {
+            covered = covered
+                .checked_add(quantity)
+                .ok_or(RuntimeError::Overflow)?;
+        }
+        let Some(mut quantity) = still_owed
+            .checked_sub(covered)
+            .filter(|short| *short > Quantity::ZERO)
+        else {
+            continue;
+        };
+        quantity = quantity.min(available(&c.world, lane.provider, lane.resource));
+        let observed = c.planner.lanes.get(&lane.id);
+        if let Some(observed) = observed {
+            quantity = quantity.min(observed.evidence.route.capacity);
+        }
+        if quantity <= Quantity::ZERO || lane_block(observed, quantity, tick).is_some() {
+            continue;
+        }
+        let evidence = observed
+            .ok_or(RuntimeError::InvalidSnapshot)?
+            .evidence
+            .clone();
+        let input_id = format!("{PLANNER_INPUT_PREFIX}{}:{}:goods", lane.id, tick.get());
+        let before = serde_json::to_value(&c.world)?;
+        let applied = c.world.apply_logistics(LogisticsInput {
+            input_id: input_id.clone(),
+            observed_at: tick,
+            source: PLANNER_RULE.into(),
+            proof: format!("pipeline.v{TRAVEL_PIPELINE_VERSION}"),
+            command: LogisticsCommand::Dispatch {
+                by,
+                from: lane.provider,
+                to: landing,
+                resource: lane.resource,
+                quantity,
+                evidence,
+                // No tariff: a zero settlement from the provider to itself.
+                tariff: TariffSettlement {
+                    payer: lane.provider,
+                    recipient: lane.provider,
+                    resource: lane.payment_resource,
+                    amount: Quantity::ZERO,
+                },
+            },
+        });
+        match applied {
+            Ok(receipt) => {
+                let effects = changes("", &before, &serde_json::to_value(&c.world)?);
+                let id = emit(
+                    c,
+                    EventSpec {
+                        kind: "planner_goods_sent",
+                        actor: None,
+                        causes: vec![],
+                        rule: PLANNER_RULE,
+                        inputs: json!({
+                            "lane": lane.id,
+                            "shipment": receipt.shipment,
+                            "landing": landing,
+                            "owed": still_owed,
+                            "quantity": quantity,
+                            "input_id": input_id,
+                        }),
+                        effects,
+                        reason: ReasonCode::Applied,
+                        message: format!("Planner shipped goods owed on supply lane {}", lane.id),
+                    },
+                )?;
+                c.shipment_causes.insert(receipt.shipment, id);
+                acting.push(id);
+            }
+            Err(error) if is_fatal_scheduled(&error) => return Err(RuntimeError::World(error)),
+            Err(_) => {}
         }
     }
     Ok(())

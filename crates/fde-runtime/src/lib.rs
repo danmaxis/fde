@@ -67,13 +67,14 @@ pub use prices::{
 };
 pub use regime::{
     CollectorStance, CollectorState, Conduct, CustodyRecord, Discipline, Disregard, Employer,
-    Escape, Flight, GoodConduct, HostageTerms, HostageWork, HostageWorkBy, Indenture, LeaderGate,
-    LeaderTrait, Lender, MAX_REGIME_DUE_TICKS, MAX_REGIME_EMPLOYERS, MAX_REGIME_LENDERS,
-    MAX_REGIME_LOANS, MAX_REGIME_MEASURES, MAX_REGIME_PERIOD, MAX_REGIME_POSITIONS,
-    MAX_REGIME_RECOVERY_PROFILES, MAX_REGIME_RECOVERY_STEPS, MAX_REGIME_REPAYMENTS, Measure,
-    Memory, Misconduct, OffenceRule, OrderKind, OverLimit, Pursuit, REGIME_VERSION, Reckoning,
-    RecordLoss, RecoveryKind, RecoveryProfile, RecoveryStep, Refusal, RegimeConfig, Relation,
-    RelationTerms, Resistance, Restitution, Strain, TaxRule, TaxSpending, Vacancies, WorkBound,
+    Escape, Flight, GoodConduct, GrudgeHarm, HostageTerms, HostageWork, HostageWorkBy, Indenture,
+    LeaderGate, LeaderTrait, Lender, MAX_REGIME_DUE_TICKS, MAX_REGIME_EMPLOYERS,
+    MAX_REGIME_LENDERS, MAX_REGIME_LOANS, MAX_REGIME_MEASURES, MAX_REGIME_PERIOD,
+    MAX_REGIME_POSITIONS, MAX_REGIME_RECOVERY_PROFILES, MAX_REGIME_RECOVERY_STEPS,
+    MAX_REGIME_REPAYMENTS, Measure, Memory, Misconduct, OffenceRule, OrderKind, OverLimit, Pursuit,
+    REGIME_VERSION, Reckoning, RecordLoss, RecoveryKind, RecoveryProfile, RecoveryStep, Refusal,
+    RegimeConfig, Relation, RelationTerms, Resistance, Restitution, Strain, TaxRule, TaxSpending,
+    Vacancies, Violence, WorkBound,
 };
 pub use scenario::{LaboratoryKind, LaboratoryOptions, LaboratorySpace, Scenario};
 pub use travel::{MAX_DESTINATION_COOLDOWN, TRAVEL_POLICY_VERSION, TravelPolicy, TravelWallet};
@@ -2299,6 +2300,19 @@ fn settle_local_contract(
     Ok(())
 }
 
+/// On a route declared to lose shipments the seed decides this one's fate:
+/// the declared rate and the draw, when the draw loses it.
+pub(crate) fn route_loss(c: &Canonical, shipment: ShipmentId) -> Option<(u32, u32)> {
+    let ship = c.world.economy().shipments.get(&shipment)?;
+    let ends = (*ship.route.first()?, *ship.route.last()?);
+    c.config
+        .route_losses
+        .iter()
+        .find(|route| (route.from, route.to) == ends)
+        .map(|route| (route.loss_ppm, loss_draw(c.seed, shipment)))
+        .filter(|(loss_ppm, draw)| draw < loss_ppm)
+}
+
 /// Deliver one due contract shipment through the core `Arrive` input. The
 /// dispatch event recorded in the cause cursor, plus same-tick applied
 /// commands, explain the arrival. Core `Arrive` asserts no owner control, so
@@ -2311,17 +2325,7 @@ fn arrive_shipment(
 ) -> Result<(), RuntimeError> {
     let ship = c.world.economy().shipments.get(&shipment);
     let contract = ship.and_then(|ship| ship.contract);
-    // On a route declared to lose shipments the seed decides this one's fate.
-    let lost = ship
-        .and_then(|ship| {
-            let ends = (*ship.route.first()?, *ship.route.last()?);
-            c.config
-                .route_losses
-                .iter()
-                .find(|route| (route.from, route.to) == ends)
-        })
-        .map(|route| (route.loss_ppm, loss_draw(c.seed, shipment)))
-        .filter(|(loss_ppm, draw)| draw < loss_ppm);
+    let lost = route_loss(c, shipment);
     let (prefix, command, done, refused) = match lost {
         Some(_) => (
             LOSE_INPUT_PREFIX,
@@ -2916,21 +2920,31 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
                     })
                     .map(|shipment| (shipment.id, shipment.contract.is_some()))
                     .collect();
-                // The supply contracts with an end there.
+                // The supply contracts with an end there, running or
+                // suspended, with the owners of both ends: the provider's
+                // owner ends a contract over a road, either side a local one.
                 let contracts: Vec<(
                     fde_core::economy::ContractId,
-                    fde_core::economy::AccountOwner,
+                    bool,
+                    [fde_core::economy::AccountOwner; 2],
                 )> = world
                     .economy()
                     .contracts
                     .values()
-                    .filter(|contract| contract.active && !contract.failed)
-                    .filter_map(|contract| {
+                    .filter(|contract| (contract.active || contract.suspended) && !contract.failed)
+                    .filter(|contract| {
                         [contract.provider, contract.customer]
                             .into_iter()
-                            .find(|account| there(&world, *account))
-                            .and_then(|account| world.economy().accounts.get(&account))
-                            .map(|account| (contract.id, account.owner))
+                            .any(|account| there(&world, account))
+                    })
+                    .filter_map(|contract| {
+                        let owner =
+                            |account| world.economy().accounts.get(&account).map(|a| a.owner);
+                        Some((
+                            contract.id,
+                            contract.route.is_some(),
+                            [owner(contract.provider)?, owner(contract.customer)?],
+                        ))
                     })
                     .collect();
                 if victims.is_empty()
@@ -2973,23 +2987,50 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
                     }
                     shipments_lost.push(shipment.0);
                 }
-                // A contract nobody is left to end stays as it is: no lane
-                // serves it any more.
+                // Each is ended by whoever core lets end it. One nobody is
+                // left to end stays as it is, named in the record.
                 let mut contracts_ended = Vec::new();
-                for (contract, by) in &contracts {
-                    let ended = world.apply_contract(fde_core::world::ContractInput {
-                        input_id: format!("command:{command_id}:contract:{}", contract.0),
-                        observed_at: tick,
-                        source: "host".into(),
-                        proof: command_id.clone(),
-                        command: fde_core::world::ContractCommand::Fail {
-                            by: *by,
-                            contract: *contract,
-                            cause: "location_destroyed".into(),
-                        },
-                    });
-                    if ended.is_ok() {
+                let mut contracts_left = Vec::new();
+                for (contract, remote, owners) in &contracts {
+                    let mut ended = false;
+                    for (index, by) in owners.iter().enumerate() {
+                        let command = if *remote {
+                            fde_core::world::ContractCommand::Fail {
+                                by: *by,
+                                contract: *contract,
+                                cause: "location_destroyed".into(),
+                            }
+                        } else {
+                            fde_core::world::ContractCommand::CancelLocal {
+                                by: *by,
+                                contract: *contract,
+                            }
+                        };
+                        let applied = world.apply_contract(fde_core::world::ContractInput {
+                            input_id: format!(
+                                "command:{command_id}:contract:{}:{index}",
+                                contract.0
+                            ),
+                            observed_at: tick,
+                            source: "host".into(),
+                            proof: command_id.clone(),
+                            command,
+                        });
+                        match applied {
+                            Ok(_) => {
+                                ended = true;
+                                break;
+                            }
+                            Err(error) if is_fatal_scheduled(&error) => {
+                                return Err(RuntimeError::World(error));
+                            }
+                            Err(_) => {}
+                        }
+                    }
+                    if ended {
                         contracts_ended.push(contract.0);
+                    } else {
+                        contracts_left.push(contract.0);
                     }
                 }
                 for road in &roads {
@@ -3071,6 +3112,7 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
                     "closed": closed,
                     "shipments_lost": shipments_lost,
                     "contracts_ended": contracts_ended,
+                    "contracts_left": contracts_left,
                 })
             }
             CommandPayload::LeaveServitude { person, obligation } => {

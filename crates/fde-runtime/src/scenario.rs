@@ -53,6 +53,7 @@ const FDE15_OUTLAW: PersonId = PersonId(5);
 /// Office IDs are globally unique across organizations.
 const FDE15_COMMANDER_OFFICE: OfficeId = OfficeId(1);
 const FDE15_JUDGE_OFFICE: OfficeId = OfficeId(2);
+const FDE15_SUPPLIER_OFFICE: OfficeId = OfficeId(3);
 /// The cast needs the commander, an eligible deputy, the market steward, the
 /// judge and at least one independent.
 const FDE15_MIN_POPULATION: usize = 5;
@@ -1232,11 +1233,23 @@ impl Scenario {
                 person.traits.altruism = character(digest[9]);
                 person.traits.discipline = character(digest[10]);
                 person.traits.opportunism = character(digest[11]);
+                // The outlaw bears no servitude: they walk out of it.
+                if actor == FDE15_OUTLAW {
+                    person.traits.discipline = -60;
+                }
             }
             person.relations.membership = match actor {
                 FDE15_COMMANDER | FDE15_DEPUTY => Some(FDE15_GENERATOR),
                 FDE15_STEWARD => Some(FDE15_MARKET),
                 FDE15_JUDGE => Some(FDE15_COURT),
+                // Whoever else lives at the generator site belongs to the
+                // firm that owns its store.
+                _ if kind.servitude()
+                    && space.as_ref().and_then(|space| space.locations.get(&actor))
+                        == Some(&FDE15_GENERATOR_SITE) =>
+                {
+                    Some(FDE15_SUPPLIER)
+                }
                 _ => None,
             };
             openings.push(OpeningAccount {
@@ -1379,6 +1392,16 @@ impl Scenario {
             openings.push(OpeningAccount {
                 owner: AccountOwner::Organization(FDE15_MARKET),
                 location: Some(StockLocation(FDE15_GENERATOR_SITE.0)),
+                stock: vec![],
+            });
+            openings.len() - 1
+        });
+        // What the firm owes the market in goods it ships to an account of
+        // its own at the market and delivers from there.
+        let landing_index = kind.servitude().then(|| {
+            openings.push(OpeningAccount {
+                owner: AccountOwner::Organization(FDE15_SUPPLIER),
+                location: Some(StockLocation(FDE15_MARKET_SITE.0)),
                 stock: vec![],
             });
             openings.len() - 1
@@ -1704,14 +1727,40 @@ impl Scenario {
         }
         let mut organizations = vec![generator_org, market_org, court];
         if kind.servitude() {
-            organizations.push(
-                Organization::new(
-                    FDE15_SUPPLIER,
-                    "Generator Supply",
-                    GovernancePolicy::Decentralized { local_limit: 10 },
+            // Its people are whoever lives at its site and belongs nowhere
+            // else; the first of them leads it.
+            let staff: Vec<PersonId> = people
+                .values()
+                .filter(|person| person.relations.membership == Some(FDE15_SUPPLIER))
+                .map(|person| person.id)
+                .collect();
+            let mut firm = Organization::new(
+                FDE15_SUPPLIER,
+                "Generator Supply",
+                match staff.first() {
+                    Some(_) => GovernancePolicy::Hierarchical {
+                        office: FDE15_SUPPLIER_OFFICE,
+                    },
+                    None => GovernancePolicy::Decentralized { local_limit: 10 },
+                },
+            )
+            .map_err(|_| RuntimeError::InvalidScenario)?;
+            for member in &staff {
+                firm.add_member(*member, Tick::ZERO)
+                    .map_err(|_| RuntimeError::InvalidScenario)?;
+            }
+            if let Some(leader) = staff.first() {
+                firm.define_office(Office::new(FDE15_SUPPLIER_OFFICE, "Manager", 1, vec![]))
+                    .map_err(|_| RuntimeError::InvalidScenario)?;
+                firm.assign(
+                    FDE15_SUPPLIER_OFFICE,
+                    &eligibility(*leader, FDE15_SUPPLIER),
+                    Tick::ZERO,
+                    false,
                 )
-                .map_err(|_| RuntimeError::InvalidScenario)?,
-            );
+                .map_err(|_| RuntimeError::InvalidScenario)?;
+            }
+            organizations.push(firm);
         }
         let institutions =
             Institutions::new(organizations).map_err(|_| RuntimeError::InvalidScenario)?;
@@ -2071,6 +2120,7 @@ impl Scenario {
                             account: accounts[purse],
                             reserve: Quantity::ZERO,
                         });
+                        lane.landing = landing_index.map(|index| accounts[index]);
                         lane.late = Some(fde_core::economy::LateTerms {
                             due_after_ticks: 0,
                             rate_ppm: 0,
@@ -2219,10 +2269,10 @@ impl Scenario {
         }
         if kind.servitude() {
             assumptions.push(
-                "Where servitude is lawful the market's shelf opens with 2.5 food per resident instead of its opening funds' worth, so it orders from the site stores early; each road to the market loses three in ten of the shipments that travel it, by a draw from the seed and the shipment, and the market, which owns both ends of the court's food lane, bears that loss itself; the generator site's store belongs to a firm of its own, Generator Supply, which pays the workers there, is paid for its food from a purse the market keeps at its site and fills over the corridor, and owes the market half a credit at once for each period a shipment it lost was carrying, paid each planner period from what the firm holds into the market's escrow at its site; the court has no regard for Person 5, an outlaw on its record, for whoever robbed it, for whoever left it and for whoever escaped from its custody as often as its table lets anybody: such a debtor is not offered servitude, may still be sentenced to it from 12 ticks late, and one whose debt is 16 ticks late and who is not serving is tried and held for life, the debt staying open and no longer collected".into(),
+                "Where servitude is lawful the market's shelf opens with 2.5 food per resident instead of its opening funds' worth, so it orders from the site stores early; each road to the market loses three in ten of the shipments that travel it, by a draw from the seed and the shipment, and the market, which owns both ends of the court's food lane, bears that loss itself; the generator site's store belongs to a firm of its own, Generator Supply, which pays the workers there, is paid for its food from a purse the market keeps at its site and fills over the corridor, and owes the market half a credit at once for each period a shipment it lost was carrying, paid each planner period from what the firm holds into the market's escrow at its site; Persons 6 and 7 live at the generator site and are the firm's people, the first of them its manager; food the firm owes the market on the contract it ships each planner period to an account of its own at the market and delivers from there on arrival, and a shipment lost on the way leaves it owed; the court has no regard for Person 5, an outlaw on its record, for whoever robbed it, for whoever left it and for whoever escaped from its custody as often as its table lets anybody: such a debtor is not offered servitude, may still be sentenced to it from 12 ticks late, and one whose debt is 16 ticks late and who is not serving is tried and held for life, the debt staying open and no longer collected; Person 5 is unruly by declaration (discipline -60) and walks out of a servitude; such a debtor who walked out of the servitude they were sentenced to is held for life when brought back, the debt still unpaid".into(),
             );
             assumptions.push(
-                "Where servitude is lawful residents differ in character (risk aversion, altruism, discipline and opportunism between -100 and 100, from the seed and the person's id): a sentenced servant whose discipline is at most -20 flees after 4 ticks, is brought back by the police 4 ticks later and tried for the flight, 8 ticks of custody if guilty; in custody somebody whose risk aversion is at most -20 resists and is taken 4 ticks late and held 2 more, somebody whose discipline is at most -50 misbehaves every 4 ticks, twice at most, 2 ticks more each time, somebody whose opportunism is at least 40 escapes once after 4 ticks, is brought back 4 ticks later and tried for it, 6 ticks more after the first custody, and somebody whose discipline is at least 40 and who did none of these is let off a quarter of the term; somebody outside those bounds still resists or escapes when the chance they see is enough for them: 10% and 20 more for each person held per free member of the police, against 50, plus one for each tick being caught adds and up to 30 more or less by their own aversion to risk, and with three held for each free member of the police everybody held who may still escape gets out at once".into(),
+                "Where servitude is lawful residents differ in character (risk aversion, altruism, discipline and opportunism between -100 and 100, from the seed and the person's id): a sentenced servant whose discipline is at most -20 flees after 4 ticks, is brought back by the police 4 ticks later and tried for the flight, 8 ticks of custody if guilty; in custody somebody whose risk aversion is at most -20 resists and is taken 4 ticks late and held 2 more, somebody whose discipline is at most -50 misbehaves every 4 ticks, twice at most, 2 ticks more each time, somebody whose opportunism is at least 40 escapes once after 4 ticks, is brought back 4 ticks later and tried for it, 6 ticks more after the first custody, and somebody whose discipline is at least 40 and who did none of these is let off a quarter of the term; somebody outside those bounds still resists or escapes when the chance they see is enough for them: 10% and 20 more for each person held per free member of the police, against 50, plus one for each tick being caught adds and up to 30 more or less by their own aversion to risk, and with three held for each free member of the police everybody held who may still escape gets out at once; an attempt succeeds by a draw from the seed at that chance, a failed one adds 2 ticks, and a breakout needs no draw; in a breakout most only run, but with four held for each of the police the crowd injures each of them (severity 30, 6 ticks, unfit to guard meanwhile), with eight it kills them, and whoever has a grudge against one of the police (their organizations are hostile, or the guard attacked them before) kills that one whatever the numbers".into(),
             );
         }
         if kind.circulation() {
@@ -2276,6 +2326,9 @@ impl Scenario {
                         .map(|id| {
                             let site = match id {
                                 1 | 2 => FDE15_GENERATOR_SITE,
+                                // The firm that owns the generator
+                                // site's store has people of its own.
+                                6 | 7 if kind.servitude() => FDE15_GENERATOR_SITE,
                                 4 => FDE15_COURT_SITE,
                                 _ => FDE15_MARKET_SITE,
                             };
@@ -2606,6 +2659,17 @@ fn daily_life_lending(
                 per_punishment_tick: 1,
                 caution: 30,
                 breakout_at: Some(3),
+                // A failed attempt costs two ticks more. A crowd of four
+                // for each of the police injures them, of eight kills
+                // them, and whoever has a grudge against one settles it.
+                failed_ticks: 2,
+                violence: Some(crate::Violence {
+                    severity: 30,
+                    heal_ticks: 6,
+                    injure_at: Some(4),
+                    kill_at: Some(8),
+                    grudge: Some(crate::GrudgeHarm::Kill),
+                }),
             }),
         }),
         hostage_work: if shark {
@@ -2772,6 +2836,7 @@ fn daily_life_planner(
             }),
             remittance: None,
             late: None,
+            landing: None,
         }],
         opening_lanes: vec![OpeningLane {
             lane_id: lane_id.into(),

@@ -72,6 +72,8 @@ struct Fixture {
     till: AccountId,
     /// A market-owned purse at the provider's site.
     funder: AccountId,
+    /// An account of the provider's owner at the market's site.
+    landing: AccountId,
 }
 
 /// Farm (org 4) holds food at site 1; the market (org 3) sells at site 2 and
@@ -117,6 +119,7 @@ fn fixture(setup: Setup) -> Fixture {
             open(MARKET, 2, setup.pantry_credits, 0),
             open(FARM, 1, 0, 0),
             open(MARKET, 1, setup.funder_credits, 0),
+            open(setup.provider_owner, 2, 0, 0),
         ])
         .unwrap();
     let institutions = Institutions::new([
@@ -162,6 +165,7 @@ fn fixture(setup: Setup) -> Fixture {
             funding: None,
             remittance: None,
             late: None,
+            landing: None,
         }],
         ..PlannerConfig::default()
     });
@@ -185,6 +189,7 @@ fn fixture(setup: Setup) -> Fixture {
         pantry: accounts[3],
         till: accounts[4],
         funder: accounts[5],
+        landing: accounts[6],
     }
 }
 
@@ -2605,4 +2610,161 @@ fn a_lane_declares_penalties_and_the_planner_pays_what_has_fallen_due() {
     );
     unsound.scenario.config.planner.as_mut().unwrap().lanes[0].late = None;
     assert!(Runtime::new(unsound.scenario).is_ok());
+}
+
+/// Goods a provider still owes when a contract over a road has ended are
+/// made good by the planner where the lane declares a landing account of
+/// the provider at the customer's site: it ships what is owed there and
+/// delivers the debt from it on arrival. What the road loses stays owed.
+#[test]
+fn the_planner_ships_the_goods_a_provider_owes_and_delivers_them_on_arrival() {
+    use fde_core::economy::ShipmentStatus;
+    use fde_core::world::{ObligationKind, ObligationStatus};
+    use fde_runtime::RouteLoss;
+    let build = |landing: bool, loss_ppm: u32| {
+        let mut f = fixture(Setup::default());
+        let at = f.landing;
+        let planner = f.scenario.config.planner.as_mut().unwrap();
+        planner.lanes[0].landing = landing.then_some(at);
+        if loss_ppm > 0 {
+            f.scenario.config.route_losses = vec![RouteLoss {
+                from: StockLocation(1),
+                to: StockLocation(2),
+                loss_ppm,
+            }];
+        }
+        f
+    };
+    let host = |runtime: &mut Runtime, id: &str, command: ContractCommand| {
+        let input = ContractInput {
+            input_id: id.into(),
+            observed_at: Tick::new(runtime.world().tick().get() + 1),
+            source: "host".into(),
+            proof: "test".into(),
+            command,
+        };
+        submit(runtime, id, CommandPayload::Contract { input });
+        runtime.step().unwrap();
+        assert_eq!(outcome(runtime, id).0, CommandStatus::Applied, "{id}");
+    };
+    // The first shipment is lost and the provider gives the contract up.
+    let broken = |f: &Fixture, lose: bool| {
+        let mut runtime = Runtime::new(f.scenario.clone()).unwrap();
+        observe(&mut runtime, "lane-1", LANE, evidence(2));
+        let mut left = None;
+        for _ in 0..24 {
+            runtime.step().unwrap();
+            left = runtime
+                .world()
+                .economy()
+                .contracts
+                .values()
+                .find_map(|contract| Some((contract.id, contract.pending_shipment?)));
+            if left.is_some() {
+                break;
+            }
+        }
+        let (contract, shipment) = left.expect("a shipment left");
+        if lose {
+            host(
+                &mut runtime,
+                "lose",
+                ContractCommand::Lose {
+                    shipment,
+                    cause: "storm".into(),
+                },
+            );
+        } else {
+            runtime.step_n(2).unwrap();
+        }
+        assert_eq!(
+            runtime.world().economy().shipments[&shipment].status,
+            ShipmentStatus::Lost
+        );
+        host(
+            &mut runtime,
+            "fail",
+            ContractCommand::Fail {
+                by: AccountOwner::Organization(FARM),
+                contract,
+                cause: "storm".into(),
+            },
+        );
+        runtime
+    };
+    let owed = |runtime: &Runtime| -> Vec<(ObligationStatus, Quantity)> {
+        runtime
+            .world()
+            .obligations()
+            .iter()
+            .filter(|debt| debt.terms.kind == ObligationKind::Supply && debt.terms.resource == FOOD)
+            .map(|debt| (debt.status, debt.principal_outstanding))
+            .collect()
+    };
+
+    // No landing declared: the goods stay owed and nothing is shipped.
+    let f = build(false, 0);
+    let mut runtime = broken(&f, true);
+    assert_eq!(owed(&runtime), vec![(ObligationStatus::Open, q(50))]);
+    runtime.step_n(12).unwrap();
+    assert_eq!(owed(&runtime)[0], (ObligationStatus::Open, q(50)));
+    assert!(of_kind(&runtime, "planner_goods_sent").is_empty());
+
+    // Declared: shipped at the next period, delivered on arrival.
+    let f = build(true, 0);
+    let mut runtime = broken(&f, true);
+    let before = total(runtime.world(), FOOD);
+    runtime.step_n(12).unwrap();
+    assert_eq!(owed(&runtime)[0], (ObligationStatus::Settled, q(0)));
+    let sent = of_kind(&runtime, "planner_goods_sent");
+    assert_eq!(sent.len(), 1, "what is owed is shipped once");
+    assert_eq!(sent[0].inputs["quantity"], qv(50));
+    assert_eq!(of_kind(&runtime, "planner_goods_arrived").len(), 1);
+    assert!(of_kind(&runtime, "planner_goods_lost").is_empty());
+    let delivered: Vec<_> = of_kind(&runtime, "planner_debt_paid")
+        .into_iter()
+        .filter(|event| event.inputs["from"] == serde_json::json!(f.landing))
+        .collect();
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0].inputs["amount"], qv(50));
+    assert_eq!(bucket(&runtime, f.landing, FOOD), (q(0), q(0)));
+    assert_eq!(
+        total(runtime.world(), FOOD),
+        before,
+        "nothing is made or lost"
+    );
+    let replayed = Runtime::replay(
+        runtime.scenario().clone(),
+        runtime.epoch(),
+        runtime.input_log(),
+        runtime.world().tick(),
+    )
+    .unwrap();
+    assert_eq!(
+        replayed.state_hash().unwrap(),
+        runtime.state_hash().unwrap()
+    );
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+
+    // A road that loses everything: what is sent is lost and stays owed.
+    let f = build(true, 1_000_000);
+    let mut runtime = broken(&f, false);
+    runtime.step_n(12).unwrap();
+    assert_eq!(owed(&runtime)[0], (ObligationStatus::Open, q(50)));
+    assert!(!of_kind(&runtime, "planner_goods_lost").is_empty());
+    assert!(of_kind(&runtime, "planner_goods_arrived").is_empty());
+    assert_eq!(bucket(&runtime, f.landing, FOOD), (q(0), q(0)));
+
+    // The landing is an account of the provider's owner at the customer's
+    // site, and nothing else.
+    for wrong in [f.provider, f.customer, f.pantry, f.till] {
+        let mut f = build(true, 0);
+        f.scenario.config.planner.as_mut().unwrap().lanes[0].landing = Some(wrong);
+        assert_eq!(
+            Runtime::new(f.scenario).map(|_| ()),
+            Err(RuntimeError::InvalidConfig),
+            "{wrong:?}"
+        );
+    }
 }
