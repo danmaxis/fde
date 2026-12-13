@@ -4061,3 +4061,125 @@ stands on appeal) asked for nothing to be built.
   nothing is collected, offered or sentenced for that lender afterwards.
 
 - **Verification (third round of 2026-12-13 together):** `bash scripts/verify.sh` exit 0, 3083 passed, 0 failed, 18 ignored; `lab/replay` Vitest 923 passed, 2 skipped, type check and build clean.
+
+## 2026-12-13 — arrears, fourth round (plan: "Decisions of 2026-12-13, third round")
+
+### Core — goods owed are delivered from the provider's account at the far site
+
+- **Asked:** "Ship them (Recommended)".
+- **Built:** `ObligationCommand::Deliver { by, from, obligation, amount }`: the
+  debtor's owner pays a debt from another account of its own, so goods that
+  arrived at the customer's site settle what the provider owes there. The
+  rule that only accounts at one site pay each other is unchanged.
+- **Test first, observed failing:** `goods_owed_on_a_remote_contract_are_delivered_from_the_providers_account_at_the_far_site`.
+
+### Core — an attack is on record
+
+- **Asked:** breakout, what happens to the guards: "All there are possible".
+- **Built:** `World::assault` with `AssaultInput` / `AssaultHarm::{Injure, Kill}`
+  and `World::assaults()`, a journal like the robbery one (`assault_journal`,
+  written only when not empty). An injury is the existing injury of a person;
+  a killing is a death like any other, with everything a death has. Where the
+  two are and what answers it is the host's.
+- **Test first, observed failing:** `an_attack_injures_or_kills_and_stays_on_record`.
+
+### Runtime — a destroyed place fails its contracts
+
+- **Asked:** "Arrives, contract fails (Recommended)".
+- **Built:** `DestroyLocation` ends every active or suspended contract with an
+  end at the place: a remote one is failed, a local one cancelled, by whichever
+  party's owner still can. The outcome lists `contracts_ended` and
+  `contracts_left` (those nobody could end). Goods already on the road arrive.
+- **Test:** `a_destroyed_place_loses_what_it_held_what_was_coming_and_its_businesses`
+  extended; observed failing before the change.
+
+### Runtime — the planner ships what a provider owes
+
+- **Built:** `SupplyLane.landing`, an account of the provider's at the
+  customer's site (validated: provider's owner, customer's site, not the
+  customer). Each planner period the provider delivers what it owes from the
+  landing account, then ships what is still owed and not already on the way.
+  A shipment that arrives is recorded `planner_goods_arrived`, one lost on the
+  declared route `planner_goods_lost`, and the debt stays owed.
+- **Test first, observed failing:** `the_planner_ships_the_goods_a_provider_owes_and_delivers_them_on_arrival`.
+
+### Runtime — a disregarded servant who fled is held for life
+
+- **Asked:** "After a failed term (Recommended)".
+- **Built:** on a table with the life step, the flight case of somebody the
+  court has no regard for ends in custody for life. Somebody a court holds
+  neither flees a servitude nor is brought back to it, and nothing is taken
+  for the debt of somebody held for life.
+- **Not built, and why:** "whose servitude ended with the debt unpaid" cannot
+  happen as the rules stand, because a served term writes the remainder off.
+- **Test first, observed failing:** `a_disregarded_servant_who_fled_is_held_for_life_when_brought_back`.
+  The run is 120 ticks: with 80 the second fugitive it compares against was
+  not tried in time.
+
+### Runtime — an attempt to escape is a draw; a breakout may hurt the guards
+
+- **Asked:** "Seeded draw (Recommended)"; guards: "All there are possible, it
+  will depend on several factores but the urge to escape may prevail. If the
+  guard and the prisioner had some severe bad relation, this is the moment the
+  escapee has to settle things."
+- **Built, draw:** where a table has a reckoning, an attempt outside a breakout
+  succeeds by a draw from the run's seed, the person and the tick at the chance
+  the numbers give. A failed attempt is recorded `escape_failed`, counts
+  against the escapes the table allows, and adds `Reckoning.failed_ticks` to
+  the custody. A breakout needs no draw.
+- **Built, guards:** `Reckoning.violence` (`Violence`: `severity`,
+  `heal_ticks`, `injure_at`, `kill_at`, `grudge`). In a breakout most only run.
+  With `injure_at` held for each guard the crowd injures every guard fit to
+  guard, with `kill_at` it kills them. Whatever the numbers, somebody whose
+  organization and the jailer's are hostile, or whom that guard attacked
+  before, does to that guard what `grudge` says. Each attack goes through
+  `World::assault`; an injured guard guards nobody until healed. Rows
+  `guard_injured` / `guard_killed` name the guard and who did it.
+- **Tests:** `a_breakout_may_hurt_or_kill_the_guards_and_grudges_are_settled`
+  (written first; it could not compile before the fields existed and was first
+  run after the change) and `prisoners_weigh_their_chance_by_the_numbers_held_the_punishment_and_their_own_risk`.
+- **Changed test:** the second one asserted that at an even chance every bold
+  prisoner escapes. By the decision that is now a draw, so it asserts that
+  each bold one tries, some get away and some fail, a failure is one attempt
+  and is held at least 5 ticks longer, and the same seed draws the same. Its
+  new assertions were first run after the change.
+- **Known gaps:** a guard is not taken hostage (the hostage record in core is
+  tied to a debt); a grudge between two people exists only as hostile
+  organizations or an earlier attack on record; the attack on a guard is not
+  itself tried by the court; resistance has no draw.
+- **Decisions of mine, not confirmed:** every number; the draw applies to every
+  attempt on a table with a reckoning, also by character.
+
+### Scenario — the servitude world
+
+- **Asked:** "Generator residents (Recommended)"; life custody "should show
+  within 240 ticks".
+- **Built:** Persons 6 and 7 live at the generator site and are members of
+  Generator Supply, Person 6 its manager (office 3); a host space decides this
+  by who lives there. The firm has a landing account at the market for the
+  generator lane. The outlaw is unruly by declaration (discipline -60), walks
+  out of the servitude they are sentenced to and is held for life when brought
+  back. Failed attempts add 2 ticks; a crowd of four per police member injures
+  them (30, 6 ticks), of eight kills them, a grudge kills. Assumptions say it.
+- **Test:** `the_servitude_kind_loses_shipments_owes_for_them_and_disregards_some`
+  extended; observed failing (no members, then nobody held for life).
+- **Decisions of mine, not confirmed:** which people live at the generator
+  site; the outlaw's declared discipline; every number.
+- **Consequence:** runs of this kind differ again from earlier builds.
+
+### Replay — debts in the recorded view
+
+- **Asked:** "Add debts panel (Recommended)".
+- **Built:** the Accounts tab of the recorded view shows the same "Debts and
+  recovery" panel from the frame's World and saved regime state, and says so
+  where a file saved none. The panel words `escape_failed`, `guard_injured`
+  and `guard_killed`.
+- **Tests first, observed failing:** `ReplayDebts.test.ts` (2), RecoveryPanel 1.
+- **Known gap:** a recorded file has no event window, so court acts and lost
+  shipments are not shown there.
+
+### A lender at a destroyed place
+
+- **Asked:** "Runs its course (Recommended)". Nothing built.
+
+- **Verification (fourth round of 2026-12-13):** `bash scripts/verify.sh` exit 0, 3090 passed, 0 failed, 18 ignored; `lab/replay` Vitest 925 passed, 2 skipped, build clean; `replay-lab.json` regenerated with no change.

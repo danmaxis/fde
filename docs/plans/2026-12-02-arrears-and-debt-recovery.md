@@ -578,6 +578,28 @@ Asked again: "Clear those gaps too, ask me what I should pick".
     but the court may still sentence them to work before the life step is reached.
 11. A forgotten appeal: "No, finding stands (Recommended)" — as built.
 
+### Decisions of 2026-12-13, third round (user, verbatim answers)
+
+1. Reckoning: "Seeded draw (Recommended)" — the perceived chance decides who
+   tries; whether the attempt succeeds is a draw from the run's seed at the real
+   chance; a failed attempt is punished.
+2. Breakout, what happens to the guards (offered: hurt, killed, taken hostage,
+   left alone): "All there are possible, it will depend on several factores but
+   the urge to escape may prevail. If the guard and the prisioner had some severe
+   bad relation, this is the moment the escapee has to settle things."
+3. The supplier firm's people: "Generator residents (Recommended)".
+4. A lender at a destroyed place: "Runs its course (Recommended)" — as built.
+5. Custody for life in the servitude world: "After a failed term (Recommended)" —
+   somebody disregarded whose servitude ended, or who fled it, with the debt
+   still unpaid is then tried and held for life.
+6. Recorded-replay viewer: "Add debts panel (Recommended)".
+7. Leftovers of a destroyed place: "Arrives, contract fails (Recommended)" — goods
+   already on the road arrive; any contract with an end at the place is failed by
+   the host, whoever is left.
+8. Goods owed on a remote contract: "Ship them (Recommended)" — each planner
+   period the supplier ships what it owes when it has the stock and the road is
+   open; arrival settles the debt, a loss on the way leaves it owed.
+
 ### A10 — lost credit records (user idea, 2026-12-05)
 
 A creditor's records can be destroyed ("burn books or datacenter explosion"). After
