@@ -3914,3 +3914,150 @@ its test written first and observed failing.
   rule is a trait within declared bounds and nothing else.
 
 - **Verification (round of 2026-12-13 together):** `bash scripts/verify.sh` exit 0, 3071 passed, 0 failed, 18 ignored; `lab/replay` Vitest 921 passed, 2 skipped, type check and build clean.
+
+## Arrears, round of 2026-12-13 — the gaps the third round left (2026-12-13)
+
+Decisions: the plan, "Decisions of 2026-12-13, second round" (eleven answers,
+verbatim). Items 6 (thresholds only in the Configuration tab) and 11 (a finding
+stands on appeal) asked for nothing to be built.
+
+### A17d — the disregarded, repeat escapers and custody for life
+
+- **Asked:** "Repeat escapers too"; "May not volunteer only"; "Stop collecting";
+  escapes in the offences court "Yes, same rules".
+- **Built, regime:** `Relation::Escaper` in a faction's disregard means whoever
+  used up the escapes the table allows from one sentence; the runtime keeps who
+  they are (`escapers`, saved and hashed, absent while empty). It is valid only
+  in a disregard, not in refusals or hostage terms. Somebody disregarded is not
+  offered servitude; the court still sentences them to it while the step of
+  custody for life is ahead. A debtor held for life is not garnished or seized
+  from; the debt stays open. The offences court tries an escape from its own
+  sentence where its conduct declares `tried`.
+- **Built, found by the tests:** a second case could "escape" or release a
+  person held under another case. A sentence now waits while its convict is
+  held under another order, and `Charge.consecutive` is gone.
+- **Tests first, observed failing:** `the_disregarded_are_sentenced_to_work_but_not_offered_it_and_life_stops_the_garnishing`,
+  `whoever_used_up_their_escapes_is_held_for_life_where_the_faction_says`,
+  `the_offences_court_tries_an_escape_from_its_own_sentence`.
+
+### A16f — a lapsed case returns the suspended holder
+
+- **Asked:** "Returns to office".
+- **Built, core:** a case that lapses emits `CaseLapsed`; a holder suspended for
+  it returns, the temporary holder's service ends, and the history records
+  `RestorationKind::Lapse`, not innocence. A save is refused unless each lapsed
+  case has exactly one such effect.
+- **Test first, observed failing:** `a_lapsed_case_returns_the_suspended_holder_and_ends_temporary_service`.
+
+### A16g — a destroyed place loses everything there
+
+- **Asked:** "Everything there".
+- **Built, runtime:** `destroy_location` also loses every shipment headed for
+  the place, fails the contracts with an end there, destroys reserved stock
+  with the rest, and closes what is seated there: scheduled production,
+  maintenance, markets, supply lanes with any account there, employers and
+  lenders. The place is kept in `razed` (saved and hashed, absent while empty)
+  and a second destruction of it is refused. Debts owed to or by what was there
+  stay on the books. The outcome lists `closed`, `shipments_lost` and
+  `contracts_ended`.
+- **Found and fixed in core, test first:** a worker who died in the middle of
+  paid work, under a declared wage allowance, made the world invalid
+  (`InvalidReceipt`): the wage counted against the allowance when the work
+  started was never given back, and validation re-derives the use from the work
+  on record. It is given back now
+  (`a_wage_never_paid_because_the_worker_died_returns_to_the_allowance`). Before
+  the fix any death in the middle of paid work in a circulation world stopped
+  the run with an error.
+- **Test first, observed failing:** `a_destroyed_place_loses_what_it_held_what_was_coming_and_its_businesses`.
+- **Known gaps:** a shipment that already left the place still arrives; a
+  contract nobody there can end stays as it is; a lender at a destroyed place
+  lends no more, but recovery already under way for it runs its course (its
+  cases lapse where its records went with the place).
+- **Changed in an existing test:** `destroying_a_location_kills_who_is_there_and_takes_the_records_seated_there`
+  summed what was available at the place and compared it with what the ledger
+  destroyed; reserved stock goes too now, so it sums available and reserved.
+
+### A17e — numbers against guards and each person's own reckoning
+
+- **Asked:** "Numbers and perceived risk".
+- **Built, regime:** a table's conduct may declare a `reckoning`. Somebody
+  outside the bounds of character still resists being taken or escapes when
+  the chance they perceive is enough for them: `base_chance` plus
+  `chance_per_step` for each `per_guard` people held for each guard (a living,
+  free member of the executor), against `dare_at` plus `per_punishment_tick`
+  for each tick the table adds for it, plus `caution` scaled by their own risk
+  aversion. With `breakout_at` or more held for each guard, everybody held who
+  may still escape gets out at once, whatever the escape's waiting time. All
+  seven numbers are validated, listed in the configuration metadata with their
+  bounds and revised by the ordinary audited `set_regime`.
+- **Tests first, observed failing:** `prisoners_weigh_their_chance_by_the_numbers_held_the_punishment_and_their_own_risk`;
+  `the_regime_section_lists_the_conduct_a_table_declares_with_signed_bounds`
+  extended.
+- **Decisions of mine, not confirmed:** the formula is linear in whole steps and
+  has no chance draw: the same people in the same crowd always do the same. A
+  breakout does not harm or overpower the guards; it is everybody escaping at
+  once. Misconduct and good conduct are not reckoned.
+
+### A18c — a supplier firm that owes for what it loses
+
+- **Asked:** "New supplier firm".
+- **Found in core:** only accounts at one site can pay each other, and a remote
+  contract's penalty was owed between the provider and the customer's account
+  at the far site, so it could never be paid. Money owed on a remote contract
+  (penalties, the failure penalty, pay owed for goods made good) is now owed to
+  or from the customer's payment account at the provider's site
+  (`a_remote_contract_owes_its_penalty_where_its_money_is_and_it_can_be_paid`,
+  observed failing). Goods owed stay between provider and customer. Local
+  contracts are unchanged.
+- **Built, planner:** a supply lane may declare `late` terms; every contract the
+  planner makes for it carries them, and each planner period the planner pays,
+  oldest first, the money that has fallen due between the lane's provider and
+  the customer's escrow from what the debtor holds (`planner_debt_paid`).
+  Unsound terms are refused as invalid configuration.
+  (`a_lane_declares_penalties_and_the_planner_pays_what_has_fallen_due`.)
+- **Built, scenario:** in `DailyLifeLendingServitude` the generator site's store
+  belongs to a fourth organization, Generator Supply, which pays the workers
+  there. The market keeps a purse at that site, filled over the corridor, that
+  tops up the escrow. The firm owes half a credit at once for each period a
+  lost shipment carried. The court's disregard adds `Relation::Escaper`, and
+  the table declares a reckoning (10% and 20 per person held per free member of
+  the police, against 50, 1 per added tick, caution 30, breakout at 3 per
+  guard). The assumptions say all of it.
+- **Changed test:** `the_servitude_kind_loses_shipments_and_holds_the_disregarded_for_life`
+  asserted that the outlaw is never sentenced to work and is held for life.
+  By decision 10 the court sentences them to work before the life step, so the
+  test is now `the_servitude_kind_loses_shipments_owes_for_them_and_disregards_some`:
+  the firm, its lane, the penalties owed and paid, the outlaw never offered
+  servitude and sentenced to it, and nobody volunteering after using up their
+  escapes. It was first run after the scenario change, so its new assertions
+  were not observed failing. Custody for life is covered by the lending tests of A17d, not by
+  this world's 240 ticks.
+- **Decisions of mine, not confirmed:** every number; the firm has no members
+  and no leader; the penalty is paid into the market's escrow at the firm's
+  site, which then pays for later food.
+- **Known gaps:** only money debts between a lane's provider and escrow are
+  paid by the planner; goods owed on a remote contract are still only recorded.
+- **Consequence:** runs of this kind differ again from earlier builds.
+
+### Replay and server — the regime's state in saved frames
+
+- **Asked:** "Yes, save it".
+- **Built, server:** `scenario.regime_state` also has `escapers` and `razed`.
+  The replay export writes `regime_state` on every frame;
+  `lab/replay/public/replay-lab.json` was regenerated by the export test (24
+  added lines, nothing else).
+- **Built, lab/replay:** a frame carries `regimeState` where the file saved it;
+  a file that saved none reads as unknown, and a value that is not an object is
+  refused.
+- **Tests first, observed failing:** replay parser 2; server
+  `shipped_lab_replay_matches_the_server_export`. `a_court_losing_its_records_applies_over_http`
+  was extended and run only after the change.
+- **Known gap:** the recorded-replay viewer has no debts panel, so nothing shows
+  a frame's saved state yet; only the live view does.
+- **Changed while verifying:** my own new assertion in
+  `a_destroyed_place_loses_what_it_held_what_was_coming_and_its_businesses`
+  required no recovery event at all after the lender's place is gone; a trial
+  already under way at the standing court still ends. It now asserts that
+  nothing is collected, offered or sentenced for that lender afterwards.
+
+- **Verification (third round of 2026-12-13 together):** `bash scripts/verify.sh` exit 0, 3083 passed, 0 failed, 18 ignored; `lab/replay` Vitest 923 passed, 2 skipped, type check and build clean.

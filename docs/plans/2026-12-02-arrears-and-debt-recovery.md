@@ -547,6 +547,37 @@ and the risk they perceive, including how many are held against how many hold th
 large number held by one guard may flee or overpower the guard. Today the rule is a
 trait within declared bounds and nothing else.
 
+### Decisions of 2026-12-13, second round (user, verbatim answers)
+
+Asked again: "Clear those gaps too, ask me what I should pick".
+
+1. Who owns the supplying store in the servitude world: "New supplier firm
+   (Recommended)" — the generator store goes to a separate supplier organization,
+   which owes a penalty when a shipment is lost or late.
+2. What else dies with a destroyed place: "Everything there (Recommended)" — reserved
+   and in-transit goods are destroyed, businesses seated there stop, supply lanes
+   touching it close; debts owed to or by those businesses stay on the books.
+3. The debt of somebody held for life: "Stop collecting (Recommended)" — the debt
+   stays open, no garnishment runs while the person is held for life.
+4. An office holder suspended over a case that lapses: "Returns to office
+   (Recommended)" — the holder returns, the temporary holder ends service, history
+   records a lapse and not proven innocence.
+5. Escapes from an offences sentence: "Yes, same rules (Recommended)".
+6. What the Configuration tab may change: "Thresholds only (Recommended)" — nothing
+   to build.
+7. Recordings: "Yes, save it (Recommended)" — the custody state per saved frame;
+   older files keep working from events.
+8. Behaviour by numbers and risk: "Numbers and perceived risk" — escape and
+   resistance become likelier as those held per guard rise, with a declared ratio
+   past which the held break out together or overpower the guard; and each person
+   weighs their own estimate of success against the punishment, by their risk
+   aversion.
+9. Who the court disregards: "Repeat escapers too" — Person 5 stays, and anyone who
+   has used up the table's escape limit is disregarded as well.
+10. Servitude for the disregarded: "May not volunteer only" — they cannot volunteer,
+    but the court may still sentence them to work before the life step is reached.
+11. A forgotten appeal: "No, finding stands (Recommended)" — as built.
+
 ### A10 — lost credit records (user idea, 2026-12-05)
 
 A creditor's records can be destroyed ("burn books or datacenter explosion"). After
