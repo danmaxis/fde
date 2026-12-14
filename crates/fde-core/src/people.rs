@@ -119,6 +119,19 @@ pub struct Relations {
     pub residence: Option<LocationId>,
     pub protection: Option<OrganizationId>,
     pub supplied_by: Vec<OrganizationId>,
+    /// What this person makes of other people, where it is anything.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub regard: BTreeMap<PersonId, Regard>,
+}
+
+/// What one person makes of another, each from 0 to 100.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Regard {
+    #[serde(default)]
+    pub trust: i16,
+    #[serde(default)]
+    pub hostility: i16,
 }
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ReferenceSummary {

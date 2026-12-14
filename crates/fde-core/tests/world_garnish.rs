@@ -2758,3 +2758,73 @@ fn a_sentenced_servant_who_flees_is_out_of_reach_until_brought_back() {
         Err(WorldError::InvalidBinding)
     );
 }
+
+/// The creditor may let a served term end without writing anything off: the
+/// servant goes, still owing, and the debt's record says a term was served.
+#[test]
+fn a_served_term_may_end_with_the_debt_still_owed() {
+    let mut w = fixture();
+    let debt = interest_debt(&mut w);
+    w.set_tick(Tick::new(8)).unwrap();
+    let creditor = w.obligations()[1].creditor_owner;
+    let expire = |by| ObligationCommand::Expire {
+        by,
+        obligation: debt,
+    };
+    // Not a debt nobody serves for.
+    assert_eq!(
+        act(&mut w, "none", expire(creditor)),
+        Err(WorldError::InvalidReference)
+    );
+    act(
+        &mut w,
+        "enter",
+        ObligationCommand::Indenture {
+            by: AccountOwner::Person(DEBTOR),
+            obligation: debt,
+            employer: FIRM,
+            term_ticks: 3,
+            index_frozen: false,
+        },
+    )
+    .unwrap();
+    w.set_tick(Tick::new(10)).unwrap();
+    assert_eq!(
+        act(&mut w, "early", expire(creditor)),
+        Err(WorldError::InvalidReference)
+    );
+    w.set_tick(Tick::new(11)).unwrap();
+    // Only the creditor.
+    let before = w.clone();
+    assert_eq!(
+        act(&mut w, "debtor", expire(AccountOwner::Person(DEBTOR))),
+        Err(WorldError::InvalidBinding)
+    );
+    assert_eq!(w, before);
+    let owed_before = owed(&w, debt);
+    let receipt = act(&mut w, "served", expire(creditor)).unwrap();
+    assert_eq!(receipt.outcome, ObligationOutcome::Expired);
+    let record = &w.obligations()[1];
+    assert!(matches!(
+        record.status,
+        ObligationStatus::Open | ObligationStatus::Defaulted
+    ));
+    assert_eq!(record.terms_served, 1);
+    assert_eq!(owed(&w, debt), owed_before);
+    assert_eq!(w.servitude_of(DEBTOR), None);
+    assert_ne!(w.start_travel(DEBTOR, "nowhere"), Err(WorldError::Busy));
+    // The time served is never charged as late: the debt grows again only
+    // from here.
+    w.validate().unwrap();
+    let decoded: World = serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap();
+    assert_eq!(decoded, w);
+    // Nothing is left to write off by the term.
+    assert_eq!(
+        act(
+            &mut w,
+            "late",
+            ObligationCommand::Discharge { obligation: debt }
+        ),
+        Err(WorldError::InvalidReference)
+    );
+}

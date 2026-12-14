@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::logistics::ensure;
 use super::{LifeChange, StatusObservation, World, WorldError};
-use crate::people::LifeState;
+use crate::people::{LifeState, Regard};
 
 /// What the attacker does to the victim.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -18,6 +18,9 @@ pub enum AssaultHarm {
         heal_ticks: u64,
     },
     Kill,
+    /// Taken along by force. No bodily harm; who holds whom, and until
+    /// when, is the host's to keep.
+    Seize,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -58,7 +61,7 @@ fn harm_ok(harm: AssaultHarm) -> bool {
             severity,
             heal_ticks,
         } => (1..=100).contains(&severity) && (1..=1_000_000).contains(&heal_ticks),
-        AssaultHarm::Kill => true,
+        AssaultHarm::Kill | AssaultHarm::Seize => true,
     }
 }
 
@@ -126,6 +129,7 @@ impl World {
                         .injure(severity, until)
                         .map_err(WorldError::People)?;
                 }
+                AssaultHarm::Seize => {}
                 AssaultHarm::Kill => {
                     world.apply_status_inner(StatusObservation {
                         input_id: death_input(&input.input_id),
@@ -151,10 +155,68 @@ impl World {
         })
     }
 
+    /// What `from` makes of `toward`: nothing where nothing is kept.
+    pub fn regard(&self, from: PersonId, toward: PersonId) -> Regard {
+        self.people
+            .get(&from)
+            .and_then(|person| person.relations.regard.get(&toward))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Move what `from` makes of `toward` by so much, each kept within 0 to
+    /// 100. What moves it, and by how much, is the host's to say.
+    pub fn shift_regard(
+        &mut self,
+        from: PersonId,
+        toward: PersonId,
+        trust: i16,
+        hostility: i16,
+    ) -> Result<Regard, WorldError> {
+        ensure(
+            from != toward && self.people.contains_key(&toward),
+            WorldError::InvalidBinding,
+        )?;
+        let person = self
+            .people
+            .get_mut(&from)
+            .ok_or(WorldError::MissingPerson(from))?;
+        let now = person
+            .relations
+            .regard
+            .get(&toward)
+            .copied()
+            .unwrap_or_default();
+        let next = Regard {
+            trust: now.trust.saturating_add(trust).clamp(0, 100),
+            hostility: now.hostility.saturating_add(hostility).clamp(0, 100),
+        };
+        if next == Regard::default() {
+            person.relations.regard.remove(&toward);
+        } else {
+            person.relations.regard.insert(toward, next);
+        }
+        Ok(next)
+    }
+
     /// Each record is in order and names two different known people; the
-    /// victim of a killing is dead since then.
+    /// victim of a killing is dead since then. What people make of each
+    /// other is about somebody else who is known, within bounds, and kept
+    /// only where it is anything.
     pub(super) fn validate_assaults(&self) -> Result<(), WorldError> {
         let invalid = WorldError::InvalidReceipt;
+        for person in self.people.values() {
+            for (toward, regard) in &person.relations.regard {
+                ensure(
+                    *toward != person.id
+                        && self.people.contains_key(toward)
+                        && (0..=100).contains(&regard.trust)
+                        && (0..=100).contains(&regard.hostility)
+                        && *regard != Regard::default(),
+                    WorldError::InvalidBinding,
+                )?;
+            }
+        }
         let mut last = Tick::ZERO;
         let mut inputs = std::collections::BTreeSet::new();
         for (index, receipt) in self.assault_journal.receipts.iter().enumerate() {

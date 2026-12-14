@@ -404,19 +404,27 @@ fn an_attack_injures_or_kills_and_stays_on_record() {
         assert!(world.assault(wrong).is_err());
         assert_eq!(world, before);
     }
+    // Taking somebody along by force is on record and does them no bodily
+    // harm; who holds whom until when is the host's to keep.
+    let health = world.people()[&PersonId(2)].health;
+    let seized = world
+        .assault(attack("a3", 3, 2, AssaultHarm::Seize))
+        .unwrap();
+    assert_eq!(seized.sequence, 2);
+    assert_eq!(world.people()[&PersonId(2)].health, health);
     // A killing: the commander dies, and the office is vacated as for any
     // death.
     let killed = world
         .assault(attack("a2", 3, 1, AssaultHarm::Kill))
         .unwrap();
-    assert_eq!(killed.sequence, 2);
+    assert_eq!(killed.sequence, 3);
     assert!(matches!(
         world.people()[&PersonId(1)].life,
         LifeState::Dead { .. }
     ));
     assert!(world.assault(attack("w7", 1, 2, hurt)).is_err());
     assert!(world.assault(attack("w8", 2, 1, hurt)).is_err());
-    assert_eq!(world.assaults().len(), 2);
+    assert_eq!(world.assaults().len(), 3);
     world.validate().unwrap();
     let decoded: World = serde_json::from_value(serde_json::to_value(&world).unwrap()).unwrap();
     assert_eq!(decoded, world);
@@ -428,4 +436,50 @@ fn an_attack_injures_or_kills_and_stays_on_record() {
     // A world nobody was attacked in writes no such store.
     let quiet = serde_json::to_value(fixture(false)).unwrap();
     assert!(quiet.get("assault_journal").is_none());
+}
+
+/// What one person makes of another: trust and hostility, each 0 to 100,
+/// kept with the person who holds it. The host says what moves it.
+#[test]
+fn a_person_holds_trust_and_hostility_toward_another() {
+    use fde_core::people::Regard;
+    let mut world = fixture(false);
+    let (a, b) = (PersonId(2), PersonId(3));
+    assert_eq!(world.regard(a, b), Regard::default());
+    assert_eq!(
+        world.shift_regard(a, b, 0, 40).unwrap(),
+        Regard {
+            trust: 0,
+            hostility: 40
+        }
+    );
+    // One-sided, and bounded at both ends.
+    assert_eq!(world.regard(b, a), Regard::default());
+    assert_eq!(world.shift_regard(a, b, 10, 90).unwrap().hostility, 100);
+    assert_eq!(
+        world.shift_regard(a, b, -50, -30).unwrap(),
+        Regard {
+            trust: 0,
+            hostility: 70
+        }
+    );
+    world.validate().unwrap();
+    let decoded: World = serde_json::from_value(serde_json::to_value(&world).unwrap()).unwrap();
+    assert_eq!(decoded, world);
+    // Nothing toward oneself or somebody unknown.
+    for (from, toward) in [(a, a), (a, PersonId(9)), (PersonId(9), a)] {
+        let before = world.clone();
+        assert!(world.shift_regard(from, toward, 0, 5).is_err());
+        assert_eq!(world, before);
+    }
+    // Back at nothing, nothing is kept or written.
+    world.shift_regard(a, b, 0, -70).unwrap();
+    assert!(world.people()[&a].relations.regard.is_empty());
+    let raw = serde_json::to_value(&world).unwrap();
+    assert!(raw["people"]["2"]["relations"].get("regard").is_none());
+    // A forged score is refused.
+    world.shift_regard(a, b, 0, 5).unwrap();
+    let mut forged = serde_json::to_value(&world).unwrap();
+    forged["people"]["2"]["relations"]["regard"]["3"]["hostility"] = serde_json::json!(101);
+    assert!(serde_json::from_value::<World>(forged).is_err());
 }

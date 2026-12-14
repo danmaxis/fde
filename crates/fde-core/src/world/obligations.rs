@@ -107,6 +107,10 @@ fn is_zero_ticks(value: &u64) -> bool {
     *value == 0
 }
 
+fn is_zero_count(value: &u32) -> bool {
+    *value == 0
+}
+
 fn is_zero_quantity(value: &Quantity) -> bool {
     *value == Quantity::ZERO
 }
@@ -188,6 +192,9 @@ pub struct Obligation {
     /// Ticks of servitude already left behind, never charged as late.
     #[serde(default, skip_serializing_if = "is_zero_ticks")]
     pub frozen_ticks: u64,
+    /// Terms of servitude served for this debt that left it owed.
+    #[serde(default, skip_serializing_if = "is_zero_count")]
+    pub terms_served: u32,
     /// The missed contract periods this debt stands for. Paid in full, it
     /// revives the exchange: the other side then owes its half of them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -480,6 +487,12 @@ pub enum ObligationCommand {
     /// The term of a servitude is served: what is left of the debt is
     /// written off. Anybody may ask.
     Discharge { obligation: ObligationId },
+    /// The term of a servitude is served and the creditor writes nothing
+    /// off: the servant goes, still owing.
+    Expire {
+        by: AccountOwner,
+        obligation: ObligationId,
+    },
     /// The creditor declares a late debt in default.
     Default {
         by: AccountOwner,
@@ -541,6 +554,8 @@ pub enum ObligationOutcome {
         amount: Quantity,
     },
     Defaulted,
+    /// A served term ended with the debt still owed.
+    Expired,
     WrittenOff {
         principal: Quantity,
         interest: Quantity,
@@ -1395,6 +1410,26 @@ fn transition(
             )?;
             record.status = ObligationStatus::Defaulted;
             Ok(ObligationOutcome::Defaulted)
+        }
+        ObligationCommand::Expire { .. } => {
+            let served = record.servitude.ok_or(WorldError::InvalidReference)?;
+            ensure(
+                !served.unending && served.fled_at.is_none() && tick >= served.until,
+                WorldError::InvalidReference,
+            )?;
+            // What was served under the fixed level stays fixed.
+            forgive(record, served, tick, levels)?;
+            // The time served is never charged as late.
+            record.frozen_ticks = record
+                .frozen_ticks
+                .checked_add(tick.get().saturating_sub(served.since.get()))
+                .ok_or(WorldError::Overflow)?;
+            record.servitude = None;
+            record.terms_served = record
+                .terms_served
+                .checked_add(1)
+                .ok_or(WorldError::Overflow)?;
+            Ok(ObligationOutcome::Expired)
         }
         ObligationCommand::WriteOff { .. } | ObligationCommand::Discharge { .. } => {
             if matches!(command, ObligationCommand::Discharge { .. }) {
@@ -2975,6 +3010,7 @@ impl World {
                     servitude: None,
                     hostages: Vec::new(),
                     frozen_ticks: 0,
+                    terms_served: 0,
                     contract: contract_origin(&input),
                 });
                 (id, ObligationOutcome::Created)
@@ -3001,6 +3037,7 @@ impl World {
             | ObligationCommand::Recapture { obligation, .. }
             | ObligationCommand::Sentence { obligation, .. }
             | ObligationCommand::Discharge { obligation }
+            | ObligationCommand::Expire { obligation, .. }
             | ObligationCommand::Default { obligation, .. }
             | ObligationCommand::WriteOff { obligation, .. } => {
                 let mut record = self.obligation(*obligation)?.clone();
@@ -3238,6 +3275,7 @@ impl World {
                     | ObligationCommand::Leave { by, .. }
                     | ObligationCommand::Flee { by, .. }
                     | ObligationCommand::Default { by, .. }
+                    | ObligationCommand::Expire { by, .. }
                     | ObligationCommand::WriteOff { by, .. } => {
                         if let ObligationCommand::Indenture { employer, .. } = &input.command {
                             ensure(
@@ -3684,6 +3722,7 @@ impl World {
                         servitude: None,
                         hostages: Vec::new(),
                         frozen_ticks: 0,
+                        terms_served: 0,
                         contract: contract_origin(&receipt.input),
                     });
                     ObligationOutcome::Created
@@ -3710,6 +3749,7 @@ impl World {
                 | ObligationCommand::Recapture { obligation, .. }
                 | ObligationCommand::Sentence { obligation, .. }
                 | ObligationCommand::Discharge { obligation }
+                | ObligationCommand::Expire { obligation, .. }
                 | ObligationCommand::Default { obligation, .. }
                 | ObligationCommand::WriteOff { obligation, .. }) => {
                     let record = obligation
@@ -3804,6 +3844,7 @@ impl World {
                         }
                         ObligationCommand::Discharge { .. } => true,
                         ObligationCommand::Default { by, .. }
+                        | ObligationCommand::Expire { by, .. }
                         | ObligationCommand::WriteOff { by, .. } => {
                             owner_then(terms.creditor)? == *by
                         }
