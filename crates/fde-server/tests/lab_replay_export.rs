@@ -272,9 +272,41 @@ async fn lab_replay_document() -> Value {
 
     let mut frames: Vec<Value> = Vec::new();
     let mut previous_world: Option<Value> = None;
+    let mut events_seen = 0u64;
     for target in FRAME_TICKS {
-        if target != current["tick"].as_u64().expect("tick") {
-            step_to(&app, &mut current, target).await;
+        // One tick at a time: the snapshot shows only a recent window of
+        // events, and a whole stretch between frames does not fit in it.
+        let mut events: Vec<Value> = Vec::new();
+        loop {
+            let window = current["events"].as_array().expect("event window");
+            let total = current["scenario"]["event_window"]["total"]
+                .as_u64()
+                .expect("event total");
+            let fresh = usize::try_from(total - events_seen).expect("event count");
+            assert!(
+                fresh <= window.len(),
+                "{fresh} events in one step, but the window holds {}",
+                window.len()
+            );
+            // What the debts view reads: what the regime did to recover
+            // debts and try offences, and shipments lost.
+            events.extend(
+                window[window.len() - fresh..]
+                    .iter()
+                    .filter(|event| {
+                        matches!(
+                            event["kind"].as_str(),
+                            Some("regime_recovery" | "regime_offences" | "contract_shipment_lost")
+                        )
+                    })
+                    .cloned(),
+            );
+            events_seen = total;
+            let tick = current["tick"].as_u64().expect("tick");
+            if tick == target {
+                break;
+            }
+            step_to(&app, &mut current, tick + 1).await;
         }
         assert_eq!(
             current["scenario"]["map"], recorded_map,
@@ -341,6 +373,9 @@ async fn lab_replay_document() -> Value {
             // What the regime keeps beside the world at this tick: each
             // custody under way, who used up their escapes, what was lost.
             "regime_state": current["scenario"]["regime_state"],
+            // The events since the previous frame that tell of debts,
+            // courts and custody; an empty list is a known nothing.
+            "events": events,
             "assessment": assessment(&current["world"]),
             "evidence": { "ledger_ids": ledger_ids, "receipts": receipts },
         }));
@@ -412,6 +447,7 @@ async fn export_lab_replay() {
         assert!(frame["world"].is_object());
         assert!(frame["regime_state"]["custody"].is_object());
         assert!(frame["regime_state"]["escapers"].is_array());
+        assert!(frame["events"].is_array());
         assert!(frame["assessment"]["potential"].as_u64().is_some());
         assert!(frame["assessment"]["binding"].is_array());
         assert!(frame["evidence"]["ledger_ids"].is_array());

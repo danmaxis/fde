@@ -1617,6 +1617,11 @@ async fn a_court_losing_its_records_applies_over_http() {
     // And who used up their escapes and which places were destroyed.
     assert_eq!(state["escapers"], json!([]));
     assert_eq!(state["razed"], json!([]));
+    // And what each jail has been through, which guards are held hostage
+    // and who is out on parole.
+    for kept in ["jails", "captives", "paroles"] {
+        assert_eq!(state[kept], json!({}), "{kept}");
+    }
     client.post("command", "no-such-court", lose(9_999)).await;
     client.step(1).await;
     assert_eq!(client.events("command_rejected").len(), 1);

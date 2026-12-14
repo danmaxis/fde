@@ -68,6 +68,11 @@ export interface Frame {
    * Undefined in a file that saved none: unknown, not empty.
    */
   readonly regimeState?: unknown
+  /**
+   * The runtime events recorded since the previous frame, as the exporter
+   * wrote them. Undefined in a file that saved none: unknown, not empty.
+   */
+  readonly events?: readonly unknown[]
   readonly assessment: FrameAssessment
   readonly evidence: FrameEvidence
 }
@@ -251,6 +256,12 @@ function readFrame(
     return null
   }
 
+  const events = value.events
+  if (events !== undefined && events !== null && !Array.isArray(events)) {
+    errors.push(`${where}.events must be a list when present`)
+    return null
+  }
+
   if (!evidence || !assessment) return null
 
   return {
@@ -260,6 +271,7 @@ function readFrame(
     tick,
     world: value.world,
     ...(regimeState === undefined || regimeState === null ? {} : { regimeState }),
+    ...(Array.isArray(events) ? { events: events as readonly unknown[] } : {}),
     assessment,
     evidence,
   }

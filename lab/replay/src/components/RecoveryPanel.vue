@@ -10,7 +10,7 @@
 import { computed } from 'vue'
 
 import { formatQuantity } from '../model/quantity'
-import { readRecovery, type AtLargeView, type CustodyView, type DebtView, type HeldView, type LostShipmentView, type OffenceView, type Party } from '../model/recovery'
+import { readRecovery, type AtLargeView, type CaseActView, type CustodyView, type DebtView, type HeldView, type LostShipmentView, type OffenceView, type Party } from '../model/recovery'
 
 const props = withDefaults(defineProps<{
   /** Serialized World (replay frame or live snapshot); may be unreadable. */
@@ -35,12 +35,38 @@ const COURT_ACTS: Record<string, string> = {
   resisted: 'Resisted being taken', misconduct: 'Misconduct in custody', escaped: 'Escaped from custody',
   recaptured: 'Brought back to custody', walked_free: 'Walked free: nobody is left to hold them',
   escape_failed: 'Tried to escape and failed',
+  got_away: 'Resisted and got away', hurt_resisting: 'Hurt resisting being taken',
+  contraband: 'Got hold of a tool', contraband_found: 'A search found their tool',
+  tunnel_found: 'A search found their tunnel', tunnelled: 'Got out through a tunnel',
+  followed: 'Followed somebody else out', solitary: 'Put in solitary', riot: 'Riot in the jail',
+  work_refused: 'Refused to work inside', paroled: 'Released on parole', parole_denied: 'Parole denied',
+  parole_ended: 'Parole ended',
 }
+type CourtRow = Pick<CaseActView, 'act' | 'guard' | 'against' | 'why' | 'wage' | 'paid' | 'rest'>
 /** The recorded act in words; an act this view does not know is shown as recorded. */
-function courtAct(row: { act: string; guard: number | null }): string {
+function courtAct(row: CourtRow): string {
   const guard = row.guard === null ? 'a guard' : `guard Person ${row.guard}`
+  const Guard = guard.charAt(0).toUpperCase() + guard.slice(1)
   if (row.act === 'guard_injured') return `Injured ${guard} breaking out`
   if (row.act === 'guard_killed') return `Killed ${guard} breaking out`
+  if (row.act === 'guard_seized') return `Took ${guard} hostage breaking out`
+  if (row.act === 'hostage_freed') {
+    if (row.why === 'ransomed') return `Let ${guard} go for a ransom`
+    if (row.why === 'recaptured') return `${Guard} freed on their capture`
+    if (row.why === 'captor_dead') return `${Guard} freed: the captor is dead`
+    return `Let ${guard} go`
+  }
+  if (row.act === 'hostage_harmed') return `Hurt the hostage, ${guard}`
+  if (row.act === 'hostage_killed') return `Killed the hostage, ${guard}`
+  if (row.act === 'ransom_asked') return `A ransom was asked for ${guard}`
+  if (row.act === 'fight') return row.against === null ? 'Fought somebody inside' : `Fought Person ${row.against}`
+  if (row.act === 'worked') {
+    return row.wage === null ? 'Worked inside'
+      : `Worked inside: ${amount(row.wage)} earned, ${amount(row.paid ?? 0)} to the debt`
+  }
+  if (row.act === 'parole_revoked') {
+    return row.rest === null ? 'Parole revoked' : `Parole revoked: ${row.rest} ticks left to serve`
+  }
   return COURT_ACTS[row.act] ?? row.act
 }
 function kind(debt: DebtView): string {
@@ -89,6 +115,7 @@ function custodyLine(row: CustodyView): string {
     case 'indentured': return `Entered servitude on their own${employer}${until}`
     case 'served': return `Paid from their work: ${paid}`
     case 'discharged': return `Term served, written off: ${paid}`
+    case 'expired': return `Term served, still owed: ${paid}`
     case 'left': return `Paid the debt off and left: ${paid}`
     case 'fled': return 'Fled the servitude'
     case 'recaptured': return `Fled and brought back after ${row.away ?? '?'} ticks away${until}`

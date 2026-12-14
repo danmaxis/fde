@@ -111,7 +111,7 @@ export interface HeldView {
   readonly employer: number | null
 }
 
-export type CustodyWhat = 'abducted' | 'offered' | 'pressed' | 'sentenced' | 'indentured' | 'served' | 'discharged' | 'left' | 'fled' | 'recaptured' | 'freed'
+export type CustodyWhat = 'abducted' | 'offered' | 'pressed' | 'sentenced' | 'indentured' | 'served' | 'discharged' | 'expired' | 'left' | 'fled' | 'recaptured' | 'freed'
 /** One recorded act of a court in a case, as the event states it. */
 export interface CaseActView {
   readonly eventId: number | null
@@ -122,8 +122,17 @@ export interface CaseActView {
   /** The person tried. */
   readonly person: number
   readonly obligation: number | null
-  /** The guard attacked, where the act was an attack on one in a breakout. */
+  /** The guard attacked, taken along or let go, where the act names one. */
   readonly guard: number | null
+  /** Whoever a fight was with. */
+  readonly against: number | null
+  /** Why, where the act records it: how a hostage came free, what revoked a parole. */
+  readonly why: string | null
+  /** What work inside earned and how much of it went to the debt, in scaled units. */
+  readonly wage: number | null
+  readonly paid: number | null
+  /** The ticks left to serve when a parole was revoked. */
+  readonly rest: number | null
 }
 /** Somebody who fled a servitude or escaped custody and has not been brought back. */
 export interface AtLargeView {
@@ -213,7 +222,7 @@ function party(value: unknown): Party | null {
 }
 
 const CLOSED = new Set(['settled', 'written_off'])
-const CUSTODY: readonly CustodyWhat[] = ['abducted', 'indentured', 'offered', 'pressed', 'sentenced', 'served', 'discharged', 'left', 'fled', 'recaptured']
+const CUSTODY: readonly CustodyWhat[] = ['abducted', 'indentured', 'offered', 'pressed', 'sentenced', 'served', 'discharged', 'expired', 'left', 'fled', 'recaptured']
 
 /** `null` for no servitude; `undefined` when the record cannot be read. */
 function servitude(value: unknown): ServitudeView | null | undefined {
@@ -369,7 +378,8 @@ export function readRecovery(world: unknown, events: readonly unknown[] | null |
         const row = record(entry)
         const person = count(row?.debtor) ?? count(row?.offender)
         if (row === null || person === null || typeof row.case !== 'string' || typeof row.act !== 'string') { skipped += 1; continue }
-        cases.push({ eventId, tick: count(row.tick) ?? at, caseId: row.case, act: row.act, person, obligation: count(row.obligation), guard: count(row.guard) })
+        cases.push({ eventId, tick: count(row.tick) ?? at, caseId: row.case, act: row.act, person, obligation: count(row.obligation), guard: count(row.guard),
+          against: count(row.against), why: typeof row.why === 'string' ? row.why : null, wage: count(row.wage), paid: count(row.paid), rest: count(row.rest) })
       }
     }
     const names: readonly CustodyWhat[] = event.kind === 'regime_recovery' ? CUSTODY : event.kind === 'regime_offences' ? ['freed'] : []
@@ -384,7 +394,7 @@ export function readRecovery(world: unknown, events: readonly unknown[] | null |
           eventId, tick: count(row.tick) ?? at, what, obligation, person, hostage: other !== null,
           employer: count(row.employer), terms: typeof row.terms === 'string' ? row.terms : null,
           order: count(row.order), until: count(row.until),
-          amount: what === 'served' ? count(row.taken) : what === 'discharged' ? count(row.written_off) : what === 'left' ? count(row.paid) : null,
+          amount: what === 'served' ? count(row.taken) : what === 'discharged' ? count(row.written_off) : what === 'expired' ? count(row.owed) : what === 'left' ? count(row.paid) : null,
           offence: count(row.offence), away: what === 'recaptured' ? count(row.away) : null,
         })
       }

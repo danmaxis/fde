@@ -2,31 +2,50 @@
 /**
  * "Debts and recovery" for one recorded frame.
  *
- * The same read-only panel the live view shows, fed by the frame's World and
- * by what the regime saved beside it. A recorded file carries no event
- * window, so what is only told by events (court acts, lost shipments) is not
- * shown; a frame without saved regime state is unknown there, not empty.
+ * The same read-only panel the live view shows, fed by the frame's World, by
+ * what the regime saved beside it and by the runtime events the file saved
+ * for each frame up to this one. A frame without saved events or without
+ * saved regime state is unknown there, not empty.
  */
+import { computed } from 'vue'
+
 import type { Frame } from '../model/replay'
 import RecoveryPanel from './RecoveryPanel.vue'
 
-defineProps<{
+const props = defineProps<{
   frame: Frame
+  /** Every frame of the file, in order; the frame alone where not given. */
+  frames?: readonly Frame[]
   quantityScale: number
 }>()
+
+/** The frames up to the one shown: what was recorded so far. */
+const past = computed(() => {
+  const all = props.frames ?? [props.frame]
+  const at = all.indexOf(props.frame)
+  return at < 0 ? [props.frame] : all.slice(0, at + 1)
+})
+const events = computed(() => past.value.flatMap((frame) => frame.events ?? []))
+const own = computed(() => props.frame.events !== undefined)
+const gaps = computed(() => own.value && past.value.some((frame) => frame.events === undefined))
 </script>
 
 <template>
   <div class="replay-debts">
     <p class="panel-lead">
-      Debts, custody and acts recorded in this World snapshot. The scripted export carries
-      no runtime event window, so what only events tell (court acts, lost shipments) is not shown here.
+      Debts, custody and acts recorded in this World snapshot<template v-if="own">, with the runtime events the file
+        saved up to this frame.</template><template v-else>. This file saved no runtime event window for this frame,
+        so what only events tell (court acts, lost shipments) is not shown here.</template>
+    </p>
+    <p v-if="gaps" class="panel-lead">
+      An earlier frame saved no events: what happened before it is not known here.
     </p>
     <p v-if="frame.regimeState === undefined" class="panel-lead">
       This file saved no regime state for this frame: who escaped from custody is not known here.
     </p>
     <RecoveryPanel
       :world="frame.world"
+      :events="events"
       :quantity-scale="quantityScale"
       :regime-state="frame.regimeState"
     />

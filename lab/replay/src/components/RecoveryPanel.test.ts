@@ -98,6 +98,30 @@ describe('RecoveryPanel', () => {
     expect(empty).not.toContain('This snapshot does not record debts')
   })
 
+  it('words what happens inside a jail', async () => {
+    const row = (act: string, more: Record<string, unknown> = {}) => ({ obligation: 5, debtor: 7, case: 'debt:5', act, tick: 30, ...more })
+    const html = await render({
+      world: { tick: 50, obligation_journal: { offences: [], obligations: [] } },
+      events: [{ id: 3, tick: 30, kind: 'regime_recovery', inputs: { prosecuted: [
+        row('got_away'), row('hurt_resisting'), row('contraband'), row('contraband_found'), row('tunnel_found'),
+        row('tunnelled'), row('followed'), row('solitary'), row('riot'), row('worked', { wage: 400, paid: 200 }),
+        row('work_refused'), row('paroled'), row('parole_denied'), row('parole_revoked', { rest: 9, why: 'new_case' }),
+        row('parole_ended'), row('fight', { against: 9 }), row('guard_seized', { guard: 3 }),
+        row('hostage_freed', { guard: 3, why: 'ransomed' }), row('hostage_freed', { guard: 4, why: 'let_go' }),
+        row('hostage_freed', { guard: 5, why: 'recaptured' }), row('hostage_freed', { guard: 6, why: 'captor_dead' }),
+        row('hostage_harmed', { guard: 3 }), row('hostage_killed', { guard: 3 }), row('ransom_asked', { guard: 3 }),
+      ] } }],
+    })
+    for (const text of [
+      'Resisted and got away', 'Hurt resisting being taken', 'Got hold of a tool', 'A search found their tool',
+      'A search found their tunnel', 'Got out through a tunnel', 'Followed somebody else out', 'Put in solitary',
+      'Riot in the jail', 'Worked inside: 0.400 earned, 0.200 to the debt', 'Refused to work inside',
+      'Released on parole', 'Parole denied', 'Parole revoked: 9 ticks left to serve', 'Parole ended',
+      'Fought Person 9', 'Took guard Person 3 hostage breaking out', 'Let guard Person 3 go for a ransom',
+      'Let guard Person 4 go', 'Guard Person 5 freed on their capture', 'Guard Person 6 freed: the captor is dead',
+      'Hurt the hostage, guard Person 3', 'Killed the hostage, guard Person 3', 'A ransom was asked for guard Person 3',
+    ]) expect(html).toContain(text)
+  })
   it('reports rows it could not read', async () => {
     const html = await render({ world: { tick: 3, obligation_journal: { obligations: [{ id: 'x' }], offences: [] } }, events: [] })
     expect(html).toContain('1 row could not be read')

@@ -335,7 +335,7 @@ onBeforeUnmount(() => {
             :selected-account-id="selectedAccountId"
             @select-account="selectedAccountId = $event"
           />
-          <ReplayDebts :frame="selection.frame" :quantity-scale="document.quantityScale" />
+          <ReplayDebts :frame="selection.frame" :frames="document.frames" :quantity-scale="document.quantityScale" />
         </section>
 
         <section

@@ -96,6 +96,18 @@ describe('parseReplayDocument — accepted export shape', () => {
     expect(expectOk(raw).frames[2]!.regimeState).toBeUndefined()
   })
 
+  it('carries the runtime events a frame saved', () => {
+    const raw = clone(createFixture()) as { frames: Record<string, unknown>[] }
+    const events = [{ id: 4, tick: 8, kind: 'regime_recovery', inputs: { prosecuted: [] } }]
+    raw.frames[1]!.events = events
+    const document = expectOk(raw)
+    expect(document.frames[1]!.events).toEqual(events)
+    // A frame that saved none: unknown, not an empty window.
+    expect(document.frames[0]!.events).toBeUndefined()
+    raw.frames[2]!.events = null
+    expect(expectOk(raw).frames[2]!.events).toBeUndefined()
+  })
+
   it('accepts an explicit null map as no recorded map', () => {
     const raw = clone(createFixture()) as Record<string, unknown>
     raw.map = null
@@ -174,6 +186,12 @@ describe('parseReplayDocument — rejected documents', () => {
     expect(expectErrors(raw).join(' ')).toContain('regime_state')
     raw.frames[1]!.regime_state = 'held'
     expect(expectErrors(raw).join(' ')).toContain('regime_state')
+  })
+
+  it('rejects saved events that are not a list', () => {
+    const raw = clone(createFixture()) as { frames: Record<string, unknown>[] }
+    raw.frames[1]!.events = { id: 4 }
+    expect(expectErrors(raw).join(' ')).toContain('events')
   })
 
   it('rejects a frame without a world snapshot', () => {

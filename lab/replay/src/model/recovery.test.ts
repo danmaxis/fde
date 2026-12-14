@@ -172,6 +172,12 @@ describe('readRecovery', () => {
       [28, 'sentenced', 3, 10, true], [28, 'sentenced', 4, 11, false],
       [28, 'served', 1, 6, true], [28, 'discharged', 4, 11, false], [28, 'left', 7, 9, false], [28, 'freed', 1, 6, true],
     ])
+    // A term served with the debt still owed.
+    const kept = readRecovery({ tick: 30, obligation_journal: { obligations: [], offences: [] } }, [
+      { id: 8, tick: 28, kind: 'regime_recovery', inputs: {
+        expired: [{ obligation: 4, debtor: 11, forced: true, owed: 700, tick: 28 }] } },
+    ])
+    expect(kept.custody.map((row) => [row.what, row.obligation, row.person, row.amount])).toEqual([['expired', 4, 11, 700]])
     expect(view.custody[2]).toMatchObject({ eventId: 6, terms: 'harsh', employer: 3 })
     expect(view.custody[4]).toMatchObject({ order: 2, until: 52 })
     expect(view.custody[6]).toMatchObject({ amount: 400 })

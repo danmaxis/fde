@@ -18,8 +18,10 @@ const world = {
   },
 }
 
-async function render(frame: Record<string, unknown>): Promise<string> {
-  return renderToString(createSSRApp({ render: () => h(ReplayDebts, { frame: frame as never, quantityScale: 1_000 }) }))
+async function render(frame: Record<string, unknown>, frames?: Record<string, unknown>[]): Promise<string> {
+  return renderToString(createSSRApp({ render: () => h(ReplayDebts, {
+    frame: frame as never, quantityScale: 1_000, ...(frames === undefined ? {} : { frames: frames as never }),
+  }) }))
 }
 
 describe('ReplayDebts', () => {
@@ -31,6 +33,26 @@ describe('ReplayDebts', () => {
       'no runtime event window',
     ]) expect(html).toContain(text)
     expect(html).not.toContain('saved no regime state')
+  })
+
+  it('shows the court acts of the events saved up to the frame', async () => {
+    const act = (id: number, tick: number, what: string) => ({ id, tick, kind: 'regime_recovery', inputs: {
+      prosecuted: [{ obligation: 1, debtor: 7, case: 'debt:5', act: what, tick }] } })
+    const frames = [
+      { tick: 20, world, events: [act(1, 20, 'detained')] },
+      { tick: 40, world, events: [act(2, 28, 'solitary')] },
+      { tick: 60, world, events: [act(3, 44, 'paroled')] },
+    ]
+    const html = await render(frames[1]!, frames)
+    for (const text of ['Court cases, as recorded', 'Taken into custody', 'Put in solitary']) expect(html).toContain(text)
+    // What a later frame saved is not yet known at this one.
+    expect(html).not.toContain('Released on parole')
+    expect(html).not.toContain('no runtime event window')
+    // One earlier frame without saved events: the story so far is not whole.
+    const broken = [{ tick: 20, world }, frames[1]!]
+    const partial = await render(frames[1]!, broken)
+    expect(partial).toContain('Put in solitary')
+    expect(partial).toContain('An earlier frame saved no events')
   })
 
   it('says so where the file saved no regime state', async () => {
