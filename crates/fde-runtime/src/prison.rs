@@ -531,6 +531,27 @@ pub struct Second {
 pub struct Recruit {
     pub below: u8,
     pub accepts: LeaderGate,
+    /// What follows a report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported: Option<Reported>,
+}
+
+/// What follows somebody reporting a rival's approach: those who work
+/// beside them think `trusted` more of their loyalty; their organization
+/// holds `hostility` more against the rival's; one of theirs held with
+/// whoever approached beats them (`beaten`); and the jail puts whoever
+/// approached in solitary for so many ticks, where there is room.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reported {
+    #[serde(default)]
+    pub trusted: u8,
+    #[serde(default)]
+    pub hostility: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beaten: Option<Hurt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solitary: Option<u64>,
 }
 
 /// Somebody held who belongs nowhere joins the organization with most
@@ -757,7 +778,23 @@ impl Inside {
                             && rule.loyalty <= 100
                             && rule
                                 .recruit
-                                .is_none_or(|rule| rule.below <= 100 && rule.accepts.is_valid())
+                                .is_none_or(|rule| {
+                                    rule.below <= 100
+                                        && rule.accepts.is_valid()
+                                        && rule.reported.is_none_or(|rule| {
+                                            rule.trusted <= 100
+                                                && rule.hostility <= 100
+                                                && rule.beaten.is_none_or(|hurt| hurt.is_valid())
+                                                && rule
+                                                    .solitary
+                                                    .is_none_or(|ticks| (1..=MAX_TICKS).contains(&ticks))
+                                                // It declares something.
+                                                && (rule.trusted > 0
+                                                    || rule.hostility > 0
+                                                    || rule.beaten.is_some()
+                                                    || rule.solitary.is_some())
+                                        })
+                                })
                     })
             })
     }

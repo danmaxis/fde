@@ -70,11 +70,12 @@ pub use prison::{
     Captive, Captives, Contraband, Expulsion, Expulsions, GangForm, GangJoin, Gangs, Good, Grudges,
     GuardHostage, Harder, HostageOwn, Hurt, Inside, Insiders, Jail, Jails, Leaves, Opening,
     OwnEscape, OwnFight, Parole, ParoleRecord, Paroles, Places, PrisonWork, Ransom, Recruit,
-    Repair, ResistDraw, RiotDamage, Routine, Second, Security, SecurityClass, Smuggling, Solitary,
-    Tunnel, Turned, Unrest, Workshop,
+    Repair, Reported, ResistDraw, RiotDamage, Routine, Second, Security, SecurityClass, Smuggling,
+    Solitary, Tunnel, Turned, Unrest, Workshop,
 };
 pub use regime::allegiance::{
-    Allegiance, Beating, Divided, Mark, Marked, Marks, Operative, Plant, Price, Punish, Silence,
+    Allegiance, Beating, Cooling, Divided, Feud, Feuds, Heat, Mark, Marked, Marks, Operative,
+    Plant, Price, Punish, Silence,
 };
 pub use regime::{
     CollectorStance, CollectorState, Conduct, CustodyRecord, Discipline, Disregard, Employer,
@@ -849,6 +850,9 @@ struct Canonical {
     /// Who an organization has a score with: a price owed or a mark.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     death_marks: regime::allegiance::Marks,
+    /// What organizations hold against each other that may cool.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    feuds: regime::allegiance::Feuds,
     /// Who was expelled for another allegiance and awaits trial.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     expelled: prison::Expulsions,
@@ -1013,6 +1017,7 @@ impl Runtime {
                 jails: prison::Jails::new(),
                 captives: prison::Captives::new(),
                 death_marks: regime::allegiance::Marks::new(),
+                feuds: regime::allegiance::Feuds::new(),
                 expelled: prison::Expulsions::new(),
                 paroles: prison::Paroles::new(),
                 razed: BTreeSet::new(),
@@ -1064,6 +1069,10 @@ impl Runtime {
     /// Who an organization has a score with: a price owed or a mark.
     pub fn death_marks(&self) -> &regime::allegiance::Marks {
         &self.canonical.death_marks
+    }
+    /// What organizations hold against each other that may cool.
+    pub fn feuds(&self) -> &regime::allegiance::Feuds {
+        &self.canonical.feuds
     }
 
     /// Who was expelled for another allegiance and awaits trial.
@@ -3751,6 +3760,9 @@ fn hash(
     }
     if !canonical.escapers.is_empty() {
         field!("escapers", &canonical.escapers);
+    }
+    if !canonical.feuds.is_empty() {
+        field!("feuds", &canonical.feuds);
     }
     // Events come from the value-ordered JSON cache. Only events appended since
     // the cache was filled are rendered here.

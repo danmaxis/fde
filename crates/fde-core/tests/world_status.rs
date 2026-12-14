@@ -800,3 +800,54 @@ fn what_others_think_of_somebody_s_loyalty_can_be_forgotten() {
     assert!(world.forget_seen_loyalty(PersonId(99)).is_err());
     world.validate().unwrap();
 }
+
+/// What one organization holds against another moves, within 0 to 100,
+/// one way at a time; nothing kept where it is nothing.
+#[test]
+fn hostility_between_organizations_moves_one_way_within_bounds() {
+    use fde_core::world::FoundInput;
+    let mut raw = serde_json::to_value(fixture(false)).unwrap();
+    for id in ["2", "3"] {
+        raw["people"][id]["relations"]["membership"] = serde_json::Value::Null;
+    }
+    raw["institutions"]["organizations"]["1"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|row| row["person"] == 1);
+    let mut world: World = serde_json::from_value(raw).expect("two people who belong nowhere");
+    let ring = world
+        .found_organization(FoundInput {
+            input_id: "found:ring".into(),
+            observed_at: world.tick(),
+            source: "host".into(),
+            proof: "rule".into(),
+            name: "Ring".into(),
+            founders: vec![PersonId(2), PersonId(3)],
+            rivals: vec![],
+        })
+        .unwrap()
+        .organization;
+    let firm = OrganizationId(1);
+    let held = |world: &World, from: OrganizationId, toward: OrganizationId| {
+        world.institutions().organizations[&from]
+            .relations
+            .iter()
+            .find(|relation| relation.target == toward)
+            .map(|relation| relation.hostility)
+    };
+    assert_eq!(world.shift_hostility(ring, firm, 30).unwrap(), 30);
+    assert_eq!(held(&world, ring, firm), Some(30));
+    // One way: the firm holds nothing against the ring for it.
+    assert_eq!(held(&world, firm, ring).unwrap_or(0), 0);
+    assert_eq!(world.shift_hostility(ring, firm, 90).unwrap(), 100);
+    assert_eq!(world.shift_hostility(ring, firm, -40).unwrap(), 60);
+    world.validate().unwrap();
+    // Back to nothing: no relation is kept for it.
+    assert_eq!(world.shift_hostility(ring, firm, -100).unwrap(), 0);
+    assert_eq!(held(&world, ring, firm), None);
+    world.validate().unwrap();
+    // Not against itself, nor an organization unknown.
+    assert!(world.shift_hostility(ring, ring, 10).is_err());
+    assert!(world.shift_hostility(ring, OrganizationId(99), 10).is_err());
+    assert!(world.shift_hostility(OrganizationId(99), ring, 10).is_err());
+}

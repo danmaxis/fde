@@ -8861,6 +8861,7 @@ fn a_hostage_gets_away_fights_back_resents_leaves_or_is_turned() {
         punish: None,
         divided: None,
         plant: None,
+        feud: None,
     };
     let exposed = allied(searched(helping), Some(strict.clone()), 140);
     turned(&exposed);
@@ -9962,6 +9963,70 @@ fn an_exposed_agent_is_punished_and_their_other_organization_answers() {
     assert!(dead(&quiet, agent));
     assert_eq!(attacked(&quiet, agent, true), vec![3]);
 
+    // Retaliation and silencing set the two against each other, both
+    // ways, and it cools when nothing new happens.
+    use fde_runtime::{Cooling, Feud};
+    let against = |runtime: &Runtime, from: OrganizationId, toward: OrganizationId| {
+        runtime.world().institutions().organizations[&from]
+            .relations
+            .iter()
+            .find(|relation| relation.target == toward)
+            .map_or(0, |relation| relation.hostility)
+    };
+    let feuding = |cools: Option<Cooling>, punish, terms| Allegiance {
+        feud: Some(Feud {
+            retaliation: 20,
+            cools,
+        }),
+        ..table(punish, terms)
+    };
+    let retaliating = || vec![(ring, Operative::Retaliate { hurt })];
+    assert!(answered.feuds().is_empty());
+    let hot = run(&f, feuding(None, Some(beating), retaliating()));
+    assert_eq!(said(&hot, "retaliated").len(), 1);
+    for (from, toward) in [(firm, ring), (ring, firm)] {
+        assert_eq!(
+            against(&hot, from, toward),
+            against(&answered, from, toward) + 20
+        );
+        assert_eq!(hot.feuds()[&from][&toward].raised, 20);
+    }
+    let cooling = Cooling { every: 4, by: 5 };
+    let cooled = run(&f, feuding(Some(cooling), Some(beating), retaliating()));
+    for (from, toward) in [(firm, ring), (ring, firm)] {
+        assert_eq!(
+            against(&cooled, from, toward),
+            against(&answered, from, toward)
+        );
+    }
+    assert!(cooled.feuds().is_empty());
+    assert_eq!(said(&cooled, "cooled").len(), 8);
+    let hushed = run(
+        &f,
+        feuding(None, None, vec![(ring, Operative::Silence { chance: 100 })]),
+    );
+    assert_eq!(
+        against(&hushed, firm, ring),
+        against(&quiet, firm, ring) + 20
+    );
+    assert_eq!(
+        against(&hushed, ring, firm),
+        against(&quiet, ring, firm) + 20
+    );
+    for wrong in [
+        feuding(Some(Cooling { every: 0, by: 5 }), None, vec![]),
+        feuding(Some(Cooling { every: 4, by: 0 }), None, vec![]),
+        Allegiance {
+            feud: Some(Feud {
+                retaliation: 101,
+                cools: None,
+            }),
+            ..table(None, vec![])
+        },
+    ] {
+        assert!(run_table(&f, vec![], vec![], (vec![], Some(wrong)), 0).is_err());
+    }
+
     // Marked for death by the firm: its members kill them.
     let marking = Punish {
         marked: Some(Marked {
@@ -10382,6 +10447,7 @@ fn a_member_held_inside_joins_another_organization_besides() {
         recruit: Some(Recruit {
             below: 100,
             accepts,
+            reported: None,
         }),
         ..quiet
     };
@@ -10417,6 +10483,7 @@ fn a_member_held_inside_joins_another_organization_besides() {
         recruit: Some(Recruit {
             below: 50,
             accepts: EVERYBODY,
+            reported: None,
         }),
         ..quiet
     });
@@ -10558,4 +10625,177 @@ fn a_leader_sends_a_loyal_member_into_a_hostile_organization() {
         ..Allegiance::default()
     };
     assert!(run_table(&f, vec![], vec![], (vec![], Some(wrong)), 0).is_err());
+}
+
+/// Somebody who reports a rival's approach is trusted more by those beside
+/// them, their organization holds it against the rival's, and whoever
+/// approached is beaten by one of theirs and put in solitary.
+#[test]
+fn a_reported_approach_has_consequences() {
+    use fde_runtime::{Recruit, Reported, Second};
+    use inside::*;
+    use yard::*;
+    let f = fixture();
+    let plain = run_for(&f, QUIET, 24, 60);
+    let held = debtors(&acts(&plain, "detained"));
+    let others: Vec<u64> = held.iter().copied().filter(|id| *id != 3).collect();
+    let (ally, rivals) = (others[0], &others[1..3]);
+    let (firm, ring) = (OrganizationId(1), OrganizationId(2));
+    let mut f = enlisting(
+        &enlisting(&f, &[ally], ring.0, firm.0),
+        rivals,
+        firm.0,
+        ring.0,
+    );
+    // Each of the two thinks less of the other than their word.
+    for (who, of) in [(rivals[0], rivals[1]), (rivals[1], rivals[0])] {
+        f.scenario
+            .world
+            .shift_seen_loyalty(PersonId(who), PersonId(of), -30)
+            .unwrap();
+    }
+    let hurt = Hurt {
+        severity: 20,
+        heal_ticks: 4,
+    };
+    let conduct = |reported: Option<Reported>| Conduct {
+        inside: Some(Inside {
+            gangs: Some(Gangs {
+                chance_per_member: 0,
+                max_bonus: 0,
+                fight_every: None,
+                fight: None,
+                added_ticks: 0,
+                joins: None,
+                forms: None,
+                second: Some(Second {
+                    who: NOBODY,
+                    at_least: 1,
+                    secret: None,
+                    open_chance: 100,
+                    open_cost: 0,
+                    loyalty: 60,
+                    recruit: Some(Recruit {
+                        below: 100,
+                        accepts: NOBODY,
+                        reported,
+                    }),
+                }),
+            }),
+            ..Inside::default()
+        }),
+        ..QUIET
+    };
+    let held_against = |runtime: &Runtime, from: OrganizationId, toward: OrganizationId| {
+        runtime.world().institutions().organizations[&from]
+            .relations
+            .iter()
+            .find(|relation| relation.target == toward)
+            .map_or(0, |relation| relation.hostility)
+    };
+    let against = |runtime: &Runtime| held_against(runtime, firm, ring);
+    let seen = |runtime: &Runtime, who: u64, of: u64| {
+        runtime.world().seen_loyalty(PersonId(who), PersonId(of))
+    };
+    // Nothing declared for it: reported, and nothing follows.
+    let bare = run_for(&f, conduct(None), 24, 100);
+    let reports = acts(&bare, "approach_reported");
+    assert!(!reports.is_empty());
+    assert_eq!(against(&bare), 80);
+    assert!(acts(&bare, "recruiter_beaten").is_empty());
+    assert!(acts(&bare, "recruiter_isolated").is_empty());
+    assert!(bare.feuds().is_empty());
+    assert_eq!(seen(&bare, rivals[1], rivals[0]), 70);
+
+    let full = run_for(
+        &f,
+        conduct(Some(Reported {
+            trusted: 10,
+            hostility: 5,
+            beaten: Some(hurt),
+            solitary: Some(8),
+        })),
+        24,
+        100,
+    );
+    let reports = acts(&full, "approach_reported");
+    assert!(!reports.is_empty());
+    // Trusted more by the other, once for each report of theirs.
+    for (who, of) in [(rivals[0], rivals[1]), (rivals[1], rivals[0])] {
+        let told = reports.iter().filter(|entry| entry["debtor"] == of).count() as u8;
+        assert!(told <= 1);
+        assert_eq!(seen(&full, who, of), 70 + 10 * told, "{who} of {of}");
+    }
+    // Held against the ring by the firm for each report of one of the
+    // firm's, and kept as something that may cool; the ring's own reports
+    // of the firm's approaches count the other way.
+    let of_firm = reports
+        .iter()
+        .filter(|entry| rivals.contains(&entry["debtor"].as_u64().unwrap()))
+        .count() as i32;
+    assert!(of_firm > 0);
+    let of_ring = reports.len() as i32 - of_firm;
+    assert_eq!(against(&full), 80 + 5 * of_firm);
+    assert_eq!(i32::from(full.feuds()[&firm][&ring].raised), 5 * of_firm);
+    assert_eq!(
+        held_against(&full, ring, firm),
+        held_against(&bare, ring, firm) + 5 * of_ring
+    );
+    // Whoever approached is beaten by one of the firm's and isolated.
+    let beaten = acts(&full, "recruiter_beaten");
+    let isolated = acts(&full, "recruiter_isolated");
+    assert_eq!(beaten.len(), reports.len(), "{beaten:?}");
+    assert_eq!(isolated.len(), reports.len(), "{isolated:?}");
+    for (report, row) in reports.iter().zip(&beaten) {
+        let (by, victim) = (
+            row["by"].as_u64().unwrap(),
+            row["against"].as_u64().unwrap(),
+        );
+        assert_eq!(report["by"], victim);
+        // By one of the reporter's own organization.
+        let reporter = report["debtor"].as_u64().unwrap();
+        assert_eq!(rivals.contains(&by), rivals.contains(&reporter), "{by}");
+        assert_ne!(by, victim);
+        assert!(full.world().assaults().iter().any(|receipt| {
+            receipt.input.attacker == PersonId(by) && receipt.input.victim == PersonId(victim)
+        }));
+    }
+    for (report, row) in reports.iter().zip(&isolated) {
+        assert_eq!(report["by"], row["against"]);
+        // For the ticks declared. The record of a custody is kept only
+        // while its case is open, so where it still is, it says so too.
+        assert_eq!(
+            row["until"].as_u64().unwrap(),
+            row["tick"].as_u64().unwrap() + 8
+        );
+        let recruiter = PersonId(row["against"].as_u64().unwrap());
+        for (case, record) in full.custody() {
+            if full.world().justice().cases[case].subject == recruiter {
+                assert!(record.solitary > 0);
+            }
+        }
+    }
+    // Bounded.
+    for wrong in [
+        Reported {
+            trusted: 101,
+            hostility: 0,
+            beaten: None,
+            solitary: None,
+        },
+        Reported {
+            trusted: 0,
+            hostility: 101,
+            beaten: None,
+            solitary: None,
+        },
+        Reported {
+            trusted: 0,
+            hostility: 0,
+            beaten: None,
+            solitary: None,
+        },
+    ] {
+        refused(&f, conduct(Some(wrong)));
+    }
 }

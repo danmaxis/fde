@@ -8383,7 +8383,97 @@ fn pursue(
                                 }
                             } else {
                                 row["act"] = json!("approach_reported");
-                                harmed.push(row);
+                                harmed.push(row.clone());
+                                if let Some(after) = recruit.reported {
+                                    for fellow in allegiance::fellows(&c.world, own, person) {
+                                        let _ = c.world.shift_seen_loyalty(
+                                            fellow,
+                                            person,
+                                            i16::from(after.trusted),
+                                        );
+                                    }
+                                    allegiance::inflame(c, tick, (own, theirs), after.hostility);
+                                    row["against"] = json!(by);
+                                    // One of theirs who meets whoever
+                                    // approached beats them.
+                                    let beater = crowd_held(&c.world, jailer)
+                                        .into_iter()
+                                        .filter(|other| {
+                                            *other != by
+                                                && (*other == person
+                                                    || (!in_solitary(c, *other, tick)
+                                                        && meets(
+                                                            c,
+                                                            inside.places,
+                                                            tick,
+                                                            block_of(c, by),
+                                                            *other,
+                                                        )))
+                                                && c.world.people().get(other).is_some_and(
+                                                    |other| other.relations.membership == Some(own),
+                                                )
+                                        })
+                                        .min();
+                                    if let Some((hurt, beater)) = after.beaten.zip(beater) {
+                                        let struck =
+                                            c.world.assault(fde_core::world::AssaultInput {
+                                                input_id: format!(
+                                                    "regime:recruiter:{case_id}:{}:{}",
+                                                    by.0,
+                                                    tick.get()
+                                                ),
+                                                observed_at: tick,
+                                                source: SOURCE.into(),
+                                                proof: REGIME_RULE.into(),
+                                                attacker: beater,
+                                                victim: by,
+                                                harm: fde_core::world::AssaultHarm::Injure {
+                                                    severity: u16::from(hurt.severity),
+                                                    heal_ticks: hurt.heal_ticks,
+                                                },
+                                            });
+                                        match struck {
+                                            Ok(_) => {
+                                                let mut beaten = row.clone();
+                                                beaten["act"] = json!("recruiter_beaten");
+                                                beaten["by"] = json!(beater);
+                                                harmed.push(beaten);
+                                            }
+                                            Err(error) if is_fatal_scheduled(&error) => {
+                                                return Err(RuntimeError::World(error));
+                                            }
+                                            Err(_) => {}
+                                        }
+                                    }
+                                    // The jail isolates them, where there is room.
+                                    let room = inside.places.is_none_or(|places| {
+                                        in_solitary_count(c, jailer, tick) < places.solitary_places
+                                    });
+                                    let theirs_case = c
+                                        .custody
+                                        .keys()
+                                        .find(|case| {
+                                            c.world
+                                                .justice()
+                                                .cases
+                                                .get(*case)
+                                                .is_some_and(|case| case.subject == by)
+                                        })
+                                        .cloned();
+                                    if let Some((ticks, case)) = after.solitary.zip(theirs_case)
+                                        && room
+                                        && let Some(record) = c.custody.get_mut(&case)
+                                    {
+                                        record.solitary_until =
+                                            Some(Tick::new(tick.get().saturating_add(ticks)));
+                                        record.solitary += 1;
+                                        let mut isolated = row.clone();
+                                        isolated["act"] = json!("recruiter_isolated");
+                                        isolated["until"] = json!(tick.get().saturating_add(ticks));
+                                        isolated.as_object_mut().map(|row| row.remove("by"));
+                                        harmed.push(isolated);
+                                    }
+                                }
                             }
                         } else if let Some((organization, _)) = biggest
                             && within(c, &rule.who)

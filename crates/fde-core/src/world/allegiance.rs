@@ -232,6 +232,59 @@ impl World {
         Ok(next)
     }
 
+    /// Move what `from` holds against `toward` by so much, kept within 0
+    /// to 100; one way only. No relation is kept where all of it is
+    /// nothing. What moves it, and by how much, is the host's to say. What
+    /// it is afterwards.
+    pub fn shift_hostility(
+        &mut self,
+        from: OrganizationId,
+        toward: OrganizationId,
+        by: i16,
+    ) -> Result<i32, WorldError> {
+        ensure(
+            from != toward && self.institutions.organizations.contains_key(&toward),
+            WorldError::InvalidReference,
+        )?;
+        let organization = self
+            .institutions
+            .organizations
+            .get_mut(&from)
+            .ok_or(WorldError::InvalidReference)?;
+        let at = organization
+            .relations
+            .binary_search_by_key(&toward, |relation| relation.target);
+        let now = at.map_or(0, |index| organization.relations[index].hostility);
+        let next = now.saturating_add(i32::from(by)).clamp(0, 100);
+        match at {
+            Ok(index) => {
+                let relation = &mut organization.relations[index];
+                relation.hostility = next;
+                if [
+                    relation.trust,
+                    relation.hostility,
+                    relation.dependence,
+                    relation.legal_cooperation,
+                ] == [0; 4]
+                {
+                    organization.relations.remove(index);
+                }
+            }
+            Err(index) if next > 0 => organization.relations.insert(
+                index,
+                crate::institutions::Relation {
+                    target: toward,
+                    trust: 0,
+                    hostility: next,
+                    dependence: 0,
+                    legal_cooperation: 0,
+                },
+            ),
+            Err(_) => {}
+        }
+        Ok(next)
+    }
+
     /// Everybody's view of `subject` is forgotten: they are taken at their
     /// word again. How many views there were.
     pub fn forget_seen_loyalty(&mut self, subject: PersonId) -> Result<usize, WorldError> {

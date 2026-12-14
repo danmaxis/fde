@@ -64,6 +64,116 @@ pub struct Allegiance {
     /// A leader sends one of their own into a hostile organization.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plant: Option<Plant>,
+    /// What an answer to an exposure does between the two organizations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feud: Option<Feud>,
+}
+
+/// Where one organization retaliates for an agent of its own found out, or
+/// silences them, each of the two holds `retaliation` more against the
+/// other. Hostility raised by this or by a reported approach cools as
+/// `cools` says.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Feud {
+    #[serde(default)]
+    pub retaliation: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cools: Option<Cooling>,
+}
+
+/// After `every` ticks with nothing new between two organizations, what
+/// was raised falls by `by`, and again each `every` ticks until nothing of
+/// it is left. What they held against each other before is untouched.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cooling {
+    pub every: u64,
+    pub by: u8,
+}
+
+/// What `from` holds against `toward` that was raised by a feud and may
+/// cool: how much of it is left and when it last moved.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Heat {
+    pub raised: u8,
+    pub last: Tick,
+}
+
+/// By who holds it, then against whom.
+pub type Feuds = BTreeMap<OrganizationId, BTreeMap<OrganizationId, Heat>>;
+
+/// `from` holds `by` more against `toward`; what was in fact added is kept
+/// as something that may cool.
+pub(super) fn inflame(
+    c: &mut Canonical,
+    tick: Tick,
+    (from, toward): (OrganizationId, OrganizationId),
+    by: u8,
+) {
+    if by == 0 {
+        return;
+    }
+    let before = c.world.shift_hostility(from, toward, 0).unwrap_or_default();
+    let Ok(after) = c.world.shift_hostility(from, toward, i16::from(by)) else {
+        return;
+    };
+    let gained = u8::try_from(after - before).unwrap_or(0);
+    let heat = c
+        .feuds
+        .entry(from)
+        .or_default()
+        .entry(toward)
+        .or_insert(Heat {
+            raised: 0,
+            last: tick,
+        });
+    heat.raised = heat.raised.saturating_add(gained);
+    heat.last = tick;
+    if heat.raised == 0 {
+        c.feuds.get_mut(&from).map(|row| row.remove(&toward));
+        c.feuds.retain(|_, row| !row.is_empty());
+    }
+}
+
+/// What was raised cools where nothing new happened.
+fn cool(c: &mut Canonical, tick: Tick, rule: Cooling, acts: &mut Vec<Value>) {
+    let due: Vec<(OrganizationId, OrganizationId, Heat)> = c
+        .feuds
+        .iter()
+        .flat_map(|(from, row)| row.iter().map(|(toward, heat)| (*from, *toward, *heat)))
+        .filter(|(_, _, heat)| tick.get().saturating_sub(heat.last.get()) >= rule.every)
+        .collect();
+    for (from, toward, heat) in due {
+        let by = heat.raised.min(rule.by);
+        // An organization that is no more holds nothing.
+        let moved = c
+            .world
+            .shift_hostility(from, toward, -i16::from(by))
+            .is_ok();
+        let left = if moved { heat.raised - by } else { 0 };
+        if let Some(row) = c.feuds.get_mut(&from) {
+            if left == 0 {
+                row.remove(&toward);
+            } else {
+                row.insert(
+                    toward,
+                    Heat {
+                        raised: left,
+                        last: tick,
+                    },
+                );
+            }
+        }
+        if moved {
+            acts.push(json!({
+                "act": "cooled", "tick": tick, "organization": from,
+                "against": toward, "by": by,
+            }));
+        }
+    }
+    c.feuds.retain(|_, row| !row.is_empty());
 }
 
 /// Where the leader of an organization is within `who`, and it has nobody
@@ -208,6 +318,13 @@ impl Allegiance {
                         Operative::Retaliate { hurt } => hurt.is_valid(),
                         Operative::Silence { chance } => *chance <= 100,
                     }
+            })
+            && self.feud.is_none_or(|rule| {
+                rule.retaliation <= 100
+                    && rule
+                        .cools
+                        .is_none_or(|rule| rule.every >= 1 && (1..=100).contains(&rule.by))
+                    && (rule.retaliation > 0 || rule.cools.is_some())
             })
             && self.plant.is_none_or(|rule| {
                 rule.who.is_valid() && rule.loyal_at_least <= 100 && rule.cover <= 100
@@ -731,6 +848,9 @@ fn marks_turn(
 pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<(), RuntimeError> {
     let mut acts = Vec::new();
     marks_turn(c, tick, rule, &mut acts)?;
+    if let Some(cooling) = rule.feud.and_then(|rule| rule.cools) {
+        cool(c, tick, cooling, &mut acts);
+    }
     if let Some(plant) = rule.plant {
         plants_turn(c, tick, plant, &mut acts)?;
     }
@@ -920,6 +1040,7 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
             // The other organization's terms for one of its own found out.
             if exposed {
                 let own = members(&c.world, other, subject).into_iter().next();
+                let mut feuding = false;
                 match rule.terms_of(other) {
                     Operative::TakeIn => {}
                     Operative::Drop => {
@@ -944,6 +1065,7 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
                             row["by"] = json!(by);
                             row["victim"] = json!(victim);
                             acts.push(row);
+                            feuding = true;
                         }
                     }
                     Operative::Silence { chance } => {
@@ -954,8 +1076,14 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
                             let mut row = entry("silenced_by_own");
                             row["by"] = json!(by);
                             acts.push(row);
+                            feuding = true;
                         }
                     }
+                }
+                // It sets the two against each other.
+                if feuding && let Some((main, feud)) = main.zip(rule.feud) {
+                    inflame(c, tick, (main, other), feud.retaliation);
+                    inflame(c, tick, (other, main), feud.retaliation);
                 }
             }
             if !living(&c.world, subject) {
