@@ -751,6 +751,49 @@ organization and are more loyal to it than to their own; the world can be asked
 who controls an organization, and rules that ask what an organization wants may
 read that.
 
+### A11 — breakaways and takeovers (user idea and answers, 2026-12-14, verbatim)
+
+Request: "A thing I just thought, in worlds where new factions are spawned and
+where it doesnt, perceived allegiance/loyalty could be used to spawn new factions
+or takeover existing ones. Can we discuss this with some interactive questions so
+we do this addendum that behaves like real and create some cool emergent
+behaviour?"
+
+1. What makes a group break away and found a faction: "Shared low loyalty, Purged
+   or suspected together, A figure to follow, A grievance on record,  When a group
+   spends a considerate amount of time without contact and physically away from
+   original group leadership. They could merge together again if no major
+   grievances occur and they come into terms (a good leader convinces merging)."
+2. How a smaller inner faction takes over a bigger one: "Quiet capture of offices,
+   Coup, Recruiting from within, Open merger at the end".
+3. What a secretly controlled organization does differently: "Its relations follow
+   the controller, Its money and goods leak, Its justice is bent, Its appointments
+   are theirs" and "Secretly favor contracts, hires and goods, influence judge
+   sentences and police forces (relief some minor crimes and help hiding, holding
+   or destroying evidence or records)".
+4. Where new factions cannot be founded: "Inner groups and takeover
+   (Recommended)" — the disloyal form an inner group inside their organization
+   that works toward taking it over, or defect together to an existing
+   organization that will have them; the scenario declares which is allowed.
+
+My reading, to be confirmed:
+
+- The four causes of a breakaway are each a declared rule that can be on or off,
+  and a fifth is distance: members who live away from where their office holders
+  are, for a declared time, drift (their loyalty falls each period).
+- A breakaway that left without a major grievance on record may merge back when
+  a leader within declared bounds of character holds office on either side.
+- Whether a world lets new factions be founded is declared by the scenario; where
+  it does not, the same pressure makes an inner group or a defection.
+- Takeover runs in this order where each is declared: recruiting from within,
+  quiet capture of offices, a coup where capture fails, an open merger once in
+  control.
+- A controlled organization's bent justice, leaked goods, favoured contracts and
+  hires, and held or destroyed records are real acts on the world's record, so a
+  suspicious member can find them.
+
+Not built yet. It follows the slices of the 2026-12-14 first round still open.
+
 ### A10 — lost credit records (user idea, 2026-12-05)
 
 A creditor's records can be destroyed ("burn books or datacenter explosion"). After
