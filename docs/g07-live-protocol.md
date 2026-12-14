@@ -542,6 +542,12 @@ configuration revisions `set_travel_policy`, `set_planner` and `set_prices`.
 `contract.input.command.kind` is limited to `create_remote` and
 `dispatch_period`; arrival and local-period settlement remain scheduler-owned.
 
+> Correction (2026-12-14): the list of kinds above is incomplete. At this
+> revision `host_payload` in `crates/fde-server/src/lib.rs` also admits
+> `set_regime`, `rob`, `collector_stance`, `lose_records`,
+> `lose_court_records`, `destroy_location`, `leave_servitude` and
+> `flee_servitude`. Their payload shapes are not documented here.
+
 A configuration revision carries `revision` (exactly one past the current
 counter) and the full typed configuration. The transport only checks the shape;
 the runtime validates the revision when it applies the command and audits it as
@@ -555,6 +561,11 @@ the snapshot at `scenario.configuration`:
  "prices":{"revision":0,"config":null,"multipliers":{}}}
 ```
 
+> Correction (2026-12-14): the snapshot also carries
+> `"regime":{"revision":…,"config":…}` in `scenario.configuration`, and a
+> `metadata` member (described next), which the example above omits
+> (`crates/fde-server/src/runtime_backend.rs`).
+
 `scenario.configuration.metadata` describes what a client may revise, so it
 hard-codes no range:
 
@@ -566,6 +577,10 @@ hard-codes no range:
     "min":1,"max":64,"value":4,"default":4}],
   "rules":["Within a market, bands are ordered by strictly rising below_periods…"]}]}
 ```
+
+> Correction (2026-12-14) to the next sentence: `describe_configuration`
+> (`crates/fde-runtime/src/configuration.rs`) now builds a fourth section,
+> `regime` (command `set_regime`, body `config`), after `prices`.
 
 Sections are `travel`, `planner` and `prices`, in that order. `command` and
 `body` name the host command and the member that carries the configuration.
@@ -725,6 +740,190 @@ Transport state versions increase monotonically, including across reset. A
 reset changes the instance identity before returning tick zero; a fresh request
 carrying the older identity is rejected. Exact cached retries retain their
 original response and do not perform another reset, even across later epochs.
+
+### Regime state and regime events (added 2026-12-14)
+
+This section describes what the committed code produces at this revision
+(`crates/fde-server/src/runtime_backend.rs`, `crates/fde-runtime/src/regime.rs`,
+`crates/fde-runtime/src/regime/allegiance.rs`, `crates/fde-runtime/src/prison.rs`).
+It is additive to v1.
+
+#### `scenario.regime_state`
+
+The snapshot's `scenario.regime_state` is always present and always has these
+seven keys. It is what the regime keeps beside the World. An empty map or list
+is a known nothing.
+
+| Key | JSON shape | Meaning |
+|---|---|---|
+| `captives` | object, guard person id → record | Guards held by people who broke out. Record: `by` (captor), `since`, `jailer` (organization), `case` (the custody case the captor broke out of), `rule` and `hurt` (the terms and injury in force when the guard was taken), optional `grudge`, `grudge_at`, and the flags `asked` (ransom asked), `harmed` (ransom unpaid, guard harmed), `fought` (the guard fought and lost), each written only when true. |
+| `custody` | object, case id → record | What each custody under way has been through. Kept while the case is open; removed when the case is `closed` or `lapsed`. Every member is optional and omitted at zero/false/none: `escaped_at` (at large since this tick), `escapes`, `order` (latest custody order of this case), `returning` (an order to bring them back is out), `incidents`, `last_incident`, `failed`, `last_attempt`, `evasions`, `evading_until`, `away`, `tool`, `tool_since`, `finds`, `dug`, `solitary_until`, `solitary`, `fights`, `last_fight`, `worked`, `refused_work`, `parole_heard`, `harder`. |
+| `court_records_lost` | object, court organization id → tick | Courts whose records were lost, with the tick of the latest loss. |
+| `escapers` | array of person ids, ascending | Everybody who has escaped custody as often as a table allowed. |
+| `jails` | object, jailer organization id → record | What each jail has been through: `unrest`, `reckoned_at`, `riot_at`, `riots`, `openings` (ways out others may still follow: `tick`, `by`, optional `places`, optional `organization`). Members are omitted at zero/none/empty. |
+| `paroles` | object, case id of the custody they were let go from → record | Who is out on parole: `person`, `granted`, `until` (when the term would have ended), `court`, `jurisdiction`, optional `rest` (revoked with so many ticks of the term left). |
+| `razed` | array of location ids, ascending | The places a host destroyed. |
+
+The runtime also keeps people expelled for another allegiance and awaiting
+trial (`Runtime::expelled()`), lenders' lost credit records
+(`Runtime::lost_records()`) and collector states; these are not in
+`regime_state` at this revision.
+
+#### Event `regime_recovery`
+
+Emitted by the regime turn with `rule_id` `runtime.regime.v1`, no `actor` and
+no `caused_by`; the data is in `inputs`. There are three shapes, told apart by
+their keys. An event is emitted only on a turn where something happened or was
+blocked.
+
+1. **Late wages of an employer**: `employer`, `organization`, `profile`,
+   `issuer`, `executor`, `garnished`, `seized`, `dissolved`, `blocked`.
+2. **A private collector withholds the steps due**: `lender`, `private: true`,
+   `profile`, `withheld` (`collector`, `stance` = `carry_out`/`delay`/`refuse`,
+   `debts`, `turns`, `no_successor` where discipline applies), and `dismissed`
+   (`collector`, `replaced_by`) when the collector was replaced.
+3. **Late loans of a lender**: `lender`, `private`, `profile`, `issuer`,
+   `executor`, `blocked` and the lists below.
+
+`blocked` is a count of steps that could not be applied. In shape 3 the lists
+`garnished`, `seized`, `prosecuted`, `killed`, `exiled`, `injured` and `bonded`
+are always present (possibly empty). `advance_ticks` is present only when the
+lender was under strain. The other lists are present only on the turns they
+are non-empty: for these an absent list means nothing of that kind happened on
+this turn.
+
+| List | One row tells | Row fields |
+|---|---|---|
+| `garnished` | Money taken from a debtor's wallet | Loans: `obligation`, `wallet`, `debtor`, `held`, `taken`, `tick`; `offence` on a private profile; `kin` where a relative's wallet was taken from. Wages (shape 1): `obligation`, `creditor`, `order`, `held`, `taken`, `tick`. |
+| `seized` | Goods seized and sold | `obligation`, `wallet`, `order`, `good`, `units`, `buyer`, `proceeds`, `paid`, `returned`, `tick` |
+| `dissolved` (shape 1) | An organization dissolved over its debts | `organization`, `successor`, `receiver`, `order`, `debts`, `collected`, `written_off`, `tick` |
+| `prosecuted` | Court and custody acts; see the act table | rows with `act` |
+| `killed` | A debtor killed under a death order and the debt settled | `obligation`, `wallet`, `debtor`, `death_order`, `owed`, `held`, `collected`, `written_off`, `tick` |
+| `exiled` | A debtor expelled from their organization | `obligation`, `wallet`, `debtor`, `organization`, `order`, `tick` |
+| `injured` | A debtor or relative injured by the profile's collector | `obligation`, `debtor`, `kin`, `offence`, `severity`, `heals_at`, `tick` |
+| `bonded` | A debtor bound to an employer by the profile's collector | `obligation`, `debtor`, `employer`, `offence`, `tick` |
+| `slain` | A debtor or relative killed without an order | `obligation`, `debtor`, `kin`, `offence`, … |
+| `abducted` | A relative taken hostage | `obligation`, `debtor`, `hostage`, `offence`, … |
+| `offered` | A hostage offers to work off the debt | `obligation`, `debtor`, `hostage`, `employer`, `terms`, `debtor_holds`, `owed`, `tick` |
+| `pressed` | A hostage put to work by the holder | `obligation`, `debtor`, `hostage`, `employer`, `offence`, … |
+| `sentenced` | Servitude under a court order | `obligation`, `debtor`, `employer`, `order`, `owed`, `until`, `tick`; `servant` where a hostage serves |
+| `indentured` | The debtor entered voluntary servitude | `obligation`, `debtor`, `employer`, `late`, `owed`, `until`, `tick` |
+| `served` | A payment taken from whoever serves | `obligation`, `debtor` or `servant`, `forced`, `held`, `taken`, `tick`; `offence` where a pressed hostage paid |
+| `discharged` | Term served, the rest written off | `obligation`, `debtor` or `servant`, `forced`, `written_off`, `tick` |
+| `expired` | Term served, the debt still owed (core `Expire`) | `obligation`, `debtor`, `forced`, `owed`, `tick` |
+| `left` | A voluntary servant paid everything and left | `obligation`, `debtor`, `paid`, `tick` |
+| `fled` | A servant under a court order walked out (core `Flee`) | `obligation`, `debtor`, `served`, `tick`, plus one member named after the servant trait that decided it (`risk_aversion`, `altruism`, `discipline` or `opportunism`) with its value |
+| `recaptured` | A fugitive from servitude brought back (core `Recapture`) | `obligation`, `debtor`, `executor`, `fled`, `away`, `until`, `tick` |
+| `flight` | Court and custody acts of the trial for flight from servitude | rows with `act`; base fields `obligation`, `debtor`, `fled` |
+| `refused` | An executor refused an order | `obligation`, `debtor`, `order` (`garnish`, `seize`, `servitude`, `custody`, `exile`, `death`), `refused_by` (list), `executor` (who acts instead, or null), `tick` |
+
+Rows marked "…" have further members that were not read field by field for
+this section.
+
+#### Event `regime_offences`
+
+Same envelope. `inputs` has `court`, `executor`, `prosecuted` (rows with `act`,
+base fields `offence`, `offender`, `kind`), `restored` (rows `robbery`,
+`robber`, `from`, `returned`, `order`), `blocked`, and `freed` only on the
+turns somebody was freed (rows `offence`, `hostage`, `obligation`, `order`,
+`tick`).
+
+#### Act rows
+
+Every row in `prosecuted` and `flight` has `act`, `tick` and `case`, plus the
+base fields of the charge that produced it:
+
+| Charge (allegation) | Case id | Base fields |
+|---|---|---|
+| `unpaid_debt` | not read for this section | `obligation`, `debtor` |
+| `escape_from_custody` (lender tables) | not read | `obligation`, `debtor` |
+| `flight_from_servitude` | `flight:<obligation>:<fled tick>` | `obligation`, `debtor`, `fled` |
+| `served_another_organization` | not read | `debtor` |
+| `parole_broken` | `parole:<case let go from>` | `debtor` |
+| `assault_on_a_guard` | not read | `debtor`, `guard`, `attack` |
+| offences (`regime_offences`), including `escape_from_custody` trials `escape:<case>:<n>` | — | `offence`, `offender`, `kind` |
+
+Acts, as found in `crates/fde-runtime/src/regime.rs` at this revision:
+
+| `act` | Meaning | Extra fields |
+|---|---|---|
+| `opened` | The case was opened | — |
+| `hearing` | The case reached its hearing | — |
+| `convicted` | Found guilty | — |
+| `acquitted` | Found innocent | — |
+| `resisted` | The convict resists: the custody order is issued later and/or longer | — |
+| `unexecuted` | No executor will carry the sentence out; it waits | — |
+| `detained` | The custody order was executed | — |
+| `recaptured` | Brought back to custody after an escape | — |
+| `got_away` | Resisted being taken and got away, by a draw | — |
+| `hurt_resisting` | Hurt by an officer while resisting being taken | `officer`, `severity` |
+| `released` | Released: term served | — |
+| `walked_free` | Released because the records are gone and nobody is left who knows why they are held | — |
+| `closed` | The case was finalized | — |
+| `lapsed` | Closed with no verdict, or the sentence dropped: the records are gone and nobody is left who knows of it | — |
+| `riot` | A riot began in the jail | — |
+| `treated_harder` | A guard with a grudge treats them harder | `guard` |
+| `solitary` | Put in solitary | — |
+| `contraband` | Got hold of a tool | — |
+| `contraband_found` | A search found their tool | — |
+| `tunnel_found` | A search found their tunnel | — |
+| `escape_failed` | Tried to escape and failed | — |
+| `tunnelled` | Got out through a tunnel of their own | — |
+| `followed` | Followed somebody else out | — |
+| `escaped` | Escaped from custody | — |
+| `guard_seized` | Took a guard along in a breakout | `guard`, `by` |
+| `guard_killed` | Killed a guard in a breakout | `guard`, `by` |
+| `guard_injured` | Injured a guard in a breakout | `guard`, `by`, `severity` |
+| `misconduct` | Misconduct in custody | — |
+| `joined_gang` | Somebody who belonged nowhere joined an organization held with them | `organization` |
+| `gang_formed` | People who belonged nowhere founded an organization inside | `organization`, `founders` |
+| `fight` | Fought a member of a hostile organization | `against` |
+| `work_refused` | Refused to work inside | — |
+| `worked` | Worked a regime period inside | `wage`, `paid` |
+| `parole_denied` | The parole hearing denied release | — |
+| `paroled` | Released on parole | — |
+
+These rows are not produced by a charge; they have their own fields and appear
+in `prosecuted` of a lender's `regime_recovery`:
+
+| `act` | Meaning | Fields |
+|---|---|---|
+| `parole_ended` | Parole ended (term over, or the person died) | `tick`, `debtor`, `case` |
+| `parole_revoked` | Parole revoked | `why` (`new_case`, `robbery`, `assault`), `tick`, `debtor`, `case`, `rest` |
+| `guard_left` | A guard who came free from being held hostage left the jailer's organization for good | `tick`, `guard`, `by`, `debtor`, `case` |
+| `hostage_turned` | A guard held hostage became a secret member of the captor's organization (core `affiliate`) and is no longer held | `why` = `turned`, `tick`, `guard`, `by`, `debtor`, `case`, `organization` |
+| `hostage_escaped` | A guard held hostage escaped | `why` = `escaped`, + the same six |
+| `hostage_fought` | A guard held hostage fought the captor | `why` = `won`/`lost`, `won`, + the same six |
+| `ransom_asked` | A ransom was asked for a guard | `why` = `ransom`, `organization`, `amount`, + the same six |
+| `hostage_freed` | A guard held hostage was let go | `why` = `captor_dead`, `recaptured`, `let_go` or `ransomed` (then `amount`), + the same six |
+| `hostage_harmed` | A guard held hostage was injured | `why` = `grudge` or `unpaid`, + the same six |
+| `hostage_killed` | A guard held hostage was killed by a captor with a grudge | `why` = `grudge`, + the same six |
+
+In these rows `debtor` repeats `by` (the captor). Every act named above was
+traced to the code at this revision; none is untraced. The one-line meanings of
+`hostage_turned`, `guard_left`, `joined_gang` and `fight` are read from the
+surrounding code comments and field names, not from a test.
+
+#### Event `regime_allegiance`
+
+Same envelope. `inputs` is `{"acts": [...]}`; the event is emitted only when
+there is at least one act. Every row has `act`, `tick`, `person`,
+`organization` (the further organization concerned) and `main` (the person's
+main organization at the start of the row's turn, or null).
+
+| `act` | Meaning | Extra fields |
+|---|---|---|
+| `silenced` | The person killed somebody who knew of their secret membership before they told | `victim` |
+| `reported` | A member who knew told the organization; the secret membership is now open | `by` |
+| `found_out` | A fellow member looked closer and found the secret membership out | `by` |
+| `expelled` | The main organization expelled a member openly belonging to one it may not share members with | — |
+| `defected` | The person left the main organization (if any) and made the other one their main | — |
+
+#### Not covered here
+
+The regime also emits `regime_deferral`, `regime_blocked`, `regime_rescue`,
+`regime_loan`, `regime_allowance`, `regime_repayment` and `regime_tax`. Their
+payloads are not described in this section.
 
 ## Stream and reconnection
 

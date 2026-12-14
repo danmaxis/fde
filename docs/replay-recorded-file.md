@@ -1,0 +1,78 @@
+# Recorded replay file: regime state and events per frame
+
+Written 2026-12-14. `lab/replay` has no README, so this note holds the
+additions to the recorded replay file (`/replay.json`, `schema_version: 1`).
+It describes what the committed code does at this revision:
+
+- exporter: `crates/fde-server/tests/lab_replay_export.rs`
+- parser: `lab/replay/src/model/replay.ts` (`parseReplayDocument`)
+- recorded Debts view: `lab/replay/src/components/ReplayDebts.vue`
+
+It does not restate the rest of the file format; the parser module is the
+contract for that.
+
+## Frame additions
+
+Each entry of `frames` may carry two optional members besides `id`, `title`,
+`description`, `tick`, `world`, `assessment` and `evidence`. `schema_version`
+stays 1.
+
+| Member | Shape | Content |
+|---|---|---|
+| `regime_state` | object | What the regime kept beside the World at this frame's tick. The exporter copies the live snapshot's `scenario.regime_state` unchanged (keys `captives`, `custody`, `court_records_lost`, `escapers`, `jails`, `paroles`, `razed`; see `docs/g07-live-protocol.md`). |
+| `events` | array | The runtime events recorded since the previous frame, in the runtime's event wire form, oldest first. |
+
+### What the exporter writes
+
+- The exporter advances one tick at a time between frames and collects the
+  events that are new at each step, because the snapshot only carries a recent
+  window of events.
+- Only three event kinds are kept: `regime_recovery`, `regime_offences` and
+  `contract_shipment_lost`. Other kinds, including `regime_allegiance`, are
+  not saved in the file.
+- Every exported frame has both members. `events` is `[]` for a frame with no
+  such event since the previous one.
+
+### What the parser accepts
+
+- `regime_state`: absent or `null` is accepted and the parsed frame then has no
+  `regimeState`. Any other non-object value (including an array) rejects the
+  frame with `regime_state must be an object when present`. The object is kept
+  as opaque JSON; its keys are not checked.
+- `events`: absent or `null` is accepted and the parsed frame then has no
+  `events`. A non-array value rejects the frame with
+  `events must be a list when present`. The entries are kept as opaque JSON.
+- A rejected frame makes the whole document fail to load; the parser never
+  repairs a document.
+
+## Absent is unknown, empty is known nothing
+
+| In the file | Meaning |
+|---|---|
+| member absent or `null` | The file saved none for this frame: **unknown**. An older file without these members still loads. |
+| `"events": []` | Known: none of the saved event kinds happened since the previous frame. |
+| `"regime_state": {…}` with empty maps/lists | Known: the regime kept nothing of that kind at this tick. |
+
+A viewer must not show an absent value as empty or as zero.
+
+## How the recorded Debts view uses the frames
+
+`ReplayDebts.vue` shows the same read-only recovery panel as the live view for
+the selected frame, fed by:
+
+- **World**: the selected frame's `world` only.
+- **Regime state**: the selected frame's `regime_state` only. It is not carried
+  over from an earlier frame.
+- **Events**: the concatenation of `events` of every frame from the first one
+  up to and including the selected one, in file order. A frame without `events`
+  contributes nothing. Events of later frames are never used. Where the
+  component is given no frame list, or the selected frame is not in it, only
+  the selected frame's own events are used.
+
+Notices shown for unknown values:
+
+| Condition | Notice |
+|---|---|
+| The selected frame has no `events` | The file saved no runtime event window for this frame, so what only events tell (court acts, lost shipments) is not shown. |
+| The selected frame has `events` but an earlier frame has none | An earlier frame saved no events: what happened before it is not known. |
+| The selected frame has no `regime_state` | The file saved no regime state for this frame: who escaped from custody is not known. |
