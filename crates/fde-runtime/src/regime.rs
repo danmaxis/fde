@@ -18,7 +18,8 @@ use fde_core::{
     world::{
         ArrearsTerms, DissolutionWarrant, InterestRule, IssuerChannel, IssuerCommand, IssuerInput,
         LifecycleRequest, ObligationCommand, ObligationId, ObligationInput, ObligationKind,
-        ObligationOutcome, ObligationStatus, OfferCommand, OfferInput, WageAllowance,
+        ObligationOutcome, ObligationStatus, OfferCommand, OfferInput, ProductionAvailability,
+        ProductionCommand, ProductionEvidence, ProductionInput, ProductionOutcome, WageAllowance,
         WageAllowanceInput, WageDeferral, WageDeferralInput, World, WorldError,
     },
     world::{AssaultHarm, AssaultInput, WorldConfirmation},
@@ -521,6 +522,303 @@ fn crowd(
     (held, guards(&c.world, &c.captives, jailer).len() as u64)
 }
 
+/// The first account of `owner` where `beside` is.
+fn account_beside(world: &World, owner: AccountOwner, beside: AccountId) -> Option<AccountId> {
+    let accounts = &world.economy().accounts;
+    let site = accounts.get(&beside)?.location;
+    accounts
+        .values()
+        .find(|account| account.owner == owner && account.location == site)
+        .map(|account| account.id)
+}
+
+/// How much of `resource` is in `account`.
+fn holds(world: &World, account: AccountId, resource: ResourceId) -> Quantity {
+    world
+        .economy()
+        .accounts
+        .get(&account)
+        .and_then(|account| account.balances.get(&resource))
+        .map_or(Quantity::ZERO, |balance| balance.available)
+}
+
+/// Who brings `good` to `person` held where `store` is: the guard who is
+/// secretly theirs, or else the first free living member of an
+/// organization they belong to, who keeps that much there. The good goes
+/// from the bringer's account to the prisoner's own there.
+fn smuggle(
+    c: &mut Canonical,
+    person: PersonId,
+    store: AccountId,
+    good: crate::prison::Good,
+    insider: Option<PersonId>,
+) -> Result<Option<PersonId>, RuntimeError> {
+    let Some(cell) = account_beside(&c.world, AccountOwner::Person(person), store) else {
+        return Ok(None);
+    };
+    let mut bringers: Vec<PersonId> = insider.into_iter().collect();
+    if let Some(prisoner) = c.world.people().get(&person) {
+        let own = prisoner.relations.membership.into_iter().chain(
+            prisoner
+                .relations
+                .affiliations
+                .iter()
+                .filter(|row| row.ended.is_none())
+                .map(|row| row.organization),
+        );
+        for organization in own {
+            if let Some(organization) = c.world.institutions().organizations.get(&organization) {
+                bringers.extend(
+                    organization
+                        .members
+                        .iter()
+                        .filter(|row| row.left.is_none())
+                        .map(|row| row.person),
+                );
+            }
+        }
+    }
+    for bringer in bringers {
+        let free = bringer != person
+            && !c.captives.contains_key(&bringer)
+            && c.world.people().get(&bringer).is_some_and(|other| {
+                other.life == LifeState::Alive
+                    && !matches!(other.legal_status, LegalStatus::Detained { .. })
+            });
+        let Some(from) = free
+            .then(|| account_beside(&c.world, AccountOwner::Person(bringer), store))
+            .flatten()
+        else {
+            continue;
+        };
+        if holds(&c.world, from, good.resource) < good.amount {
+            continue;
+        }
+        match c
+            .world
+            .transfer_resource(from, cell, good.resource, good.amount)
+        {
+            Ok(_) => return Ok(Some(bringer)),
+            Err(error) if is_fatal_scheduled(&error) => return Err(RuntimeError::World(error)),
+            Err(_) => {}
+        }
+    }
+    Ok(None)
+}
+
+/// One run of the workshop's recipe at `account` for somebody's period of
+/// work. Whether it was made.
+fn produced(
+    c: &mut Canonical,
+    account: AccountId,
+    shop: crate::prison::Workshop,
+    (case, tick): (&str, Tick),
+) -> Result<bool, RuntimeError> {
+    let Some(by) = c
+        .world
+        .economy()
+        .accounts
+        .get(&account)
+        .map(|account| account.owner)
+    else {
+        return Ok(false);
+    };
+    let granted = ProductionAvailability::Granted;
+    let receipt = c.world.apply_production(ProductionInput {
+        input_id: format!("regime:prison:{case}:{}:shop", tick.get()),
+        observed_at: tick,
+        source: SOURCE.into(),
+        proof: REGIME_RULE.into(),
+        command: ProductionCommand::Produce {
+            by,
+            plan: fde_core::economy::ProductionPlan {
+                account,
+                recipe: shop.recipe,
+                quantity: shop.quantity,
+                labor: shop.labor,
+                access_granted: true,
+                maintenance_current: true,
+            },
+            evidence: ProductionEvidence {
+                access: granted,
+                maintenance: granted,
+                expires_at: tick,
+            },
+        },
+    });
+    match receipt {
+        Ok(receipt) => Ok(receipt.outcome == ProductionOutcome::Completed),
+        Err(error) if is_fatal_scheduled(&error) => Err(RuntimeError::World(error)),
+        Err(_) => Ok(false),
+    }
+}
+
+/// A jail's wrecked places and the repair under way.
+trait RepairState {
+    fn copied_state(self) -> (u32, Option<Tick>);
+}
+
+impl RepairState for Option<&crate::prison::Jail> {
+    fn copied_state(self) -> (u32, Option<Tick>) {
+        self.map_or((0, None), |jail| (jail.wrecked, jail.repair_until))
+    }
+}
+
+/// What a riot that began at `tick` does to `jailer`'s jail: goods
+/// destroyed, places wrecked, records burned, people inside hurt or
+/// killed by somebody else inside. Each is a row made from `row`.
+fn riot_damage(
+    c: &mut Canonical,
+    (jailer, tick): (OrganizationId, Tick),
+    (damage, store, places): (
+        crate::prison::RiotDamage,
+        Option<AccountId>,
+        Option<crate::prison::Places>,
+    ),
+    row: &Value,
+    rows: &mut Vec<Value>,
+    blocked: &mut u64,
+) -> Result<(), RuntimeError> {
+    let fatal = |error: WorldError| RuntimeError::World(error);
+    if let Some(store) = store.filter(|_| damage.goods_ppm > 0) {
+        let kept: Vec<(ResourceId, Quantity)> =
+            c.world
+                .economy()
+                .accounts
+                .get(&store)
+                .map_or_else(Vec::new, |account| {
+                    account
+                        .balances
+                        .iter()
+                        .map(|(resource, balance)| (*resource, balance.available))
+                        .collect()
+                });
+        for (resource, available) in kept {
+            let lost = Quantity::from_scaled(
+                i64::try_from(
+                    i128::from(available.scaled()) * i128::from(damage.goods_ppm) / 1_000_000,
+                )
+                .unwrap_or(0),
+            )
+            .unwrap_or(Quantity::ZERO);
+            if lost <= Quantity::ZERO {
+                continue;
+            }
+            match c.world.destroy_stock(store, resource, lost, "riot") {
+                Ok(_) => {
+                    let mut entry = row.clone();
+                    entry["act"] = json!("riot_damage");
+                    entry["resource"] = json!(resource);
+                    entry["amount"] = json!(lost);
+                    rows.push(entry);
+                }
+                Err(error) if is_fatal_scheduled(&error) => return Err(fatal(error)),
+                Err(_) => *blocked += 1,
+            }
+        }
+    }
+    if damage.places > 0 {
+        let all = places.map_or(u32::MAX, |places| {
+            places.blocks.saturating_mul(places.block_places)
+        });
+        let jail = c.jails.entry(jailer).or_default();
+        let before = jail.wrecked;
+        jail.wrecked = jail.wrecked.saturating_add(damage.places).min(all);
+        if jail.wrecked > before {
+            let mut entry = row.clone();
+            entry["act"] = json!("places_wrecked");
+            entry["places"] = json!(jail.wrecked - before);
+            rows.push(entry);
+        }
+    }
+    let of_jail = PersonId(jailer.0);
+    if damage.records_chance > 0
+        && roll(c.seed, of_jail, tick, 30) < u64::from(damage.records_chance)
+    {
+        c.court_records_lost.insert(jailer, tick);
+        let mut entry = row.clone();
+        entry["act"] = json!("records_burned");
+        rows.push(entry);
+    }
+    if damage.kill_chance == 0 && damage.hurt_chance == 0 {
+        return Ok(());
+    }
+    let inside: Vec<PersonId> = crowd_held(&c.world, jailer)
+        .into_iter()
+        .filter(|person| !in_solitary(c, *person, tick))
+        .collect();
+    for (at, victim) in inside.iter().enumerate() {
+        let standing = |c: &Canonical, person: &PersonId| {
+            c.world
+                .people()
+                .get(person)
+                .is_some_and(|person| person.life == LifeState::Alive)
+        };
+        if !standing(c, victim) {
+            continue;
+        }
+        // Whoever holds most against them, or else the next one along.
+        let others: Vec<PersonId> = inside
+            .iter()
+            .cycle()
+            .skip(at + 1)
+            .take(inside.len().saturating_sub(1))
+            .copied()
+            .filter(|other| standing(c, other))
+            .collect();
+        let Some(by) = others
+            .iter()
+            .copied()
+            .enumerate()
+            .max_by_key(|(order, other)| {
+                (
+                    c.world.regard(*other, *victim).hostility,
+                    std::cmp::Reverse(*order),
+                )
+            })
+            .map(|(_, other)| other)
+        else {
+            continue;
+        };
+        let (harm, act) = if roll(c.seed, *victim, tick, 31) < u64::from(damage.kill_chance) {
+            (AssaultHarm::Kill, "riot_killed")
+        } else if let Some(hurt) = damage
+            .hurt
+            .filter(|_| roll(c.seed, *victim, tick, 32) < u64::from(damage.hurt_chance))
+        {
+            (
+                AssaultHarm::Injure {
+                    severity: u16::from(hurt.severity),
+                    heal_ticks: hurt.heal_ticks,
+                },
+                "riot_hurt",
+            )
+        } else {
+            continue;
+        };
+        match c.world.assault(AssaultInput {
+            input_id: format!("regime:riot:{}:{}:{}", jailer.0, tick.get(), victim.0),
+            observed_at: tick,
+            source: SOURCE.into(),
+            proof: REGIME_RULE.into(),
+            attacker: by,
+            victim: *victim,
+            harm,
+        }) {
+            Ok(_) => {
+                let mut entry = row.clone();
+                entry["act"] = json!(act);
+                entry["debtor"] = json!(victim);
+                entry["by"] = json!(by);
+                rows.push(entry);
+            }
+            Err(error) if is_fatal_scheduled(&error) => return Err(fatal(error)),
+            Err(_) => *blocked += 1,
+        }
+    }
+    Ok(())
+}
+
 /// How somebody gets out.
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Way {
@@ -560,8 +858,13 @@ fn jail_turn(
             .filter(|person| !in_solitary(c, *person, tick))
             .collect();
         let officers = guards(&c.world, &c.captives, jailer).len() as u64;
-        let over =
-            (held.len() as u64).saturating_sub(officers.saturating_mul(u64::from(rule.per_guard)));
+        let wrecked = c
+            .jails
+            .get(&jailer)
+            .map_or(0, |jail| u64::from(jail.wrecked));
+        let over = (held.len() as u64)
+            .saturating_add(wrecked)
+            .saturating_sub(officers.saturating_mul(u64::from(rule.per_guard)));
         let hungry = held
             .iter()
             .filter(|person| {
@@ -631,9 +934,16 @@ fn opening_for(
     person: PersonId,
     membership: Option<OrganizationId>,
     (tick, period): (Tick, u64),
+    (places, own): (Option<crate::prison::Places>, Option<u32>),
 ) -> Option<PersonId> {
     c.jails.get(&jailer)?.openings.iter().find_map(|opening| {
-        (opening.by != person
+        // A tunnel is from one block; a gang goes with whom it meets.
+        let near = match opening.organization {
+            None => places.is_none() || own == block_of(c, opening.by),
+            Some(_) => meets(c, places, tick, own, opening.by),
+        };
+        (near
+            && opening.by != person
             && tick.get() <= opening.tick.get().saturating_add(period)
             && opening.places != Some(0)
             && opening
@@ -662,6 +972,7 @@ fn rival_of(
     jailer: OrganizationId,
     (person, own): (PersonId, OrganizationId),
     tick: Tick,
+    (places, block): (Option<crate::prison::Places>, Option<u32>),
 ) -> Option<PersonId> {
     let organizations = &c.world.institutions().organizations;
     let hostile = |from: OrganizationId, to: OrganizationId| {
@@ -675,6 +986,7 @@ fn rival_of(
     crowd_held(&c.world, jailer).into_iter().find(|other| {
         *other != person
             && !in_solitary(c, *other, tick)
+            && meets(c, places, tick, block, *other)
             && c.world
                 .people()
                 .get(other)
@@ -744,6 +1056,32 @@ pub(crate) fn class_of(c: &Canonical, person: PersonId) -> SecurityClass {
     } else {
         SecurityClass::Low
     }
+}
+
+/// The block `person` is kept in.
+fn block_of(c: &Canonical, person: PersonId) -> Option<u32> {
+    records_of(c, person).find_map(|record| record.block)
+}
+
+/// Whether somebody of block `own` meets `other` at `tick`: always where
+/// the jail has no blocks, otherwise in one block or where the routine
+/// brings everybody together.
+fn meets(
+    c: &Canonical,
+    places: Option<crate::prison::Places>,
+    tick: Tick,
+    own: Option<u32>,
+    other: PersonId,
+) -> bool {
+    places.is_none_or(|places| places.mixes(tick) || own == block_of(c, other))
+}
+
+/// How many `jailer` keeps in solitary at `tick`.
+fn in_solitary_count(c: &Canonical, jailer: OrganizationId, tick: Tick) -> u32 {
+    crowd_held(&c.world, jailer)
+        .into_iter()
+        .filter(|person| in_solitary(c, *person, tick))
+        .count() as u32
 }
 
 /// Whether `person` is in solitary at `tick`.
@@ -980,6 +1318,9 @@ pub struct CustodyRecord {
     /// A guard with a grudge of their own treats them harder.
     #[serde(default, skip_serializing_if = "is_false")]
     pub harder: bool,
+    /// The block they are kept in, where the jail has blocks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block: Option<u32>,
 }
 
 /// Per case id.
@@ -7011,6 +7352,7 @@ fn pursue(
                         .filter(|other| {
                             *other != person
                                 && !in_solitary(c, *other, tick)
+                                && meets(c, inside.places, tick, record.block, *other)
                                 && c.world
                                     .people()
                                     .get(other)
@@ -7312,9 +7654,95 @@ fn pursue(
                     if riot_began {
                         note("riot");
                     }
+                    if let Some((damage, jailer)) =
+                        inside.unrest.and_then(|rule| rule.damage).zip(jailer)
+                    {
+                        let mut row = entry.clone();
+                        row["case"] = json!(case_id);
+                        row["tick"] = json!(tick);
+                        if riot_began {
+                            riot_damage(
+                                c,
+                                (jailer, tick),
+                                (damage, inside.store, inside.places),
+                                &row,
+                                &mut harmed,
+                                blocked,
+                            )?;
+                        }
+                        if let Some((repair, store)) = damage.repair.zip(inside.store) {
+                            let jail = c.jails.get(&jailer).copied_state();
+                            match jail {
+                                (wrecked, Some(until)) if wrecked > 0 && tick >= until => {
+                                    if let Some(jail) = c.jails.get_mut(&jailer) {
+                                        jail.wrecked -= 1;
+                                        jail.repair_until = None;
+                                    }
+                                    row["act"] = json!("repaired");
+                                    harmed.push(row);
+                                }
+                                (wrecked, None) if wrecked > 0 && !riot => {
+                                    match c.world.consume_resource(
+                                        store,
+                                        repair.resource,
+                                        repair.amount,
+                                    ) {
+                                        Ok(_) => {
+                                            if let Some(jail) = c.jails.get_mut(&jailer) {
+                                                jail.repair_until = Some(Tick::new(
+                                                    tick.get().saturating_add(repair.ticks),
+                                                ));
+                                            }
+                                        }
+                                        Err(error) if is_fatal_scheduled(&error) => {
+                                            return Err(RuntimeError::World(error));
+                                        }
+                                        // Nothing to mend it with.
+                                        Err(_) => {}
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
                     let mut changed = false;
                     let mut punished = 0u32;
                     let mut lock = false;
+                    // Taken in, they are given the emptier block.
+                    if record.block.is_none()
+                        && let Some((places, jailer)) = inside.places.zip(jailer)
+                    {
+                        let mut kept = vec![0u32; places.blocks as usize];
+                        for other in crowd_held(&c.world, jailer) {
+                            if other != person
+                                && let Some(block) = block_of(c, other)
+                                && let Some(count) = kept.get_mut(block as usize)
+                            {
+                                *count += 1;
+                            }
+                        }
+                        let block = (0..places.blocks)
+                            .min_by_key(|block| (kept[*block as usize], *block))
+                            .unwrap_or(0);
+                        record.block = Some(block);
+                        changed = true;
+                        let mut row = entry.clone();
+                        row["case"] = json!(case_id);
+                        row["tick"] = json!(tick);
+                        row["act"] = json!("housed");
+                        row["block"] = json!(block);
+                        harmed.push(row);
+                    }
+                    let hour = inside.places.and_then(|places| places.hour(tick));
+                    // The block searched at this tick, where there are blocks.
+                    let searched = |every: u64| {
+                        inside
+                            .places
+                            .zip(record.block)
+                            .is_none_or(|(places, block)| {
+                                (tick.get() / every) % u64::from(places.blocks) == u64::from(block)
+                            })
+                    };
                     if !record.harder
                         && let Some((rule, jailer)) = harder.zip(jailer)
                         && let Some(guard) =
@@ -7347,15 +7775,122 @@ fn pursue(
                     // A tool, got with time and lost to a search.
                     if let Some(rule) = inside.contraband {
                         let since = record.tool_since.or(held_since).unwrap_or(tick);
-                        if gets_tool
-                            && !record.tool
+                        let due = gets_tool
                             && !alone
-                            && tick.get().saturating_sub(since.get()) >= rule.after_ticks
-                        {
-                            record.tool = true;
-                            changed = true;
-                            note("contraband");
+                            && tick.get().saturating_sub(since.get()) >= rule.after_ticks;
+                        let insider = friend.map(|(_, guard)| guard);
+                        match rule.goods.zip(inside.store) {
+                            None => {
+                                if due && !record.tool {
+                                    record.tool = true;
+                                    changed = true;
+                                    note("contraband");
+                                }
+                            }
+                            // Goods: somebody has to bring them.
+                            Some((goods, store)) if due => {
+                                let cell =
+                                    account_beside(&c.world, AccountOwner::Person(person), store);
+                                let wanted = [
+                                    ("tool", goods.tool.filter(|_| !record.tool)),
+                                    (
+                                        "bribe",
+                                        goods.bribe.filter(|good| {
+                                            cell.is_some_and(|cell| {
+                                                holds(&c.world, cell, good.resource) < good.amount
+                                            })
+                                        }),
+                                    ),
+                                ];
+                                for (kind, good) in wanted {
+                                    let Some(good) = good else { continue };
+                                    if let Some(from) = smuggle(c, person, store, good, insider)? {
+                                        if kind == "tool" {
+                                            record.tool = true;
+                                        }
+                                        changed = true;
+                                        let mut row = entry.clone();
+                                        row["case"] = json!(case_id);
+                                        row["tick"] = json!(tick);
+                                        row["act"] = json!(if kind == "tool" {
+                                            "contraband"
+                                        } else {
+                                            "bribe_brought"
+                                        });
+                                        row["kind"] = json!(kind);
+                                        row["from"] = json!(from);
+                                        harmed.push(row);
+                                    }
+                                }
+                            }
+                            Some(_) => {}
                         }
+                        // Something to give the officer who searches.
+                        let bribe = rule.goods.and_then(|goods| goods.bribe).zip(inside.store);
+                        let mut bought = false;
+                        if let Some((good, store)) = bribe
+                            && friend.is_none_or(|(rule, _)| !rule.blind)
+                            && tick.get().is_multiple_of(rule.search_every)
+                            && searched(rule.search_every)
+                            && (record.tool || record.dug > 0)
+                            && let Some(officer) = jailer.and_then(|jailer| {
+                                guards(&c.world, &c.captives, jailer).into_iter().next()
+                            })
+                            && let Some((cell, pocket)) =
+                                account_beside(&c.world, AccountOwner::Person(person), store).zip(
+                                    account_beside(&c.world, AccountOwner::Person(officer), store),
+                                )
+                            && holds(&c.world, cell, good.resource) >= good.amount
+                        {
+                            match c.world.transfer_resource(
+                                cell,
+                                pocket,
+                                good.resource,
+                                good.amount,
+                            ) {
+                                Ok(_) => {
+                                    bought = true;
+                                    allegiance::suspect(c, officer);
+                                    let mut row = entry.clone();
+                                    row["case"] = json!(case_id);
+                                    row["tick"] = json!(tick);
+                                    row["act"] = json!("bribed");
+                                    row["officer"] = json!(officer);
+                                    harmed.push(row);
+                                }
+                                Err(error) if is_fatal_scheduled(&error) => {
+                                    return Err(RuntimeError::World(error));
+                                }
+                                Err(_) => *blocked += 1,
+                            }
+                        }
+                        // What a find takes goes to the jail's account.
+                        let taken = |c: &mut Canonical| -> Result<(), RuntimeError> {
+                            let Some(((good, store), cell)) = rule
+                                .goods
+                                .and_then(|goods| goods.tool)
+                                .zip(inside.store)
+                                .and_then(|(good, store)| {
+                                    account_beside(&c.world, AccountOwner::Person(person), store)
+                                        .map(|cell| ((good, store), cell))
+                                })
+                            else {
+                                return Ok(());
+                            };
+                            let amount = good.amount.min(holds(&c.world, cell, good.resource));
+                            if amount <= Quantity::ZERO {
+                                return Ok(());
+                            }
+                            match c
+                                .world
+                                .transfer_resource(cell, store, good.resource, amount)
+                            {
+                                Err(error) if is_fatal_scheduled(&error) => {
+                                    Err(RuntimeError::World(error))
+                                }
+                                _ => Ok(()),
+                            }
+                        };
                         let blind = friend
                             .filter(|(rule, _)| rule.blind)
                             .map(|(_, guard)| guard);
@@ -7366,10 +7901,14 @@ fn pursue(
                             {
                                 allegiance::suspect(c, guard);
                             }
-                        } else if tick.get().is_multiple_of(rule.search_every) {
+                        } else if !bought
+                            && tick.get().is_multiple_of(rule.search_every)
+                            && searched(rule.search_every)
+                        {
                             if record.tool
                                 && roll(c.seed, person, tick, 2) < u64::from(rule.find_chance)
                             {
+                                taken(c)?;
                                 record.tool = false;
                                 record.tool_since = Some(tick);
                                 record.finds += 1;
@@ -7383,6 +7922,9 @@ fn pursue(
                                     roll(c.seed, person, tick, 3) < u64::from(tunnel.find_chance)
                                 })
                             {
+                                if record.tool {
+                                    taken(c)?;
+                                }
                                 record.dug = 0;
                                 record.tool = false;
                                 record.tool_since = Some(tick);
@@ -7405,7 +7947,14 @@ fn pursue(
                     let mut way = None;
                     if let Some(rule) = may {
                         let follow = jailer.and_then(|jailer| {
-                            opening_for(c, jailer, person, membership, (tick, period))
+                            opening_for(
+                                c,
+                                jailer,
+                                person,
+                                membership,
+                                (tick, period),
+                                (inside.places, record.block),
+                            )
                         });
                         if breakout || riot {
                             way = Some(Way::Breakout);
@@ -7414,6 +7963,7 @@ fn pursue(
                         } else {
                             if had_tool
                                 && record.tool
+                                && hour.is_none_or(|hour| hour == crate::prison::Hour::Locked)
                                 && let Some(tunnel) = inside.tunnel
                             {
                                 record.dug = record.dug.saturating_add(period);
@@ -7603,7 +8153,11 @@ fn pursue(
                     {
                         let company: Vec<PersonId> = crowd_held(&c.world, jailer)
                             .into_iter()
-                            .filter(|other| *other != person && !in_solitary(c, *other, tick))
+                            .filter(|other| {
+                                *other != person
+                                    && !in_solitary(c, *other, tick)
+                                    && meets(c, inside.places, tick, record.block, *other)
+                            })
                             .collect();
                         let of = |c: &Canonical, other: &PersonId| {
                             c.world
@@ -7706,7 +8260,13 @@ fn pursue(
                             .and_then(|rule| rule.fight_every.zip(rule.fight))
                         && since_fight >= every
                         && let Some((jailer, own)) = jailer.zip(membership)
-                        && let Some(rival) = rival_of(c, jailer, (person, own), tick)
+                        && let Some(rival) = rival_of(
+                            c,
+                            jailer,
+                            (person, own),
+                            tick,
+                            (inside.places, record.block),
+                        )
                     {
                         let done = c.world.assault(AssaultInput {
                             input_id: format!("regime:fight:{case_id}:{}", tick.get()),
@@ -7746,6 +8306,13 @@ fn pursue(
                     if !alone
                         && term != u64::MAX
                         && may_work
+                        // In the hours of work, where the routine has any.
+                        && inside
+                            .places
+                            .and_then(|places| places.routine)
+                            .is_none_or(|routine| {
+                                routine.work.is_none() || hour == Some(crate::prison::Hour::Work)
+                            })
                         && let Some(rule) = inside.work
                         && let Some((debt, wallet, resource)) = debt_of_case(&c.world, case_id)
                     {
@@ -7755,6 +8322,11 @@ fn pursue(
                                 changed = true;
                                 note("work_refused");
                             }
+                        } else if let Some(shop) = rule.workshop
+                            && !produced(c, rule.employer, shop, (case_id, tick))?
+                        {
+                            // Nothing to work with: no work and no wage.
+                            note("work_idle");
                         } else {
                             match c.world.transfer_resource(
                                 rule.employer,
@@ -7812,6 +8384,9 @@ fn pursue(
                                     row["case"] = json!(case_id);
                                     row["tick"] = json!(tick);
                                     row["act"] = json!("worked");
+                                    if let Some(shop) = rule.workshop {
+                                        row["made"] = json!(shop.quantity);
+                                    }
                                     row["wage"] = json!(rule.wage);
                                     row["paid"] = json!(paid);
                                     harmed.push(row);
@@ -7850,12 +8425,19 @@ fn pursue(
                             note("parole_denied");
                         }
                     }
+                    let room = inside.places.zip(jailer).is_none_or(|(places, jailer)| {
+                        in_solitary_count(c, jailer, tick) < places.solitary_places
+                    });
                     if lock && let Some(rule) = inside.solitary {
-                        record.solitary_until =
-                            Some(Tick::new(tick.get().saturating_add(rule.ticks)));
-                        record.solitary += 1;
-                        changed = true;
-                        note("solitary");
+                        if room {
+                            record.solitary_until =
+                                Some(Tick::new(tick.get().saturating_add(rule.ticks)));
+                            record.solitary += 1;
+                            changed = true;
+                            note("solitary");
+                        } else {
+                            note("solitary_full");
+                        }
                     }
                     if changed {
                         c.custody.insert(case_id.clone(), record);

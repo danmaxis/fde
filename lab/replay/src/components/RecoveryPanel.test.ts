@@ -112,6 +112,9 @@ describe('RecoveryPanel', () => {
         row('hostage_harmed', { guard: 3 }), row('hostage_killed', { guard: 3 }), row('ransom_asked', { guard: 3 }),
         row('hostage_escaped', { guard: 7 }), row('hostage_fought', { guard: 7, why: 'won' }), row('hostage_fought', { guard: 8, why: 'lost' }),
         row('treated_harder', { guard: 7 }), row('guard_left', { guard: 7 }), row('hostage_turned', { guard: 8 }),
+        row('joined_gang'), row('gang_formed'), row('housed'), row('solitary_full'), row('work_idle'),
+        row('bribe_brought'), row('bribed'), row('riot_damage'), row('places_wrecked'), row('records_burned'),
+        row('riot_hurt'), row('riot_killed'), row('repaired'),
       ] } }],
     })
     for (const text of [
@@ -124,6 +127,11 @@ describe('RecoveryPanel', () => {
       'Hurt the hostage, guard Person 3', 'Killed the hostage, guard Person 3', 'A ransom was asked for guard Person 3',
       'Guard Person 7 got away from them', 'Guard Person 7 fought them and won', 'Guard Person 8 fought them and lost',
       'Treated harder by guard Person 7', 'Guard Person 7 left the service afterwards',
+      'Joined a gang inside', 'Founded a gang inside with others', 'Given a block', 'Solitary is full: stays in the block',
+      'No work: the workshop has nothing to work with', 'Was brought something to bribe with',
+      'Bribed the officer searching', 'The riot destroyed goods of the jail', 'The riot wrecked places in the jail',
+      "The riot burned the records of the court", 'Hurt in the riot', 'Killed in the riot',
+      'A wrecked place of the jail was mended',
       'Sent guard Person 8 back to serve their organization in secret',
     ]) expect(html).toContain(text)
   })

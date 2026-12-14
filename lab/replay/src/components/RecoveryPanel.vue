@@ -41,6 +41,13 @@ const COURT_ACTS: Record<string, string> = {
   followed: 'Followed somebody else out', solitary: 'Put in solitary', riot: 'Riot in the jail',
   work_refused: 'Refused to work inside', paroled: 'Released on parole', parole_denied: 'Parole denied',
   parole_ended: 'Parole ended',
+  joined_gang: 'Joined a gang inside', gang_formed: 'Founded a gang inside with others',
+  housed: 'Given a block', solitary_full: 'Solitary is full: stays in the block',
+  work_idle: 'No work: the workshop has nothing to work with',
+  bribe_brought: 'Was brought something to bribe with', bribed: 'Bribed the officer searching',
+  riot_damage: 'The riot destroyed goods of the jail', places_wrecked: 'The riot wrecked places in the jail',
+  records_burned: "The riot burned the records of the court", riot_hurt: 'Hurt in the riot',
+  riot_killed: 'Killed in the riot', repaired: 'A wrecked place of the jail was mended',
 }
 type CourtRow = Pick<CaseActView, 'act' | 'guard' | 'against' | 'why' | 'wage' | 'paid' | 'rest'>
 /** The recorded act in words; an act this view does not know is shown as recorded. */

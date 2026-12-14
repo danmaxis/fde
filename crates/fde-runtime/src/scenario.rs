@@ -2727,6 +2727,7 @@ fn daily_life_lending(
                     search_every: 8,
                     find_chance: 50,
                     added_ticks: 2,
+                    goods: None,
                 }),
                 solitary: Some(crate::Solitary {
                     ticks: 8,
@@ -2743,6 +2744,7 @@ fn daily_life_lending(
                         at_least: None,
                         at_most: Some(-60),
                     }),
+                    workshop: None,
                 }),
                 unrest: Some(crate::Unrest {
                     per_guard: 2,
@@ -2752,6 +2754,7 @@ fn daily_life_lending(
                     hungry_below: 30,
                     calm: 5,
                     riot_at: 60,
+                    damage: None,
                 }),
                 tunnel: Some(crate::Tunnel {
                     dig_ticks: 16,
@@ -2765,6 +2768,7 @@ fn daily_life_lending(
                 }),
                 parole: Some(crate::Parole { after_ppm: 500_000 }),
                 insiders: None,
+                places: None,
                 gangs: Some(crate::Gangs {
                     chance_per_member: 10,
                     max_bonus: 20,
@@ -2777,6 +2781,7 @@ fn daily_life_lending(
                     joins: None,
                     forms: None,
                 }),
+                store: None,
             }),
         }),
         hostage_work: if shark {

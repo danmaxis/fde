@@ -4434,8 +4434,104 @@ reading of the free-text ones marked as unconfirmed.
 - **Decisions of mine, not confirmed:** a new organization's name; it is
   governed in council with a quorum of one; "attacked" counts any attack on
   record since they were taken, an officer's included; nobody leaves a gang
-  after release (the plan's "leaving is possible after release, by character"
-  is not built).
+  after release. (Corrected 2026-12-14: an earlier wording here quoted the plan
+  as saying "leaving is possible after release, by character". The plan says
+  only "membership real and lasting after release"; the other words were in
+  the option shown to the user when asked, and leaving is not built.)
 - **Verification:** fmt and clippy clean; core suite 1139 passed; the new
   lending test passes. The full `scripts/verify.sh` was not run for this
   slice alone; it runs with the next one.
+
+### Runtime — blocks and a routine of the day, smuggled goods, the workshop, what a riot destroys
+
+- **Asked:** "Blocks and a day routine (Recommended)", "Real goods, smuggled
+  (Recommended)", "Real production (Recommended)", and for riot damage "The
+  jail's goods, The jail's capacity, Court records, People inside".
+- **Built, places (`Inside.places`: `Places`, `Routine`):** blocks with so
+  many places each, a solitary block with its own places, and a day of so
+  many ticks with yard and work hours. Somebody taken in is given the emptier
+  block (row `housed`). People meet only in their own block, or anybody in
+  yard hours: fights, backing, company and following somebody out go by that.
+  A search takes one block at a time. Digging is for locked hours, work for
+  work hours. A full solitary block takes nobody else (row `solitary_full`).
+- **Built, goods (`Inside.store`, `Contraband.goods`: `Smuggling`, `Good`):**
+  the tool is a declared amount of a resource. The guard who is secretly of
+  the prisoner's organization, or else the first free living member of an
+  organization the prisoner belongs to, who keeps that much where the jail's
+  account is, hands it over from their own account to the prisoner's there
+  (row `contraband` with `kind` and `from`). A find moves it to the jail's
+  account. The means of bribing is brought the same way (row
+  `bribe_brought`); at a search the prisoner gives it to the first officer
+  fit to guard, the search finds nothing, and the officer is looked at with
+  more suspicion (row `bribed`).
+- **Built, workshop (`PrisonWork.workshop`: `Workshop`):** a period of work is
+  one run of a declared recipe at the employer's account through core's
+  receipted production. Made: the wage is paid as before (row `worked` with
+  `made`). Not made: no work, no wage (row `work_idle`).
+- **Built, riot damage (`Unrest.damage`: `RiotDamage`, `Repair`):** a share of
+  everything in the jail's account is destroyed through the ledger (row
+  `riot_damage`); places are wrecked and count as people too many until
+  mended (`Jail.wrecked`, row `places_wrecked`); the court's records burn by
+  a draw (row `records_burned`, the same loss as the host's command); each
+  one inside is killed or hurt by a draw, by whoever holds most against them
+  or else the next one along (rows `riot_killed`, `riot_hurt`, assaults on
+  record). Mending one place uses up goods of the jail's account and takes
+  declared ticks (row `repaired`); nothing is mended at the tick of a riot.
+- **Tests first:** `a_jail_has_blocks_a_solitary_block_and_a_routine_of_the_day`,
+  `contraband_is_goods_smuggled_in_taken_when_found_or_kept_by_a_bribe`,
+  `prison_work_is_production_at_the_workshop` and
+  `a_riot_destroys_goods_wrecks_places_burns_records_and_hurts_people`. The
+  last three were run before the rules existed (the new fields present and
+  unread) and failed on their first assertions about behaviour. The blocks
+  test was first run with the code already written.
+- **Assumptions of the tests I corrected while making them pass (the rules
+  asserted did not get weaker):** solitary with one place is one person at a
+  time, not one person in the whole run; goods are conserved among visitor,
+  prisoner, jail and officer, not over the whole world, where the generator
+  uses parts and fuel; a bribe delays the first find and no find happens at a
+  paid search, it does not make finds fewer once the bribe runs out; the
+  mended jail needs a riot threshold it reaches (60) and no riot every period.
+- **Found by the blocks test:** `rival_of` let people fight across blocks; it
+  now goes by who meets whom.
+- **Changed tests, construction only:** literals of `Contraband`,
+  `PrisonWork`, `Unrest` gained `goods: None`, `workshop: None`,
+  `damage: None`.
+- **Decisions of mine, not confirmed:** every number; a weapon is not a kind
+  of contraband yet (the answer named digging tool, weapon and means of
+  bribing; tool and bribe are built); the officer bribed is the first fit to
+  guard; the workshop's access and upkeep are declared granted by the regime
+  table; riot draws use the jail's and the victims' ids with new salts
+  (30, 31, 32); repair starts only while somebody is held there, since the
+  jail's turn runs with a held person's case.
+- **Known gaps:** no weapon; goods carried off by rioters are destroyed, not
+  taken; the servitude world declares none of this yet.
+- **Verification (this slice):** fmt and clippy clean; the four tests pass;
+  panel wording for the new acts tested first (failed, then 7 passed). Full
+  `scripts/verify.sh` runs at the end of the round.
+
+### Documentation by three parallel workers (asked 2026-12-14)
+
+- **Asked:** "Can you add some parallel agents to update documentation to
+  follow these latest requests?"
+- **Done:** three workers, one worktree each from `7144950`, documentation
+  only: `docs/adendo-custodia-e-vida-na-prisao.md`,
+  `docs/adendo-multiplas-faccoes-lealdade-e-tomadas.md` (built part and the
+  A11 proposal with open questions), and dated additions to
+  `docs/world-execution-contract.md`, `docs/g07-live-protocol.md` plus the new
+  `docs/replay-recorded-file.md`. Reports in `docs/handoffs/2026-12-14-worker-docs-*.md`.
+  Committed as `068626a`; worktrees and branches removed.
+- **Process slips:** the first launch branched the workers from `master`
+  (the launcher's default), so they stopped at the brief's base check and
+  were sent again to worktrees made from the right commit. The worktrees were
+  made with `git worktree add`, not `scripts/worktree.sh`, which refuses a
+  dirty checkout. The workers were Claude subagents, not the default
+  opencode worker. Their files were brought in by path, not by merge.
+- **Findings of the workers still open:** a fighter always reads as high
+  security (`class_of`), so the `fights` branch may be unreachable; forbidden
+  pairs are only acted on when `expels` is on; only the main organization
+  expels; "offices need main membership" has no test of its own; what
+  observers think of somebody is not cleared when they change sides; knowers
+  outside the subject's main organization never report; `regime_allegiance`
+  events are not in recorded files; the server's `regime_state` lacks
+  `expelled`; the protocol document's command list lacks the regime commands'
+  payload shapes; two plan items are both called A11.

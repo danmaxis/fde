@@ -7268,9 +7268,10 @@ mod inside {
     use super::*;
     pub use fde_runtime::{Allegiance, Insiders, Silence};
     pub use fde_runtime::{
-        Contraband, GangForm, GangJoin, Gangs, Grudges, GuardHostage, Harder, HostageOwn, Hurt,
-        Inside, Leaves, OwnEscape, OwnFight, Parole, PrisonWork, Ransom, ResistDraw, Security,
-        SecurityClass, Solitary, Tunnel, Turned, Unrest,
+        Contraband, GangForm, GangJoin, Gangs, Good, Grudges, GuardHostage, Harder, HostageOwn,
+        Hurt, Inside, Leaves, OwnEscape, OwnFight, Parole, Places, PrisonWork, Ransom, Repair,
+        ResistDraw, RiotDamage, Routine, Security, SecurityClass, Smuggling, Solitary, Tunnel,
+        Turned, Unrest, Workshop,
     };
 
     pub const NOBODY: LeaderGate = LeaderGate {
@@ -7971,6 +7972,7 @@ fn prisoners_get_tools_searches_find_them_and_solitary_follows() {
         search_every,
         find_chance,
         added_ticks: 2,
+        goods: None,
     };
     let conduct = |contraband: Option<Contraband>, solitary: Option<Solitary>| Conduct {
         escape: Some(ONCE),
@@ -8096,6 +8098,7 @@ fn a_tunnel_takes_its_digger_and_some_others_out_unless_it_is_found() {
                 search_every,
                 find_chance: 0,
                 added_ticks: 0,
+                goods: None,
             }),
             tunnel: Some(Tunnel {
                 dig_ticks: 8,
@@ -8151,6 +8154,7 @@ fn prison_work_pays_a_wage_and_a_share_of_it_goes_to_the_debt() {
                 wage: q(400),
                 share_ppm: 500_000,
                 refuses,
+                workshop: None,
             }),
             ..Inside::default()
         }),
@@ -8236,6 +8240,7 @@ fn a_crowded_jail_riots_and_everybody_gets_out() {
                 hungry_below: 0,
                 calm,
                 riot_at,
+                damage: None,
             }),
             ..Inside::default()
         }),
@@ -8749,6 +8754,7 @@ fn a_hostage_gets_away_fights_back_resents_leaves_or_is_turned() {
             search_every: 4,
             find_chance: 100,
             added_ticks: 0,
+            goods: None,
         }),
         insiders,
         ..Inside::default()
@@ -9083,5 +9089,582 @@ fn people_inside_join_a_gang_or_found_one() {
                 ..forming
             }),
         ),
+    );
+}
+
+/// A jail has blocks, a solitary block of its own size and a routine of
+/// the day. A search is of one block at a time, people meet only in their
+/// block or where the routine brings everybody together, digging is for
+/// when they are locked in and work for the hours of work.
+#[test]
+fn a_jail_has_blocks_a_solitary_block_and_a_routine_of_the_day() {
+    use inside::*;
+    use yard::*;
+    let f = fixture();
+    let places = |routine: Option<Routine>| Places {
+        blocks: 2,
+        block_places: 4,
+        solitary_places: 1,
+        routine,
+    };
+    let tools = Contraband {
+        who: EVERYBODY,
+        after_ticks: 4,
+        chance_bonus: 0,
+        search_every: 4,
+        find_chance: 100,
+        added_ticks: 0,
+        goods: None,
+    };
+    let block = |runtime: &Runtime, person: u64| -> u64 {
+        acts(runtime, "housed")
+            .iter()
+            .find(|entry| entry["debtor"] == person)
+            .unwrap_or_else(|| panic!("{person} was given no block"))["block"]
+            .as_u64()
+            .unwrap()
+    };
+    // Each is given the emptier block, and a search is of one block.
+    let searched = run_for(
+        &f,
+        Conduct {
+            inside: Some(Inside {
+                contraband: Some(tools),
+                places: Some(places(None)),
+                ..Inside::default()
+            }),
+            ..QUIET
+        },
+        24,
+        80,
+    );
+    let held = debtors(&acts(&searched, "detained"));
+    assert!(held.len() > 2);
+    let blocks: std::collections::BTreeSet<u64> = held
+        .iter()
+        .map(|person| block(&searched, *person))
+        .collect();
+    assert_eq!(blocks.into_iter().collect::<Vec<_>>(), vec![0, 1]);
+    let finds = acts(&searched, "contraband_found");
+    assert!(!finds.is_empty());
+    for entry in &finds {
+        let (tick, person) = (
+            entry["tick"].as_u64().unwrap(),
+            entry["debtor"].as_u64().unwrap(),
+        );
+        assert_eq!((tick / 4) % 2, block(&searched, person), "{entry}");
+    }
+    assert!(
+        searched
+            .custody()
+            .values()
+            .all(|record| record.block.is_none_or(|block| block < 2))
+    );
+
+    // One place in solitary: while it is taken nobody else goes there.
+    let alone = Solitary {
+        ticks: 1_000,
+        for_misconduct: false,
+        for_failed_escape: false,
+        for_contraband: true,
+    };
+    let full = run_for(
+        &f,
+        Conduct {
+            inside: Some(Inside {
+                contraband: Some(tools),
+                solitary: Some(alone),
+                places: Some(places(None)),
+                ..Inside::default()
+            }),
+            ..QUIET
+        },
+        24,
+        80,
+    );
+    // One at a time: the next goes there only once the one before is out.
+    let (put, out) = (acts(&full, "solitary"), acts(&full, "released"));
+    assert!(!put.is_empty());
+    for pair in put.windows(2) {
+        let before = pair[0]["debtor"].as_u64().unwrap();
+        let freed = ticks(&out, before);
+        assert!(
+            freed
+                .first()
+                .is_some_and(|freed| *freed <= pair[1]["tick"].as_u64().unwrap()),
+            "{pair:?}"
+        );
+    }
+    assert!(!acts(&full, "solitary_full").is_empty());
+
+    // Work is for the hours of work: the second half of a day of 8 ticks.
+    let day = Routine {
+        day_ticks: 8,
+        yard: None,
+        work: Some((4, 8)),
+    };
+    let working = |routine: Option<Routine>| Conduct {
+        inside: Some(Inside {
+            work: Some(PrisonWork {
+                employer: f.market,
+                wage: q(400),
+                share_ppm: 0,
+                refuses: None,
+                workshop: None,
+            }),
+            places: Some(places(routine)),
+            ..Inside::default()
+        }),
+        ..QUIET
+    };
+    let by_day = run_for(&f, working(Some(day)), 24, 80);
+    let worked = acts(&by_day, "worked");
+    assert!(!worked.is_empty());
+    assert!(
+        worked
+            .iter()
+            .all(|entry| entry["tick"].as_u64().unwrap() % 8 == 4)
+    );
+    let always = run_for(&f, working(None), 24, 80);
+    assert!(acts(&always, "worked").len() > worked.len());
+
+    // People of hostile organizations fight only where they meet: in their
+    // block, or in the yard.
+    let plain = run_for(&f, QUIET, 24, 60);
+    let others: Vec<u64> = debtors(&acts(&plain, "detained"))
+        .into_iter()
+        .filter(|id| *id != 3)
+        .collect();
+    let feud = enlisting(&enlisting(&f, &others[..1], 2, 1), &others[1..], 1, 2);
+    let fighting = |routine: Option<Routine>| Conduct {
+        inside: Some(Inside {
+            gangs: Some(Gangs {
+                chance_per_member: 0,
+                max_bonus: 0,
+                fight_every: Some(4),
+                fight: Some(Hurt {
+                    severity: 20,
+                    heal_ticks: 4,
+                }),
+                added_ticks: 0,
+                joins: None,
+                forms: None,
+            }),
+            places: Some(places(routine)),
+            ..Inside::default()
+        }),
+        ..QUIET
+    };
+    let apart = run_for(&feud, fighting(None), 24, 100);
+    let fights = acts(&apart, "fight");
+    for entry in &fights {
+        assert_eq!(
+            block(&apart, entry["debtor"].as_u64().unwrap()),
+            block(&apart, entry["against"].as_u64().unwrap()),
+            "{entry}"
+        );
+    }
+    let yard = Routine {
+        day_ticks: 8,
+        yard: Some((0, 8)),
+        work: None,
+    };
+    let mixed = run_for(&feud, fighting(Some(yard)), 24, 100);
+    assert!(acts(&mixed, "fight").len() > fights.len());
+    assert!(acts(&mixed, "fight").iter().any(|entry| {
+        block(&mixed, entry["debtor"].as_u64().unwrap())
+            != block(&mixed, entry["against"].as_u64().unwrap())
+    }));
+
+    // Bounded.
+    let wrong = |places: Places| Conduct {
+        inside: Some(Inside {
+            places: Some(places),
+            ..Inside::default()
+        }),
+        ..QUIET
+    };
+    refused(
+        &f,
+        wrong(Places {
+            blocks: 0,
+            ..places(None)
+        }),
+    );
+    refused(
+        &f,
+        wrong(Places {
+            block_places: 0,
+            ..places(None)
+        }),
+    );
+    refused(
+        &f,
+        wrong(places(Some(Routine {
+            day_ticks: 8,
+            yard: Some((4, 9)),
+            work: None,
+        }))),
+    );
+    refused(
+        &f,
+        wrong(places(Some(Routine {
+            day_ticks: 8,
+            yard: Some((0, 6)),
+            work: Some((4, 8)),
+        }))),
+    );
+}
+
+/// More helpers: the jail's own account, somebody's account at a place,
+/// and goods put into an account before the run.
+mod store {
+    use super::*;
+    use fde_core::economy::AccountId;
+
+    pub const FUEL: ResourceId = ResourceId(3);
+    pub const PARTS: ResourceId = ResourceId(4);
+    pub const POWER: ResourceId = ResourceId(5);
+
+    /// The court's own account.
+    pub fn jail(f: &Fixture) -> AccountId {
+        let court = AccountOwner::Organization(court_of(f));
+        f.scenario
+            .world
+            .economy()
+            .accounts
+            .values()
+            .find(|account| account.owner == court)
+            .expect("the court has an account")
+            .id
+    }
+
+    /// The account `person` keeps where `beside` is.
+    pub fn account_at(f: &Fixture, person: u64, beside: AccountId) -> AccountId {
+        let accounts = &f.scenario.world.economy().accounts;
+        let place = accounts[&beside].location;
+        accounts
+            .values()
+            .find(|account| {
+                account.owner == AccountOwner::Person(PersonId(person)) && account.location == place
+            })
+            .expect("an account at that place")
+            .id
+    }
+
+    pub fn stocked(f: &Fixture, account: AccountId, resource: ResourceId, amount: i64) -> Fixture {
+        let mut scenario = f.scenario.clone();
+        scenario
+            .world
+            .inject_resource(account, resource, q(amount), "test stock")
+            .unwrap();
+        Fixture {
+            scenario,
+            market: f.market,
+            court: f.court,
+        }
+    }
+
+    pub fn held(runtime: &Runtime, account: AccountId, resource: ResourceId) -> i64 {
+        runtime.world().economy().accounts[&account]
+            .balances
+            .get(&resource)
+            .map_or(0, |balance| balance.available.scaled())
+    }
+}
+
+/// Contraband is goods: somebody of the prisoner's organization brings it
+/// to the jail from their own account, a search takes it to the jail's
+/// account, and a bribe goes to the officer who searches instead.
+#[test]
+fn contraband_is_goods_smuggled_in_taken_when_found_or_kept_by_a_bribe() {
+    use inside::*;
+    use store::*;
+    use yard::*;
+    let f = fixture();
+    let plain = run_for(&f, QUIET, 40, 60);
+    let held_people = debtors(&acts(&plain, "detained"));
+    let prisoner = *held_people.iter().find(|id| **id != 3).unwrap();
+    // The prisoner is of the generator's organization, whose Person 1
+    // keeps three spare parts and some fuel where the jail is.
+    let f = joining(&f, &[prisoner], 1);
+    let jail = jail(&f);
+    let visitor = account_at(&f, 1, jail);
+    let f = stocked(&stocked(&f, visitor, PARTS, 3_000), visitor, FUEL, 2_000);
+    let cell = account_at(&f, prisoner, jail);
+    let conduct = |search_every: u64, bribe: Option<Good>| Conduct {
+        escape: Some(ONCE),
+        inside: Some(Inside {
+            store: Some(jail),
+            contraband: Some(Contraband {
+                who: EVERYBODY,
+                after_ticks: 4,
+                chance_bonus: 0,
+                search_every,
+                find_chance: 100,
+                added_ticks: 0,
+                goods: Some(Smuggling {
+                    tool: Some(Good {
+                        resource: PARTS,
+                        amount: q(1_000),
+                    }),
+                    bribe,
+                }),
+            }),
+            tunnel: Some(Tunnel {
+                dig_ticks: 8,
+                find_chance: 0,
+                with: 0,
+            }),
+            ..Inside::default()
+        }),
+        ..QUIET
+    };
+    // Never searched: only who has somebody to bring it gets a tool, it
+    // is the visitor's part, and with it they dig their way out.
+    let dug = run_for(&f, conduct(1_000, None), 40, 60);
+    let got = acts(&dug, "contraband");
+    assert_eq!(debtors(&got), vec![prisoner], "{got:?}");
+    assert_eq!(
+        (&got[0]["kind"], &got[0]["from"]),
+        (&json!("tool"), &json!(1))
+    );
+    assert_eq!(held(&dug, cell, PARTS), 1_000);
+    assert_eq!(held(&dug, visitor, PARTS), 2_000);
+    assert_eq!(debtors(&acts(&dug, "tunnelled")), vec![prisoner]);
+    // Searched: the part goes to the jail's account, and the visitor
+    // brings another while they have one.
+    let searched = run_for(&f, conduct(4, None), 40, 80);
+    let found = acts(&searched, "contraband_found");
+    assert!(!found.is_empty());
+    assert_eq!(debtors(&found), vec![prisoner]);
+    assert_eq!(held(&searched, jail, PARTS), 1_000 * found.len() as i64);
+    // Nothing is made or lost on the way: what the visitor had is with
+    // the visitor, the prisoner or the jail.
+    let of_three = |run: &Runtime, resource| {
+        held(run, visitor, resource) + held(run, cell, resource) + held(run, jail, resource)
+    };
+    assert_eq!(of_three(&searched, PARTS), 3_000);
+    assert_eq!(of_three(&dug, PARTS), 3_000);
+    assert!(acts(&searched, "contraband").len() <= 3);
+    assert!(acts(&searched, "tunnelled").is_empty());
+    // With something to bribe the officer with, the search finds nothing
+    // and the officer has it.
+    let bribe = Good {
+        resource: FUEL,
+        amount: q(1_000),
+    };
+    let bribed = run_for(&f, conduct(4, Some(bribe)), 40, 80);
+    let paid = acts(&bribed, "bribed");
+    assert!(!paid.is_empty(), "nobody was bribed");
+    let officer = paid[0]["officer"].as_u64().unwrap();
+    assert_eq!(
+        held(&bribed, account_at(&f, officer, jail), FUEL),
+        1_000 * paid.len() as i64
+    );
+    // A search that was paid for finds nothing, so the first find comes
+    // later than it did.
+    let first = |run: &Runtime| {
+        ticks(&acts(run, "contraband_found"), prisoner)
+            .first()
+            .copied()
+    };
+    let paid_at = ticks(&paid, prisoner);
+    assert!(
+        ticks(&acts(&bribed, "contraband_found"), prisoner)
+            .iter()
+            .all(|tick| !paid_at.contains(tick))
+    );
+    assert!(first(&bribed).is_none_or(|tick| Some(tick) > first(&searched)));
+    assert_eq!(
+        of_three(&bribed, FUEL) + held(&bribed, account_at(&f, officer, jail), FUEL),
+        2_000
+    );
+    // Bounded: goods need the jail's account to go to.
+    let mut homeless = conduct(4, None);
+    homeless.inside.as_mut().unwrap().store = None;
+    refused(&f, homeless);
+}
+
+/// Work inside is production: the workshop's recipe uses up what it needs
+/// from the workshop's account and the goods come out there; with nothing
+/// to work with nobody works and nobody is paid.
+#[test]
+fn prison_work_is_production_at_the_workshop() {
+    use fde_core::economy::RecipeId;
+    use inside::*;
+    use store::*;
+    use yard::*;
+    let f = fixture();
+    let working = Conduct {
+        inside: Some(Inside {
+            work: Some(PrisonWork {
+                employer: f.market,
+                wage: q(400),
+                share_ppm: 500_000,
+                refuses: None,
+                // The generator's recipe: fuel in, as much power out.
+                workshop: Some(Workshop {
+                    recipe: RecipeId(1),
+                    quantity: q(1_000),
+                    labor: q(1_000),
+                }),
+            }),
+            ..Inside::default()
+        }),
+        ..QUIET
+    };
+    // No fuel at the workshop: nobody works, nobody is paid.
+    let idle = run_for(&f, working, 24, 60);
+    assert!(acts(&idle, "worked").is_empty());
+    assert!(!acts(&idle, "work_idle").is_empty());
+    assert_eq!(held(&idle, f.market, POWER), 0);
+    // With fuel: each period of work uses up one fuel and makes one power.
+    let fuelled = stocked(&f, f.market, FUEL, 6_000);
+    let run = run_for(&fuelled, working, 24, 80);
+    let worked = acts(&run, "worked");
+    assert!(!worked.is_empty(), "nobody worked");
+    let made = worked.len().min(6) as i64;
+    assert_eq!(held(&run, f.market, POWER), 1_000 * made);
+    assert_eq!(held(&run, f.market, FUEL), 6_000 - 1_000 * made);
+    for entry in &worked {
+        assert_eq!(
+            (&entry["wage"], &entry["made"]),
+            (&json!(400), &json!(1_000))
+        );
+    }
+    // The fuel gone, the work stops.
+    assert_eq!(worked.len(), 6, "{}", worked.len());
+    assert!(!acts(&run, "work_idle").is_empty());
+}
+
+/// A riot does damage: part of what the jail keeps is destroyed, places
+/// are wrecked until repaired, the court's records may burn and people
+/// inside are hurt or killed.
+#[test]
+fn a_riot_destroys_goods_wrecks_places_burns_records_and_hurts_people() {
+    use fde_core::world::AssaultHarm;
+    use inside::*;
+    use store::*;
+    use yard::*;
+    let f = fixture();
+    let court = court_of(&f);
+    let jail = jail(&f);
+    let f = stocked(&f, jail, PARTS, 10_000);
+    let damage = RiotDamage {
+        goods_ppm: 500_000,
+        places: 2,
+        repair: None,
+        records_chance: 100,
+        hurt_chance: 100,
+        kill_chance: 0,
+        hurt: Some(Hurt {
+            severity: 20,
+            heal_ticks: 4,
+        }),
+    };
+    let table = |damage: Option<RiotDamage>, riot_at: u32| Conduct {
+        escape: Some(NO_ESCAPE),
+        inside: Some(Inside {
+            store: Some(jail),
+            places: Some(Places {
+                blocks: 1,
+                block_places: 6,
+                solitary_places: 0,
+                routine: None,
+            }),
+            unrest: Some(Unrest {
+                per_guard: 1,
+                per_over: 10,
+                per_punishment: 0,
+                per_hungry: 0,
+                hungry_below: 0,
+                calm: 0,
+                riot_at,
+                damage,
+            }),
+            ..Inside::default()
+        }),
+        ..QUIET
+    };
+    let conduct = |damage| table(damage, 30);
+    let riot = run_for(&f, conduct(Some(damage)), 24, 60);
+    let began = acts(&riot, "riot");
+    assert!(!began.is_empty(), "no riot");
+    let at = began[0]["tick"].as_u64().unwrap();
+    // Half of the parts each riot.
+    let riots = i64::from(riot.jails()[&court].riots);
+    assert!(riots >= 1);
+    assert!(held(&riot, jail, PARTS) <= 5_000);
+    let lost = acts(&riot, "riot_damage");
+    assert_eq!(
+        (&lost[0]["resource"], &lost[0]["amount"]),
+        (&json!(PARTS.0), &json!(5_000))
+    );
+    // Places wrecked and, with nothing to repair them, they stay so.
+    assert_eq!(i64::from(riot.jails()[&court].wrecked), (2 * riots).min(6));
+    // The court's records burn.
+    assert!(!acts(&riot, "records_burned").is_empty());
+    assert!(riot.court_records_lost().contains_key(&court));
+    // Whoever is inside is hurt by somebody else inside.
+    let hurt = acts(&riot, "riot_hurt");
+    assert!(!hurt.is_empty(), "nobody was hurt in the riot");
+    assert_eq!(hurt[0]["tick"], at);
+    assert!(riot.world().assaults().iter().any(|receipt| {
+        receipt.input.victim.0 == hurt[0]["debtor"].as_u64().unwrap()
+            && receipt.input.attacker.0 == hurt[0]["by"].as_u64().unwrap()
+            && matches!(receipt.input.harm, AssaultHarm::Injure { severity: 20, .. })
+    }));
+    // With no damage declared a riot is what it was.
+    let mild = run_for(&f, conduct(None), 24, 60);
+    assert!(!acts(&mild, "riot").is_empty());
+    assert_eq!(held(&mild, jail, PARTS), 10_000);
+    assert_eq!(mild.jails()[&court].wrecked, 0);
+    assert!(mild.court_records_lost().is_empty());
+    assert!(mild.world().assaults().is_empty());
+    // Killed where the table says so.
+    let deadly = RiotDamage {
+        hurt_chance: 0,
+        kill_chance: 100,
+        records_chance: 0,
+        ..damage
+    };
+    let fatal = run_for(&f, conduct(Some(deadly)), 24, 60);
+    assert!(!acts(&fatal, "riot_killed").is_empty());
+    assert!(fatal.court_records_lost().is_empty());
+    // Repaired with goods from the jail's account, one place a time.
+    let mended = RiotDamage {
+        repair: Some(Repair {
+            resource: PARTS,
+            amount: q(1_000),
+            ticks: 4,
+        }),
+        hurt_chance: 0,
+        records_chance: 0,
+        ..damage
+    };
+    // Nothing is mended while the jail riots, so here it riots seldom.
+    let fixed = run_for(&f, table(Some(mended), 60), 24, 100);
+    let repaired = acts(&fixed, "repaired");
+    assert!(!repaired.is_empty(), "nothing was repaired");
+    assert!(
+        repaired[0]["tick"].as_u64().unwrap()
+            >= acts(&fixed, "riot")[0]["tick"].as_u64().unwrap() + 4
+    );
+    // Bounded.
+    refused(
+        &f,
+        conduct(Some(RiotDamage {
+            goods_ppm: 1_000_001,
+            ..damage
+        })),
+    );
+    refused(
+        &f,
+        conduct(Some(RiotDamage {
+            hurt_chance: 50,
+            hurt: None,
+            ..damage
+        })),
     );
 }

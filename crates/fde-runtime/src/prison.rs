@@ -3,7 +3,7 @@
 //! configuration; none of it is an invariant of the world.
 use std::collections::BTreeMap;
 
-use fde_core::economy::AccountId;
+use fde_core::economy::{AccountId, RecipeId};
 use fde_types::{OrganizationId, PersonId, Quantity, ResourceId, Tick};
 use serde::{Deserialize, Serialize};
 
@@ -281,6 +281,12 @@ pub struct Inside {
     pub gangs: Option<Gangs>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub insiders: Option<Insiders>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub places: Option<Places>,
+    /// The jail's own account: what a search takes goes there, and a riot
+    /// destroys part of what it holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store: Option<AccountId>,
 }
 
 /// Somebody within `who` held `after_ticks` has got hold of a tool. With
@@ -299,6 +305,33 @@ pub struct Contraband {
     pub find_chance: u8,
     #[serde(default)]
     pub added_ticks: u64,
+    /// Contraband is goods somebody brings, where declared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goods: Option<Smuggling>,
+}
+
+/// So much of a resource.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Good {
+    pub resource: ResourceId,
+    pub amount: Quantity,
+}
+
+/// Contraband as goods. Somebody free of the prisoner's organization who
+/// keeps the good where the jail's account is hands it over there, from
+/// their own account to the prisoner's. The `tool` handed over is their
+/// tool; nobody without somebody to bring it has one. A search that finds
+/// takes it to the jail's account; whoever holds the `bribe` there gives
+/// it to the first officer fit to guard instead, and that search finds
+/// nothing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Smuggling {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<Good>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bribe: Option<Good>,
 }
 
 /// Solitary for `ticks` after the declared kinds of trouble. In solitary
@@ -328,6 +361,21 @@ pub struct PrisonWork {
     pub share_ppm: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refuses: Option<LeaderGate>,
+    /// The work is production at the employer's account, where declared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workshop: Option<Workshop>,
+}
+
+/// Each period of work runs `recipe` once at the employer's account for
+/// `quantity` of its output with `labor`: what it needs is used up there
+/// and the goods come out there. Where it cannot run nobody works and
+/// nobody is paid.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Workshop {
+    pub recipe: RecipeId,
+    pub quantity: Quantity,
+    pub labor: Quantity,
 }
 
 /// The unrest of a jail. Each regime period it rises by `per_over` for
@@ -352,6 +400,42 @@ pub struct Unrest {
     #[serde(default)]
     pub calm: u32,
     pub riot_at: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damage: Option<RiotDamage>,
+}
+
+/// What a riot does besides: `goods_ppm` of everything in the jail's
+/// account is destroyed, `places` are wrecked (and count as missing when
+/// the jail reckons how crowded it is) until repaired, the court's records
+/// burn at `records_chance` in a hundred, and each one inside is killed at
+/// `kill_chance` or else hurt at `hurt_chance` by somebody else inside.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RiotDamage {
+    #[serde(default)]
+    pub goods_ppm: u32,
+    #[serde(default)]
+    pub places: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repair: Option<Repair>,
+    #[serde(default)]
+    pub records_chance: u8,
+    #[serde(default)]
+    pub hurt_chance: u8,
+    #[serde(default)]
+    pub kill_chance: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hurt: Option<Hurt>,
+}
+
+/// One wrecked place is mended for `amount` of `resource` from the jail's
+/// account, used up when the work starts, `ticks` later.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Repair {
+    pub resource: ResourceId,
+    pub amount: Quantity,
+    pub ticks: u64,
 }
 
 /// Somebody with a tool digs. After `dig_ticks` of it they are out with no
@@ -434,8 +518,130 @@ pub struct GangForm {
     pub at_least: u32,
 }
 
+/// The inside of a jail: `blocks` of `block_places` each, a solitary block
+/// of `solitary_places`, and the routine of the day. Somebody taken in is
+/// given the emptier block. A search is of one block, in turn. People meet
+/// only in their block or where the routine brings everybody together.
+/// While the solitary block is full nobody else is put there.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Places {
+    pub blocks: u32,
+    pub block_places: u32,
+    #[serde(default)]
+    pub solitary_places: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routine: Option<Routine>,
+}
+
+/// A day of `day_ticks`: the hours in the yard and the hours of work, each
+/// from a tick of the day up to another; everybody is locked in otherwise.
+/// In the yard and at work everybody meets. Work is for the hours of work
+/// where there are any, and digging for when they are locked in.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Routine {
+    pub day_ticks: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yard: Option<(u64, u64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<(u64, u64)>,
+}
+
+/// Where the routine has everybody at a tick.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Hour {
+    Locked,
+    Yard,
+    Work,
+}
+
+impl Places {
+    pub(crate) fn is_valid(&self) -> bool {
+        (1..=64).contains(&self.blocks)
+            && (1..=10_000).contains(&self.block_places)
+            && self.solitary_places <= 10_000
+            && self.routine.is_none_or(|routine| {
+                let within = |hours: Option<(u64, u64)>| {
+                    hours.is_none_or(|(from, until)| from < until && until <= routine.day_ticks)
+                };
+                (1..=MAX_TICKS).contains(&routine.day_ticks)
+                    && within(routine.yard)
+                    && within(routine.work)
+                    && routine
+                        .yard
+                        .zip(routine.work)
+                        .is_none_or(|(yard, work)| yard.1 <= work.0 || work.1 <= yard.0)
+            })
+    }
+
+    /// The hour at `tick`; none where the jail keeps no routine.
+    pub(crate) fn hour(&self, tick: Tick) -> Option<Hour> {
+        let routine = self.routine?;
+        let at = tick.get() % routine.day_ticks;
+        let during = |hours: Option<(u64, u64)>| {
+            hours.is_some_and(|(from, until)| (from..until).contains(&at))
+        };
+        Some(if during(routine.yard) {
+            Hour::Yard
+        } else if during(routine.work) {
+            Hour::Work
+        } else {
+            Hour::Locked
+        })
+    }
+
+    /// Whether everybody meets at `tick`.
+    pub(crate) fn mixes(&self, tick: Tick) -> bool {
+        matches!(self.hour(tick), Some(Hour::Yard | Hour::Work))
+    }
+}
+
 impl Inside {
     pub(crate) fn is_valid(&self) -> bool {
+        if !self.places.is_none_or(|places| places.is_valid()) {
+            return false;
+        }
+        let good = |good: Option<Good>| good.is_none_or(|good| good.amount > Quantity::ZERO);
+        // Goods have somewhere to go, and are something.
+        if !self
+            .contraband
+            .and_then(|rule| rule.goods)
+            .is_none_or(|goods| {
+                self.store.is_some()
+                    && (goods.tool.is_some() || goods.bribe.is_some())
+                    && good(goods.tool)
+                    && good(goods.bribe)
+            })
+        {
+            return false;
+        }
+        if !self
+            .work
+            .and_then(|rule| rule.workshop)
+            .is_none_or(|shop| shop.quantity > Quantity::ZERO && shop.labor >= Quantity::ZERO)
+        {
+            return false;
+        }
+        if !self
+            .unrest
+            .and_then(|rule| rule.damage)
+            .is_none_or(|damage| {
+                damage.goods_ppm <= 1_000_000
+                    && damage.places <= 10_000
+                    && damage.records_chance <= 100
+                    && damage.hurt_chance <= 100
+                    && damage.kill_chance <= 100
+                    && damage.hurt.is_none_or(|hurt| hurt.is_valid())
+                    && (damage.hurt_chance == 0 || damage.hurt.is_some())
+                    && ((damage.goods_ppm == 0 && damage.repair.is_none()) || self.store.is_some())
+                    && damage.repair.is_none_or(|repair| {
+                        repair.amount > Quantity::ZERO && (1..=MAX_TICKS).contains(&repair.ticks)
+                    })
+            })
+        {
+            return false;
+        }
         let percent = |value: u8| value <= 100;
         self.contraband.is_none_or(|rule| {
             rule.who.is_valid()
@@ -514,6 +720,12 @@ pub struct Jail {
     pub riot_at: Option<Tick>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub riots: u32,
+    /// Places a riot wrecked that are not mended yet.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub wrecked: u32,
+    /// A place is being mended until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repair_until: Option<Tick>,
     /// Ways out others may still follow by: a finished tunnel, or a member
     /// of an organization who got away.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
