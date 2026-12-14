@@ -4413,3 +4413,29 @@ reading of the free-text ones marked as unconfirmed.
 - **Verification (this slice):** fmt and clippy clean; `bash scripts/verify.sh`
   exit 0, 3109 passed, 0 failed, 18 ignored; `lab/replay` Vitest 929 passed, 2
   skipped.
+
+### Core and runtime — joining a gang inside, founding one
+
+- **Asked:** "New gangs can form".
+- **Built:** core `World::found_organization` (`FoundInput`, `FoundReceipt`,
+  `foundings()`): at least two living people who belong nowhere found an
+  organization governed in council, with a receipt. Runtime `Gangs.joins`
+  (`GangJoin`: bounds of character, or once attacked since they were taken;
+  the organization with most members held with them, at least so many) and
+  `Gangs.forms` (`GangForm`: so many who belong nowhere, held together, found
+  one). Joining uses the existing `record_joining`. Rows `joined_gang`,
+  `gang_formed`. Both memberships are real and last after release.
+- **Tests:** `people_who_belong_nowhere_found_an_organization` (core) was
+  written together with the code and not observed failing;
+  `people_inside_join_a_gang_or_found_one` was written first and did not
+  compile until the code existed.
+- **Changed tests, construction only:** literals of `Gangs` gained
+  `joins: None, forms: None`.
+- **Decisions of mine, not confirmed:** a new organization's name; it is
+  governed in council with a quorum of one; "attacked" counts any attack on
+  record since they were taken, an officer's included; nobody leaves a gang
+  after release (the plan's "leaving is possible after release, by character"
+  is not built).
+- **Verification:** fmt and clippy clean; core suite 1139 passed; the new
+  lending test passes. The full `scripts/verify.sh` was not run for this
+  slice alone; it runs with the next one.

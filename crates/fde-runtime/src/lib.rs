@@ -67,10 +67,10 @@ pub use prices::{
     MAX_PRICE_MULTIPLIER, MAX_PRICE_PERIOD, Market, PRICES_VERSION, PriceConfig,
 };
 pub use prison::{
-    Captive, Captives, Contraband, Expulsion, Expulsions, Gangs, Grudges, GuardHostage, Harder,
-    HostageOwn, Hurt, Inside, Insiders, Jail, Jails, Leaves, Opening, OwnEscape, OwnFight, Parole,
-    ParoleRecord, Paroles, PrisonWork, Ransom, ResistDraw, Security, SecurityClass, Solitary,
-    Tunnel, Turned, Unrest,
+    Captive, Captives, Contraband, Expulsion, Expulsions, GangForm, GangJoin, Gangs, Grudges,
+    GuardHostage, Harder, HostageOwn, Hurt, Inside, Insiders, Jail, Jails, Leaves, Opening,
+    OwnEscape, OwnFight, Parole, ParoleRecord, Paroles, PrisonWork, Ransom, ResistDraw, Security,
+    SecurityClass, Solitary, Tunnel, Turned, Unrest,
 };
 pub use regime::allegiance::{Allegiance, Silence};
 pub use regime::{

@@ -6962,6 +6962,14 @@ fn pursue(
             .unwrap_or_default();
         let membership = convict.and_then(|person| person.relations.membership);
         let gets_tool = inside.contraband.is_some_and(|rule| within(&rule.who));
+        let joins_gang = inside
+            .gangs
+            .and_then(|rule| rule.joins)
+            .is_some_and(|rule| within(&rule.who));
+        let forms_gang = inside
+            .gangs
+            .and_then(|rule| rule.forms)
+            .is_some_and(|rule| within(&rule.who));
         // What a guard who was a hostage of theirs does to them.
         let harder = conduct
             .and_then(|conduct| conduct.reckoning)
@@ -7582,6 +7590,110 @@ fn pursue(
                         punished += 1;
                         lock |= locks(|rule| rule.for_misconduct);
                         note("misconduct");
+                    }
+                    // Somebody who belongs nowhere joins the biggest
+                    // organization held with them, or founds one with
+                    // others like them.
+                    if !alone
+                        && let Some((rule, jailer)) = inside.gangs.zip(jailer)
+                        && c.world
+                            .people()
+                            .get(&person)
+                            .is_some_and(|person| person.relations.membership.is_none())
+                    {
+                        let company: Vec<PersonId> = crowd_held(&c.world, jailer)
+                            .into_iter()
+                            .filter(|other| *other != person && !in_solitary(c, *other, tick))
+                            .collect();
+                        let of = |c: &Canonical, other: &PersonId| {
+                            c.world
+                                .people()
+                                .get(other)
+                                .and_then(|other| other.relations.membership)
+                        };
+                        let mut sizes = BTreeMap::<OrganizationId, u32>::new();
+                        for other in &company {
+                            if let Some(organization) = of(c, other).filter(|id| *id != jailer) {
+                                *sizes.entry(organization).or_default() += 1;
+                            }
+                        }
+                        let attacked = held_since.is_some_and(|since| {
+                            c.world.assaults().iter().any(|receipt| {
+                                receipt.input.victim == person && receipt.tick >= since
+                            })
+                        });
+                        let biggest = sizes
+                            .iter()
+                            .max_by_key(|(id, size)| (**size, std::cmp::Reverse(**id)))
+                            .map(|(id, size)| (*id, *size));
+                        let join = rule.joins.zip(biggest).filter(|(rule, (_, size))| {
+                            *size >= rule.at_least && (joins_gang || (rule.attacked && attacked))
+                        });
+                        let found = rule.forms.filter(|_| forms_gang).map(|rule| {
+                            let mut founders: Vec<PersonId> = company
+                                .iter()
+                                .copied()
+                                .filter(|other| {
+                                    of(c, other).is_none()
+                                        && c.world.people().get(other).is_some_and(|other| {
+                                            rule.who.holds(rule.who.value(other))
+                                        })
+                                })
+                                .collect();
+                            founders.push(person);
+                            founders.sort();
+                            (rule, founders)
+                        });
+                        if let Some((_, (organization, _))) = join {
+                            let done = c.world.record_joining(fde_core::world::JoinInput {
+                                input_id: format!("regime:gang:{case_id}:{}", tick.get()),
+                                subject: person,
+                                organization,
+                                observed_at: tick,
+                                source: SOURCE.into(),
+                                proof: REGIME_RULE.into(),
+                            });
+                            match done {
+                                Ok(_) => {
+                                    let mut row = entry.clone();
+                                    row["case"] = json!(case_id);
+                                    row["tick"] = json!(tick);
+                                    row["act"] = json!("joined_gang");
+                                    row["organization"] = json!(organization);
+                                    harmed.push(row);
+                                }
+                                Err(error) if is_fatal_scheduled(&error) => {
+                                    return Err(RuntimeError::World(error));
+                                }
+                                Err(_) => {}
+                            }
+                        } else if let Some((rule, founders)) = found
+                            && founders.len() >= rule.at_least as usize
+                        {
+                            let done = c.world.found_organization(fde_core::world::FoundInput {
+                                input_id: format!("regime:gang-founded:{case_id}:{}", tick.get()),
+                                observed_at: tick,
+                                source: SOURCE.into(),
+                                proof: REGIME_RULE.into(),
+                                name: format!("Gang founded inside at tick {}", tick.get()),
+                                founders: founders.clone(),
+                            });
+                            match done {
+                                Ok(receipt) => {
+                                    let mut row = entry.clone();
+                                    row["case"] = json!(case_id);
+                                    row["tick"] = json!(tick);
+                                    row["act"] = json!("gang_formed");
+                                    row["organization"] = json!(receipt.organization);
+                                    row["founders"] = json!(founders);
+                                    harmed.push(row);
+                                }
+                                Err(error) if is_fatal_scheduled(&error) => {
+                                    return Err(RuntimeError::World(error));
+                                }
+                                Err(_) => {}
+                            }
+                        }
                     }
                     // Members of organizations hostile to each other fight.
                     let since_fight = record

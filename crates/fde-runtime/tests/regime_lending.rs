@@ -7268,9 +7268,9 @@ mod inside {
     use super::*;
     pub use fde_runtime::{Allegiance, Insiders, Silence};
     pub use fde_runtime::{
-        Contraband, Gangs, Grudges, GuardHostage, Harder, HostageOwn, Hurt, Inside, Leaves,
-        OwnEscape, OwnFight, Parole, PrisonWork, Ransom, ResistDraw, Security, SecurityClass,
-        Solitary, Tunnel, Turned, Unrest,
+        Contraband, GangForm, GangJoin, Gangs, Grudges, GuardHostage, Harder, HostageOwn, Hurt,
+        Inside, Leaves, OwnEscape, OwnFight, Parole, PrisonWork, Ransom, ResistDraw, Security,
+        SecurityClass, Solitary, Tunnel, Turned, Unrest,
     };
 
     pub const NOBODY: LeaderGate = LeaderGate {
@@ -8443,6 +8443,8 @@ fn gangs_inside_back_their_own_and_fight_their_enemies() {
                 fight_every: None,
                 fight: None,
                 added_ticks: 0,
+                joins: None,
+                forms: None,
             }),
             ..Inside::default()
         }),
@@ -8479,6 +8481,8 @@ fn gangs_inside_back_their_own_and_fight_their_enemies() {
                     heal_ticks: 4,
                 }),
                 added_ticks: 2,
+                joins: None,
+                forms: None,
             }),
             ..Inside::default()
         }),
@@ -8949,4 +8953,135 @@ fn a_hostage_gets_away_fights_back_resents_leaves_or_is_turned() {
         ),
     );
     refused(&f, conduct(fighting(101), NO_ESCAPE, None));
+}
+
+/// Somebody held who belongs nowhere joins the organization with most
+/// members held with them, by character or once attacked; enough of them
+/// together found one of their own. Either lasts after they are let go.
+#[test]
+fn people_inside_join_a_gang_or_found_one() {
+    use inside::*;
+    use yard::*;
+    let f = fixture();
+    let market = OrganizationId(2);
+    let gangs = |joins: Option<GangJoin>, forms: Option<GangForm>| Conduct {
+        inside: Some(Inside {
+            gangs: Some(Gangs {
+                chance_per_member: 0,
+                max_bonus: 0,
+                fight_every: None,
+                fight: None,
+                added_ticks: 0,
+                joins,
+                forms,
+            }),
+            ..Inside::default()
+        }),
+        ..QUIET
+    };
+    let membership = |runtime: &Runtime, person: u64| {
+        runtime.world().people()[&PersonId(person)]
+            .relations
+            .membership
+    };
+    // By character: whoever is held with the steward, Person 3 of the
+    // market's organization, joins it.
+    let joining = GangJoin {
+        who: EVERYBODY,
+        attacked: false,
+        at_least: 1,
+    };
+    let joined = run_for(&f, gangs(Some(joining), None), 24, 100);
+    let rows = acts(&joined, "joined_gang");
+    assert!(!rows.is_empty(), "nobody joined");
+    for entry in &rows {
+        let person = entry["debtor"].as_u64().unwrap();
+        assert_eq!(entry["organization"], market.0);
+        assert!(
+            f.scenario.world.people()[&PersonId(person)]
+                .relations
+                .membership
+                .is_none()
+        );
+        // It lasts.
+        assert_eq!(membership(&joined, person), Some(market));
+    }
+    assert_eq!(joined.world().join_receipts().len(), rows.len());
+    assert!(!acts(&joined, "released").is_empty());
+    // Nobody within the bounds, nobody attacked: nobody joins.
+    let aloof = GangJoin {
+        who: NOBODY,
+        attacked: true,
+        ..joining
+    };
+    let none = run_for(&f, gangs(Some(aloof), None), 24, 100);
+    assert!(acts(&none, "joined_gang").is_empty());
+    // Hurt when taken, they join for protection.
+    let mut hurt = gangs(Some(aloof), None);
+    hurt.resistance = Some(Resistance {
+        who: EVERYBODY,
+        delay_ticks: 4,
+        added_ticks: 0,
+        draw: Some(ResistDraw {
+            chance: 0,
+            per_officer: 0,
+            tries: 1,
+            injury: Some(Hurt {
+                severity: 20,
+                heal_ticks: 4,
+            }),
+        }),
+    });
+    let protected = run_for(&f, hurt, 24, 100);
+    assert!(
+        !acts(&protected, "joined_gang").is_empty(),
+        "nobody joined for protection"
+    );
+
+    // Two who belong nowhere, held together, found one of their own.
+    let forming = GangForm {
+        who: EVERYBODY,
+        at_least: 2,
+    };
+    let formed = run_for(&f, gangs(None, Some(forming)), 24, 100);
+    let rows = acts(&formed, "gang_formed");
+    assert!(!rows.is_empty(), "no gang was founded");
+    let receipt = &formed.world().foundings()[0];
+    assert_eq!(rows[0]["organization"], receipt.organization.0);
+    assert!(receipt.input.founders.len() >= 2);
+    assert!(
+        !f.scenario
+            .world
+            .institutions()
+            .organizations
+            .contains_key(&receipt.organization)
+    );
+    for founder in &receipt.input.founders {
+        assert_eq!(membership(&formed, founder.0), Some(receipt.organization));
+    }
+    // With both rules, later ones join what the first founded or the
+    // steward's.
+    let both = run_for(&f, gangs(Some(joining), Some(forming)), 24, 100);
+    assert!(!acts(&both, "joined_gang").is_empty() || !acts(&both, "gang_formed").is_empty());
+    // Bounded.
+    refused(
+        &f,
+        gangs(
+            Some(GangJoin {
+                at_least: 0,
+                ..joining
+            }),
+            None,
+        ),
+    );
+    refused(
+        &f,
+        gangs(
+            None,
+            Some(GangForm {
+                at_least: 1,
+                ..forming
+            }),
+        ),
+    );
 }

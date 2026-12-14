@@ -406,6 +406,32 @@ pub struct Gangs {
     pub fight: Option<Hurt>,
     #[serde(default)]
     pub added_ticks: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joins: Option<GangJoin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forms: Option<GangForm>,
+}
+
+/// Somebody held who belongs nowhere joins the organization with most
+/// members held with them, where it has `at_least` of them there: by being
+/// within `who`, or, where `attacked`, once somebody attacked them since
+/// they were taken. The membership is real and lasts.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GangJoin {
+    pub who: LeaderGate,
+    #[serde(default)]
+    pub attacked: bool,
+    pub at_least: u32,
+}
+
+/// `at_least` people within `who` who belong nowhere, held together, found
+/// an organization of their own.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GangForm {
+    pub who: LeaderGate,
+    pub at_least: u32,
 }
 
 impl Inside {
@@ -460,7 +486,16 @@ impl Inside {
                     && rule.fight.is_none_or(|hurt| hurt.is_valid())
                     // A fight has a time and a harm, or there is none.
                     && rule.fight_every.is_some() == rule.fight.is_some()
-                    && (rule.fight.is_some() || rule.chance_per_member > 0)
+                    && (rule.fight.is_some()
+                        || rule.chance_per_member > 0
+                        || rule.joins.is_some()
+                        || rule.forms.is_some())
+                    && rule
+                        .joins
+                        .is_none_or(|rule| rule.who.is_valid() && (1..=1_000).contains(&rule.at_least))
+                    && rule
+                        .forms
+                        .is_none_or(|rule| rule.who.is_valid() && (2..=1_000).contains(&rule.at_least))
             })
     }
 }

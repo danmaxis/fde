@@ -2774,6 +2774,8 @@ fn daily_life_lending(
                         heal_ticks: 4,
                     }),
                     added_ticks: 2,
+                    joins: None,
+                    forms: None,
                 }),
             }),
         }),
