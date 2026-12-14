@@ -1270,6 +1270,52 @@ fn one_run_of_the_servitude_kind_shows_each_rule_of_its_jail() {
             }
         }
     }
+    // Somebody is held under one case at a time: what a person does
+    // inside happens once a tick, not once for each case of theirs, and
+    // only a case they were taken under has them escape.
+    let mut once = std::collections::BTreeMap::<(u64, u64, String), Vec<String>>::new();
+    let mut taken = std::collections::BTreeSet::<String>::new();
+    for event in runtime
+        .events()
+        .iter()
+        .filter(|event| event.kind == "regime_recovery")
+    {
+        for list in ["prosecuted", "flight"] {
+            for row in event.inputs[list].as_array().into_iter().flatten() {
+                let act = row["act"].as_str().unwrap();
+                let case = row["case"].as_str().unwrap_or_default().to_string();
+                let key = (
+                    row["debtor"].as_u64().unwrap_or(u64::MAX),
+                    row["tick"].as_u64().unwrap_or(u64::MAX),
+                    act.to_string(),
+                );
+                match act {
+                    "detained" | "recaptured" => {
+                        taken.insert(case);
+                    }
+                    "escaped" => {
+                        assert!(taken.contains(&case), "{case} escapes untaken: {row}");
+                        once.entry(key).or_default().push(case);
+                    }
+                    "fight" | "solitary" | "misconduct" | "worked" | "housed" => {
+                        once.entry(key).or_default().push(case);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    let twice: Vec<_> = once
+        .iter()
+        .filter(|(_, cases)| {
+            cases
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                > 1
+        })
+        .collect();
+    assert!(twice.is_empty(), "under several cases at once: {twice:?}");
     // One line per rule; any act of a line shows it.
     let rules: &[&[&str]] = &[
         &["resisted", "got_away", "hurt_resisting"],

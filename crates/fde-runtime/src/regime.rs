@@ -7410,40 +7410,17 @@ fn pursue(
         let escapes = conduct.and_then(|conduct| conduct.escape).filter(|rule| {
             breakout || within(&rule.who) || dares(rule.tried.unwrap_or(rule.added_ticks))
         });
-        // The custody order of this conviction: issued with it, or later
-        // when the sentence had to wait for an executor, the convict
-        // resisted, or they were brought back from an escape (the latest).
-        let ours = |order: &&fde_core::justice::LegalOrder| {
-            order.action == OrderAction::Custody
-                && order.target == person
-                && order.issuer == court
-                && order.jurisdiction == *jurisdiction
-        };
+        // The custody order of this conviction is the one this case issued
+        // (the latest, where they were brought back from an escape). A
+        // case never takes up an order by its looks: another case of the
+        // same person may have issued one for the same court and term.
         let orders = &c.world.justice().orders;
         let due = Tick::new(since.get().saturating_add(term));
-        // An order another case of this person issued is not ours.
-        let theirs: BTreeSet<u64> = c
-            .custody
-            .iter()
-            .filter(|(other, _)| *other != case_id)
-            .filter_map(|(_, other)| other.order)
-            .collect();
-        let custody = match record.order {
-            Some(id) => orders.iter().find(|order| order.id == id),
-            None => orders
-                .iter()
-                .filter(ours)
-                .filter(|order| !theirs.contains(&order.id))
-                .find(|order| record.escapes == 0 && order.expiry == Some(due))
-                .or_else(|| {
-                    orders
-                        .iter()
-                        .filter(ours)
-                        .filter(|order| !theirs.contains(&order.id))
-                        .filter(|order| order.issued >= since && order.expiry.is_some())
-                        .max_by_key(|order| order.id)
-                }),
-        };
+        let custody = record.order.and_then(|id| {
+            orders.iter().find(|order| {
+                order.id == id && order.action == OrderAction::Custody && order.target == person
+            })
+        });
         let custody_order = custody.map(|order| order.id);
         // Held, but not under the order of this case: for something else.
         let held_elsewhere = detained && !custody.is_some_and(|order| order.executed);
