@@ -9170,6 +9170,30 @@ fn a_jail_has_blocks_a_solitary_block_and_a_routine_of_the_day() {
             .values()
             .all(|record| record.block.is_none_or(|block| block < 2))
     );
+    // The blocks take turns by the searches made, whatever the interval:
+    // searched every 2 ticks by a regime that acts every 4, both blocks
+    // are still searched.
+    let often = run_for(
+        &f,
+        Conduct {
+            inside: Some(Inside {
+                contraband: Some(Contraband {
+                    search_every: 2,
+                    ..tools
+                }),
+                places: Some(places(None)),
+                ..Inside::default()
+            }),
+            ..QUIET
+        },
+        24,
+        80,
+    );
+    let found: std::collections::BTreeSet<u64> = acts(&often, "contraband_found")
+        .iter()
+        .map(|entry| block(&often, entry["debtor"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(found.into_iter().collect::<Vec<_>>(), vec![0, 1]);
 
     // One place in solitary: while it is taken nobody else goes there.
     let alone = Solitary {
@@ -9495,6 +9519,10 @@ fn contraband_is_goods_smuggled_in_taken_when_found_or_kept_by_a_bribe() {
     let mut homeless = conduct(4, None);
     homeless.inside.as_mut().unwrap().store = None;
     refused(&f, homeless);
+    // And the account is one the world has.
+    let mut nowhere = conduct(4, None);
+    nowhere.inside.as_mut().unwrap().store = Some(AccountId(999_999));
+    refused(&f, nowhere);
 }
 
 /// Work inside is production: the workshop's recipe uses up what it needs
@@ -9635,6 +9663,26 @@ fn a_riot_destroys_goods_wrecks_places_burns_records_and_hurts_people() {
             && receipt.input.attacker.0 == hurt[0]["by"].as_u64().unwrap()
             && matches!(receipt.input.harm, AssaultHarm::Injure { severity: 20, .. })
     }));
+    // Each row is the victim's own: their case and their debt, and the
+    // case the riot was told with apart.
+    for entry in &hurt {
+        let victim = PersonId(entry["debtor"].as_u64().unwrap());
+        let case = &riot.world().justice().cases[entry["case"].as_str().unwrap()];
+        assert_eq!(case.subject, victim, "{entry}");
+        let id = entry["obligation"].as_u64().unwrap();
+        let debt = riot
+            .world()
+            .obligations()
+            .iter()
+            .find(|debt| debt.id.0 == id)
+            .unwrap();
+        assert_eq!(
+            debt.debtor_owner,
+            fde_core::economy::AccountOwner::Person(victim),
+            "{entry}"
+        );
+        assert!(entry["told_with"].is_string(), "{entry}");
+    }
     // With no damage declared a riot is what it was.
     let mild = run_for(&f, conduct(None), 24, 60);
     assert!(!acts(&mild, "riot").is_empty());

@@ -135,8 +135,24 @@ impl OffenceRule {
             && self
                 .restitution
                 .is_none_or(|restitution| restitution.protected >= Quantity::ZERO)
-            && self.conduct.is_none_or(|conduct| conduct.is_valid())
+            && self
+                .conduct
+                .is_none_or(|conduct| conduct.is_valid() && placed(world, &conduct))
     }
+}
+
+/// Whether the accounts a jail's rules name are accounts the world has: its
+/// store and its workshop's. What they hold at any time is another matter.
+fn placed(world: &World, conduct: &Conduct) -> bool {
+    let accounts = &world.economy().accounts;
+    conduct.inside.is_none_or(|inside| {
+        inside
+            .store
+            .is_none_or(|store| accounts.contains_key(&store))
+            && inside
+                .work
+                .is_none_or(|work| accounts.contains_key(&work.employer))
+    })
 }
 
 pub const MAX_REGIME_RECOVERY_PROFILES: usize = 8;
@@ -836,10 +852,31 @@ fn riot_damage(
             harm,
         }) {
             Ok(_) => {
-                let mut entry = row.clone();
-                entry["act"] = json!(act);
-                entry["debtor"] = json!(victim);
-                entry["by"] = json!(by);
+                // The victim's own row: the case they are held under and
+                // its debt, not those of the case the riot is told with.
+                let told_with = row["case"].clone();
+                let own = c
+                    .custody
+                    .iter()
+                    .filter(|(case, record)| {
+                        record.order.is_some()
+                            && record.escaped_at.is_none()
+                            && c.world
+                                .justice()
+                                .cases
+                                .get(*case)
+                                .is_some_and(|case| case.subject == *victim)
+                    })
+                    .map(|(case, _)| case.clone())
+                    .next()
+                    .unwrap_or_else(|| format!("riot:{}:{}", jailer.0, tick.get()));
+                let mut entry = json!({
+                    "act": act, "tick": tick, "debtor": victim, "by": by,
+                    "case": own, "jail": jailer, "told_with": told_with,
+                });
+                if let Some((debt, _, _)) = debt_of_case(&c.world, &own) {
+                    entry["obligation"] = json!(debt);
+                }
                 rows.push(entry);
             }
             Err(error) if is_fatal_scheduled(&error) => return Err(fatal(error)),
@@ -1912,9 +1949,9 @@ impl RecoveryProfile {
             && self.flight.is_none_or(|rule| {
                 !self.private && rule.gate().is_valid() && rule.after_ticks <= MAX_REGIME_DUE_TICKS
             })
-            && self
-                .conduct
-                .is_none_or(|conduct| !self.private && conduct.is_valid())
+            && self.conduct.is_none_or(|conduct| {
+                !self.private && conduct.is_valid() && placed(world, &conduct)
+            })
             && self.pursuit.is_none_or(|rule| {
                 !self.private
                     && rule.after_ticks <= MAX_REGIME_DUE_TICKS
@@ -7762,12 +7799,20 @@ fn pursue(
                     }
                     let hour = inside.places.and_then(|places| places.hour(tick));
                     // The block searched at this tick, where there are blocks.
+                    // The blocks take turns by the searches in fact made: one
+                    // every so many ticks as both the interval and the
+                    // regime's period divide.
                     let searched = |every: u64| {
                         inside
                             .places
                             .zip(record.block)
                             .is_none_or(|(places, block)| {
-                                (tick.get() / every) % u64::from(places.blocks) == u64::from(block)
+                                let (mut a, mut b) = (every.max(1), period.max(1));
+                                while b != 0 {
+                                    (a, b) = (b, a % b);
+                                }
+                                let step = (every.max(1) / a).saturating_mul(period.max(1));
+                                (tick.get() / step) % u64::from(places.blocks) == u64::from(block)
                             })
                     };
                     if !record.harder
