@@ -73,7 +73,9 @@ pub use prison::{
     ResistDraw, RiotDamage, Routine, Security, SecurityClass, Smuggling, Solitary, Tunnel, Turned,
     Unrest, Workshop,
 };
-pub use regime::allegiance::{Allegiance, Silence};
+pub use regime::allegiance::{
+    Allegiance, Beating, Mark, Marked, Marks, Operative, Price, Punish, Silence,
+};
 pub use regime::{
     CollectorStance, CollectorState, Conduct, CustodyRecord, Discipline, Disregard, Employer,
     Escape, Flight, GoodConduct, GrudgeHarm, HostageTerms, HostageWork, HostageWorkBy, Indenture,
@@ -836,6 +838,9 @@ struct Canonical {
     /// Guards held by people who broke out. Omitted when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     captives: prison::Captives,
+    /// Who an organization has a score with: a price owed or a mark.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    death_marks: regime::allegiance::Marks,
     /// Who was expelled for another allegiance and awaits trial.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     expelled: prison::Expulsions,
@@ -999,6 +1004,7 @@ impl Runtime {
                 escapers: regime::Escapers::new(),
                 jails: prison::Jails::new(),
                 captives: prison::Captives::new(),
+                death_marks: regime::allegiance::Marks::new(),
                 expelled: prison::Expulsions::new(),
                 paroles: prison::Paroles::new(),
                 razed: BTreeSet::new(),
@@ -1047,6 +1053,11 @@ impl Runtime {
         &self.canonical.jails
     }
     /// Guards held by people who broke out.
+    /// Who an organization has a score with: a price owed or a mark.
+    pub fn death_marks(&self) -> &regime::allegiance::Marks {
+        &self.canonical.death_marks
+    }
+
     /// Who was expelled for another allegiance and awaits trial.
     pub fn expelled(&self) -> &prison::Expulsions {
         &self.canonical.expelled
@@ -3707,6 +3718,9 @@ fn hash(
     }
     if !canonical.custody.is_empty() {
         field!("custody", &canonical.custody);
+    }
+    if !canonical.death_marks.is_empty() {
+        field!("death_marks", &canonical.death_marks);
     }
     if !canonical.escapers.is_empty() {
         field!("escapers", &canonical.escapers);

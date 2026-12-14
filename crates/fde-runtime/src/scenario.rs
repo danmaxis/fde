@@ -3081,6 +3081,9 @@ fn daily_life_lending(
             expels: true,
             tried: Some(12),
             defect_margin: Some(30),
+            distrust: 0,
+            terms: vec![],
+            punish: None,
         });
     }
     Ok(regime)

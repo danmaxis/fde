@@ -8854,6 +8854,9 @@ fn a_hostage_gets_away_fights_back_resents_leaves_or_is_turned() {
         expels: true,
         tried: Some(6),
         defect_margin: None,
+        distrust: 0,
+        terms: vec![],
+        punish: None,
     };
     let exposed = allied(searched(helping), Some(strict.clone()), 140);
     turned(&exposed);
@@ -9778,4 +9781,266 @@ fn somebody_of_the_household_brings_contraband() {
     assert_eq!(debtors(&got), vec![prisoner], "{got:?}");
     assert_eq!(got[0]["from"], 1);
     assert_eq!(held(&kin, visitor, PARTS), 0);
+}
+
+/// Somebody found out to belong to a rival: their organization punishes
+/// them its own way and the other one answers by its terms for its secret
+/// people; where nobody is expelled they are trusted less; and once they
+/// have changed sides what the old fellows made of them is forgotten.
+#[test]
+fn an_exposed_agent_is_punished_and_their_other_organization_answers() {
+    use fde_core::world::{AffiliateInput, AssaultHarm, Household};
+    use fde_runtime::{Beating, Marked, Operative, Price, Punish};
+    use inside::*;
+    use store::*;
+    use yard::*;
+    let (firm, ring) = (OrganizationId(1), OrganizationId(2));
+    // Twelve people; four who belong nowhere join the generator's firm,
+    // the first of them is the ring's in secret and the second knows.
+    let f = fixture_of(12);
+    let free: Vec<u64> = f
+        .scenario
+        .world
+        .people()
+        .values()
+        .filter(|person| person.relations.membership.is_none())
+        .map(|person| person.id.0)
+        .collect();
+    let (agent, knower, kin) = (free[0], free[1], free[4]);
+    let mut f = joining(&f, &free[..4], firm.0);
+    let world = &mut f.scenario.world;
+    world
+        .affiliate(AffiliateInput {
+            subject: PersonId(agent),
+            organization: ring,
+            secret: true,
+            loyalty: 80,
+        })
+        .unwrap();
+    world
+        .learn_affiliation(PersonId(knower), PersonId(agent), ring)
+        .unwrap();
+    world
+        .shift_seen_loyalty(PersonId(knower), PersonId(agent), -60)
+        .unwrap();
+    world
+        .declare_households(vec![Household {
+            id: 1,
+            members: vec![PersonId(agent), PersonId(kin)],
+        }])
+        .unwrap();
+    let hurt = Hurt {
+        severity: 20,
+        heal_ticks: 4,
+    };
+    let table = |punish: Option<Punish>, terms: Vec<(OrganizationId, Operative)>| Allegiance {
+        forbidden: vec![(firm, ring)],
+        report_ticks: 4,
+        expels: true,
+        punish,
+        terms,
+        ..Allegiance::default()
+    };
+    let run = |f: &Fixture, table: Allegiance| {
+        let runtime = run_table(f, vec![], vec![], (vec![], Some(table)), 40).unwrap();
+        let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+        assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+        runtime
+    };
+    let said = |runtime: &Runtime, act: &str| -> Vec<serde_json::Value> {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_allegiance")
+            .flat_map(|event| event.inputs["acts"].as_array().cloned().unwrap_or_default())
+            .filter(|entry| entry["act"] == act)
+            .collect()
+    };
+    let main = |runtime: &Runtime, person: u64| {
+        runtime.world().people()[&PersonId(person)]
+            .relations
+            .membership
+    };
+    let dead = |runtime: &Runtime, person: u64| {
+        matches!(
+            runtime.world().people()[&PersonId(person)].life,
+            fde_core::people::LifeState::Dead { .. }
+        )
+    };
+    let attacked = |runtime: &Runtime, victim: u64, kill: bool| -> Vec<u64> {
+        runtime
+            .world()
+            .assaults()
+            .iter()
+            .filter(|receipt| {
+                receipt.input.victim == PersonId(victim)
+                    && (receipt.input.harm == AssaultHarm::Kill) == kill
+            })
+            .map(|receipt| receipt.input.attacker.0)
+            .collect()
+    };
+    let beating = Punish {
+        beating: Some(Beating { chance: 100, hurt }),
+        ..Punish::default()
+    };
+
+    // Nothing declared besides: expelled, and with no terms the ring
+    // takes them in openly. What the old fellow made of them is forgotten.
+    let plain = run(&f, table(None, vec![]));
+    assert_eq!(said(&plain, "expelled")[0]["person"], agent);
+    assert!(said(&plain, "beaten").is_empty());
+    assert_eq!(main(&plain, agent), Some(ring));
+    assert_eq!(said(&plain, "defected")[0]["person"], agent);
+    assert_eq!(
+        plain
+            .world()
+            .seen_loyalty(PersonId(knower), PersonId(agent)),
+        100
+    );
+
+    // A beating by a member of the firm, on record, and their kin too
+    // where the table says so.
+    let beaten = run(&f, table(Some(beating), vec![]));
+    let rows = said(&beaten, "beaten");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["person"], agent);
+    let by = rows[0]["by"].as_u64().unwrap();
+    assert!([1, 2].contains(&by) || free[1..4].contains(&by), "{by}");
+    assert_eq!(attacked(&beaten, agent, false), vec![by]);
+    assert!(attacked(&beaten, kin, false).is_empty());
+    let family = run(
+        &f,
+        table(
+            Some(Punish {
+                kin: true,
+                ..beating
+            }),
+            vec![],
+        ),
+    );
+    let rows = said(&family, "beaten");
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(
+        (&rows[1]["person"], &rows[1]["for"]),
+        (&json!(kin), &json!(agent))
+    );
+    assert_eq!(attacked(&family, kin, false).len(), 1);
+
+    // The ring's terms. It drops a burned agent: they belong nowhere.
+    let dropped = run(&f, table(None, vec![(ring, Operative::Drop)]));
+    assert_eq!(said(&dropped, "dropped")[0]["person"], agent);
+    assert_eq!(main(&dropped, agent), None);
+    assert!(dropped.world().affiliation(PersonId(agent), ring).is_none());
+    assert!(said(&dropped, "defected").is_empty());
+    // It retaliates: one of its own attacks whoever beat them.
+    let answered = run(
+        &f,
+        table(Some(beating), vec![(ring, Operative::Retaliate { hurt })]),
+    );
+    let by = said(&answered, "beaten")[0]["by"].as_u64().unwrap();
+    let back = said(&answered, "retaliated");
+    assert_eq!(back.len(), 1, "{back:?}");
+    assert_eq!(
+        (&back[0]["victim"], &back[0]["by"]),
+        (&json!(by), &json!(3))
+    );
+    assert_eq!(attacked(&answered, by, false), vec![3]);
+    assert_eq!(main(&answered, agent), Some(ring));
+    // It silences them before they talk.
+    let quiet = run(
+        &f,
+        table(None, vec![(ring, Operative::Silence { chance: 100 })]),
+    );
+    assert_eq!(said(&quiet, "silenced_by_own")[0]["by"], 3);
+    assert!(dead(&quiet, agent));
+    assert_eq!(attacked(&quiet, agent, true), vec![3]);
+
+    // Marked for death by the firm: its members kill them.
+    let marking = Punish {
+        marked: Some(Marked {
+            who: EVERYBODY,
+            chance: 100,
+        }),
+        ..Punish::default()
+    };
+    let marked = run(&f, table(Some(marking), vec![]));
+    assert_eq!(said(&marked, "marked")[0]["person"], agent);
+    assert!(!said(&marked, "mark_killed").is_empty());
+    assert!(dead(&marked, agent));
+    assert!(marked.death_marks().is_empty());
+    // Unless they pay the price: a credit, from what they keep where the
+    // firm's account is, to that account.
+    let firm_account = AccountId(1);
+    let purse = account_at(&f, agent, firm_account);
+    let paying = Punish {
+        price: Some(Price {
+            resource: CREDITS,
+            amount: q(1_000),
+            within_ticks: 8,
+        }),
+        ..marking
+    };
+    // With nothing to pay with, the mark stands.
+    let broke = run(&f, table(Some(paying), vec![]));
+    assert!(said(&broke, "price_paid").is_empty());
+    assert!(dead(&broke, agent));
+    let rich = stocked(&f, purse, CREDITS, 1_000);
+    let paid = run(&rich, table(Some(paying), vec![]));
+    assert_eq!(said(&paid, "price_paid")[0]["person"], agent);
+    assert!(!dead(&paid, agent));
+    assert!(said(&paid, "mark_killed").is_empty());
+    assert_eq!(held(&paid, purse, CREDITS), 0);
+    assert_eq!(said(&paid, "price_paid")[0]["to"], firm_account.0);
+
+    // Where nobody is expelled, being found out costs trust instead.
+    let kept = run(
+        &f,
+        Allegiance {
+            expels: false,
+            distrust: 30,
+            ..table(None, vec![])
+        },
+    );
+    assert_eq!(said(&kept, "distrusted")[0]["person"], agent);
+    assert_eq!(main(&kept, agent), Some(firm));
+    for fellow in &free[2..4] {
+        assert_eq!(
+            kept.world()
+                .seen_loyalty(PersonId(*fellow), PersonId(agent)),
+            70
+        );
+    }
+    assert_eq!(said(&kept, "distrusted").len(), 1);
+
+    // Bounded.
+    let refused = |table: Allegiance| {
+        assert!(run_table(&f, vec![], vec![], (vec![], Some(table)), 0).is_err());
+    };
+    refused(Allegiance {
+        distrust: 101,
+        ..table(None, vec![])
+    });
+    refused(table(
+        Some(Punish {
+            beating: Some(Beating { chance: 101, hurt }),
+            ..Punish::default()
+        }),
+        vec![],
+    ));
+    refused(table(None, vec![(OrganizationId(99), Operative::Drop)]));
+    refused(table(
+        None,
+        vec![(ring, Operative::Drop), (ring, Operative::TakeIn)],
+    ));
+    refused(table(
+        Some(Punish {
+            price: Some(Price {
+                resource: CREDITS,
+                amount: q(0),
+                within_ticks: 8,
+            }),
+            ..Punish::default()
+        }),
+        vec![],
+    ));
 }

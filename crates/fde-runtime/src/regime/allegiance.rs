@@ -45,7 +45,95 @@ pub struct Allegiance {
     /// their main.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub defect_margin: Option<u8>,
+    /// Where nobody is expelled for it, being found out costs trust
+    /// instead: fellow members think so much less of them.
+    #[serde(default)]
+    pub distrust: u8,
+    /// What an organization does about one of its secret people once they
+    /// are found out, per organization, ascending and unique, at most 32.
+    /// One not listed takes them in openly.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub terms: Vec<(OrganizationId, Operative)>,
+    /// What the organization that expels does to them besides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub punish: Option<Punish>,
 }
+
+/// An organization's terms for its secret people once they are found out.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Operative {
+    /// They are its member openly; with no other organization left it is
+    /// where they belong.
+    TakeIn,
+    /// A burned agent is no use: the membership ends.
+    Drop,
+    /// Taken in, and whoever beat them is attacked by one of its own.
+    Retaliate { hurt: Hurt },
+    /// Killed by one of its own before they talk, at so much in a hundred.
+    Silence { chance: u8 },
+}
+
+/// What the organization that expels somebody does to them. A `price`
+/// comes first: paid within its time, nothing else follows.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Punish {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beating: Option<Beating>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marked: Option<Marked>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price: Option<Price>,
+    /// The beating falls on the first living one of their household too.
+    #[serde(default)]
+    pub kin: bool,
+}
+
+/// One of its members injures them, at `chance` in a hundred.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Beating {
+    pub chance: u8,
+    pub hurt: Hurt,
+}
+
+/// Where its leader is within `who`, they are marked: each period one of
+/// its members kills them at `chance` in a hundred, until one does.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Marked {
+    pub who: LeaderGate,
+    pub chance: u8,
+}
+
+/// They owe the organization so much, paid from what they keep where its
+/// first account is, within so many ticks.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Price {
+    pub resource: ResourceId,
+    pub amount: Quantity,
+    pub within_ticks: u64,
+}
+
+/// Somebody an organization has a score with: a price still owed until
+/// `due`, then what its table says.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mark {
+    pub by: OrganizationId,
+    pub since: Tick,
+    /// The price may be paid until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due: Option<Tick>,
+    /// Marked for death.
+    #[serde(default)]
+    pub death: bool,
+}
+
+/// Per person.
+pub type Marks = BTreeMap<PersonId, Mark>;
 
 /// Somebody within `who` kills the one who knows at `chance` in a hundred,
 /// each period until they have told.
@@ -76,6 +164,42 @@ impl Allegiance {
                 .tried
                 .is_none_or(|term| (1..=MAX_REGIME_DUE_TICKS).contains(&term))
             && self.defect_margin.is_none_or(|margin| margin <= 100)
+            && self.distrust <= 100
+            && self.terms.len() <= 32
+            && self.terms.windows(2).all(|pair| pair[0].0 < pair[1].0)
+            && self.terms.iter().all(|(organization, terms)| {
+                known(organization)
+                    && match terms {
+                        Operative::TakeIn | Operative::Drop => true,
+                        Operative::Retaliate { hurt } => hurt.is_valid(),
+                        Operative::Silence { chance } => *chance <= 100,
+                    }
+            })
+            && self.punish.is_none_or(|punish| {
+                punish
+                    .beating
+                    .is_none_or(|rule| rule.chance <= 100 && rule.hurt.is_valid())
+                    && punish
+                        .marked
+                        .is_none_or(|rule| rule.chance <= 100 && rule.who.is_valid())
+                    && punish.price.is_none_or(|rule| {
+                        rule.amount > Quantity::ZERO
+                            && (1..=MAX_REGIME_DUE_TICKS).contains(&rule.within_ticks)
+                            && world
+                                .economy()
+                                .catalogue
+                                .resources
+                                .iter()
+                                .any(|resource| resource.id == rule.resource)
+                    })
+            })
+    }
+
+    fn terms_of(&self, organization: OrganizationId) -> Operative {
+        self.terms
+            .iter()
+            .find(|(id, _)| *id == organization)
+            .map_or(Operative::TakeIn, |(_, terms)| *terms)
     }
 
     fn forbids(&self, world: &World, a: OrganizationId, b: OrganizationId) -> bool {
@@ -209,9 +333,202 @@ pub(super) fn quit(
     leave(c, tick, subject, organization, "quit")
 }
 
+/// The living members of `organization` but for `subject`, in order.
+fn members(world: &World, organization: OrganizationId, subject: PersonId) -> Vec<PersonId> {
+    world
+        .institutions()
+        .organizations
+        .get(&organization)
+        .map_or_else(Vec::new, |organization| {
+            organization
+                .members
+                .iter()
+                .filter(|row| row.left.is_none() && row.person != subject)
+                .map(|row| row.person)
+                .filter(|person| living(world, *person))
+                .collect()
+        })
+}
+
+/// Who leads `organization`: the first holder of an office in it, or else
+/// its first living member.
+fn leader(world: &World, organization: OrganizationId) -> Option<PersonId> {
+    let held = world
+        .institutions()
+        .organizations
+        .get(&organization)?
+        .offices
+        .iter()
+        .flat_map(|office| office.titular.iter())
+        .filter(|row| row.end.is_none())
+        .map(|row| row.person)
+        .find(|person| living(world, *person));
+    held.or_else(|| members(world, organization, PersonId(0)).into_iter().next())
+}
+
+fn strike(
+    c: &mut Canonical,
+    tick: Tick,
+    why: &str,
+    (attacker, victim): (PersonId, PersonId),
+    harm: AssaultHarm,
+) -> Result<bool, RuntimeError> {
+    Ok(soft(c.world.assault(AssaultInput {
+        input_id: format!(
+            "regime:allegiance:{why}:{}:{}:{}",
+            attacker.0,
+            victim.0,
+            tick.get()
+        ),
+        observed_at: tick,
+        source: SOURCE.into(),
+        proof: REGIME_RULE.into(),
+        attacker,
+        victim,
+        harm,
+    }))?
+    .is_some())
+}
+
+/// The beating and the mark, once no price stands in the way. Who beat
+/// them, if anybody did.
+fn punish(
+    c: &mut Canonical,
+    tick: Tick,
+    rule: Punish,
+    (subject, by): (PersonId, OrganizationId),
+    acts: &mut Vec<Value>,
+) -> Result<Option<PersonId>, RuntimeError> {
+    let entry = |act: &str, person: PersonId| json!({"act": act, "tick": tick, "person": person, "organization": by});
+    let mut beater = None;
+    if let Some(beating) = rule.beating
+        && roll(c.seed, subject, tick, 41) < u64::from(beating.chance)
+        && let Some(attacker) = members(&c.world, by, subject).into_iter().next()
+    {
+        let harm = AssaultHarm::Injure {
+            severity: u16::from(beating.hurt.severity),
+            heal_ticks: beating.hurt.heal_ticks,
+        };
+        if living(&c.world, subject) && strike(c, tick, "beaten", (attacker, subject), harm)? {
+            let mut row = entry("beaten", subject);
+            row["by"] = json!(attacker);
+            acts.push(row);
+            beater = Some(attacker);
+        }
+        let kin = rule
+            .kin
+            .then(|| c.world.household_of(subject))
+            .flatten()
+            .and_then(|household| {
+                household
+                    .members
+                    .iter()
+                    .copied()
+                    .find(|kin| *kin != subject && *kin != attacker && living(&c.world, *kin))
+            });
+        if let Some(kin) = kin
+            && strike(c, tick, "beaten", (attacker, kin), harm)?
+        {
+            let mut row = entry("beaten", kin);
+            row["by"] = json!(attacker);
+            row["for"] = json!(subject);
+            acts.push(row);
+        }
+    }
+    let marks = rule.marked.is_some_and(|marked| {
+        leader(&c.world, by)
+            .and_then(|leader| c.world.people().get(&leader))
+            .is_some_and(|leader| marked.who.holds(marked.who.value(leader)))
+    });
+    if marks && living(&c.world, subject) {
+        c.death_marks.insert(
+            subject,
+            Mark {
+                by,
+                since: tick,
+                due: None,
+                death: true,
+            },
+        );
+        acts.push(entry("marked", subject));
+    } else {
+        c.death_marks.remove(&subject);
+    }
+    Ok(beater)
+}
+
+/// The turn of everybody an organization has a score with: the price is
+/// paid or its time runs out, and somebody marked is hunted.
+fn marks_turn(
+    c: &mut Canonical,
+    tick: Tick,
+    rule: &Allegiance,
+    acts: &mut Vec<Value>,
+) -> Result<(), RuntimeError> {
+    let Some(punishment) = rule.punish else {
+        c.death_marks.clear();
+        return Ok(());
+    };
+    let marks: Vec<(PersonId, Mark)> = c
+        .death_marks
+        .iter()
+        .map(|(id, mark)| (*id, *mark))
+        .collect();
+    for (subject, mark) in marks {
+        let entry = |act: &str| json!({"act": act, "tick": tick, "person": subject, "organization": mark.by});
+        if !living(&c.world, subject) || members(&c.world, mark.by, subject).is_empty() {
+            c.death_marks.remove(&subject);
+            continue;
+        }
+        if let Some((due, price)) = mark.due.zip(punishment.price) {
+            let to = c
+                .world
+                .economy()
+                .accounts
+                .values()
+                .find(|account| account.owner == AccountOwner::Organization(mark.by))
+                .map(|account| account.id);
+            let from =
+                to.and_then(|to| account_beside(&c.world, AccountOwner::Person(subject), to));
+            let paid = match from.zip(to) {
+                Some((from, to)) if holds(&c.world, from, price.resource) >= price.amount => soft(
+                    c.world
+                        .transfer_resource(from, to, price.resource, price.amount),
+                )?
+                .map(|_| to),
+                _ => None,
+            };
+            if let Some(to) = paid {
+                c.death_marks.remove(&subject);
+                let mut row = entry("price_paid");
+                row["to"] = json!(to);
+                row["amount"] = json!(price.amount);
+                acts.push(row);
+            } else if tick >= due {
+                acts.push(entry("price_unpaid"));
+                punish(c, tick, punishment, (subject, mark.by), acts)?;
+            }
+            continue;
+        }
+        if mark.death
+            && let Some(marked) = punishment.marked
+            && roll(c.seed, subject, tick, 42) < u64::from(marked.chance)
+            && let Some(killer) = members(&c.world, mark.by, subject).into_iter().next()
+            && strike(c, tick, "mark", (killer, subject), AssaultHarm::Kill)?
+        {
+            c.death_marks.remove(&subject);
+            let mut row = entry("mark_killed");
+            row["by"] = json!(killer);
+            acts.push(row);
+        }
+    }
+    Ok(())
+}
+
 /// The turn of everybody who belongs to more than one organization.
 pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<(), RuntimeError> {
     let mut acts = Vec::new();
+    marks_turn(c, tick, rule, &mut acts)?;
     let subjects: Vec<PersonId> = c
         .world
         .people()
@@ -251,6 +568,7 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
                     "main": main,
                 })
             };
+            let mut exposed = false;
             if row.secret
                 && let Some(main) = main
             {
@@ -307,6 +625,7 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
                         let mut told = entry("reported");
                         told["by"] = json!(by);
                         acts.push(told);
+                        exposed = true;
                     }
                 } else {
                     for fellow in fellows(&c.world, main, subject) {
@@ -329,13 +648,38 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
                 .world
                 .affiliation(subject, other)
                 .is_some_and(|row| !row.secret);
+            let mut beater = None;
+            let mut out = false;
             if open
                 && rule.expels
                 && let Some(main) = main
                 && rule.forbids(&c.world, main, other)
                 && leave(c, tick, subject, main, "expelled")?
             {
+                out = true;
                 acts.push(entry("expelled"));
+                // What the organization does to them besides: the price
+                // first, where there is one.
+                if let Some(punishment) = rule.punish {
+                    match punishment.price {
+                        Some(price) => {
+                            c.death_marks.insert(
+                                subject,
+                                Mark {
+                                    by: main,
+                                    since: tick,
+                                    due: Some(Tick::new(
+                                        tick.get().saturating_add(price.within_ticks),
+                                    )),
+                                    death: false,
+                                },
+                            );
+                        }
+                        None => {
+                            beater = punish(c, tick, punishment, (subject, main), &mut acts)?;
+                        }
+                    }
+                }
                 let court = c
                     .config
                     .regime
@@ -354,6 +698,63 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
                         },
                     );
                 }
+            }
+            // Found out and kept: trusted less by those who work beside them.
+            if exposed
+                && !out
+                && rule.distrust > 0
+                && let Some(main) = main
+            {
+                for fellow in fellows(&c.world, main, subject) {
+                    let _ = c
+                        .world
+                        .shift_seen_loyalty(fellow, subject, -i16::from(rule.distrust));
+                }
+                acts.push(entry("distrusted"));
+            }
+            // The other organization's terms for one of its own found out.
+            if exposed {
+                let own = members(&c.world, other, subject).into_iter().next();
+                match rule.terms_of(other) {
+                    Operative::TakeIn => {}
+                    Operative::Drop => {
+                        if soft(c.world.end_affiliation(subject, other))?.is_some() {
+                            acts.push(entry("dropped"));
+                        }
+                    }
+                    Operative::Retaliate { hurt } => {
+                        if let Some((by, victim)) = own.zip(beater)
+                            && strike(
+                                c,
+                                tick,
+                                "retaliated",
+                                (by, victim),
+                                AssaultHarm::Injure {
+                                    severity: u16::from(hurt.severity),
+                                    heal_ticks: hurt.heal_ticks,
+                                },
+                            )?
+                        {
+                            let mut row = entry("retaliated");
+                            row["by"] = json!(by);
+                            row["victim"] = json!(victim);
+                            acts.push(row);
+                        }
+                    }
+                    Operative::Silence { chance } => {
+                        if let Some(by) = own
+                            && roll(c.seed, subject, tick, 40) < u64::from(chance)
+                            && strike(c, tick, "silenced", (by, subject), AssaultHarm::Kill)?
+                        {
+                            let mut row = entry("silenced_by_own");
+                            row["by"] = json!(by);
+                            acts.push(row);
+                        }
+                    }
+                }
+            }
+            if !living(&c.world, subject) {
+                break;
             }
             // Changing sides: with no main organization left an open one
             // becomes it; with one, loyalty decides.
@@ -396,6 +797,8 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
                 let _ =
                     c.world
                         .shift_loyalty(subject, None, i16::from(row.loyalty) - i16::from(own));
+                // What the old fellows made of them is of no use now.
+                let _ = c.world.forget_seen_loyalty(subject);
                 acts.push(entry("defected"));
                 break;
             }
