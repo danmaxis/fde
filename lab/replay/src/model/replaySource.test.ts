@@ -17,6 +17,14 @@ describe('resolveReplaySource', () => {
     })
   })
 
+  it('loads the recorded servitude run for ?replay=servitude', () => {
+    expect(resolveReplaySource('?replay=servitude')).toEqual({ ok: true, file: 'replay-servitude.json' })
+    const other = resolveReplaySource('?replay=staging')
+    expect(other.ok).toBe(false)
+    if (other.ok) return
+    expect(other.error).toContain('?replay=servitude')
+  })
+
   it('refuses any other replay value and names the parameter', () => {
     const other = resolveReplaySource('?replay=staging')
     expect(other.ok).toBe(false)

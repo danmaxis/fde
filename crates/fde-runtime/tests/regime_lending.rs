@@ -8450,6 +8450,7 @@ fn gangs_inside_back_their_own_and_fight_their_enemies() {
                 added_ticks: 0,
                 joins: None,
                 forms: None,
+                second: None,
             }),
             ..Inside::default()
         }),
@@ -8488,6 +8489,7 @@ fn gangs_inside_back_their_own_and_fight_their_enemies() {
                 added_ticks: 2,
                 joins: None,
                 forms: None,
+                second: None,
             }),
             ..Inside::default()
         }),
@@ -8858,6 +8860,7 @@ fn a_hostage_gets_away_fights_back_resents_leaves_or_is_turned() {
         terms: vec![],
         punish: None,
         divided: None,
+        plant: None,
     };
     let exposed = allied(searched(helping), Some(strict.clone()), 140);
     turned(&exposed);
@@ -8984,6 +8987,7 @@ fn people_inside_join_a_gang_or_found_one() {
                 added_ticks: 0,
                 joins,
                 forms,
+                second: None,
             }),
             ..Inside::default()
         }),
@@ -9254,6 +9258,7 @@ fn a_jail_has_blocks_a_solitary_block_and_a_routine_of_the_day() {
                 added_ticks: 0,
                 joins: None,
                 forms: None,
+                second: None,
             }),
             places: Some(places(routine)),
             ..Inside::default()
@@ -9698,6 +9703,7 @@ fn a_gang_founded_inside_is_against_the_ones_before_it() {
                     at_least: 2,
                     rival,
                 }),
+                second: None,
             }),
             ..Inside::default()
         }),
@@ -10092,6 +10098,7 @@ fn somebody_of_two_gangs_holds_back_or_fights_to_keep_cover() {
                 added_ticks: 0,
                 joins: None,
                 forms: None,
+                second: None,
             }),
             ..Inside::default()
         }),
@@ -10187,6 +10194,366 @@ fn somebody_of_two_gangs_holds_back_or_fights_to_keep_cover() {
         divided: Some(Divided {
             keeps_cover: None,
             cover_cost: 101,
+        }),
+        ..Allegiance::default()
+    };
+    assert!(run_table(&f, vec![], vec![], (vec![], Some(wrong)), 0).is_err());
+}
+
+/// The host plants an agent: somebody is of another organization besides
+/// their own, in secret or openly, as loyal to it as the command says.
+#[test]
+fn the_host_plants_an_agent() {
+    let f = fixture();
+    let ring = OrganizationId(2);
+    let mut runtime = run_table(&f, vec![], vec![], (vec![], None), 4).unwrap();
+    let plant = |runtime: &mut Runtime, id: &str, person: u64, organization: u64, loyalty: u8| {
+        let payload = CommandPayload::PlantAgent {
+            person: PersonId(person),
+            organization: OrganizationId(organization),
+            secret: true,
+            loyalty,
+        };
+        let command = Command::new(id, runtime, payload);
+        runtime.enqueue(command).unwrap();
+        runtime.step_n(1).unwrap();
+    };
+    plant(&mut runtime, "plant", 2, ring.0, 70);
+    let row = runtime
+        .world()
+        .affiliation(PersonId(2), ring)
+        .expect("Person 2 is the ring's besides");
+    assert!(row.secret && row.loyalty == 70 && row.known_to.is_empty());
+    assert_eq!(
+        runtime.world().people()[&PersonId(2)].relations.membership,
+        Some(OrganizationId(1))
+    );
+    let applied = |runtime: &Runtime| {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "command_applied")
+            .count()
+    };
+    let rejected = |runtime: &Runtime| {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "command_rejected")
+            .count()
+    };
+    assert_eq!((applied(&runtime), rejected(&runtime)), (1, 0));
+    // Not twice, not into their own organization, not into one that does
+    // not exist, not somebody unknown, and no more loyal than can be.
+    plant(&mut runtime, "again", 2, ring.0, 70);
+    plant(&mut runtime, "own", 2, 1, 70);
+    plant(&mut runtime, "nowhere", 2, 99, 70);
+    plant(&mut runtime, "nobody", 99, ring.0, 70);
+    plant(&mut runtime, "too-loyal", 1, ring.0, 101);
+    assert_eq!((applied(&runtime), rejected(&runtime)), (1, 5));
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+}
+
+/// A member of one organization comes to belong to another held with
+/// them: by their own choice, in secret or openly (which is harder and
+/// costs trust), or approached by a rival's member, whom they take up or
+/// report.
+#[test]
+fn a_member_held_inside_joins_another_organization_besides() {
+    use fde_runtime::{Recruit, Second};
+    use inside::*;
+    use yard::*;
+    let f = fixture();
+    let plain = run_for(&f, QUIET, 24, 60);
+    let held = debtors(&acts(&plain, "detained"));
+    let others: Vec<u64> = held.iter().copied().filter(|id| *id != 3).collect();
+    let (ally, rivals) = (others[0], &others[1..3]);
+    let (firm, ring) = (OrganizationId(1), OrganizationId(2));
+    let f = enlisting(
+        &enlisting(&f, &[ally], ring.0, firm.0),
+        rivals,
+        firm.0,
+        ring.0,
+    );
+    let run = |second: Second| {
+        let conduct = Conduct {
+            inside: Some(Inside {
+                gangs: Some(Gangs {
+                    chance_per_member: 0,
+                    max_bonus: 0,
+                    fight_every: None,
+                    fight: None,
+                    added_ticks: 0,
+                    joins: None,
+                    forms: None,
+                    second: Some(second),
+                }),
+                ..Inside::default()
+            }),
+            ..QUIET
+        };
+        run_for(&f, conduct, 24, 100)
+    };
+    let quiet = Second {
+        who: NOBODY,
+        at_least: 1,
+        secret: None,
+        open_chance: 100,
+        open_cost: 0,
+        loyalty: 60,
+        recruit: None,
+    };
+    let firms = |person: u64| rivals.contains(&person);
+    let besides = |runtime: &Runtime, person: u64, organization: OrganizationId| {
+        runtime
+            .world()
+            .affiliation(PersonId(person), organization)
+            .cloned()
+    };
+    // Nobody chooses to, nobody is approached: nothing.
+    let none = run(quiet);
+    assert!(acts(&none, "joined_gang").is_empty() && acts(&none, "recruited").is_empty());
+    // By their own choice, in secret: one of the firm's is the ring's
+    // besides, and nobody knows.
+    let secretly = run(Second {
+        who: EVERYBODY,
+        secret: Some(EVERYBODY),
+        ..quiet
+    });
+    let rows = acts(&secretly, "joined_gang");
+    let of_firm: Vec<_> = rows
+        .iter()
+        .filter(|entry| firms(entry["debtor"].as_u64().unwrap()))
+        .collect();
+    assert!(!of_firm.is_empty(), "{rows:?}");
+    let agent = of_firm[0]["debtor"].as_u64().unwrap();
+    assert_eq!(
+        (
+            &of_firm[0]["organization"],
+            &of_firm[0]["second"],
+            &of_firm[0]["secret"]
+        ),
+        (&json!(ring.0), &json!(true), &json!(true))
+    );
+    let row = besides(&secretly, agent, ring).expect("the ring's besides");
+    assert!(row.secret && row.loyalty == 60 && row.known_to.is_empty());
+    assert_eq!(
+        secretly.world().people()[&PersonId(agent)]
+            .relations
+            .membership,
+        Some(firm)
+    );
+    // Once: nobody joins the same one twice.
+    assert_eq!(
+        rows.iter().filter(|entry| entry["debtor"] == agent).count(),
+        1
+    );
+    // Openly: known to all, and those beside them think less of them.
+    let openly = run(Second {
+        who: EVERYBODY,
+        open_cost: 30,
+        ..quiet
+    });
+    let rows = acts(&openly, "joined_gang");
+    let agent = rows
+        .iter()
+        .map(|entry| entry["debtor"].as_u64().unwrap())
+        .find(|person| firms(*person))
+        .expect("one of the firm's joined openly");
+    assert!(!besides(&openly, agent, ring).unwrap().secret);
+    let fellow = *rivals.iter().find(|person| **person != agent).unwrap();
+    assert_eq!(
+        openly
+            .world()
+            .seen_loyalty(PersonId(fellow), PersonId(agent)),
+        70
+    );
+    // Openly is harder: where it is never taken, nobody joins.
+    let never = run(Second {
+        who: EVERYBODY,
+        open_chance: 0,
+        ..quiet
+    });
+    assert!(acts(&never, "joined_gang").is_empty());
+    // Approached by one of the ring's: whoever takes it up is the ring's
+    // in secret.
+    let approach = |accepts: LeaderGate| Second {
+        recruit: Some(Recruit {
+            below: 100,
+            accepts,
+        }),
+        ..quiet
+    };
+    let taken = run(approach(EVERYBODY));
+    let rows = acts(&taken, "recruited");
+    let got: Vec<_> = rows
+        .iter()
+        .filter(|entry| firms(entry["debtor"].as_u64().unwrap()))
+        .collect();
+    assert!(!got.is_empty(), "{rows:?}");
+    let agent = got[0]["debtor"].as_u64().unwrap();
+    let by = got[0]["by"].as_u64().unwrap();
+    assert!(by == 3 || by == ally, "{by}");
+    assert!(besides(&taken, agent, ring).unwrap().secret);
+    // Whoever does not reports it, once, and is nobody's besides.
+    let told = run(approach(NOBODY));
+    assert!(acts(&told, "recruited").is_empty());
+    let reports = acts(&told, "approach_reported");
+    assert!(!reports.is_empty());
+    for person in rivals {
+        assert!(
+            reports
+                .iter()
+                .filter(|entry| entry["debtor"] == *person)
+                .count()
+                <= 1
+        );
+        assert!(besides(&told, *person, ring).is_none());
+    }
+    // Nobody is approached whose loyalty is above the bound and who was
+    // not attacked by their own.
+    let loyal = run(Second {
+        recruit: Some(Recruit {
+            below: 50,
+            accepts: EVERYBODY,
+        }),
+        ..quiet
+    });
+    assert!(acts(&loyal, "recruited").is_empty());
+    // Bounded.
+    let refuse = |second: Second| {
+        refused(
+            &f,
+            Conduct {
+                inside: Some(Inside {
+                    gangs: Some(Gangs {
+                        chance_per_member: 0,
+                        max_bonus: 0,
+                        fight_every: None,
+                        fight: None,
+                        added_ticks: 0,
+                        joins: None,
+                        forms: None,
+                        second: Some(second),
+                    }),
+                    ..Inside::default()
+                }),
+                ..QUIET
+            },
+        )
+    };
+    refuse(Second {
+        at_least: 0,
+        ..quiet
+    });
+    refuse(Second {
+        open_chance: 101,
+        ..quiet
+    });
+    refuse(Second {
+        loyalty: 101,
+        ..quiet
+    });
+    refuse(approach(LeaderGate {
+        leader_trait: LeaderTrait::Discipline,
+        at_least: None,
+        at_most: None,
+    }));
+}
+
+/// An organization's leader sends a loyal member into a hostile one: they
+/// join it openly and stay the sender's in secret.
+#[test]
+fn a_leader_sends_a_loyal_member_into_a_hostile_organization() {
+    use fde_runtime::Plant;
+    use inside::*;
+    use yard::*;
+    let (firm, ring) = (OrganizationId(1), OrganizationId(2));
+    let f = fixture_of(12);
+    let free: Vec<u64> = f
+        .scenario
+        .world
+        .people()
+        .values()
+        .filter(|person| person.relations.membership.is_none())
+        .map(|person| person.id.0)
+        .collect();
+    // Three join the firm, which is against the ring.
+    let f = enlisting(&f, &free[..3], firm.0, ring.0);
+    let run = |plant: Option<Plant>, ticks: u32| {
+        let table = Allegiance {
+            plant,
+            ..Allegiance::default()
+        };
+        let runtime = run_table(&f, vec![], vec![], (vec![], Some(table)), ticks).unwrap();
+        let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+        assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+        runtime
+    };
+    let said = |runtime: &Runtime, act: &str| -> Vec<serde_json::Value> {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_allegiance")
+            .flat_map(|event| event.inputs["acts"].as_array().cloned().unwrap_or_default())
+            .filter(|entry| entry["act"] == act)
+            .collect()
+    };
+    assert!(said(&run(None, 24), "planted").is_empty());
+    let sending = Plant {
+        who: EVERYBODY,
+        loyal_at_least: 50,
+        cover: 60,
+    };
+    let sent = run(Some(sending), 24);
+    let rows = said(&sent, "planted");
+    // One from the firm into the ring, and no second while that one is in.
+    let from_firm: Vec<_> = rows
+        .iter()
+        .filter(|entry| entry["main"] == firm.0)
+        .collect();
+    assert_eq!(from_firm.len(), 1, "{rows:?}");
+    let agent = from_firm[0]["person"].as_u64().unwrap();
+    // Person 2 was the firm's from the start and holds no office in it.
+    assert!(agent == 2 || free[..3].contains(&agent), "{agent}");
+    assert_eq!(from_firm[0]["organization"], ring.0);
+    let person = &sent.world().people()[&PersonId(agent)];
+    assert_eq!(person.relations.membership, Some(ring));
+    let row = sent
+        .world()
+        .affiliation(PersonId(agent), firm)
+        .expect("still the firm's in secret");
+    assert!(row.secret && row.loyalty == 100 && row.known_to.is_empty());
+    assert_eq!(sent.world().loyalty(PersonId(agent), None), 60);
+    // Nobody loyal enough, nobody sent.
+    let mut doubting = f.scenario.clone();
+    for id in free[..3].iter().chain(&[2]) {
+        doubting
+            .world
+            .shift_loyalty(PersonId(*id), None, -60)
+            .unwrap();
+    }
+    let doubting = Fixture {
+        scenario: doubting,
+        market: f.market,
+        court: f.court,
+    };
+    let table = Allegiance {
+        plant: Some(sending),
+        ..Allegiance::default()
+    };
+    let none = run_table(&doubting, vec![], vec![], (vec![], Some(table)), 24).unwrap();
+    assert!(
+        said(&none, "planted")
+            .iter()
+            .all(|entry| entry["main"] != firm.0)
+    );
+    // Bounded.
+    let wrong = Allegiance {
+        plant: Some(Plant {
+            cover: 101,
+            ..sending
         }),
         ..Allegiance::default()
     };

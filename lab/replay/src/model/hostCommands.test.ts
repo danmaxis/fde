@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   LAB_KINDS, contractPayload, injectPayload, isLabKind, isConfigurationCommandKind, justicePayload,
   parseContractInput, parseJusticeInput, parseRouteObservation, resolveHostCommands, routePayload,
-  collectorStancePayload, destroyLocationPayload, fleeServitudePayload, leaveServitudePayload, loseCourtRecordsPayload,
+  collectorStancePayload, destroyLocationPayload, fleeServitudePayload, leaveServitudePayload, loseCourtRecordsPayload, plantAgentPayload,
   loseRecordsPayload, robPayload,
   startTravelPayload, statusPayload, summarizeHostPayload, validateHostPayload,
 } from './hostCommands'
@@ -403,6 +403,19 @@ describe('outside-hand commands of the lending worlds', () => {
     expect(() => validateHostPayload({ kind: 'lose_records', lender: ' ' })).toThrow()
     expect(() => validateHostPayload({ kind: 'lose_records', lender: 4 })).toThrow()
     expect(summarizeHostPayload(lose)).toBe('lender market-loans loses its credit records')
+  })
+
+  it('builds, checks and summarizes planting an agent', () => {
+    const plant = plantAgentPayload({ person: 2, organization: 5, secret: true, loyalty: 70 })
+    expect(plant).toEqual({ kind: 'plant_agent', person: 2, organization: 5, secret: true, loyalty: 70 })
+    expect(() => validateHostPayload(plant)).not.toThrow()
+    expect(() => validateHostPayload({ ...plant, loyalty: 101 })).toThrow()
+    expect(() => validateHostPayload({ ...plant, loyalty: -1 })).toThrow()
+    expect(() => validateHostPayload({ ...plant, person: 'x' })).toThrow()
+    expect(() => validateHostPayload({ ...plant, organization: -1 })).toThrow()
+    expect(() => validateHostPayload({ ...plant, secret: 'yes' })).toThrow()
+    expect(summarizeHostPayload(plant)).toBe('person 2 secretly joins organization 5 besides their own, loyalty 70')
+    expect(summarizeHostPayload({ ...plant, secret: false })).toBe('person 2 openly joins organization 5 besides their own, loyalty 70')
   })
 
   it('builds, checks and summarizes a court losing its records and a place destroyed', () => {

@@ -36,19 +36,65 @@ const INSTANCE: &str = "lab-replay-export";
 /// World snapshot is already ~460 KiB at tick 0 and grows with every settlement.
 const FRAME_TICKS: [u64; 4] = [0, 1, 4, 8];
 const MAX_DOCUMENT_BYTES: usize = 3 * 1024 * 1024;
+/// The second recorded run is longer; its budget is its own.
+const MAX_SERVITUDE_BYTES: usize = 8 * 1024 * 1024;
+
+/// One recorded run: which laboratory, and which ticks are kept.
+#[derive(Clone, Copy)]
+struct Recording {
+    kind: LaboratoryKind,
+    seed: u64,
+    population: usize,
+    household_size: u32,
+    scenario: &'static str,
+    frames: &'static [u64],
+    /// Ticks a step.
+    stride: u64,
+    file: &'static str,
+}
+
+/// The daily-life run shipped as `replay-lab.json`.
+const LAB: Recording = Recording {
+    kind: LaboratoryKind::DailyLife,
+    seed: SEED,
+    population: POPULATION,
+    household_size: 0,
+    scenario: "laboratory-daily-life",
+    frames: &FRAME_TICKS,
+    stride: 1,
+    file: "replay-lab.json",
+};
+
+/// The world where servitude for a debt is lawful, with households of
+/// three, for 240 ticks: the run that shows each rule of its jail.
+const SERVITUDE: Recording = Recording {
+    kind: LaboratoryKind::DailyLifeLendingServitude,
+    seed: 42,
+    population: 16,
+    household_size: 3,
+    scenario: "laboratory-daily-life-lending-servitude",
+    frames: &[0, 120, 240],
+    stride: 4,
+    file: "replay-servitude.json",
+};
 
 fn daily_life_app() -> axum::Router {
+    app_of(LAB)
+}
+
+fn app_of(recording: Recording) -> axum::Router {
     // The daily-life laboratory is the connected FDE-15 fixture: the same map
     // and logical space the server binary builds for `--laboratory-kind
     // daily_life`, so the exported frames are the ones the shipped server runs.
-    let map = LabWorld::generate_fde15(SEED, POPULATION).expect("connected laboratory geometry");
+    let map = LabWorld::generate_fde15(recording.seed, recording.population)
+        .expect("connected laboratory geometry");
     let scenario = RuntimeBackend::scenario_for_kind(
-        SEED,
+        recording.seed,
         LaboratoryOptions {
-            population: POPULATION,
-            household_size: 0,
+            population: recording.population,
+            household_size: recording.household_size,
         },
-        LaboratoryKind::DailyLife,
+        recording.kind,
         &map,
     )
     .expect("daily-life scenario");
@@ -58,7 +104,14 @@ fn daily_life_app() -> axum::Router {
         .expect("laboratory map attaches");
     build_app(
         backend,
-        ServerConfig::new(8080, INSTANCE, None).expect("server config"),
+        // A long run keeps more retry history than the server's default.
+        ServerConfig::new(8080, INSTANCE, None)
+            .expect("server config")
+            .with_export_limits(
+                8 * 1024 * 1024,
+                64 * 1024 * 1024 * recording.stride as usize,
+            )
+            .expect("export limits"),
     )
     .expect("router")
     .0
@@ -253,7 +306,11 @@ fn labels(snapshot: &Value) -> Value {
 
 /// Builds the replay document exactly as the viewer contract requires.
 async fn lab_replay_document() -> Value {
-    let app = daily_life_app();
+    replay_document(LAB).await
+}
+
+async fn replay_document(recording: Recording) -> Value {
+    let app = app_of(recording);
     let mut current = snapshot(&app).await;
     assert_eq!(current["tick"].as_u64(), Some(0), "the run opens at tick 0");
 
@@ -261,7 +318,7 @@ async fn lab_replay_document() -> Value {
         .as_str()
         .expect("the snapshot names its scenario")
         .to_string();
-    assert_eq!(scenario_id, "laboratory-daily-life");
+    assert_eq!(scenario_id, recording.scenario);
     // The top-level map is the snapshot's own `scenario.map`, unchanged and
     // identical at every frame: the document never re-derives geometry.
     let recorded_map = current["scenario"]["map"].clone();
@@ -273,7 +330,7 @@ async fn lab_replay_document() -> Value {
     let mut frames: Vec<Value> = Vec::new();
     let mut previous_world: Option<Value> = None;
     let mut events_seen = 0u64;
-    for target in FRAME_TICKS {
+    for target in recording.frames.iter().copied() {
         // One tick at a time: the snapshot shows only a recent window of
         // events, and a whole stretch between frames does not fit in it.
         let mut events: Vec<Value> = Vec::new();
@@ -306,7 +363,9 @@ async fn lab_replay_document() -> Value {
             if tick == target {
                 break;
             }
-            step_to(&app, &mut current, tick + 1).await;
+            // The server keeps a bounded history of control requests for
+            // one instance, so a long run takes several ticks a step.
+            step_to(&app, &mut current, (tick + recording.stride).min(target)).await;
         }
         assert_eq!(
             current["scenario"]["map"], recorded_map,
@@ -497,5 +556,103 @@ async fn shipped_lab_replay_matches_the_server_export() {
     assert_eq!(
         serde_json::from_slice::<Value>(&shipped).expect("shipped replay is JSON"),
         document
+    );
+}
+
+/// How often each act of the regime shows in a recorded document.
+fn acts_of(document: &Value) -> std::collections::BTreeMap<String, usize> {
+    let mut seen = std::collections::BTreeMap::new();
+    for frame in document["frames"].as_array().into_iter().flatten() {
+        for event in frame["events"].as_array().into_iter().flatten() {
+            for list in ["prosecuted", "flight"] {
+                for row in event["inputs"][list].as_array().into_iter().flatten() {
+                    if let Some(act) = row["act"].as_str() {
+                        *seen.entry(act.to_string()).or_default() += 1;
+                    }
+                }
+            }
+        }
+    }
+    seen
+}
+
+/// Explicit opt-in export of the second recorded run, as `export_lab_replay`.
+#[tokio::test]
+#[ignore = "writes the servitude replay export; run explicitly with FDE_REPLAY_OUTPUT set"]
+async fn export_servitude_replay() {
+    let output = std::path::PathBuf::from(
+        std::env::var_os("FDE_REPLAY_OUTPUT")
+            .expect("set FDE_REPLAY_OUTPUT to the absolute replay-servitude.json path"),
+    );
+    assert!(output.is_absolute());
+    let seed = std::env::var("FDE_TUNE_SEED")
+        .ok()
+        .and_then(|seed| seed.parse().ok());
+    let document = replay_document(Recording {
+        seed: seed.unwrap_or(SERVITUDE.seed),
+        ..SERVITUDE
+    })
+    .await;
+    // Compact: the worlds of a long run are large.
+    let encoded = serde_json::to_vec(&document).expect("the replay document encodes");
+    println!(
+        "SEED {seed:?} {} bytes; acts {:?}",
+        encoded.len(),
+        acts_of(&document)
+    );
+    std::fs::write(&output, &encoded).expect("write the replay export");
+}
+
+/// The second recorded run is the servitude world's: the shipped file is
+/// what the server exports, it stays within the budget, and it shows each
+/// rule of the jail at least once.
+#[tokio::test]
+async fn shipped_servitude_replay_matches_the_server_export() {
+    let document = replay_document(SERVITUDE).await;
+    let encoded = serde_json::to_vec(&document).expect("the replay document encodes");
+    assert!(
+        encoded.len() < MAX_SERVITUDE_BYTES,
+        "{} bytes",
+        encoded.len()
+    );
+    assert_eq!(document["source"]["scenario"], SERVITUDE.scenario);
+    assert_eq!(document["frames"].as_array().map(Vec::len), Some(3));
+    let seen = acts_of(&document);
+    let rules: &[&[&str]] = &[
+        &["resisted", "got_away", "hurt_resisting"],
+        &["misconduct"],
+        &["escaped", "escape_failed"],
+        &["housed"],
+        &["contraband"],
+        &["contraband_found", "tunnel_found", "bribed"],
+        &["tunnelled", "tunnel_found"],
+        &["solitary"],
+        &["worked"],
+        &["riot"],
+        &["riot_damage", "places_wrecked", "riot_hurt", "riot_killed"],
+        &["fight"],
+        &["joined_gang", "gang_formed"],
+        &["paroled", "parole_denied"],
+    ];
+    let missing: Vec<_> = rules
+        .iter()
+        .filter(|acts| !acts.iter().any(|act| seen.contains_key(*act)))
+        .collect();
+    assert!(missing.is_empty(), "not shown: {missing:?}\nseen: {seen:?}");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../lab/replay/public")
+        .join(SERVITUDE.file);
+    let shipped = std::fs::read(&path).unwrap_or_else(|error| {
+        panic!(
+            "read the committed replay at {}: {error}; run the ignored \
+             `export_servitude_replay` test with FDE_REPLAY_OUTPUT first",
+            path.display()
+        )
+    });
+    assert!(
+        shipped == encoded,
+        "lab/replay/public/{} drifted from the server export; regenerate it with the \
+         ignored `export_servitude_replay` test",
+        SERVITUDE.file
     );
 }

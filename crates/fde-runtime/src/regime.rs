@@ -1321,6 +1321,9 @@ pub struct CustodyRecord {
     pub worked: u32,
     #[serde(default, skip_serializing_if = "is_false")]
     pub refused_work: bool,
+    /// A rival's member approached them in this custody.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub approached: bool,
     /// The parole hearing was held.
     #[serde(default, skip_serializing_if = "is_false")]
     pub parole_heard: bool,
@@ -8280,6 +8283,137 @@ fn pursue(
                                     return Err(RuntimeError::World(error));
                                 }
                                 Err(_) => {}
+                            }
+                        }
+                    }
+                    // A member of one organization comes to belong to
+                    // another held with them besides.
+                    if !alone
+                        && let Some((rule, jailer)) =
+                            inside.gangs.and_then(|rule| rule.second).zip(jailer)
+                        && let Some(own) = c
+                            .world
+                            .people()
+                            .get(&person)
+                            .and_then(|person| person.relations.membership)
+                    {
+                        let within = |c: &Canonical, who: &LeaderGate| {
+                            c.world
+                                .people()
+                                .get(&person)
+                                .is_some_and(|person| who.holds(who.value(person)))
+                        };
+                        let company: Vec<(PersonId, OrganizationId)> = crowd_held(&c.world, jailer)
+                            .into_iter()
+                            .filter(|other| {
+                                *other != person
+                                    && !in_solitary(c, *other, tick)
+                                    && meets(c, inside.places, tick, record.block, *other)
+                            })
+                            .filter_map(|other| {
+                                let theirs = c.world.people().get(&other)?.relations.membership?;
+                                (theirs != own
+                                    && theirs != jailer
+                                    && c.world.affiliation(person, theirs).is_none())
+                                .then_some((other, theirs))
+                            })
+                            .collect();
+                        let mut sizes = BTreeMap::<OrganizationId, u32>::new();
+                        for (_, theirs) in &company {
+                            *sizes.entry(*theirs).or_default() += 1;
+                        }
+                        let biggest = sizes
+                            .iter()
+                            .max_by_key(|(id, size)| (**size, std::cmp::Reverse(**id)))
+                            .map(|(id, size)| (*id, *size))
+                            .filter(|(_, size)| *size >= rule.at_least);
+                        let affiliate = |c: &mut Canonical, organization, secret| {
+                            c.world.affiliate(fde_core::world::AffiliateInput {
+                                subject: person,
+                                organization,
+                                secret,
+                                loyalty: rule.loyalty,
+                            })
+                        };
+                        let mut row = entry.clone();
+                        row["case"] = json!(case_id);
+                        row["tick"] = json!(tick);
+                        // Approached by a rival's member.
+                        let approach =
+                            rule.recruit
+                                .filter(|_| !record.approached)
+                                .and_then(|recruit| {
+                                    let wronged = c.world.assaults().iter().any(|receipt| {
+                                        receipt.input.victim == person
+                                            && c.world
+                                                .people()
+                                                .get(&receipt.input.attacker)
+                                                .is_some_and(|other| {
+                                                    other.relations.membership == Some(own)
+                                                })
+                                    });
+                                    (c.world.loyalty(person, None) <= recruit.below || wronged)
+                                        .then(|| {
+                                            company.iter().copied().find(|(_, theirs)| {
+                                                allegiance::hostile(&c.world, own, *theirs)
+                                            })
+                                        })
+                                        .flatten()
+                                        .map(|found| (recruit, found))
+                                });
+                        if let Some((recruit, (by, theirs))) = approach {
+                            record.approached = true;
+                            changed = true;
+                            row["by"] = json!(by);
+                            row["organization"] = json!(theirs);
+                            if within(c, &recruit.accepts) {
+                                match affiliate(c, theirs, true) {
+                                    Ok(()) => {
+                                        row["act"] = json!("recruited");
+                                        harmed.push(row);
+                                    }
+                                    Err(error) if is_fatal_scheduled(&error) => {
+                                        return Err(RuntimeError::World(error));
+                                    }
+                                    Err(_) => {}
+                                }
+                            } else {
+                                row["act"] = json!("approach_reported");
+                                harmed.push(row);
+                            }
+                        } else if let Some((organization, _)) = biggest
+                            && within(c, &rule.who)
+                        {
+                            let secret = rule.secret.is_some_and(|who| within(c, &who));
+                            // Openly is harder.
+                            let taken = secret
+                                || roll(c.seed, person, tick, 50u64.wrapping_add(organization.0))
+                                    < u64::from(rule.open_chance);
+                            if taken {
+                                match affiliate(c, organization, secret) {
+                                    Ok(()) => {
+                                        if !secret && rule.open_cost > 0 {
+                                            for fellow in allegiance::fellows(&c.world, own, person)
+                                            {
+                                                let _ = c.world.shift_seen_loyalty(
+                                                    fellow,
+                                                    person,
+                                                    -i16::from(rule.open_cost),
+                                                );
+                                            }
+                                        }
+                                        changed = true;
+                                        row["act"] = json!("joined_gang");
+                                        row["organization"] = json!(organization);
+                                        row["second"] = json!(true);
+                                        row["secret"] = json!(secret);
+                                        harmed.push(row);
+                                    }
+                                    Err(error) if is_fatal_scheduled(&error) => {
+                                        return Err(RuntimeError::World(error));
+                                    }
+                                    Err(_) => {}
+                                }
                             }
                         }
                     }

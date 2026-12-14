@@ -69,12 +69,12 @@ pub use prices::{
 pub use prison::{
     Captive, Captives, Contraband, Expulsion, Expulsions, GangForm, GangJoin, Gangs, Good, Grudges,
     GuardHostage, Harder, HostageOwn, Hurt, Inside, Insiders, Jail, Jails, Leaves, Opening,
-    OwnEscape, OwnFight, Parole, ParoleRecord, Paroles, Places, PrisonWork, Ransom, Repair,
-    ResistDraw, RiotDamage, Routine, Security, SecurityClass, Smuggling, Solitary, Tunnel, Turned,
-    Unrest, Workshop,
+    OwnEscape, OwnFight, Parole, ParoleRecord, Paroles, Places, PrisonWork, Ransom, Recruit,
+    Repair, ResistDraw, RiotDamage, Routine, Second, Security, SecurityClass, Smuggling, Solitary,
+    Tunnel, Turned, Unrest, Workshop,
 };
 pub use regime::allegiance::{
-    Allegiance, Beating, Divided, Mark, Marked, Marks, Operative, Price, Punish, Silence,
+    Allegiance, Beating, Divided, Mark, Marked, Marks, Operative, Plant, Price, Punish, Silence,
 };
 pub use regime::{
     CollectorStance, CollectorState, Conduct, CustodyRecord, Discipline, Disregard, Employer,
@@ -544,6 +544,14 @@ pub enum CommandPayload {
     /// in the living members of the court; with neither it is gone too.
     LoseCourtRecords {
         court: fde_types::OrganizationId,
+    },
+    /// `person` belongs to `organization` besides their own from now on,
+    /// in secret or openly, this loyal to it: an agent planted by the host.
+    PlantAgent {
+        person: PersonId,
+        organization: fde_types::OrganizationId,
+        secret: bool,
+        loyalty: u8,
     },
     /// The place `location` is destroyed. Everybody known to be there dies,
     /// and so does anybody of unknown whereabouts who lives there; people
@@ -2798,6 +2806,25 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
                 }
                 court_loss = Some((*court, world.tick()));
                 serde_json::json!({ "court": court, "at": world.tick() })
+            }
+            CommandPayload::PlantAgent {
+                person,
+                organization,
+                secret,
+                loyalty,
+            } => {
+                world
+                    .affiliate(fde_core::world::AffiliateInput {
+                        subject: *person,
+                        organization: *organization,
+                        secret: *secret,
+                        loyalty: *loyalty,
+                    })
+                    .map_err(|_| RuntimeError::InvalidCommand)?;
+                serde_json::json!({
+                    "person": person, "organization": organization, "secret": secret,
+                    "loyalty": loyalty, "at": world.tick(),
+                })
             }
             CommandPayload::DestroyLocation { location } => {
                 // A place is destroyed once.

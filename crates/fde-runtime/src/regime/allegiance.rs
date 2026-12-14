@@ -61,6 +61,22 @@ pub struct Allegiance {
     /// their two meet as enemies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub divided: Option<Divided>,
+    /// A leader sends one of their own into a hostile organization.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plant: Option<Plant>,
+}
+
+/// Where the leader of an organization is within `who`, and it has nobody
+/// in a hostile one yet, its most loyal free member without an office or
+/// another allegiance, at least `loyal_at_least` loyal, leaves it, joins
+/// the hostile one and stays the sender's in secret, as loyal to it as
+/// before. What they show the new one is `cover`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Plant {
+    pub who: LeaderGate,
+    pub loyal_at_least: u8,
+    pub cover: u8,
 }
 
 /// Somebody secretly of the other side holds back from fighting its
@@ -193,6 +209,9 @@ impl Allegiance {
                         Operative::Silence { chance } => *chance <= 100,
                     }
             })
+            && self.plant.is_none_or(|rule| {
+                rule.who.is_valid() && rule.loyal_at_least <= 100 && rule.cover <= 100
+            })
             && self.divided.is_none_or(|rule| {
                 rule.cover_cost <= 100 && rule.keeps_cover.is_none_or(|who| who.is_valid())
             })
@@ -230,7 +249,7 @@ impl Allegiance {
 }
 
 /// Whether either organization is more hostile to the other than trusting.
-fn hostile(world: &World, a: OrganizationId, b: OrganizationId) -> bool {
+pub(super) fn hostile(world: &World, a: OrganizationId, b: OrganizationId) -> bool {
     let organizations = &world.institutions().organizations;
     let toward = |from: OrganizationId, to: OrganizationId| {
         organizations.get(&from).is_some_and(|organization| {
@@ -245,7 +264,11 @@ fn hostile(world: &World, a: OrganizationId, b: OrganizationId) -> bool {
 
 /// The living members of `organization` who hold no office in it, but for
 /// `subject`: the people who work beside them.
-fn fellows(world: &World, organization: OrganizationId, subject: PersonId) -> Vec<PersonId> {
+pub(super) fn fellows(
+    world: &World,
+    organization: OrganizationId,
+    subject: PersonId,
+) -> Vec<PersonId> {
     world
         .institutions()
         .organizations
@@ -537,6 +560,105 @@ fn punish(
     Ok(beater)
 }
 
+/// Leaders send their own into hostile organizations.
+fn plants_turn(
+    c: &mut Canonical,
+    tick: Tick,
+    rule: Plant,
+    acts: &mut Vec<Value>,
+) -> Result<(), RuntimeError> {
+    let live: Vec<OrganizationId> = c
+        .world
+        .institutions()
+        .organizations
+        .values()
+        .filter(|organization| !organization.dissolved)
+        .map(|organization| organization.id)
+        .collect();
+    for sender in &live {
+        let led = leader(&c.world, *sender)
+            .and_then(|leader| c.world.people().get(&leader))
+            .is_some_and(|leader| rule.who.holds(rule.who.value(leader)));
+        if !led {
+            continue;
+        }
+        for target in &live {
+            if target == sender || !hostile(&c.world, *sender, *target) {
+                continue;
+            }
+            // Somebody of theirs is in there already.
+            let placed = c.world.people().values().any(|person| {
+                person.life == LifeState::Alive
+                    && person.relations.membership == Some(*target)
+                    && person
+                        .relations
+                        .affiliations
+                        .iter()
+                        .any(|row| row.ended.is_none() && row.organization == *sender)
+            });
+            if placed {
+                continue;
+            }
+            let free = |person: &PersonId| {
+                c.world.people().get(person).is_some_and(|person| {
+                    !matches!(person.legal_status, LegalStatus::Detained { .. })
+                        && person
+                            .relations
+                            .affiliations
+                            .iter()
+                            .all(|row| row.ended.is_some())
+                })
+            };
+            let Some((loyalty, agent)) = fellows(&c.world, *sender, PersonId(0))
+                .into_iter()
+                .filter(free)
+                .map(|person| (c.world.loyalty(person, None), person))
+                .filter(|(loyalty, _)| *loyalty >= rule.loyal_at_least)
+                .max_by_key(|(loyalty, person)| (*loyalty, std::cmp::Reverse(*person)))
+            else {
+                continue;
+            };
+            if !leave(c, tick, agent, *sender, "planted")? {
+                continue;
+            }
+            let joined = soft(c.world.record_joining(JoinInput {
+                input_id: format!(
+                    "regime:allegiance:planted:{}:{}:{}",
+                    agent.0,
+                    target.0,
+                    tick.get()
+                ),
+                subject: agent,
+                organization: *target,
+                observed_at: tick,
+                source: SOURCE.into(),
+                proof: REGIME_RULE.into(),
+            }))?;
+            if joined.is_none() {
+                continue;
+            }
+            let kept = soft(c.world.affiliate(fde_core::world::AffiliateInput {
+                subject: agent,
+                organization: *sender,
+                secret: true,
+                loyalty,
+            }))?;
+            let _ = c
+                .world
+                .shift_loyalty(agent, None, i16::from(rule.cover) - i16::from(loyalty));
+            if kept.is_some() {
+                acts.push(json!({
+                    "act": "planted", "tick": tick, "person": agent,
+                    "organization": target, "main": sender,
+                }));
+            }
+            // One a period for each sender.
+            break;
+        }
+    }
+    Ok(())
+}
+
 /// The turn of everybody an organization has a score with: the price is
 /// paid or its time runs out, and somebody marked is hunted.
 fn marks_turn(
@@ -609,6 +731,9 @@ fn marks_turn(
 pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<(), RuntimeError> {
     let mut acts = Vec::new();
     marks_turn(c, tick, rule, &mut acts)?;
+    if let Some(plant) = rule.plant {
+        plants_turn(c, tick, plant, &mut acts)?;
+    }
     let subjects: Vec<PersonId> = c
         .world
         .people()

@@ -2950,6 +2950,7 @@ fn daily_life_lending(
                         at_least: 2,
                         rival: 60,
                     }),
+                    second: None,
                 }),
                 store,
             }),
@@ -3085,6 +3086,7 @@ fn daily_life_lending(
             terms: vec![],
             punish: None,
             divided: None,
+            plant: None,
         });
     }
     Ok(regime)

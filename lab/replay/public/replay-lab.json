@@ -88,7 +88,9 @@
         "captives": {},
         "court_records_lost": {},
         "custody": {},
+        "death_marks": {},
         "escapers": [],
+        "expelled": {},
         "jails": {},
         "paroles": {},
         "razed": []
@@ -19239,7 +19241,9 @@
         "captives": {},
         "court_records_lost": {},
         "custody": {},
+        "death_marks": {},
         "escapers": [],
+        "expelled": {},
         "jails": {},
         "paroles": {},
         "razed": []
@@ -40502,7 +40506,9 @@
         "captives": {},
         "court_records_lost": {},
         "custody": {},
+        "death_marks": {},
         "escapers": [],
+        "expelled": {},
         "jails": {},
         "paroles": {},
         "razed": []
@@ -67212,7 +67218,9 @@
         "captives": {},
         "court_records_lost": {},
         "custody": {},
+        "death_marks": {},
         "escapers": [],
+        "expelled": {},
         "jails": {},
         "paroles": {},
         "razed": []

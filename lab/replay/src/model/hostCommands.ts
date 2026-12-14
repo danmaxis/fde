@@ -180,6 +180,15 @@ export interface LoseCourtRecordsPayload {
   readonly court: number
 }
 
+/** Somebody belongs to another organization besides their own from now on, in secret or openly. */
+export interface PlantAgentPayload {
+  readonly kind: 'plant_agent'
+  readonly person: number
+  readonly organization: number
+  readonly secret: boolean
+  readonly loyalty: number
+}
+
 /** A place is destroyed: who is there dies, and courts and lenders seated there lose their records. */
 export interface DestroyLocationPayload {
   readonly kind: 'destroy_location'
@@ -202,7 +211,7 @@ export interface FleeServitudePayload {
 
 export type HostPayload =
   | InjectPayload | StatusPayload | JusticePayload | RoutePayload | StartTravelPayload | ContractPayload
-  | RobPayload | CollectorStancePayload | LoseRecordsPayload | LoseCourtRecordsPayload | DestroyLocationPayload
+  | RobPayload | CollectorStancePayload | LoseRecordsPayload | LoseCourtRecordsPayload | PlantAgentPayload | DestroyLocationPayload
   | LeaveServitudePayload | FleeServitudePayload
   | ConfigurationRevisionPayload
 
@@ -220,6 +229,9 @@ export function loseRecordsPayload(fields: { lender: string }): LoseRecordsPaylo
 }
 export function loseCourtRecordsPayload(fields: { court: number }): LoseCourtRecordsPayload {
   return { kind: 'lose_court_records', court: fields.court }
+}
+export function plantAgentPayload(fields: { person: number; organization: number; secret: boolean; loyalty: number }): PlantAgentPayload {
+  return { kind: 'plant_agent', person: fields.person, organization: fields.organization, secret: fields.secret, loyalty: fields.loyalty }
 }
 export function destroyLocationPayload(fields: { location: number }): DestroyLocationPayload {
   return { kind: 'destroy_location', location: fields.location }
@@ -463,6 +475,11 @@ export function validateHostPayload(payload: unknown): asserts payload is HostPa
     if (typeof payload.lender !== 'string' || !payload.lender.trim()) throw new Error('Losing records needs a lender ID')
   } else if (payload.kind === 'lose_court_records') {
     if (!boundedInteger(payload.court, 0, Number.MAX_SAFE_INTEGER)) throw new Error('A court losing its records needs a nonnegative organization ID')
+  } else if (payload.kind === 'plant_agent') {
+    if (!boundedInteger(payload.person, 0, Number.MAX_SAFE_INTEGER) || !boundedInteger(payload.organization, 0, Number.MAX_SAFE_INTEGER))
+      throw new Error('Planting an agent needs a nonnegative person ID and organization ID')
+    if (!boundedInteger(payload.loyalty, 0, 100)) throw new Error('Loyalty must be a whole number from 0 to 100')
+    if (typeof payload.secret !== 'boolean') throw new Error('Planting an agent needs to say whether it is secret')
   } else if (payload.kind === 'destroy_location') {
     if (!boundedInteger(payload.location, 0, Number.MAX_SAFE_INTEGER)) throw new Error('Destroying a place needs a nonnegative location ID')
   } else if (payload.kind === 'contract') {
@@ -473,7 +490,7 @@ export function validateHostPayload(payload: unknown): asserts payload is HostPa
     const problem = configurationRevisionError(payload.kind, payload)
     if (problem !== null) throw new Error(problem)
   } else {
-    throw new Error('Host command kind must be inject, status, justice, route, start_travel, rob, collector_stance, lose_records, lose_court_records, destroy_location, leave_servitude, flee_servitude, a supported contract or a configuration revision')
+    throw new Error('Host command kind must be inject, status, justice, route, start_travel, rob, collector_stance, lose_records, lose_court_records, plant_agent, destroy_location, leave_servitude, flee_servitude, a supported contract or a configuration revision')
   }
 }
 
@@ -514,6 +531,8 @@ export function summarizeHostPayload(payload: HostPayload): string {
   if (payload.kind === 'leave_servitude') return `person ${payload.person} leaves the servitude for debt ${payload.obligation}`
   if (payload.kind === 'lose_records') return `lender ${payload.lender} loses its credit records`
   if (payload.kind === 'lose_court_records') return `court ${payload.court} loses its records`
+  if (payload.kind === 'plant_agent')
+    return `person ${payload.person} ${payload.secret ? 'secretly' : 'openly'} joins organization ${payload.organization} besides their own, loyalty ${payload.loyalty}`
   if (payload.kind === 'destroy_location') return `location ${payload.location} is destroyed`
   if (payload.kind === 'contract') {
     const command = payload.input.command

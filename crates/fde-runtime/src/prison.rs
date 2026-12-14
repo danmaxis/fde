@@ -494,6 +494,43 @@ pub struct Gangs {
     pub joins: Option<GangJoin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forms: Option<GangForm>,
+    /// A member of one organization may come to belong to another held
+    /// with them besides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second: Option<Second>,
+}
+
+/// Belonging to a second organization inside. Somebody within `who` who
+/// is a member of one joins, besides, the other organization with most
+/// members held with them, `at_least` so many: in secret where they are
+/// within `secret`, or else openly, which is taken only `open_chance`
+/// times in a hundred and makes those who work beside them think
+/// `open_cost` less of them. They are `loyalty` loyal to it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Second {
+    pub who: LeaderGate,
+    pub at_least: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<LeaderGate>,
+    pub open_chance: u8,
+    #[serde(default)]
+    pub open_cost: u8,
+    pub loyalty: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recruit: Option<Recruit>,
+}
+
+/// A member of an organization hostile to theirs, held with them,
+/// approaches somebody whose loyalty to their own is at most `below` or
+/// whom one of their own attacked. Within `accepts` they take it up and
+/// are that organization's in secret; otherwise they report it. Once a
+/// custody.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Recruit {
+    pub below: u8,
+    pub accepts: LeaderGate,
 }
 
 /// Somebody held who belongs nowhere joins the organization with most
@@ -699,7 +736,8 @@ impl Inside {
                     && (rule.fight.is_some()
                         || rule.chance_per_member > 0
                         || rule.joins.is_some()
-                        || rule.forms.is_some())
+                        || rule.forms.is_some()
+                        || rule.second.is_some())
                     && rule
                         .joins
                         .is_none_or(|rule| rule.who.is_valid() && (1..=1_000).contains(&rule.at_least))
@@ -710,6 +748,17 @@ impl Inside {
                                 && (2..=1_000).contains(&rule.at_least)
                                 && rule.rival <= 100
                         })
+                    && rule.second.is_none_or(|rule| {
+                        rule.who.is_valid()
+                            && (1..=1_000).contains(&rule.at_least)
+                            && rule.secret.is_none_or(|who| who.is_valid())
+                            && rule.open_chance <= 100
+                            && rule.open_cost <= 100
+                            && rule.loyalty <= 100
+                            && rule
+                                .recruit
+                                .is_none_or(|rule| rule.below <= 100 && rule.accepts.is_valid())
+                    })
             })
     }
 }

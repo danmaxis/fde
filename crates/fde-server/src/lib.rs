@@ -835,6 +835,7 @@ fn host_payload(value: &Value) -> Option<CommandPayload> {
         "collector_stance",
         "lose_records",
         "lose_court_records",
+        "plant_agent",
         "destroy_location",
         "leave_servitude",
         "flee_servitude",
@@ -859,6 +860,7 @@ fn host_payload(value: &Value) -> Option<CommandPayload> {
         | CommandPayload::CollectorStance { .. }
         | CommandPayload::LoseRecords { .. }
         | CommandPayload::LoseCourtRecords { .. }
+        | CommandPayload::PlantAgent { .. }
         | CommandPayload::DestroyLocation { .. }
         | CommandPayload::LeaveServitude { .. }
         | CommandPayload::FleeServitude { .. } => true,

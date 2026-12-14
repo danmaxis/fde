@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 
 import {
-  collectorStancePayload, fleeServitudePayload, leaveServitudePayload, loseRecordsPayload, loseCourtRecordsPayload, destroyLocationPayload, contractPayload, hostCommandStateLabel as stateLabel, injectPayload, justicePayload, parseContractInput,
+  collectorStancePayload, fleeServitudePayload, leaveServitudePayload, loseRecordsPayload, loseCourtRecordsPayload, plantAgentPayload, destroyLocationPayload, contractPayload, hostCommandStateLabel as stateLabel, injectPayload, justicePayload, parseContractInput,
   parseJusticeInput, parseRouteObservation, robPayload, routePayload, startTravelPayload, statusPayload,
   type CollectorStanceName, type HostCommandView, type HostPayload, type StatusChange,
 } from '../model/hostCommands'
@@ -42,6 +42,10 @@ const robAmount = ref('')
 const stanceProfile = ref('')
 const lostLender = ref('')
 const lostCourt = ref('')
+const agent = ref('')
+const agentOrganization = ref('')
+const agentLoyalty = ref('80')
+const agentSecret = ref(true)
 const destroyed = ref('')
 const leavePerson = ref('')
 const leaveDebt = ref('')
@@ -138,6 +142,16 @@ function loseCourtRecords(): void {
   localError.value = null
   if (!isId(lostCourt.value)) { localError.value = 'Give the court organization ID'; return }
   emit('submit', loseCourtRecordsPayload({ court: Number(lostCourt.value.trim()) }))
+}
+const isLoyalty = (text: string) => isId(text) && Number(text.trim()) <= 100
+function plantAgent(): void {
+  localError.value = null
+  if (!isId(agent.value) || !isId(agentOrganization.value)) { localError.value = 'Give the person ID and the organization ID'; return }
+  if (!isLoyalty(agentLoyalty.value)) { localError.value = 'Loyalty is a whole number from 0 to 100'; return }
+  emit('submit', plantAgentPayload({
+    person: Number(agent.value.trim()), organization: Number(agentOrganization.value.trim()),
+    secret: agentSecret.value, loyalty: Number(agentLoyalty.value.trim()),
+  }))
 }
 function destroyLocation(): void {
   localError.value = null
@@ -287,6 +301,19 @@ function submitContract(): void {
       </p>
       <label>Court (organization ID) <input v-model="lostCourt" type="text" inputmode="numeric" :disabled="!canControl"></label>
       <button :disabled="!canControl || !isId(lostCourt)" @click="loseCourtRecords()">Queue the court's loss</button>
+    </fieldset>
+
+    <fieldset>
+      <legend>Plant an agent</legend>
+      <p class="host__hint">
+        The person belongs to the organization besides their own from the next tick. In secret, only those who find
+        out know of it. Refused for somebody dead or unknown, their own organization, or one they already belong to.
+      </p>
+      <label>Agent (person ID) <input v-model="agent" type="text" inputmode="numeric" :disabled="!canControl"></label>
+      <label>Organization joined besides (ID) <input v-model="agentOrganization" type="text" inputmode="numeric" :disabled="!canControl"></label>
+      <label>Loyalty to it, 0 to 100 <input v-model="agentLoyalty" type="text" inputmode="numeric" :disabled="!canControl"></label>
+      <label><input v-model="agentSecret" type="checkbox" :disabled="!canControl"> In secret</label>
+      <button :disabled="!canControl || !isId(agent) || !isId(agentOrganization) || !isLoyalty(agentLoyalty)" @click="plantAgent()">Queue the plant</button>
     </fieldset>
 
     <fieldset>

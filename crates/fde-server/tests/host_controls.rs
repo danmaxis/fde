@@ -1619,7 +1619,7 @@ async fn a_court_losing_its_records_applies_over_http() {
     assert_eq!(state["razed"], json!([]));
     // And what each jail has been through, which guards are held hostage
     // and who is out on parole.
-    for kept in ["jails", "captives", "paroles"] {
+    for kept in ["jails", "captives", "paroles", "expelled", "death_marks"] {
         assert_eq!(state[kept], json!({}), "{kept}");
     }
     client.post("command", "no-such-court", lose(9_999)).await;
@@ -1640,6 +1640,17 @@ async fn a_court_losing_its_records_applies_over_http() {
     client.post("command", "raze-nowhere", destroy(9_999)).await;
     client.step(1).await;
     assert_eq!(client.events("command_rejected").len(), 2);
+    // The host plants an agent: Person 2 is the market's besides, in
+    // secret; the same again is refused by the runtime.
+    let plant = json!({"payload":{
+        "kind":"plant_agent","person":2,"organization":2,"secret":true,"loyalty":70,
+    }});
+    client.post("command", "plant", plant.clone()).await;
+    client.step(1).await;
+    assert_eq!(client.events("command_applied").len(), 3);
+    client.post("command", "plant-again", plant).await;
+    client.step(1).await;
+    assert_eq!(client.events("command_rejected").len(), 3);
 }
 
 /// The world where servitude for a debt is lawful is one more laboratory
