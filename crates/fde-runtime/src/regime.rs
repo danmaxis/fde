@@ -718,14 +718,59 @@ fn riot_damage(
                         .map(|(resource, balance)| (*resource, balance.available))
                         .collect()
                 });
-        for (resource, available) in kept {
-            let lost = Quantity::from_scaled(
-                i64::try_from(
-                    i128::from(available.scaled()) * i128::from(damage.goods_ppm) / 1_000_000,
-                )
-                .unwrap_or(0),
+        // Who is there to carry anything off, in turn.
+        let rioters: Vec<PersonId> = crowd_held(&c.world, jailer)
+            .into_iter()
+            .filter(|person| !in_solitary(c, *person, tick))
+            .collect();
+        if let Some(jail) = c.jails.get_mut(&jailer) {
+            jail.loot.retain(|person, _| rioters.contains(person));
+        }
+        let share = |of: Quantity, ppm: u32| {
+            Quantity::from_scaled(
+                i64::try_from(i128::from(of.scaled()) * i128::from(ppm) / 1_000_000).unwrap_or(0),
             )
-            .unwrap_or(Quantity::ZERO);
+            .unwrap_or(Quantity::ZERO)
+        };
+        for (index, (resource, available)) in kept.into_iter().enumerate() {
+            let all = share(available, damage.goods_ppm);
+            if all <= Quantity::ZERO {
+                continue;
+            }
+            // Part of it is carried off by one of them.
+            let mut carried = Quantity::ZERO;
+            let wanted = share(all, damage.looted_ppm);
+            if wanted > Quantity::ZERO
+                && !rioters.is_empty()
+                && let taker = rioters[index % rioters.len()]
+                && let Some(cell) = account_beside(&c.world, AccountOwner::Person(taker), store)
+            {
+                match c.world.transfer_resource(store, cell, resource, wanted) {
+                    Ok(_) => {
+                        carried = wanted;
+                        let kept = c
+                            .jails
+                            .entry(jailer)
+                            .or_default()
+                            .loot
+                            .entry(taker)
+                            .or_default()
+                            .entry(resource)
+                            .or_insert(Quantity::ZERO);
+                        *kept = add(*kept, wanted)?;
+                        let mut entry = row.clone();
+                        entry["act"] = json!("riot_looted");
+                        entry["resource"] = json!(resource);
+                        entry["amount"] = json!(wanted);
+                        entry["by"] = json!(taker);
+                        rows.push(entry);
+                    }
+                    Err(error) if is_fatal_scheduled(&error) => return Err(fatal(error)),
+                    Err(_) => {}
+                }
+            }
+            let lost =
+                Quantity::from_scaled(all.scaled() - carried.scaled()).unwrap_or(Quantity::ZERO);
             if lost <= Quantity::ZERO {
                 continue;
             }
@@ -8106,6 +8151,46 @@ fn pursue(
                                 punished += 1;
                                 lock |= locks(|rule| rule.for_contraband);
                                 note("contraband_found");
+                            }
+                            // What they carried off in a riot.
+                            let loot = jailer
+                                .and_then(|jailer| c.jails.get(&jailer))
+                                .and_then(|jail| jail.loot.get(&person))
+                                .cloned();
+                            if let Some(((loot, store), jailer)) =
+                                loot.zip(inside.store).zip(jailer)
+                                && roll(c.seed, person, tick, 6) < u64::from(rule.find_chance)
+                                && let Some(cell) =
+                                    account_beside(&c.world, AccountOwner::Person(person), store)
+                            {
+                                for (resource, amount) in loot {
+                                    let amount = amount.min(holds(&c.world, cell, resource));
+                                    if amount <= Quantity::ZERO {
+                                        continue;
+                                    }
+                                    match c.world.transfer_resource(cell, store, resource, amount) {
+                                        Ok(_) => {
+                                            let mut row = entry.clone();
+                                            row["case"] = json!(case_id);
+                                            row["tick"] = json!(tick);
+                                            row["act"] = json!("loot_found");
+                                            row["resource"] = json!(resource);
+                                            row["amount"] = json!(amount);
+                                            harmed.push(row);
+                                        }
+                                        Err(error) if is_fatal_scheduled(&error) => {
+                                            return Err(RuntimeError::World(error));
+                                        }
+                                        Err(_) => {}
+                                    }
+                                }
+                                if let Some(jail) = c.jails.get_mut(&jailer) {
+                                    jail.loot.remove(&person);
+                                }
+                                record.finds += 1;
+                                changed = true;
+                                punished += 1;
+                                lock |= locks(|rule| rule.for_contraband);
                             }
                             if record.weapon
                                 && let Some((weapon, store)) = weapon

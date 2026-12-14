@@ -2875,6 +2875,7 @@ fn daily_life_lending(
                     // the records burn one time in five; each one inside
                     // is killed 5 in a hundred or else hurt 30.
                     damage: Some(crate::RiotDamage {
+                        looted_ppm: 0,
                         goods_ppm: 250_000,
                         places: 1,
                         repair: Some(crate::Repair {

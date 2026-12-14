@@ -436,6 +436,10 @@ pub struct Unrest {
 pub struct RiotDamage {
     #[serde(default)]
     pub goods_ppm: u32,
+    /// Of what is lost, the share the rioters carry off instead of
+    /// destroying: it is in what they keep there until a search finds it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub looted_ppm: u32,
     #[serde(default)]
     pub places: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -719,6 +723,7 @@ impl Inside {
             .and_then(|rule| rule.damage)
             .is_none_or(|damage| {
                 damage.goods_ppm <= 1_000_000
+                    && damage.looted_ppm <= 1_000_000
                     && damage.places <= 10_000
                     && damage.records_chance <= 100
                     && damage.hurt_chance <= 100
@@ -853,6 +858,9 @@ pub struct Jail {
     /// of an organization who got away.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub openings: Vec<Opening>,
+    /// What each of the held carried off in a riot and still has.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub loot: BTreeMap<PersonId, BTreeMap<ResourceId, Quantity>>,
 }
 
 impl Jail {

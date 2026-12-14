@@ -9603,6 +9603,7 @@ fn a_riot_destroys_goods_wrecks_places_burns_records_and_hurts_people() {
     let f = stocked(&f, jail, PARTS, 10_000);
     let damage = RiotDamage {
         goods_ppm: 500_000,
+        looted_ppm: 0,
         places: 2,
         repair: None,
         records_chance: 100,
@@ -9685,6 +9686,68 @@ fn a_riot_destroys_goods_wrecks_places_burns_records_and_hurts_people() {
         );
         assert!(entry["told_with"].is_string(), "{entry}");
     }
+    // Part of what is lost is carried off, not destroyed: it is in what
+    // the rioters keep there, and nothing is made or lost by it.
+    let looting = RiotDamage {
+        looted_ppm: 400_000,
+        ..damage
+    };
+    let cells = |runtime: &Runtime| -> i64 {
+        (1..=8u64)
+            .map(|person| held(runtime, account_at(&f, person, jail), PARTS))
+            .sum()
+    };
+    let before = cells(&riot);
+    let looted = run_for(&f, conduct(Some(looting)), 24, 60);
+    let (burnt, carried) = (acts(&looted, "riot_damage"), acts(&looted, "riot_looted"));
+    assert_eq!(
+        (
+            &burnt[0]["amount"],
+            &carried[0]["amount"],
+            &carried[0]["resource"]
+        ),
+        (&json!(3_000), &json!(2_000), &json!(PARTS.0))
+    );
+    let sum = |rows: &[serde_json::Value]| -> i64 {
+        rows.iter().map(|row| row["amount"].as_i64().unwrap()).sum()
+    };
+    assert_eq!(cells(&looted) - before, sum(&carried));
+    assert_eq!(
+        held(&looted, jail, PARTS),
+        10_000 - sum(&burnt) - sum(&carried)
+    );
+    let taker = carried[0]["by"].as_u64().unwrap();
+    assert!(held(&looted, account_at(&f, taker, jail), PARTS) >= 2_000);
+    // A search finds it and it goes back to the jail's account.
+    let mut searching = conduct(Some(looting));
+    searching.inside.as_mut().unwrap().contraband = Some(Contraband {
+        who: NOBODY,
+        after_ticks: 4,
+        chance_bonus: 0,
+        search_every: 4,
+        find_chance: 100,
+        added_ticks: 0,
+        goods: None,
+    });
+    let searched = run_for(&f, searching, 24, 60);
+    let back = acts(&searched, "loot_found");
+    assert!(!back.is_empty(), "no loot was found");
+    let (burnt, carried) = (
+        acts(&searched, "riot_damage"),
+        acts(&searched, "riot_looted"),
+    );
+    assert_eq!(cells(&searched) - before, sum(&carried) - sum(&back));
+    assert_eq!(
+        held(&searched, jail, PARTS),
+        10_000 - sum(&burnt) - sum(&carried) + sum(&back)
+    );
+    refused(
+        &f,
+        conduct(Some(RiotDamage {
+            looted_ppm: 1_000_001,
+            ..damage
+        })),
+    );
     // With no damage declared a riot is what it was.
     let mild = run_for(&f, conduct(None), 24, 60);
     assert!(!acts(&mild, "riot").is_empty());
