@@ -18,6 +18,7 @@ use crate::{
 };
 
 mod actions;
+mod allegiance;
 mod assault;
 mod assets;
 mod capacity;
@@ -57,6 +58,7 @@ pub use actions::{
     ActionBinding, ActionOutcome, ActionTransition, ActorBinding, BoundActionResult,
     DeferredPayout, ProgressedAction, Provision, SettlementReceipt,
 };
+pub use allegiance::AffiliateInput;
 pub use assault::{AssaultHarm, AssaultInput, AssaultReceipt};
 use capacity::CapacityStore;
 pub use capacity::{CapacityPoolInput, CapacityReceipt};
@@ -404,6 +406,7 @@ impl World {
         self.validate_households()?;
         self.validate_robberies()?;
         self.validate_assaults()?;
+        self.validate_allegiances()?;
         self.validate_cases()?;
         self.validate_movement()?;
         self.validate_travel_cargo()?;

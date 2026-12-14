@@ -50,7 +50,7 @@ fn relation_updates_validate_references_atomically_without_inferring_membership(
         residence: Some(LocationId(3)),
         protection: Some(OrganizationId(4)),
         supplied_by: vec![OrganizationId(5)],
-        regard: Default::default(),
+        ..Default::default()
     };
     let refs = ReferenceSummary {
         organizations: [OrganizationId(2), OrganizationId(4)].into_iter().collect(),

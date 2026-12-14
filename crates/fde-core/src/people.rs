@@ -112,7 +112,7 @@ pub enum LegalStatus {
     },
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Relations {
     pub membership: Option<OrganizationId>,
     pub employment: Option<OrganizationId>,
@@ -122,6 +122,59 @@ pub struct Relations {
     /// What this person makes of other people, where it is anything.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub regard: BTreeMap<PersonId, Regard>,
+    /// Organizations they belong to besides the main one, past ones kept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub affiliations: Vec<Affiliation>,
+    /// What they feel for the main organization, 0 to 100; full unless
+    /// something moved it.
+    #[serde(default = "full_loyalty", skip_serializing_if = "is_full_loyalty")]
+    pub loyalty: u8,
+    /// How loyal to the main organization each observer takes them to be,
+    /// where that is not the ordinary full.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub seen: BTreeMap<PersonId, u8>,
+}
+
+pub const FULL_LOYALTY: u8 = 100;
+fn full_loyalty() -> u8 {
+    FULL_LOYALTY
+}
+fn is_full_loyalty(value: &u8) -> bool {
+    *value == FULL_LOYALTY
+}
+
+impl Default for Relations {
+    fn default() -> Self {
+        Self {
+            membership: None,
+            employment: None,
+            residence: None,
+            protection: None,
+            supplied_by: Vec::new(),
+            regard: BTreeMap::new(),
+            affiliations: Vec::new(),
+            loyalty: FULL_LOYALTY,
+            seen: BTreeMap::new(),
+        }
+    }
+}
+
+/// A membership besides the main one. Open, or secret and known only to
+/// the people named. Ended, it stays on record.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Affiliation {
+    pub organization: OrganizationId,
+    pub since: Tick,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<Tick>,
+    #[serde(default)]
+    pub secret: bool,
+    /// What they feel for it, 0 to 100.
+    pub loyalty: u8,
+    /// Who found the secret out, and when.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub known_to: BTreeMap<PersonId, Tick>,
 }
 
 /// What one person makes of another, each from 0 to 100.

@@ -483,3 +483,166 @@ fn a_person_holds_trust_and_hostility_toward_another() {
     forged["people"]["2"]["relations"]["regard"]["3"]["hostility"] = serde_json::json!(101);
     assert!(serde_json::from_value::<World>(forged).is_err());
 }
+
+/// Besides the main organization somebody may belong to others, openly or
+/// in secret. Each carries a loyalty; a secret one is known to named
+/// people; each observer has their own view of how loyal somebody is to
+/// their main organization. The host says what moves any of it.
+#[test]
+fn a_person_belongs_to_further_organizations_openly_or_in_secret() {
+    use fde_core::world::AffiliateInput;
+    // A second organization with nobody in it.
+    let mut raw = serde_json::to_value(fixture(false)).unwrap();
+    let mut ring = raw["institutions"]["organizations"]["1"].clone();
+    ring["id"] = serde_json::json!(2);
+    ring["name"] = serde_json::json!("Ring");
+    for list in [
+        "members",
+        "offices",
+        "assets",
+        "board_weights",
+        "resources",
+        "capacities",
+        "contracts",
+    ] {
+        ring[list] = serde_json::json!([]);
+    }
+    ring["governance"] = serde_json::json!(
+        serde_json::to_value(GovernancePolicy::Council {
+            quorum: 1,
+            majority: 1
+        })
+        .unwrap()
+    );
+    raw["institutions"]["organizations"]["2"] = ring;
+    let mut world: World = serde_json::from_value(raw).expect("a world with two organizations");
+    let (agent, pal, boss) = (PersonId(2), PersonId(3), PersonId(1));
+    let main = world.people()[&agent].relations.membership;
+    let other = *world
+        .institutions()
+        .organizations
+        .keys()
+        .find(|id| Some(**id) != main)
+        .expect("a second organization");
+    let join = |secret: bool, loyalty: u8| AffiliateInput {
+        subject: agent,
+        organization: other,
+        secret,
+        loyalty,
+    };
+    let tick = world.tick();
+    world.affiliate(join(true, 70)).unwrap();
+    let held = world
+        .affiliation(agent, other)
+        .expect("a further membership");
+    assert_eq!((held.secret, held.loyalty, held.since), (true, 70, tick));
+    assert!(held.ended.is_none() && held.known_to.is_empty());
+    // The main membership is what it was, and so are the organization's rows.
+    assert_eq!(world.people()[&agent].relations.membership, main);
+    assert!(
+        world.institutions().organizations[&other]
+            .members
+            .iter()
+            .all(|row| row.person != agent)
+    );
+    // Not twice, not in the main one, not in one unknown, not over 100.
+    let before = world.clone();
+    assert!(world.affiliate(join(false, 10)).is_err());
+    if let Some(main) = main {
+        assert!(
+            world
+                .affiliate(AffiliateInput {
+                    organization: main,
+                    ..join(false, 10)
+                })
+                .is_err()
+        );
+    }
+    assert!(
+        world
+            .affiliate(AffiliateInput {
+                organization: OrganizationId(9_999),
+                ..join(false, 10)
+            })
+            .is_err()
+    );
+    assert!(
+        world
+            .affiliate(AffiliateInput {
+                subject: pal,
+                ..join(true, 101)
+            })
+            .is_err()
+    );
+    assert_eq!(world, before);
+
+    // Loyalty moves within 0 to 100, for a further membership and for the
+    // main one, which is full unless something moved it.
+    assert_eq!(world.shift_loyalty(agent, Some(other), 50).unwrap(), 100);
+    assert_eq!(world.shift_loyalty(agent, Some(other), -30).unwrap(), 70);
+    assert_eq!(world.loyalty(agent, None), 100);
+    assert_eq!(world.shift_loyalty(agent, None, -40).unwrap(), 60);
+    assert_eq!(world.loyalty(agent, None), 60);
+
+    // A secret is known to whoever found it out, while they live.
+    assert!(!world.knows_affiliation(pal, agent, other));
+    world.learn_affiliation(pal, agent, other).unwrap();
+    assert!(world.knows_affiliation(pal, agent, other));
+    assert!(!world.knows_affiliation(boss, agent, other));
+    assert!(world.learn_affiliation(agent, agent, other).is_err());
+
+    // Each observer's own view of the agent's loyalty to the main
+    // organization: ordinary until something lowers it for them.
+    assert_eq!(world.seen_loyalty(pal, agent), 100);
+    assert_eq!(world.shift_seen_loyalty(pal, agent, -35).unwrap(), 65);
+    assert_eq!(world.seen_loyalty(boss, agent), 100);
+    assert!(world.shift_seen_loyalty(agent, agent, -5).is_err());
+
+    world.validate().unwrap();
+    let decoded: World = serde_json::from_value(serde_json::to_value(&world).unwrap()).unwrap();
+    assert_eq!(decoded, world);
+
+    // An organization whose office holders are more loyal to another one
+    // they belong to is controlled by it from inside.
+    let guard = OrganizationId(1);
+    assert_eq!(world.controller_of(guard), None);
+    world
+        .affiliate(AffiliateInput {
+            subject: boss,
+            ..join(true, 70)
+        })
+        .unwrap();
+    assert_eq!(world.controller_of(guard), None);
+    world.shift_loyalty(boss, None, -40).unwrap();
+    assert_eq!(world.controller_of(guard), Some(other));
+    assert_eq!(world.controller_of(other), None);
+    world.end_affiliation(boss, other).unwrap();
+    assert_eq!(world.controller_of(guard), None);
+
+    // Made open, it is known to all and nobody needs to be named.
+    world.disclose_affiliation(agent, other).unwrap();
+    assert!(!world.affiliation(agent, other).unwrap().secret);
+    assert!(world.knows_affiliation(boss, agent, other));
+    // Ended, it stays on record and a new one may begin.
+    world.end_affiliation(agent, other).unwrap();
+    assert!(world.affiliation(agent, other).is_none());
+    let rows = &world.people()[&agent].relations.affiliations;
+    assert_eq!((rows.len(), rows[0].ended), (1, Some(world.tick())));
+    world.affiliate(join(false, 20)).unwrap();
+    assert_eq!(world.people()[&agent].relations.affiliations.len(), 2);
+    world.validate().unwrap();
+
+    // Somebody with nothing of this writes nothing.
+    let raw = serde_json::to_value(&world).unwrap();
+    for key in ["affiliations", "loyalty", "seen"] {
+        assert!(raw["people"]["3"]["relations"].get(key).is_none(), "{key}");
+    }
+    // A forged row is refused.
+    let mut forged = raw.clone();
+    forged["people"]["2"]["relations"]["affiliations"][1]["loyalty"] = serde_json::json!(101);
+    assert!(serde_json::from_value::<World>(forged).is_err());
+    let mut forged = raw;
+    forged["people"]["2"]["relations"]["affiliations"][1]["organization"] =
+        serde_json::json!(9_999);
+    assert!(serde_json::from_value::<World>(forged).is_err());
+}
