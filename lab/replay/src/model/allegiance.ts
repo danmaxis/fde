@@ -1,0 +1,194 @@
+/**
+ * Read-only projection of people who belong to several organizations.
+ *
+ * What the regime told of them comes from the recorded `regime_allegiance`
+ * events; who knows what of whom comes from the serialized `World`, read as
+ * core reads it: an open membership is known to everybody, a secret one to
+ * whoever found it out, and only the living know anything. Nothing is decided
+ * here: a row that cannot be read is counted as skipped, never filled in, and
+ * a world without people is "not recorded", which is not "nothing known".
+ */
+
+export interface AllegianceActView {
+  readonly eventId: number | null
+  readonly tick: number
+  readonly act: string
+  readonly person: number | null
+  readonly organization: number | null
+  /** The main organization of `person` when it happened, or the sender of somebody planted. */
+  readonly main: number | null
+  readonly by: number | null
+  readonly victim: number | null
+  /** Whose act somebody else is beaten for. */
+  readonly for: number | null
+  readonly to: number | null
+  readonly against: number | null
+  readonly amount: number | null
+  readonly obligation: number | null
+}
+
+export interface AllegianceActs {
+  readonly acts: readonly AllegianceActView[]
+  readonly skipped: number
+  /** Whether any `regime_allegiance` event was saved at all. */
+  readonly recorded: boolean
+}
+
+function record(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null
+}
+function list(value: unknown): unknown[] { return Array.isArray(value) ? value : [] }
+function count(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
+}
+
+export function readAllegianceActs(events: readonly unknown[] | null | undefined): AllegianceActs {
+  const acts: AllegianceActView[] = []
+  let skipped = 0
+  let recorded = false
+  for (const value of Array.isArray(events) ? events : []) {
+    const event = record(value)
+    const inputs = record(event?.inputs)
+    const at = count(event?.tick)
+    if (event === null || event.kind !== 'regime_allegiance' || inputs === null || at === null) continue
+    recorded = true
+    for (const entry of list(inputs.acts)) {
+      const row = record(entry)
+      if (row === null || typeof row.act !== 'string') { skipped += 1; continue }
+      acts.push({
+        eventId: count(event.id), tick: count(row.tick) ?? at, act: row.act, person: count(row.person),
+        organization: count(row.organization), main: count(row.main), by: count(row.by), victim: count(row.victim),
+        for: count(row.for), to: count(row.to), against: count(row.against), amount: count(row.amount),
+        obligation: count(row.obligation),
+      })
+    }
+  }
+  return { acts, skipped, recorded }
+}
+
+const someone = (id: number | null) => id === null ? 'Somebody' : `Person ${id}`
+
+/**
+ * The recorded act in words. `name` says an organization, `amount` a scaled
+ * quantity. An act this view does not know is shown as recorded.
+ */
+export function describeAllegianceAct(
+  row: AllegianceActView,
+  name: (organization: number | null) => string,
+  amount: (scaled: number) => string,
+): string {
+  const who = someone(row.person)
+  const of = name(row.organization)
+  const by = someone(row.by).replace('Somebody', 'somebody')
+  switch (row.act) {
+    case 'found_out': return `${who} was found out by ${by} as secretly of ${of}`
+    case 'reported': return `${by.replace('somebody', 'Somebody')} told ${name(row.main)} that ${who} is secretly of ${of}: it is no secret any more`
+    case 'silenced': return `${who}, secretly of ${of}, killed ${someone(row.victim).replace('Somebody', 'somebody')}, who knew`
+    case 'expelled': return `${name(row.main)} expelled ${who} for being of ${of}`
+    case 'distrusted': return `${who} is trusted less in ${name(row.main)} for being of ${of}`
+    case 'dropped': return `${of} dropped ${who}: found out, they are no use to it`
+    case 'retaliated': return `${by.replace('somebody', 'Somebody')} of ${of} attacked ${someone(row.victim).replace('Somebody', 'somebody')} for what was done to ${who}`
+    case 'silenced_by_own': return `${who} was killed by ${by} of ${of} before they could talk`
+    case 'defected': return `${who} left ${name(row.main)} for ${of}`
+    case 'quit': return `${who} left ${of}`
+    case 'beaten': return row.for === null
+      ? `${who} was beaten by ${by} of ${of}`
+      : `${who} was beaten by ${by} of ${of}, for what ${someone(row.for)} did`
+    case 'marked': return `${of} marked ${who} for death`
+    case 'mark_killed': return `${who}, marked by ${of}, was killed by ${by}`
+    case 'price_part': return `${who} paid ${row.amount === null ? 'part' : amount(row.amount)} of the price ${of} asks${row.obligation === null ? '' : ` (debt ${row.obligation})`}`
+    case 'price_paid': return `${who} paid ${row.amount === null ? 'the rest' : amount(row.amount)} and owes ${of} nothing more${row.obligation === null ? '' : ` (debt ${row.obligation})`}`
+    case 'price_unpaid': return `${who} did not pay the price ${of} asked in time`
+    case 'planted': return `${who} was sent by ${name(row.main)} into ${of}, and stays its member in secret`
+    case 'cooled': return `${of} holds ${row.by ?? 'somewhat'} less against ${name(row.against)}`
+    default: {
+      const parts = [row.person === null ? null : who, row.organization === null ? null : of].filter((part) => part !== null)
+      return parts.length === 0 ? row.act : `${row.act}: ${parts.join(', ')}`
+    }
+  }
+}
+
+export interface MembershipBelief {
+  readonly organization: number
+  readonly secret: boolean
+  /** When the observer found a secret one out; null for an open one. */
+  readonly since: number | null
+}
+
+export interface HiddenMembership {
+  readonly organization: number
+  /** How many people have found it out. */
+  readonly knownTo: number
+}
+
+export interface BeliefView {
+  readonly person: number
+  readonly name: string | null
+  readonly alive: boolean
+  /** The main organization, which everybody knows. */
+  readonly main: number | null
+  /** Further memberships under way that the observer knows of. */
+  readonly known: readonly MembershipBelief[]
+  /** Secret memberships under way that the observer does not know of. */
+  readonly hidden: readonly HiddenMembership[]
+  /** How loyal to the main organization the observer takes them to be; null where there is none. */
+  readonly seenLoyalty: number | null
+  /** Whether anything moved that view from the ordinary full. */
+  readonly seenMoved: boolean
+  /** What they feel for the main organization; null where there is none. */
+  readonly loyalty: number | null
+}
+
+export interface BeliefsView {
+  /** Whether the world has people to read at all. */
+  readonly recorded: boolean
+  readonly observer: { readonly person: number; readonly name: string | null; readonly alive: boolean } | null
+  readonly rows: readonly BeliefView[]
+  readonly skipped: number
+}
+
+const FULL_LOYALTY = 100
+const alive = (person: Record<string, unknown>) => person.life === 'alive'
+const named = (person: Record<string, unknown>) => typeof person.name === 'string' ? person.name : null
+
+/** What `observer` knows of each other person in this world. */
+export function readBeliefs(world: unknown, observer: number): BeliefsView {
+  const people = record(record(world)?.people)
+  if (people === null) return { recorded: false, observer: null, rows: [], skipped: 0 }
+  const self = record(people[String(observer)])
+  if (self === null) return { recorded: true, observer: null, rows: [], skipped: 0 }
+  const knows = alive(self)
+  const rows: BeliefView[] = []
+  let skipped = 0
+  for (const [key, value] of Object.entries(people)) {
+    const person = record(value)
+    const id = count(person?.id) ?? (/^\d+$/.test(key) ? Number(key) : null)
+    const relations = record(person?.relations)
+    if (person === null || id === null || relations === null) { skipped += 1; continue }
+    if (id === observer) continue
+    const main = count(relations.membership)
+    const known: MembershipBelief[] = []
+    const hidden: HiddenMembership[] = []
+    for (const entry of list(relations.affiliations)) {
+      const row = record(entry)
+      const organization = count(row?.organization)
+      if (row === null || organization === null) { skipped += 1; continue }
+      if (row.ended !== undefined && row.ended !== null) continue
+      const secret = row.secret === true
+      const knownTo = record(row.known_to) ?? {}
+      const since = count(knownTo[String(observer)])
+      if (!secret) { if (knows) known.push({ organization, secret, since: null }); continue }
+      if (knows && since !== null) known.push({ organization, secret, since })
+      else hidden.push({ organization, knownTo: Object.keys(knownTo).length })
+    }
+    const seen = count(record(relations.seen)?.[String(observer)])
+    rows.push({
+      person: id, name: named(person), alive: alive(person), main, known, hidden,
+      seenLoyalty: main === null ? null : seen ?? FULL_LOYALTY,
+      seenMoved: main !== null && seen !== null,
+      loyalty: main === null ? null : count(relations.loyalty) ?? FULL_LOYALTY,
+    })
+  }
+  rows.sort((a, b) => a.person - b.person)
+  return { recorded: true, observer: { person: observer, name: named(self), alive: knows }, rows, skipped }
+}

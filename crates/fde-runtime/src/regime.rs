@@ -689,6 +689,40 @@ impl RepairState for Option<&crate::prison::Jail> {
     }
 }
 
+/// A row of `person`'s own for what a riot told with `row` did to them or
+/// had them do: the case they are held under and its debt, not those of
+/// the case the riot is told with, which is kept as `told_with`.
+fn own_row(
+    c: &Canonical,
+    (jailer, tick): (OrganizationId, Tick),
+    person: PersonId,
+    row: &Value,
+) -> Value {
+    let own = c
+        .custody
+        .iter()
+        .filter(|(case, record)| {
+            record.order.is_some()
+                && record.escaped_at.is_none()
+                && c.world
+                    .justice()
+                    .cases
+                    .get(*case)
+                    .is_some_and(|case| case.subject == person)
+        })
+        .map(|(case, _)| case.clone())
+        .next()
+        .unwrap_or_else(|| format!("riot:{}:{}", jailer.0, tick.get()));
+    let mut entry = json!({
+        "tick": tick, "debtor": person, "case": own, "jail": jailer,
+        "told_with": row["case"].clone(),
+    });
+    if let Some((debt, _, _)) = debt_of_case(&c.world, &own) {
+        entry["obligation"] = json!(debt);
+    }
+    entry
+}
+
 /// What a riot that began at `tick` does to `jailer`'s jail: goods
 /// destroyed, places wrecked, records burned, people inside hurt or
 /// killed by somebody else inside. Each is a row made from `row`.
@@ -718,7 +752,12 @@ fn riot_damage(
                         .map(|(resource, balance)| (*resource, balance.available))
                         .collect()
                 });
-        // Who is there to carry anything off, in turn.
+        // Who is there to carry anything off, in turn: another one each
+        // riot and each kind of good.
+        let turn = c
+            .jails
+            .get(&jailer)
+            .map_or(0, |jail| usize::try_from(jail.riots).unwrap_or(0));
         let rioters: Vec<PersonId> = crowd_held(&c.world, jailer)
             .into_iter()
             .filter(|person| !in_solitary(c, *person, tick))
@@ -742,7 +781,7 @@ fn riot_damage(
             let wanted = share(all, damage.looted_ppm);
             if wanted > Quantity::ZERO
                 && !rioters.is_empty()
-                && let taker = rioters[index % rioters.len()]
+                && let taker = rioters[(index + turn) % rioters.len()]
                 && let Some(cell) = account_beside(&c.world, AccountOwner::Person(taker), store)
             {
                 match c.world.transfer_resource(store, cell, resource, wanted) {
@@ -758,11 +797,10 @@ fn riot_damage(
                             .entry(resource)
                             .or_insert(Quantity::ZERO);
                         *kept = add(*kept, wanted)?;
-                        let mut entry = row.clone();
+                        let mut entry = own_row(c, (jailer, tick), taker, row);
                         entry["act"] = json!("riot_looted");
                         entry["resource"] = json!(resource);
                         entry["amount"] = json!(wanted);
-                        entry["by"] = json!(taker);
                         rows.push(entry);
                     }
                     Err(error) if is_fatal_scheduled(&error) => return Err(fatal(error)),
@@ -897,31 +935,9 @@ fn riot_damage(
             harm,
         }) {
             Ok(_) => {
-                // The victim's own row: the case they are held under and
-                // its debt, not those of the case the riot is told with.
-                let told_with = row["case"].clone();
-                let own = c
-                    .custody
-                    .iter()
-                    .filter(|(case, record)| {
-                        record.order.is_some()
-                            && record.escaped_at.is_none()
-                            && c.world
-                                .justice()
-                                .cases
-                                .get(*case)
-                                .is_some_and(|case| case.subject == *victim)
-                    })
-                    .map(|(case, _)| case.clone())
-                    .next()
-                    .unwrap_or_else(|| format!("riot:{}:{}", jailer.0, tick.get()));
-                let mut entry = json!({
-                    "act": act, "tick": tick, "debtor": victim, "by": by,
-                    "case": own, "jail": jailer, "told_with": told_with,
-                });
-                if let Some((debt, _, _)) = debt_of_case(&c.world, &own) {
-                    entry["obligation"] = json!(debt);
-                }
+                let mut entry = own_row(c, (jailer, tick), *victim, row);
+                entry["act"] = json!(act);
+                entry["by"] = json!(by);
                 rows.push(entry);
             }
             Err(error) if is_fatal_scheduled(&error) => return Err(fatal(error)),

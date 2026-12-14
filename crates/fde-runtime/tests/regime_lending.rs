@@ -9716,7 +9716,24 @@ fn a_riot_destroys_goods_wrecks_places_burns_records_and_hurts_people() {
         held(&looted, jail, PARTS),
         10_000 - sum(&burnt) - sum(&carried)
     );
-    let taker = carried[0]["by"].as_u64().unwrap();
+    // The row is the taker's own: their case, with the case the riot was
+    // told with beside it.
+    let taker = carried[0]["debtor"].as_u64().unwrap();
+    assert!(carried[0]["told_with"].is_string(), "{}", carried[0]);
+    assert_eq!(
+        looted.world().justice().cases[carried[0]["case"].as_str().unwrap()].subject,
+        PersonId(taker)
+    );
+    assert!(
+        carried
+            .iter()
+            .map(|row| row["debtor"].as_u64().unwrap())
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+            > 1
+            || carried.len() == 1,
+        "one person carried all of it off: {carried:?}"
+    );
     assert!(held(&looted, account_at(&f, taker, jail), PARTS) >= 2_000);
     // A search finds it and it goes back to the jail's account.
     let mut searching = conduct(Some(looting));
@@ -10789,6 +10806,21 @@ fn a_leader_sends_a_loyal_member_into_a_hostile_organization() {
     // What was made of their loyalty to the firm says nothing of their
     // loyalty to the ring: it is forgotten as they change sides.
     assert_eq!(sent.world().seen_loyalty(PersonId(3), PersonId(agent)), 100);
+    // Somebody sent does not change sides for being more loyal to the
+    // sender: that is what they were sent for.
+    let table = Allegiance {
+        plant: Some(sending),
+        defect_margin: Some(30),
+        ..Allegiance::default()
+    };
+    let staying = run_table(&f, vec![], vec![], (vec![], Some(table)), 24).unwrap();
+    assert_eq!(
+        staying.world().people()[&PersonId(agent)]
+            .relations
+            .membership,
+        Some(ring)
+    );
+    assert!(said(&staying, "defected").is_empty());
     // Nobody loyal enough, nobody sent.
     let mut doubting = f.scenario.clone();
     for id in free[..3].iter().chain(&[2]) {

@@ -10,6 +10,7 @@
 import { computed } from 'vue'
 
 import type { Frame } from '../model/replay'
+import AllegiancePanel from './AllegiancePanel.vue'
 import RecoveryPanel from './RecoveryPanel.vue'
 
 const props = defineProps<{
@@ -56,6 +57,12 @@ const custodyUnknown = computed(() =>
       :quantity-scale="quantityScale"
       :regime-state="frame.regimeState"
       :custody-unknown="custodyUnknown"
+    />
+    <AllegiancePanel
+      :world="frame.world"
+      :events="events"
+      :quantity-scale="quantityScale"
+      :events-unknown="past.some((frame) => frame.events === undefined)"
     />
   </div>
 </template>

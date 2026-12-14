@@ -47,6 +47,18 @@ const FDE15_COMMANDER: PersonId = PersonId(1);
 const FDE15_DEPUTY: PersonId = PersonId(2);
 const FDE15_STEWARD: PersonId = PersonId(3);
 const FDE15_JUDGE: PersonId = PersonId(4);
+/// Where servitude is lawful, the blade: a resource nothing makes or uses.
+pub const SERVITUDE_BLADE: ResourceId = ResourceId(6);
+
+/// A bound on one trait of a leader's character.
+fn gate(leader_trait: LeaderTrait, at_least: Option<i16>, at_most: Option<i16>) -> LeaderGate {
+    LeaderGate {
+        leader_trait,
+        at_least,
+        at_most,
+    }
+}
+
 /// The first resident outside the cast: where servitude is lawful, the
 /// outlaw on the court's record.
 const FDE15_OUTLAW: PersonId = PersonId(5);
@@ -1125,7 +1137,12 @@ impl Scenario {
             (fuel, "fuel"),
             (spare_parts, "spare parts"),
             (power, "power"),
-        ] {
+        ]
+        .into_iter()
+        // Where servitude is lawful there are blades too: nothing makes
+        // or uses them, and one held in the jail is a weapon.
+        .chain(kind.servitude().then_some((SERVITUDE_BLADE, "blade")))
+        {
             let mut definition = ResourceDefinition::stock(id, name, name, name);
             definition.transferable = true;
             catalogue
@@ -1206,7 +1223,18 @@ impl Scenario {
             OpeningAccount {
                 owner: AccountOwner::Organization(FDE15_COURT),
                 location: space.as_ref().map(|_| StockLocation(FDE15_COURT_SITE.0)),
-                stock: vec![],
+                // Where servitude is lawful the court keeps four spare
+                // parts to mend its jail with: what a riot may destroy or
+                // carry off.
+                stock: if kind.servitude() {
+                    vec![OpeningStock {
+                        resource: spare_parts,
+                        quantity: quantity(4_000)?,
+                        cause: "what the court keeps to mend its jail".into(),
+                    }]
+                } else {
+                    vec![]
+                },
             },
         ];
         let first_person_account = openings.len();
@@ -1313,19 +1341,29 @@ impl Scenario {
                             // elsewhere keeps a spare part and a credit at
                             // the court: what somebody held there may be
                             // brought.
+                            // Every second resident keeps a blade there
+                            // besides.
+                            let blade = (actor % 2 == 0).then_some(OpeningStock {
+                                resource: SERVITUDE_BLADE,
+                                quantity: quantity(1_000)?,
+                                cause: "what a resident keeps at the court".into(),
+                            });
                             let stash = if kind.servitude() && site == FDE15_COURT_SITE {
-                                vec![
-                                    OpeningStock {
-                                        resource: ResourceId(4),
-                                        quantity: quantity(1_000)?,
-                                        cause: "what a resident keeps at the court".into(),
-                                    },
-                                    OpeningStock {
-                                        resource: ResourceId(1),
-                                        quantity: quantity(1_000)?,
-                                        cause: "what a resident keeps at the court".into(),
-                                    },
-                                ]
+                                blade
+                                    .into_iter()
+                                    .chain([
+                                        OpeningStock {
+                                            resource: ResourceId(4),
+                                            quantity: quantity(1_000)?,
+                                            cause: "what a resident keeps at the court".into(),
+                                        },
+                                        OpeningStock {
+                                            resource: ResourceId(1),
+                                            quantity: quantity(1_000)?,
+                                            cause: "what a resident keeps at the court".into(),
+                                        },
+                                    ])
+                                    .collect()
                             } else {
                                 vec![]
                             };
@@ -2834,7 +2872,19 @@ fn daily_life_lending(
                             resource: ResourceId(1),
                             amount: quantity(1_000)?,
                         }),
-                        weapon: None,
+                        // A blade is a weapon: 20 more harm in a
+                        // fight and a killing one time in ten, 10 more
+                        // chance of getting out, 4 ticks more if found.
+                        weapon: Some(crate::Weapon {
+                            good: crate::Good {
+                                resource: SERVITUDE_BLADE,
+                                amount: quantity(1_000)?,
+                            },
+                            harm: 20,
+                            kill_chance: 10,
+                            escape_bonus: 10,
+                            added_ticks: 4,
+                        }),
                     }),
                 }),
                 solitary: Some(crate::Solitary {
@@ -2875,7 +2925,8 @@ fn daily_life_lending(
                     // the records burn one time in five; each one inside
                     // is killed 5 in a hundred or else hurt 30.
                     damage: Some(crate::RiotDamage {
-                        looted_ppm: 0,
+                        // A third of that the rioters carry off.
+                        looted_ppm: 333_333,
                         goods_ppm: 250_000,
                         places: 1,
                         repair: Some(crate::Repair {
@@ -2952,7 +3003,38 @@ fn daily_life_lending(
                         at_least: 2,
                         rival: 60,
                     }),
-                    second: None,
+                    // A member of one organization who is opportunistic
+                    // joins another held with them besides, in secret if
+                    // not cautious, or else openly one time in two (20
+                    // less trust), 40 loyal to it. A member of a hostile
+                    // organization approaches whoever is at most 50
+                    // loyal to their own or was attacked by one of
+                    // theirs: the opportunistic take it up, the others
+                    // report it and are trusted 10 more, their
+                    // organization holds 20 more against the rival's,
+                    // one of theirs beats the recruiter (severity 20)
+                    // and the jail isolates them for 8 ticks.
+                    second: Some(crate::Second {
+                        who: gate(LeaderTrait::Opportunism, Some(0), None),
+                        at_least: 1,
+                        secret: Some(gate(LeaderTrait::RiskAversion, None, Some(20))),
+                        open_chance: 50,
+                        open_cost: 20,
+                        loyalty: 40,
+                        recruit: Some(crate::Recruit {
+                            below: 50,
+                            accepts: gate(LeaderTrait::Opportunism, Some(20), None),
+                            reported: Some(crate::Reported {
+                                trusted: 10,
+                                hostility: 20,
+                                beaten: Some(crate::Hurt {
+                                    severity: 20,
+                                    heal_ticks: 4,
+                                }),
+                                solitary: Some(8),
+                            }),
+                        }),
+                    }),
                 }),
                 store,
             }),
@@ -3071,7 +3153,7 @@ fn daily_life_lending(
             forbidden: vec![],
             suspicion: 20,
             scrutiny_at: 60,
-            find_chance: 25,
+            find_chance: 40,
             report_ticks: 8,
             silence: Some(crate::Silence {
                 who: LeaderGate {
@@ -3085,12 +3167,100 @@ fn daily_life_lending(
             tried: Some(12),
             defect_margin: Some(30),
             distrust: 0,
+            // No organization has terms of its own: its kind says what
+            // it may do and its leader decides. A gang founded inside
+            // silences one of its own found out elsewhere where its
+            // leader is bold (one time in two) and otherwise avenges
+            // them (severity 30); whoever betrayed it is beaten three
+            // times in four (severity 30), one of their household too,
+            // and marked for death where its leader is not altruistic
+            // (one time in four a period). Any other organization drops
+            // a burned agent where its leader is cautious and otherwise
+            // takes them in, and asks 3 credits within 16 ticks of
+            // whoever betrayed it, a debt at 10% each 8 ticks late.
             terms: vec![],
             punish: None,
-            divided: None,
-            plant: None,
-            feud: None,
-            kinds: None,
+            kinds: Some(crate::Kinds {
+                crime: vec![],
+                of_crime: crate::Allowed {
+                    answers: vec![
+                        crate::Answer {
+                            who: gate(LeaderTrait::RiskAversion, None, Some(-20)),
+                            does: crate::Operative::Silence { chance: 50 },
+                        },
+                        crate::Answer {
+                            who: gate(LeaderTrait::RiskAversion, None, Some(100)),
+                            does: crate::Operative::Retaliate {
+                                hurt: crate::Hurt {
+                                    severity: 30,
+                                    heal_ticks: 6,
+                                },
+                            },
+                        },
+                    ],
+                    punish: Some(crate::Punish {
+                        beating: Some(crate::Beating {
+                            chance: 75,
+                            hurt: crate::Hurt {
+                                severity: 30,
+                                heal_ticks: 6,
+                            },
+                        }),
+                        marked: Some(crate::Marked {
+                            who: gate(LeaderTrait::Altruism, None, Some(0)),
+                            chance: 25,
+                        }),
+                        price: None,
+                        kin: true,
+                    }),
+                    punishes: None,
+                },
+                of_others: crate::Allowed {
+                    answers: vec![crate::Answer {
+                        who: gate(LeaderTrait::RiskAversion, Some(20), None),
+                        does: crate::Operative::Drop,
+                    }],
+                    punish: Some(crate::Punish {
+                        beating: None,
+                        marked: None,
+                        price: Some(crate::Price {
+                            resource: ResourceId(1),
+                            amount: quantity(3_000)?,
+                            within_ticks: 16,
+                            interest: Some(InterestRule {
+                                rate_ppm: 100_000,
+                                period_ticks: 8,
+                            }),
+                            index: None,
+                        }),
+                        kin: false,
+                    }),
+                    punishes: None,
+                },
+            }),
+            // Somebody secretly of the other side holds back from
+            // fighting its people unless they are opportunistic: then
+            // they fight, and each fight costs them 10 of what they feel
+            // for it.
+            divided: Some(crate::Divided {
+                keeps_cover: Some(gate(LeaderTrait::Opportunism, Some(40), None)),
+                cover_cost: 10,
+            }),
+            // A leader who is not cautious sends their most loyal free
+            // member, 60 loyal at least, into a hostile organization,
+            // which takes them to be 70 loyal.
+            plant: Some(crate::Plant {
+                who: gate(LeaderTrait::RiskAversion, None, Some(20)),
+                loyal_at_least: 60,
+                cover: 70,
+            }),
+            // Avenging or silencing an agent costs 20 between the two
+            // organizations, and what was raised cools by 10 each 16
+            // ticks of quiet.
+            feud: Some(crate::Feud {
+                retaliation: 20,
+                cools: Some(crate::Cooling { every: 16, by: 10 }),
+            }),
         });
     }
     Ok(regime)

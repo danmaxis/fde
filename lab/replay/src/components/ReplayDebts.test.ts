@@ -71,6 +71,29 @@ describe('ReplayDebts', () => {
     expect(told).not.toContain('Who is at large from custody now is not known here')
   })
 
+  it('shows what was saved of people of several organizations up to the frame, and who knows what in it', async () => {
+    const acts = (tick: number, person: number) => ({ id: tick, kind: 'regime_allegiance', tick, inputs: { acts: [
+      { act: 'expelled', tick, person, organization: 6, main: 2 },
+    ] } })
+    const peopled = { ...world, people: { 5: { id: 5, name: 'Person 5', life: 'alive', relations: { membership: 2 } } } }
+    const early = { tick: 20, world: peopled, events: [acts(20, 5)] }
+    const late = { tick: 40, world: peopled, events: [acts(36, 8)] }
+    const frames = [early, late]
+    const html = await render(late, frames)
+    expect(html).toContain('People of several organizations')
+    expect(html).toContain('Tick 20 · Organization 2 expelled Person 5 for being of Organization 6')
+    expect(html).toContain('Tick 36 · Organization 2 expelled Person 8 for being of Organization 6')
+    expect(html).toContain('Who knows what')
+    expect(html).toContain('<option value="5"')
+    // The first frame alone does not tell what came later.
+    expect(await render(early, frames)).not.toContain('Person 8')
+    // Without events saved all the way, an empty list is unknown.
+    const unsaved = { tick: 20, world: peopled }
+    const after = { tick: 40, world: peopled, events: [] }
+    expect(await render(after, [unsaved, after])).toContain('This file saved no such events for this frame')
+    expect(await render(unsaved, [unsaved, after])).toContain('This file saved no such events for this frame')
+  })
+
   it('says so where the file saved no regime state', async () => {
     const html = await render({ tick: 40, world })
     expect(html).toContain('Person 5')

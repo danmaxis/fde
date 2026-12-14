@@ -31,6 +31,14 @@ pub struct FoundReceipt {
     pub sequence: u64,
     pub input: FoundInput,
     pub organization: OrganizationId,
+    /// Where the founding sits among the other changes of membership: it
+    /// begins the founders' memberships as a joining begins one.
+    #[serde(default)]
+    pub lifecycle_entries_before: usize,
+    #[serde(default)]
+    pub split_receipts_before: usize,
+    #[serde(default)]
+    pub departures_before: usize,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -145,6 +153,9 @@ impl World {
                 sequence,
                 input,
                 organization: id,
+                lifecycle_entries_before: world.lifecycle_journal.len(),
+                split_receipts_before: world.split_receipts.len(),
+                departures_before: world.departure_receipts().len(),
             };
             world.founding_journal.receipts.push(receipt.clone());
             Ok(receipt)
@@ -156,7 +167,36 @@ impl World {
     pub(super) fn validate_foundings(&self) -> Result<(), WorldError> {
         let mut ids = std::collections::BTreeSet::new();
         let mut last = Tick::ZERO;
+        let mut position = (0, 0, 0);
+        let departures = self.departure_receipts();
         for (index, receipt) in self.foundings().iter().enumerate() {
+            // Departures recorded before the founding are not later than
+            // it, and those recorded after are not earlier.
+            let at = receipt.input.observed_at;
+            let here = (
+                receipt.lifecycle_entries_before,
+                receipt.split_receipts_before,
+                receipt.departures_before,
+            );
+            ensure(
+                here >= position
+                    && here.0 <= self.lifecycle_journal.len()
+                    && here.1 <= self.split_receipts.len()
+                    && here.2 <= departures.len()
+                    && departures.iter().enumerate().all(|(index, departure)| {
+                        if index < here.2 {
+                            departure.input.observed_at <= at
+                                && departure.lifecycle_entries_before <= here.0
+                                && departure.split_receipts_before <= here.1
+                        } else {
+                            departure.input.observed_at >= at
+                                && departure.lifecycle_entries_before >= here.0
+                                && departure.split_receipts_before >= here.1
+                        }
+                    }),
+                WorldError::InvalidReceipt,
+            )?;
+            position = here;
             ensure(
                 receipt.sequence == index as u64 + 1
                     && receipt.input.observed_at >= last

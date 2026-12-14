@@ -199,7 +199,25 @@ impl World {
                         ),
                         None,
                         None,
-                        Some(r),
+                        Some((r.input.organization, r.input.observed_at)),
+                    )
+                }),
+        );
+        // A founding begins its founders' memberships as a joining does.
+        timeline.extend(
+            self.foundings()
+                .iter()
+                .filter(|r| r.input.founders.contains(&person))
+                .map(|r| {
+                    (
+                        (
+                            r.lifecycle_entries_before as u64,
+                            r.split_receipts_before,
+                            2 * r.departures_before + 1,
+                        ),
+                        None,
+                        None,
+                        Some((r.organization, r.input.observed_at)),
                     )
                 }),
         );
@@ -227,7 +245,7 @@ impl World {
             Some(Hop::Split(receipt)) => receipt.request.tick,
             None => match (departure, joining) {
                 (Some(departure), _) => departure.input.observed_at,
-                (None, Some(joining)) => joining.input.observed_at,
+                (None, Some((_, began))) => *began,
                 (None, None) => return None,
             },
         };
@@ -263,13 +281,13 @@ impl World {
             let mut endings = Vec::new();
             let mut valid = true;
             for (key, hop, departure, joining) in &timeline {
-                if let Some(joining) = joining {
+                if let Some((joined, began)) = joining {
                     if current.is_some() {
                         valid = false;
                         break;
                     }
-                    current = Some(joining.input.organization);
-                    start = joining.input.observed_at;
+                    current = Some(*joined);
+                    start = *began;
                     if *key <= phase && start <= tick {
                         at_phase = current;
                     }

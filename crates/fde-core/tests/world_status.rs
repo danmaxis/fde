@@ -943,3 +943,67 @@ fn a_saved_founding_is_held_to_what_a_founding_must_be() {
         .unwrap();
     assert!(serde_json::from_value::<World>(serde_json::to_value(&later).unwrap()).is_ok());
 }
+
+/// A founding begins a membership like a joining does: whoever left an
+/// organization may found another, and a founder may leave what they
+/// founded, whenever other people came and went before.
+#[test]
+fn a_founder_s_membership_is_on_record_like_any_other() {
+    use fde_core::world::{DepartureInput, FoundInput, JoinInput};
+    let mut world = fixture(false);
+    let leaves = |world: &mut World, id: &str, person: u64, organization: u64| {
+        world.record_departure(DepartureInput {
+            input_id: id.into(),
+            subject: PersonId(person),
+            organization: OrganizationId(organization),
+            observed_at: world.tick(),
+            source: "host".into(),
+            proof: "rule".into(),
+        })
+    };
+    world.set_tick(Tick::new(1)).unwrap();
+    leaves(&mut world, "left:2", 2, 1).unwrap();
+    world.set_tick(Tick::new(2)).unwrap();
+    leaves(&mut world, "left:3", 3, 1).unwrap();
+    // Both left an organization before; they found one.
+    world.set_tick(Tick::new(3)).unwrap();
+    let ring = world
+        .found_organization(FoundInput {
+            input_id: "found:ring".into(),
+            observed_at: world.tick(),
+            source: "host".into(),
+            proof: "rule".into(),
+            name: "Ring".into(),
+            founders: vec![PersonId(2), PersonId(3)],
+            rivals: vec![],
+        })
+        .expect("whoever left may found")
+        .organization;
+    assert_eq!(world.foundings()[0].departures_before, 2);
+    // A founder leaves it, at the tick it was founded and later.
+    let mut at_once = world.clone();
+    leaves(&mut at_once, "left:ring:3:at-once", 3, ring.0).expect("a founder leaves at once");
+    world.set_tick(Tick::new(4)).unwrap();
+    leaves(&mut world, "left:ring:3", 3, ring.0).expect("a founder leaves");
+    assert_eq!(world.people()[&PersonId(3)].relations.membership, None);
+    // And comes back by joining.
+    world.set_tick(Tick::new(5)).unwrap();
+    world
+        .record_joining(JoinInput {
+            input_id: "joined:ring:3".into(),
+            subject: PersonId(3),
+            organization: ring,
+            observed_at: world.tick(),
+            source: "host".into(),
+            proof: "rule".into(),
+        })
+        .expect("a founder joins again");
+    for world in [&world, &at_once] {
+        let saved = serde_json::to_value(world).unwrap();
+        assert_eq!(&serde_json::from_value::<World>(saved).unwrap(), world);
+    }
+    // Where a founding sits among the departures is checked on loading.
+    let mut raw = serde_json::to_value(&world).unwrap();
+    raw["founding_journal"]["receipts"][0]["departures_before"] = serde_json::json!(9);
+    assert!(serde_json::from_value::<World>(raw).is_err());
+}

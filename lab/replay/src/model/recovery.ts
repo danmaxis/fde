@@ -133,6 +133,16 @@ export interface CaseActView {
   readonly paid: number | null
   /** The ticks left to serve when a parole was revoked. */
   readonly rest: number | null
+  /** What was smuggled in: a tool, a weapon. */
+  readonly kind: string | null
+  /** A fight that killed. */
+  readonly killed: boolean
+  /** Whoever did it to them, or was handed something by them. */
+  readonly by: number | null
+  readonly to: number | null
+  /** How much was carried off or found, in scaled units, and until when somebody is isolated. */
+  readonly amount: number | null
+  readonly until: number | null
 }
 /** Somebody who fled a servitude or escaped custody and has not been brought back. */
 export interface AtLargeView {
@@ -379,7 +389,9 @@ export function readRecovery(world: unknown, events: readonly unknown[] | null |
         const person = count(row?.debtor) ?? count(row?.offender)
         if (row === null || person === null || typeof row.case !== 'string' || typeof row.act !== 'string') { skipped += 1; continue }
         cases.push({ eventId, tick: count(row.tick) ?? at, caseId: row.case, act: row.act, person, obligation: count(row.obligation), guard: count(row.guard),
-          against: count(row.against), why: typeof row.why === 'string' ? row.why : null, wage: count(row.wage), paid: count(row.paid), rest: count(row.rest) })
+          against: count(row.against), why: typeof row.why === 'string' ? row.why : null, wage: count(row.wage), paid: count(row.paid), rest: count(row.rest),
+          kind: typeof row.kind === 'string' ? row.kind : null, killed: row.killed === true, by: count(row.by), to: count(row.to),
+          amount: count(row.amount), until: count(row.until) })
       }
     }
     const names: readonly CustodyWhat[] = event.kind === 'regime_recovery' ? CUSTODY : event.kind === 'regime_offences' ? ['freed'] : []

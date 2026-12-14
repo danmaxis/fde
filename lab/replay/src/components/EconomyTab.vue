@@ -8,6 +8,7 @@
 import { ref } from 'vue'
 
 import EconomyPanel from './EconomyPanel.vue'
+import AllegiancePanel from './AllegiancePanel.vue'
 import RecoveryPanel from './RecoveryPanel.vue'
 import ScheduledWorkPanel from './ScheduledWorkPanel.vue'
 import type { ScheduledWorkEventView } from '../model/projections'
@@ -77,6 +78,7 @@ const open = ref({ economy: false, work: false, recovery: false })
         <span class="group__hint">Debts, takings by force, injuries, bondage, robberies and the collector</span>
       </summary>
       <RecoveryPanel :world="world" :events="events" :quantity-scale="quantityScale" :regime-state="regimeState" />
+      <AllegiancePanel :world="world" :events="events" :quantity-scale="quantityScale" />
     </details>
   </div>
 </template>

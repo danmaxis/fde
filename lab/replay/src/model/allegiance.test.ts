@@ -1,0 +1,102 @@
+import { describe, expect, it } from 'vitest'
+
+import { describeAllegianceAct, readAllegianceActs, readBeliefs, type AllegianceActView } from './allegiance'
+
+const events = [
+  { id: 7, kind: 'regime_recovery', tick: 40, inputs: { prosecuted: [{ act: 'fight', tick: 40, debtor: 5, case: 'debt:1' }] } },
+  { id: 8, kind: 'regime_allegiance', tick: 44, inputs: { acts: [
+    { act: 'found_out', tick: 44, person: 5, organization: 6, main: 2, by: 9 },
+    { act: 'beaten', tick: 44, person: 7, organization: 2, by: 3, for: 5 },
+    { act: 'price_part', tick: 44, person: 5, organization: 2, to: 30, amount: 1500, obligation: 12 },
+    { act: 'cooled', tick: 44, organization: 2, against: 6, by: 10 },
+    { act: 'planted', tick: 44, person: 11, organization: 6, main: 2 },
+    { act: 'something_new', tick: 44, person: 4, organization: 2 },
+    { tick: 44, person: 4 },
+  ] } },
+]
+
+describe('readAllegianceActs', () => {
+  it('reads what the regime told of people of several organizations, and nothing else', () => {
+    const view = readAllegianceActs(events)
+    expect(view.acts.map((row) => row.act)).toEqual(['found_out', 'beaten', 'price_part', 'cooled', 'planted', 'something_new'])
+    expect(view.acts[0]).toMatchObject({ eventId: 8, tick: 44, person: 5, organization: 6, main: 2, by: 9 })
+    expect(view.acts[2]).toMatchObject({ to: 30, amount: 1500, obligation: 12 })
+    // A row without an act cannot be read: counted, never filled in.
+    expect(view.skipped).toBe(1)
+    // Whether the file saved any such event at all.
+    expect(view.recorded).toBe(true)
+    expect(readAllegianceActs([events[0]]).recorded).toBe(false)
+    expect(readAllegianceActs(undefined)).toEqual({ acts: [], skipped: 0, recorded: false })
+  })
+
+  it('says each act in words, and an act it does not know as recorded', () => {
+    const name = (id: number | null) => id === null ? 'an organization' : `Organization ${id}`
+    const amount = (scaled: number) => `${scaled / 1000}`
+    const [found, beaten, part, cooled, planted, unknown] = readAllegianceActs(events).acts as [
+      AllegianceActView, AllegianceActView, AllegianceActView, AllegianceActView, AllegianceActView, AllegianceActView,
+    ]
+    expect(describeAllegianceAct(found, name, amount)).toBe('Person 5 was found out by Person 9 as secretly of Organization 6')
+    expect(describeAllegianceAct(beaten, name, amount)).toBe('Person 7 was beaten by Person 3 of Organization 2, for what Person 5 did')
+    expect(describeAllegianceAct(part, name, amount)).toBe('Person 5 paid 1.5 of the price Organization 2 asks (debt 12)')
+    expect(describeAllegianceAct(cooled, name, amount)).toBe('Organization 2 holds 10 less against Organization 6')
+    expect(describeAllegianceAct(planted, name, amount)).toBe('Person 11 was sent by Organization 2 into Organization 6, and stays its member in secret')
+    expect(describeAllegianceAct(unknown, name, amount)).toBe('something_new: Person 4, Organization 2')
+  })
+})
+
+const world = {
+  tick: 60,
+  institutions: { organizations: {
+    2: { id: 2, name: 'Market', members: [] },
+    6: { id: 6, name: 'Ring', members: [] },
+    7: { id: 7, name: 'Crew', members: [] },
+  } },
+  people: {
+    3: { id: 3, name: 'Person 3', life: 'alive', relations: { membership: 2, loyalty: 80 } },
+    5: { id: 5, name: 'Person 5', life: 'alive', relations: { membership: 2, loyalty: 40, seen: { 3: 30 }, affiliations: [
+      { organization: 6, since: 20, secret: true, loyalty: 90, known_to: { 9: 44 } },
+      { organization: 7, since: 30, secret: false, loyalty: 10 },
+      { organization: 8, since: 10, ended: 12, secret: true, loyalty: 50 },
+    ] } },
+    9: { id: 9, name: 'Person 9', life: 'alive', relations: { membership: null } },
+    12: { id: 12, name: 'Person 12', life: { dead: { at: 50 } }, relations: { membership: 6 } },
+  },
+}
+
+describe('readBeliefs', () => {
+  it('shows what one person knows of the others: open memberships, and a secret one only if they found it out', () => {
+    const three = readBeliefs(world, 3)
+    expect(three.recorded).toBe(true)
+    expect(three.observer).toMatchObject({ person: 3, alive: true })
+    const five = three.rows.find((row) => row.person === 5)!
+    expect(five.main).toBe(2)
+    expect(five.known.map((row) => [row.organization, row.secret])).toEqual([[7, false]])
+    // One membership under way that Person 3 does not know of; the ended one is no membership.
+    expect(five.hidden.map((row) => row.organization)).toEqual([6])
+    // What Person 3 makes of their loyalty, against what it is.
+    expect(five.seenLoyalty).toBe(30)
+    expect(five.seenMoved).toBe(true)
+    expect(five.loyalty).toBe(40)
+
+    const nine = readBeliefs(world, 9).rows.find((row) => row.person === 5)!
+    expect(nine.known.map((row) => [row.organization, row.secret, row.since])).toEqual([[6, true, 44], [7, false, null]])
+    expect(nine.hidden).toEqual([])
+    // Nothing moved what Person 9 makes of their loyalty: the ordinary full, as core reads it.
+    expect(nine.seenLoyalty).toBe(100)
+    expect(nine.seenMoved).toBe(false)
+  })
+
+  it('leaves the observer out, keeps the dead, and tells an unknown observer or world apart from nothing known', () => {
+    const view = readBeliefs(world, 3)
+    expect(view.rows.map((row) => row.person)).toEqual([5, 9, 12])
+    expect(view.rows.find((row) => row.person === 12)).toMatchObject({ alive: false, main: 6, loyalty: 100 })
+    // Somebody who belongs nowhere has no loyalty to a main organization.
+    expect(view.rows.find((row) => row.person === 9)).toMatchObject({ main: null, loyalty: null, seenLoyalty: null })
+    expect(readBeliefs(world, 99)).toMatchObject({ recorded: true, observer: null, rows: [] })
+    expect(readBeliefs({}, 3)).toMatchObject({ recorded: false, observer: null, rows: [] })
+    // The dead know nothing any more: core counts only the living as knowing.
+    const dead = readBeliefs(world, 12)
+    expect(dead.observer).toMatchObject({ alive: false })
+    expect(dead.rows.find((row) => row.person === 5)!.known).toEqual([])
+  })
+})

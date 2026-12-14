@@ -55,8 +55,15 @@ const COURT_ACTS: Record<string, string> = {
   riot_killed: 'Killed in the riot', repaired: 'A wrecked place of the jail was mended',
   recruited: 'Taken into a rival organization in secret',
   approach_reported: 'Reported a rival organization approaching them',
+  recruiter_beaten: 'Beaten for approaching somebody of a rival organization',
+  recruiter_isolated: 'Put in solitary for approaching somebody of a rival organization',
+  work_unpaid: 'No work: the workshop cannot pay the wage',
+  weapon_found: 'A search found their weapon', weapon_taken: 'Took the weapon of somebody they beat',
+  weapon_passed: 'Handed their weapon to a fellow member',
+  riot_looted: 'Carried off goods of the jail in the riot', loot_found: 'A search found what they carried off',
 }
-type CourtRow = Pick<CaseActView, 'act' | 'guard' | 'against' | 'why' | 'wage' | 'paid' | 'rest'>
+type CourtRow = Pick<CaseActView, 'act' | 'guard' | 'against' | 'why' | 'wage' | 'paid' | 'rest'> &
+  Partial<Pick<CaseActView, 'kind' | 'killed' | 'by' | 'to' | 'amount' | 'until'>>
 /** The recorded act in words; an act this view does not know is shown as recorded. */
 function courtAct(row: CourtRow): string {
   const guard = row.guard === null ? 'a guard' : `guard Person ${row.guard}`
@@ -79,7 +86,20 @@ function courtAct(row: CourtRow): string {
   if (row.act === 'hostage_killed') return `Killed the hostage, ${guard}`
   if (row.act === 'ransom_asked') return `A ransom was asked for ${guard}`
   if (row.act === 'held_back') return row.against === null ? 'Held back from a fight' : `Held back from fighting Person ${row.against}`
+  if (row.act === 'fight' && row.killed === true) return row.against === null ? 'Killed somebody in a fight' : `Killed Person ${row.against} in a fight`
   if (row.act === 'fight') return row.against === null ? 'Fought somebody inside' : `Fought Person ${row.against}`
+  if (row.act === 'contraband' && row.kind === 'weapon') return 'Got hold of a weapon'
+  if (row.act === 'weapon_taken' && row.against !== null) return `Took the weapon of Person ${row.against}, whom they beat`
+  if (row.act === 'weapon_passed' && typeof row.to === 'number') return `Handed their weapon to Person ${row.to}`
+  if (row.act === 'riot_looted' && typeof row.amount === 'number') return `Carried off ${amount(row.amount)} of the jail in the riot`
+  if (row.act === 'loot_found' && typeof row.amount === 'number') return `A search found ${amount(row.amount)} they carried off`
+  if (row.act === 'recruiter_beaten' || row.act === 'recruiter_isolated') {
+    const whom = row.against === null ? 'somebody' : `Person ${row.against}`
+    const start = row.act === 'recruiter_beaten'
+      ? typeof row.by === 'number' ? `Beaten by Person ${row.by}` : 'Beaten'
+      : typeof row.until === 'number' ? `Put in solitary until tick ${row.until}` : 'Put in solitary'
+    return `${start} for approaching ${whom} of a rival organization`
+  }
   if (row.act === 'worked') {
     return row.wage === null ? 'Worked inside'
       : `Worked inside: ${amount(row.wage)} earned, ${amount(row.paid ?? 0)} to the debt`

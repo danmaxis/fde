@@ -5,6 +5,9 @@
 use super::*;
 use fde_core::world::{DepartureInput, JoinInput};
 
+/// How the joining of somebody their leader sent is entered.
+const PLANTED: &str = "regime:allegiance:planted:";
+
 /// The table for people of several organizations.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -926,12 +929,7 @@ fn plants_turn(
                 continue;
             }
             let joined = soft(c.world.record_joining(JoinInput {
-                input_id: format!(
-                    "regime:allegiance:planted:{}:{}:{}",
-                    agent.0,
-                    target.0,
-                    tick.get()
-                ),
+                input_id: format!("{PLANTED}{}:{}:{}", agent.0, target.0, tick.get()),
                 subject: agent,
                 organization: *target,
                 observed_at: tick,
@@ -1309,11 +1307,26 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
                 continue;
             };
             let own = c.world.loyalty(subject, None);
+            // Somebody their leader sent into the main one is there for
+            // the other: being more loyal to it is no reason to leave.
+            let sent = main.is_some_and(|main| {
+                c.world
+                    .join_receipts()
+                    .iter()
+                    .rev()
+                    .find(|receipt| {
+                        receipt.input.subject == subject && receipt.input.organization == main
+                    })
+                    .is_some_and(|receipt| receipt.input.input_id.starts_with(PLANTED))
+            });
             let goes = match main {
                 None => !row.secret,
-                Some(_) => rule.defect_margin.is_some_and(|margin| {
-                    u16::from(row.loyalty) >= u16::from(own) + u16::from(margin)
-                }),
+                Some(_) => {
+                    !(sent && row.secret)
+                        && rule.defect_margin.is_some_and(|margin| {
+                            u16::from(row.loyalty) >= u16::from(own) + u16::from(margin)
+                        })
+                }
             };
             if !goes || held(c, subject) {
                 continue;
