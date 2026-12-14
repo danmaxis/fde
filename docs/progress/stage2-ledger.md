@@ -4782,3 +4782,55 @@ chat is the user's.
 - **Rioters keep what they take.** `RiotDamage.looted_ppm`; `riot_looted`,
   kept per person in the jail's state, found by a search (`loot_found`).
   Riot test extended; not seen failing on an assertion.
+
+### A13, the servitude world, the viewer and two crashes found by tuning (2026-12-14)
+
+- **Two fatal errors found by running many seeds**, both ending a run with
+  `World(InvalidReceipt)`:
+  1. *A founder could not leave what they founded, and whoever had left an
+     organization could not found one*, once anybody had left any
+     organization before. Core's replay of a person's memberships did not
+     know a founding begins one. Fixed in core: `FoundReceipt` records where
+     it sits among the other changes of membership
+     (`lifecycle_entries_before`, `split_receipts_before`,
+     `departures_before`, checked on loading) and the replay takes a
+     founding as a beginning, like a joining. Test
+     `a_founder_s_membership_is_on_record_like_any_other`, seen failing
+     (`whoever left may found: InvalidReceipt`). A saved world from before
+     has zeros there; one whose founders had left another organization
+     earlier did not load before either.
+  2. *Somebody secretly of a gang, belonging nowhere else, was offered that
+     gang to join*, which no world allows. They now leave out organizations
+     they are of already. Test in `people_inside_join_a_gang_or_found_one`,
+     seen failing with the same error.
+  Both were found only because the tuning probe ran 96 seeds; the fixed
+  seed of the tests never met them. **Gap:** nothing sweeps seeds in the
+  verification, so another such error may be waiting.
+- **A planted member changed sides at once** where a table has both
+  `plant` and `defect_margin`: more loyal to the sender, they "defected"
+  back in the tick they were sent. Somebody sent stays while the other
+  membership is secret. Seen failing in
+  `a_leader_sends_a_loyal_member_into_a_hostile_organization`.
+- **Loot.** The row of `riot_looted` is the taker's own (as a riot's
+  victims' are), and who carries off rotates by riot; before, the first of
+  the held took everything every time. Seen failing.
+- **Control from inside** (`controller_of`, the review's risk before A11):
+  read from who exercises the offices now (a suspended holder does not,
+  whoever covers does); where two organizations qualify, the one the
+  holders are more loyal to together, or neither when equal. Test
+  `control_from_inside_goes_by_who_exercises_the_offices`, seen failing on
+  the tie. **Decision of mine**, not asked.
+- **Server:** `regime_state.feuds`; the exporter keeps `regime_allegiance`
+  events. Test in `a_court_losing_its_records_applies_over_http`, seen
+  failing.
+- **Viewer (answer 6):** `lab/replay/src/model/allegiance.ts` and
+  `AllegiancePanel.vue`, shown under "Debts and recovery" in the recorded
+  and the live view: the acts in words with organization names, and "Who
+  knows what" for a person picked, read as core reads it (an open
+  membership is known to all, a secret one to whoever found it out, the
+  dead know nothing; a view of somebody's loyalty that nothing moved is the
+  ordinary 100). Secret memberships the person does not know of are shown
+  and marked as such: the viewer is the auditor's view. Wording added for
+  the new acts of the jail. Model test seen failing; the panel's test was
+  written together with the panel. **Gap:** the person is picked from a
+  list in the panel, not by selecting them on the map.
