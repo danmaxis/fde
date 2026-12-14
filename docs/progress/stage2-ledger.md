@@ -4661,3 +4661,33 @@ reading of the free-text ones marked as unconfirmed.
   the projects disk full (118 GB of debug artifacts); it was rerun after
   `cargo clean --profile dev`. Viewer: Vitest 932 passed and 2 skipped in 70
   files, `vue-tsc` clean, build clean.
+
+### General project review by Codex, GPT-6.2-Astra (asked 2026-12-14)
+
+- **Asked:** "Ask for a general project review from Codex with Astra 6.2.
+  Tell the plan so he doesnt mistake planned steps with reviewed-needed
+  ones."
+- **Done:** read-only review of commit `50f86f4` in its own worktree
+  (`project-review-2026-12-14`, made with `scripts/worktree.sh create`), the
+  brief listing A13 and A11 as planned work. Brief and report saved as
+  `docs/handoffs/2026-12-14-project-review-2026-12-14-{brief,codex-astra}.md`.
+  The user answered Codex's own hook-trust prompt.
+- **Findings (ten, to be fixed test-first; none fixed when this is
+  written):** (1) one detention runs a prisoner's turn once for each case of
+  theirs, so one person fights three times in a tick in the shipped
+  recording; (2) a riot burns the records of the executor, not of the court
+  that issued the sentence; (3) the workshop keeps production when the wage
+  cannot be paid, with no work recorded; (4) core accepts on reload a
+  founding receipt the live path refuses (no founders); (5) a jail's store
+  may name an account that does not exist; (6) two ways into solitary skip
+  the capacity check; (7) with some search intervals one block is never
+  searched; (8) a riot victim's row carries somebody else's case and debt;
+  (9) a plant keeps what others made of their old loyalty; (10) the recorded
+  viewer lists somebody as at large across a gap in the evidence.
+- **Risks named for planned work:** tool possession is a flag beside a real
+  stock (settle one ownership model before weapons); one mark per person and
+  terms read from the current configuration (a gang debt needs its own claim
+  with terms fixed at issuance); `controller_of` counts suspended office
+  holders and breaks ties by lower id (settle before A11 uses it).
+- **Also said:** the parole change to the existing test keeps its claim; the
+  test's title promises more than it checks.
