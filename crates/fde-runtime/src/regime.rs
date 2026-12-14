@@ -744,10 +744,31 @@ fn riot_damage(
     if damage.records_chance > 0
         && roll(c.seed, of_jail, tick, 30) < u64::from(damage.records_chance)
     {
-        c.court_records_lost.insert(jailer, tick);
-        let mut entry = row.clone();
-        entry["act"] = json!("records_burned");
-        rows.push(entry);
+        // What a jail keeps is the sentences served in it: the records of
+        // each court that issued one are lost, whoever runs the jail.
+        let held: BTreeSet<PersonId> = crowd_held(&c.world, jailer).into_iter().collect();
+        let courts: BTreeSet<OrganizationId> = c
+            .world
+            .justice()
+            .orders
+            .iter()
+            .filter(|order| {
+                order.action == OrderAction::Custody
+                    && order.executed
+                    && order.executor == Some(jailer)
+                    && held.contains(&order.target)
+            })
+            .map(|order| order.issuer)
+            .collect();
+        for court in &courts {
+            c.court_records_lost.insert(*court, tick);
+        }
+        if !courts.is_empty() {
+            let mut entry = row.clone();
+            entry["act"] = json!("records_burned");
+            entry["courts"] = json!(courts);
+            rows.push(entry);
+        }
     }
     if damage.kill_chance == 0 && damage.hurt_chance == 0 {
         return Ok(());
@@ -1095,6 +1116,19 @@ fn in_solitary_count(c: &Canonical, jailer: OrganizationId, tick: Tick) -> u32 {
         .into_iter()
         .filter(|person| in_solitary(c, *person, tick))
         .count() as u32
+}
+
+/// Whether the jail has a place in solitary left at `tick`: always, where
+/// it declares no places. Every way into solitary goes by this.
+fn solitary_room(
+    c: &Canonical,
+    places: Option<crate::prison::Places>,
+    jailer: Option<OrganizationId>,
+    tick: Tick,
+) -> bool {
+    places
+        .zip(jailer)
+        .is_none_or(|(places, jailer)| in_solitary_count(c, jailer, tick) < places.solitary_places)
 }
 
 /// Whether `person` is in solitary at `tick`.
@@ -7754,10 +7788,14 @@ fn pursue(
                         row["guard"] = json!(guard);
                         harmed.push(row);
                         if rule.solitary_ticks > 0 {
-                            record.solitary_until =
-                                Some(Tick::new(tick.get().saturating_add(rule.solitary_ticks)));
-                            record.solitary += 1;
-                            note("solitary");
+                            if solitary_room(c, inside.places, Some(jailer), tick) {
+                                record.solitary_until =
+                                    Some(Tick::new(tick.get().saturating_add(rule.solitary_ticks)));
+                                record.solitary += 1;
+                                note("solitary");
+                            } else {
+                                note("solitary_full");
+                            }
                         }
                     }
                     // Nobody digs in the period they got the tool.
@@ -7983,10 +8021,14 @@ fn pursue(
                             if locks(|rule| rule.for_failed_escape)
                                 && let Some(rule) = inside.solitary
                             {
-                                record.solitary_until =
-                                    Some(Tick::new(tick.get().saturating_add(rule.ticks)));
-                                record.solitary += 1;
-                                note("solitary");
+                                if solitary_room(c, inside.places, jailer, tick) {
+                                    record.solitary_until =
+                                        Some(Tick::new(tick.get().saturating_add(rule.ticks)));
+                                    record.solitary += 1;
+                                    note("solitary");
+                                } else {
+                                    note("solitary_full");
+                                }
                             }
                             c.custody.insert(case_id.clone(), record);
                             if let Some(jailer) = jailer {
@@ -8423,9 +8465,7 @@ fn pursue(
                                         }
                                     }
                                     // The jail isolates them, where there is room.
-                                    let room = inside.places.is_none_or(|places| {
-                                        in_solitary_count(c, jailer, tick) < places.solitary_places
-                                    });
+                                    let room = solitary_room(c, inside.places, Some(jailer), tick);
                                     let theirs_case = c
                                         .custody
                                         .keys()
@@ -8585,6 +8625,12 @@ fn pursue(
                                 changed = true;
                                 note("work_refused");
                             }
+                        } else if rule.workshop.is_some()
+                            && holds(&c.world, rule.employer, resource) < rule.wage
+                        {
+                            // The workshop cannot pay: nobody works for
+                            // nothing, and nothing is used up.
+                            note("work_unpaid");
                         } else if let Some(shop) = rule.workshop
                             && !produced(c, rule.employer, shop, (case_id, tick))?
                         {
@@ -8688,9 +8734,7 @@ fn pursue(
                             note("parole_denied");
                         }
                     }
-                    let room = inside.places.zip(jailer).is_none_or(|(places, jailer)| {
-                        in_solitary_count(c, jailer, tick) < places.solitary_places
-                    });
+                    let room = solitary_room(c, inside.places, jailer, tick);
                     if lock && let Some(rule) = inside.solitary {
                         if room {
                             record.solitary_until =

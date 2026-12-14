@@ -754,6 +754,9 @@ fn plants_turn(
             if joined.is_none() {
                 continue;
             }
+            // What others made of their loyalty was about the organization
+            // they left.
+            let _ = c.world.forget_seen_loyalty(agent);
             let kept = soft(c.world.affiliate(fde_core::world::AffiliateInput {
                 subject: agent,
                 organization: *sender,

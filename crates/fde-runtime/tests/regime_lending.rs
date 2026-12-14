@@ -9547,6 +9547,15 @@ fn prison_work_is_production_at_the_workshop() {
     // The fuel gone, the work stops.
     assert_eq!(worked.len(), 6, "{}", worked.len());
     assert!(!acts(&run, "work_idle").is_empty());
+    // A wage the workshop cannot pay: nobody works for nothing, nothing
+    // is used up and nothing is made.
+    let mut unpaid = working;
+    unpaid.inside.as_mut().unwrap().work.as_mut().unwrap().wage = q(1_000_000_000);
+    let broke = run_for(&fuelled, unpaid, 24, 80);
+    assert!(acts(&broke, "worked").is_empty());
+    assert!(!acts(&broke, "work_unpaid").is_empty());
+    assert_eq!(held(&broke, f.market, POWER), 0);
+    assert_eq!(held(&broke, f.market, FUEL), 6_000);
 }
 
 /// A riot does damage: part of what the jail keeps is destroyed, places
@@ -10547,7 +10556,14 @@ fn a_leader_sends_a_loyal_member_into_a_hostile_organization() {
         .map(|person| person.id.0)
         .collect();
     // Three join the firm, which is against the ring.
-    let f = enlisting(&f, &free[..3], firm.0, ring.0);
+    let mut f = enlisting(&f, &free[..3], firm.0, ring.0);
+    // One of the ring's thinks little of the loyalty of each of the firm's.
+    for id in free[..3].iter().chain(&[2]) {
+        f.scenario
+            .world
+            .shift_seen_loyalty(PersonId(3), PersonId(*id), -80)
+            .unwrap();
+    }
     let run = |plant: Option<Plant>, ticks: u32| {
         let table = Allegiance {
             plant,
@@ -10593,6 +10609,9 @@ fn a_leader_sends_a_loyal_member_into_a_hostile_organization() {
         .expect("still the firm's in secret");
     assert!(row.secret && row.loyalty == 100 && row.known_to.is_empty());
     assert_eq!(sent.world().loyalty(PersonId(agent), None), 60);
+    // What was made of their loyalty to the firm says nothing of their
+    // loyalty to the ring: it is forgotten as they change sides.
+    assert_eq!(sent.world().seen_loyalty(PersonId(3), PersonId(agent)), 100);
     // Nobody loyal enough, nobody sent.
     let mut doubting = f.scenario.clone();
     for id in free[..3].iter().chain(&[2]) {
@@ -10798,4 +10817,62 @@ fn a_reported_approach_has_consequences() {
     ] {
         refused(&f, conduct(Some(wrong)));
     }
+}
+
+/// Every way into solitary goes by its places: with none, a failed escape
+/// puts nobody there.
+#[test]
+fn a_failed_escape_goes_to_solitary_only_where_there_is_room() {
+    use inside::*;
+    use yard::*;
+    let f = fixture();
+    let table = |solitary_places: u32| Conduct {
+        escape: Some(Escape {
+            who: EVERYBODY,
+            ..ONCE
+        }),
+        reckoning: Some(Reckoning {
+            base_chance: 0,
+            ..RECKON
+        }),
+        inside: Some(Inside {
+            solitary: Some(Solitary {
+                ticks: 1_000,
+                for_misconduct: false,
+                for_failed_escape: true,
+                for_contraband: false,
+            }),
+            places: Some(Places {
+                blocks: 2,
+                block_places: 4,
+                solitary_places,
+                routine: None,
+            }),
+            ..Inside::default()
+        }),
+        ..QUIET
+    };
+    let none = run_for(&f, table(0), 24, 80);
+    assert!(!acts(&none, "escape_failed").is_empty());
+    assert!(
+        acts(&none, "solitary").is_empty(),
+        "{:?}",
+        acts(&none, "solitary")
+    );
+    assert!(!acts(&none, "solitary_full").is_empty());
+    // One place: the next goes there only once the one before is let go.
+    let one = run_for(&f, table(1), 24, 80);
+    assert!(acts(&one, "escape_failed").len() > 1);
+    let (put, out) = (acts(&one, "solitary"), acts(&one, "released"));
+    assert!(!put.is_empty());
+    for pair in put.windows(2) {
+        let before = pair[0]["debtor"].as_u64().unwrap();
+        assert!(
+            ticks(&out, before)
+                .first()
+                .is_some_and(|freed| *freed <= pair[1]["tick"].as_u64().unwrap()),
+            "{pair:?}"
+        );
+    }
+    assert!(!acts(&one, "solitary_full").is_empty());
 }

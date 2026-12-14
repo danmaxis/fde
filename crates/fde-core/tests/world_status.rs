@@ -851,3 +851,95 @@ fn hostility_between_organizations_moves_one_way_within_bounds() {
     assert!(world.shift_hostility(ring, OrganizationId(99), 10).is_err());
     assert!(world.shift_hostility(OrganizationId(99), ring, 10).is_err());
 }
+
+/// A saved founding is held to what a founding must be: a world whose
+/// receipt names no founders, founders out of order, somebody unknown or
+/// never a member, or a rival out of bounds does not load.
+#[test]
+fn a_saved_founding_is_held_to_what_a_founding_must_be() {
+    use fde_core::world::FoundInput;
+    let mut raw = serde_json::to_value(fixture(false)).unwrap();
+    for id in ["2", "3"] {
+        raw["people"][id]["relations"]["membership"] = serde_json::Value::Null;
+    }
+    raw["institutions"]["organizations"]["1"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|row| row["person"] == 1);
+    let mut world: World = serde_json::from_value(raw).expect("two people who belong nowhere");
+    world
+        .found_organization(FoundInput {
+            input_id: "found:ring".into(),
+            observed_at: world.tick(),
+            source: "host".into(),
+            proof: "rule".into(),
+            name: "Ring".into(),
+            founders: vec![PersonId(2), PersonId(3)],
+            rivals: vec![(OrganizationId(1), 60)],
+        })
+        .unwrap();
+    let saved = serde_json::to_value(&world).unwrap();
+    assert!(serde_json::from_value::<World>(saved.clone()).is_ok());
+    fn input(raw: &mut serde_json::Value) -> &mut serde_json::Value {
+        &mut raw["founding_journal"]["receipts"][0]["input"]
+    }
+    let edits: Vec<(&str, Box<dyn Fn(&mut serde_json::Value)>)> = vec![
+        (
+            "no founders",
+            Box::new(|raw| input(raw)["founders"] = serde_json::json!([])),
+        ),
+        (
+            "one founder",
+            Box::new(|raw| input(raw)["founders"] = serde_json::json!([2])),
+        ),
+        (
+            "out of order",
+            Box::new(|raw| input(raw)["founders"] = serde_json::json!([3, 2])),
+        ),
+        (
+            "unknown",
+            Box::new(|raw| input(raw)["founders"] = serde_json::json!([2, 99])),
+        ),
+        (
+            "never a member",
+            Box::new(|raw| input(raw)["founders"] = serde_json::json!([1, 2])),
+        ),
+        (
+            "no name of input",
+            Box::new(|raw| input(raw)["input_id"] = serde_json::json!(" ")),
+        ),
+        (
+            "no source",
+            Box::new(|raw| input(raw)["source"] = serde_json::json!("")),
+        ),
+        (
+            "rival out of bounds",
+            Box::new(|raw| input(raw)["rivals"] = serde_json::json!([[1, 0]])),
+        ),
+        (
+            "rival unknown",
+            Box::new(|raw| input(raw)["rivals"] = serde_json::json!([[99, 60]])),
+        ),
+    ];
+    for (name, edit) in edits {
+        let mut raw = saved.clone();
+        edit(&mut raw);
+        assert!(
+            serde_json::from_value::<World>(raw).is_err(),
+            "{name} loads"
+        );
+    }
+    // Founders who left or died since still stand.
+    let mut later = world.clone();
+    later
+        .record_departure(fde_core::world::DepartureInput {
+            input_id: "left:3".into(),
+            subject: PersonId(3),
+            organization: OrganizationId(2),
+            observed_at: later.tick(),
+            source: "host".into(),
+            proof: "rule".into(),
+        })
+        .unwrap();
+    assert!(serde_json::from_value::<World>(serde_json::to_value(&later).unwrap()).is_ok());
+}

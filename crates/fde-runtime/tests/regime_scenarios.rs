@@ -1316,6 +1316,23 @@ fn one_run_of_the_servitude_kind_shows_each_rule_of_its_jail() {
         })
         .collect();
     assert!(twice.is_empty(), "under several cases at once: {twice:?}");
+    // A riot burns the records of the courts whose sentences are served
+    // in the jail, not of whoever runs it: here the court orders and the
+    // police hold.
+    let courts: std::collections::BTreeSet<OrganizationId> = runtime
+        .world()
+        .justice()
+        .orders
+        .iter()
+        .filter(|order| order.action == fde_core::justice::OrderAction::Custody)
+        .map(|order| order.issuer)
+        .collect();
+    let lost: Vec<OrganizationId> = runtime.court_records_lost().keys().copied().collect();
+    assert_eq!(lost.is_empty(), !seen.contains_key("records_burned"));
+    assert!(
+        lost.iter().all(|court| courts.contains(court)),
+        "{lost:?} of {courts:?}"
+    );
     // One line per rule; any act of a line shows it.
     let rules: &[&[&str]] = &[
         &["resisted", "got_away", "hurt_resisting"],

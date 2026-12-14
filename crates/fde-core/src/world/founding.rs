@@ -152,7 +152,7 @@ impl World {
     }
 
     /// Receipts are in order with unique ids, each naming a known
-    /// organization founded no later than now.
+    /// organization founded no later than now by what a founding takes.
     pub(super) fn validate_foundings(&self) -> Result<(), WorldError> {
         let mut ids = std::collections::BTreeSet::new();
         let mut last = Tick::ZERO;
@@ -161,11 +161,36 @@ impl World {
                 receipt.sequence == index as u64 + 1
                     && receipt.input.observed_at >= last
                     && receipt.input.observed_at <= self.tick
-                    && ids.insert(receipt.input.input_id.as_str())
-                    && self
-                        .institutions
-                        .organizations
-                        .contains_key(&receipt.organization),
+                    && ids.insert(receipt.input.input_id.as_str()),
+                WorldError::InvalidReceipt,
+            )?;
+            // What a founding must be, as when it was made: at least two
+            // known founders in order, each a member from that tick (they
+            // may have left or died since), and rivals within bounds.
+            let input = &receipt.input;
+            let organization = self
+                .institutions
+                .organizations
+                .get(&receipt.organization)
+                .ok_or(WorldError::InvalidReceipt)?;
+            ensure(
+                !input.input_id.trim().is_empty()
+                    && !input.source.trim().is_empty()
+                    && !input.proof.trim().is_empty()
+                    && input.founders.len() >= 2
+                    && input.founders.windows(2).all(|pair| pair[0] < pair[1])
+                    && input.founders.iter().all(|founder| {
+                        self.people.contains_key(founder)
+                            && organization.members.iter().any(|member| {
+                                member.person == *founder && member.joined == input.observed_at
+                            })
+                    })
+                    && input.rivals.windows(2).all(|pair| pair[0].0 < pair[1].0)
+                    && input.rivals.iter().all(|(rival, hostility)| {
+                        (1..=100).contains(hostility)
+                            && *rival != receipt.organization
+                            && self.institutions.organizations.contains_key(rival)
+                    }),
                 WorldError::InvalidReceipt,
             )?;
             last = receipt.input.observed_at;
