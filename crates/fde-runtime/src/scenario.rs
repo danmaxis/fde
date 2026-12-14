@@ -2914,11 +2914,11 @@ fn daily_life_lending(
                 }),
                 unrest: Some(crate::Unrest {
                     per_guard: 1,
-                    per_over: 5,
+                    per_over: 3,
                     per_punishment: 5,
                     per_hungry: 2,
                     hungry_below: 30,
-                    calm: 2,
+                    calm: 4,
                     riot_at: 40,
                     // A riot destroys a quarter of what the jail keeps and
                     // wrecks a place, mended for a spare part in 8 ticks;

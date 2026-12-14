@@ -9024,6 +9024,32 @@ fn people_inside_join_a_gang_or_found_one() {
     }
     assert_eq!(joined.world().join_receipts().len(), rows.len());
     assert!(!acts(&joined, "released").is_empty());
+    // Somebody who is the market's in secret already does not join it
+    // besides: they stay what they are.
+    let agent = rows[0]["debtor"].as_u64().unwrap();
+    let mut secretly = Fixture {
+        scenario: f.scenario.clone(),
+        market: f.market,
+        court: f.court,
+    };
+    secretly
+        .scenario
+        .world
+        .affiliate(fde_core::world::AffiliateInput {
+            subject: PersonId(agent),
+            organization: market,
+            secret: true,
+            loyalty: 70,
+        })
+        .unwrap();
+    let kept = run_for(&secretly, gangs(Some(joining), None), 24, 100);
+    assert!(!debtors(&acts(&kept, "joined_gang")).contains(&agent));
+    assert_eq!(membership(&kept, agent), None);
+    assert!(
+        kept.world()
+            .affiliation(PersonId(agent), market)
+            .is_some_and(|row| row.secret)
+    );
     // Nobody within the bounds, nobody attacked: nobody joins.
     let aloof = GangJoin {
         who: NOBODY,

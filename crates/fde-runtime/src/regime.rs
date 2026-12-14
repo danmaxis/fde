@@ -8485,9 +8485,22 @@ fn pursue(
                                 .get(other)
                                 .and_then(|other| other.relations.membership)
                         };
+                        // An organization they are of already, openly or in
+                        // secret, is not one to join besides.
+                        let theirs: Vec<OrganizationId> =
+                            c.world.people().get(&person).map_or_else(Vec::new, |own| {
+                                own.relations
+                                    .affiliations
+                                    .iter()
+                                    .filter(|row| row.ended.is_none())
+                                    .map(|row| row.organization)
+                                    .collect()
+                            });
                         let mut sizes = BTreeMap::<OrganizationId, u32>::new();
                         for other in &company {
-                            if let Some(organization) = of(c, other).filter(|id| *id != jailer) {
+                            if let Some(organization) =
+                                of(c, other).filter(|id| *id != jailer && !theirs.contains(id))
+                            {
                                 *sizes.entry(organization).or_default() += 1;
                             }
                         }
