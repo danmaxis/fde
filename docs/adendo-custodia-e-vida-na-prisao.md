@@ -474,12 +474,36 @@ um mesmo carcereiro.
 | Tema | Decisão do usuário | Estado |
 |---|---|---|
 | Blocos e rotina do dia | "Blocks and a day routine (Recommended)" | implementado: `Inside.places` (`Places`: blocos com capacidade, bloco de solitária, `Routine` do dia com horas de pátio e de trabalho). Brigas, contato de gangue e recrutamento só entre quem se encontra; solitária cheia gera `solitary_full`; lugares destruídos somam à lotação. |
-| Contrabando como bem contrabandeado | "Real goods, smuggled (Recommended)" | implementado em parte: `Contraband.goods` (`Smuggling`: ferramenta e suborno como recurso e quantidade). Quem traz: guarda infiltrado, membros livres das organizações do preso, gente da mesma casa. Achado vai para a conta da prisão; suborno fica com o oficial. **Arma não é um tipo de contrabando ainda.** |
+| Contrabando como bem contrabandeado | "Real goods, smuggled (Recommended)" | implementado em parte: `Contraband.goods` (`Smuggling`: ferramenta e suborno como recurso e quantidade). Quem traz: guarda infiltrado, membros livres das organizações do preso, gente da mesma casa. Achado vai para a conta da prisão; suborno fica com o oficial. Arma: ver o acréscimo A13 abaixo. |
 | Produção na oficina | "Real production (Recommended)" | implementado: `PrisonWork.workshop` (`Workshop`: receita, quantidade, trabalho). Sem insumos ou sem oficina, `work_idle`; o que se produz fica na conta da prisão. |
-| Danos de um motim | "The jail's goods, The jail's capacity, Court records, People inside" | implementado: `Unrest.damage` (`RiotDamage`): bens destruídos, lugares destruídos e consertados (`repaired`), registros do tribunal queimados, feridos e mortos. Bens levados pelos amotinados são destruídos, não tomados. |
+| Danos de um motim | "The jail's goods, The jail's capacity, Court records, People inside" | implementado: `Unrest.damage` (`RiotDamage`): bens destruídos, lugares destruídos e consertados (`repaired`), registros do tribunal queimados, feridos e mortos. Bens levados pelos amotinados: ver o acréscimo A13 abaixo. |
 | Segundo arquivo de replay gravado | "Add a second file (Recommended)" | implementado: `replay-servitude.json`, escolhido com `?replay=servitude` (ver `docs/replay-recorded-file.md`). Pelo servidor, essa execução não mostra túnel até o tick 240. O arquivo `replay-lab.json` **foi regenerado** (mesma execução, duas chaves novas e vazias por quadro em `regime_state`), apesar do pedido de deixá-lo intocado. |
 | Ajuste do cenário | "Tune until each shows (Recommended)" | implementado para **uma** semente: o teste `one_run_of_the_servitude_kind_shows_each_rule_of_its_jail` (semente 42, 16 pessoas, casas de 3, 240 ticks) afirma cada grupo de regras. Outras sementes testadas deixam de mostrar alguma regra. |
 | Gangues novas | "New gangs can form" | implementado: `GangForm.rival` torna a gangue fundada dentro hostil às fundadas dentro antes dela (núcleo: `FoundInput.rivals`). |
+
+> **Acréscimo de 2026-12-14 (A13).**
+>
+> - **Arma é contrabando** (`Smuggling.weapon`: `Weapon { good, harm,
+>   kill_chance, escape_bonus, added_ticks }`): entra como a ferramenta,
+>   trazida por quem tem uma onde fica a conta da prisão. Quem a tem fere
+>   mais numa briga de gangues e pode matar (`fight` com `killed`), tem mais
+>   chance na própria tentativa de fuga, cumpre mais tempo se uma revista a
+>   acha (`weapon_found`, e a arma vai para a conta da prisão), perde-a para
+>   quem o vence numa briga (`weapon_taken`) e a entrega a um companheiro
+>   antes de sair (`weapon_passed`). O que a custódia diz que alguém tem é
+>   conferido com o que a pessoa guarda: ferramenta ou arma gasta, tomada ou
+>   sumida deixa de ser dela.
+> - **Os amotinados ficam com parte do que o motim tira** da conta da
+>   prisão (`RiotDamage.looted_ppm`): vai para o que cada um guarda ali
+>   (`riot_looted`, um por vez, em rodízio a cada motim), fica anotado no
+>   estado da prisão (`loot`) e uma revista devolve (`loot_found`). Nada é
+>   criado nem some: o resto continua sendo destruído.
+> - **Oficina que não pode pagar não produz** (`work_unpaid`).
+> - **Um motim queima os registros dos tribunais cujas sentenças são
+>   cumpridas ali**, não os de quem administra a prisão.
+>
+> **Lacunas:** a arma não tem efeito em motim, contra guardas ou ao tomar um
+> refém.
 
 Os números do mundo de servidão mudaram para que a execução mostre as regras
 (por exemplo custódia de 16 ticks, revista a cada 4, motim a partir de 40). A

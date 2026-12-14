@@ -219,7 +219,7 @@ com a lista `acts`.
   denunciam nem são silenciados.
 - A morte do conhecedor é um homicídio no registro, mas nenhuma regra
   construída liga essa morte de volta à suspeita sobre o assassino.
-- O replay ainda não mostra os atos de `regime_allegiance` (ledger).
+- O replay mostra os atos de `regime_allegiance` desde 2026-12-14 (A13; ver § 20).
 
 ## 7. Pares proibidos, organizações hostis, expulsão e julgamento
 
@@ -849,6 +849,54 @@ histórias é um único registro.
 > para quem abordou; o mundo de servidão não declara `second`, `recruit`,
 > `plant`, `terms`, `punish` nem `divided`; os atos de `regime_allegiance`
 > não estão no arquivo gravado nem no painel.
+
+> **Acréscimo de 2026-12-14 (A13), que fecha as lacunas do A12.** As
+> respostas do usuário estão no plano, em "A13 — closing the gaps of A12 and
+> of the jail".
+>
+> - **Organização sem termos declarados responde pelo tipo, e o líder decide
+>   dentro dele** (`Allegiance.kinds`: `Kinds { crime, of_crime, of_others }`,
+>   cada lado um `Allowed { answers, punish, punishes }`). Organização de
+>   crime é a fundada dentro de uma prisão ou a nomeada em `crime`; as outras
+>   são do outro tipo. Vale a primeira resposta permitida cuja faixa de
+>   caráter o líder satisfaz; sem nenhuma, recebe o agente abertamente.
+>   Termos declarados por organização continuam valendo primeiro.
+> - **O preço é uma dívida de verdade**, no livro, devida à organização, com
+>   juros e índice como qualquer dívida (`Price.interest`, `Price.index`), e
+>   **cobrada pelos próprios membros**, nunca pelo tribunal: a cada período
+>   levam o que a pessoa tem (`price_part`, `price_paid`); vencido o prazo,
+>   `price_unpaid` e a punição. Decisão da coordenação, não perguntada: o
+>   núcleo não tem cobrança criada sem o devedor fora de imposto ou ofensa,
+>   então a dívida é lançada em nome do devedor.
+> - **Depois de uma exposição:** retaliar ou calar o próprio agente aumenta a
+>   hostilidade entre as duas organizações, nos dois sentidos
+>   (`Allegiance.feud`: `Feud { retaliation, cools }`); o que subiu fica no
+>   estado do regime (`feuds`) e esfria com o tempo sem fato novo
+>   (`Cooling { every, by }`, ato `cooled`). Quem denuncia uma abordagem é
+>   visto como mais leal, a organização dele guarda mais contra a do
+>   recrutador, um dos seus bate no recrutador (`recruiter_beaten`) e a
+>   prisão o isola (`recruiter_isolated`), tudo em `Recruit.reported`.
+> - **Quem foi mandado pelo líder não "muda de lado" de volta** por ser mais
+>   leal a quem o mandou, enquanto a outra filiação for segredo.
+> - **O mundo de servidão declara tudo isso** (`kinds`, `divided`, `plant`,
+>   `feud`, `Gangs.second` com `recruit` e `reported`), além de arma e saque
+>   (adendo da prisão). Lá as gangues não têm conta e por isso não cobram
+>   preço: só as outras organizações cobram.
+> - **O arquivo gravado guarda os eventos `regime_allegiance`** e o painel
+>   mostra a lista em palavras e "Who knows what": escolhida uma pessoa, o
+>   que ela sabe das outras naquele quadro (filiações abertas, as secretas
+>   que descobriu, e, marcadas como não sabidas, as que não descobriu) e
+>   quão leal ela acha cada uma, ao lado do valor registrado.
+> - **`controller_of`** passou a ler quem exerce os cargos agora (titular
+>   suspenso não conta, quem o cobre conta); com duas organizações que
+>   qualificam, vale a que tem mais lealdade somada, e empate não dá
+>   controlador. Decisão da coordenação antes do A11.
+>
+> **O que continua em aberto:** uma pessoa tem um único acerto de contas por
+> vez (uma segunda organização substituiria o primeiro); a dívida do preço
+> não é baixada quando a pessoa é morta; nenhuma regra cobre arma em motim
+> ou contra guardas; a Parte B (rupturas, refusão, tomadas, organização
+> controlada) segue sem código.
 
 - A Parte A descreve o código do commit `7144950` do ramo `g07-integration`,
   lido e não executado: nenhum teste foi rodado para escrever este arquivo.
