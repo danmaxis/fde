@@ -1002,6 +1002,7 @@ fn rival_of(
                 .is_some_and(|theirs| {
                     theirs != own && (hostile(own, theirs) || hostile(theirs, own))
                 })
+            && allegiance::stance(c, person, *other) != allegiance::Stance::Spare
     })
 }
 
@@ -8301,20 +8302,44 @@ fn pursue(
                             (inside.places, record.block),
                         )
                     {
-                        let done = c.world.assault(AssaultInput {
-                            input_id: format!("regime:fight:{case_id}:{}", tick.get()),
-                            observed_at: tick,
-                            source: SOURCE.into(),
-                            proof: REGIME_RULE.into(),
-                            attacker: person,
-                            victim: rival,
-                            harm: AssaultHarm::Injure {
-                                severity: u16::from(hurt.severity),
-                                heal_ticks: hurt.heal_ticks,
-                            },
-                        });
+                        let stance = allegiance::stance(c, person, rival);
+                        if stance == allegiance::Stance::HoldBack {
+                            // It shows to those who work beside them.
+                            allegiance::suspect(c, person);
+                            record.last_fight = Some(tick);
+                            changed = true;
+                            let mut row = entry.clone();
+                            row["case"] = json!(case_id);
+                            row["tick"] = json!(tick);
+                            row["act"] = json!("held_back");
+                            row["against"] = json!(rival);
+                            harmed.push(row);
+                        }
+                        let done = if stance == allegiance::Stance::HoldBack {
+                            Err(WorldError::InvalidBinding)
+                        } else {
+                            c.world.assault(AssaultInput {
+                                input_id: format!("regime:fight:{case_id}:{}", tick.get()),
+                                observed_at: tick,
+                                source: SOURCE.into(),
+                                proof: REGIME_RULE.into(),
+                                attacker: person,
+                                victim: rival,
+                                harm: AssaultHarm::Injure {
+                                    severity: u16::from(hurt.severity),
+                                    heal_ticks: hurt.heal_ticks,
+                                },
+                            })
+                        };
                         match done {
                             Ok(_) => {
+                                if let allegiance::Stance::Cover(theirs, cost) = stance {
+                                    let _ = c.world.shift_loyalty(
+                                        person,
+                                        Some(theirs),
+                                        -i16::from(cost),
+                                    );
+                                }
                                 record.fights += 1;
                                 record.last_fight = Some(tick);
                                 changed = true;

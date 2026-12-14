@@ -3084,6 +3084,7 @@ fn daily_life_lending(
             distrust: 0,
             terms: vec![],
             punish: None,
+            divided: None,
         });
     }
     Ok(regime)

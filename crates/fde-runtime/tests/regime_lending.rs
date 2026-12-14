@@ -8857,6 +8857,7 @@ fn a_hostage_gets_away_fights_back_resents_leaves_or_is_turned() {
         distrust: 0,
         terms: vec![],
         punish: None,
+        divided: None,
     };
     let exposed = allied(searched(helping), Some(strict.clone()), 140);
     turned(&exposed);
@@ -10043,4 +10044,151 @@ fn an_exposed_agent_is_punished_and_their_other_organization_answers() {
         }),
         vec![],
     ));
+}
+
+/// Between their two organizations somebody who is secretly of the other
+/// chooses: they hold back, which shows, or fight to keep cover, which
+/// costs what they feel for the other. Its members leave their own alone.
+#[test]
+fn somebody_of_two_gangs_holds_back_or_fights_to_keep_cover() {
+    use fde_core::world::AffiliateInput;
+    use fde_runtime::Divided;
+    use inside::*;
+    use yard::*;
+    let f = fixture();
+    let plain = run_for(&f, QUIET, 24, 60);
+    let held = debtors(&acts(&plain, "detained"));
+    let others: Vec<u64> = held.iter().copied().filter(|id| *id != 3).collect();
+    let (ally, rivals) = (others[0], &others[1..3]);
+    let (firm, ring) = (OrganizationId(1), OrganizationId(2));
+    // The ally and the steward are the ring's; the rivals the firm's, and
+    // the first of them the ring's in secret.
+    let mut f = enlisting(
+        &enlisting(&f, &[ally], ring.0, firm.0),
+        rivals,
+        firm.0,
+        ring.0,
+    );
+    let agent = rivals[0];
+    f.scenario
+        .world
+        .affiliate(AffiliateInput {
+            subject: PersonId(agent),
+            organization: ring,
+            secret: true,
+            loyalty: 80,
+        })
+        .unwrap();
+    let fighting = Conduct {
+        inside: Some(Inside {
+            gangs: Some(Gangs {
+                chance_per_member: 0,
+                max_bonus: 0,
+                fight_every: Some(4),
+                fight: Some(Hurt {
+                    severity: 20,
+                    heal_ticks: 4,
+                }),
+                added_ticks: 0,
+                joins: None,
+                forms: None,
+            }),
+            ..Inside::default()
+        }),
+        ..QUIET
+    };
+    let run = |divided: Option<Divided>| {
+        let mut profile = prosecuting(&f, 24);
+        profile.conduct = Some(fighting);
+        let mut lender = lender(&f, 1_000_000, 0);
+        lender.loan = q(12_000);
+        lender.recovery = Some(profile.id.clone());
+        let table = Allegiance {
+            suspicion: 20,
+            divided,
+            ..Allegiance::default()
+        };
+        let runtime =
+            run_table(&f, vec![lender], vec![profile], (vec![], Some(table)), 120).unwrap();
+        let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+        assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+        runtime
+    };
+    let ringed = |person: u64| person == ally || person == 3;
+    // How often the agent attacked the ring's people, and they the agent.
+    let between = |runtime: &Runtime| -> (usize, usize) {
+        let fights = acts(runtime, "fight");
+        let count = |by: &dyn Fn(u64) -> bool, on: &dyn Fn(u64) -> bool| {
+            fights
+                .iter()
+                .filter(|entry| {
+                    by(entry["debtor"].as_u64().unwrap()) && on(entry["against"].as_u64().unwrap())
+                })
+                .count()
+        };
+        (
+            count(&|id| id == agent, &ringed),
+            count(&ringed, &|id| id == agent),
+        )
+    };
+    let loyalty = |runtime: &Runtime| {
+        runtime
+            .world()
+            .affiliation(PersonId(agent), ring)
+            .unwrap()
+            .loyalty
+    };
+    let seen = |runtime: &Runtime| {
+        runtime
+            .world()
+            .seen_loyalty(PersonId(rivals[1]), PersonId(agent))
+    };
+    // Nothing declared: an ordinary member of the firm, on both sides.
+    let ordinary = run(None);
+    let (gave, took) = between(&ordinary);
+    assert!(gave > 0 && took > 0, "{gave} {took}");
+    assert!(acts(&ordinary, "held_back").is_empty());
+    assert_eq!((loyalty(&ordinary), seen(&ordinary)), (80, 100));
+    // Declared, and nobody keeps cover: the agent holds back, which the
+    // one beside them notices; the ring leaves its own alone.
+    let quiet = run(Some(Divided {
+        keeps_cover: None,
+        cover_cost: 10,
+    }));
+    assert_eq!(between(&quiet), (0, 0));
+    let back = acts(&quiet, "held_back");
+    assert!(!back.is_empty(), "the agent never held back");
+    assert!(back.iter().all(|entry| entry["debtor"] == agent));
+    assert!(seen(&quiet) < 100, "nobody noticed");
+    assert_eq!(loyalty(&quiet), 80);
+    // The others of the firm still fight the ring.
+    assert!(
+        acts(&quiet, "fight")
+            .iter()
+            .any(|entry| entry["debtor"] == rivals[1])
+    );
+    // Keeping cover: the agent fights the ring's people, each time
+    // feeling less for it; the ring still leaves them alone.
+    let cover = run(Some(Divided {
+        keeps_cover: Some(EVERYBODY),
+        cover_cost: 10,
+    }));
+    let (gave, took) = between(&cover);
+    assert!(gave > 0, "the agent never fought");
+    assert_eq!(took, 0);
+    assert!(acts(&cover, "held_back").is_empty());
+    assert_eq!(
+        u64::from(loyalty(&cover)),
+        80u64.saturating_sub(10 * gave as u64)
+    );
+    assert_eq!(seen(&cover), 100);
+    // Bounded.
+    let wrong = Allegiance {
+        divided: Some(Divided {
+            keeps_cover: None,
+            cover_cost: 101,
+        }),
+        ..Allegiance::default()
+    };
+    assert!(run_table(&f, vec![], vec![], (vec![], Some(wrong)), 0).is_err());
 }

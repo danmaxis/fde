@@ -74,7 +74,7 @@ pub use prison::{
     Unrest, Workshop,
 };
 pub use regime::allegiance::{
-    Allegiance, Beating, Mark, Marked, Marks, Operative, Price, Punish, Silence,
+    Allegiance, Beating, Divided, Mark, Marked, Marks, Operative, Price, Punish, Silence,
 };
 pub use regime::{
     CollectorStance, CollectorState, Conduct, CustodyRecord, Discipline, Disregard, Employer,

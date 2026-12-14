@@ -57,6 +57,24 @@ pub struct Allegiance {
     /// What the organization that expels does to them besides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub punish: Option<Punish>,
+    /// How somebody who is secretly of another organization acts where
+    /// their two meet as enemies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub divided: Option<Divided>,
+}
+
+/// Somebody secretly of the other side holds back from fighting its
+/// people, which those beside them notice, unless they are within
+/// `keeps_cover`: then they fight, and each fight costs `cover_cost` of
+/// what they feel for the other organization. Its people know their own
+/// and leave them alone.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Divided {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keeps_cover: Option<LeaderGate>,
+    #[serde(default)]
+    pub cover_cost: u8,
 }
 
 /// An organization's terms for its secret people once they are found out.
@@ -175,6 +193,9 @@ impl Allegiance {
                         Operative::Silence { chance } => *chance <= 100,
                     }
             })
+            && self.divided.is_none_or(|rule| {
+                rule.cover_cost <= 100 && rule.keeps_cover.is_none_or(|who| who.is_valid())
+            })
             && self.punish.is_none_or(|punish| {
                 punish
                     .beating
@@ -273,6 +294,65 @@ pub(super) fn suspect(c: &mut Canonical, subject: PersonId) {
         let _ = c
             .world
             .shift_seen_loyalty(fellow, subject, -i16::from(amount));
+    }
+}
+
+/// What `person` does about `rival`, an enemy by their main organizations.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Stance {
+    /// An enemy like any other.
+    Fight,
+    /// Secretly of the rival's organization, and fighting to keep cover:
+    /// it costs so much of what they feel for it.
+    Cover(OrganizationId, u8),
+    /// Secretly of the rival's organization: they hold back.
+    HoldBack,
+    /// The rival is secretly one of theirs: left alone.
+    Spare,
+}
+
+/// Where the table says how people of two organizations act between them.
+pub(super) fn stance(c: &Canonical, person: PersonId, rival: PersonId) -> Stance {
+    let Some(rule) = c
+        .config
+        .regime
+        .as_ref()
+        .and_then(|regime| regime.allegiance.as_ref())
+        .and_then(|rule| rule.divided)
+    else {
+        return Stance::Fight;
+    };
+    let main = |person: PersonId| {
+        c.world
+            .people()
+            .get(&person)
+            .and_then(|person| person.relations.membership)
+    };
+    let secretly = |person: PersonId, organization: Option<OrganizationId>| {
+        organization.filter(|organization| {
+            c.world
+                .affiliation(person, *organization)
+                .is_some_and(|row| row.secret)
+        })
+    };
+    if secretly(rival, main(person)).is_some() {
+        return Stance::Spare;
+    }
+    match secretly(person, main(rival)) {
+        None => Stance::Fight,
+        Some(theirs) => {
+            let covers = rule.keeps_cover.is_some_and(|who| {
+                c.world
+                    .people()
+                    .get(&person)
+                    .is_some_and(|person| who.holds(who.value(person)))
+            });
+            if covers {
+                Stance::Cover(theirs, rule.cover_cost)
+            } else {
+                Stance::HoldBack
+            }
+        }
     }
 }
 
