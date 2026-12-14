@@ -3088,6 +3088,7 @@ fn daily_life_lending(
             divided: None,
             plant: None,
             feud: None,
+            kinds: None,
         });
     }
     Ok(regime)

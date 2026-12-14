@@ -64,6 +64,9 @@ pub struct Allegiance {
     /// A leader sends one of their own into a hostile organization.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plant: Option<Plant>,
+    /// What organizations with no terms of their own may do, by kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kinds: Option<Kinds>,
     /// What an answer to an exposure does between the two organizations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feud: Option<Feud>,
@@ -234,6 +237,95 @@ pub struct Punish {
     pub kin: bool,
 }
 
+impl Punish {
+    fn is_valid(&self, world: &World) -> bool {
+        let punish = self;
+
+        punish
+            .beating
+            .is_none_or(|rule| rule.chance <= 100 && rule.hurt.is_valid())
+            && punish
+                .marked
+                .is_none_or(|rule| rule.chance <= 100 && rule.who.is_valid())
+            && punish.price.is_none_or(|rule| {
+                rule.amount > Quantity::ZERO
+                    && rule
+                        .index
+                        .is_none_or(|index| world.economy().accounts.contains_key(&index))
+                    && rule.interest.is_none_or(|rule| {
+                        (1..=1_000_000).contains(&rule.rate_ppm) && rule.period_ticks > 0
+                    })
+                    && (1..=MAX_REGIME_DUE_TICKS).contains(&rule.within_ticks)
+                    && world
+                        .economy()
+                        .catalogue
+                        .resources
+                        .iter()
+                        .any(|resource| resource.id == rule.resource)
+            })
+    }
+}
+
+/// What organizations with no terms of their own may do, by kind. A crime
+/// organization is one founded inside a jail, or one named in `crime`;
+/// every other is of the other kind.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Kinds {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub crime: Vec<OrganizationId>,
+    #[serde(default)]
+    pub of_crime: Allowed,
+    #[serde(default)]
+    pub of_others: Allowed,
+}
+
+/// What a kind of organization may do, and its leader decides which:
+/// about one of its own found out in another, the first of `answers`
+/// whose `who` its leader's character meets (none: it takes them in); to
+/// one of its own who betrayed it, `punish`, where its leader is within
+/// `punishes` or nothing is said of that.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Allowed {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answers: Vec<Answer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub punish: Option<Punish>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub punishes: Option<LeaderGate>,
+}
+
+/// One answer a kind allows, for a leader within `who`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Answer {
+    pub who: LeaderGate,
+    pub does: Operative,
+}
+
+impl Operative {
+    fn is_valid(&self) -> bool {
+        match self {
+            Operative::TakeIn | Operative::Drop => true,
+            Operative::Retaliate { hurt } => hurt.is_valid(),
+            Operative::Silence { chance } => *chance <= 100,
+        }
+    }
+}
+
+impl Allowed {
+    fn is_valid(&self, world: &World) -> bool {
+        self.answers.len() <= 8
+            && self
+                .answers
+                .iter()
+                .all(|answer| answer.who.is_valid() && answer.does.is_valid())
+            && self.punish.is_none_or(|punish| punish.is_valid(world))
+            && self.punishes.is_none_or(|who| who.is_valid())
+    }
+}
+
 /// One of its members injures them, at `chance` in a hundred.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -321,14 +413,10 @@ impl Allegiance {
             && self.distrust <= 100
             && self.terms.len() <= 32
             && self.terms.windows(2).all(|pair| pair[0].0 < pair[1].0)
-            && self.terms.iter().all(|(organization, terms)| {
-                known(organization)
-                    && match terms {
-                        Operative::TakeIn | Operative::Drop => true,
-                        Operative::Retaliate { hurt } => hurt.is_valid(),
-                        Operative::Silence { chance } => *chance <= 100,
-                    }
-            })
+            && self
+                .terms
+                .iter()
+                .all(|(organization, terms)| known(organization) && terms.is_valid())
             && self.feud.is_none_or(|rule| {
                 rule.retaliation <= 100
                     && rule
@@ -342,37 +430,67 @@ impl Allegiance {
             && self.divided.is_none_or(|rule| {
                 rule.cover_cost <= 100 && rule.keeps_cover.is_none_or(|who| who.is_valid())
             })
-            && self.punish.is_none_or(|punish| {
-                punish
-                    .beating
-                    .is_none_or(|rule| rule.chance <= 100 && rule.hurt.is_valid())
-                    && punish
-                        .marked
-                        .is_none_or(|rule| rule.chance <= 100 && rule.who.is_valid())
-                    && punish.price.is_none_or(|rule| {
-                        rule.amount > Quantity::ZERO
-                            && rule
-                                .index
-                                .is_none_or(|index| world.economy().accounts.contains_key(&index))
-                            && rule.interest.is_none_or(|rule| {
-                                (1..=1_000_000).contains(&rule.rate_ppm) && rule.period_ticks > 0
-                            })
-                            && (1..=MAX_REGIME_DUE_TICKS).contains(&rule.within_ticks)
-                            && world
-                                .economy()
-                                .catalogue
-                                .resources
-                                .iter()
-                                .any(|resource| resource.id == rule.resource)
-                    })
+            && self.punish.is_none_or(|punish| punish.is_valid(world))
+            && self.kinds.as_ref().is_none_or(|kinds| {
+                kinds.crime.len() <= 32
+                    && kinds.crime.windows(2).all(|pair| pair[0] < pair[1])
+                    && kinds.crime.iter().all(known)
+                    && [&kinds.of_crime, &kinds.of_others]
+                        .iter()
+                        .all(|allowed| allowed.is_valid(world))
             })
     }
 
-    fn terms_of(&self, organization: OrganizationId) -> Operative {
-        self.terms
-            .iter()
-            .find(|(id, _)| *id == organization)
-            .map_or(Operative::TakeIn, |(_, terms)| *terms)
+    /// What `organization` does about one of its own found out in
+    /// another: its declared terms, or else what its kind allows and its
+    /// leader is for, or else it takes them in.
+    fn terms_of(&self, world: &World, organization: OrganizationId) -> Operative {
+        if let Some((_, terms)) = self.terms.iter().find(|(id, _)| *id == organization) {
+            return *terms;
+        }
+        let head = leader(world, organization).and_then(|leader| world.people().get(&leader));
+        self.allowed(world, organization)
+            .zip(head)
+            .and_then(|(allowed, head)| {
+                allowed
+                    .answers
+                    .iter()
+                    .find(|answer| answer.who.holds(answer.who.value(head)))
+            })
+            .map_or(Operative::TakeIn, |answer| answer.does)
+    }
+
+    /// What the kind of `organization` allows, where kinds are declared.
+    fn allowed(&self, world: &World, organization: OrganizationId) -> Option<&Allowed> {
+        let kinds = self.kinds.as_ref()?;
+        let crime = kinds.crime.contains(&organization)
+            || world.foundings().iter().any(|receipt| {
+                receipt.organization == organization
+                    && receipt.input.input_id.starts_with(super::GANG_FOUNDED)
+            });
+        Some(if crime {
+            &kinds.of_crime
+        } else {
+            &kinds.of_others
+        })
+    }
+
+    /// What `organization` does to one of its own who betrayed it: by its
+    /// kind and its leader where kinds are declared and say so, or else
+    /// what the table declares for everybody.
+    fn punish_of(&self, world: &World, organization: OrganizationId) -> Option<Punish> {
+        let by_kind = self.allowed(world, organization).and_then(|allowed| {
+            let willing = allowed.punishes.is_none_or(|who| {
+                leader(world, organization)
+                    .and_then(|leader| world.people().get(&leader))
+                    .is_some_and(|leader| who.holds(who.value(leader)))
+            });
+            allowed.punish.map(|punish| willing.then_some(punish))
+        });
+        match by_kind {
+            Some(decided) => decided,
+            None => self.punish,
+        }
     }
 
     fn forbids(&self, world: &World, a: OrganizationId, b: OrganizationId) -> bool {
@@ -856,10 +974,6 @@ fn marks_turn(
     rule: &Allegiance,
     acts: &mut Vec<Value>,
 ) -> Result<(), RuntimeError> {
-    let Some(punishment) = rule.punish else {
-        c.death_marks.clear();
-        return Ok(());
-    };
     let marks: Vec<(PersonId, Mark)> = c
         .death_marks
         .iter()
@@ -871,6 +985,11 @@ fn marks_turn(
             c.death_marks.remove(&subject);
             continue;
         }
+        // Nothing declared for it any more: the score is dropped.
+        let Some(punishment) = rule.punish_of(&c.world, mark.by) else {
+            c.death_marks.remove(&subject);
+            continue;
+        };
         if let Some(due) = mark.due {
             // Its members take what there is toward the price, until it
             // is paid; no court has a hand in it.
@@ -1078,7 +1197,7 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
                 acts.push(entry("expelled"));
                 // What the organization does to them besides: the price
                 // first, where there is one.
-                if let Some(punishment) = rule.punish {
+                if let Some(punishment) = rule.punish_of(&c.world, main) {
                     match punishment.price {
                         Some(price) => {
                             let due = Tick::new(tick.get().saturating_add(price.within_ticks));
@@ -1135,7 +1254,7 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
             if exposed {
                 let own = members(&c.world, other, subject).into_iter().next();
                 let mut feuding = false;
-                match rule.terms_of(other) {
+                match rule.terms_of(&c.world, other) {
                     Operative::TakeIn => {}
                     Operative::Drop => {
                         if soft(c.world.end_affiliation(subject, other))?.is_some() {

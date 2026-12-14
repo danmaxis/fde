@@ -8862,6 +8862,7 @@ fn a_hostage_gets_away_fights_back_resents_leaves_or_is_turned() {
         divided: None,
         plant: None,
         feud: None,
+        kinds: None,
     };
     let exposed = allied(searched(helping), Some(strict.clone()), 140);
     turned(&exposed);
@@ -10986,4 +10987,212 @@ fn a_failed_escape_goes_to_solitary_only_where_there_is_room() {
         );
     }
     assert!(!acts(&one, "solitary_full").is_empty());
+}
+
+/// An organization with no terms declared for it answers by its kind and
+/// its leader: the kind says what it may do, the leader's character picks.
+/// One founded inside a jail is a crime organization without being named.
+#[test]
+fn an_organization_without_terms_answers_by_its_kind_and_its_leader() {
+    use fde_core::world::AffiliateInput;
+    use fde_runtime::{Allowed, Answer, Beating, Kinds, Operative, Punish};
+    use inside::*;
+    use yard::*;
+    let firm = OrganizationId(1);
+    let f = fixture_of(12);
+    let free: Vec<u64> = f
+        .scenario
+        .world
+        .people()
+        .values()
+        .filter(|person| person.relations.membership.is_none())
+        .map(|person| person.id.0)
+        .collect();
+    let (agent, knower) = (free[0], free[1]);
+    // A laboratory starts with its own organizations and no other, so
+    // the steward's becomes a gang as one founded inside a jail is: on
+    // record as founded by the steward and two more, under that input.
+    let gang = OrganizationId(2);
+    let f = joining(&joining(&f, &free[..4], firm.0), &free[5..7], gang.0);
+    let mut raw = serde_json::to_value(&f.scenario.world).unwrap();
+    raw["founding_journal"]["receipts"] = json!([{
+        "sequence": 1,
+        "organization": gang.0,
+        "input": {
+            "input_id": "regime:gang-founded:test", "observed_at": 0, "source": "test",
+            "proof": "test", "name": "Gang", "founders": [3, free[5], free[6]], "rivals": [],
+        },
+    }]);
+    let mut f = Fixture {
+        scenario: f.scenario.clone(),
+        market: f.market,
+        court: f.court,
+    };
+    f.scenario.world = serde_json::from_value(raw).expect("a gang on record");
+    let world = &mut f.scenario.world;
+    world
+        .affiliate(AffiliateInput {
+            subject: PersonId(agent),
+            organization: gang,
+            secret: true,
+            loyalty: 80,
+        })
+        .unwrap();
+    world
+        .learn_affiliation(PersonId(knower), PersonId(agent), gang)
+        .unwrap();
+    world
+        .shift_seen_loyalty(PersonId(knower), PersonId(agent), -60)
+        .unwrap();
+    let hurt = Hurt {
+        severity: 20,
+        heal_ticks: 4,
+    };
+    let beating = Punish {
+        beating: Some(Beating { chance: 100, hurt }),
+        ..Punish::default()
+    };
+    let table = |kinds: Option<Kinds>, terms: Vec<(OrganizationId, Operative)>| Allegiance {
+        forbidden: vec![(firm, gang)],
+        report_ticks: 4,
+        expels: true,
+        kinds,
+        terms,
+        ..Allegiance::default()
+    };
+    let run = |table: Allegiance| {
+        let runtime = run_table(&f, vec![], vec![], (vec![], Some(table)), 40).unwrap();
+        let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+        assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+        runtime
+    };
+    let said = |runtime: &Runtime, act: &str| -> Vec<serde_json::Value> {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_allegiance")
+            .flat_map(|event| event.inputs["acts"].as_array().cloned().unwrap_or_default())
+            .filter(|entry| entry["act"] == act)
+            .collect()
+    };
+    let silence = Operative::Silence { chance: 100 };
+    let answer = |who: LeaderGate, does: Operative| Answer { who, does };
+    let crime = |answers: Vec<Answer>| Allowed {
+        answers,
+        ..Allowed::default()
+    };
+    let kinds = |of_crime: Allowed, of_others: Allowed| Kinds {
+        crime: vec![],
+        of_crime,
+        of_others,
+    };
+    // No kinds declared: taken in openly, as before.
+    let plain = run(table(None, vec![]));
+    assert_eq!(said(&plain, "expelled")[0]["person"], agent);
+    assert!(said(&plain, "silenced_by_own").is_empty());
+    // The gang was founded inside: a crime organization, which may
+    // silence, and whose leader would.
+    let hushed = run(table(
+        Some(kinds(
+            crime(vec![answer(EVERYBODY, silence)]),
+            Allowed::default(),
+        )),
+        vec![],
+    ));
+    let rows = said(&hushed, "silenced_by_own");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!([3, free[5], free[6]].contains(&rows[0]["by"].as_u64().unwrap()));
+    // The same allowed to the other kind only: the gang does not.
+    let lawful = run(table(
+        Some(kinds(
+            Allowed::default(),
+            crime(vec![answer(EVERYBODY, silence)]),
+        )),
+        vec![],
+    ));
+    assert!(said(&lawful, "silenced_by_own").is_empty());
+    // The leader picks the first answer their character is for: not one
+    // to silence, they retaliate against whoever beat the agent. The firm
+    // is of the other kind, which here may beat.
+    let picked = run(table(
+        Some(kinds(
+            crime(vec![
+                answer(NOBODY, silence),
+                answer(EVERYBODY, Operative::Retaliate { hurt }),
+            ]),
+            Allowed {
+                punish: Some(beating),
+                ..Allowed::default()
+            },
+        )),
+        vec![],
+    ));
+    assert!(said(&picked, "silenced_by_own").is_empty());
+    assert_eq!(said(&picked, "beaten").len(), 1);
+    assert_eq!(said(&picked, "retaliated").len(), 1);
+    // A leader who is for none of them: taken in, as with nothing declared.
+    let none = run(table(
+        Some(kinds(
+            crime(vec![answer(NOBODY, silence)]),
+            Allowed::default(),
+        )),
+        vec![],
+    ));
+    assert!(said(&none, "silenced_by_own").is_empty());
+    // Terms declared for the organization itself come first.
+    let declared = run(table(
+        Some(kinds(
+            crime(vec![answer(EVERYBODY, silence)]),
+            Allowed::default(),
+        )),
+        vec![(gang, Operative::Drop)],
+    ));
+    assert_eq!(said(&declared, "dropped").len(), 1);
+    assert!(said(&declared, "silenced_by_own").is_empty());
+    // What the betrayed organization does is by its kind too, and by its
+    // leader: named a crime organization, the firm beats; its leader not
+    // being one to, it does not.
+    let named = |punishes: Option<LeaderGate>| Kinds {
+        crime: vec![firm],
+        of_crime: Allowed {
+            punish: Some(beating),
+            punishes,
+            ..Allowed::default()
+        },
+        of_others: Allowed::default(),
+    };
+    assert_eq!(
+        said(&run(table(Some(named(None)), vec![])), "beaten").len(),
+        1
+    );
+    assert_eq!(
+        said(&run(table(Some(named(Some(EVERYBODY))), vec![])), "beaten").len(),
+        1
+    );
+    assert!(said(&run(table(Some(named(Some(NOBODY))), vec![])), "beaten").is_empty());
+    // Bounded.
+    let wrong = |kinds: Kinds| {
+        assert!(
+            run_table(
+                &f,
+                vec![],
+                vec![],
+                (vec![], Some(table(Some(kinds), vec![]))),
+                0
+            )
+            .is_err()
+        );
+    };
+    wrong(Kinds {
+        crime: vec![OrganizationId(99)],
+        ..kinds(Allowed::default(), Allowed::default())
+    });
+    wrong(Kinds {
+        crime: vec![firm, firm],
+        ..kinds(Allowed::default(), Allowed::default())
+    });
+    wrong(kinds(
+        crime(vec![answer(EVERYBODY, Operative::Silence { chance: 101 })]),
+        Allowed::default(),
+    ));
 }
