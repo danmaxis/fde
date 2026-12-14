@@ -56,6 +56,11 @@ function courtAct(row: CourtRow): string {
     if (row.why === 'captor_dead') return `${Guard} freed: the captor is dead`
     return `Let ${guard} go`
   }
+  if (row.act === 'hostage_escaped') return `${Guard} got away from them`
+  if (row.act === 'hostage_fought') return `${Guard} fought them and ${row.why === 'won' ? 'won' : 'lost'}`
+  if (row.act === 'treated_harder') return `Treated harder by ${guard}`
+  if (row.act === 'guard_left') return `${Guard} left the service afterwards`
+  if (row.act === 'hostage_turned') return `Sent ${guard} back to serve their organization in secret`
   if (row.act === 'hostage_harmed') return `Hurt the hostage, ${guard}`
   if (row.act === 'hostage_killed') return `Killed the hostage, ${guard}`
   if (row.act === 'ransom_asked') return `A ransom was asked for ${guard}`

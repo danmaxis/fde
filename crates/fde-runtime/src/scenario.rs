@@ -2516,6 +2516,7 @@ fn daily_life_regime(
         recovery: vec![],
         offences: None,
         disregard: Vec::new(),
+        allegiance: None,
     })
 }
 
@@ -2695,6 +2696,7 @@ fn daily_life_lending(
                             at_most: None,
                         },
                         slows_pursuit: 4,
+                        own: None,
                         free_after: Some(24),
                         ransom: Some(crate::Ransom {
                             resource: ResourceId(1),
@@ -2762,6 +2764,7 @@ fn daily_life_lending(
                     parole_up_to: crate::SecurityClass::Low,
                 }),
                 parole: Some(crate::Parole { after_ppm: 500_000 }),
+                insiders: None,
                 gangs: Some(crate::Gangs {
                     chance_per_member: 10,
                     max_bonus: 20,

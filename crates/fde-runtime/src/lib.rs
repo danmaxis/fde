@@ -67,10 +67,12 @@ pub use prices::{
     MAX_PRICE_MULTIPLIER, MAX_PRICE_PERIOD, Market, PRICES_VERSION, PriceConfig,
 };
 pub use prison::{
-    Captive, Captives, Contraband, Gangs, Grudges, GuardHostage, Hurt, Inside, Jail, Jails,
-    Opening, Parole, ParoleRecord, Paroles, PrisonWork, Ransom, ResistDraw, Security,
-    SecurityClass, Solitary, Tunnel, Unrest,
+    Captive, Captives, Contraband, Expulsion, Expulsions, Gangs, Grudges, GuardHostage, Harder,
+    HostageOwn, Hurt, Inside, Insiders, Jail, Jails, Leaves, Opening, OwnEscape, OwnFight, Parole,
+    ParoleRecord, Paroles, PrisonWork, Ransom, ResistDraw, Security, SecurityClass, Solitary,
+    Tunnel, Turned, Unrest,
 };
+pub use regime::allegiance::{Allegiance, Silence};
 pub use regime::{
     CollectorStance, CollectorState, Conduct, CustodyRecord, Discipline, Disregard, Employer,
     Escape, Flight, GoodConduct, GrudgeHarm, HostageTerms, HostageWork, HostageWorkBy, Indenture,
@@ -833,6 +835,9 @@ struct Canonical {
     /// Guards held by people who broke out. Omitted when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     captives: prison::Captives,
+    /// Who was expelled for another allegiance and awaits trial.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    expelled: prison::Expulsions,
     /// Who is out on parole. Omitted when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     paroles: prison::Paroles,
@@ -993,6 +998,7 @@ impl Runtime {
                 escapers: regime::Escapers::new(),
                 jails: prison::Jails::new(),
                 captives: prison::Captives::new(),
+                expelled: prison::Expulsions::new(),
                 paroles: prison::Paroles::new(),
                 razed: BTreeSet::new(),
                 sealed: None,
@@ -1040,6 +1046,10 @@ impl Runtime {
         &self.canonical.jails
     }
     /// Guards held by people who broke out.
+    /// Who was expelled for another allegiance and awaits trial.
+    pub fn expelled(&self) -> &prison::Expulsions {
+        &self.canonical.expelled
+    }
     pub fn captives(&self) -> &prison::Captives {
         &self.canonical.captives
     }
@@ -3724,6 +3734,9 @@ fn hash(
         serde_json::to_writer(&mut out, &serde_json::to_value(event)?)?;
     }
     out.put(b"]");
+    if !canonical.expelled.is_empty() {
+        field!("expelled", &canonical.expelled);
+    }
     if let Some(folded) = &canonical.folded {
         field!("folded", folded);
     }

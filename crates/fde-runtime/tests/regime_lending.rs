@@ -35,11 +35,15 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
+    fixture_of(8)
+}
+
+fn fixture_of(population: usize) -> Fixture {
     let scenario = Scenario::laboratory_of_kind(
         LaboratoryKind::DailyLifeRegional,
         1517,
         LaboratoryOptions {
-            population: 8,
+            population,
             household_size: 0,
         },
         None,
@@ -104,6 +108,17 @@ fn run_declaring(
     disregard: Vec<Disregard>,
     ticks: u32,
 ) -> Result<Runtime, RuntimeError> {
+    run_table(f, lenders, recovery, (disregard, None), ticks)
+}
+
+/// As `run_declaring`, with the table for people of several organizations.
+fn run_table(
+    f: &Fixture,
+    lenders: Vec<Lender>,
+    recovery: Vec<RecoveryProfile>,
+    (disregard, allegiance): (Vec<Disregard>, Option<fde_runtime::Allegiance>),
+    ticks: u32,
+) -> Result<Runtime, RuntimeError> {
     let mut scenario = f.scenario.clone();
     scenario.config.regime = Some(RegimeConfig {
         version: 1,
@@ -127,6 +142,7 @@ fn run_declaring(
         recovery,
         offences: None,
         disregard,
+        allegiance,
     });
     let mut runtime = Runtime::new(scenario)?;
     if ticks > 0 {
@@ -1054,6 +1070,7 @@ fn firm(f: &Fixture, recovery: Vec<RecoveryProfile>) -> Scenario {
         recovery,
         offences: None,
         disregard: vec![],
+        allegiance: None,
     });
     scenario
 }
@@ -7249,9 +7266,11 @@ fn a_disregarded_servant_serves_the_term_still_owes_and_is_held_for_life() {
 /// is within.
 mod inside {
     use super::*;
+    pub use fde_runtime::{Allegiance, Insiders, Silence};
     pub use fde_runtime::{
-        Contraband, Gangs, Grudges, GuardHostage, Hurt, Inside, Parole, PrisonWork, Ransom,
-        ResistDraw, Security, SecurityClass, Solitary, Tunnel, Unrest,
+        Contraband, Gangs, Grudges, GuardHostage, Harder, HostageOwn, Hurt, Inside, Leaves,
+        OwnEscape, OwnFight, Parole, PrisonWork, Ransom, ResistDraw, Security, SecurityClass,
+        Solitary, Tunnel, Turned, Unrest,
     };
 
     pub const NOBODY: LeaderGate = LeaderGate {
@@ -7598,6 +7617,7 @@ fn an_attack_on_a_guard_is_tried_when_the_attacker_is_held_again() {
             slows_pursuit: 0,
             free_after: None,
             ransom: None,
+            own: None,
         }),
         tried: Some(6),
         ..HARM
@@ -7658,6 +7678,7 @@ fn a_guard_taken_hostage_is_freed_let_go_ransomed_or_harmed() {
         slows_pursuit: 4,
         free_after: None,
         ransom: None,
+        own: None,
     };
     let conduct = |violence: Violence, escape: Escape, grudges: Option<Grudges>| Conduct {
         escape: Some(escape),
@@ -7877,6 +7898,26 @@ mod yard {
             for (id, person) in raw["people"].as_object_mut().unwrap() {
                 let marked = people.iter().any(|person| person.to_string() == *id);
                 person["traits"]["opportunism"] = json!(if marked { 100 } else { 0 });
+            }
+        })
+    }
+
+    /// `people` join `organization`.
+    pub fn joining(f: &Fixture, people: &[u64], organization: u64) -> Fixture {
+        edited(f, |raw| {
+            let firm = &mut raw["institutions"]["organizations"][organization.to_string()];
+            for person in people {
+                firm["members"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"person": person, "joined": 0, "left": null}));
+            }
+            firm["members"]
+                .as_array_mut()
+                .unwrap()
+                .sort_by_key(|row| row["person"].as_u64());
+            for person in people {
+                raw["people"][person.to_string()]["relations"]["membership"] = json!(organization);
             }
         })
     }
@@ -8473,4 +8514,439 @@ fn gangs_inside_back_their_own_and_fight_their_enemies() {
     let mut wrong = fighting;
     wrong.inside.as_mut().unwrap().gangs.as_mut().unwrap().fight = None;
     refused(&f, wrong);
+}
+
+/// A guard taken along is somebody too: by their own character they may
+/// get away, fight the captor, resent them afterwards and treat them
+/// harder, leave the police, or come back serving the captor's
+/// organization from inside it.
+#[test]
+fn a_hostage_gets_away_fights_back_resents_leaves_or_is_turned() {
+    use fde_core::world::AssaultHarm;
+    use inside::*;
+    use yard::*;
+    let f = fixture();
+    let court = court_of(&f);
+    let no_pursuit = Escape {
+        recaptured_after: None,
+        ..NO_ESCAPE
+    };
+    let conduct = |own: HostageOwn, escape: Escape, inside: Option<Inside>| Conduct {
+        escape: Some(escape),
+        reckoning: Some(Reckoning {
+            violence: Some(Violence {
+                hostage: Some(GuardHostage {
+                    who: EVERYBODY,
+                    // Long enough at large for the guard to be turned.
+                    slows_pursuit: 8,
+                    free_after: None,
+                    ransom: None,
+                    own: Some(own),
+                }),
+                ..HARM
+            }),
+            ..BREAKOUT
+        }),
+        inside,
+        ..QUIET
+    };
+    let seized = |runtime: &Runtime| {
+        let rows = acts(runtime, "guard_seized");
+        assert!(!rows.is_empty(), "no guard was taken along");
+        (
+            rows[0]["by"].as_u64().unwrap(),
+            rows[0]["guard"].as_u64().unwrap(),
+            rows[0]["tick"].as_u64().unwrap(),
+        )
+    };
+    let member = |runtime: &Runtime, guard: u64| {
+        runtime.world().institutions().organizations[&court]
+            .members
+            .iter()
+            .any(|row| row.person == PersonId(guard) && row.left.is_none())
+    };
+    let hurt = Hurt {
+        severity: 20,
+        heal_ticks: 4,
+    };
+
+    // Gets away, at a chance of 100 the first turn held.
+    let away = HostageOwn {
+        escape: Some(OwnEscape {
+            who: EVERYBODY,
+            chance: 100,
+            per_period: 0,
+        }),
+        ..HostageOwn::default()
+    };
+    let run_away = run(&f, conduct(away, no_pursuit, None), 40);
+    let (_, guard, at) = seized(&run_away);
+    let out = acts(&run_away, "hostage_escaped");
+    assert_eq!(out[0]["guard"], guard);
+    assert!(out[0]["tick"].as_u64().unwrap() > at);
+    assert!(member(&run_away, guard));
+    // At a chance of 0 that grows by nothing they never do.
+    let stuck = HostageOwn {
+        escape: Some(OwnEscape {
+            who: EVERYBODY,
+            chance: 0,
+            per_period: 0,
+        }),
+        ..HostageOwn::default()
+    };
+    let held = run(&f, conduct(stuck, no_pursuit, None), 40);
+    assert!(acts(&held, "hostage_escaped").is_empty());
+    assert!(!held.captives().is_empty());
+
+    // Fights back once: winning hurts the captor and frees the guard,
+    // losing gets the guard hurt and they stay held.
+    let fighting = |chance: u8| HostageOwn {
+        fight: Some(OwnFight {
+            who: EVERYBODY,
+            chance,
+            hurt,
+        }),
+        ..HostageOwn::default()
+    };
+    let won = run(&f, conduct(fighting(100), no_pursuit, None), 40);
+    let (by, guard, _) = seized(&won);
+    let fought = acts(&won, "hostage_fought");
+    assert_eq!(
+        (&fought[0]["guard"], &fought[0]["won"]),
+        (&json!(guard), &json!(true))
+    );
+    assert!(won.world().assaults().iter().any(|receipt| {
+        receipt.input.attacker == PersonId(guard)
+            && receipt.input.victim == PersonId(by)
+            && matches!(receipt.input.harm, AssaultHarm::Injure { severity: 20, .. })
+    }));
+    // Free from then on, unless taken again in a later breakout.
+    let fought_at = fought[0]["tick"].as_u64().unwrap();
+    assert!(
+        won.captives()
+            .get(&PersonId(guard))
+            .is_none_or(|captive| captive.since.get() > fought_at)
+    );
+    let lost = run(&f, conduct(fighting(0), no_pursuit, None), 40);
+    let (by, guard, _) = seized(&lost);
+    let fought: Vec<_> = acts(&lost, "hostage_fought")
+        .into_iter()
+        .filter(|entry| entry["guard"] == guard)
+        .collect();
+    assert_eq!(fought.len(), 1, "{fought:?}");
+    assert_eq!(fought[0]["won"], false);
+    assert!(lost.world().assaults().iter().any(|receipt| {
+        receipt.input.attacker == PersonId(by)
+            && receipt.input.victim == PersonId(guard)
+            && matches!(receipt.input.harm, AssaultHarm::Injure { .. })
+    }));
+    assert!(lost.captives().contains_key(&PersonId(guard)));
+
+    // Freed, the guard resents the captor, who is treated harder when held
+    // again: a term 8 ticks longer.
+    let bitter = HostageOwn {
+        resents: 50,
+        harder: Some(Harder {
+            at: 40,
+            added_ticks: 8,
+            solitary_ticks: 0,
+        }),
+        ..HostageOwn::default()
+    };
+    let back = run(&f, conduct(bitter, NO_ESCAPE, None), 80);
+    let (by, guard, _) = seized(&back);
+    assert!(back.world().regard(PersonId(guard), PersonId(by)).hostility >= 50);
+    let harder = acts(&back, "treated_harder");
+    // Each captor of a guard, and nobody else, by that guard.
+    assert!(debtors(&harder).contains(&by), "{harder:?}");
+    let captors = acts(&back, "guard_seized");
+    for entry in &harder {
+        assert!(
+            captors
+                .iter()
+                .any(|taken| taken["by"] == entry["debtor"] && taken["guard"] == entry["guard"]),
+            "{entry}"
+        );
+    }
+    assert_eq!(harder[0]["guard"], guard);
+    let mild = HostageOwn {
+        resents: 30,
+        ..bitter
+    };
+    let even = run(&f, conduct(mild, NO_ESCAPE, None), 80);
+    assert!(acts(&even, "treated_harder").is_empty());
+    let story = |runtime: &Runtime| -> Vec<String> {
+        listed(runtime, "prosecuted")
+            .iter()
+            .filter(|e| e["debtor"] == by)
+            .map(|e| format!("{}:{}@{}", e["case"], e["act"], e["tick"]))
+            .collect()
+    };
+    assert!(
+        // The court acts every 4 ticks, so 8 more show as 8.
+        stays(&back)[&by] >= stays(&even)[&by] + 8,
+        "{:?}\n{:?}",
+        story(&back),
+        story(&even)
+    );
+
+    // Freed after being held long enough, the guard leaves the police.
+    let leaving = HostageOwn {
+        leaves: Some(Leaves {
+            who: EVERYBODY,
+            held_at_least: 4,
+        }),
+        ..HostageOwn::default()
+    };
+    let gone = run(&f, conduct(leaving, NO_ESCAPE, None), 80);
+    let (_, guard, _) = seized(&gone);
+    let left = acts(&gone, "guard_left");
+    assert_eq!(left[0]["guard"], guard);
+    assert!(!member(&gone, guard));
+    assert!(
+        gone.world()
+            .departure_receipts()
+            .iter()
+            .any(|receipt| receipt.input.subject == PersonId(guard))
+    );
+
+    // Turned: a captor of an organization sends the guard back belonging
+    // to it in secret. As an insider they see to it that searches find
+    // nothing on its members.
+    // Twelve people: the last two who belong nowhere become guards, so
+    // that somebody works beside the one turned; the others who belong
+    // nowhere join the market's organization, the ring.
+    let f = fixture_of(12);
+    let free: Vec<u64> = f
+        .scenario
+        .world
+        .people()
+        .values()
+        .filter(|person| person.relations.membership.is_none())
+        .map(|person| person.id.0)
+        .collect();
+    let (ringed, recruits) = free.split_at(free.len() - 2);
+    let ring = OrganizationId(2);
+    let f = joining(&enlisting(&f, ringed, ring.0, 1), recruits, court.0);
+    let turning = HostageOwn {
+        turned: Some(Turned {
+            who: EVERYBODY,
+            after_ticks: 4,
+            loyalty: 80,
+            main_cut: 50,
+        }),
+        ..HostageOwn::default()
+    };
+    let searched = |insiders: Option<Insiders>| Inside {
+        contraband: Some(Contraband {
+            who: EVERYBODY,
+            after_ticks: 4,
+            chance_bonus: 0,
+            search_every: 4,
+            find_chance: 100,
+            added_ticks: 0,
+        }),
+        insiders,
+        ..Inside::default()
+    };
+    let helping = Some(Insiders {
+        blind: true,
+        chance_bonus: 0,
+    });
+    let allied = |inside: Inside, allegiance: Option<Allegiance>, ticks: u32| {
+        let mut profile = prosecuting(&f, 24);
+        profile.conduct = Some(conduct(turning, NO_ESCAPE, Some(inside)));
+        let mut lender = lender(&f, 1_000_000, 0);
+        lender.loan = q(12_000);
+        lender.recovery = Some(profile.id.clone());
+        let runtime =
+            run_table(&f, vec![lender], vec![profile], (vec![], allegiance), ticks).unwrap();
+        let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+        assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+        runtime
+    };
+    let turned = |runtime: &Runtime| {
+        let rows = acts(runtime, "hostage_turned");
+        assert!(!rows.is_empty(), "no guard was turned");
+        (
+            rows[0]["guard"].as_u64().unwrap(),
+            rows[0]["tick"].as_u64().unwrap(),
+        )
+    };
+    let allegiance = |runtime: &Runtime, act: &str| -> Vec<serde_json::Value> {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_allegiance")
+            .flat_map(|event| event.inputs["acts"].as_array().cloned().unwrap_or_default())
+            .filter(|entry| entry["act"] == act)
+            .collect()
+    };
+    // Searches find tools while no guard is an insider, and nothing on
+    // the ring's people while one is on duty.
+    let finds = |runtime: &Runtime| -> Vec<(u64, u64)> {
+        acts(runtime, "contraband_found")
+            .iter()
+            .map(|entry| {
+                (
+                    entry["tick"].as_u64().unwrap(),
+                    entry["debtor"].as_u64().unwrap(),
+                )
+            })
+            .collect()
+    };
+    let open = allied(searched(None), None, 100);
+    let (_, at) = turned(&open);
+    assert!(
+        finds(&open).iter().any(|(tick, _)| *tick > at),
+        "nothing was found after a guard came back: {:?}",
+        finds(&open)
+    );
+    let served = allied(searched(helping), None, 100);
+    let (guard, at) = turned(&served);
+    let secret = served
+        .world()
+        .affiliation(PersonId(guard), ring)
+        .expect("the guard belongs to the ring besides");
+    assert!(secret.secret && secret.loyalty == 80 && secret.known_to.is_empty());
+    assert_eq!(served.world().loyalty(PersonId(guard), None), 50);
+    assert!(member(&served, guard));
+    assert!(
+        finds(&served).len() < finds(&open).len(),
+        "{:?} against {:?}",
+        finds(&served),
+        finds(&open)
+    );
+    assert!(
+        acts(&served, "contraband")
+            .iter()
+            .any(|entry| entry["tick"].as_u64().unwrap() > at)
+    );
+    // Nobody looks closer where the table has nothing on it.
+    assert!(
+        served
+            .events()
+            .iter()
+            .all(|event| event.kind != "regime_allegiance")
+    );
+
+    // What shows of it makes the guards beside them look closer: found
+    // out, told, expelled, tried, and with nowhere else to go the ring is
+    // now where they belong.
+    let pair = (court.min(ring), court.max(ring));
+    let strict = Allegiance {
+        forbidden: vec![pair],
+        suspicion: 60,
+        scrutiny_at: 50,
+        find_chance: 100,
+        report_ticks: 4,
+        silence: None,
+        expels: true,
+        tried: Some(6),
+        defect_margin: None,
+    };
+    let exposed = allied(searched(helping), Some(strict.clone()), 140);
+    turned(&exposed);
+    let found = allegiance(&exposed, "found_out");
+    assert!(
+        !found.is_empty(),
+        "nobody found an insider out: {:?}",
+        exposed.world().institutions().organizations[&court].members
+    );
+    let out = allegiance(&exposed, "expelled");
+    assert!(!out.is_empty(), "nobody was expelled");
+    let guard = out[0]["person"].as_u64().unwrap();
+    let at = |rows: &[serde_json::Value]| {
+        rows.iter()
+            .find(|entry| entry["person"] == guard)
+            .map(|entry| entry["tick"].as_u64().unwrap())
+            .expect("an act about the expelled guard")
+    };
+    let told = allegiance(&exposed, "reported");
+    assert!(at(&told) >= at(&found) + 4);
+    assert!(at(&out) >= at(&told));
+    assert!(!member(&exposed, guard));
+    assert!(at(&allegiance(&exposed, "defected")) >= at(&out));
+    assert_eq!(
+        exposed.world().people()[&PersonId(guard)]
+            .relations
+            .membership,
+        Some(ring)
+    );
+    assert!(
+        exposed
+            .world()
+            .justice()
+            .cases
+            .values()
+            .any(|case| case.id.starts_with("treason:") && case.subject == PersonId(guard))
+    );
+
+    // Whoever is found out may kill the one who knows before they tell:
+    // the secret is kept.
+    let deadly = Allegiance {
+        silence: Some(Silence {
+            who: EVERYBODY,
+            chance: 100,
+        }),
+        report_ticks: 8,
+        ..strict.clone()
+    };
+    let kept = allied(searched(helping), Some(deadly), 140);
+    turned(&kept);
+    let silenced = allegiance(&kept, "silenced");
+    assert!(!silenced.is_empty(), "nobody was silenced");
+    let guard = silenced[0]["person"].as_u64().unwrap();
+    let victim = PersonId(silenced[0]["victim"].as_u64().unwrap());
+    assert!(matches!(
+        kept.world().people()[&victim].life,
+        fde_core::people::LifeState::Dead { .. }
+    ));
+    assert!(kept.world().assaults().iter().any(|receipt| {
+        receipt.input.attacker == PersonId(guard)
+            && receipt.input.victim == victim
+            && receipt.input.harm == AssaultHarm::Kill
+    }));
+    // The one who knew never told.
+    assert!(
+        allegiance(&kept, "reported")
+            .iter()
+            .all(|entry| entry["by"] != victim.0)
+    );
+
+    // More loyal to the ring by the declared margin, the guard goes over
+    // on their own.
+    let free = Allegiance {
+        forbidden: vec![],
+        suspicion: 0,
+        find_chance: 0,
+        expels: false,
+        tried: None,
+        defect_margin: Some(20),
+        ..strict
+    };
+    let over = allied(searched(None), Some(free), 100);
+    let (guard, _) = turned(&over);
+    assert_eq!(allegiance(&over, "defected")[0]["person"], guard);
+    assert!(!member(&over, guard));
+    assert_eq!(
+        over.world().people()[&PersonId(guard)].relations.membership,
+        Some(ring)
+    );
+    assert_eq!(over.world().loyalty(PersonId(guard), None), 80);
+
+    // Bounded.
+    let f = fixture();
+    refused(
+        &f,
+        conduct(
+            HostageOwn {
+                resents: 101,
+                ..HostageOwn::default()
+            },
+            NO_ESCAPE,
+            None,
+        ),
+    );
+    refused(&f, conduct(fighting(101), NO_ESCAPE, None));
 }

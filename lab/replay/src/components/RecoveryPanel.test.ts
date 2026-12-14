@@ -110,6 +110,8 @@ describe('RecoveryPanel', () => {
         row('hostage_freed', { guard: 3, why: 'ransomed' }), row('hostage_freed', { guard: 4, why: 'let_go' }),
         row('hostage_freed', { guard: 5, why: 'recaptured' }), row('hostage_freed', { guard: 6, why: 'captor_dead' }),
         row('hostage_harmed', { guard: 3 }), row('hostage_killed', { guard: 3 }), row('ransom_asked', { guard: 3 }),
+        row('hostage_escaped', { guard: 7 }), row('hostage_fought', { guard: 7, why: 'won' }), row('hostage_fought', { guard: 8, why: 'lost' }),
+        row('treated_harder', { guard: 7 }), row('guard_left', { guard: 7 }), row('hostage_turned', { guard: 8 }),
       ] } }],
     })
     for (const text of [
@@ -120,6 +122,9 @@ describe('RecoveryPanel', () => {
       'Fought Person 9', 'Took guard Person 3 hostage breaking out', 'Let guard Person 3 go for a ransom',
       'Let guard Person 4 go', 'Guard Person 5 freed on their capture', 'Guard Person 6 freed: the captor is dead',
       'Hurt the hostage, guard Person 3', 'Killed the hostage, guard Person 3', 'A ransom was asked for guard Person 3',
+      'Guard Person 7 got away from them', 'Guard Person 7 fought them and won', 'Guard Person 8 fought them and lost',
+      'Treated harder by guard Person 7', 'Guard Person 7 left the service afterwards',
+      'Sent guard Person 8 back to serve their organization in secret',
     ]) expect(html).toContain(text)
   })
   it('reports rows it could not read', async () => {

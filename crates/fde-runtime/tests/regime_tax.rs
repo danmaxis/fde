@@ -86,6 +86,7 @@ fn regime(employers: Vec<Employer>) -> RegimeConfig {
         recovery: vec![],
         offences: None,
         disregard: Vec::new(),
+        allegiance: None,
     }
 }
 

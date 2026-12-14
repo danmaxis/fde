@@ -26,8 +26,8 @@ use fde_core::{
 use fde_types::{OrganizationId, PersonId, Quantity, ResourceId, Tick};
 
 use crate::prison::{
-    Captive, Captives, Grudges, GuardHostage, Hurt, Inside, Opening, ParoleRecord, ResistDraw,
-    Security, SecurityClass, Unrest,
+    Captive, Captives, Expulsion, Grudges, GuardHostage, Hurt, Inside, Opening, ParoleRecord,
+    ResistDraw, Security, SecurityClass, Unrest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -75,7 +75,13 @@ pub struct RegimeConfig {
     /// `faction`, at most 16.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disregard: Vec<Disregard>,
+    /// What follows from people belonging to several organizations.
+    /// Omitted while nothing does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allegiance: Option<allegiance::Allegiance>,
 }
+
+pub mod allegiance;
 
 /// One faction's declared disregard for the human condition: of the people
 /// in `of` (everybody when empty), each relation read from the faction's
@@ -971,6 +977,9 @@ pub struct CustodyRecord {
     /// The parole hearing was held.
     #[serde(default, skip_serializing_if = "is_false")]
     pub parole_heard: bool,
+    /// A guard with a grudge of their own treats them harder.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub harder: bool,
 }
 
 /// Per case id.
@@ -2397,6 +2406,10 @@ impl RegimeConfig {
                 .offences
                 .as_ref()
                 .is_none_or(|rule| rule.is_valid(world))
+            && self
+                .allegiance
+                .as_ref()
+                .is_none_or(|rule| rule.is_valid(world))
             && self.disregard.len() <= 16
             && self
                 .disregard
@@ -2834,6 +2847,9 @@ pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
     }
     if let Some(rule) = &config.offences {
         run_offences(c, tick, rule)?;
+    }
+    if let Some(rule) = &config.allegiance {
+        allegiance::run(c, tick, rule)?;
     }
     for profile in &config.recovery {
         for id in &profile.employers {
@@ -5933,6 +5949,44 @@ fn prosecute(
 
 const ASSAULT: &str = "assault_on_a_guard";
 const PAROLE: &str = "parole_broken";
+const TREASON: &str = "served_another_organization";
+
+/// A guard held hostage comes free: they resent the captor, and may leave
+/// the jailer's organization for good.
+fn hostage_free(
+    c: &mut Canonical,
+    tick: Tick,
+    guard: PersonId,
+    held: &Captive,
+    since: u64,
+    acts: &mut Vec<Value>,
+) -> Result<(), RuntimeError> {
+    let Some(own) = held.rule.own else {
+        return Ok(());
+    };
+    if !living(&c.world, guard) {
+        return Ok(());
+    }
+    if own.resents > 0 {
+        let _ = c
+            .world
+            .shift_regard(guard, held.by, 0, i16::from(own.resents));
+    }
+    if let Some(rule) = own.leaves
+        && since >= rule.held_at_least
+        && c.world
+            .people()
+            .get(&guard)
+            .is_some_and(|person| rule.who.holds(rule.who.value(person)))
+        && allegiance::quit(c, tick, guard, held.jailer)?
+    {
+        acts.push(json!({
+            "act": "guard_left", "tick": tick, "guard": guard, "by": held.by,
+            "debtor": held.by, "case": held.case,
+        }));
+    }
+    Ok(())
+}
 
 /// The custody case an attack recorded by this regime goes back to, and
 /// the guard: `regime:breakout:<case>:<guard>` or
@@ -6001,6 +6055,113 @@ fn aftermath(
             heal_ticks: held.hurt.heal_ticks,
         };
         let since = tick.get().saturating_sub(held.since.get());
+        // What the guard does by their own character.
+        let own = held.rule.own.unwrap_or_default();
+        let is = |c: &Canonical, who: &LeaderGate| {
+            c.world
+                .people()
+                .get(&guard)
+                .is_some_and(|person| who.holds(who.value(person)))
+        };
+        let captor_at_large = living(&c.world, held.by) && !detained(c, held.by);
+        if captor_at_large
+            && let Some(turn) = own.turned
+            && since >= turn.after_ticks
+            && is(c, &turn.who)
+            && let Some(organization) = c
+                .world
+                .people()
+                .get(&held.by)
+                .and_then(|person| person.relations.membership)
+            && organization != held.jailer
+            && c.world.affiliation(guard, organization).is_none()
+        {
+            let sent = c.world.affiliate(fde_core::world::AffiliateInput {
+                subject: guard,
+                organization,
+                secret: true,
+                loyalty: turn.loyalty,
+            });
+            match sent {
+                Ok(()) => {
+                    let _ = c
+                        .world
+                        .shift_loyalty(guard, None, -i16::from(turn.main_cut));
+                    let mut turned = row("hostage_turned", "turned");
+                    turned["organization"] = json!(organization);
+                    acts.push(turned);
+                    c.captives.remove(&guard);
+                    continue;
+                }
+                Err(error) if is_fatal_scheduled(&error) => {
+                    return Err(RuntimeError::World(error));
+                }
+                Err(_) => {}
+            }
+        }
+        if captor_at_large
+            && since > 0
+            && let Some(rule) = own.escape
+            && is(c, &rule.who)
+        {
+            let periods = since
+                / c.config
+                    .regime
+                    .as_ref()
+                    .map_or(1, |r| r.period_ticks)
+                    .max(1);
+            let chance = u64::from(rule.chance)
+                .saturating_add(u64::from(rule.per_period).saturating_mul(periods))
+                .min(100);
+            if roll(c.seed, guard, tick, 10) < chance {
+                acts.push(row("hostage_escaped", "escaped"));
+                hostage_free(c, tick, guard, &held, since, acts)?;
+                c.captives.remove(&guard);
+                continue;
+            }
+        }
+        if captor_at_large
+            && since > 0
+            && !held.fought
+            && let Some(rule) = own.fight
+            && is(c, &rule.who)
+        {
+            let won = roll(c.seed, guard, tick, 11) < u64::from(rule.chance);
+            let (attacker, victim) = if won {
+                (guard, held.by)
+            } else {
+                (held.by, guard)
+            };
+            let fought = c.world.assault(AssaultInput {
+                input_id: format!("regime:hostage-fought:{}:{}", held.case, guard.0),
+                observed_at: tick,
+                source: SOURCE.into(),
+                proof: REGIME_RULE.into(),
+                attacker,
+                victim,
+                harm: AssaultHarm::Injure {
+                    severity: u16::from(rule.hurt.severity),
+                    heal_ticks: rule.hurt.heal_ticks,
+                },
+            });
+            match fought {
+                Ok(_) => {
+                    let mut entry = row("hostage_fought", if won { "won" } else { "lost" });
+                    entry["won"] = json!(won);
+                    acts.push(entry);
+                    if won {
+                        hostage_free(c, tick, guard, &held, since, acts)?;
+                        c.captives.remove(&guard);
+                        continue;
+                    }
+                    held.fought = true;
+                }
+                Err(error) if is_fatal_scheduled(&error) => {
+                    return Err(RuntimeError::World(error));
+                }
+                Err(_) => {}
+            }
+        }
         // How it ends, if it ends now.
         let why = if !living(&c.world, held.by) {
             Some("captor_dead")
@@ -6033,6 +6194,7 @@ fn aftermath(
                 }
                 None => acts.push(row("hostage_freed", why)),
             }
+            hostage_free(c, tick, guard, &held, since, acts)?;
             c.captives.remove(&guard);
             continue;
         }
@@ -6080,6 +6242,7 @@ fn aftermath(
                         let mut paid = row("hostage_freed", "ransomed");
                         paid["amount"] = json!(ransom.amount);
                         acts.push(paid);
+                        hostage_free(c, tick, guard, &held, since, acts)?;
                         c.captives.remove(&guard);
                         continue;
                     }
@@ -6103,6 +6266,46 @@ fn aftermath(
             }
         }
         c.captives.insert(guard, held);
+    }
+
+    // Somebody expelled for belonging to another organization is tried.
+    let expelled: Vec<(PersonId, Expulsion)> = c
+        .expelled
+        .iter()
+        .filter(|(_, expulsion)| {
+            expulsion.court == profile.issuer && expulsion.jurisdiction == profile.jurisdiction
+        })
+        .map(|(person, expulsion)| (*person, expulsion.clone()))
+        .collect();
+    for (person, expulsion) in expelled {
+        if acts.len() >= MAX_REGIME_LOANS {
+            break;
+        }
+        let case_id = format!("treason:{}:{}", person.0, expulsion.tick.get());
+        let stage = c.world.justice().cases.get(&case_id).map(|case| case.stage);
+        if matches!(stage, Some(CaseStage::Finalized | CaseStage::Lapsed))
+            || !living(&c.world, person)
+        {
+            c.expelled.remove(&person);
+            continue;
+        }
+        let who = (ObligationId(0), person, tick);
+        let executor = appoint(&c.world, profile, OrderKind::Custody, who, refused);
+        let charge = Charge {
+            evidence: format!("expelled:{}:{}", expulsion.from.0, person.0),
+            case_id,
+            person,
+            court: profile.issuer,
+            executor,
+            jurisdiction: &profile.jurisdiction,
+            term: expulsion.term,
+            allegation: TREASON,
+            origin: "organization_record",
+            entry: json!({"debtor": person}),
+            known: can_tell(&c.world, AccountOwner::Organization(profile.issuer)),
+            conduct: profile.conduct,
+        };
+        pursue(c, tick, &charge, &|_| Ok(true), acts, blocked)?;
     }
 
     // Parole: it ends when the term would have, and a new case against
@@ -6759,6 +6962,22 @@ fn pursue(
             .unwrap_or_default();
         let membership = convict.and_then(|person| person.relations.membership);
         let gets_tool = inside.contraband.is_some_and(|rule| within(&rule.who));
+        // What a guard who was a hostage of theirs does to them.
+        let harder = conduct
+            .and_then(|conduct| conduct.reckoning)
+            .and_then(|rule| rule.violence)
+            .and_then(|rule| rule.hostage)
+            .and_then(|rule| rule.own)
+            .and_then(|own| own.harder);
+        // A guard who serves their organization from inside.
+        let friend =
+            inside
+                .insiders
+                .zip(*executor)
+                .zip(membership)
+                .and_then(|((rule, jailer), own)| {
+                    allegiance::insider(c, jailer, own).map(|guard| (rule, guard))
+                });
         let refuses_work = inside
             .work
             .and_then(|rule| rule.refuses)
@@ -6767,32 +6986,35 @@ fn pursue(
             .and_then(|conduct| conduct.reckoning)
             .zip(*executor)
             .map(|(rule, jailer)| (rule, crowd(c, jailer, inside.security, tick)));
-        // A tool and fellow members held with them make it likelier.
-        let bonus = u64::from(
-            inside
-                .contraband
-                .filter(|_| record.tool)
-                .map_or(0, |rule| rule.chance_bonus),
-        )
-        .saturating_add(inside.gangs.zip(*executor).zip(membership).map_or(
-            0,
-            |((rule, jailer), own)| {
-                let fellows = crowd_held(&c.world, jailer)
-                    .into_iter()
-                    .filter(|other| {
-                        *other != person
-                            && !in_solitary(c, *other, tick)
-                            && c.world
-                                .people()
-                                .get(other)
-                                .is_some_and(|other| other.relations.membership == Some(own))
-                    })
-                    .count() as u64;
-                fellows
-                    .saturating_mul(u64::from(rule.chance_per_member))
-                    .min(u64::from(rule.max_bonus))
-            },
-        ));
+        // A tool, fellow members held with them and a guard of theirs
+        // make it likelier.
+        let bonus = u64::from(friend.map_or(0, |(rule, _)| rule.chance_bonus)).saturating_add(
+            u64::from(
+                inside
+                    .contraband
+                    .filter(|_| record.tool)
+                    .map_or(0, |rule| rule.chance_bonus),
+            )
+            .saturating_add(inside.gangs.zip(*executor).zip(membership).map_or(
+                0,
+                |((rule, jailer), own)| {
+                    let fellows = crowd_held(&c.world, jailer)
+                        .into_iter()
+                        .filter(|other| {
+                            *other != person
+                                && !in_solitary(c, *other, tick)
+                                && c.world
+                                    .people()
+                                    .get(other)
+                                    .is_some_and(|other| other.relations.membership == Some(own))
+                        })
+                        .count() as u64;
+                    fellows
+                        .saturating_mul(u64::from(rule.chance_per_member))
+                        .min(u64::from(rule.max_bonus))
+                },
+            )),
+        );
         let grudges = conduct.and_then(|conduct| conduct.grudges);
         // Whether they take a guard along in a breakout.
         let takes = reckoning
@@ -6877,7 +7099,12 @@ fn pursue(
             }))
             .saturating_add(inside.gangs.map_or(0, |rule| {
                 rule.added_ticks.saturating_mul(u64::from(record.fights))
-            }));
+            }))
+            .saturating_add(
+                harder
+                    .filter(|_| record.harder)
+                    .map_or(0, |rule| rule.added_ticks),
+            );
         let off = conduct
             .and_then(|conduct| conduct.good)
             .filter(|rule| {
@@ -7080,6 +7307,30 @@ fn pursue(
                     let mut changed = false;
                     let mut punished = 0u32;
                     let mut lock = false;
+                    if !record.harder
+                        && let Some((rule, jailer)) = harder.zip(jailer)
+                        && let Some(guard) =
+                            guards(&c.world, &c.captives, jailer)
+                                .into_iter()
+                                .find(|guard| {
+                                    c.world.regard(*guard, person).hostility >= i16::from(rule.at)
+                                })
+                    {
+                        record.harder = true;
+                        changed = true;
+                        let mut row = entry.clone();
+                        row["case"] = json!(case_id);
+                        row["tick"] = json!(tick);
+                        row["act"] = json!("treated_harder");
+                        row["guard"] = json!(guard);
+                        harmed.push(row);
+                        if rule.solitary_ticks > 0 {
+                            record.solitary_until =
+                                Some(Tick::new(tick.get().saturating_add(rule.solitary_ticks)));
+                            record.solitary += 1;
+                            note("solitary");
+                        }
+                    }
                     // Nobody digs in the period they got the tool.
                     let had_tool = record.tool;
                     let locks = |pick: fn(&crate::prison::Solitary) -> bool| {
@@ -7097,7 +7348,17 @@ fn pursue(
                             changed = true;
                             note("contraband");
                         }
-                        if tick.get().is_multiple_of(rule.search_every) {
+                        let blind = friend
+                            .filter(|(rule, _)| rule.blind)
+                            .map(|(_, guard)| guard);
+                        if let Some(guard) = blind {
+                            // The search is theirs to make, and finds nothing.
+                            if tick.get().is_multiple_of(rule.search_every)
+                                && (record.tool || record.dug > 0)
+                            {
+                                allegiance::suspect(c, guard);
+                            }
+                        } else if tick.get().is_multiple_of(rule.search_every) {
                             if record.tool
                                 && roll(c.seed, person, tick, 2) < u64::from(rule.find_chance)
                             {
@@ -7278,6 +7539,7 @@ fn pursue(
                                                     grudge_at,
                                                     asked: false,
                                                     harmed: false,
+                                                    fought: false,
                                                 },
                                             );
                                         }

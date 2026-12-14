@@ -109,6 +109,117 @@ pub struct GuardHostage {
     pub free_after: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ransom: Option<Ransom>,
+    /// What the guard does by their own character.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own: Option<HostageOwn>,
+}
+
+/// What a guard held hostage does by their own character.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostageOwn {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub escape: Option<OwnEscape>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fight: Option<OwnFight>,
+    /// The hostility a guard who comes free holds toward the captor.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub resents: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harder: Option<Harder>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaves: Option<Leaves>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turned: Option<Turned>,
+}
+
+fn is_zero_u8(value: &u8) -> bool {
+    *value == 0
+}
+
+/// A guard within `who` gets away by a draw each period: `chance` in a
+/// hundred, `per_period` more for each period held.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnEscape {
+    pub who: LeaderGate,
+    pub chance: u8,
+    #[serde(default)]
+    pub per_period: u8,
+}
+
+/// A guard within `who` fights the captor once: at `chance` in a hundred
+/// the captor is hurt and the guard free, otherwise the guard is hurt.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnFight {
+    pub who: LeaderGate,
+    pub chance: u8,
+    pub hurt: Hurt,
+}
+
+/// Somebody held again while a guard whose hostility toward them is `at`
+/// or more serves the jailer is held `added_ticks` longer and, where
+/// `solitary_ticks` is not zero, put in solitary for so long. Once a case.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Harder {
+    pub at: u8,
+    #[serde(default)]
+    pub added_ticks: u64,
+    #[serde(default)]
+    pub solitary_ticks: u64,
+}
+
+/// A guard within `who` held `held_at_least` ticks leaves the jailer's
+/// organization once free.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Leaves {
+    pub who: LeaderGate,
+    pub held_at_least: u64,
+}
+
+/// A guard within `who` held `after_ticks` by a captor who belongs to an
+/// organization is sent back belonging to it in secret, with `loyalty` for
+/// it and `main_cut` less for their own. What such a guard then does is
+/// the table's rule for insiders; how they are found out is the regime's
+/// rule for people of several organizations.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Turned {
+    pub who: LeaderGate,
+    pub after_ticks: u64,
+    pub loyalty: u8,
+    #[serde(default)]
+    pub main_cut: u8,
+}
+
+impl HostageOwn {
+    pub(crate) fn is_valid(&self) -> bool {
+        let ticks = |ticks: u64| ticks <= MAX_TICKS;
+        self.escape
+            .is_none_or(|rule| rule.who.is_valid() && rule.chance <= 100 && rule.per_period <= 100)
+            && self.fight.is_none_or(|rule| {
+                rule.who.is_valid() && rule.chance <= 100 && rule.hurt.is_valid()
+            })
+            && self.resents <= 100
+            && self.harder.is_none_or(|rule| {
+                (1..=100).contains(&rule.at)
+                    && ticks(rule.added_ticks)
+                    && ticks(rule.solitary_ticks)
+                    && (rule.added_ticks > 0 || rule.solitary_ticks > 0)
+            })
+            && self
+                .leaves
+                .is_none_or(|rule| rule.who.is_valid() && ticks(rule.held_at_least))
+            && self.turned.is_none_or(|rule| {
+                rule.who.is_valid()
+                    && (1..=MAX_TICKS).contains(&rule.after_ticks)
+                    && (1..=100).contains(&rule.loyalty)
+                    && rule.main_cut <= 100
+            })
+    }
 }
 
 /// The captor's organization, where they have one, asks `amount` of
@@ -132,6 +243,7 @@ impl GuardHostage {
             && self.ransom.is_none_or(|ransom| {
                 ransom.amount > Quantity::ZERO && (1..=MAX_TICKS).contains(&ransom.within_ticks)
             })
+            && self.own.is_none_or(|own| own.is_valid())
     }
 }
 
@@ -167,6 +279,8 @@ pub struct Inside {
     pub parole: Option<Parole>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gangs: Option<Gangs>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub insiders: Option<Insiders>,
 }
 
 /// Somebody within `who` held `after_ticks` has got hold of a tool. With
@@ -419,6 +533,38 @@ pub struct Captive {
     /// The ransom went unpaid and the guard was harmed for it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub harmed: bool,
+    /// The guard fought the captor and lost.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fought: bool,
+}
+
+/// Somebody expelled for belonging to another organization, with a trial
+/// to come.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Expulsion {
+    pub from: OrganizationId,
+    pub tick: Tick,
+    pub court: OrganizationId,
+    pub jurisdiction: String,
+    pub term: u64,
+}
+
+/// Per person expelled.
+pub type Expulsions = BTreeMap<PersonId, Expulsion>;
+
+/// A guard who belongs to a prisoner's organization besides and is more
+/// loyal to it than to their own helps its members: they are
+/// `chance_bonus` likelier to get away and, where `blind`, searches find
+/// nothing of theirs. Each time it shows, fellow guards trust the insider
+/// less, by the regime's rule for people of several organizations.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Insiders {
+    #[serde(default)]
+    pub blind: bool,
+    #[serde(default)]
+    pub chance_bonus: u8,
 }
 
 /// Per guard held.
