@@ -71,7 +71,7 @@ pub use prison::{
     GuardHostage, Harder, HostageOwn, Hurt, Inside, Insiders, Jail, Jails, Leaves, Opening,
     OwnEscape, OwnFight, Parole, ParoleRecord, Paroles, Places, PrisonWork, Ransom, Recruit,
     Repair, Reported, ResistDraw, RiotDamage, Routine, Second, Security, SecurityClass, Smuggling,
-    Solitary, Tunnel, Turned, Unrest, Workshop,
+    Solitary, Tunnel, Turned, Unrest, Weapon, Workshop,
 };
 pub use regime::allegiance::{
     Allegiance, Allowed, Answer, Beating, Cooling, Divided, Feud, Feuds, Heat, Kinds, Mark, Marked,

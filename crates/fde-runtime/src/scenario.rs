@@ -2834,6 +2834,7 @@ fn daily_life_lending(
                             resource: ResourceId(1),
                             amount: quantity(1_000)?,
                         }),
+                        weapon: None,
                     }),
                 }),
                 solitary: Some(crate::Solitary {

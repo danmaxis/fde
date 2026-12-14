@@ -9445,6 +9445,7 @@ fn contraband_is_goods_smuggled_in_taken_when_found_or_kept_by_a_bribe() {
                         amount: q(1_000),
                     }),
                     bribe,
+                    weapon: None,
                 }),
             }),
             tunnel: Some(Tunnel {
@@ -9827,6 +9828,7 @@ fn somebody_of_the_household_brings_contraband() {
                         amount: q(1_000),
                     }),
                     bribe: None,
+                    weapon: None,
                 }),
             }),
             ..Inside::default()
@@ -11195,4 +11197,259 @@ fn an_organization_without_terms_answers_by_its_kind_and_its_leader() {
         crime(vec![answer(EVERYBODY, Operative::Silence { chance: 101 })]),
         Allowed::default(),
     ));
+}
+
+/// A weapon is contraband too: whoever holds one hurts more in a fight and
+/// may kill, gets out more easily, serves longer once it is found, loses it
+/// to whoever beats them and hands it on before they leave.
+#[test]
+fn a_smuggled_weapon_hurts_more_helps_out_and_changes_hands() {
+    use fde_core::world::AssaultHarm;
+    use fde_runtime::Weapon;
+    use inside::*;
+    use store::*;
+    use yard::*;
+    let f = fixture();
+    let plain = run_for(&f, QUIET, 24, 60);
+    let held_people = debtors(&acts(&plain, "detained"));
+    let others: Vec<u64> = held_people.iter().copied().filter(|id| *id != 3).collect();
+    let (ally, rivals) = (others[0], &others[1..3]);
+    let (firm, ring) = (OrganizationId(1), OrganizationId(2));
+    let f = enlisting(
+        &enlisting(&f, &[ally], ring.0, firm.0),
+        rivals,
+        firm.0,
+        ring.0,
+    );
+    // The generator's Person 1, free, keeps one unit of fuel where the
+    // jail is: the one weapon there is to bring.
+    let jail = jail(&f);
+    let visitor = account_at(&f, 1, jail);
+    let f = stocked(&f, visitor, FUEL, 1_000);
+    let cell = |person: u64| account_at(&f, person, jail);
+    let weapon = Weapon {
+        good: Good {
+            resource: FUEL,
+            amount: q(1_000),
+        },
+        harm: 30,
+        kill_chance: 0,
+        escape_bonus: 0,
+        added_ticks: 10,
+    };
+    let hurt = Hurt {
+        severity: 10,
+        heal_ticks: 2,
+    };
+    let table = |weapon: Option<Weapon>, search_every: u64, fights: bool| Conduct {
+        inside: Some(Inside {
+            store: Some(jail),
+            contraband: Some(Contraband {
+                who: EVERYBODY,
+                after_ticks: 4,
+                chance_bonus: 0,
+                search_every,
+                find_chance: 100,
+                added_ticks: 0,
+                goods: Some(Smuggling {
+                    // Something else to smuggle, so the table stands
+                    // without the weapon too; nobody has it to bring.
+                    tool: Some(Good {
+                        resource: PARTS,
+                        amount: q(1_000),
+                    }),
+                    bribe: None,
+                    weapon,
+                }),
+            }),
+            gangs: fights.then_some(Gangs {
+                chance_per_member: 0,
+                max_bonus: 0,
+                fight_every: Some(4),
+                fight: Some(hurt),
+                added_ticks: 0,
+                joins: None,
+                forms: None,
+                second: None,
+            }),
+            ..Inside::default()
+        }),
+        ..QUIET
+    };
+    let brought = |runtime: &Runtime| -> Vec<serde_json::Value> {
+        acts(runtime, "contraband")
+            .into_iter()
+            .filter(|entry| entry["kind"] == "weapon")
+            .collect()
+    };
+    let fuel_inside = |runtime: &Runtime| -> Vec<(u64, i64)> {
+        held_people
+            .iter()
+            .map(|person| (*person, held(runtime, cell(*person), FUEL)))
+            .filter(|(_, amount)| *amount > 0)
+            .collect()
+    };
+    let severities = |runtime: &Runtime, attacker: u64| -> Vec<u16> {
+        runtime
+            .world()
+            .assaults()
+            .iter()
+            .filter(|receipt| receipt.input.attacker == PersonId(attacker))
+            .filter_map(|receipt| match receipt.input.harm {
+                AssaultHarm::Injure { severity, .. } => Some(severity),
+                _ => None,
+            })
+            .collect()
+    };
+
+    // No weapon declared: fights hurt as declared and no fuel moves.
+    let bare = run_for(&f, table(None, 1_000, true), 24, 60);
+    assert!(brought(&bare).is_empty());
+    assert!(!acts(&bare, "fight").is_empty());
+    assert!(
+        bare.world()
+            .assaults()
+            .iter()
+            .all(|receipt| matches!(receipt.input.harm, AssaultHarm::Injure { severity: 10, .. }))
+    );
+    assert_eq!(held(&bare, visitor, FUEL), 1_000);
+
+    // Nobody fights: one of the firm's is brought it by Person 1, keeps
+    // it, and hands it to the other of the firm's before leaving.
+    let quiet = run_for(&f, table(Some(weapon), 1_000, false), 24, 60);
+    let got = brought(&quiet);
+    assert_eq!(got.len(), 1, "{got:?}");
+    let armed = got[0]["debtor"].as_u64().unwrap();
+    assert!(rivals.contains(&armed));
+    assert_eq!(got[0]["from"], 1);
+    assert_eq!(held(&quiet, visitor, FUEL), 0);
+    let passed = acts(&quiet, "weapon_passed");
+    assert_eq!(passed.len(), 1, "{passed:?}");
+    let heir = passed[0]["to"].as_u64().unwrap();
+    assert_eq!(passed[0]["debtor"], armed);
+    assert!(rivals.contains(&heir) && heir != armed);
+    // One unit of fuel, in one cell at a time.
+    assert_eq!(fuel_inside(&quiet), vec![(heir, 1_000)]);
+
+    // With fights: whoever holds it hurts more, and whoever beats them
+    // takes it.
+    let fought = run_for(&f, table(Some(weapon), 1_000, true), 24, 60);
+    let armed = brought(&fought)[0]["debtor"].as_u64().unwrap();
+    let all: Vec<u16> = held_people
+        .iter()
+        .flat_map(|person| severities(&fought, *person))
+        .collect();
+    assert!(all.contains(&40), "{all:?}");
+    assert!(all.iter().all(|severity| [10, 40].contains(severity)));
+    let taken = acts(&fought, "weapon_taken");
+    assert!(!taken.is_empty(), "nobody took it");
+    assert_eq!(taken[0]["against"], armed);
+    assert_eq!(fuel_inside(&fought).len(), 1);
+    assert_eq!(
+        fuel_inside(&fought)
+            .iter()
+            .map(|(_, amount)| amount)
+            .sum::<i64>()
+            + held(&fought, jail, FUEL),
+        1_000
+    );
+
+    // It may kill.
+    let deadly = run_for(
+        &f,
+        table(
+            Some(Weapon {
+                kill_chance: 100,
+                ..weapon
+            }),
+            1_000,
+            true,
+        ),
+        24,
+        60,
+    );
+    let armed = brought(&deadly)[0]["debtor"].as_u64().unwrap();
+    assert!(deadly.world().assaults().iter().any(|receipt| {
+        receipt.input.attacker == PersonId(armed) && receipt.input.harm == AssaultHarm::Kill
+    }));
+    assert!(
+        acts(&deadly, "fight")
+            .iter()
+            .any(|entry| entry["killed"] == true)
+    );
+
+    // Found: it goes to the jail's account and the term is longer.
+    // (Twelve ticks more: the regime acts every four.)
+    let longer = Weapon {
+        added_ticks: 12,
+        ..weapon
+    };
+    let found = run_for(&f, table(Some(longer), 4, false), 24, 90);
+    let rows = acts(&found, "weapon_found");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let armed = rows[0]["debtor"].as_u64().unwrap();
+    assert_eq!(held(&found, jail, FUEL), 1_000);
+    assert!(fuel_inside(&found).is_empty());
+    let unsearched = run_for(&f, table(None, 4, false), 24, 90);
+    assert_eq!(stays(&found)[&armed], stays(&unsearched)[&armed] + 12);
+
+    // It helps out: where nobody's own attempt succeeds, theirs does.
+    // (The one attempt comes after the weapon has had time to arrive.)
+    let escaping = |weapon: Option<Weapon>| Conduct {
+        escape: Some(Escape {
+            who: EVERYBODY,
+            after_ticks: 12,
+            ..ONCE
+        }),
+        reckoning: Some(Reckoning {
+            base_chance: 0,
+            ..RECKON
+        }),
+        ..table(weapon, 1_000, false)
+    };
+    let stuck = run_for(&f, escaping(None), 24, 60);
+    assert!(acts(&stuck, "escaped").is_empty());
+    let out = run_for(
+        &f,
+        escaping(Some(Weapon {
+            escape_bonus: 100,
+            ..weapon
+        })),
+        24,
+        60,
+    );
+    let armed = brought(&out)[0]["debtor"].as_u64().unwrap();
+    // They are the first out; others may follow the way they left open.
+    let escaped = acts(&out, "escaped");
+    assert_eq!(escaped[0]["debtor"], armed, "{escaped:?}");
+    assert!(
+        acts(&out, "escape_failed")
+            .iter()
+            .all(|entry| entry["debtor"] != armed)
+    );
+
+    // Bounded.
+    for wrong in [
+        Weapon {
+            harm: 101,
+            ..weapon
+        },
+        Weapon {
+            kill_chance: 101,
+            ..weapon
+        },
+        Weapon {
+            escape_bonus: 101,
+            ..weapon
+        },
+        Weapon {
+            good: Good {
+                resource: FUEL,
+                amount: q(0),
+            },
+            ..weapon
+        },
+    ] {
+        refused(&f, table(Some(wrong), 4, true));
+    }
 }

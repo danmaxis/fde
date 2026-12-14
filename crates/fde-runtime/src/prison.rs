@@ -332,6 +332,28 @@ pub struct Smuggling {
     pub tool: Option<Good>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bribe: Option<Good>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weapon: Option<Weapon>,
+}
+
+/// A weapon brought in like the tool. Whoever holds it hurts `harm` more
+/// in a fight and kills `kill_chance` times in a hundred; their own
+/// attempt to get out is `escape_bonus` likelier; a search that finds it
+/// takes it to the jail's account and adds `added_ticks` to the term.
+/// Whoever beats its holder in a fight takes it, and its holder hands it
+/// to a fellow member who meets them before their term ends.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Weapon {
+    pub good: Good,
+    #[serde(default)]
+    pub harm: u8,
+    #[serde(default)]
+    pub kill_chance: u8,
+    #[serde(default)]
+    pub escape_bonus: u8,
+    #[serde(default)]
+    pub added_ticks: u64,
 }
 
 /// Solitary for `ticks` after the declared kinds of trouble. In solitary
@@ -671,9 +693,16 @@ impl Inside {
             .and_then(|rule| rule.goods)
             .is_none_or(|goods| {
                 self.store.is_some()
-                    && (goods.tool.is_some() || goods.bribe.is_some())
+                    && (goods.tool.is_some() || goods.bribe.is_some() || goods.weapon.is_some())
                     && good(goods.tool)
                     && good(goods.bribe)
+                    && goods.weapon.is_none_or(|weapon| {
+                        good(Some(weapon.good))
+                            && weapon.harm <= 100
+                            && weapon.kill_chance <= 100
+                            && weapon.escape_bonus <= 100
+                            && weapon.added_ticks <= MAX_TICKS
+                    })
             })
         {
             return false;
