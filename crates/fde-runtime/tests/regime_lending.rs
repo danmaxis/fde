@@ -10106,6 +10106,8 @@ fn an_exposed_agent_is_punished_and_their_other_organization_answers() {
             resource: CREDITS,
             amount: q(1_000),
             within_ticks: 8,
+            interest: None,
+            index: None,
         }),
         ..marking
     };
@@ -10120,6 +10122,65 @@ fn an_exposed_agent_is_punished_and_their_other_organization_answers() {
     assert!(said(&paid, "mark_killed").is_empty());
     assert_eq!(held(&paid, purse, CREDITS), 0);
     assert_eq!(said(&paid, "price_paid")[0]["to"], firm_account.0);
+    // The price is a debt on the ledger, owed to the firm on the terms it
+    // had when it was demanded, and no court has a case about it.
+    use fde_core::economy::AccountOwner;
+    use fde_core::world::{InterestRule, ObligationKind, ObligationStatus};
+    let debt_of = |runtime: &Runtime| {
+        runtime
+            .world()
+            .obligations()
+            .iter()
+            .find(|debt| debt.terms.cause.starts_with("price"))
+            .cloned()
+    };
+    let owed = debt_of(&broke).expect("the price is a debt");
+    assert_eq!(
+        (
+            owed.terms.kind,
+            owed.terms.debtor,
+            owed.terms.creditor,
+            owed.terms.principal,
+        ),
+        (ObligationKind::Other, purse, firm_account, q(1_000))
+    );
+    assert_eq!(owed.debtor_owner, AccountOwner::Person(PersonId(agent)));
+    assert_eq!(owed.creditor_owner, AccountOwner::Organization(firm));
+    assert_eq!(owed.principal_outstanding, q(1_000));
+    assert!(
+        broke
+            .world()
+            .justice()
+            .cases
+            .keys()
+            .all(|case| !case.contains(&format!("debt:{}", owed.id.0)))
+    );
+    assert_eq!(debt_of(&paid).unwrap().status, ObligationStatus::Settled);
+    // Its members take what there is until it is paid: with half of it,
+    // half is still owed, and the mark stands.
+    let half = run(
+        &stocked(&f, purse, CREDITS, 500),
+        table(Some(paying), vec![]),
+    );
+    assert_eq!(debt_of(&half).unwrap().principal_outstanding, q(500));
+    assert_eq!(held(&half, purse, CREDITS), 0);
+    assert_eq!(said(&half, "price_part")[0]["amount"], 500);
+    assert!(said(&half, "price_paid").is_empty());
+    assert!(dead(&half, agent));
+    // It bears the interest declared for it.
+    let interest = InterestRule {
+        rate_ppm: 100_000,
+        period_ticks: 4,
+    };
+    let dear = Punish {
+        price: Some(Price {
+            interest: Some(interest),
+            ..paying.price.unwrap()
+        }),
+        ..paying
+    };
+    let late = run(&f, table(Some(dear), vec![]));
+    assert_eq!(debt_of(&late).unwrap().terms.interest, Some(interest));
 
     // Where nobody is expelled, being found out costs trust instead.
     let kept = run(
@@ -10167,6 +10228,8 @@ fn an_exposed_agent_is_punished_and_their_other_organization_answers() {
                 resource: CREDITS,
                 amount: q(0),
                 within_ticks: 8,
+                interest: None,
+                index: None,
             }),
             ..Punish::default()
         }),

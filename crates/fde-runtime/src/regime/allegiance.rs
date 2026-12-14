@@ -259,6 +259,12 @@ pub struct Price {
     pub resource: ResourceId,
     pub amount: Quantity,
     pub within_ticks: u64,
+    /// Late interest on it, as on any debt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interest: Option<fde_core::world::InterestRule>,
+    /// The account whose published price level it follows, as a debt may.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<AccountId>,
 }
 
 /// Somebody an organization has a score with: a price still owed until
@@ -274,6 +280,10 @@ pub struct Mark {
     /// Marked for death.
     #[serde(default)]
     pub death: bool,
+    /// The debt the price is, on the ledger, with the terms it had when
+    /// demanded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claim: Option<ObligationId>,
 }
 
 /// Per person.
@@ -341,6 +351,12 @@ impl Allegiance {
                         .is_none_or(|rule| rule.chance <= 100 && rule.who.is_valid())
                     && punish.price.is_none_or(|rule| {
                         rule.amount > Quantity::ZERO
+                            && rule
+                                .index
+                                .is_none_or(|index| world.economy().accounts.contains_key(&index))
+                            && rule.interest.is_none_or(|rule| {
+                                (1..=1_000_000).contains(&rule.rate_ppm) && rule.period_ticks > 0
+                            })
                             && (1..=MAX_REGIME_DUE_TICKS).contains(&rule.within_ticks)
                             && world
                                 .economy()
@@ -610,6 +626,58 @@ fn strike(
     .is_some())
 }
 
+/// The price an organization demands of somebody is a debt on the ledger
+/// from then on: owed from what they keep where the organization keeps an
+/// account, to that account, on the terms declared now. Core has no claim
+/// made without the debtor outside a tax or an offence, so it is entered
+/// in their name. None where they keep nothing beside the organization.
+fn demand(
+    c: &mut Canonical,
+    tick: Tick,
+    price: Price,
+    (subject, by): (PersonId, OrganizationId),
+    due: Tick,
+) -> Result<Option<ObligationId>, RuntimeError> {
+    let to = c
+        .world
+        .economy()
+        .accounts
+        .values()
+        .find(|account| account.owner == AccountOwner::Organization(by))
+        .map(|account| account.id);
+    let from = to.and_then(|to| account_beside(&c.world, AccountOwner::Person(subject), to));
+    let Some((from, to)) = from.zip(to) else {
+        return Ok(None);
+    };
+    Ok(soft(c.world.apply_obligation(ObligationInput {
+        input_id: format!(
+            "regime:allegiance:price:{}:{}:{}",
+            subject.0,
+            by.0,
+            tick.get()
+        ),
+        observed_at: tick,
+        source: SOURCE.into(),
+        proof: REGIME_RULE.into(),
+        command: ObligationCommand::Create {
+            by: AccountOwner::Person(subject),
+            terms: fde_core::world::ObligationTerms {
+                kind: ObligationKind::Other,
+                debtor: from,
+                creditor: to,
+                resource: price.resource,
+                principal: price.amount,
+                due_at: due,
+                interest: price.interest,
+                index: price.index,
+                arrears: None,
+                cause: format!("price demanded by organization {}", by.0),
+            },
+        },
+    }))?
+    .map(|receipt| receipt.obligation))
+}
+
 /// The beating and the mark, once no price stands in the way. Who beat
 /// them, if anybody did.
 fn punish(
@@ -668,6 +736,7 @@ fn punish(
                 since: tick,
                 due: None,
                 death: true,
+                claim: None,
             },
         );
         acts.push(entry("marked", subject));
@@ -802,32 +871,53 @@ fn marks_turn(
             c.death_marks.remove(&subject);
             continue;
         }
-        if let Some((due, price)) = mark.due.zip(punishment.price) {
-            let to = c
-                .world
-                .economy()
-                .accounts
-                .values()
-                .find(|account| account.owner == AccountOwner::Organization(mark.by))
-                .map(|account| account.id);
-            let from =
-                to.and_then(|to| account_beside(&c.world, AccountOwner::Person(subject), to));
-            let paid = match from.zip(to) {
-                Some((from, to)) if holds(&c.world, from, price.resource) >= price.amount => soft(
-                    c.world
-                        .transfer_resource(from, to, price.resource, price.amount),
-                )?
-                .map(|_| to),
-                _ => None,
-            };
-            if let Some(to) = paid {
+        if let Some(due) = mark.due {
+            // Its members take what there is toward the price, until it
+            // is paid; no court has a hand in it.
+            let debt = mark.claim.and_then(|claim| {
+                c.world
+                    .obligations()
+                    .iter()
+                    .find(|debt| debt.id == claim)
+                    .cloned()
+            });
+            let mut settled = false;
+            if let Some(debt) = debt {
+                let has = holds(&c.world, debt.terms.debtor, debt.terms.resource);
+                if has > Quantity::ZERO
+                    && let Some(receipt) = soft(c.world.apply_obligation(ObligationInput {
+                        input_id: format!("regime:allegiance:price:{}:{}", debt.id.0, tick.get()),
+                        observed_at: tick,
+                        source: SOURCE.into(),
+                        proof: REGIME_RULE.into(),
+                        command: ObligationCommand::Pay {
+                            by: AccountOwner::Person(subject),
+                            obligation: debt.id,
+                            amount: has,
+                        },
+                    }))?
+                    && let ObligationOutcome::Paid {
+                        principal,
+                        interest,
+                    } = receipt.outcome
+                {
+                    settled = c.world.obligations().iter().any(|now| {
+                        now.id == debt.id
+                            && now.status == fde_core::world::ObligationStatus::Settled
+                    });
+                    let mut row = entry(if settled { "price_paid" } else { "price_part" });
+                    row["to"] = json!(debt.terms.creditor);
+                    row["amount"] = json!(add(principal, interest)?);
+                    row["obligation"] = json!(debt.id);
+                    acts.push(row);
+                }
+            }
+            if settled {
                 c.death_marks.remove(&subject);
-                let mut row = entry("price_paid");
-                row["to"] = json!(to);
-                row["amount"] = json!(price.amount);
-                acts.push(row);
             } else if tick >= due {
                 acts.push(entry("price_unpaid"));
+                // The debt stays on the ledger; the mark is no longer
+                // waiting for it.
                 punish(c, tick, punishment, (subject, mark.by), acts)?;
             }
             continue;
@@ -991,15 +1081,16 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
                 if let Some(punishment) = rule.punish {
                     match punishment.price {
                         Some(price) => {
+                            let due = Tick::new(tick.get().saturating_add(price.within_ticks));
+                            let claim = demand(c, tick, price, (subject, main), due)?;
                             c.death_marks.insert(
                                 subject,
                                 Mark {
                                     by: main,
                                     since: tick,
-                                    due: Some(Tick::new(
-                                        tick.get().saturating_add(price.within_ticks),
-                                    )),
+                                    due: Some(due),
                                     death: false,
+                                    claim,
                                 },
                             );
                         }
