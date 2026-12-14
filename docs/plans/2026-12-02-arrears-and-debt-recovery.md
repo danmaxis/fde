@@ -832,6 +832,42 @@ My reading, to be confirmed:
 - Changing sides resets what others think of them (asked as a gap; no option
   needed).
 
+### A13 — closing the gaps of A12 and of the jail (user answers, 2026-12-14, verbatim)
+
+Asked: "Lets close these gaps, ask me what you think I might have to choose".
+
+1. An organization without declared terms, when one of its people is exposed
+   or betrays it: **"Kind first, leader decides within"** (the kind sets
+   what is allowed — a crime organization may punish and silence; the
+   leader's character decides which of the allowed answers is used).
+2. The price a betrayed organization demands: **"A real debt, gang-collected
+   (Recommended)"** (an obligation on the ledger owed to the organization,
+   with interest and inflation like any debt, collected by the
+   organization's own members — pressure, beating, mark for death — never by
+   the court).
+3. After retaliation, and after a reported approach: **"Retaliation raises
+   hostility, Reported recruiter is punished, Reporting raises loyalty seen,
+   Hostility can cool down"**.
+4. A smuggled weapon: **"Worse harm in fights, Helps break out, Found means a
+   harder term, Can be taken or passed on"**.
+5. The servitude world and the allegiance rules: **"Declare and tune to show
+   (Recommended)"** (declares all of them, tuned so one 240-tick run shows
+   each at least once, with a test; the second recorded file regenerated).
+6. Allegiance events in recorded files and the viewer: **"Save and show,
+   with a who-knows-what view"** (the exporter keeps allegiance events; an
+   allegiance list with wording per act; a per-observer view: pick a person
+   and see what they believe about others' memberships and loyalty at that
+   frame).
+7. A11 in this round: **"Yes, all of it, after the gaps (Recommended)"**.
+8. Leftovers: **"Rioters keep what they take, Tunnel in the recorded run,
+   More than one seed,  Ask for a general project review from Codex with
+   Astra 6.2. Tell the plan so he doesnt mistake planned steps with
+   reviewed-needed ones."**
+
+Order of building: 3 and 2 (aftermath, the price as a debt), 1 (terms by
+kind), 4 (weapon), rioters keep what they take, 5 with the tunnel and more
+seeds, 6, then A11. None of A13 is built when this section is written.
+
 ### A10 — lost credit records (user idea, 2026-12-05)
 
 A creditor's records can be destroyed ("burn books or datacenter explosion"). After
