@@ -1619,7 +1619,15 @@ async fn a_court_losing_its_records_applies_over_http() {
     assert_eq!(state["razed"], json!([]));
     // And what each jail has been through, which guards are held hostage
     // and who is out on parole.
-    for kept in ["jails", "captives", "paroles", "expelled", "death_marks"] {
+    // And what organizations hold against each other that may cool.
+    for kept in [
+        "jails",
+        "captives",
+        "paroles",
+        "expelled",
+        "death_marks",
+        "feuds",
+    ] {
         assert_eq!(state[kept], json!({}), "{kept}");
     }
     client.post("command", "no-such-court", lose(9_999)).await;

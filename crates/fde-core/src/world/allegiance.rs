@@ -296,9 +296,12 @@ impl World {
     }
 
     /// The organization that controls `organization` from inside: the one
-    /// to which more than half of those who hold its offices belong besides
-    /// and are more loyal than to their own. None where nobody holds an
-    /// office or no such organization exists.
+    /// to which more than half of those who exercise its offices now
+    /// belong besides and are more loyal than to their own. An office is
+    /// exercised by its holders who are not suspended and by whoever
+    /// covers for one who is. Where several organizations qualify, the one
+    /// those people are more loyal to, all together; equally, none. None
+    /// where nobody exercises an office.
     pub fn controller_of(&self, organization: OrganizationId) -> Option<OrganizationId> {
         let holders: std::collections::BTreeSet<PersonId> = self
             .institutions
@@ -306,8 +309,8 @@ impl World {
             .get(&organization)?
             .offices
             .iter()
-            .flat_map(|office| office.titular.iter())
-            .filter(|row| row.end.is_none())
+            .flat_map(|office| office.titular.iter().chain(&office.acting))
+            .filter(|row| row.end.is_none() && !row.suspended)
             .map(|row| row.person)
             .filter(|person| {
                 self.people.get(person).is_some_and(|person| {
@@ -316,19 +319,30 @@ impl World {
                 })
             })
             .collect();
-        let mut served = std::collections::BTreeMap::<OrganizationId, usize>::new();
+        // By organization: how many of them serve it, and how loyal to it
+        // they are together.
+        let mut served = std::collections::BTreeMap::<OrganizationId, (usize, u32)>::new();
         for holder in &holders {
             let relations = &self.people[holder].relations;
             for row in &relations.affiliations {
                 if row.ended.is_none() && row.loyalty > relations.loyalty {
-                    *served.entry(row.organization).or_default() += 1;
+                    let entry = served.entry(row.organization).or_default();
+                    entry.0 += 1;
+                    entry.1 += u32::from(row.loyalty);
                 }
             }
         }
-        served
+        let mut within: Vec<(u32, OrganizationId)> = served
             .into_iter()
-            .find(|(_, count)| count * 2 > holders.len())
-            .map(|(inner, _)| inner)
+            .filter(|(_, (count, _))| count * 2 > holders.len())
+            .map(|(inner, (_, loyalty))| (loyalty, inner))
+            .collect();
+        within.sort_by(|a, b| b.cmp(a));
+        match within.as_slice() {
+            [(first, _), (second, _), ..] if first == second => None,
+            [(_, inner), ..] => Some(*inner),
+            [] => None,
+        }
     }
 
     /// Rows name known organizations other than the main one, at most one

@@ -342,14 +342,20 @@ async fn replay_document(recording: Recording) -> Value {
                 window.len()
             );
             // What the debts view reads: what the regime did to recover
-            // debts and try offences, and shipments lost.
+            // debts and try offences, what it told of people of several
+            // organizations, and shipments lost.
             events.extend(
                 window[window.len() - fresh..]
                     .iter()
                     .filter(|event| {
                         matches!(
                             event["kind"].as_str(),
-                            Some("regime_recovery" | "regime_offences" | "contract_shipment_lost")
+                            Some(
+                                "regime_recovery"
+                                    | "regime_offences"
+                                    | "regime_allegiance"
+                                    | "contract_shipment_lost"
+                            )
                         )
                     })
                     .cloned(),
@@ -560,10 +566,19 @@ fn acts_of(document: &Value) -> std::collections::BTreeMap<String, usize> {
     let mut seen = std::collections::BTreeMap::new();
     for frame in document["frames"].as_array().into_iter().flatten() {
         for event in frame["events"].as_array().into_iter().flatten() {
-            for list in ["prosecuted", "flight"] {
+            for list in ["prosecuted", "flight", "acts"] {
                 for row in event["inputs"][list].as_array().into_iter().flatten() {
                     if let Some(act) = row["act"].as_str() {
-                        *seen.entry(act.to_string()).or_default() += 1;
+                        // A smuggled thing by its kind, a second
+                        // membership apart from a first.
+                        let act = match act {
+                            "contraband" => {
+                                format!("contraband:{}", row["kind"].as_str().unwrap_or("tool"))
+                            }
+                            "joined_gang" if row["second"] == true => "joined_gang:second".into(),
+                            act => act.to_string(),
+                        };
+                        *seen.entry(act).or_default() += 1;
                     }
                 }
             }
@@ -599,9 +614,73 @@ async fn export_servitude_replay() {
     std::fs::write(&output, &encoded).expect("write the replay export");
 }
 
+/// One line per rule of the servitude world's jail and of its people of
+/// several organizations; any act of a line shows it. The same lines as
+/// the runtime's own test of the kind.
+const SERVITUDE_RULES: &[&[&str]] = &[
+    &["resisted", "got_away", "hurt_resisting"],
+    &["misconduct"],
+    &["escaped", "escape_failed"],
+    &["housed"],
+    &["contraband:tool"],
+    &["contraband_found", "tunnel_found", "bribed"],
+    &["tunnelled", "tunnel_found"],
+    &["solitary"],
+    &["worked"],
+    &["riot"],
+    &["riot_damage", "places_wrecked", "riot_hurt", "riot_killed"],
+    &["fight"],
+    &["joined_gang", "gang_formed"],
+    &["paroled", "parole_denied"],
+    &["joined_gang:second"],
+    &["recruited", "approach_reported"],
+    &["found_out", "reported"],
+    &["expelled", "distrusted"],
+    &["dropped", "retaliated", "silenced_by_own"],
+    &[
+        "beaten",
+        "marked",
+        "mark_killed",
+        "price_part",
+        "price_paid",
+        "price_unpaid",
+    ],
+    &["held_back"],
+    &["planted"],
+    &["cooled"],
+    &["contraband:weapon"],
+    &["weapon_found", "weapon_taken", "weapon_passed"],
+    &["riot_looted"],
+];
+
+fn not_shown(seen: &std::collections::BTreeMap<String, usize>) -> Vec<&'static [&'static str]> {
+    SERVITUDE_RULES
+        .iter()
+        .copied()
+        .filter(|acts| !acts.iter().any(|act| seen.contains_key(*act)))
+        .collect()
+}
+
+/// Not a check: prints what the server's run of each seed shows, for
+/// choosing the recorded run.
+/// `FDE_TUNE_SEEDS=1,2,3 cargo test --release ... -- --ignored tune_ --nocapture`
+#[tokio::test]
+#[ignore = "prints what each seed shows through the server; for tuning"]
+async fn tune_the_servitude_export() {
+    let seeds = std::env::var("FDE_TUNE_SEEDS").unwrap_or_else(|_| SERVITUDE.seed.to_string());
+    for seed in seeds.split(',').map(|seed| seed.parse::<u64>().unwrap()) {
+        let document = replay_document(Recording { seed, ..SERVITUDE }).await;
+        let seen = acts_of(&document);
+        let missing = not_shown(&seen);
+        println!("MISSING {seed}: {} {missing:?}", missing.len());
+        println!("SEED {seed}: {seen:?}");
+    }
+}
+
 /// The second recorded run is the servitude world's: the shipped file is
 /// what the server exports, it stays within the budget, and it shows each
-/// rule of the jail at least once, a tunnel excepted.
+/// rule of the jail and of its people of several organizations at least
+/// once.
 #[tokio::test]
 async fn shipped_servitude_replay_matches_the_server_export() {
     let document = replay_document(SERVITUDE).await;
@@ -614,28 +693,7 @@ async fn shipped_servitude_replay_matches_the_server_export() {
     assert_eq!(document["source"]["scenario"], SERVITUDE.scenario);
     assert_eq!(document["frames"].as_array().map(Vec::len), Some(3));
     let seen = acts_of(&document);
-    let rules: &[&[&str]] = &[
-        &["resisted", "got_away", "hurt_resisting"],
-        &["misconduct"],
-        &["escaped", "escape_failed"],
-        &["housed"],
-        &["contraband"],
-        &["contraband_found", "tunnel_found", "bribed"],
-        // No tunnel: the run through the server, with its map and travel,
-        // shows none by tick 240, though the runtime's own run of this
-        // seed does.
-        &["solitary"],
-        &["worked"],
-        &["riot"],
-        &["riot_damage", "places_wrecked", "riot_hurt", "riot_killed"],
-        &["fight"],
-        &["joined_gang", "gang_formed"],
-        &["paroled", "parole_denied"],
-    ];
-    let missing: Vec<_> = rules
-        .iter()
-        .filter(|acts| !acts.iter().any(|act| seen.contains_key(*act)))
-        .collect();
+    let missing = not_shown(&seen);
     assert!(missing.is_empty(), "not shown: {missing:?}\nseen: {seen:?}");
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../lab/replay/public")

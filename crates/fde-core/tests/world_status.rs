@@ -1007,3 +1007,74 @@ fn a_founder_s_membership_is_on_record_like_any_other() {
     raw["founding_journal"]["receipts"][0]["departures_before"] = serde_json::json!(9);
     assert!(serde_json::from_value::<World>(raw).is_err());
 }
+
+/// Who controls an organization from inside is read from those who
+/// exercise its offices now: a suspended holder does not, whoever covers
+/// for them does; and where two organizations both qualify, the one its
+/// office holders are more loyal to, or neither.
+#[test]
+fn control_from_inside_goes_by_who_exercises_the_offices() {
+    use fde_core::world::AffiliateInput;
+    // Two further organizations with nobody in them.
+    let mut raw = serde_json::to_value(fixture(false)).unwrap();
+    for (id, name) in [(2, "Ring"), (3, "Crew")] {
+        let mut other = raw["institutions"]["organizations"]["1"].clone();
+        other["id"] = serde_json::json!(id);
+        other["name"] = serde_json::json!(name);
+        for list in [
+            "members",
+            "offices",
+            "assets",
+            "board_weights",
+            "resources",
+            "capacities",
+            "contracts",
+        ] {
+            other[list] = serde_json::json!([]);
+        }
+        other["governance"] = serde_json::to_value(GovernancePolicy::Council {
+            quorum: 1,
+            majority: 1,
+        })
+        .unwrap();
+        raw["institutions"]["organizations"][id.to_string()] = other;
+    }
+    let mut world: World = serde_json::from_value(raw).expect("a world with three organizations");
+    let (guard, ring, crew) = (OrganizationId(1), OrganizationId(2), OrganizationId(3));
+    let (boss, deputy) = (PersonId(1), PersonId(2));
+    let serves = |world: &mut World, subject: PersonId, organization, loyalty| {
+        world
+            .affiliate(AffiliateInput {
+                subject,
+                organization,
+                secret: true,
+                loyalty,
+            })
+            .unwrap();
+    };
+    // The commander is the ring's more than the guard's.
+    serves(&mut world, boss, ring, 90);
+    world.shift_loyalty(boss, None, -50).unwrap();
+    assert_eq!(world.controller_of(guard), Some(ring));
+    // And the crew's too, less: the ring has it. Equally: neither.
+    serves(&mut world, boss, crew, 80);
+    assert_eq!(world.controller_of(guard), Some(ring));
+    world.shift_loyalty(boss, Some(crew), 10).unwrap();
+    assert_eq!(world.controller_of(guard), None);
+    world.end_affiliation(boss, crew).unwrap();
+    assert_eq!(world.controller_of(guard), Some(ring));
+    // Detained, the commander is suspended and Person 2 covers: the
+    // office is exercised by somebody who is only the guard's.
+    world.set_tick(Tick::new(1)).unwrap();
+    world
+        .apply_status(input("arrest", 1, 1, LifeChange::Detained))
+        .unwrap();
+    let office = &world.institutions().organizations[&guard].offices[0];
+    assert!(office.titular[0].suspended && office.acting[0].person == deputy);
+    assert_eq!(world.controller_of(guard), None);
+    // Whoever covers is the crew's: the crew has it now.
+    serves(&mut world, deputy, crew, 90);
+    world.shift_loyalty(deputy, None, -50).unwrap();
+    assert_eq!(world.controller_of(guard), Some(crew));
+    world.validate().unwrap();
+}

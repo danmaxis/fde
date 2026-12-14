@@ -778,6 +778,13 @@ is a known nothing.
 > `since`, optional `due` (a price may be paid until this tick), `death`
 > (marked for death).
 
+> Addition (2026-12-14, A13): a tenth key. `feuds`: object, organization id →
+> object, organization id → record of what the first holds against the second
+> that was raised by a feud and may cool: `raised` (how much of it is left)
+> and `last` (the tick it last moved). A jail's record in `jails` has one more
+> member, `loot`: object, person id → object, resource id → scaled quantity,
+> what each of the held carried off in a riot and still has.
+
 The runtime also keeps lenders' lost credit records
 (`Runtime::lost_records()`) and collector states; these are not in
 `regime_state` at this revision.
@@ -931,6 +938,38 @@ main organization at the start of the row's turn, or null).
 | `found_out` | A fellow member looked closer and found the secret membership out | `by` |
 | `expelled` | The main organization expelled a member openly belonging to one it may not share members with | — |
 | `defected` | The person left the main organization (if any) and made the other one their main | — |
+
+> Addition (2026-12-14, A12 and A13): further acts of `regime_allegiance`.
+> In `cooled` there is no `person` or `main`; in the others the fields are as
+> above.
+>
+> | `act` | Meaning | Extra fields |
+> |---|---|---|
+> | `distrusted` | Found out where nobody is expelled for it: fellow members think less of them | — |
+> | `dropped` | The other organization ended the membership of its agent found out | — |
+> | `retaliated` | One of the other organization attacked whoever beat its agent | `by`, `victim` |
+> | `silenced_by_own` | One of the other organization killed its agent before they talked | `by` |
+> | `beaten` | A member of the organization that expelled them injured them, or one of their household | `by`, optional `for` (whose act the kin is beaten for) |
+> | `marked` | The organization marked them for death | — |
+> | `mark_killed` | A member of the organization that marked them killed them | `by` |
+> | `price_part` | They paid part of the price the organization asks; it is a debt on the ledger | `to` (account), `amount`, `obligation` |
+> | `price_paid` | They paid the rest; the debt is settled | `to`, `amount`, `obligation` |
+> | `price_unpaid` | The time to pay ran out; the debt stays and the punishment follows | — |
+> | `planted` | A leader sent them into a hostile organization; `organization` is where they went, `main` who sent them | — |
+> | `quit` | They left the organization | — |
+> | `cooled` | `organization` holds `by` less against `against` | `against`, `by` |
+>
+> Further acts among the rows of `regime_recovery` (lists `prosecuted` and
+> `flight`): `contraband` has `kind` (`tool` or `weapon`) and `from`; `fight`
+> has `killed: true` where a weapon killed; `weapon_found`; `weapon_taken`
+> (`against`: whom it was taken from); `weapon_passed` (`to`); `work_unpaid`;
+> `recruiter_beaten` (`by`, `against`: whom they approached);
+> `recruiter_isolated` (`against`, `until`); `loot_found` (`resource`,
+> `amount`). `riot_looted` (`resource`, `amount`), `riot_hurt` and
+> `riot_killed` are rows of the person's own: `debtor` is that person, `case`
+> the case they are held under, `jail` the jailer, and `told_with` the case of
+> the turn that told the riot. `records_burned` has `courts`: the courts whose
+> records burned.
 
 #### Not covered here
 
