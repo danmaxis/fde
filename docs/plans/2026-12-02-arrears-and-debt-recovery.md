@@ -672,6 +672,85 @@ Everything below is declared per table and off where the table says nothing.
 
 Not built: see the ledger entry of this round.
 
+### Decisions of 2026-12-14 (user, verbatim answers) on what the fourth round left open
+
+Request: "Clear those gaps too, ask me what I should pick".
+
+1. Contraband: "Real goods, smuggled (Recommended)" — a real resource, brought in
+   by somebody outside from their own account, taken to the jail's account when
+   found; declared kinds (a digging tool, a weapon, a means of bribing).
+2. Places inside: "Blocks and a day routine (Recommended)" — blocks, a yard, a
+   workshop and a solitary block, and a routine of the day by tick; searches block
+   by block, fights and gang contact only where people are together, digging only
+   when locked in, solitary a place with its own capacity.
+3. Prison work: "Real production (Recommended)" — a declared recipe at the jail's
+   workshop; inputs used up, goods into the jail's account, the wage paid from
+   that; no inputs or no workshop, no work.
+4. What a riot damages: "The jail's goods, The jail's capacity, Court records,
+   People inside".
+5. Joining gangs: "New gangs can form" — joining for protection by character,
+   membership real and lasting after release, and a new organization may be
+   founded inside by enough unaffiliated people of like character held together.
+6. The hostage's own character: "May escape, May fight back, Holds a grudge after,
+   May refuse to return,  Could be abducted to work for criminals inside the
+   guard/police and some kind of fifth column".
+7. Recorded run: "Add a second file (Recommended)" — the current file untouched, a
+   second recorded run of the servitude world selectable in the viewer.
+8. Tuning: "Tune until each shows (Recommended)" — one run of the servitude world
+   within 240 ticks shows each rule at least once, with a test that says so.
+
+### Decisions of 2026-12-14, second round (user, verbatim): people of several organizations
+
+Raised by the user while the hostage slice was being built: "I think we didnt
+thought of multi faction characters beforehand. Can you make some questions to
+detail this?"
+
+1. Belonging to several: "One main, several others (Recommended)" — one main
+   membership that existing rules read, and further memberships each with its own
+   start and end.
+2. Secrecy: "Secret, known per observer" — a further membership is open or secret,
+   and the world records who knows of each secret one.
+3. Conflict between a person's organizations: "We could fuse 1 and 3 in a way that
+   classifies percieved loyalty per observer. Like a suspicious guard might have
+   its loyalty under scrutiny by closest pals but two steps above leadership seems
+   his like any ordinary officer."
+4. Limits: "Forbidden pairs are declared, Offices need main membership, Hostile
+   organizations expel" and: "Forbidden pairs are mostly scenarios dependant in a
+   way that is both robust and obvious. Like Fallout s Brotherhood of Steel and
+   Mutants. But an Railroad insider agent could join BoS to meet its objectives.
+   There could be some awesome way like you kill someone that find out you are
+   undercover and you keep your secret identity. Also main faction could be
+   something more meta, most people will have this faction they work. But like a
+   cop, they could go full bandit if they choose and become main in a criminal
+   faction."
+
+My reading, to be confirmed (the examples name a game's factions only as an
+illustration; nothing of it is copied):
+
+- Each membership carries a true loyalty (0 to 100). A person sides with the
+  higher one; character says who acts on it.
+- Each observer holds their own view of how loyal somebody is to the main
+  organization. Suspicious acts lower it among fellow members without an office
+  (the "closest pals"), not among office holders.
+- A secret membership is known to named people. The organization knows only once
+  a living member who knows has had time to report. Killing that person first
+  keeps the secret.
+- Which organizations may not share an open member is declared by the scenario.
+  An agent gets around it only with a secret membership.
+- A main membership can change: somebody whose loyalty to another of their
+  organizations passes that to the main one by a declared margin leaves and makes
+  the other their main, and so does somebody expelled.
+- The guard "turned" while a hostage is this: a secret membership in the captor's
+  organization.
+
+Added by the user while this was being built (verbatim): "Also this could allow
+that a bigger faction is secretly being controlled by an smaller inner faction,
+like stonemasons or secret bizarre cult." My reading: an organization is
+controlled from inside when those who hold its offices secretly belong to another
+organization and are more loyal to it than to their own; the world can be asked
+who controls an organization, and rules that ask what an organization wants may
+read that.
+
 ### A10 — lost credit records (user idea, 2026-12-05)
 
 A creditor's records can be destroyed ("burn books or datacenter explosion"). After

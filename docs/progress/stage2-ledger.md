@@ -4318,3 +4318,98 @@ the genre; no game's names, content or look is copied.
 
 
 - **Verification (fifth round of 2026-12-13):** `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` clean; `bash scripts/verify.sh` exit 0, 3106 passed, 0 failed, 18 ignored; `lab/replay` Vitest 929 passed, 2 skipped, build clean; `replay-lab.json` regenerated (each frame gains `events` and three more keys of regime state; the worlds are unchanged).
+
+## 2026-12-14 — arrears, sixth round (in progress): a hostage's own character, people of several organizations
+
+Requests (verbatim): "Clear those gaps too, ask me what I should pick"; then,
+while it was being built, "I think we didnt thought of multi faction characters
+beforehand. Can you make some questions to detail this?" and "Also this could
+allow that a bigger faction is secretly being controlled by an smaller inner
+faction, like stonemasons or secret bizarre cult." All answers are recorded
+verbatim in the plan under the two "Decisions of 2026-12-14" sections, with my
+reading of the free-text ones marked as unconfirmed.
+
+### Core — people of several organizations
+
+- **Asked:** "One main, several others (Recommended)"; "Secret, known per
+  observer"; perceived loyalty per observer (free text); the inner faction.
+- **Built:** `Relations.affiliations` (organization, since, ended, secret,
+  loyalty, who knows and since when), `Relations.loyalty` for the main
+  organization (full unless moved), `Relations.seen` (how loyal each observer
+  takes them to be); `World::affiliate`, `end_affiliation`,
+  `disclose_affiliation`, `learn_affiliation`, `knows_affiliation`, `loyalty`,
+  `shift_loyalty`, `seen_loyalty`, `shift_seen_loyalty`, `controller_of`;
+  validation. Somebody with none of it writes nothing, so saved worlds are
+  unchanged.
+- **Test first, observed failing (did not compile):**
+  `a_person_belongs_to_further_organizations_openly_or_in_secret`. The part on
+  `controller_of` was written together with the code and not observed failing.
+- **Changed test:** `tests/people.rs`, one literal now ends with
+  `..Default::default()` (construction only).
+- **Decisions of mine, not confirmed:** a further membership has no row in the
+  organization's member list, so every existing rule keeps reading only the
+  main one; these changes keep history in the rows and have no journal of
+  receipts; an organization is controlled from inside when more than half of
+  its living office holders are more loyal to one other organization they
+  belong to.
+- **Known gaps:** nothing yet reads `controller_of`; an office is held only
+  through the main membership because offices go with member rows, which is
+  not a new check; there is no host command to make somebody an agent, a
+  scenario sets it in its opening world.
+
+### Runtime — what follows from several memberships
+
+- **Asked:** "Forbidden pairs are declared, Offices need main membership,
+  Hostile organizations expel" and the free text on undercover agents, killing
+  whoever found out, and changing the main organization.
+- **Built:** `RegimeConfig.allegiance` (`Allegiance`: forbidden pairs,
+  suspicion, scrutiny level, find chance, report time, `Silence`, expulsion,
+  trial term, defect margin), validated; event `regime_allegiance` with acts
+  `found_out`, `reported`, `silenced`, `expelled`, `defected`; saved state
+  `expelled` for the trial (`treason:{person}:{tick}`).
+- **Rules:** what shows of an insider lowers how loyal the members without an
+  office take them to be, never the office holders; a fellow member at or
+  under the scrutiny level finds the secret out by a draw; one who knows tells
+  after the report time and the secret is open; before that, somebody within
+  the declared bounds of character kills them by a draw and the secret is
+  kept; an organization expels a member openly of one it may not share members
+  with (a declared pair, or organizations hostile to each other) and has them
+  tried where declared; somebody with no main organization left makes an open
+  one their main; somebody more loyal to another by the declared margin leaves
+  on their own.
+
+### Runtime — the hostage's own character
+
+- **Asked:** "May escape, May fight back, Holds a grudge after, May refuse to
+  return,  Could be abducted to work for criminals inside the guard/police and
+  some kind of fifth column".
+- **Built:** `GuardHostage.own` (`HostageOwn`: `OwnEscape`, `OwnFight`,
+  `resents`, `Harder`, `Leaves`, `Turned`); `Inside.insiders` (`Insiders`:
+  searches find nothing on the insider's organization, its members get away
+  likelier). Rows `hostage_escaped`, `hostage_fought`, `treated_harder`,
+  `guard_left`, `hostage_turned`. A turned guard is a secret membership in the
+  captor's organization with a declared loyalty, and less for their own.
+- **Test:** `a_hostage_gets_away_fights_back_resents_leaves_or_is_turned`,
+  written before the code; it did not compile until the code existed, so it
+  was not observed failing on an assertion first.
+- **Adjusted before it passed (assumptions of the test, not the rules):** a
+  freed guard may be taken again in a later breakout; several captors of one
+  guard are each treated harder; a term extension shows in steps of the
+  court's 4 ticks, so the test declares 8; the captor needs to be at large
+  long enough for the guard to be turned (pursuit slowed by 8); the insider
+  part uses twelve people with two recruited guards, because the court of the
+  eight-person world has one member and nobody works beside them.
+- **Changed tests, construction only:** literals of `GuardHostage` gained
+  `own: None`, of `RegimeConfig` `allegiance: None`; `run_declaring` now goes
+  through `run_table`, which also takes the allegiance table.
+- **Decisions of mine, not confirmed:** every number; the guard fights once;
+  a guard is turned only by a captor still at large who belongs to an
+  organization other than the jailer's; the trial of somebody expelled is by
+  the first recovery table's court.
+
+- **Replay:** the panel words `hostage_escaped`, `hostage_fought`,
+  `treated_harder`, `guard_left` and `hostage_turned`; test extended first and
+  observed failing. The acts of `regime_allegiance` are not shown anywhere yet.
+- **Verification (this slice):** fmt and clippy clean; `bash scripts/verify.sh`
+  exit 0, 3109 passed, 0 failed, 18 ignored; `lab/replay` Vitest 929 passed, 2
+  skipped.
