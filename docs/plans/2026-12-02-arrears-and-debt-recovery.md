@@ -600,6 +600,78 @@ Asked again: "Clear those gaps too, ask me what I should pick".
    period the supplier ships what it owes when it has the stock and the road is
    open; arrival settles the debt, a loss on the way leaves it owed.
 
+### Decisions of 2026-12-13, fourth round (user, verbatim answers)
+
+Request: "Clear those gaps. Try fill some prison behaviour and rules From prison
+architect 1 and 2 or escapists 2." The rules below are generic mechanics of the
+genre, declared per table; nothing of any game's names, content or look is copied.
+
+1. Inside life, to build: "Contraband and searches, Solitary as punishment, Prison
+   work pays the debt, Unrest and riots".
+2. Getting out, to build: "Tunnels, Security classes, Parole hearings, Gangs
+   inside".
+3. A guard taken hostage (offered: freed on recapture, freed after a set time,
+   exchanged for a price, fate by grudge): "All four possibilities could happen".
+4. Where a personal grudge comes from (offered: recorded acts, a relation score
+   per pair, both): "Both" — the score exists, recorded acts feed it, a grudge is
+   hostility past a declared level.
+5. An attack on a guard: "Tried as its own case (Recommended)" — an injury adds a
+   declared term; a killing or a hostage-taking means custody for life where the
+   table has that step.
+6. Resistance: "Draw, may get away (Recommended)" — a draw from the seed at a
+   declared chance, lower with more officers; success: not taken this time, tried
+   again later; failure: taken at once, longer term, may be injured.
+7. Write-off: "No write-off for the disregarded (Recommended)" — they serve the
+   term and still owe the rest, then are tried and held for life; everybody else
+   keeps the write-off.
+8. Recorded file: "Save events per frame (Recommended)".
+
+#### Fourth round — built 2026-12-13
+
+Everything below is declared per table and off where the table says nothing.
+
+- **Write-off.** Core has `ObligationCommand::Expire`: the creditor ends a served
+  term with the debt still owed; the time served stays without interest. Where the
+  table has a life-custody step, somebody the court disregards serves the term,
+  still owes, and is then tried and held for life. Everybody else is written off
+  as before.
+- **Regard between two people.** A person holds trust and hostility (0 to 100)
+  toward another, kept in the world. The table says how much each act of an
+  officer adds (taken in, brought back, punished, attacked) and how much fades
+  each period; a grudge is hostility from a declared level on, or an earlier
+  attack on record.
+- **Resistance as a draw.** At a declared chance, lower for each officer fit to
+  take them, a declared number of times: got away (tried again after the delay,
+  the time away not counted as served) or taken at once, with the longer term and
+  a declared injury.
+- **Attack on a guard tried.** Each attack is its own case once the attacker is
+  held again: a declared term for an injury, custody for life for a killing or a
+  hostage where the table has that step.
+- **Guard hostage.** Who takes one in a breakout is a bound of character. The
+  guard guards nobody meanwhile and slows the pursuit by declared ticks. All four
+  ends: freed on the captor's capture; let go after a declared time; let go for a
+  ransom asked of the guard's organization within a declared time, hurt if unpaid;
+  killed by a captor with a grudge.
+- **Inside.** Tools got with time and lost to searches on declared ticks, each
+  find adding time; solitary for misconduct, a failed escape or a find, with
+  nothing done while there; work for a wage paid by a declared account with a
+  share going to the debt, refused by a bound of character; unrest per jail,
+  rising with crowding, hunger and punishments and falling each period, a riot at
+  a declared level hurting the officers and letting everybody out who may still
+  escape; a tunnel dug with a tool, taking a declared number of others along
+  unless a search finds it; classes of security (high for an escape, an attempt,
+  an attack or life; normal for anything else on the record; low otherwise)
+  saying who works, who is heard for parole and how many somebody counts among
+  the crowd; a parole hearing at a declared share of the term, freeing whoever
+  has nothing on the record, revoked for the rest of the term by a new case or
+  offence; members of one organization making each other's escape likelier and
+  going together, members of organizations hostile to each other fighting.
+- **Recorded file.** The export saves, for each frame, the events since the
+  previous one that the debts view reads, and what the regime keeps about jails,
+  hostages and paroles. The recorded view shows court acts up to the frame.
+
+Not built: see the ledger entry of this round.
+
 ### A10 — lost credit records (user idea, 2026-12-05)
 
 A creditor's records can be destroyed ("burn books or datacenter explosion"). After
