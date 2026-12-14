@@ -1,0 +1,443 @@
+//! Life inside a custody: what a recovery table may declare beyond the term.
+//! Every rule here is optional, bounded and part of the versioned scenario
+//! configuration; none of it is an invariant of the world.
+use std::collections::BTreeMap;
+
+use fde_core::economy::AccountId;
+use fde_types::{OrganizationId, PersonId, Quantity, ResourceId, Tick};
+use serde::{Deserialize, Serialize};
+
+use crate::regime::{GrudgeHarm, LeaderGate};
+
+const MAX_TICKS: u64 = 1_000_000;
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// An injury of `severity` (1 to 100) that heals after `heal_ticks`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Hurt {
+    pub severity: u8,
+    pub heal_ticks: u64,
+}
+
+impl Hurt {
+    pub(crate) fn is_valid(&self) -> bool {
+        (1..=100).contains(&self.severity) && (1..=MAX_TICKS).contains(&self.heal_ticks)
+    }
+}
+
+/// Resisting is a draw from the run's seed. The chance of getting away is
+/// `chance` percent less `per_officer` for each member of the executor fit
+/// to take them. Getting away, they are not taken for the rule's delay and
+/// then it is tried again, `tries` times at most; the time away is added
+/// to the custody. Failing, they are taken at once and may be injured.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResistDraw {
+    pub chance: u8,
+    #[serde(default)]
+    pub per_officer: u8,
+    pub tries: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub injury: Option<Hurt>,
+}
+
+impl ResistDraw {
+    pub(crate) fn is_valid(&self) -> bool {
+        self.chance <= 100
+            && self.per_officer <= 100
+            && (1..=100).contains(&self.tries)
+            && self.injury.is_none_or(|hurt| hurt.is_valid())
+    }
+}
+
+/// What a prisoner makes of the officers, as hostility from 0 to 100 kept
+/// in the world. Being taken in, brought back, punished or attacked by an
+/// officer adds the declared amount toward that officer; each regime
+/// period inside lowers it by `fades`. From `at` on it is a grudge.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Grudges {
+    pub at: u8,
+    #[serde(default)]
+    pub taken_in: u8,
+    #[serde(default)]
+    pub brought_back: u8,
+    #[serde(default)]
+    pub punished: u8,
+    #[serde(default)]
+    pub attacked: u8,
+    #[serde(default)]
+    pub fades: u8,
+}
+
+impl Grudges {
+    pub(crate) fn is_valid(&self) -> bool {
+        (1..=100).contains(&self.at)
+            && [
+                self.taken_in,
+                self.brought_back,
+                self.punished,
+                self.attacked,
+                self.fades,
+            ]
+            .iter()
+            .all(|amount| *amount <= 100)
+    }
+}
+
+/// In a breakout somebody within `who` takes a guard along. The guard
+/// guards nobody meanwhile and whoever goes after the captor needs
+/// `slows_pursuit` ticks more. It ends when the captor is brought back,
+/// after `free_after` ticks where declared, or by a ransom. A captor with a
+/// grudge against the guard does to them what the table's grudge says
+/// instead of letting them go.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GuardHostage {
+    pub who: LeaderGate,
+    #[serde(default)]
+    pub slows_pursuit: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_after: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ransom: Option<Ransom>,
+}
+
+/// The captor's organization, where they have one, asks `amount` of
+/// `resource` of the jailer, paid between accounts of the two at one site.
+/// Paid, the guard goes free. Unpaid `within_ticks`, the guard is injured.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ransom {
+    pub resource: ResourceId,
+    pub amount: Quantity,
+    pub within_ticks: u64,
+}
+
+impl GuardHostage {
+    pub(crate) fn is_valid(&self) -> bool {
+        self.who.is_valid()
+            && self.slows_pursuit <= MAX_TICKS
+            && self
+                .free_after
+                .is_none_or(|ticks| (1..=MAX_TICKS).contains(&ticks))
+            && self.ransom.is_none_or(|ransom| {
+                ransom.amount > Quantity::ZERO && (1..=MAX_TICKS).contains(&ransom.within_ticks)
+            })
+    }
+}
+
+/// How closely somebody is held, by their record in this custody.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecurityClass {
+    /// Nothing on the record of this custody.
+    Low,
+    /// An incident, a find, a fight, solitary or work refused.
+    Normal,
+    /// An escape or an attempt, an attack on record, or custody for life.
+    High,
+}
+
+/// The rules of life inside one table's custody.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Inside {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contraband: Option<Contraband>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solitary: Option<Solitary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<PrisonWork>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unrest: Option<Unrest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tunnel: Option<Tunnel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub security: Option<Security>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parole: Option<Parole>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gangs: Option<Gangs>,
+}
+
+/// Somebody within `who` held `after_ticks` has got hold of a tool. With
+/// it the chance they reckon with is `chance_bonus` higher. The officers
+/// search on every tick that is a multiple of `search_every`; a tool is
+/// found by a draw at `find_chance` percent, taken away, and the custody is
+/// `added_ticks` longer for it. After a find the time starts again.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Contraband {
+    pub who: LeaderGate,
+    pub after_ticks: u64,
+    #[serde(default)]
+    pub chance_bonus: u8,
+    pub search_every: u64,
+    pub find_chance: u8,
+    #[serde(default)]
+    pub added_ticks: u64,
+}
+
+/// Solitary for `ticks` after the declared kinds of trouble. In solitary
+/// nobody attempts anything, digs, works, fights, takes part in a breakout
+/// or counts among the crowd; having been there is not good conduct.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Solitary {
+    pub ticks: u64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub for_misconduct: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub for_failed_escape: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub for_contraband: bool,
+}
+
+/// Somebody held over a debt for a term works inside: each regime period
+/// the organization that owns `employer` pays `wage` into their wallet and
+/// `share_ppm` of it goes on to the debt. Somebody within `refuses` will
+/// not, which is not good conduct.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrisonWork {
+    pub employer: AccountId,
+    pub wage: Quantity,
+    pub share_ppm: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refuses: Option<LeaderGate>,
+}
+
+/// The unrest of a jail. Each regime period it rises by `per_over` for
+/// each person held beyond `per_guard` for each officer fit to guard and
+/// by `per_hungry` for each person held whose satiety is below
+/// `hungry_below`, and falls by `calm`. Each punishment adds
+/// `per_punishment`. At `riot_at` the jail riots: every officer fit to
+/// guard is injured where the table declares violence, everybody held who
+/// may still escape gets out, and the unrest starts again from nothing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Unrest {
+    pub per_guard: u32,
+    #[serde(default)]
+    pub per_over: u32,
+    #[serde(default)]
+    pub per_punishment: u32,
+    #[serde(default)]
+    pub per_hungry: u32,
+    #[serde(default)]
+    pub hungry_below: u16,
+    #[serde(default)]
+    pub calm: u32,
+    pub riot_at: u32,
+}
+
+/// Somebody with a tool digs. After `dig_ticks` of it they are out with no
+/// draw, and up to `with` others held there who may still escape go with
+/// them. A search finds a tunnel under way by a draw at `find_chance`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tunnel {
+    pub dig_ticks: u64,
+    pub find_chance: u8,
+    #[serde(default)]
+    pub with: u32,
+}
+
+/// What the class somebody is held in means: somebody of high security
+/// counts as `high_counts` people among those held for each officer, and
+/// work and parole are for the classes up to the declared one.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Security {
+    pub high_counts: u32,
+    pub work_up_to: SecurityClass,
+    pub parole_up_to: SecurityClass,
+}
+
+/// After `after_ppm` of the term the court hears the prisoner once.
+/// Nothing on the record of this custody, they go free early. Until the
+/// term would have ended they are on parole: a new case against them or a
+/// new offence of theirs on record brings them back for the rest.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Parole {
+    pub after_ppm: u32,
+}
+
+/// Members of one organization held together back each other: each other
+/// member adds `chance_per_member` to the chance they reckon with, up to
+/// `max_bonus`, and when one gets away the others who may still escape go
+/// along. Members of organizations hostile to each other fight every
+/// `fight_every` ticks: the one attacked is hurt as `fight` says and the
+/// attacker's custody is `added_ticks` longer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Gangs {
+    #[serde(default)]
+    pub chance_per_member: u8,
+    #[serde(default)]
+    pub max_bonus: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fight_every: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fight: Option<Hurt>,
+    #[serde(default)]
+    pub added_ticks: u64,
+}
+
+impl Inside {
+    pub(crate) fn is_valid(&self) -> bool {
+        let percent = |value: u8| value <= 100;
+        self.contraband.is_none_or(|rule| {
+            rule.who.is_valid()
+                && rule.after_ticks <= MAX_TICKS
+                && percent(rule.chance_bonus)
+                && (1..=MAX_TICKS).contains(&rule.search_every)
+                && percent(rule.find_chance)
+                && rule.added_ticks <= MAX_TICKS
+        }) && self.solitary.is_none_or(|rule| {
+            (1..=MAX_TICKS).contains(&rule.ticks)
+                && (rule.for_misconduct || rule.for_failed_escape || rule.for_contraband)
+        }) && self.work.is_none_or(|rule| {
+            rule.wage > Quantity::ZERO
+                && rule.share_ppm <= 1_000_000
+                && rule.refuses.is_none_or(|who| who.is_valid())
+        }) && self.unrest.is_none_or(|rule| {
+            (1..=100_000).contains(&rule.per_guard)
+                && (1..=1_000_000).contains(&rule.riot_at)
+                && [
+                    rule.per_over,
+                    rule.per_punishment,
+                    rule.per_hungry,
+                    rule.calm,
+                ]
+                .iter()
+                .all(|amount| *amount <= 1_000_000)
+                && (rule.per_over > 0 || rule.per_punishment > 0 || rule.per_hungry > 0)
+                && rule.hungry_below <= 100
+        }) && self.tunnel.is_none_or(|rule| {
+            // Nobody digs without a tool.
+            self.contraband.is_some()
+                && (1..=MAX_TICKS).contains(&rule.dig_ticks)
+                && percent(rule.find_chance)
+                && rule.with <= 1_000
+        }) && self
+            .security
+            .is_none_or(|rule| (1..=1_000).contains(&rule.high_counts))
+            && self
+                .parole
+                .is_none_or(|rule| (1..=999_999).contains(&rule.after_ppm))
+            && self.gangs.is_none_or(|rule| {
+                percent(rule.chance_per_member)
+                    && percent(rule.max_bonus)
+                    && rule.added_ticks <= MAX_TICKS
+                    && rule
+                        .fight_every
+                        .is_none_or(|every| (1..=MAX_TICKS).contains(&every))
+                    && rule.fight.is_none_or(|hurt| hurt.is_valid())
+                    // A fight has a time and a harm, or there is none.
+                    && rule.fight_every.is_some() == rule.fight.is_some()
+                    && (rule.fight.is_some() || rule.chance_per_member > 0)
+            })
+    }
+}
+
+/// What a jail has been through. Kept while anything is on it.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Jail {
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unrest: u32,
+    /// The tick its unrest was last reckoned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reckoned_at: Option<Tick>,
+    /// The tick of its latest riot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub riot_at: Option<Tick>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub riots: u32,
+    /// Ways out others may still follow by: a finished tunnel, or a member
+    /// of an organization who got away.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub openings: Vec<Opening>,
+}
+
+impl Jail {
+    pub(crate) fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// A way out of a jail made at `tick` by `by`. It is open until the next
+/// regime period has passed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Opening {
+    pub tick: Tick,
+    pub by: PersonId,
+    /// How many more may follow; `None` for no bound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub places: Option<u32>,
+    /// Only for members of this organization, where set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organization: Option<OrganizationId>,
+}
+
+/// Per jailer.
+pub type Jails = BTreeMap<OrganizationId, Jail>;
+
+/// A guard held by somebody who broke out.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Captive {
+    pub by: PersonId,
+    pub since: Tick,
+    pub jailer: OrganizationId,
+    /// The case of the custody the captor broke out of.
+    pub case: String,
+    /// The terms in force when the guard was taken.
+    pub rule: GuardHostage,
+    /// The injury the table's violence does.
+    pub hurt: Hurt,
+    /// What a captor with a grudge does, and from what hostility it is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grudge: Option<GrudgeHarm>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grudge_at: Option<u8>,
+    /// The ransom was asked.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub asked: bool,
+    /// The ransom went unpaid and the guard was harmed for it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub harmed: bool,
+}
+
+/// Per guard held.
+pub type Captives = BTreeMap<PersonId, Captive>;
+
+/// Somebody let go early, until the term would have ended.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ParoleRecord {
+    pub person: PersonId,
+    pub granted: Tick,
+    /// When the term would have ended.
+    pub until: Tick,
+    pub court: OrganizationId,
+    pub jurisdiction: String,
+    /// Revoked with so many ticks of the term left.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rest: Option<u64>,
+}
+
+/// Per case of the custody they were let go from.
+pub type Paroles = BTreeMap<String, ParoleRecord>;

@@ -4683,7 +4683,7 @@ fn a_debtor_is_tried_though_nobody_will_take_them_into_custody() {
         &runtime,
         CommandPayload::SetRegime {
             revision: 1,
-            config,
+            config: Box::new(config),
         },
     );
     runtime.enqueue(change).unwrap();
@@ -4779,7 +4779,7 @@ fn a_waiting_sentence_dies_with_the_records_and_everybody_who_knew_of_it() {
         config.recovery = vec![willing.clone()];
         let payload = CommandPayload::SetRegime {
             revision: 1,
-            config,
+            config: Box::new(config),
         };
         let change = Command::new("accept", &runtime, payload);
         runtime.enqueue(change).unwrap();
@@ -5436,6 +5436,8 @@ fn prisoners_resist_misbehave_or_escape_by_their_own_character() {
         escape: None,
         good: None,
         reckoning: None,
+        grudges: None,
+        inside: None,
     };
     // Per case: the debtor, and the ticks of each act.
     type Cases = BTreeMap<String, (u64, BTreeMap<String, Vec<u64>>)>;
@@ -5504,6 +5506,7 @@ fn prisoners_resist_misbehave_or_escape_by_their_own_character() {
             who: unruly,
             delay_ticks: 4,
             added_ticks: 4,
+            draw: None,
         }),
         ..none
     };
@@ -5649,6 +5652,7 @@ fn prisoners_resist_misbehave_or_escape_by_their_own_character() {
             who: unbounded,
             delay_ticks: 4,
             added_ticks: 4,
+            draw: None,
         }),
         ..none
     });
@@ -5700,6 +5704,8 @@ fn an_escape_is_tried_good_conduct_shortens_a_term_and_offenders_behave_too() {
         escape: None,
         good: None,
         reckoning: None,
+        grudges: None,
+        inside: None,
     };
     type Acts = BTreeMap<String, Vec<u64>>;
     let run = |conduct: Conduct, ticks: u32| -> BTreeMap<String, (u64, Acts)> {
@@ -5871,6 +5877,7 @@ fn an_escape_is_tried_good_conduct_shortens_a_term_and_offenders_behave_too() {
                 who: gate(Some(-100), None),
                 delay_ticks: 4,
                 added_ticks: 0,
+                draw: None,
             }),
             ..none
         }),
@@ -6281,6 +6288,8 @@ fn whoever_used_up_their_escapes_is_held_for_life_where_the_faction_says() {
         }),
         good: None,
         reckoning: None,
+        grudges: None,
+        inside: None,
     });
     let lenders = || {
         let mut lender = lender(&f, 1_000_000, 0);
@@ -6302,7 +6311,7 @@ fn whoever_used_up_their_escapes_is_held_for_life_where_the_faction_says() {
         &run,
         CommandPayload::SetRegime {
             revision: 1,
-            config,
+            config: Box::new(config),
         },
     );
     run.enqueue(change).unwrap();
@@ -6420,6 +6429,8 @@ fn the_offences_court_tries_an_escape_from_its_own_sentence() {
             }),
             good: None,
             reckoning: None,
+            grudges: None,
+            inside: None,
         }),
     };
     let runtime = run_shark(&f, Some(rule), 120);
@@ -6547,6 +6558,8 @@ fn prisoners_weigh_their_chance_by_the_numbers_held_the_punishment_and_their_own
         escape: Some(escape),
         good: None,
         reckoning,
+        grudges: None,
+        inside: None,
     };
     let escaped = |debtors: &BTreeMap<u64, Acts>| -> Vec<u64> {
         debtors
@@ -6680,6 +6693,7 @@ fn prisoners_weigh_their_chance_by_the_numbers_held_the_punishment_and_their_own
             who: nobody,
             delay_ticks: 4,
             added_ticks: 0,
+            draw: None,
         }),
         misconduct: None,
         escape: None,
@@ -6688,6 +6702,8 @@ fn prisoners_weigh_their_chance_by_the_numbers_held_the_punishment_and_their_own
             base_chance: 100,
             ..flat
         }),
+        grudges: None,
+        inside: None,
     };
     let resisted = run(resisting);
     assert!(
@@ -6763,6 +6779,8 @@ fn prisoners_weigh_their_chance_by_the_numbers_held_the_punishment_and_their_own
         escape: None,
         good: None,
         reckoning: Some(flat),
+        grudges: None,
+        inside: None,
     });
 }
 
@@ -6927,6 +6945,8 @@ fn a_breakout_may_hurt_or_kill_the_guards_and_grudges_are_settled() {
         injure_at: None,
         kill_at: None,
         grudge: None,
+        tried: None,
+        hostage: None,
     };
     let conduct = |reckoning: Reckoning| Conduct {
         resistance: None,
@@ -6934,6 +6954,8 @@ fn a_breakout_may_hurt_or_kill_the_guards_and_grudges_are_settled() {
         escape: Some(escape),
         good: None,
         reckoning: Some(reckoning),
+        grudges: None,
+        inside: None,
     };
     let run = |f: &Fixture, violence: Option<Violence>| {
         let mut profile = prosecuting(f, 8);
@@ -7128,4 +7150,1327 @@ fn a_breakout_may_hurt_or_kill_the_guards_and_grudges_are_settled() {
         refuse(wrong, Some(1));
     }
     refuse(grudge, None);
+}
+
+/// A served term writes the rest of the debt off, but not for somebody the
+/// court has no regard for on a table with the step of custody for life:
+/// they go, still owing, and are then tried and held for life.
+#[test]
+fn a_disregarded_servant_serves_the_term_still_owes_and_is_held_for_life() {
+    let (f, police) = policed(&fixture());
+    let court = court_of(&f);
+    let step = |after_ticks, kind| RecoveryStep { after_ticks, kind };
+    let mut table = civil(&f);
+    table.executor = police;
+    table.steps = vec![
+        step(
+            4,
+            RecoveryKind::Servitude {
+                employer: f.market,
+                term_ticks: 12,
+                // The police take nothing: the term alone ends it.
+                protected: q(1_000_000),
+            },
+        ),
+        step(12, RecoveryKind::LifeCustody),
+    ];
+    let bank = |profile: &RecoveryProfile| {
+        let mut lender = lender(&f, 1_000_000, 0);
+        lender.recovery = Some(profile.id.clone());
+        vec![lender]
+    };
+    let of = |person: u64| {
+        vec![Disregard {
+            faction: court,
+            of: vec![Relation::Person {
+                person: PersonId(person),
+            }],
+        }]
+    };
+    let rows = |runtime: &Runtime, list: &str, debtor: u64| -> Vec<serde_json::Value> {
+        listed(runtime, list)
+            .into_iter()
+            .filter(|entry| entry["debtor"] == debtor)
+            .collect()
+    };
+    // With regard for everybody the term writes the rest off.
+    let plain = run_declaring(&f, bank(&table), vec![table.clone()], of(9_999), 80).unwrap();
+    let written: Vec<u64> = listed(&plain, "discharged")
+        .iter()
+        .map(|entry| entry["debtor"].as_u64().unwrap())
+        .collect();
+    assert!(written.len() > 1, "{written:?}");
+    assert!(listed(&plain, "expired").is_empty());
+    let (marked, other) = (written[0], written[1]);
+
+    let run = run_declaring(&f, bank(&table), vec![table.clone()], of(marked), 80).unwrap();
+    assert!(rows(&run, "discharged", marked).is_empty(), "written off");
+    let expired = rows(&run, "expired", marked);
+    assert_eq!(expired.len(), 1, "{expired:?}");
+    let ended = expired[0]["tick"].as_u64().unwrap();
+    assert!(expired[0]["owed"].as_i64().unwrap() > 0);
+    // Not sentenced to work again; tried and held for life, the debt open.
+    assert!(
+        rows(&run, "sentenced", marked)
+            .iter()
+            .all(|entry| entry["tick"].as_u64().unwrap() < ended)
+    );
+    let tried = rows(&run, "prosecuted", marked);
+    assert!(
+        tried
+            .iter()
+            .any(|entry| entry["act"] == "detained" && entry["tick"].as_u64().unwrap() >= ended),
+        "{tried:?}"
+    );
+    assert!(tried.iter().all(|entry| entry["act"] != "released"));
+    assert!(matches!(
+        run.world().people()[&PersonId(marked)].legal_status,
+        LegalStatus::Detained { .. }
+    ));
+    let debt = run
+        .world()
+        .obligations()
+        .iter()
+        .find(|debt| debt.id.0 == expired[0]["obligation"].as_u64().unwrap())
+        .unwrap();
+    assert_eq!(debt.terms_served, 1);
+    assert!(matches!(
+        debt.status,
+        ObligationStatus::Open | ObligationStatus::Defaulted
+    ));
+    // Anybody else has it written off as before.
+    assert!(!rows(&run, "discharged", other).is_empty());
+    let loaded = Runtime::load_json(&run.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), run.state_hash().unwrap());
+}
+
+/// Helpers of the prison tests: a table that prosecutes for 8 ticks with
+/// the given conduct, the rows of one act, and a gate nobody or everybody
+/// is within.
+mod inside {
+    use super::*;
+    pub use fde_runtime::{
+        Contraband, Gangs, Grudges, GuardHostage, Hurt, Inside, Parole, PrisonWork, Ransom,
+        ResistDraw, Security, SecurityClass, Solitary, Tunnel, Unrest,
+    };
+
+    pub const NOBODY: LeaderGate = LeaderGate {
+        leader_trait: LeaderTrait::Discipline,
+        at_least: None,
+        at_most: Some(-100),
+    };
+    pub const EVERYBODY: LeaderGate = LeaderGate {
+        leader_trait: LeaderTrait::Discipline,
+        at_least: None,
+        at_most: Some(100),
+    };
+    pub const QUIET: Conduct = Conduct {
+        resistance: None,
+        misconduct: None,
+        escape: None,
+        good: None,
+        reckoning: None,
+        grudges: None,
+        inside: None,
+    };
+    /// Everybody held breaks out as soon as one is held for each guard.
+    pub const BREAKOUT: Reckoning = Reckoning {
+        per_guard: 1,
+        base_chance: 0,
+        chance_per_step: 0,
+        dare_at: 50,
+        per_punishment_tick: 0,
+        caution: 0,
+        breakout_at: Some(1),
+        failed_ticks: 0,
+        violence: None,
+    };
+    pub const NO_ESCAPE: Escape = Escape {
+        who: NOBODY,
+        after_ticks: 1_000,
+        added_ticks: 2,
+        at_most: 1,
+        recaptured_after: Some(4),
+        tried: None,
+    };
+    pub const HARM: Violence = Violence {
+        severity: 35,
+        heal_ticks: 6,
+        injure_at: None,
+        kill_at: None,
+        grudge: None,
+        tried: None,
+        hostage: None,
+    };
+
+    pub fn table(f: &Fixture, conduct: Conduct) -> RecoveryProfile {
+        let mut profile = prosecuting(f, 8);
+        profile.conduct = Some(conduct);
+        profile
+    }
+
+    pub fn run(f: &Fixture, conduct: Conduct, ticks: u32) -> Runtime {
+        let runtime = lending(f, Some(table(f, conduct)), ticks);
+        let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+        assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+        runtime
+    }
+
+    pub fn refused(f: &Fixture, conduct: Conduct) {
+        let profile = table(f, conduct);
+        let mut lender = lender(f, 1_000_000, 0);
+        lender.recovery = Some(profile.id.clone());
+        assert_eq!(
+            run_with(f, vec![lender], vec![profile], 0).map(|_| ()),
+            Err(RuntimeError::InvalidConfig)
+        );
+    }
+
+    pub fn acts(runtime: &Runtime, act: &str) -> Vec<serde_json::Value> {
+        listed(runtime, "prosecuted")
+            .into_iter()
+            .filter(|entry| entry["act"] == act)
+            .collect()
+    }
+
+    pub fn ticks(rows: &[serde_json::Value], debtor: u64) -> Vec<u64> {
+        rows.iter()
+            .filter(|entry| entry["debtor"] == debtor)
+            .map(|entry| entry["tick"].as_u64().unwrap())
+            .collect()
+    }
+
+    pub fn debtors(rows: &[serde_json::Value]) -> Vec<u64> {
+        let mut all: Vec<u64> = rows
+            .iter()
+            .filter_map(|entry| entry["debtor"].as_u64())
+            .collect();
+        all.sort_unstable();
+        all.dedup();
+        all
+    }
+}
+
+/// Resisting is a draw where the table says so. Getting away, they are not
+/// taken for the delay and it is tried again, a declared number of times;
+/// failing, they are taken at once and may be injured by an officer.
+#[test]
+fn resisting_arrest_is_a_draw_that_may_get_them_away_or_hurt() {
+    use fde_core::world::AssaultHarm;
+    use inside::*;
+    let f = fixture();
+    let court = court_of(&f);
+    let resisting = |chance: u8, per_officer: u8, injury: Option<Hurt>| Conduct {
+        resistance: Some(Resistance {
+            who: EVERYBODY,
+            delay_ticks: 4,
+            added_ticks: 2,
+            draw: Some(ResistDraw {
+                chance,
+                per_officer,
+                tries: 2,
+                injury,
+            }),
+        }),
+        ..QUIET
+    };
+    let hurt = Hurt {
+        severity: 30,
+        heal_ticks: 6,
+    };
+    // Certain to get away: twice, eight ticks in all, then taken unhurt.
+    let away = run(&f, resisting(100, 0, Some(hurt)), 80);
+    let got_away = acts(&away, "got_away");
+    let taken = acts(&away, "detained");
+    assert!(!taken.is_empty(), "nobody was taken");
+    for debtor in debtors(&taken) {
+        let evaded = ticks(&got_away, debtor);
+        let first = ticks(&taken, debtor)[0];
+        let before: Vec<u64> = evaded.iter().copied().filter(|at| *at < first).collect();
+        assert_eq!(before.len(), 2, "{debtor}: {evaded:?} then {first}");
+        assert!(first >= before[0] + 8, "{debtor}: {before:?} then {first}");
+    }
+    assert!(away.world().assaults().is_empty());
+    assert!(acts(&away, "hurt_resisting").is_empty());
+    // The time away is not time served: they are let go later than
+    // somebody who never resisted.
+    let stay = |runtime: &Runtime| {
+        let (taken, let_go) = (acts(runtime, "detained"), acts(runtime, "released"));
+        debtors(&let_go)
+            .into_iter()
+            .map(|debtor| ticks(&let_go, debtor)[0] - ticks(&taken, debtor)[0])
+            .min()
+            .expect("somebody was let go")
+    };
+    let plain = run(&f, QUIET, 80);
+    assert!(stay(&away) > stay(&plain));
+
+    // No chance: taken at once, with the longer term, and hurt by an
+    // officer of the court.
+    let caught = run(&f, resisting(0, 0, Some(hurt)), 80);
+    assert!(acts(&caught, "got_away").is_empty());
+    let (found, taken) = (acts(&caught, "convicted"), acts(&caught, "detained"));
+    for debtor in debtors(&taken) {
+        assert_eq!(ticks(&taken, debtor)[0], ticks(&found, debtor)[0]);
+    }
+    let injured = acts(&caught, "hurt_resisting");
+    assert_eq!(debtors(&injured), debtors(&taken));
+    let officers: Vec<PersonId> = f.scenario.world.institutions().organizations[&court]
+        .members
+        .iter()
+        .map(|row| row.person)
+        .collect();
+    assert!(!caught.world().assaults().is_empty());
+    for receipt in caught.world().assaults() {
+        assert!(officers.contains(&receipt.input.attacker));
+        assert_eq!(
+            receipt.input.harm,
+            AssaultHarm::Injure {
+                severity: 30,
+                heal_ticks: 6
+            }
+        );
+    }
+    // Each officer makes it less likely: a chance of 5 less 5 for the one
+    // officer is none.
+    let outnumbered = run(&f, resisting(5, 5, None), 60);
+    assert!(acts(&outnumbered, "got_away").is_empty());
+    assert!(outnumbered.world().assaults().is_empty());
+    // The same seed draws the same.
+    let even = run(&f, resisting(50, 0, None), 60);
+    assert_eq!(
+        listed(&even, "prosecuted"),
+        listed(&run(&f, resisting(50, 0, None), 60), "prosecuted")
+    );
+    // Bounded.
+    let mut wrong = resisting(101, 0, None);
+    refused(&f, wrong);
+    wrong = resisting(50, 0, None);
+    wrong
+        .resistance
+        .as_mut()
+        .unwrap()
+        .draw
+        .as_mut()
+        .unwrap()
+        .tries = 0;
+    refused(&f, wrong);
+    refused(
+        &f,
+        resisting(
+            50,
+            0,
+            Some(Hurt {
+                severity: 0,
+                heal_ticks: 6,
+            }),
+        ),
+    );
+}
+
+/// What a prisoner makes of an officer is a score in the world that acts
+/// raise and time lowers; from the declared level it is a grudge, settled
+/// in a breakout.
+#[test]
+fn a_grudge_grows_from_what_officers_do_and_fades_with_time() {
+    use inside::*;
+    let f = fixture();
+    let court = court_of(&f);
+    let conduct = |taken_in: u8, fades: u8| Conduct {
+        escape: Some(NO_ESCAPE),
+        reckoning: Some(Reckoning {
+            violence: Some(Violence {
+                grudge: Some(GrudgeHarm::Injure),
+                ..HARM
+            }),
+            ..BREAKOUT
+        }),
+        grudges: Some(Grudges {
+            at: 30,
+            taken_in,
+            brought_back: 0,
+            punished: 0,
+            attacked: 0,
+            fades,
+        }),
+        ..QUIET
+    };
+    let officers: Vec<PersonId> = f.scenario.world.institutions().organizations[&court]
+        .members
+        .iter()
+        .map(|row| row.person)
+        .collect();
+    // Being taken in is enough for a grudge: whoever breaks out injures the
+    // officer who took them in, and the score is in the world.
+    let bitter = run(&f, conduct(40, 0), 60);
+    let injured = acts(&bitter, "guard_injured");
+    assert!(!injured.is_empty(), "no grudge was settled");
+    for entry in &injured {
+        let (by, guard) = (
+            PersonId(entry["by"].as_u64().unwrap()),
+            PersonId(entry["guard"].as_u64().unwrap()),
+        );
+        assert!(officers.contains(&guard));
+        assert!(bitter.world().regard(by, guard).hostility >= 30);
+    }
+    // Not enough for one: they only run.
+    let mild = run(&f, conduct(10, 0), 60);
+    assert!(!acts(&mild, "escaped").is_empty());
+    assert!(mild.world().assaults().is_empty());
+    let out = PersonId(debtors(&acts(&mild, "escaped"))[0]);
+    assert!(
+        officers
+            .iter()
+            .any(|officer| mild.world().regard(out, *officer).hostility >= 10)
+    );
+    // Faded before the breakout: they only run.
+    let faded = run(&f, conduct(40, 40), 60);
+    assert!(!acts(&faded, "escaped").is_empty());
+    assert!(faded.world().assaults().is_empty());
+    // Bounded.
+    let mut wrong = conduct(40, 0);
+    wrong.grudges.as_mut().unwrap().at = 0;
+    refused(&f, wrong);
+    wrong = conduct(101, 0);
+    refused(&f, wrong);
+}
+
+/// An attack on a guard is tried once the attacker is held again: an
+/// injury adds the declared term; taking a guard along means custody for
+/// life where the table has that step.
+#[test]
+fn an_attack_on_a_guard_is_tried_when_the_attacker_is_held_again() {
+    use inside::*;
+    let f = fixture();
+    let conduct = |violence: Violence| Conduct {
+        escape: Some(NO_ESCAPE),
+        reckoning: Some(Reckoning {
+            violence: Some(violence),
+            ..BREAKOUT
+        }),
+        ..QUIET
+    };
+    let hurting = |tried| Violence {
+        injure_at: Some(1),
+        tried,
+        ..HARM
+    };
+    let trial = |runtime: &Runtime, act: &str| -> Vec<serde_json::Value> {
+        acts(runtime, act)
+            .into_iter()
+            .filter(|entry| entry["case"].as_str().unwrap().starts_with("assault:"))
+            .collect()
+    };
+    // Not tried where the table does not say so.
+    let untried = run(&f, conduct(hurting(None)), 80);
+    assert!(!acts(&untried, "guard_injured").is_empty());
+    assert!(trial(&untried, "opened").is_empty());
+    // Tried: a case for each attack, opened once the attacker is back,
+    // custody for it after the custody they broke out of.
+    let tried = run(&f, conduct(hurting(Some(6))), 100);
+    let attacks = acts(&tried, "guard_injured");
+    let opened = trial(&tried, "opened");
+    assert!(!opened.is_empty(), "no attack was tried");
+    let back = acts(&tried, "recaptured");
+    for entry in &opened {
+        let by = entry["debtor"].as_u64().unwrap();
+        assert!(attacks.iter().any(|attack| attack["by"] == by));
+        assert!(entry["tick"].as_u64().unwrap() >= ticks(&back, by)[0]);
+        assert!(entry["guard"].is_u64(), "{entry}");
+    }
+    assert!(!trial(&tried, "convicted").is_empty());
+    assert!(!trial(&tried, "detained").is_empty());
+    assert_eq!(
+        opened.len(),
+        tried
+            .world()
+            .justice()
+            .cases
+            .keys()
+            .filter(|id| id.starts_with("assault:"))
+            .count()
+    );
+    // Taking a guard along is tried too, and on a table with the step of
+    // custody for life it is for life.
+    let seizing = Violence {
+        hostage: Some(GuardHostage {
+            who: EVERYBODY,
+            slows_pursuit: 0,
+            free_after: None,
+            ransom: None,
+        }),
+        tried: Some(6),
+        ..HARM
+    };
+    let mut profile = table(&f, conduct(seizing));
+    profile.steps.push(RecoveryStep {
+        after_ticks: 1_000,
+        kind: RecoveryKind::LifeCustody,
+    });
+    // The court declares somebody it has no regard for, who is nobody here.
+    let mut bank = lender(&f, 1_000_000, 0);
+    bank.loan = q(12_000);
+    bank.recovery = Some(profile.id.clone());
+    let nobody = vec![Disregard {
+        faction: court_of(&f),
+        of: vec![Relation::Person {
+            person: PersonId(9_999),
+        }],
+    }];
+    let life = run_declaring(&f, vec![bank], vec![profile], nobody, 100).unwrap();
+    let seized = acts(&life, "guard_seized");
+    assert!(!seized.is_empty(), "no guard was taken along");
+    let captor = seized[0]["by"].as_u64().unwrap();
+    let held: Vec<_> = trial(&life, "detained")
+        .into_iter()
+        .filter(|entry| entry["debtor"] == captor)
+        .collect();
+    assert!(!held.is_empty(), "the captor was not held for it");
+    assert!(
+        trial(&life, "released")
+            .iter()
+            .all(|entry| entry["debtor"] != captor)
+    );
+    assert!(matches!(
+        life.world().people()[&PersonId(captor)].legal_status,
+        LegalStatus::Detained { .. }
+    ));
+    // Bounded.
+    refused(&f, conduct(hurting(Some(0))));
+}
+
+/// A guard taken along in a breakout guards nobody. It ends when the
+/// captor is brought back, after a declared time, by a ransom, or by what
+/// the captor's grudge makes of it.
+#[test]
+fn a_guard_taken_hostage_is_freed_let_go_ransomed_or_harmed() {
+    use fde_core::people::Health;
+    use fde_core::world::AssaultHarm;
+    use inside::*;
+    let f = fixture();
+    let court = court_of(&f);
+    let taking = |hostage: GuardHostage| Violence {
+        hostage: Some(hostage),
+        ..HARM
+    };
+    let plain = GuardHostage {
+        who: EVERYBODY,
+        slows_pursuit: 4,
+        free_after: None,
+        ransom: None,
+    };
+    let conduct = |violence: Violence, escape: Escape, grudges: Option<Grudges>| Conduct {
+        escape: Some(escape),
+        reckoning: Some(Reckoning {
+            violence: Some(violence),
+            ..BREAKOUT
+        }),
+        grudges,
+        ..QUIET
+    };
+    let seized = |runtime: &Runtime| {
+        let rows = acts(runtime, "guard_seized");
+        assert!(!rows.is_empty(), "no guard was taken along");
+        (
+            rows[0]["by"].as_u64().unwrap(),
+            rows[0]["guard"].as_u64().unwrap(),
+            rows[0]["tick"].as_u64().unwrap(),
+        )
+    };
+    let ended = |runtime: &Runtime, act: &str, guard: u64| -> serde_json::Value {
+        acts(runtime, act)
+            .into_iter()
+            .find(|entry| entry["guard"] == guard)
+            .unwrap_or_else(|| panic!("no {act} for {guard}: {:?}", listed(runtime, "prosecuted")))
+    };
+
+    // Freed when the captor is brought back, which takes longer for it.
+    let back = run(&f, conduct(taking(plain), NO_ESCAPE, None), 80);
+    let (by, guard, at) = seized(&back);
+    assert!(
+        back.world().institutions().organizations[&court]
+            .members
+            .iter()
+            .any(|row| row.person == PersonId(guard))
+    );
+    assert_eq!(back.world().assaults()[0].input.harm, AssaultHarm::Seize);
+    // One guard for one captor.
+    assert_eq!(
+        acts(&back, "guard_seized")
+            .iter()
+            .filter(|entry| entry["tick"] == at)
+            .count(),
+        1
+    );
+    let returned = ticks(&acts(&back, "recaptured"), by)[0];
+    assert!(returned >= at + 8, "{at} then {returned}");
+    let freed = ended(&back, "hostage_freed", guard);
+    assert_eq!(freed["why"], "recaptured");
+    assert_eq!(freed["tick"], returned);
+    assert_eq!(
+        back.world().people()[&PersonId(guard)].health,
+        Health::Healthy
+    );
+    assert!(
+        !back.captives().contains_key(&PersonId(guard)) || {
+            // Taken again in a later breakout.
+            back.captives()[&PersonId(guard)].since.get() > returned
+        }
+    );
+
+    // Nobody goes after them: let go after the declared time.
+    let no_pursuit = Escape {
+        recaptured_after: None,
+        ..NO_ESCAPE
+    };
+    let timed = GuardHostage {
+        free_after: Some(8),
+        ..plain
+    };
+    let let_go = run(&f, conduct(taking(timed), no_pursuit, None), 60);
+    let (_, guard, at) = seized(&let_go);
+    let freed = ended(&let_go, "hostage_freed", guard);
+    assert_eq!(freed["why"], "let_go");
+    assert!(freed["tick"].as_u64().unwrap() >= at + 8);
+    // Held meanwhile, the guard guards nobody and is on the saved state.
+    let held = run(&f, conduct(taking(plain), no_pursuit, None), 40);
+    let (by, guard, _) = seized(&held);
+    let captive = &held.captives()[&PersonId(guard)];
+    assert_eq!((captive.by, captive.jailer), (PersonId(by), court));
+
+    // A captor with a grudge against the guard harms them instead.
+    let grudges = Grudges {
+        at: 30,
+        taken_in: 40,
+        brought_back: 0,
+        punished: 0,
+        attacked: 0,
+        fades: 0,
+    };
+    let bitter = Violence {
+        grudge: Some(GrudgeHarm::Injure),
+        ..taking(timed)
+    };
+    let settled = run(&f, conduct(bitter, no_pursuit, Some(grudges)), 60);
+    let harmed = acts(&settled, "hostage_harmed");
+    assert!(!harmed.is_empty(), "no grudge was settled on a hostage");
+    assert_eq!(harmed[0]["why"], "grudge");
+    assert!(settled.world().assaults().iter().any(|receipt| matches!(
+        receipt.input.harm,
+        AssaultHarm::Injure { .. }
+    ) && receipt.input.victim.0
+        == harmed[0]["guard"].as_u64().unwrap()));
+
+    // A ransom nobody can pay: past the deadline the guard is harmed for
+    // it and still held.
+    let dear = GuardHostage {
+        ransom: Some(Ransom {
+            resource: CREDITS,
+            amount: q(1_000_000_000),
+            within_ticks: 8,
+        }),
+        ..plain
+    };
+    let unpaid = run(&f, conduct(taking(dear), no_pursuit, None), 60);
+    let asked = acts(&unpaid, "ransom_asked");
+    let harmed = acts(&unpaid, "hostage_harmed");
+    if let Some(asked) = asked.first() {
+        // The captor belongs to an organization: it asked, and went unpaid.
+        let guard = asked["guard"].as_u64().unwrap();
+        let hurt = harmed
+            .iter()
+            .find(|entry| entry["guard"] == guard)
+            .expect("the unpaid ransom cost the guard nothing");
+        assert_eq!(hurt["why"], "unpaid");
+        assert!(hurt["tick"].as_u64().unwrap() >= asked["tick"].as_u64().unwrap() + 8);
+    } else {
+        // Nobody who broke out belongs anywhere: nobody asks.
+        assert!(harmed.is_empty());
+    }
+    // Bounded.
+    refused(
+        &f,
+        conduct(
+            taking(GuardHostage {
+                free_after: Some(0),
+                ..plain
+            }),
+            NO_ESCAPE,
+            None,
+        ),
+    );
+    refused(
+        &f,
+        conduct(
+            taking(GuardHostage {
+                ransom: Some(Ransom {
+                    resource: CREDITS,
+                    amount: q(0),
+                    within_ticks: 8,
+                }),
+                ..plain
+            }),
+            NO_ESCAPE,
+            None,
+        ),
+    );
+}
+
+/// More helpers of the prison tests: a longer term, a trait set by hand,
+/// and somebody enlisted in an organization.
+mod yard {
+    use super::inside::*;
+    use super::*;
+
+    /// Nobody is within the bounds of character and nobody dares at the
+    /// plain chance of 40 against 50.
+    pub const RECKON: Reckoning = Reckoning {
+        per_guard: 1,
+        base_chance: 40,
+        chance_per_step: 0,
+        dare_at: 50,
+        per_punishment_tick: 0,
+        caution: 0,
+        breakout_at: None,
+        failed_ticks: 0,
+        violence: None,
+    };
+    pub const ONCE: Escape = Escape {
+        who: NOBODY,
+        after_ticks: 0,
+        added_ticks: 0,
+        at_most: 1,
+        recaptured_after: None,
+        tried: None,
+    };
+    /// Whoever was given an opportunism of 100 by hand.
+    pub const MARKED: LeaderGate = LeaderGate {
+        leader_trait: LeaderTrait::Opportunism,
+        at_least: Some(90),
+        at_most: None,
+    };
+
+    pub fn run_for(f: &Fixture, conduct: Conduct, term: u64, ticks: u32) -> Runtime {
+        let mut profile = prosecuting(f, term);
+        profile.conduct = Some(conduct);
+        let runtime = lending(f, Some(profile), ticks);
+        let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+        assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+        runtime
+    }
+
+    fn edited(f: &Fixture, edit: impl FnOnce(&mut serde_json::Value)) -> Fixture {
+        let mut raw = serde_json::to_value(&f.scenario.world).unwrap();
+        edit(&mut raw);
+        let mut scenario = f.scenario.clone();
+        scenario.world = serde_json::from_value(raw).unwrap();
+        Fixture {
+            scenario,
+            market: f.market,
+            court: f.court,
+        }
+    }
+
+    /// Everybody's opportunism is 0 but for `people`, whose is 100.
+    pub fn marking(f: &Fixture, people: &[u64]) -> Fixture {
+        edited(f, |raw| {
+            for (id, person) in raw["people"].as_object_mut().unwrap() {
+                let marked = people.iter().any(|person| person.to_string() == *id);
+                person["traits"]["opportunism"] = json!(if marked { 100 } else { 0 });
+            }
+        })
+    }
+
+    /// `people` join `organization`, which is hostile to `against`.
+    pub fn enlisting(f: &Fixture, people: &[u64], organization: u64, against: u64) -> Fixture {
+        edited(f, |raw| {
+            let firm = &mut raw["institutions"]["organizations"][organization.to_string()];
+            for person in people {
+                firm["members"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"person": person, "joined": 0, "left": null}));
+            }
+            firm["members"]
+                .as_array_mut()
+                .unwrap()
+                .sort_by_key(|row| row["person"].as_u64());
+            firm["relations"] = json!([{
+                "target": against, "trust": 0, "hostility": 80, "dependence": 0,
+                "legal_cooperation": 0,
+            }]);
+            for person in people {
+                raw["people"][person.to_string()]["relations"]["membership"] = json!(organization);
+            }
+        })
+    }
+
+    /// How long each debtor let go was held, from the first custody.
+    pub fn stays(runtime: &Runtime) -> std::collections::BTreeMap<u64, u64> {
+        let (taken, let_go) = (acts(runtime, "detained"), acts(runtime, "released"));
+        debtors(&let_go)
+            .into_iter()
+            .map(|debtor| (debtor, ticks(&let_go, debtor)[0] - ticks(&taken, debtor)[0]))
+            .collect()
+    }
+}
+
+/// Somebody held long enough gets hold of a tool, which makes getting away
+/// likelier. Searches find tools by a draw; a find is punished, with
+/// solitary where the table says so, and in solitary nobody gets another.
+#[test]
+fn prisoners_get_tools_searches_find_them_and_solitary_follows() {
+    use inside::*;
+    use yard::*;
+    let f = fixture();
+    let tools = |search_every: u64, find_chance: u8| Contraband {
+        who: EVERYBODY,
+        after_ticks: 4,
+        chance_bonus: 60,
+        search_every,
+        find_chance,
+        added_ticks: 2,
+    };
+    let conduct = |contraband: Option<Contraband>, solitary: Option<Solitary>| Conduct {
+        escape: Some(ONCE),
+        reckoning: Some(RECKON),
+        inside: Some(Inside {
+            contraband,
+            solitary,
+            ..Inside::default()
+        }),
+        ..QUIET
+    };
+    // Without tools nobody dares.
+    let plain = run_for(&f, conduct(None, None), 16, 80);
+    assert!(acts(&plain, "escaped").is_empty());
+    assert!(acts(&plain, "contraband").is_empty());
+    // Never searched: each gets a tool after 4 ticks, dares with it, and at
+    // a chance of 100 gets away.
+    let armed = run_for(&f, conduct(Some(tools(1_000, 100)), None), 16, 80);
+    let (got, out, taken) = (
+        acts(&armed, "contraband"),
+        acts(&armed, "escaped"),
+        acts(&armed, "detained"),
+    );
+    assert!(!out.is_empty(), "nobody got away with a tool");
+    for debtor in debtors(&out) {
+        let tool = ticks(&got, debtor)[0];
+        assert!(tool >= ticks(&taken, debtor)[0] + 4);
+        assert!(ticks(&out, debtor)[0] >= tool);
+    }
+    assert!(acts(&armed, "contraband_found").is_empty());
+    // Searched every period with a certain find: no tool lasts, nobody gets
+    // away, and each find makes the custody 2 longer.
+    let searched = run_for(&f, conduct(Some(tools(4, 100)), None), 16, 80);
+    let found = acts(&searched, "contraband_found");
+    assert!(!found.is_empty(), "no search found anything");
+    assert!(acts(&searched, "escaped").is_empty());
+    let (before, after) = (stays(&plain), stays(&searched));
+    let mut longer = 0;
+    for (debtor, stay) in &after {
+        let finds = ticks(&found, *debtor).len() as u64;
+        if let Some(plain) = before.get(debtor) {
+            assert!(
+                *stay >= plain + 2 * finds,
+                "{debtor}: {stay} against {plain}"
+            );
+            longer += finds;
+        }
+    }
+    assert!(longer > 0, "nobody found with a tool was let go in time");
+    // A search that finds nothing changes nothing.
+    let blind = run_for(&f, conduct(Some(tools(4, 0)), None), 16, 80);
+    assert!(acts(&blind, "contraband_found").is_empty());
+    assert!(!acts(&blind, "escaped").is_empty());
+    // With solitary for a find: one find each, and no tool again while
+    // they are there.
+    let alone = Solitary {
+        ticks: 1_000,
+        for_misconduct: false,
+        for_failed_escape: false,
+        for_contraband: true,
+    };
+    let locked = run_for(&f, conduct(Some(tools(4, 100)), Some(alone)), 16, 80);
+    let (found, put, got) = (
+        acts(&locked, "contraband_found"),
+        acts(&locked, "solitary"),
+        acts(&locked, "contraband"),
+    );
+    assert!(!put.is_empty(), "nobody was put in solitary");
+    assert_eq!(debtors(&put), debtors(&found));
+    for debtor in debtors(&found) {
+        assert_eq!(ticks(&found, debtor).len(), 1, "{debtor}");
+        assert_eq!(ticks(&got, debtor).len(), 1, "{debtor}");
+    }
+    // Bounded.
+    refused(&f, conduct(Some(tools(0, 100)), None));
+    refused(&f, conduct(Some(tools(4, 101)), None));
+    refused(
+        &f,
+        conduct(
+            None,
+            Some(Solitary {
+                for_contraband: false,
+                ..alone
+            }),
+        ),
+    );
+    refused(
+        &f,
+        Conduct {
+            inside: Some(Inside {
+                tunnel: Some(Tunnel {
+                    dig_ticks: 8,
+                    find_chance: 0,
+                    with: 1,
+                }),
+                ..Inside::default()
+            }),
+            ..conduct(None, None)
+        },
+    );
+}
+
+/// Somebody with a tool digs; the tunnel done, they are out with no draw
+/// and a declared number of others go along. A search may find the tunnel.
+#[test]
+fn a_tunnel_takes_its_digger_and_some_others_out_unless_it_is_found() {
+    use inside::*;
+    use yard::*;
+    let f = fixture();
+    let plain = run_for(&f, QUIET, 40, 100);
+    let held = debtors(&acts(&plain, "detained"));
+    assert!(held.len() > 2, "{held:?}");
+    // The court tries one after another: the last taken has company.
+    let digger = *held.last().unwrap();
+    let f = marking(&f, &[digger]);
+    let conduct = |search_every: u64, find_chance: u8, with: u32| Conduct {
+        escape: Some(ONCE),
+        inside: Some(Inside {
+            contraband: Some(Contraband {
+                who: MARKED,
+                after_ticks: 4,
+                chance_bonus: 0,
+                search_every,
+                find_chance: 0,
+                added_ticks: 0,
+            }),
+            tunnel: Some(Tunnel {
+                dig_ticks: 8,
+                find_chance,
+                with,
+            }),
+            ..Inside::default()
+        }),
+        ..QUIET
+    };
+    let dug = run_for(&f, conduct(1_000, 0, 1), 40, 100);
+    let (through, along, out) = (
+        acts(&dug, "tunnelled"),
+        acts(&dug, "followed"),
+        acts(&dug, "escaped"),
+    );
+    assert_eq!(debtors(&through), vec![digger]);
+    let at = ticks(&through, digger)[0];
+    assert!(at >= ticks(&acts(&dug, "contraband"), digger)[0] + 8);
+    // One other goes along, at once or the period after.
+    assert_eq!(along.len(), 1, "{along:?}");
+    assert_ne!(along[0]["debtor"], digger);
+    assert!((at..=at + 4).contains(&along[0]["tick"].as_u64().unwrap()));
+    assert_eq!(debtors(&out).len(), 2);
+    // Nobody along where the table lets nobody.
+    let alone = run_for(&f, conduct(1_000, 0, 0), 40, 100);
+    assert_eq!(debtors(&acts(&alone, "escaped")), vec![digger]);
+    assert!(acts(&alone, "followed").is_empty());
+    // Found by a search: nobody gets out, and the digging starts again.
+    let found = run_for(&f, conduct(4, 100, 1), 40, 100);
+    assert!(acts(&found, "escaped").is_empty());
+    let finds = acts(&found, "tunnel_found");
+    assert!(!finds.is_empty(), "no search found the tunnel");
+    assert_eq!(debtors(&finds), vec![digger]);
+}
+
+/// Somebody held over a debt works inside for a wage, and a share of it
+/// goes to the debt. Whoever refuses is not of good conduct.
+#[test]
+fn prison_work_pays_a_wage_and_a_share_of_it_goes_to_the_debt() {
+    use inside::*;
+    use yard::*;
+    let f = fixture();
+    let plain = run_for(&f, QUIET, 24, 60);
+    let held = debtors(&acts(&plain, "detained"));
+    assert!(held.len() > 1, "{held:?}");
+    let idle = held[0];
+    let f = marking(&f, &[idle]);
+    let working = |refuses: Option<LeaderGate>| Conduct {
+        inside: Some(Inside {
+            work: Some(PrisonWork {
+                employer: f.market,
+                wage: q(400),
+                share_ppm: 500_000,
+                refuses,
+            }),
+            ..Inside::default()
+        }),
+        ..QUIET
+    };
+    let run = run_for(&f, working(Some(MARKED)), 24, 60);
+    let worked = acts(&run, "worked");
+    assert!(!worked.is_empty(), "nobody worked inside");
+    for entry in &worked {
+        assert_ne!(entry["debtor"], idle);
+        assert_eq!(entry["wage"], 400);
+        assert_eq!(entry["paid"], 200, "{entry}");
+    }
+    // Once for each period held.
+    let worker = debtors(&worked)[0];
+    assert!(ticks(&worked, worker).len() >= 4);
+    // The refuser is told of once and does not work.
+    assert_eq!(ticks(&acts(&run, "work_refused"), idle).len(), 1);
+    // What went to the debt is off it, and nothing was made or lost.
+    let owed = |runtime: &Runtime, debtor: u64| -> i64 {
+        runtime
+            .world()
+            .obligations()
+            .iter()
+            .filter(|debt| debt.debtor_owner == AccountOwner::Person(PersonId(debtor)))
+            .map(|debt| {
+                let owed = runtime
+                    .world()
+                    .obligation_owed(debt.id, runtime.world().tick())
+                    .unwrap();
+                owed.principal.scaled() + owed.interest.scaled()
+            })
+            .sum()
+    };
+    let unpaid = run_for(&f, QUIET, 24, 60);
+    assert!(
+        owed(&run, worker) < owed(&unpaid, worker),
+        "{} against {}",
+        owed(&run, worker),
+        owed(&unpaid, worker)
+    );
+    assert_eq!(total_credits(&run), total_credits(&unpaid));
+    // Bounded.
+    let mut wrong = working(None);
+    wrong.inside.as_mut().unwrap().work.as_mut().unwrap().wage = q(0);
+    refused(&f, wrong);
+    wrong = working(None);
+    wrong
+        .inside
+        .as_mut()
+        .unwrap()
+        .work
+        .as_mut()
+        .unwrap()
+        .share_ppm = 1_000_001;
+    refused(&f, wrong);
+}
+
+/// A crowded jail grows restless; at the declared level it riots: the
+/// officers are hurt and everybody who may still escape gets out.
+#[test]
+fn a_crowded_jail_riots_and_everybody_gets_out() {
+    use inside::*;
+    use yard::*;
+    let f = fixture();
+    let court = court_of(&f);
+    let conduct = |riot_at: u32, calm: u32| Conduct {
+        escape: Some(NO_ESCAPE),
+        reckoning: Some(Reckoning {
+            breakout_at: Some(100_000),
+            violence: Some(Violence {
+                injure_at: Some(100_000),
+                ..HARM
+            }),
+            ..RECKON
+        }),
+        inside: Some(Inside {
+            unrest: Some(Unrest {
+                per_guard: 1,
+                per_over: 10,
+                per_punishment: 0,
+                per_hungry: 0,
+                hungry_below: 0,
+                calm,
+                riot_at,
+            }),
+            ..Inside::default()
+        }),
+        ..QUIET
+    };
+    let riot = run_for(&f, conduct(30, 0), 24, 60);
+    let started = acts(&riot, "riot");
+    assert!(!started.is_empty(), "no riot");
+    let at = started[0]["tick"].as_u64().unwrap();
+    let out = acts(&riot, "escaped");
+    assert!(out.len() > 1, "{out:?}");
+    assert!(
+        out.iter()
+            .all(|entry| entry["tick"].as_u64().unwrap() >= at)
+    );
+    assert!(out.iter().any(|entry| entry["tick"] == at));
+    let hurt = acts(&riot, "guard_injured");
+    assert!(!hurt.is_empty(), "no officer was hurt in the riot");
+    assert_eq!(hurt[0]["tick"], at);
+    let jail = &riot.jails()[&court];
+    assert!(jail.riots >= 1);
+    assert_eq!(jail.riot_at.map(|tick| tick.get() >= at), Some(true));
+    // A level never reached, or a jail that calms faster than it stirs:
+    // nothing.
+    for quiet in [conduct(1_000_000, 0), conduct(30, 1_000)] {
+        let calm = run_for(&f, quiet, 24, 60);
+        assert!(acts(&calm, "riot").is_empty());
+        assert!(acts(&calm, "escaped").is_empty());
+        assert!(calm.world().assaults().is_empty());
+    }
+    // Bounded.
+    refused(&f, conduct(0, 0));
+    let mut idle = conduct(30, 0);
+    idle.inside
+        .as_mut()
+        .unwrap()
+        .unrest
+        .as_mut()
+        .unwrap()
+        .per_over = 0;
+    refused(&f, idle);
+}
+
+/// After a declared share of the term the court hears the prisoner: with
+/// nothing on the record they go free early, on parole until the term
+/// would have ended. A class of security says who is heard at all, and
+/// somebody of high security counts for more among the crowd.
+#[test]
+fn parole_frees_the_clean_early_and_security_classes_say_who_is_heard() {
+    use inside::*;
+    use yard::*;
+    let f = fixture();
+    let plain = run_for(&f, QUIET, 24, 70);
+    let held = debtors(&acts(&plain, "detained"));
+    assert!(held.len() > 2, "{held:?}");
+    let unruly = held[0];
+    let f = marking(&f, &[unruly]);
+    let conduct = |security: Option<Security>| Conduct {
+        misconduct: Some(Misconduct {
+            who: MARKED,
+            every_ticks: 4,
+            added_ticks: 0,
+            at_most: 1,
+        }),
+        inside: Some(Inside {
+            parole: Some(Parole { after_ppm: 500_000 }),
+            security,
+            ..Inside::default()
+        }),
+        ..QUIET
+    };
+    let run = run_for(&f, conduct(None), 24, 70);
+    let (taken, freed, denied) = (
+        acts(&run, "detained"),
+        acts(&run, "paroled"),
+        acts(&run, "parole_denied"),
+    );
+    assert!(!freed.is_empty(), "nobody was paroled");
+    for debtor in debtors(&freed) {
+        assert_ne!(debtor, unruly);
+        let stay = ticks(&freed, debtor)[0] - ticks(&taken, debtor)[0];
+        assert!((12..24).contains(&stay), "{debtor}: {stay}");
+    }
+    // The unruly one is heard and stays the whole term.
+    assert_eq!(ticks(&denied, unruly).len(), 1);
+    assert!(ticks(&freed, unruly).is_empty());
+    assert!(stays(&run)[&unruly] >= 24);
+    // Out on parole they are on the saved state until the term would have
+    // ended, and a new case against them brings them back for the rest.
+    let first = freed
+        .iter()
+        .map(|entry| entry["tick"].as_u64().unwrap())
+        .min()
+        .unwrap();
+    let early = run_for(&f, conduct(None), 24, u32::try_from(first).unwrap() + 4);
+    assert!(
+        !early.paroles().is_empty(),
+        "{first}: {:?}",
+        listed(&early, "prosecuted")
+            .iter()
+            .filter(|entry| entry["act"].as_str().unwrap().starts_with("parole"))
+            .collect::<Vec<_>>()
+    );
+    let revoked = acts(&run, "parole_revoked");
+    for entry in &revoked {
+        let debtor = entry["debtor"].as_u64().unwrap();
+        assert!(entry["tick"].as_u64().unwrap() > ticks(&freed, debtor)[0]);
+        assert!(entry["rest"].as_u64().unwrap() > 0);
+    }
+    // With classes, and parole only for the lowest: the unruly one, of
+    // normal security for the incident, is not even heard.
+    let classes = Security {
+        high_counts: 3,
+        work_up_to: SecurityClass::Normal,
+        parole_up_to: SecurityClass::Low,
+    };
+    let classed = run_for(&f, conduct(Some(classes)), 24, 70);
+    assert!(ticks(&acts(&classed, "parole_denied"), unruly).is_empty());
+    assert!(ticks(&acts(&classed, "paroled"), unruly).is_empty());
+    assert!(!acts(&classed, "paroled").is_empty());
+    let during = run_for(&f, conduct(Some(classes)), 24, 36);
+    assert_eq!(
+        during.security_class(PersonId(unruly)),
+        SecurityClass::Normal
+    );
+    let clean = debtors(&acts(&classed, "paroled"))[0];
+    assert_eq!(during.security_class(PersonId(clean)), SecurityClass::Low);
+
+    // Somebody who tried to escape is of high security and counts as three
+    // among the crowd. The court tries one after another, so the last
+    // taken is held with three others: six for the one officer, and at
+    // five everybody breaks out. Counted as one, there are never five.
+    let last = *held.last().unwrap();
+    let f = marking(&f, &[last]);
+    let crowd = |security: Option<Security>| Conduct {
+        escape: Some(Escape {
+            who: MARKED,
+            ..ONCE
+        }),
+        reckoning: Some(Reckoning {
+            base_chance: 0,
+            breakout_at: Some(5),
+            ..RECKON
+        }),
+        inside: Some(Inside {
+            security,
+            ..Inside::default()
+        }),
+        ..QUIET
+    };
+    let counted = run_for(&f, crowd(Some(classes)), 24, 76);
+    assert_eq!(ticks(&acts(&counted, "escape_failed"), last).len(), 1);
+    assert!(
+        !acts(&counted, "escaped").is_empty(),
+        "no breakout: {:?}",
+        listed(&counted, "prosecuted")
+            .iter()
+            .map(|e| format!("{}:{}@{}", e["debtor"], e["act"], e["tick"]))
+            .collect::<Vec<_>>()
+    );
+    let uncounted = run_for(&f, crowd(None), 24, 76);
+    assert_eq!(ticks(&acts(&uncounted, "escape_failed"), last).len(), 1);
+    assert!(acts(&uncounted, "escaped").is_empty());
+    // Bounded.
+    refused(
+        &f,
+        conduct(Some(Security {
+            high_counts: 0,
+            ..classes
+        })),
+    );
+    let mut wrong = conduct(None);
+    wrong.inside.as_mut().unwrap().parole = Some(Parole { after_ppm: 0 });
+    refused(&f, wrong);
+}
+
+/// Members of one organization held together back each other and go
+/// together; members of organizations hostile to each other fight.
+#[test]
+fn gangs_inside_back_their_own_and_fight_their_enemies() {
+    use fde_core::world::AssaultHarm;
+    use inside::*;
+    use yard::*;
+    let f = fixture();
+    let plain = run_for(&f, QUIET, 24, 60);
+    let held = debtors(&acts(&plain, "detained"));
+    // The steward, Person 3, belongs to the market's organization, 2.
+    assert!(held.len() > 3 && held.contains(&3), "{held:?}");
+    let others: Vec<u64> = held.iter().copied().filter(|id| *id != 3).collect();
+    let (ally, rivals) = (others[0], &others[1..3]);
+    let f = enlisting(&enlisting(&f, &[ally], 2, 1), rivals, 1, 2);
+    // Backing: 80 alone is under the 90 it takes to dare; with one other
+    // member held it is 100. The first away takes the other along.
+    let backing = Conduct {
+        escape: Some(ONCE),
+        reckoning: Some(Reckoning {
+            base_chance: 80,
+            dare_at: 90,
+            ..RECKON
+        }),
+        inside: Some(Inside {
+            gangs: Some(Gangs {
+                chance_per_member: 20,
+                max_bonus: 20,
+                fight_every: None,
+                fight: None,
+                added_ticks: 0,
+            }),
+            ..Inside::default()
+        }),
+        ..QUIET
+    };
+    let together = run_for(&f, backing, 24, 60);
+    let out = debtors(&acts(&together, "escaped"));
+    assert!(!out.is_empty(), "no gang got away");
+    let gang = |person: u64| {
+        f.scenario.world.people()[&PersonId(person)]
+            .relations
+            .membership
+    };
+    for debtor in &out {
+        let fellows = held
+            .iter()
+            .filter(|other| *other != debtor && gang(**other) == gang(*debtor))
+            .count();
+        assert!(
+            gang(*debtor).is_some() && fellows > 0,
+            "{debtor} went alone"
+        );
+    }
+    assert!(!acts(&together, "followed").is_empty(), "nobody went along");
+    // Fights: every 4 ticks each attacks somebody of the other side.
+    let fighting = Conduct {
+        inside: Some(Inside {
+            gangs: Some(Gangs {
+                chance_per_member: 0,
+                max_bonus: 0,
+                fight_every: Some(4),
+                fight: Some(Hurt {
+                    severity: 20,
+                    heal_ticks: 4,
+                }),
+                added_ticks: 2,
+            }),
+            ..Inside::default()
+        }),
+        ..QUIET
+    };
+    let feud = run_for(&f, fighting, 24, 120);
+    let fights = acts(&feud, "fight");
+    assert!(!fights.is_empty(), "nobody fought");
+    for entry in &fights {
+        let (by, against) = (
+            entry["debtor"].as_u64().unwrap(),
+            entry["against"].as_u64().unwrap(),
+        );
+        assert!(gang(by).is_some() && gang(against).is_some());
+        assert_ne!(gang(by), gang(against));
+    }
+    assert!(feud.world().assaults().iter().all(|receipt| {
+        receipt.input.harm
+            == AssaultHarm::Injure {
+                severity: 20,
+                heal_ticks: 4,
+            }
+    }));
+    assert_eq!(feud.world().assaults().len(), fights.len());
+    // Whoever fought is held longer than somebody who belongs nowhere.
+    let (before, after) = (stays(&plain), stays(&feud));
+    let fighter = debtors(&fights)
+        .into_iter()
+        .find(|debtor| after.contains_key(debtor) && before.contains_key(debtor))
+        .expect("a fighter was let go");
+    assert!(after[&fighter] > before[&fighter]);
+    // Bounded: a fight has a time and a harm, or there is none.
+    let mut wrong = fighting;
+    wrong.inside.as_mut().unwrap().gangs.as_mut().unwrap().fight = None;
+    refused(&f, wrong);
 }

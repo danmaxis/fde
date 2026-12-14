@@ -39,6 +39,7 @@ mod maintenance;
 mod operations;
 mod planner;
 mod prices;
+mod prison;
 mod regime;
 mod scenario;
 mod travel;
@@ -64,6 +65,11 @@ pub use planner::{
 pub use prices::{
     BASE_MULTIPLIER, Band, MAX_BAND_PERIODS, MAX_PRICE_BANDS, MAX_PRICE_MARKETS,
     MAX_PRICE_MULTIPLIER, MAX_PRICE_PERIOD, Market, PRICES_VERSION, PriceConfig,
+};
+pub use prison::{
+    Captive, Captives, Contraband, Gangs, Grudges, GuardHostage, Hurt, Inside, Jail, Jails,
+    Opening, Parole, ParoleRecord, Paroles, PrisonWork, Ransom, ResistDraw, Security,
+    SecurityClass, Solitary, Tunnel, Unrest,
 };
 pub use regime::{
     CollectorStance, CollectorState, Conduct, CustodyRecord, Discipline, Disregard, Employer,
@@ -598,7 +604,8 @@ pub enum CommandPayload {
     /// from each employer's next turn.
     SetRegime {
         revision: u64,
-        config: RegimeConfig,
+        /// Boxed: a whole table is far bigger than any other payload.
+        config: Box<RegimeConfig>,
     },
     ResumeAction {
         actor: PersonId,
@@ -820,6 +827,15 @@ struct Canonical {
     /// empty.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     escapers: regime::Escapers,
+    /// What each jail has been through. Omitted when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    jails: prison::Jails,
+    /// Guards held by people who broke out. Omitted when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    captives: prison::Captives,
+    /// Who is out on parole. Omitted when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    paroles: prison::Paroles,
     /// Places a host destroyed: whatever is seated there has stopped for
     /// good. Omitted when empty.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -975,6 +991,9 @@ impl Runtime {
                 court_records_lost: regime::CourtLosses::new(),
                 custody: regime::Custodies::new(),
                 escapers: regime::Escapers::new(),
+                jails: prison::Jails::new(),
+                captives: prison::Captives::new(),
+                paroles: prison::Paroles::new(),
                 razed: BTreeSet::new(),
                 sealed: None,
                 folded: None,
@@ -1011,6 +1030,22 @@ impl Runtime {
     /// The places a host destroyed.
     pub fn razed(&self) -> &BTreeSet<fde_types::LocationId> {
         &self.canonical.razed
+    }
+    /// How closely `person` is held, by the record of their custodies.
+    pub fn security_class(&self, person: PersonId) -> prison::SecurityClass {
+        regime::class_of(&self.canonical, person)
+    }
+    /// What each jail has been through.
+    pub fn jails(&self) -> &prison::Jails {
+        &self.canonical.jails
+    }
+    /// Guards held by people who broke out.
+    pub fn captives(&self) -> &prison::Captives {
+        &self.canonical.captives
+    }
+    /// Who is out on parole.
+    pub fn paroles(&self) -> &prison::Paroles {
+        &self.canonical.paroles
     }
     /// Who has escaped custody as often as a table allowed.
     pub fn escapers(&self) -> &regime::Escapers {
@@ -3231,7 +3266,7 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
                     return Err(RuntimeError::InvalidCommand);
                 }
                 regime::revise(c, &world, table)?;
-                let before = config.regime.replace(table.clone());
+                let before = config.regime.replace((**table).clone());
                 regime_revision = *revision;
                 serde_json::json!({"revision":revision,"before":before,"after":table})
             }
@@ -3649,6 +3684,9 @@ fn hash(
     }
 
     field!("action_causes", &canonical.action_causes);
+    if !canonical.captives.is_empty() {
+        field!("captives", &canonical.captives);
+    }
     if !canonical.collectors.is_empty() {
         field!("collectors", &canonical.collectors);
     }
@@ -3693,6 +3731,9 @@ fn hash(
     if !canonical.institution_pending.is_empty() {
         field!("institution_pending", &canonical.institution_pending);
     }
+    if !canonical.jails.is_empty() {
+        field!("jails", &canonical.jails);
+    }
     if !canonical.justice_pending.is_empty() {
         field!("justice_pending", &canonical.justice_pending);
     }
@@ -3705,6 +3746,9 @@ fn hash(
     field!("needs_revision", canonical.needs_revision);
     if !canonical.operation_pending.is_empty() {
         field!("operation_pending", &canonical.operation_pending);
+    }
+    if !canonical.paroles.is_empty() {
+        field!("paroles", &canonical.paroles);
     }
     field!("pending", &canonical.pending);
     field!("pipeline_version", canonical.pipeline_version);

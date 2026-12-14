@@ -561,7 +561,14 @@ fn a_revision_declares_changes_and_withdraws_the_tax() {
     let revise = |runtime: &mut Runtime, id: &str, revision: u64, rule: Option<TaxRule>| {
         let mut config = table.clone();
         config.tax = rule;
-        let command = Command::new(id, runtime, CommandPayload::SetRegime { revision, config });
+        let command = Command::new(
+            id,
+            runtime,
+            CommandPayload::SetRegime {
+                revision,
+                config: Box::new(config),
+            },
+        );
         runtime.enqueue(command).unwrap();
     };
     revise(

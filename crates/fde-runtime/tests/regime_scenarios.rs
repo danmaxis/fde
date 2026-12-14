@@ -1165,3 +1165,50 @@ fn a_destroyed_place_loses_what_it_held_what_was_coming_and_its_businesses() {
     assert_eq!(loans(&runtime), open, "a loan was closed or written off");
     assert_eq!(held_at(&runtime, 2), vec![]);
 }
+
+/// The servitude kind also declares life inside its jail: resistance is a
+/// draw, the held resent the police, tools, searches, solitary, work,
+/// unrest, tunnels, classes of security, parole and gangs. Its runs show
+/// some of it.
+#[test]
+fn the_servitude_kind_declares_life_inside_its_jail() {
+    let scenario = build(LaboratoryKind::DailyLifeLendingServitude, 16);
+    let profile = &scenario.config.regime.as_ref().unwrap().recovery[0];
+    let conduct = profile.conduct.expect("conduct in custody");
+    assert!(conduct.resistance.is_some_and(|rule| rule.draw.is_some()));
+    assert!(conduct.grudges.is_some());
+    let violence = conduct.reckoning.and_then(|rule| rule.violence).unwrap();
+    assert!(violence.tried.is_some() && violence.hostage.is_some());
+    let inside = conduct.inside.expect("rules inside");
+    assert!(inside.contraband.is_some() && inside.solitary.is_some());
+    assert!(inside.work.is_some() && inside.unrest.is_some());
+    assert!(inside.tunnel.is_some() && inside.security.is_some());
+    assert!(inside.parole.is_some() && inside.gangs.is_some());
+    for word in ["solitary", "parole", "tunnel", "riot", "ransom", "grudge"] {
+        assert!(
+            scenario.assumptions.iter().any(|line| line.contains(word)),
+            "the assumptions do not say {word}"
+        );
+    }
+    let mut runtime = Runtime::new(scenario).unwrap();
+    runtime.step_n(240).unwrap();
+    let mut seen = std::collections::BTreeMap::<String, usize>::new();
+    for event in runtime
+        .events()
+        .iter()
+        .filter(|event| event.kind == "regime_recovery")
+    {
+        for list in ["prosecuted", "flight"] {
+            for row in event.inputs[list].as_array().into_iter().flatten() {
+                *seen
+                    .entry(row["act"].as_str().unwrap().to_string())
+                    .or_default() += 1;
+            }
+        }
+    }
+    for act in ["worked", "solitary"] {
+        assert!(seen.contains_key(act), "nobody {act}: {seen:?}");
+    }
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+}

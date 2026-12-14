@@ -964,7 +964,14 @@ fn an_employer_below_its_reserve_floor_draws_nothing() {
 }
 
 fn revise(runtime: &mut Runtime, id: &str, revision: u64, config: RegimeConfig) {
-    let command = Command::new(id, runtime, CommandPayload::SetRegime { revision, config });
+    let command = Command::new(
+        id,
+        runtime,
+        CommandPayload::SetRegime {
+            revision,
+            config: Box::new(config),
+        },
+    );
     runtime.enqueue(command).unwrap();
 }
 
