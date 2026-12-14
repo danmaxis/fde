@@ -55,6 +55,22 @@ describe('ReplayDebts', () => {
     expect(partial).toContain('An earlier frame saved no events')
   })
 
+  it('does not call somebody at large across a gap in what was saved', async () => {
+    const escaped = { id: 1, tick: 28, kind: 'regime_recovery', inputs: {
+      prosecuted: [{ obligation: 1, debtor: 7, case: 'debt:5', act: 'escaped', tick: 28 }] } }
+    const first = { tick: 30, world, events: [escaped] }
+    // The later frame saved neither events nor regime state: they may have been brought back since.
+    const later = { tick: 40, world }
+    const gap = await render(later, [first, later])
+    expect(gap).not.toContain('escaped from custody at tick 28')
+    expect(gap).toContain('Who is at large from custody now is not known here')
+    // With events saved all the way, the events tell it.
+    const whole = { tick: 40, world, events: [] }
+    const told = await render(whole, [first, whole])
+    expect(told).toContain('Person 7 · escaped from custody at tick 28 · case debt:5')
+    expect(told).not.toContain('Who is at large from custody now is not known here')
+  })
+
   it('says so where the file saved no regime state', async () => {
     const html = await render({ tick: 40, world })
     expect(html).toContain('Person 5')

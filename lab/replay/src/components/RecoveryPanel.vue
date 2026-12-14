@@ -20,9 +20,14 @@ const props = withDefaults(defineProps<{
   quantityScale: number
   /** The snapshot's `scenario.regime_state`; absent from a server that does not give it. */
   regimeState?: unknown
-}>(), { events: () => [], regimeState: undefined })
+  /** What was saved cannot tell who is at large from custody now: nobody is listed as such. */
+  custodyUnknown?: boolean
+}>(), { events: () => [], regimeState: undefined, custodyUnknown: false })
 
-const view = computed(() => readRecovery(props.world, props.events, props.regimeState))
+const read = computed(() => readRecovery(props.world, props.events, props.regimeState))
+const view = computed(() => props.custodyUnknown
+  ? { ...read.value, atLarge: read.value.atLarge.filter((row) => row.from !== 'custody') }
+  : read.value)
 const amount = (scaled: number) => formatQuantity(scaled, props.quantityScale)
 const who = (party: Party | null) => party === null ? 'Unknown' : `${party.kind === 'person' ? 'Person' : 'Organization'} ${party.id}`
 const ACTS: Record<OffenceView['act'], string> = { taking: 'Taking', injury: 'Injury', bondage: 'Bondage', killing: 'Killing', hostage: 'Hostage taken' }
@@ -261,6 +266,7 @@ function detail(offence: OffenceView): string {
       </ul>
     </template>
 
+    <p v-if="custodyUnknown" class="panel-lead">Who is at large from custody now is not known here.</p>
     <template v-if="view.atLarge.length > 0">
       <h3>At large</h3>
       <ul>

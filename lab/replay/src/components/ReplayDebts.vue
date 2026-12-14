@@ -28,6 +28,13 @@ const past = computed(() => {
 const events = computed(() => past.value.flatMap((frame) => frame.events ?? []))
 const own = computed(() => props.frame.events !== undefined)
 const gaps = computed(() => own.value && past.value.some((frame) => frame.events === undefined))
+/**
+ * Without a saved regime state only the events tell who is at large, and only
+ * where they were saved all the way to this frame: across a gap somebody may
+ * have been brought back.
+ */
+const custodyUnknown = computed(() =>
+  props.frame.regimeState === undefined && past.value.some((frame) => frame.events === undefined))
 </script>
 
 <template>
@@ -48,6 +55,7 @@ const gaps = computed(() => own.value && past.value.some((frame) => frame.events
       :events="events"
       :quantity-scale="quantityScale"
       :regime-state="frame.regimeState"
+      :custody-unknown="custodyUnknown"
     />
   </div>
 </template>
