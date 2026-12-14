@@ -4691,3 +4691,94 @@ reading of the free-text ones marked as unconfirmed.
   holders and breaks ties by lower id (settle before A11 uses it).
 - **Also said:** the parole change to the existing test keeps its claim; the
   test's title promises more than it checks.
+
+### Review findings fixed (2026-12-14, after the Codex review)
+
+Each of the ten findings, in the report's order. "Seen failing" means the
+new or extended assertion was run and failed before the fix.
+
+1. **One case at a time.** A case took up another case's custody order of
+   the same court and term (life terms matched by their expiry), so one
+   person was held under several cases and fought once for each. A case now
+   holds only under the order it issued. Seen failing: the servitude run
+   test gained assertions (nobody escapes under a case they were not taken
+   under; one fight, solitary, misconduct, work and block per person and
+   tick) and failed on `assault:8 escapes untaken`. All runtime tests pass
+   after it (85 lending, 21 scenarios among them).
+2. **A riot burns the records of the courts that issued the sentences
+   served there**, not of whoever runs the jail. Not seen failing by me:
+   the assertion (the servitude run test: every court that lost records
+   issued a custody order) was written with the fix; the reviewer showed
+   the wrong result in the recorded file. Decision of mine: "the courts
+   whose executed custody orders hold somebody there now".
+3. **No unpaid workshop work.** Where the workshop cannot pay the wage,
+   nothing is made or used up; act `work_unpaid`. Seen failing.
+4. **Saved foundings** are held to what a founding takes (two or more known
+   founders in order, each a member from that tick, rivals in bounds).
+   Seen failing (`no founders loads`).
+5. **A jail's store and workshop account must exist** in the world when the
+   table is admitted. Seen failing.
+6. **Every way into solitary goes by its places** (failed escape, harder
+   treatment, the recruiter's isolation too). Seen failing. My first
+   expectation for one place was wrong (a release frees the place) and was
+   corrected to "the next goes only once the one before is let go".
+7. **Searched blocks take turns by the searches made** (the step both the
+   interval and the regime's period divide). Seen failing (`[0]` of
+   `[0, 1]`).
+8. **A riot victim's row is their own**: their case and debt, the case the
+   riot was told with kept apart as `told_with`, plus `jail`. Seen failing
+   on the missing field; the fixture's first victim happened to match.
+9. **A planted member's old views are forgotten.** Seen failing (20 of 100).
+10. **The recorded view does not call somebody at large across a gap** in
+    what was saved. Seen failing.
+
+The review worktree `project-review-2026-12-14` is left in place: its Codex
+chat is the user's.
+
+### A13, first slices (2026-12-14)
+
+- **Aftermath (answer 3).** Core `shift_hostility` (one way, 0 to 100).
+  `Allegiance.feud` (`Feud { retaliation, cools }`, `Cooling { every, by }`):
+  retaliation or silencing raises hostility both ways; what was raised is
+  kept as `feuds` in canonical state and cools. `Recruit.reported`
+  (`Reported { trusted, hostility, beaten, solitary }`): the reporter is
+  trusted more, their organization holds it against the rival's, one of
+  theirs beats the recruiter and the jail isolates them. Tests:
+  `hostility_between_organizations_moves_one_way_within_bounds`, the
+  exposed-agent test extended, `a_reported_approach_has_consequences`.
+  Failed first only for missing types, then twice on my own wrong
+  expectations (reports come from both sides; a custody record is gone once
+  its case closes), which were corrected.
+- **The price is a debt (answer 2).** `demand` enters it on the ledger
+  (kind `other`, from what the person keeps beside the organization's
+  account, with `Price.interest` and `Price.index`), `Mark.claim` names it,
+  and each turn the organization's members take what there is (`price_part`,
+  `price_paid`); no court case is opened for it. Not seen failing on an
+  assertion. **Decision of mine:** core has no claim made without the debtor
+  outside a tax or an offence, so the debt is created in the debtor's name.
+  **Gaps:** still one score per person (a second organization's would
+  replace the first, as the review warned); the price debt is not written
+  off when the person is killed.
+- **Terms by kind (answer 1).** `Allegiance.kinds` (`Kinds { crime,
+  of_crime, of_others }`, `Allowed { answers, punish, punishes }`): a crime
+  organization is one founded inside a jail or named; the leader's
+  character picks the first allowed answer and decides on punishing;
+  declared terms come first. Test
+  `an_organization_without_terms_answers_by_its_kind_and_its_leader` (the
+  gang is an existing organization given a founding record, since a
+  laboratory may not start with an extra organization). Not seen failing on
+  an assertion.
+- **Weapon (answer 4).** `Smuggling.weapon` (`Weapon { good, harm,
+  kill_chance, escape_bonus, added_ticks }`): more harm and a chance to
+  kill in gang fights, a likelier attempt, a longer term when found
+  (`weapon_found`), taken by whoever beats its holder (`weapon_taken`),
+  handed to a fellow before the term ends (`weapon_passed`). What a custody
+  says somebody holds is checked against what they keep (the review's
+  ownership risk). Test
+  `a_smuggled_weapon_hurts_more_helps_out_and_changes_hands`; it failed
+  three times on my expectations (term rounded to the period; the attempt
+  came before the weapon; others follow the way out) before passing.
+  **Gaps:** no effect in riots or against guards, none on taking a hostage.
+- **Rioters keep what they take.** `RiotDamage.looted_ppm`; `riot_looted`,
+  kept per person in the jail's state, found by a search (`loot_found`).
+  Riot test extended; not seen failing on an assertion.
