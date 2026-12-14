@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::logistics::ensure;
 use super::{World, WorldError};
-use crate::institutions::{GovernancePolicy, Organization};
+use crate::institutions::{GovernancePolicy, Organization, Relation};
 use crate::people::LifeState;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -19,6 +19,10 @@ pub struct FoundInput {
     pub name: String,
     /// At least two living people who belong nowhere, ascending.
     pub founders: Vec<PersonId>,
+    /// Organizations it is against from the start, ascending and unique,
+    /// each with how hostile it is to them, 1 to 100.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rivals: Vec<(OrganizationId, u8)>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -79,6 +83,18 @@ impl World {
                     }),
                 WorldError::InvalidReference,
             )?;
+            ensure(
+                input.rivals.windows(2).all(|pair| pair[0].0 < pair[1].0)
+                    && input.rivals.iter().all(|(rival, hostility)| {
+                        (1..=100).contains(hostility)
+                            && world
+                                .institutions
+                                .organizations
+                                .get(rival)
+                                .is_some_and(|rival| !rival.dissolved)
+                    }),
+                WorldError::InvalidReference,
+            )?;
             let id = world
                 .institutions
                 .organizations
@@ -101,6 +117,17 @@ impl World {
                     .add_member(*founder, world.tick)
                     .map_err(|_| WorldError::InvalidReference)?;
             }
+            organization.relations = input
+                .rivals
+                .iter()
+                .map(|(rival, hostility)| Relation {
+                    target: *rival,
+                    trust: 0,
+                    hostility: i32::from(*hostility),
+                    dependence: 0,
+                    legal_cooperation: 0,
+                })
+                .collect();
             world.institutions.organizations.insert(id, organization);
             for founder in &input.founders {
                 world

@@ -794,6 +794,44 @@ My reading, to be confirmed:
 
 Not built yet. It follows the slices of the 2026-12-14 first round still open.
 
+### A12 — what the allegiance rules left open (user answers, 2026-12-14, verbatim)
+
+Request: "Can we deal with these gaps too?", pasting the six gaps reported for
+people of two gangs: only the main gang reacts; no gang-style punishment; fights
+go by the main gang only; with expulsion off, exposure has no consequence; others'
+views are not reset when the person changes sides; a prisoner cannot end up in two
+gangs.
+
+1. What the other (secret) gang does once its member is found out: "All these
+   options could happen, depending on faction terms for secret operatives if there
+   is any special policy declared. Otherwise they take the member openly. An
+   \"evil\" or crime organization could have the default to punish." The options
+   shown were: takes them in openly; drops a burned agent; retaliates for them;
+   tries to silence them.
+2. Gang-style punishment by the old gang: "Beating by members (Recommended),
+   Marked for death, A price to pay, Their kin too".
+3. How the person behaves between the two while still secret: "Leave the choice to
+   the agent, usually avoiding to not blow covers or raise grudges with true
+   loyalty members."
+4. How somebody comes to belong to two: "Recruited inside by a rival, Sent in as a
+   plant, Host command, Joining while a member" and "The multifaction member could
+   face scrutiny from members out of pure loyalty, it should be harder for a person
+   join multiple faction openly."
+
+My reading, to be confirmed:
+
+- Each organization may carry declared terms for its secret operatives (take in,
+  drop, retaliate, silence); with none declared it takes the member in openly.
+- The four punishments are each a declared rule of the organization that expels.
+- "Leave the choice to the agent": the person decides by their own character and
+  loyalties, and by default stays out of fights between their two organizations;
+  staying out is what fellow members may notice.
+- An open second membership is allowed but costs: fellow members of each think
+  less of the person's loyalty from the start, and joining openly is refused more
+  readily than joining in secret.
+- Changing sides resets what others think of them (asked as a gap; no option
+  needed).
+
 ### A10 — lost credit records (user idea, 2026-12-05)
 
 A creditor's records can be destroyed ("burn books or datacenter explosion"). After

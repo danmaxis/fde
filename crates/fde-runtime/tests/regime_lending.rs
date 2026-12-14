@@ -9048,6 +9048,7 @@ fn people_inside_join_a_gang_or_found_one() {
     let forming = GangForm {
         who: EVERYBODY,
         at_least: 2,
+        rival: 0,
     };
     let formed = run_for(&f, gangs(None, Some(forming)), 24, 100);
     let rows = acts(&formed, "gang_formed");
@@ -9667,4 +9668,114 @@ fn a_riot_destroys_goods_wrecks_places_burns_records_and_hurts_people() {
             ..damage
         })),
     );
+}
+
+/// A gang founded inside may be against the gangs founded there before
+/// it: its members and theirs then fight where they meet.
+#[test]
+fn a_gang_founded_inside_is_against_the_ones_before_it() {
+    use inside::*;
+    use yard::*;
+    let f = fixture();
+    let gangs = |rival: u8| Conduct {
+        inside: Some(Inside {
+            gangs: Some(Gangs {
+                chance_per_member: 0,
+                max_bonus: 0,
+                fight_every: Some(4),
+                fight: Some(Hurt {
+                    severity: 20,
+                    heal_ticks: 4,
+                }),
+                added_ticks: 0,
+                joins: None,
+                forms: Some(GangForm {
+                    who: EVERYBODY,
+                    at_least: 2,
+                    rival,
+                }),
+            }),
+            ..Inside::default()
+        }),
+        ..QUIET
+    };
+    let turf = run_for(&f, gangs(60), 24, 100);
+    let founded = turf.world().foundings();
+    assert!(founded.len() >= 2, "{} gangs", founded.len());
+    assert!(founded[0].input.rivals.is_empty());
+    assert_eq!(founded[1].input.rivals, vec![(founded[0].organization, 60)]);
+    let fights = acts(&turf, "fight");
+    assert!(!fights.is_empty(), "the gangs never fought");
+    let of = |person: u64| {
+        turf.world().people()[&PersonId(person)]
+            .relations
+            .membership
+    };
+    for fight in &fights {
+        let (one, other) = (
+            fight["debtor"].as_u64().unwrap(),
+            fight["against"].as_u64().unwrap(),
+        );
+        assert_ne!(of(one), of(other), "{fight}");
+    }
+    // Not against anybody: two gangs and no fight.
+    let calm = run_for(&f, gangs(0), 24, 100);
+    assert!(calm.world().foundings().len() >= 2);
+    assert!(calm.world().foundings()[1].input.rivals.is_empty());
+    assert!(acts(&calm, "fight").is_empty());
+    refused(&f, gangs(101));
+}
+
+/// Somebody of the prisoner's household is a visitor too: they bring what
+/// they keep where the jail is.
+#[test]
+fn somebody_of_the_household_brings_contraband() {
+    use fde_core::world::Household;
+    use inside::*;
+    use store::*;
+    use yard::*;
+    let f = fixture();
+    let plain = run_for(&f, QUIET, 40, 60);
+    let held_people = debtors(&acts(&plain, "detained"));
+    let prisoner = *held_people.iter().find(|id| **id != 3).unwrap();
+    let jail = jail(&f);
+    let visitor = account_at(&f, 1, jail);
+    let mut f = stocked(&f, visitor, PARTS, 1_000);
+    let conduct = Conduct {
+        escape: Some(ONCE),
+        inside: Some(Inside {
+            store: Some(jail),
+            contraband: Some(Contraband {
+                who: EVERYBODY,
+                after_ticks: 4,
+                chance_bonus: 0,
+                search_every: 1_000,
+                find_chance: 100,
+                added_ticks: 0,
+                goods: Some(Smuggling {
+                    tool: Some(Good {
+                        resource: PARTS,
+                        amount: q(1_000),
+                    }),
+                    bribe: None,
+                }),
+            }),
+            ..Inside::default()
+        }),
+        ..QUIET
+    };
+    // Nobody's kin: nobody brings anything.
+    assert!(acts(&run_for(&f, conduct, 40, 60), "contraband").is_empty());
+    f.scenario
+        .world
+        .declare_households(vec![Household {
+            id: 1,
+            members: vec![PersonId(1), PersonId(prisoner)],
+        }])
+        .unwrap();
+    let kin = run_for(&f, conduct, 40, 60);
+    let got = acts(&kin, "contraband");
+    assert_eq!(debtors(&got), vec![prisoner], "{got:?}");
+    assert_eq!(got[0]["from"], 1);
+    assert_eq!(held(&kin, visitor, PARTS), 0);
 }

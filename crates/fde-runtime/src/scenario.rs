@@ -1309,10 +1309,30 @@ impl Scenario {
                     };
                     for site in [FDE15_GENERATOR_SITE, FDE15_MARKET_SITE, FDE15_COURT_SITE] {
                         if site != home {
+                            // Where servitude is lawful everybody who lives
+                            // elsewhere keeps a spare part and a credit at
+                            // the court: what somebody held there may be
+                            // brought.
+                            let stash = if kind.servitude() && site == FDE15_COURT_SITE {
+                                vec![
+                                    OpeningStock {
+                                        resource: ResourceId(4),
+                                        quantity: quantity(1_000)?,
+                                        cause: "what a resident keeps at the court".into(),
+                                    },
+                                    OpeningStock {
+                                        resource: ResourceId(1),
+                                        quantity: quantity(1_000)?,
+                                        cause: "what a resident keeps at the court".into(),
+                                    },
+                                ]
+                            } else {
+                                vec![]
+                            };
                             openings.push(OpeningAccount {
                                 owner: AccountOwner::Person(person),
                                 location: Some(StockLocation(site.0)),
-                                stock: vec![],
+                                stock: stash,
                             });
                         }
                     }
@@ -1448,6 +1468,25 @@ impl Scenario {
         } else {
             None
         };
+        // Where servitude is lawful the held work a plot for the market:
+        // no inputs, 0.4 food a worker and period, four workers a tick.
+        let plot = if kind.servitude() {
+            Some(
+                economy
+                    .register_recipe(
+                        "lab_jail_plot",
+                        food,
+                        quantity(1_600)?,
+                        quantity(1_600)?,
+                        vec![],
+                        ProductionAuthority::Fde,
+                    )
+                    .map_err(|_| RuntimeError::InvalidScenario)?,
+            )
+        } else {
+            None
+        };
+        let jail_store = accounts[2];
         let eligibility = |person: PersonId, organization: OrganizationId| Eligibility {
             person,
             alive: true,
@@ -2153,7 +2192,7 @@ impl Scenario {
                         regime,
                         &prices,
                         shark,
-                        kind.servitude(),
+                        kind.servitude().then_some((jail_store, plot)),
                     )?),
                     (regime, _) => regime,
                 };
@@ -2269,10 +2308,10 @@ impl Scenario {
         }
         if kind.servitude() {
             assumptions.push(
-                "Where servitude is lawful the market's shelf opens with 2.5 food per resident instead of its opening funds' worth, so it orders from the site stores early; each road to the market loses three in ten of the shipments that travel it, by a draw from the seed and the shipment, and the market, which owns both ends of the court's food lane, bears that loss itself; the generator site's store belongs to a firm of its own, Generator Supply, which pays the workers there, is paid for its food from a purse the market keeps at its site and fills over the corridor, and owes the market half a credit at once for each period a shipment it lost was carrying, paid each planner period from what the firm holds into the market's escrow at its site; Persons 6 and 7 live at the generator site and are the firm's people, the first of them its manager; food the firm owes the market on the contract it ships each planner period to an account of its own at the market and delivers from there on arrival, and a shipment lost on the way leaves it owed; the court has no regard for Person 5, an outlaw on its record, for whoever robbed it, for whoever left it and for whoever escaped from its custody as often as its table lets anybody: such a debtor is not offered servitude, may still be sentenced to it from 12 ticks late, and one whose debt is 16 ticks late and who is not serving is tried and held for life, the debt staying open and no longer collected; resisting arrest is a draw (40 in a hundred, 10 less for each of the police fit to take them, twice at most, 4 ticks away each time; caught trying they are hurt, severity 20 for 4 ticks); what the held make of each of the police is a score kept in the world (10 for being taken in, 15 for being brought back or punished, 30 for being attacked, 2 less each period), a grudge from 40 on; the boldest who break out take one of the police along, who guards nobody meanwhile and is let go on their capture, after 24 ticks, or for a ransom of 5 credits asked of their organization within 12, unpaid the guard is hurt, and a captor with a grudge kills them instead; each attack on the police is tried once the attacker is held again, 12 ticks for an injury and life for a killing or a hostage; inside, whoever is opportunistic gets a tool after 8 ticks (20 more chance), searches every 8 ticks find one in two (2 ticks more), a tool digs a tunnel in 16 ticks that takes two others along unless a search finds it (one in four), misconduct, a failed escape and a find mean 8 ticks of solitary, whoever is held for a term over a debt works for 0.4 credits a period paid by the market with half going to the debt unless they refuse, the jail's unrest rises by 5 for each held beyond two for each of the police, by 2 for each hungry one and by 5 for each punishment and falls by 5 a period, rioting at 60, somebody with an escape, an attempt or an attack on record is of high security and counts as two, work is for low and normal security and the parole hearing at half the term for low only, and members of one organization back each other (10 more chance each, 20 at most) and fight members of organizations hostile to theirs every 8 ticks (severity 20, 2 ticks more); Person 5 is unruly by declaration (discipline -60) and walks out of a servitude; such a debtor who walked out of the servitude they were sentenced to is held for life when brought back, the debt still unpaid".into(),
+                "Where servitude is lawful the market's shelf opens with 2.5 food per resident instead of its opening funds' worth, so it orders from the site stores early; each road to the market loses three in ten of the shipments that travel it, by a draw from the seed and the shipment, and the market, which owns both ends of the court's food lane, bears that loss itself; the generator site's store belongs to a firm of its own, Generator Supply, which pays the workers there, is paid for its food from a purse the market keeps at its site and fills over the corridor, and owes the market half a credit at once for each period a shipment it lost was carrying, paid each planner period from what the firm holds into the market's escrow at its site; Persons 6 and 7 live at the generator site and are the firm's people, the first of them its manager; food the firm owes the market on the contract it ships each planner period to an account of its own at the market and delivers from there on arrival, and a shipment lost on the way leaves it owed; the court has no regard for Person 5, an outlaw on its record, for whoever robbed it, for whoever left it and for whoever escaped from its custody as often as its table lets anybody: such a debtor is not offered servitude, may still be sentenced to it from 12 ticks late, and one whose debt is 16 ticks late and who is not serving is tried and held for life, the debt staying open and no longer collected; resisting arrest is a draw (40 in a hundred, 10 less for each of the police fit to take them, twice at most, 4 ticks away each time; caught trying they are hurt, severity 20 for 4 ticks); what the held make of each of the police is a score kept in the world (10 for being taken in, 15 for being brought back or punished, 30 for being attacked, 2 less each period), a grudge from 40 on; the boldest who break out take one of the police along, who guards nobody meanwhile and is let go on their capture, after 24 ticks, or for a ransom of 5 credits asked of their organization within 12, unpaid the guard is hurt, and a captor with a grudge kills them instead; each attack on the police is tried once the attacker is held again, 12 ticks for an injury and life for a killing or a hostage; inside, whoever is not the opposite of opportunistic gets a tool after 4 ticks (20 more chance), searches every 4 ticks find one in two (2 ticks more), a tool digs a tunnel in 4 ticks that takes two others along unless a search finds it (one in four), misconduct, a failed escape and a find mean 8 ticks of solitary, whoever is held for a term over a debt works for 0.4 credits a period paid by the market with half going to the debt unless they refuse, the jail's unrest rises by 5 for each held beyond one for each of the police, by 2 for each hungry one and by 5 for each punishment and falls by 2 a period, rioting at 40, somebody with an escape, an attempt or an attack on record is of high security and counts as two, work is for low and normal security and the parole hearing at half the term for low only, and members of one organization back each other (10 more chance each, 20 at most) and fight members of organizations hostile to theirs every 4 ticks (severity 20, 2 ticks more); Person 5 is unruly by declaration (discipline -60) and walks out of a servitude; such a debtor who walked out of the servitude they were sentenced to is held for life when brought back, the debt still unpaid; the jail has two blocks of four places and two places of solitary and a day of 8 ticks, 4 locked in and 4 in the yard, with work at any hour: people meet in their own block or in the yard, a search takes one block at a time and digging is for locked hours; a tool is a spare part and a bribe a credit, smuggled in by a guard who is secretly of the prisoner's organization or by a free member of it who keeps one at the court, where everybody who lives elsewhere keeps one of each; a find takes the part to the court's own account and a credit given to the officer searching makes the search find nothing; work is a run of the jail's plot at the market's account, a workshop with no inputs that makes 0.4 food a worker and period for four workers a tick; a riot destroys a quarter of what the court's account keeps and wrecks a place, which counts as one person too many until mended for a spare part in 8 ticks, burns the court's records one time in five, and kills each one inside 5 in a hundred or else hurts them 30; whoever was attacked inside or is not cautious joins the organization with most members held with them, three at least, and two who belong nowhere found a gang together, against the gangs founded there before it (hostility 60); a guard taken along may slip away, fight, resent the captor and treat them harder, leave the service, or be sent back as a secret member of the captor's organization, who then looks away at searches; fellow members who come to doubt somebody look closer, find a secret membership out, tell after 8 ticks unless silenced, and a member of a hostile organization is expelled and held 12 ticks".into(),
             );
             assumptions.push(
-                "Where servitude is lawful residents differ in character (risk aversion, altruism, discipline and opportunism between -100 and 100, from the seed and the person's id): a sentenced servant whose discipline is at most -20 flees after 4 ticks, is brought back by the police 4 ticks later and tried for the flight, 8 ticks of custody if guilty; in custody somebody whose risk aversion is at most -20 resists and is taken 4 ticks late and held 2 more, somebody whose discipline is at most -50 misbehaves every 4 ticks, twice at most, 2 ticks more each time, somebody whose opportunism is at least 40 escapes once after 4 ticks, is brought back 4 ticks later and tried for it, 6 ticks more after the first custody, and somebody whose discipline is at least 40 and who did none of these is let off a quarter of the term; somebody outside those bounds still resists or escapes when the chance they see is enough for them: 10% and 20 more for each person held per free member of the police, against 50, plus one for each tick being caught adds and up to 30 more or less by their own aversion to risk, and with three held for each free member of the police everybody held who may still escape gets out at once; an attempt succeeds by a draw from the seed at that chance, a failed one adds 2 ticks, and a breakout needs no draw; in a breakout most only run, but with four held for each of the police the crowd injures each of them (severity 30, 6 ticks, unfit to guard meanwhile), with eight it kills them, and whoever has a grudge against one of the police (their organizations are hostile, or the guard attacked them before) kills that one whatever the numbers".into(),
+                "Where servitude is lawful residents differ in character (risk aversion, altruism, discipline and opportunism between -100 and 100, from the seed and the person's id): a sentenced servant whose discipline is at most -20 flees after 4 ticks, is brought back by the police 4 ticks later and tried for the flight, 16 ticks of custody if guilty; in custody somebody whose risk aversion is at most 20 resists and is taken 4 ticks late and held 2 more, somebody whose discipline is at most -50 misbehaves every 4 ticks, twice at most, 2 ticks more each time, somebody whose opportunism is at least 40 escapes once after 4 ticks, is brought back 4 ticks later and tried for it, 6 ticks more after the first custody, and somebody whose discipline is at least 40 and who did none of these is let off a quarter of the term; somebody outside those bounds still resists or escapes when the chance they see is enough for them: 10% and 20 more for each person held per free member of the police, against 50, plus one for each tick being caught adds and up to 30 more or less by their own aversion to risk, and with three held for each free member of the police everybody held who may still escape gets out at once; an attempt succeeds by a draw from the seed at that chance, a failed one adds 2 ticks, and a breakout needs no draw; in a breakout most only run, but with four held for each of the police the crowd injures each of them (severity 30, 6 ticks, unfit to guard meanwhile), with eight it kills them, and whoever has a grudge against one of the police (their organizations are hostile, or the guard attacked them before) kills that one whatever the numbers".into(),
             );
         }
         if kind.circulation() {
@@ -2526,8 +2565,10 @@ fn daily_life_lending(
     mut regime: RegimeConfig,
     prices: &PriceConfig,
     shark: bool,
-    servitude: bool,
+    jail: Option<(AccountId, Option<fde_core::economy::RecipeId>)>,
 ) -> Result<RegimeConfig, RuntimeError> {
+    let servitude = jail.is_some();
+    let (store, plot) = jail.map_or((None, None), |(store, plot)| (Some(store), plot));
     let market = prices
         .markets
         .iter()
@@ -2599,7 +2640,7 @@ fn daily_life_lending(
         // off.
         pursuit: servitude.then_some(crate::Pursuit {
             after_ticks: 4,
-            custody_ticks: Some(8),
+            custody_ticks: Some(16),
         }),
         flight: servitude.then_some(crate::Flight {
             servant_trait: LeaderTrait::Discipline,
@@ -2612,7 +2653,7 @@ fn daily_life_lending(
                 who: LeaderGate {
                     leader_trait: LeaderTrait::RiskAversion,
                     at_least: None,
-                    at_most: Some(-20),
+                    at_most: Some(20),
                 },
                 delay_ticks: 4,
                 added_ticks: 2,
@@ -2696,7 +2737,62 @@ fn daily_life_lending(
                             at_most: None,
                         },
                         slows_pursuit: 4,
-                        own: None,
+                        // The guard taken is somebody too: the bold may
+                        // slip away (15 in a hundred, 5 more each period)
+                        // or fight (40, severity 20); back, they resent
+                        // the captor by 40 and treat them harder from 40
+                        // on (4 ticks more, 4 of solitary); the cautious
+                        // leave the service if held 12 ticks; and a
+                        // captor of another organization sends the
+                        // opportunistic back as its member in secret
+                        // after 8.
+                        own: Some(crate::HostageOwn {
+                            escape: Some(crate::OwnEscape {
+                                who: LeaderGate {
+                                    leader_trait: LeaderTrait::RiskAversion,
+                                    at_least: None,
+                                    at_most: Some(0),
+                                },
+                                chance: 15,
+                                per_period: 5,
+                            }),
+                            fight: Some(crate::OwnFight {
+                                who: LeaderGate {
+                                    leader_trait: LeaderTrait::RiskAversion,
+                                    at_least: None,
+                                    at_most: Some(-20),
+                                },
+                                chance: 40,
+                                hurt: crate::Hurt {
+                                    severity: 20,
+                                    heal_ticks: 4,
+                                },
+                            }),
+                            resents: 40,
+                            harder: Some(crate::Harder {
+                                at: 40,
+                                added_ticks: 4,
+                                solitary_ticks: 4,
+                            }),
+                            leaves: Some(crate::Leaves {
+                                who: LeaderGate {
+                                    leader_trait: LeaderTrait::RiskAversion,
+                                    at_least: Some(40),
+                                    at_most: None,
+                                },
+                                held_at_least: 12,
+                            }),
+                            turned: Some(crate::Turned {
+                                who: LeaderGate {
+                                    leader_trait: LeaderTrait::Opportunism,
+                                    at_least: Some(20),
+                                    at_most: None,
+                                },
+                                after_ticks: 8,
+                                loyalty: 60,
+                                main_cut: 30,
+                            }),
+                        }),
                         free_after: Some(24),
                         ransom: Some(crate::Ransom {
                             resource: ResourceId(1),
@@ -2719,15 +2815,26 @@ fn daily_life_lending(
                 contraband: Some(crate::Contraband {
                     who: LeaderGate {
                         leader_trait: LeaderTrait::Opportunism,
-                        at_least: Some(20),
+                        at_least: Some(-20),
                         at_most: None,
                     },
-                    after_ticks: 8,
+                    after_ticks: 4,
                     chance_bonus: 20,
-                    search_every: 8,
+                    search_every: 4,
                     find_chance: 50,
                     added_ticks: 2,
-                    goods: None,
+                    // The tool is a spare part and the bribe a credit,
+                    // brought by somebody free of their organization.
+                    goods: Some(crate::Smuggling {
+                        tool: Some(crate::Good {
+                            resource: ResourceId(4),
+                            amount: quantity(1_000)?,
+                        }),
+                        bribe: Some(crate::Good {
+                            resource: ResourceId(1),
+                            amount: quantity(1_000)?,
+                        }),
+                    }),
                 }),
                 solitary: Some(crate::Solitary {
                     ticks: 8,
@@ -2744,20 +2851,47 @@ fn daily_life_lending(
                         at_least: None,
                         at_most: Some(-60),
                     }),
-                    workshop: None,
+                    workshop: plot
+                        .map(|recipe| {
+                            Ok::<_, RuntimeError>(crate::Workshop {
+                                recipe,
+                                quantity: quantity(400)?,
+                                labor: quantity(400)?,
+                            })
+                        })
+                        .transpose()?,
                 }),
                 unrest: Some(crate::Unrest {
-                    per_guard: 2,
+                    per_guard: 1,
                     per_over: 5,
                     per_punishment: 5,
                     per_hungry: 2,
                     hungry_below: 30,
-                    calm: 5,
-                    riot_at: 60,
-                    damage: None,
+                    calm: 2,
+                    riot_at: 40,
+                    // A riot destroys a quarter of what the jail keeps and
+                    // wrecks a place, mended for a spare part in 8 ticks;
+                    // the records burn one time in five; each one inside
+                    // is killed 5 in a hundred or else hurt 30.
+                    damage: Some(crate::RiotDamage {
+                        goods_ppm: 250_000,
+                        places: 1,
+                        repair: Some(crate::Repair {
+                            resource: ResourceId(4),
+                            amount: quantity(1_000)?,
+                            ticks: 8,
+                        }),
+                        records_chance: 20,
+                        hurt_chance: 30,
+                        kill_chance: 5,
+                        hurt: Some(crate::Hurt {
+                            severity: 20,
+                            heal_ticks: 4,
+                        }),
+                    }),
                 }),
                 tunnel: Some(crate::Tunnel {
-                    dig_ticks: 16,
+                    dig_ticks: 4,
                     find_chance: 25,
                     with: 2,
                 }),
@@ -2767,21 +2901,57 @@ fn daily_life_lending(
                     parole_up_to: crate::SecurityClass::Low,
                 }),
                 parole: Some(crate::Parole { after_ppm: 500_000 }),
-                insiders: None,
-                places: None,
+                // A guard who is secretly of their organization looks away
+                // at searches and makes getting out 10 likelier.
+                insiders: Some(crate::Insiders {
+                    blind: true,
+                    chance_bonus: 10,
+                }),
+                // Two blocks of four and two places of solitary; a day of
+                // 12 ticks: yard for 4, work for 4, locked in for 4.
+                places: Some(crate::Places {
+                    blocks: 2,
+                    block_places: 4,
+                    solitary_places: 2,
+                    routine: Some(crate::Routine {
+                        day_ticks: 8,
+                        yard: Some((4, 8)),
+                        work: None,
+                    }),
+                }),
                 gangs: Some(crate::Gangs {
                     chance_per_member: 10,
                     max_bonus: 20,
-                    fight_every: Some(8),
+                    fight_every: Some(4),
                     fight: Some(crate::Hurt {
                         severity: 20,
                         heal_ticks: 4,
                     }),
                     added_ticks: 2,
-                    joins: None,
-                    forms: None,
+                    // Whoever was attacked since they were taken, or is
+                    // not cautious, joins the organization with most
+                    // members held with them; two who belong nowhere,
+                    // held together, found one.
+                    joins: Some(crate::GangJoin {
+                        who: LeaderGate {
+                            leader_trait: LeaderTrait::RiskAversion,
+                            at_least: None,
+                            at_most: Some(20),
+                        },
+                        attacked: true,
+                        at_least: 3,
+                    }),
+                    forms: Some(crate::GangForm {
+                        who: LeaderGate {
+                            leader_trait: LeaderTrait::RiskAversion,
+                            at_least: None,
+                            at_most: Some(100),
+                        },
+                        at_least: 2,
+                        rival: 60,
+                    }),
                 }),
-                store: None,
+                store,
             }),
         }),
         hostage_work: if shark {
@@ -2886,6 +3056,32 @@ fn daily_life_lending(
                 Relation::Escaper,
             ],
         }];
+    }
+    if servitude {
+        // People of several organizations: what shows of an insider costs
+        // them 20 of what fellow members think; from 60 down a fellow
+        // looks closer and finds out one time in four, tells after 8
+        // ticks unless the bold silence them (30 in a hundred); a member
+        // of a hostile organization is expelled and held 12 ticks; and
+        // 30 more loyalty to another organization changes sides.
+        regime.allegiance = Some(crate::Allegiance {
+            forbidden: vec![],
+            suspicion: 20,
+            scrutiny_at: 60,
+            find_chance: 25,
+            report_ticks: 8,
+            silence: Some(crate::Silence {
+                who: LeaderGate {
+                    leader_trait: LeaderTrait::RiskAversion,
+                    at_least: None,
+                    at_most: Some(-20),
+                },
+                chance: 30,
+            }),
+            expels: true,
+            tried: Some(12),
+            defect_margin: Some(30),
+        });
     }
     Ok(regime)
 }

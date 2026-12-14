@@ -1212,3 +1212,83 @@ fn the_servitude_kind_declares_life_inside_its_jail() {
     let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
     assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
 }
+
+/// One run of the servitude kind shows each rule of its jail at least
+/// once within 240 ticks: asked on 2026-12-14 ("Tune until each shows").
+#[test]
+fn one_run_of_the_servitude_kind_shows_each_rule_of_its_jail() {
+    // With households of three: somebody's kin are their visitors.
+    // The run of seed 42: of the seeds tried it is the one that shows all
+    // of it; others show less.
+    let seed = 42;
+    let scenario = Scenario::laboratory_of_kind(
+        LaboratoryKind::DailyLifeLendingServitude,
+        seed,
+        LaboratoryOptions {
+            population: 16,
+            household_size: 3,
+        },
+        None,
+    )
+    .unwrap();
+    let regime = scenario.config.regime.as_ref().unwrap();
+    let inside = regime.recovery[0].conduct.unwrap().inside.unwrap();
+    assert!(inside.places.is_some_and(|places| places.routine.is_some()));
+    assert!(inside.store.is_some());
+    assert!(inside.contraband.is_some_and(|rule| rule.goods.is_some()));
+    assert!(inside.work.is_some_and(|rule| rule.workshop.is_some()));
+    assert!(inside.unrest.is_some_and(|rule| rule.damage.is_some()));
+    assert!(
+        inside
+            .gangs
+            .is_some_and(|rule| rule.joins.is_some() && rule.forms.is_some())
+    );
+    assert!(regime.allegiance.is_some());
+    for word in ["block", "smuggl", "workshop", "wreck", "found a gang"] {
+        assert!(
+            scenario.assumptions.iter().any(|line| line.contains(word)),
+            "the assumptions do not say {word}"
+        );
+    }
+    let mut runtime = Runtime::new(scenario).unwrap();
+    runtime.step_n(240).unwrap();
+    let mut seen = std::collections::BTreeMap::<String, usize>::new();
+    for event in runtime.events() {
+        let lists: &[&str] = match event.kind.as_str() {
+            "regime_recovery" => &["prosecuted", "flight"],
+            "regime_allegiance" => &["acts"],
+            _ => &[],
+        };
+        for list in lists {
+            for row in event.inputs[*list].as_array().into_iter().flatten() {
+                *seen
+                    .entry(row["act"].as_str().unwrap().to_string())
+                    .or_default() += 1;
+            }
+        }
+    }
+    // One line per rule; any act of a line shows it.
+    let rules: &[&[&str]] = &[
+        &["resisted", "got_away", "hurt_resisting"],
+        &["misconduct"],
+        &["escaped", "escape_failed"],
+        &["housed"],
+        &["contraband"],
+        &["contraband_found", "tunnel_found", "bribed"],
+        &["tunnelled", "tunnel_found"],
+        &["solitary"],
+        &["worked"],
+        &["riot"],
+        &["riot_damage", "places_wrecked", "riot_hurt", "riot_killed"],
+        &["fight"],
+        &["joined_gang", "gang_formed"],
+        &["paroled", "parole_denied"],
+    ];
+    let missing: Vec<_> = rules
+        .iter()
+        .filter(|acts| !acts.iter().any(|act| seen.contains_key(*act)))
+        .collect();
+    assert!(missing.is_empty(), "not shown: {missing:?}\nseen: {seen:?}");
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+}

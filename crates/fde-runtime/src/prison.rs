@@ -516,6 +516,10 @@ pub struct GangJoin {
 pub struct GangForm {
     pub who: LeaderGate,
     pub at_least: u32,
+    /// How hostile the new organization is, from the start, to each
+    /// gang founded inside before it that still exists; 0 is not at all.
+    #[serde(default)]
+    pub rival: u8,
 }
 
 /// The inside of a jail: `blocks` of `block_places` each, a solitary block
@@ -701,7 +705,11 @@ impl Inside {
                         .is_none_or(|rule| rule.who.is_valid() && (1..=1_000).contains(&rule.at_least))
                     && rule
                         .forms
-                        .is_none_or(|rule| rule.who.is_valid() && (2..=1_000).contains(&rule.at_least))
+                        .is_none_or(|rule| {
+                            rule.who.is_valid()
+                                && (2..=1_000).contains(&rule.at_least)
+                                && rule.rival <= 100
+                        })
             })
     }
 }

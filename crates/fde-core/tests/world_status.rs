@@ -668,6 +668,7 @@ fn people_who_belong_nowhere_found_an_organization() {
         proof: "rule".into(),
         name: "Ring".into(),
         founders: vec![PersonId(2), PersonId(3)],
+        rivals: vec![],
     };
     let receipt = world.found_organization(input.clone()).unwrap();
     assert_eq!(receipt.sequence, 1);
@@ -720,4 +721,82 @@ fn people_who_belong_nowhere_found_an_organization() {
     assert_eq!(world.foundings(), &[receipt]);
     let decoded: World = serde_json::from_value(serde_json::to_value(&world).unwrap()).unwrap();
     assert_eq!(decoded, world);
+}
+
+/// Founders may declare whom their organization is against from the
+/// start: existing organizations, each with how hostile it is to them.
+#[test]
+fn a_founded_organization_may_be_hostile_to_others_from_the_start() {
+    use fde_core::world::FoundInput;
+    let mut raw = serde_json::to_value(fixture(false)).unwrap();
+    for id in ["2", "3"] {
+        raw["people"][id]["relations"]["membership"] = serde_json::Value::Null;
+    }
+    raw["institutions"]["organizations"]["1"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|row| row["person"] == 1);
+    let world: World = serde_json::from_value(raw).expect("two people who belong nowhere");
+    let input = |rivals: Vec<(OrganizationId, u8)>| FoundInput {
+        input_id: "found:ring".into(),
+        observed_at: world.tick(),
+        source: "host".into(),
+        proof: "rule".into(),
+        name: "Ring".into(),
+        founders: vec![PersonId(2), PersonId(3)],
+        rivals,
+    };
+    let mut founded = world.clone();
+    let receipt = founded
+        .found_organization(input(vec![(OrganizationId(1), 60)]))
+        .unwrap();
+    let ring = &founded.institutions().organizations[&receipt.organization];
+    assert_eq!(ring.relations.len(), 1);
+    assert_eq!(
+        (
+            ring.relations[0].target,
+            ring.relations[0].hostility,
+            ring.relations[0].trust
+        ),
+        (OrganizationId(1), 60, 0)
+    );
+    founded.validate().unwrap();
+    let again: World = serde_json::from_str(&serde_json::to_string(&founded).unwrap()).unwrap();
+    assert_eq!(again, founded);
+    // Not against an organization that does not exist, twice the same,
+    // out of order, with no hostility or more than there is.
+    for wrong in [
+        vec![(OrganizationId(9), 60)],
+        vec![(OrganizationId(1), 60), (OrganizationId(1), 60)],
+        vec![(OrganizationId(1), 0)],
+        vec![(OrganizationId(1), 101)],
+    ] {
+        let mut refused = world.clone();
+        assert!(refused.found_organization(input(wrong)).is_err());
+        assert_eq!(refused, world);
+    }
+}
+
+/// What others made of somebody's loyalty to an organization is nothing
+/// once they are no longer of it: the views are forgotten together.
+#[test]
+fn what_others_think_of_somebody_s_loyalty_can_be_forgotten() {
+    let mut world = fixture(false);
+    world
+        .shift_seen_loyalty(PersonId(1), PersonId(2), -40)
+        .unwrap();
+    world
+        .shift_seen_loyalty(PersonId(3), PersonId(2), -10)
+        .unwrap();
+    world
+        .shift_seen_loyalty(PersonId(1), PersonId(3), -5)
+        .unwrap();
+    assert_eq!(world.forget_seen_loyalty(PersonId(2)).unwrap(), 2);
+    assert_eq!(world.seen_loyalty(PersonId(1), PersonId(2)), 100);
+    assert_eq!(world.seen_loyalty(PersonId(3), PersonId(2)), 100);
+    // Somebody else's is untouched; nothing to forget is nothing done.
+    assert_eq!(world.seen_loyalty(PersonId(1), PersonId(3)), 95);
+    assert_eq!(world.forget_seen_loyalty(PersonId(2)).unwrap(), 0);
+    assert!(world.forget_seen_loyalty(PersonId(99)).is_err());
+    world.validate().unwrap();
 }

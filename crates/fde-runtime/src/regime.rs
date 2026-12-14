@@ -544,7 +544,8 @@ fn holds(world: &World, account: AccountId, resource: ResourceId) -> Quantity {
 
 /// Who brings `good` to `person` held where `store` is: the guard who is
 /// secretly theirs, or else the first free living member of an
-/// organization they belong to, who keeps that much there. The good goes
+/// organization they belong to or of their household, who keeps that much
+/// there. The good goes
 /// from the bringer's account to the prisoner's own there.
 fn smuggle(
     c: &mut Canonical,
@@ -577,6 +578,10 @@ fn smuggle(
                 );
             }
         }
+    }
+    // And whoever is of their household.
+    if let Some(household) = c.world.household_of(person) {
+        bringers.extend(household.members.iter().copied());
     }
     for bringer in bringers {
         let free = bringer != person
@@ -818,6 +823,9 @@ fn riot_damage(
     }
     Ok(())
 }
+
+/// What the input of a gang founded inside begins with.
+const GANG_FOUNDED: &str = "regime:gang-founded:";
 
 /// How somebody gets out.
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -8224,13 +8232,38 @@ fn pursue(
                         } else if let Some((rule, founders)) = found
                             && founders.len() >= rule.at_least as usize
                         {
+                            // Against the gangs founded inside before it
+                            // that are still there to be against.
+                            let rivals: Vec<(OrganizationId, u8)> = if rule.rival == 0 {
+                                vec![]
+                            } else {
+                                c.world
+                                    .foundings()
+                                    .iter()
+                                    .filter(|receipt| {
+                                        receipt.input.input_id.starts_with(GANG_FOUNDED)
+                                    })
+                                    .map(|receipt| receipt.organization)
+                                    .filter(|organization| {
+                                        c.world
+                                            .institutions()
+                                            .organizations
+                                            .get(organization)
+                                            .is_some_and(|organization| !organization.dissolved)
+                                    })
+                                    .collect::<BTreeSet<_>>()
+                                    .into_iter()
+                                    .map(|organization| (organization, rule.rival))
+                                    .collect()
+                            };
                             let done = c.world.found_organization(fde_core::world::FoundInput {
-                                input_id: format!("regime:gang-founded:{case_id}:{}", tick.get()),
+                                input_id: format!("{GANG_FOUNDED}{case_id}:{}", tick.get()),
                                 observed_at: tick,
                                 source: SOURCE.into(),
                                 proof: REGIME_RULE.into(),
                                 name: format!("Gang founded inside at tick {}", tick.get()),
                                 founders: founders.clone(),
+                                rivals,
                             });
                             match done {
                                 Ok(receipt) => {

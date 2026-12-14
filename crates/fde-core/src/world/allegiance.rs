@@ -232,6 +232,16 @@ impl World {
         Ok(next)
     }
 
+    /// Everybody's view of `subject` is forgotten: they are taken at their
+    /// word again. How many views there were.
+    pub fn forget_seen_loyalty(&mut self, subject: PersonId) -> Result<usize, WorldError> {
+        let person = self
+            .people
+            .get_mut(&subject)
+            .ok_or(WorldError::MissingPerson(subject))?;
+        Ok(std::mem::take(&mut person.relations.seen).len())
+    }
+
     /// The organization that controls `organization` from inside: the one
     /// to which more than half of those who hold its offices belong besides
     /// and are more loyal than to their own. None where nobody holds an
