@@ -646,3 +646,78 @@ fn a_person_belongs_to_further_organizations_openly_or_in_secret() {
         serde_json::json!(9_999);
     assert!(serde_json::from_value::<World>(forged).is_err());
 }
+
+/// People who belong nowhere found an organization of their own. The host
+/// has already resolved who may; core creates it with them as members.
+#[test]
+fn people_who_belong_nowhere_found_an_organization() {
+    use fde_core::world::FoundInput;
+    let mut raw = serde_json::to_value(fixture(false)).unwrap();
+    for id in ["2", "3"] {
+        raw["people"][id]["relations"]["membership"] = serde_json::Value::Null;
+    }
+    raw["institutions"]["organizations"]["1"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|row| row["person"] == 1);
+    let mut world: World = serde_json::from_value(raw).expect("two people who belong nowhere");
+    let input = FoundInput {
+        input_id: "found:ring".into(),
+        observed_at: world.tick(),
+        source: "host".into(),
+        proof: "rule".into(),
+        name: "Ring".into(),
+        founders: vec![PersonId(2), PersonId(3)],
+    };
+    let receipt = world.found_organization(input.clone()).unwrap();
+    assert_eq!(receipt.sequence, 1);
+    let ring = &world.institutions().organizations[&receipt.organization];
+    assert_eq!(ring.name, "Ring");
+    assert_ne!(receipt.organization, OrganizationId(1));
+    assert_eq!(
+        ring.members
+            .iter()
+            .map(|row| row.person)
+            .collect::<Vec<_>>(),
+        vec![PersonId(2), PersonId(3)]
+    );
+    for id in [2, 3] {
+        assert_eq!(
+            world.people()[&PersonId(id)].relations.membership,
+            Some(receipt.organization)
+        );
+    }
+    world.validate().unwrap();
+    // An exact retry is the same receipt; the same id for something else
+    // is refused.
+    assert_eq!(world.found_organization(input.clone()).unwrap(), receipt);
+    assert!(
+        world
+            .found_organization(FoundInput {
+                name: "Other".into(),
+                ..input.clone()
+            })
+            .is_err()
+    );
+    // Not by somebody who belongs somewhere, by one alone, by somebody
+    // unknown or twice the same, or with no name.
+    let before = world.clone();
+    let other = |founders: Vec<PersonId>, name: &str| FoundInput {
+        input_id: "found:other".into(),
+        founders,
+        name: name.into(),
+        ..input.clone()
+    };
+    for wrong in [
+        other(vec![PersonId(1), PersonId(2)], "Other"),
+        other(vec![PersonId(9)], "Other"),
+        other(vec![PersonId(8), PersonId(9)], "Other"),
+        other(vec![], "Other"),
+    ] {
+        assert!(world.found_organization(wrong).is_err());
+        assert_eq!(world, before);
+    }
+    assert_eq!(world.foundings(), &[receipt]);
+    let decoded: World = serde_json::from_value(serde_json::to_value(&world).unwrap()).unwrap();
+    assert_eq!(decoded, world);
+}

@@ -29,6 +29,7 @@ mod contracts;
 mod departure;
 mod destination;
 mod finance;
+mod founding;
 mod groups;
 mod households;
 mod integrity;
@@ -82,6 +83,7 @@ pub use finance::{
     FundingConsent, FundingKind, FundingObligation, FundingObligationId, FundingOutcome,
     FundingRegistration, FundingSettlementReceipt, FundingSettlementRequest,
 };
+pub use founding::{FoundInput, FoundReceipt};
 pub use groups::{InternalGroupFormationRequest, InternalGroupReceipt};
 pub use households::Household;
 pub use issuer::{
@@ -244,6 +246,8 @@ pub struct World {
     issuer_journal: issuer::IssuerStore,
     #[serde(default, skip_serializing_if = "joining::JoinStore::is_empty")]
     join_journal: joining::JoinStore,
+    #[serde(default, skip_serializing_if = "founding::FoundStore::is_empty")]
+    founding_journal: founding::FoundStore,
     #[serde(default, skip_serializing_if = "households::HouseholdStore::is_empty")]
     household_store: households::HouseholdStore,
     #[serde(default, skip_serializing_if = "robbery::RobberyStore::is_empty")]
@@ -351,6 +355,7 @@ impl World {
             obligation_journal: obligations::ObligationStore::default(),
             issuer_journal: issuer::IssuerStore::default(),
             join_journal: joining::JoinStore::default(),
+            founding_journal: founding::FoundStore::default(),
             household_store: households::HouseholdStore::default(),
             robbery_journal: robbery::RobberyStore::default(),
             assault_journal: assault::AssaultStore::default(),
@@ -403,6 +408,7 @@ impl World {
         self.validate_status()?;
         self.validate_departures()?;
         self.validate_joinings()?;
+        self.validate_foundings()?;
         self.validate_households()?;
         self.validate_robberies()?;
         self.validate_assaults()?;
