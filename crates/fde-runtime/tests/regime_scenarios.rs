@@ -800,12 +800,15 @@ fn the_servitude_kind_has_a_court_that_orders_and_a_police_that_executes() {
 
     assert!(runtime.world().offences().is_empty());
     // Nobody is tried for an unpaid debt but the outlaw the court has no
-    // regard for; the only other trials are for a flight or an escape.
+    // regard for; the only other trials are for a flight or an escape, or
+    // the hearing of somebody on parole from one of those.
     for case in runtime.world().justice().cases.values() {
         assert!(
             case.subject == PersonId(5)
                 || case.id.starts_with("flight:")
-                || case.id.starts_with("escape:"),
+                || case.id.starts_with("escape:")
+                || case.id.starts_with("parole:flight:")
+                || case.id.starts_with("parole:escape:"),
             "{} tries {:?}",
             case.id,
             case.subject

@@ -76,3 +76,25 @@ Notices shown for unknown values:
 | The selected frame has no `events` | The file saved no runtime event window for this frame, so what only events tell (court acts, lost shipments) is not shown. |
 | The selected frame has `events` but an earlier frame has none | An earlier frame saved no events: what happened before it is not known. |
 | The selected frame has no `regime_state` | The file saved no regime state for this frame: who escaped from custody is not known. |
+
+## Addition (2026-12-14, later): a second recorded run
+
+- `lab/replay/public/replay-servitude.json` is a second recorded file: the
+  world where servitude for a debt is lawful, seed 42, 16 people, households
+  of 3, frames at ticks 0, 120 and 240. The viewer loads it with
+  `?replay=servitude` (`lab/replay/src/model/replaySource.ts`); `?replay=lab`
+  and the default are unchanged.
+- It is written by the ignored test `export_servitude_replay` and compared
+  byte for byte by `shipped_servitude_replay_matches_the_server_export`, both
+  in `crates/fde-server/tests/lab_replay_export.rs`. It is compact JSON, about
+  5.9 MB, under a budget of 8 MiB of its own. The exporter steps four ticks at
+  a time for this run and raises the server's export limits, because the
+  server keeps a bounded history of control requests.
+- The same test asserts that the file shows each group of rules of the jail
+  at least once, **a tunnel excepted**: through the server, with its map and
+  travel, this run shows no tunnel by tick 240, though the runtime's own run
+  of the same seed does.
+- `regime_state` in every frame of both files now has nine keys: `expelled`
+  and `death_marks` were added. `replay-lab.json` was regenerated for that:
+  the same run, two more keys per frame, both empty.
+- `regime_allegiance` events are still not saved.

@@ -465,27 +465,26 @@ uma gangue vale só para seus membros.
 nem rotina, brigas e contato entre membros acontecem entre todos os detidos de
 um mesmo carcereiro.
 
-## 18. Decidido, ainda não implementado nesta revisão
+## 18. Decisões de 2026-12-14: situação
 
-Os itens abaixo foram decididos pelo usuário em 2026-12-14 e **não estão no
-código desta revisão**. Cada um é "decidido, ainda não implementado nesta
-revisão".
+> Atualizado em 2026-12-14, depois da rodada que construiu estes itens. A
+> versão anterior desta seção os listava como "decidido, ainda não
+> implementado nesta revisão".
 
 | Tema | Decisão do usuário | Estado |
 |---|---|---|
-| Blocos e rotina do dia | "Blocks and a day routine (Recommended)" — blocos, pátio, oficina e bloco de solitária, com rotina por tick; revistas bloco a bloco, brigas e contato de gangue só onde as pessoas estão juntas, cavar só quando trancado, solitária como lugar com capacidade | decidido, ainda não implementado nesta revisão |
-| Contrabando como bem contrabandeado | "Real goods, smuggled (Recommended)" — recurso real, trazido por alguém de fora a partir da própria conta, levado à conta da prisão quando achado; tipos declarados (ferramenta de cavar, arma, meio de suborno) | decidido, ainda não implementado nesta revisão |
-| Produção na oficina | "Real production (Recommended)" — receita declarada na oficina da prisão; insumos consumidos, bens na conta da prisão, salário pago disso; sem insumos ou sem oficina, sem trabalho | decidido, ainda não implementado nesta revisão |
-| Danos de um motim | "The jail's goods, The jail's capacity, Court records, People inside" | decidido, ainda não implementado nesta revisão |
-| Segundo arquivo de replay gravado | "Add a second file (Recommended)" — o arquivo atual intocado, uma segunda execução gravada do mundo de servidão selecionável no visualizador | decidido, ainda não implementado nesta revisão |
-| Ajuste do cenário | "Tune until each shows (Recommended)" — uma execução do mundo de servidão em 240 ticks mostra cada regra ao menos uma vez, com um teste que o afirma | decidido, ainda não implementado nesta revisão |
+| Blocos e rotina do dia | "Blocks and a day routine (Recommended)" | implementado: `Inside.places` (`Places`: blocos com capacidade, bloco de solitária, `Routine` do dia com horas de pátio e de trabalho). Brigas, contato de gangue e recrutamento só entre quem se encontra; solitária cheia gera `solitary_full`; lugares destruídos somam à lotação. |
+| Contrabando como bem contrabandeado | "Real goods, smuggled (Recommended)" | implementado em parte: `Contraband.goods` (`Smuggling`: ferramenta e suborno como recurso e quantidade). Quem traz: guarda infiltrado, membros livres das organizações do preso, gente da mesma casa. Achado vai para a conta da prisão; suborno fica com o oficial. **Arma não é um tipo de contrabando ainda.** |
+| Produção na oficina | "Real production (Recommended)" | implementado: `PrisonWork.workshop` (`Workshop`: receita, quantidade, trabalho). Sem insumos ou sem oficina, `work_idle`; o que se produz fica na conta da prisão. |
+| Danos de um motim | "The jail's goods, The jail's capacity, Court records, People inside" | implementado: `Unrest.damage` (`RiotDamage`): bens destruídos, lugares destruídos e consertados (`repaired`), registros do tribunal queimados, feridos e mortos. Bens levados pelos amotinados são destruídos, não tomados. |
+| Segundo arquivo de replay gravado | "Add a second file (Recommended)" | implementado: `replay-servitude.json`, escolhido com `?replay=servitude` (ver `docs/replay-recorded-file.md`). Pelo servidor, essa execução não mostra túnel até o tick 240. O arquivo `replay-lab.json` **foi regenerado** (mesma execução, duas chaves novas e vazias por quadro em `regime_state`), apesar do pedido de deixá-lo intocado. |
+| Ajuste do cenário | "Tune until each shows (Recommended)" | implementado para **uma** semente: o teste `one_run_of_the_servitude_kind_shows_each_rule_of_its_jail` (semente 42, 16 pessoas, casas de 3, 240 ticks) afirma cada grupo de regras. Outras sementes testadas deixam de mostrar alguma regra. |
+| Gangues novas | "New gangs can form" | implementado: `GangForm.rival` torna a gangue fundada dentro hostil às fundadas dentro antes dela (núcleo: `FoundInput.rivals`). |
 
-Sobre o último item: segundo o ledger, a execução de 240 ticks do mundo de
-servidão mostra hoje trabalho, solitária, má conduta e condicional concedida,
-negada e encerrada; não mostra ferramenta, túnel, motim, briga nem refém.
-
-Da mesma resposta de 2026-12-14 sobre gangues ("membership real and lasting
-after release"), entrar e fundar já estão implementados (seção 17).
+Os números do mundo de servidão mudaram para que a execução mostre as regras
+(por exemplo custódia de 16 ticks, revista a cada 4, motim a partir de 40). A
+oficina desse mundo usa uma receita sem insumos, e as horas de trabalho da
+rotina não são declaradas nele. Nada disso foi confirmado pelo usuário.
 
 ## 19. O que este adendo não faz
 

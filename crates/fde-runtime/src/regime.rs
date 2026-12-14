@@ -619,6 +619,10 @@ fn produced(
     shop: crate::prison::Workshop,
     (case, tick): (&str, Tick),
 ) -> Result<bool, RuntimeError> {
+    // Nothing is made at a place destroyed.
+    if crate::is_razed(c, account) {
+        return Ok(false);
+    }
     let Some(by) = c
         .world
         .economy()

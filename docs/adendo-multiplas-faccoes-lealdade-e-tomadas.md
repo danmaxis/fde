@@ -812,6 +812,44 @@ histórias é um único registro.
 
 ## 20. Situação do código e limites deste adendo
 
+> **Acréscimo de 2026-12-14 (A12), construído depois da Parte A.** As
+> respostas do usuário estão no plano, em "A12 — what the allegiance rules
+> left open".
+>
+> - **A outra organização responde** a um agente exposto pelos termos que
+>   declara para quem a serve em segredo (`Allegiance.terms`, por
+>   organização): `TakeIn` (recebe abertamente; é o padrão sem termos),
+>   `Drop` (larga o agente queimado), `Retaliate` (fere quem expôs),
+>   `Silence` (tenta calar o próprio agente). Atos `dropped`, `retaliated`,
+>   `silenced_by_own`.
+> - **Punição da organização traída** (`Allegiance.punish`): surra por
+>   membros (`beaten`), marcado para morrer (`marked`, `mark_killed`), um
+>   preço a pagar (`price_paid`, `price_unpaid`) e a família também (`kin`).
+>   As marcas ficam em `death_marks`, no estado do regime.
+> - **Sem expulsão**, a exposição custa confiança: `Allegiance.distrust`
+>   (`distrusted`).
+> - **Enquanto é segredo**, a escolha é do agente (`Allegiance.divided`):
+>   luta para manter o disfarce, ao custo de lealdade à outra, ou se segura
+>   (`held_back`), ou poupa.
+> - **O que os outros pensam é esquecido** quando alguém muda de lado.
+> - **Caminhos para duas organizações:** comando do anfitrião `plant_agent`;
+>   dentro da prisão, `Gangs.second` (`Second`: entrar por escolha própria,
+>   em segredo ou abertamente — abertamente é mais difícil, `open_chance`, e
+>   custa a confiança dos companheiros, `open_cost`) e `Second.recruit`
+>   (`Recruit`: abordado por um rival; aceita em segredo, `recruited`, ou
+>   denuncia, `approach_reported`); e `Allegiance.plant` (`Plant`: o líder
+>   manda um membro leal para dentro de uma organização hostil; ato
+>   `planted`).
+>
+> **Lacunas do A12:** gangues fundadas em tempo de execução não têm como
+> receber termos, e não há padrão "organização criminosa pune" — os termos
+> são só por organização declarada; o preço não é uma dívida no livro nem
+> entra na escada de cobrança; a retaliação não aumenta a hostilidade
+> registrada; a denúncia de uma abordagem só é registrada, sem consequência
+> para quem abordou; o mundo de servidão não declara `second`, `recruit`,
+> `plant`, `terms`, `punish` nem `divided`; os atos de `regime_allegiance`
+> não estão no arquivo gravado nem no painel.
+
 - A Parte A descreve o código do commit `7144950` do ramo `g07-integration`,
   lido e não executado: nenhum teste foi rodado para escrever este arquivo.
 - A rodada que construiu a Parte A está marcada "in progress" no ledger e não

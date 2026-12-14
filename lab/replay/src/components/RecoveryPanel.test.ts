@@ -115,6 +115,7 @@ describe('RecoveryPanel', () => {
         row('joined_gang'), row('gang_formed'), row('housed'), row('solitary_full'), row('work_idle'),
         row('bribe_brought'), row('bribed'), row('riot_damage'), row('places_wrecked'), row('records_burned'),
         row('riot_hurt'), row('riot_killed'), row('repaired'),
+        row('held_back', { against: 9 }), row('recruited'), row('approach_reported'),
       ] } }],
     })
     for (const text of [
@@ -132,6 +133,8 @@ describe('RecoveryPanel', () => {
       'Bribed the officer searching', 'The riot destroyed goods of the jail', 'The riot wrecked places in the jail',
       "The riot burned the records of the court", 'Hurt in the riot', 'Killed in the riot',
       'A wrecked place of the jail was mended',
+      'Held back from fighting Person 9', 'Taken into a rival organization in secret',
+      'Reported a rival organization approaching them',
       'Sent guard Person 8 back to serve their organization in secret',
     ]) expect(html).toContain(text)
   })

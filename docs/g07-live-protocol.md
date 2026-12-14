@@ -548,6 +548,13 @@ configuration revisions `set_travel_policy`, `set_planner` and `set_prices`.
 > `lose_court_records`, `destroy_location`, `leave_servitude` and
 > `flee_servitude`. Their payload shapes are not documented here.
 
+> Addition (2026-12-14, later): `plant_agent` is admitted too. Payload:
+> `{"kind":"plant_agent","person":<id>,"organization":<id>,"secret":<bool>,"loyalty":<0..=100>}`.
+> From the tick it applies, the person belongs to the organization besides
+> their own, in secret or openly. It is audited as `command_applied`, or as
+> `command_rejected` for somebody unknown or dead, an unknown or dissolved
+> organization, their own organization, or one they already belong to.
+
 A configuration revision carries `revision` (exactly one past the current
 counter) and the full typed configuration. The transport only checks the shape;
 the runtime validates the revision when it applies the command and audits it as
@@ -764,8 +771,14 @@ is a known nothing.
 | `paroles` | object, case id of the custody they were let go from → record | Who is out on parole: `person`, `granted`, `until` (when the term would have ended), `court`, `jurisdiction`, optional `rest` (revoked with so many ticks of the term left). |
 | `razed` | array of location ids, ascending | The places a host destroyed. |
 
-The runtime also keeps people expelled for another allegiance and awaiting
-trial (`Runtime::expelled()`), lenders' lost credit records
+> Addition (2026-12-14, later): `regime_state` has two more keys, nine in
+> all. `expelled`: object, person id → record of somebody expelled for
+> another allegiance and awaiting trial. `death_marks`: object, person id →
+> record of a score an organization has with somebody: `by` (organization),
+> `since`, optional `due` (a price may be paid until this tick), `death`
+> (marked for death).
+
+The runtime also keeps lenders' lost credit records
 (`Runtime::lost_records()`) and collector states; these are not in
 `regime_state` at this revision.
 

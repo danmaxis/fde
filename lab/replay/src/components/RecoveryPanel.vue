@@ -48,6 +48,8 @@ const COURT_ACTS: Record<string, string> = {
   riot_damage: 'The riot destroyed goods of the jail', places_wrecked: 'The riot wrecked places in the jail',
   records_burned: "The riot burned the records of the court", riot_hurt: 'Hurt in the riot',
   riot_killed: 'Killed in the riot', repaired: 'A wrecked place of the jail was mended',
+  recruited: 'Taken into a rival organization in secret',
+  approach_reported: 'Reported a rival organization approaching them',
 }
 type CourtRow = Pick<CaseActView, 'act' | 'guard' | 'against' | 'why' | 'wage' | 'paid' | 'rest'>
 /** The recorded act in words; an act this view does not know is shown as recorded. */
@@ -71,6 +73,7 @@ function courtAct(row: CourtRow): string {
   if (row.act === 'hostage_harmed') return `Hurt the hostage, ${guard}`
   if (row.act === 'hostage_killed') return `Killed the hostage, ${guard}`
   if (row.act === 'ransom_asked') return `A ransom was asked for ${guard}`
+  if (row.act === 'held_back') return row.against === null ? 'Held back from a fight' : `Held back from fighting Person ${row.against}`
   if (row.act === 'fight') return row.against === null ? 'Fought somebody inside' : `Fought Person ${row.against}`
   if (row.act === 'worked') {
     return row.wage === null ? 'Worked inside'
