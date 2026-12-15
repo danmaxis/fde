@@ -44,6 +44,10 @@ export interface AllegianceActView {
   readonly of: number | null
   readonly court: number | null
   readonly as: string | null
+  /** A merger: into which organization, controlled since which tick, and why it was refused. */
+  readonly into: number | null
+  readonly since: number | null
+  readonly reason: string | null
 }
 
 export interface AllegianceActs {
@@ -88,6 +92,7 @@ export function readAllegianceActs(events: readonly unknown[] | null | undefined
         deposed: list(row.deposed).map(count).filter((id): id is number => id !== null),
         seated: list(row.seated).map(count).filter((id): id is number => id !== null),
         of: count(row.of), court: count(row.court), as: typeof row.as === 'string' ? row.as : null,
+        into: count(row.into), since: count(row.since), reason: typeof row.reason === 'string' ? row.reason : null,
       })
     }
   }
@@ -181,6 +186,11 @@ export function describeAllegianceAct(
       ? `${who}, deposed by the coup in ${of}, is to be tried by ${name(row.court)}`
       : `${who} is to be tried by ${name(row.court)} for the coup in ${of}`
     case 'coup_trial_bent': return `${who} is not tried for the coup in ${of}: ${name(row.court)} is with ${name(row.for)}`
+    case 'merged_openly': return `${of}, controlled by ${name(row.into)}${row.since === null ? '' : ` since tick ${row.since}`}, was merged into it`
+      + `${row.by === null ? '' : ` at the asking of ${someone(row.by)}`}`
+      + `${row.people.length === 0 ? '' : `: ${together(row.people)} are of ${name(row.into)} now`}`
+    case 'merger_denied': return `${of}, controlled by ${name(row.into)}${row.since === null ? '' : ` since tick ${row.since}`}, was not merged into it`
+      + `${row.reason === null ? '' : ` (${row.reason})`}`
     case 'broke_away': return `${together(row.people)} broke away from ${name(row.origin)} and founded ${of}`
       + `${row.leader === null ? '' : `, led by ${someone(row.leader)}`}`
       + `${row.figure === null ? '' : `, following ${someone(row.figure)}`}${why(row)}`

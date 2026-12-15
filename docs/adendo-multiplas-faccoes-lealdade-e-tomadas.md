@@ -941,6 +941,22 @@ histórias é um único registro.
 >   não julga os seus. Tribunal alheio: julga os conspiradores, salvo
 >   anistia após vitória. Uma organização tomada por golpe vitorioso não
 >   expulsa os que a tomaram (ordem da P8, escolha minha).
+>   *(Correção: a regra vale só para a organização tomada por golpe
+>   vitorioso, em favor de quem a tomou.)*
+> - **Fusão aberta** (`Takeover.merger`, 2026-12-15): a organização que
+>   outra controla por dentro há `after_ticks` sem interrupção é fundida
+>   nela, uma vez, pelo `merge_organizations` do núcleo, com autorização
+>   separada de cada lado, cada uma pela governança própria. Na tomada,
+>   pede quem exerce cargo e é da outra; onde a governança vota, todo
+>   membro livre vota: sim se for mais leal à outra. Na outra, pede o líder
+>   e os membros votam sim (escolha minha). O que eram em segredo fica
+>   aberto e termina, porque passam a ser membros. Os que eram da outra
+>   sentem por ela o que já sentiam; os demais, `rest_loyalty`. Onde o
+>   núcleo recusa (organização `fixed`, sem capacidade operacional, voto
+>   perdido), fica o registro `merger_denied` com o motivo, uma vez. O
+>   regime guarda `holds`: quem controla o quê e desde quando. No núcleo, a
+>   validação de nomeações e deposições passou a seguir o cargo até a
+>   organização onde ele está depois da fusão.
 >
 > **Diferenças em relação à proposta dos §§ 13 a 17:** a cisão é saída mais
 > fundação, sem levar bens nem cargos, e não o `split` negociado do núcleo
@@ -950,12 +966,11 @@ histórias é um único registro.
 > membros, porque o `merge` do núcleo exige organizações dinâmicas com
 > capacidade operacional; lealdade baixa conta sem conduta registrada.
 >
-> **Não construído:** promoção e preterição; visita e remessa como notícia;
-> grupo interno com a ponte; captura de cargos, golpe e fusão aberta; o que
-> faz a organização controlada. Captura, golpe, fusão e grupo interno pedem
-> mudança de contrato no núcleo (preencher cargo vago por escolha, remover
-> ocupante à força, fundir organizações não dinâmicas, fundar organização de
-> quem continua membro de outra). Nenhum mundo declara estas regras ainda.
+> **Não construído (em 2026-12-15, depois da fusão aberta):** visita e
+> remessa como notícia; grupo interno com a ponte; o que faz a organização
+> controlada. O grupo interno pede mudança de contrato no núcleo (fundar
+> organização de quem continua membro de outra). Nenhum mundo declara
+> estas regras ainda.
 
 - A Parte A descreve o código do commit `7144950` do ramo `g07-integration`,
   lido e não executado: nenhum teste foi rodado para escrever este arquivo.

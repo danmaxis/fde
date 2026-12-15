@@ -3,7 +3,8 @@
 //! here is what follows: fellow members who look closer, somebody who
 //! tells, somebody silenced before they do, expulsion, changing sides.
 use super::*;
-use fde_core::world::{DepartureInput, JoinInput};
+use fde_core::institutions::GovernancePolicy;
+use fde_core::world::{DepartureInput, JoinInput, LifecycleRequest};
 
 /// How the joining of somebody their leader sent is entered.
 const PLANTED: &str = "regime:allegiance:planted:";
@@ -95,7 +96,42 @@ pub struct Takeover {
     pub capture: Option<Capture>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coup: Option<Coup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merger: Option<Merger>,
 }
+
+/// The open merger. An organization that another has controlled from
+/// inside for `after_ticks` without a break is merged into it, once, by
+/// core's merger: both must be `dynamic`, and each side authorizes by its
+/// own governance. In the one taken, whoever exercises an office and is the
+/// other's asks, and where its governance votes every free member votes:
+/// yes if more loyal to the other than to it, no otherwise. In the other,
+/// its leader asks and its free members vote yes. What its people secretly
+/// were is open from then on. Afterwards those who were the other's feel
+/// for it what they felt before, and the rest `rest_loyalty`. Where core
+/// refuses, that is on record once, with its reason.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Merger {
+    pub after_ticks: u64,
+    pub rest_loyalty: u8,
+}
+
+/// An organization controlled from inside: by which other, since when
+/// without a break, and what came of the merger.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Held {
+    pub by: OrganizationId,
+    pub since: Tick,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged: Option<Tick>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub denied: Option<String>,
+}
+
+/// By the organization controlled.
+pub type Holds = BTreeMap<OrganizationId, Held>;
 
 /// A coup. In an organization with no seat free (or where no capture is
 /// declared), those of its free members who are another organization's and
@@ -673,6 +709,10 @@ impl Allegiance {
                             && term(rule.tried)
                             && term(rule.tries_deposed)
                     })
+                    && rule.merger.is_none_or(|rule| {
+                        (1..=MAX_REGIME_DUE_TICKS).contains(&rule.after_ticks)
+                            && rule.rest_loyalty <= 100
+                    })
             })
             && self.breakaway.is_none_or(|rule| {
                 rule.at_least >= 2
@@ -1227,6 +1267,169 @@ fn takeover_turn(
     }
     if let Some(coup) = rule.coup {
         coup_turn(c, tick, (coup, rule.capture.is_some(), &captured), acts)?;
+    }
+    if let Some(merger) = rule.merger {
+        merger_turn(c, tick, merger, acts)?;
+    }
+    Ok(())
+}
+
+/// What has been controlled long enough is merged into its controller.
+fn merger_turn(
+    c: &mut Canonical,
+    tick: Tick,
+    rule: Merger,
+    acts: &mut Vec<Value>,
+) -> Result<(), RuntimeError> {
+    let organizations: Vec<OrganizationId> = c
+        .world
+        .institutions()
+        .organizations
+        .values()
+        .filter(|organization| !organization.dissolved)
+        .map(|organization| organization.id)
+        .collect();
+    for main in organizations {
+        // How long it has been controlled by the same one without a break.
+        let Some(other) = c.world.controller_of(main) else {
+            c.holds.remove(&main);
+            continue;
+        };
+        if c.holds.get(&main).is_none_or(|held| held.by != other) {
+            c.holds.insert(
+                main,
+                Held {
+                    by: other,
+                    since: tick,
+                    merged: None,
+                    denied: None,
+                },
+            );
+        }
+        let held = &c.holds[&main];
+        let since = held.since;
+        if held.merged.is_some()
+            || held.denied.is_some()
+            || since.get().saturating_add(rule.after_ticks) > tick.get()
+        {
+            continue;
+        }
+        let free = |world: &World, organization: OrganizationId| -> Vec<PersonId> {
+            members(world, organization, PersonId(0))
+                .into_iter()
+                .filter(|subject| {
+                    world.people().get(subject).is_some_and(|person| {
+                        !matches!(person.legal_status, LegalStatus::Detained { .. })
+                            && person.relations.membership == Some(organization)
+                    })
+                })
+                .collect()
+        };
+        // What each of the one taken feels for the other, where of it.
+        let felt = |world: &World, subject: PersonId| -> Option<u8> {
+            world
+                .affiliation(subject, other)
+                .filter(|row| row.ended.is_none())
+                .map(|row| row.loyalty)
+        };
+        let theirs = |world: &World, subject: PersonId| -> bool {
+            felt(world, subject).is_some_and(|loyalty| {
+                world
+                    .people()
+                    .get(&subject)
+                    .is_some_and(|person| loyalty > person.relations.loyalty)
+            })
+        };
+        // The ballots of an organization that votes; none where one decides.
+        let ballots =
+            |world: &World, organization: OrganizationId, yes: &dyn Fn(PersonId) -> bool| {
+                let row = &world.institutions().organizations[&organization];
+                match row.governance {
+                    GovernancePolicy::Council { .. } | GovernancePolicy::Democracy { .. } => {
+                        free(world, organization)
+                            .into_iter()
+                            .map(|person| (person, yes(person), 1))
+                            .collect::<Vec<_>>()
+                    }
+                    GovernancePolicy::Board { .. } => free(world, organization)
+                        .into_iter()
+                        .filter_map(|person| {
+                            row.board_weights
+                                .iter()
+                                .find(|weight| weight.0 == person && weight.1 > 0)
+                                .map(|weight| (person, yes(person), weight.1))
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                }
+            };
+        let people = free(&c.world, main);
+        let all = members(&c.world, main, PersonId(0));
+        let askers: Vec<PersonId> = exercising(&c.world, main)
+            .into_iter()
+            .filter(|person| people.contains(person) && theirs(&c.world, *person))
+            .collect();
+        let mut reason = String::from("nobody to ask for it");
+        let mut done = None;
+        if let Some(actor) =
+            leader(&c.world, other).filter(|actor| free(&c.world, other).contains(actor))
+        {
+            for asker in askers {
+                let mut trial = c.world.clone();
+                // Nobody is of an organization besides being its member:
+                // what they were of the other is open and ends as they
+                // become its members.
+                for person in &all {
+                    if felt(&trial, *person).is_some() {
+                        trial.disclose_affiliation(*person, other)?;
+                        trial.end_affiliation(*person, other)?;
+                    }
+                }
+                let mut request = LifecycleRequest::merge(main, other, actor, tick);
+                request.source_authorization.actor = asker;
+                request.source_authorization.votes =
+                    ballots(&trial, main, &|person| theirs(&c.world, person));
+                request.successor_authorization.votes = ballots(&trial, other, &|_| true);
+                match trial.merge_organizations(request) {
+                    Ok(()) => {
+                        done = Some((trial, asker));
+                        break;
+                    }
+                    Err(error) if is_fatal_scheduled(&error) => {
+                        return Err(RuntimeError::World(error));
+                    }
+                    Err(error) => reason = error.to_string(),
+                }
+            }
+        } else {
+            reason = String::from("nobody of the other to answer for it");
+        }
+        let Some((mut trial, asker)) = done else {
+            if let Some(held) = c.holds.get_mut(&main) {
+                held.denied = Some(reason.clone());
+            }
+            acts.push(json!({
+                "act": "merger_denied", "tick": tick, "organization": main, "into": other,
+                "since": since, "reason": reason,
+            }));
+            continue;
+        };
+        // Those who were the other's feel for it what they felt; the rest
+        // what is declared.
+        for person in &all {
+            let now = felt(&c.world, *person).unwrap_or(rule.rest_loyalty);
+            let before = trial.people()[person].relations.loyalty;
+            trial.shift_loyalty(*person, None, i16::from(now) - i16::from(before))?;
+            trial.forget_seen_loyalty(*person)?;
+        }
+        c.world = trial;
+        if let Some(held) = c.holds.get_mut(&main) {
+            held.merged = Some(tick);
+        }
+        acts.push(json!({
+            "act": "merged_openly", "tick": tick, "organization": main, "into": other,
+            "since": since, "people": all, "by": asker,
+        }));
     }
     Ok(())
 }

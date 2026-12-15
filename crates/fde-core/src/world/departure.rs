@@ -1836,6 +1836,18 @@ impl World {
         Ok(())
     }
 
+    /// Where the office that was `office` of `organization` at `phase` of
+    /// the shared history is now, after every merger and split since.
+    pub(super) fn office_now(
+        &self,
+        organization: OrganizationId,
+        office: OfficeId,
+        phase: usize,
+    ) -> Result<(OrganizationId, OfficeId), WorldError> {
+        let after = self.office_coordinates(phase)?;
+        Ok(self.office_location_between(organization, office, after, (u64::MAX, usize::MAX)))
+    }
+
     fn office_coordinates(&self, phase: usize) -> Result<(u64, usize), WorldError> {
         let phases = self.validate_departure_phase_history()?;
         let lifecycle = phases

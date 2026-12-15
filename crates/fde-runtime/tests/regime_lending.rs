@@ -13186,6 +13186,7 @@ fn an_insider_is_put_into_a_vacant_office() {
     let wrong = Allegiance {
         takeover: Some(Takeover {
             coup: None,
+            merger: None,
             recruit: None,
             capture: Some(Capture {
                 who: LeaderGate {
@@ -13500,6 +13501,7 @@ fn a_coup_takes_the_offices_or_fails_and_the_court_judges() {
             recruit: None,
             capture: Some(Capture { who: EVERYBODY }),
             coup: Some(rule),
+            merger: None,
         }),
         ..Allegiance::default()
     };
@@ -13535,5 +13537,206 @@ fn a_coup_takes_the_offices_or_fails_and_the_court_judges() {
             ..Allegiance::default()
         };
         assert!(run_table(&f, vec![], vec![], (vec![], Some(table)), 0).is_err());
+    }
+}
+
+/// The open merger: an organization another has controlled from inside
+/// for the declared time is merged into it by core's merger, each side
+/// authorizing by its own governance. Where core refuses, that is on
+/// record once.
+#[test]
+fn a_controlled_organization_is_merged_into_its_controller() {
+    use fde_core::world::AffiliateInput;
+    use fde_runtime::{Coup, Merger, Takeover};
+    use inside::*;
+    use yard::*;
+    let (firm, ring) = (OrganizationId(1), OrganizationId(2));
+    let base = fixture_of(12);
+    let free: Vec<u64> = base
+        .scenario
+        .world
+        .people()
+        .values()
+        .filter(|person| person.relations.membership.is_none())
+        .map(|person| person.id.0)
+        .collect();
+    // The firm has six; two of them are the ring's in secret and feel
+    // little for the firm. Both may be merged, and the firm can operate.
+    let fixed = joining(&base, &free[..4], firm.0);
+    let able = edited(&fixed, |raw| {
+        raw["institutions"]["organizations"]["1"]["capacities"] = json!([["operating", 1]]);
+    });
+    let with = |f: &Fixture| {
+        let mut fixture = Fixture {
+            scenario: f.scenario.clone(),
+            market: f.market,
+            court: f.court,
+        };
+        let world = &mut fixture.scenario.world;
+        for agent in &free[..2] {
+            world
+                .affiliate(AffiliateInput {
+                    subject: PersonId(*agent),
+                    organization: ring,
+                    secret: true,
+                    loyalty: 90,
+                })
+                .unwrap();
+            world.shift_loyalty(PersonId(*agent), None, -60).unwrap();
+        }
+        fixture
+    };
+    let dynamic = with(&mode(&mode(&able, 1, "dynamic"), 2, "dynamic"));
+    let said = |runtime: &Runtime, act: &str| -> Vec<serde_json::Value> {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_allegiance")
+            .flat_map(|event| event.inputs["acts"].as_array().cloned().unwrap_or_default())
+            .filter(|entry| entry["act"] == act)
+            .collect()
+    };
+    let coup = Coup {
+        who: EVERYBODY,
+        at_least: 2,
+        support: 30,
+        tried: None,
+        tries_deposed: None,
+        amnesty: true,
+    };
+    let run = |f: &Fixture, merger: Option<Merger>| {
+        let table = Allegiance {
+            takeover: Some(Takeover {
+                coup: Some(coup),
+                merger,
+                ..Takeover::default()
+            }),
+            ..Allegiance::default()
+        };
+        let runtime = run_table(f, vec![], vec![], (vec![], Some(table)), 20).unwrap();
+        let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+        assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+        assert_eq!(loaded.holds(), runtime.holds());
+        runtime
+    };
+    let rule = Merger {
+        after_ticks: 8,
+        rest_loyalty: 20,
+    };
+    // Taken at tick 4 by the coup, held for 8, merged at 12.
+    let before = members_of(&run(&dynamic, None), ring);
+    let runtime = run(&dynamic, Some(rule));
+    assert_eq!(said(&runtime, "coup_succeeded").len(), 1);
+    let rows = said(&runtime, "merged_openly");
+    assert_eq!(rows.len(), 1, "{:?}", said(&runtime, "merger_denied"));
+    let everyone = vec![1, 2, free[0], free[1], free[2], free[3]];
+    assert_eq!(
+        (
+            &rows[0]["tick"],
+            &rows[0]["organization"],
+            &rows[0]["into"],
+            &rows[0]["since"],
+            &rows[0]["people"],
+            &rows[0]["by"],
+        ),
+        (
+            &json!(12),
+            &json!(firm.0),
+            &json!(ring.0),
+            &json!(4),
+            &json!(everyone),
+            &json!(free[0]),
+        )
+    );
+    assert!(said(&runtime, "merger_denied").is_empty());
+    let world = runtime.world();
+    assert!(world.institutions().organizations[&firm].dissolved);
+    assert_eq!(world.lifecycle_journal().len(), 1);
+    let mut all = before.clone();
+    all.extend(&everyone);
+    all.sort();
+    assert_eq!(members_of(&runtime, ring), all);
+    for person in &everyone {
+        assert_eq!(
+            world.people()[&PersonId(*person)].relations.membership,
+            Some(ring)
+        );
+    }
+    // Those who were the ring's are of it and nothing besides, and feel
+    // for it what they felt; the rest feel what is declared.
+    for agent in &free[..2] {
+        let rows = &world.people()[&PersonId(*agent)].relations.affiliations;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            (rows[0].organization, rows[0].ended, rows[0].secret),
+            (ring, Some(Tick::new(12)), false)
+        );
+        assert_eq!(world.people()[&PersonId(*agent)].relations.loyalty, 90);
+    }
+    for rest in [1, 2, free[2], free[3]] {
+        assert_eq!(world.people()[&PersonId(rest)].relations.loyalty, 20);
+    }
+    let held = &runtime.holds()[&firm];
+    assert_eq!(
+        (held.by, held.since, held.merged, held.denied.clone()),
+        (ring, Tick::new(4), Some(Tick::new(12)), None)
+    );
+    // Not held long enough, or not declared: nothing.
+    for merger in [
+        None,
+        Some(Merger {
+            after_ticks: 100,
+            ..rule
+        }),
+    ] {
+        let runtime = run(&dynamic, merger);
+        assert!(said(&runtime, "merged_openly").is_empty());
+        assert!(said(&runtime, "merger_denied").is_empty());
+        assert!(runtime.world().lifecycle_journal().is_empty());
+        assert_eq!(runtime.holds().is_empty(), merger.is_none());
+    }
+    // What core refuses is on record once with its reason: an organization
+    // that is fixed, or one that cannot operate.
+    for refused in [
+        with(&mode(&able, 2, "dynamic")),
+        with(&mode(&mode(&fixed, 1, "dynamic"), 2, "dynamic")),
+    ] {
+        let runtime = run(&refused, Some(rule));
+        assert!(said(&runtime, "merged_openly").is_empty());
+        let rows = said(&runtime, "merger_denied");
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(
+            (&rows[0]["tick"], &rows[0]["organization"], &rows[0]["into"]),
+            (&json!(12), &json!(firm.0), &json!(ring.0))
+        );
+        assert!(!rows[0]["reason"].as_str().unwrap().is_empty());
+        assert!(runtime.world().lifecycle_journal().is_empty());
+        assert!(!runtime.world().institutions().organizations[&firm].dissolved);
+        assert_eq!(
+            runtime.holds()[&firm].denied.as_deref(),
+            rows[0]["reason"].as_str()
+        );
+        // Their secret stays one.
+        assert!(members_of(&runtime, firm).contains(&free[0]));
+    }
+    // A wrong rule is refused.
+    for wrong in [
+        Merger {
+            after_ticks: 0,
+            ..rule
+        },
+        Merger {
+            rest_loyalty: 101,
+            ..rule
+        },
+    ] {
+        let table = Allegiance {
+            takeover: Some(Takeover {
+                merger: Some(wrong),
+                ..Takeover::default()
+            }),
+            ..Allegiance::default()
+        };
+        assert!(run_table(&dynamic, vec![], vec![], (vec![], Some(table)), 0).is_err());
     }
 }

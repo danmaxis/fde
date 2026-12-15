@@ -7,11 +7,13 @@ use std::collections::BTreeMap;
 
 use fde_core::{
     economy::Economy,
-    institutions::{AssignmentEndReason, GovernancePolicy, Institutions, Office, Organization},
+    institutions::{
+        AssignmentEndReason, GovernancePolicy, Institutions, LifecycleMode, Office, Organization,
+    },
     justice::{Justice, LegalProfile},
     people::{ActionTemplateConfig, DecisionConfig, Individual},
     resources::Catalogue,
-    world::{AppointInput, DepartureInput, DeposeInput, World, WorldError},
+    world::{AppointInput, DepartureInput, DeposeInput, LifecycleRequest, World, WorldError},
 };
 use fde_types::{OfficeId, OrganizationId, PersonId, Tick};
 
@@ -22,6 +24,11 @@ const COMMAND: OfficeId = OfficeId(1);
 /// The firm has Persons 1 to 3 and Person 1 commands. Person 4 is of another
 /// organization.
 fn fixture() -> World {
+    fixture_of(false)
+}
+
+/// As `fixture`; with `mergeable`, both may be merged and the firm operates.
+fn fixture_of(mergeable: bool) -> World {
     let mut firm = Organization::new(
         FIRM,
         "firm",
@@ -40,6 +47,11 @@ fn fixture() -> World {
     )
     .unwrap();
     other.add_member(PersonId(4), Tick::ZERO).unwrap();
+    if mergeable {
+        firm.lifecycle_mode = LifecycleMode::Dynamic;
+        other.lifecycle_mode = LifecycleMode::Dynamic;
+        firm.capacities = vec![("operating".into(), 1)];
+    }
     let people = (1..=4).map(|id| {
         let mut person = Individual::new(PersonId(id), format!("Person {id}"));
         person.relations.membership = Some(if id == 4 { OTHER } else { FIRM });
@@ -216,4 +228,44 @@ fn a_deposition_core_cannot_stand_behind_is_refused_and_changes_nothing() {
     let mut forged = saved;
     forged["deposition_journal"]["receipts"][0]["input"]["successor"] = serde_json::json!(2);
     assert!(serde_json::from_value::<World>(forged).is_err());
+}
+
+/// The organization is merged into another and its office goes with it:
+/// what was recorded of the seat before stays valid where the office is
+/// now, and the seat goes on changing there.
+#[test]
+fn what_is_on_record_follows_the_office_into_a_merger() {
+    let mut world = fixture_of(true);
+    world.record_deposition(depose("coup", 1, Some(3))).unwrap();
+    let mut request = LifecycleRequest::merge(FIRM, OTHER, PersonId(4), Tick::new(2));
+    request.source_authorization.actor = PersonId(3);
+    world.merge_organizations(request).unwrap();
+    assert!(world.institutions().organizations[&FIRM].dissolved);
+    let moved = &world.institutions().organizations[&OTHER].offices;
+    assert_eq!(moved.len(), 1);
+    assert_eq!(
+        moved[0]
+            .titular
+            .iter()
+            .filter(|row| row.end.is_none())
+            .map(|row| row.person.0)
+            .collect::<Vec<_>>(),
+        vec![3]
+    );
+    world.validate().unwrap();
+    same_after_loading(&world);
+    // The one seated leaves the successor later.
+    world.set_tick(Tick::new(4)).unwrap();
+    world
+        .record_departure(DepartureInput {
+            input_id: "left".into(),
+            subject: PersonId(3),
+            organization: OTHER,
+            observed_at: Tick::new(4),
+            source: "host".into(),
+            proof: "rule".into(),
+        })
+        .unwrap();
+    world.validate().unwrap();
+    same_after_loading(&world);
 }

@@ -88,6 +88,8 @@ describe('breakaways and takeovers in words', () => {
       { act: 'coup_tried', tick: 4, person: 7, as: 'plotter', organization: 1, for: 2, court: 3 },
       { act: 'coup_tried', tick: 4, person: 1, as: 'deposed', organization: 1, for: 2, court: 3 },
       { act: 'coup_trial_bent', tick: 4, person: 7, organization: 1, for: 2, court: 3 },
+      { act: 'merged_openly', tick: 12, organization: 1, into: 2, since: 4, people: [1, 7, 8], by: 7 },
+      { act: 'merger_denied', tick: 12, organization: 1, into: 2, since: 4, reason: 'institution: merge precondition failed' },
     ])).toEqual([
       'Person 7, Person 8 and Person 9 broke away from Organization 1 and founded Organization 4, led by Person 7 (little loyalty left, no word from it for long, a wage owed)',
       'Person 7 and Person 8 broke away from Organization 1 and founded Organization 5, led by Person 7, following Person 9',
@@ -103,6 +105,8 @@ describe('breakaways and takeovers in words', () => {
       'Person 7 is to be tried by Organization 3 for the coup in Organization 1',
       'Person 1, deposed by the coup in Organization 1, is to be tried by Organization 3',
       'Person 7 is not tried for the coup in Organization 1: Organization 3 is with Organization 2',
+      'Organization 1, controlled by Organization 2 since tick 4, was merged into it at the asking of Person 7: Person 1, Person 7 and Person 8 are of Organization 2 now',
+      'Organization 1, controlled by Organization 2 since tick 4, was not merged into it (institution: merge precondition failed)',
     ])
   })
 })

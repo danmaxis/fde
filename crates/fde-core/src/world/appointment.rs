@@ -139,16 +139,17 @@ impl World {
         let mut ids = std::collections::BTreeSet::new();
         for (index, receipt) in self.appointment_receipts().iter().enumerate() {
             let input = &receipt.input;
+            // The office may have gone to another organization since.
+            let (owner, id) = self.office_now(
+                input.organization,
+                input.office,
+                receipt.phase_history_index,
+            )?;
             let seated = self
                 .institutions
                 .organizations
-                .get(&input.organization)
-                .and_then(|organization| {
-                    organization
-                        .offices
-                        .iter()
-                        .find(|office| office.id == input.office)
-                })
+                .get(&owner)
+                .and_then(|organization| organization.offices.iter().find(|office| office.id == id))
                 .is_some_and(|office| {
                     office.titular.iter().chain(&office.history).any(|seat| {
                         seat.person == input.subject

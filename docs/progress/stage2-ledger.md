@@ -5203,3 +5203,49 @@ chat is the user's.
   after implementing, the trial assertions failed until the test gave the
   court a lender, which is the limit above and not a change of what is
   demanded. Viewer wording, its test seen failing first.
+
+### A11, tenth slice: the open merger (2026-12-15)
+
+- **What:** an organization that another has controlled from inside for a
+  declared time without a break is merged into it openly, through core's
+  existing `merge_organizations` with a separate authorization from each
+  side. No core change is intended.
+- **Contract (planned before the test):** `takeover.merger: Option<Merger {
+  after_ticks, rest_loyalty }>`; the regime keeps `holds` (organization →
+  who controls it, since when, and whether a merger was done or denied).
+  Acts `merged_openly` and `merger_denied`.
+- **As built:** as planned, with one core change the plan did not foresee.
+  A merger moves the source's offices to the successor under new ids, and
+  core then refused every earlier appointment and deposition receipt for
+  them (`InvalidReceipt`), so no organization that had seen a capture or a
+  coup could be merged. `validate_appointments` and `validate_depositions`
+  now find the office where it is (`office_now`, over the existing
+  lifecycle and split timeline). No invariant was loosened: the same seat
+  is demanded, in the organization that has the office now.
+- **Core invariant met in the host:** nobody has an open side membership
+  in their own organization, so the rule makes each side membership in the
+  controller open and ends it on the trial world before asking core to
+  merge; a refusal leaves the world, and their secret, untouched.
+- **Decisions of mine:** control is read once a regime period, so `since`
+  is the first period that saw it; a break (no controller, or another)
+  starts the count again and lets a denied merger be asked again; the
+  controller's members all vote yes; the source's free members vote by
+  where their loyalty lies; the asker is the first office holder of the
+  source who is the controller's, lower id first, and the next is tried
+  where core refuses; `rest_loyalty` is declared by the scenario; goods,
+  accounts, offices and capacity follow core's merger unchanged.
+- **Limits:** no resistance, flight or breakaway is triggered by the
+  merger itself (the low loyalty of the rest feeds the existing breakaway
+  rule where declared); the controller's consent is assumed; `holds` is
+  not in the server's `regime_state` yet.
+- **Tests:** runtime
+  `a_controlled_organization_is_merged_into_its_controller`, seen failing
+  on its assertion (`left: 0 right: 1`) with the rule declared and empty.
+  Core `what_is_on_record_follows_the_office_into_a_merger`, seen failing
+  with `InvalidReceipt`, then passing with a later departure in the
+  successor. One assertion of the runtime test read an ended side
+  membership through `World::affiliation`, which returns only open ones;
+  it now reads the person's rows and also demands that it is open
+  (stricter). A temporary probe in `world.rs` located the failing check
+  and was removed (file identical to the commit). Viewer wording, its
+  test seen failing first.

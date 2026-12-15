@@ -75,8 +75,8 @@ pub use prison::{
 };
 pub use regime::allegiance::{
     Allegiance, Allowed, Answer, Away, Beating, Breakaway, Breakaways, Broke, Capture, Cooling,
-    Coup, Coups, Divided, Enlist, Feud, Feuds, Figure, Heat, Kinds, Mark, Marked, Marks, Moves,
-    Operative, Plant, Plot, Price, Punish, Remerge, Silence, Takeover,
+    Coup, Coups, Divided, Enlist, Feud, Feuds, Figure, Heat, Held, Holds, Kinds, Mark, Marked,
+    Marks, Merger, Moves, Operative, Plant, Plot, Price, Punish, Remerge, Silence, Takeover,
 };
 pub use regime::{
     CollectorStance, CollectorState, Conduct, CustodyRecord, Discipline, Disregard, Employer,
@@ -864,6 +864,9 @@ struct Canonical {
     /// The coups tried, by the organization they were tried in.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     coups: regime::allegiance::Coups,
+    /// The organizations controlled from inside, by whom and since when.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    holds: regime::allegiance::Holds,
     /// Who was expelled for another allegiance and awaits trial.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     expelled: prison::Expulsions,
@@ -1032,6 +1035,7 @@ impl Runtime {
                 breakaways: regime::allegiance::Breakaways::new(),
                 breakaway_denials: BTreeMap::new(),
                 coups: regime::allegiance::Coups::new(),
+                holds: regime::allegiance::Holds::new(),
                 expelled: prison::Expulsions::new(),
                 paroles: prison::Paroles::new(),
                 razed: BTreeSet::new(),
@@ -1101,6 +1105,10 @@ impl Runtime {
     /// The coups tried, by the organization they were tried in.
     pub fn coups(&self) -> &regime::allegiance::Coups {
         &self.canonical.coups
+    }
+    /// The organizations controlled from inside, by whom and since when.
+    pub fn holds(&self) -> &regime::allegiance::Holds {
+        &self.canonical.holds
     }
 
     /// Who was expelled for another allegiance and awaits trial.
@@ -3778,6 +3786,9 @@ fn hash(
     }
     if !canonical.coups.is_empty() {
         field!("coups", &canonical.coups);
+    }
+    if !canonical.holds.is_empty() {
+        field!("holds", &canonical.holds);
     }
     if !canonical.captives.is_empty() {
         field!("captives", &canonical.captives);
