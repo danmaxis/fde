@@ -3257,12 +3257,13 @@ fn daily_life_lending(
                 cover: 70,
             }),
             // Avenging or silencing an agent costs 20 between the two
-            // organizations, and what was raised cools by 10 each 16
+            // organizations, and what was raised cools by 10 each 8
             // ticks of quiet.
             feud: Some(crate::Feud {
                 retaliation: 20,
                 cools: Some(crate::Cooling { every: 8, by: 10 }),
             }),
+            moves: None,
         });
     }
     Ok(regime)

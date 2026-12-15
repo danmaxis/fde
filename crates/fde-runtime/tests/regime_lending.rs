@@ -7881,7 +7881,7 @@ mod yard {
         runtime
     }
 
-    fn edited(f: &Fixture, edit: impl FnOnce(&mut serde_json::Value)) -> Fixture {
+    pub fn edited(f: &Fixture, edit: impl FnOnce(&mut serde_json::Value)) -> Fixture {
         let mut raw = serde_json::to_value(&f.scenario.world).unwrap();
         edit(&mut raw);
         let mut scenario = f.scenario.clone();
@@ -8863,6 +8863,7 @@ fn a_hostage_gets_away_fights_back_resents_leaves_or_is_turned() {
         plant: None,
         feud: None,
         kinds: None,
+        moves: None,
     };
     let exposed = allied(searched(helping), Some(strict.clone()), 140);
     turned(&exposed);
@@ -11573,4 +11574,246 @@ fn a_smuggled_weapon_hurts_more_helps_out_and_changes_hands() {
     ] {
         refused(&f, table(Some(wrong), 4, true));
     }
+}
+
+/// What happens to a member moves what they feel for their organization:
+/// living away from those who hold its offices with no word from it, and
+/// being owed a wage by it past due.
+#[test]
+fn what_happens_to_a_member_moves_their_loyalty() {
+    use fde_runtime::{Away, Moves};
+    use inside::*;
+    use yard::*;
+    let (firm_id, market_id) = (OrganizationId(1), OrganizationId(2));
+    let f = fixture_of(12);
+    let free: Vec<u64> = f
+        .scenario
+        .world
+        .people()
+        .values()
+        .filter(|person| person.relations.membership.is_none())
+        .map(|person| person.id.0)
+        .collect();
+    // Three who live at the market join the firm, whose commander lives at
+    // the generator, where Person 2 of the firm lives too.
+    let f = enlisting(&f, &free[..3], firm_id.0, market_id.0);
+    let away = Away {
+        after_ticks: 8,
+        by: 5,
+        same_place: true,
+        paid: true,
+    };
+    let table = |moves: Moves| Allegiance {
+        moves: Some(moves),
+        ..Allegiance::default()
+    };
+    let moved = |runtime: &Runtime, person: u64| -> Vec<(u64, String, i64, u64)> {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_allegiance")
+            .flat_map(|event| event.inputs["acts"].as_array().cloned().unwrap_or_default())
+            .filter(|entry| entry["act"] == "loyalty_moved" && entry["person"] == person)
+            .map(|entry| {
+                (
+                    entry["tick"].as_u64().unwrap(),
+                    entry["cause"].as_str().unwrap().to_string(),
+                    entry["by"].as_i64().unwrap(),
+                    entry["loyalty"].as_u64().unwrap(),
+                )
+            })
+            .collect()
+    };
+    let drifting = Moves {
+        away: Some(away),
+        ..Moves::default()
+    };
+    // Nothing declared, nothing moves.
+    let plain = run_table(
+        &f,
+        vec![],
+        vec![],
+        (vec![], Some(Allegiance::default())),
+        24,
+    )
+    .unwrap();
+    assert!(free[..3].iter().all(|id| moved(&plain, *id).is_empty()));
+    let runtime = run_table(&f, vec![], vec![], (vec![], Some(table(drifting))), 24).unwrap();
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+    // Whoever lives where the commander does hears from the firm.
+    assert!(moved(&runtime, 2).is_empty());
+    assert_eq!(runtime.world().loyalty(PersonId(2), None), 100);
+    // The other two have had no word for 8 ticks at tick 8 and lose 5 each
+    // period from then on.
+    for id in &free[..3] {
+        let rows = moved(&runtime, *id);
+        assert_eq!(
+            rows.iter().map(|row| row.0).collect::<Vec<_>>(),
+            vec![8, 12, 16, 20, 24],
+            "{rows:?}"
+        );
+        assert!(rows.iter().all(|row| row.1 == "away" && row.2 == -5));
+        assert_eq!(rows.last().unwrap().3, 75);
+        assert_eq!(runtime.world().loyalty(PersonId(*id), None), 75);
+    }
+    // Being paid is word from it. The market pays those at its site; with
+    // an office of its own held by Person 3 and two more members, living
+    // at one place not counting, those it pays do not drift and with pay
+    // not counting they do.
+    let market = edited(&enlisting(&f, &free[3..5], market_id.0, firm_id.0), |raw| {
+        raw["institutions"]["organizations"][market_id.0.to_string()]["offices"] = json!([{
+            "acting": [], "cardinality": 1, "history": [], "id": 9, "name": "Steward",
+            "required_skills": [],
+            "titular": [{
+                "end": null, "end_reason": null, "person": 3, "start": 0,
+                "suspended": false, "temporary": false,
+            }],
+        }]);
+    });
+    let apart = |paid: bool| {
+        let rule = Moves {
+            away: Some(Away {
+                same_place: false,
+                paid,
+                ..away
+            }),
+            ..Moves::default()
+        };
+        run_table(&market, vec![], vec![], (vec![], Some(table(rule))), 24).unwrap()
+    };
+    let (paid, unheard) = (apart(true), apart(false));
+    for id in &free[3..5] {
+        // A period is without word exactly where the ledger has nothing
+        // moved to them from the market in the 8 ticks before.
+        let economy = paid.world().economy();
+        let owner = |account: Option<fde_core::economy::AccountId>| {
+            account.map(|account| economy.accounts[&account].owner)
+        };
+        let word = |at: u64| {
+            economy.ledger.iter().any(|row| {
+                row.movement == fde_core::economy::LedgerMovement::Transfer
+                    && owner(row.from) == Some(AccountOwner::Organization(market_id))
+                    && owner(row.to) == Some(AccountOwner::Person(PersonId(*id)))
+                    && row.tick.get() > at - 8
+                    && row.tick.get() <= at
+            })
+        };
+        let rows: Vec<u64> = moved(&paid, *id).iter().map(|row| row.0).collect();
+        let silent: Vec<u64> = [8, 12, 16, 20, 24]
+            .into_iter()
+            .filter(|at| !word(*at))
+            .collect();
+        assert_eq!(rows, silent);
+        assert!(
+            rows.len() < 5,
+            "the market paid them at some time: {rows:?}"
+        );
+        assert_eq!(
+            u64::from(paid.world().loyalty(PersonId(*id), None)),
+            100 - 5 * rows.len() as u64
+        );
+        assert_eq!(
+            moved(&unheard, *id)
+                .iter()
+                .map(|row| row.0)
+                .collect::<Vec<_>>(),
+            vec![8, 12, 16, 20, 24]
+        );
+    }
+    // Person 3 holds the office and is not away from it.
+    assert!(moved(&unheard, 3).is_empty());
+    // With neither counting as word from it, living beside the commander
+    // is no help.
+    let deaf = Moves {
+        away: Some(Away {
+            same_place: false,
+            paid: false,
+            ..away
+        }),
+        ..Moves::default()
+    };
+    let nothing = run_table(&f, vec![], vec![], (vec![], Some(table(deaf))), 24).unwrap();
+    assert_eq!(nothing.world().loyalty(PersonId(2), None), 75);
+    // Whoever holds the office is who the others are away from: the
+    // commander does not drift, and an organization with no office held
+    // has nobody to be away from.
+    assert!(moved(&nothing, 1).is_empty());
+    assert!(moved(&nothing, 3).is_empty());
+    assert!(
+        nothing.world().institutions().organizations[&market_id]
+            .offices
+            .is_empty()
+    );
+    // Bounded.
+    for wrong in [
+        Away {
+            after_ticks: 0,
+            ..away
+        },
+        Away { by: 101, ..away },
+    ] {
+        let wrong = Moves {
+            away: Some(wrong),
+            ..Moves::default()
+        };
+        assert!(run_table(&f, vec![], vec![], (vec![], Some(table(wrong))), 0).is_err());
+    }
+    // Owed a wage past due by their own organization: the market cannot
+    // pay (its money is moved away) and its member thinks less of it for
+    // each period that lasts.
+    let owing = |unpaid: u8| {
+        let mut scenario = firm(&f, vec![]);
+        scenario.config.regime.as_mut().unwrap().allegiance = Some(table(Moves {
+            unpaid,
+            ..Moves::default()
+        }));
+        let mut runtime = Runtime::new(scenario).unwrap();
+        let economy = runtime.world().economy();
+        let site = economy.accounts[&f.market].location;
+        let wallet = economy
+            .accounts
+            .values()
+            .find(|account| {
+                account.location == site && matches!(account.owner, AccountOwner::Person(_))
+            })
+            .unwrap()
+            .id;
+        let all = economy.try_available(f.market, CREDITS).unwrap();
+        let drain = Command::new(
+            "drain",
+            &runtime,
+            CommandPayload::Transfer {
+                from: f.market,
+                to: wallet,
+                resource: CREDITS,
+                amount: all,
+            },
+        );
+        runtime.enqueue(drain).unwrap();
+        runtime.step_n(40).unwrap();
+        runtime
+    };
+    let late = owing(10);
+    assert!(wage_debt(&late) > 0, "the market owes late wages");
+    let rows = moved(&late, 3);
+    assert!(!rows.is_empty(), "the market's member is owed");
+    assert!(rows.iter().all(|row| row.1 == "unpaid" && row.2 == -10));
+    assert_eq!(
+        u64::from(late.world().loyalty(PersonId(3), None)),
+        100u64.saturating_sub(10 * rows.len() as u64)
+    );
+    // Each row is of a period in which a wage of the market to them was
+    // past due.
+    for row in &rows {
+        assert!(late.world().obligations().iter().any(|debt| {
+            debt.terms.kind == ObligationKind::Wage
+                && debt.debtor_owner == AccountOwner::Organization(market_id)
+                && debt.creditor_owner == AccountOwner::Person(PersonId(3))
+                && debt.terms.due_at.get() < row.0
+        }));
+    }
+    // Those of the firm are not owed by the firm.
+    assert!(moved(&late, 2).is_empty());
+    assert!(moved(&owing(0), 3).is_empty());
 }

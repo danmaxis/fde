@@ -73,6 +73,39 @@ pub struct Allegiance {
     /// What an answer to an exposure does between the two organizations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feud: Option<Feud>,
+    /// What moves what a member feels for their main organization.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moves: Option<Moves>,
+}
+
+/// What happens to a member moves what they feel for their main
+/// organization, each period of the regime: `unpaid` less while it owes
+/// them a wage past due, and what `away` says while they live away from
+/// those who hold its offices.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Moves {
+    #[serde(default)]
+    pub unpaid: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub away: Option<Away>,
+}
+
+/// A member with no word from their organization for `after_ticks` feels
+/// `by` less for it each period. Only an organization with an office
+/// exercised has anybody to be away from, and whoever exercises one is
+/// not away. Word from it is, where declared: living where one who
+/// exercises an office of it lives (`same_place`), and something moved to
+/// them from an account of it (`paid`). Joining it is word from it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Away {
+    pub after_ticks: u64,
+    pub by: u8,
+    #[serde(default)]
+    pub same_place: bool,
+    #[serde(default)]
+    pub paid: bool,
 }
 
 /// Where one organization retaliates for an agent of its own found out, or
@@ -429,6 +462,13 @@ impl Allegiance {
             })
             && self.plant.is_none_or(|rule| {
                 rule.who.is_valid() && rule.loyal_at_least <= 100 && rule.cover <= 100
+            })
+            && self.moves.is_none_or(|rule| {
+                rule.unpaid <= 100
+                    && rule.away.is_none_or(|rule| {
+                        (1..=MAX_REGIME_DUE_TICKS).contains(&rule.after_ticks)
+                            && (1..=100).contains(&rule.by)
+                    })
             })
             && self.divided.is_none_or(|rule| {
                 rule.cover_cost <= 100 && rule.keeps_cover.is_none_or(|who| who.is_valid())
@@ -867,6 +907,147 @@ fn punish(
     Ok(beater)
 }
 
+/// What moves what members feel for their main organization.
+fn moves_turn(
+    c: &mut Canonical,
+    tick: Tick,
+    rule: Moves,
+    acts: &mut Vec<Value>,
+) -> Result<(), RuntimeError> {
+    let subjects: Vec<(PersonId, OrganizationId)> = c
+        .world
+        .people()
+        .values()
+        .filter(|person| person.life == LifeState::Alive)
+        .filter_map(|person| Some((person.id, person.relations.membership?)))
+        .collect();
+    for (subject, main) in subjects {
+        let mut causes = Vec::<(&str, u8)>::new();
+        if rule.unpaid > 0
+            && c.world.obligations().iter().any(|debt| {
+                debt.terms.kind == fde_core::world::ObligationKind::Wage
+                    && matches!(
+                        debt.status,
+                        ObligationStatus::Open | ObligationStatus::Defaulted
+                    )
+                    && debt.debtor_owner == AccountOwner::Organization(main)
+                    && debt.creditor_owner == AccountOwner::Person(subject)
+                    && debt.terms.due_at < tick
+            })
+        {
+            causes.push(("unpaid", rule.unpaid));
+        }
+        if let Some(away) = rule.away
+            && no_word(&c.world, tick, away, (subject, main))
+        {
+            causes.push(("away", away.by));
+        }
+        for (cause, by) in causes {
+            let loyalty = c.world.shift_loyalty(subject, None, -i16::from(by))?;
+            acts.push(json!({
+                "act": "loyalty_moved", "tick": tick, "person": subject,
+                "organization": main, "cause": cause, "by": -i64::from(by),
+                "loyalty": loyalty,
+            }));
+        }
+    }
+    Ok(())
+}
+
+/// Those who exercise an office of `organization` now: titular or acting,
+/// not ended, not suspended, living.
+fn exercising(world: &World, organization: OrganizationId) -> Vec<PersonId> {
+    let mut holders: Vec<PersonId> = world
+        .institutions()
+        .organizations
+        .get(&organization)
+        .map_or_else(Vec::new, |organization| {
+            organization
+                .offices
+                .iter()
+                .flat_map(|office| office.titular.iter().chain(office.acting.iter()))
+                .filter(|row| row.end.is_none() && !row.suspended)
+                .map(|row| row.person)
+                .filter(|person| living(world, *person))
+                .collect()
+        });
+    holders.sort();
+    holders.dedup();
+    holders
+}
+
+/// Whether `subject` has had no word from `main` for as long as `rule`
+/// says. Where the ledger no longer has the whole of that time, what was
+/// moved to them is not known and they are not taken to be without word.
+fn no_word(
+    world: &World,
+    tick: Tick,
+    rule: Away,
+    (subject, main): (PersonId, OrganizationId),
+) -> bool {
+    let holders = exercising(world, main);
+    if holders.is_empty() || holders.contains(&subject) {
+        return false;
+    }
+    let Some(since) = tick.get().checked_sub(rule.after_ticks) else {
+        return false;
+    };
+    // Joining is word from it.
+    let joined = world
+        .institutions()
+        .organizations
+        .get(&main)
+        .and_then(|organization| {
+            organization
+                .members
+                .iter()
+                .filter(|row| row.person == subject && row.left.is_none())
+                .map(|row| row.joined.get())
+                .max()
+        })
+        .unwrap_or(0);
+    if joined > since {
+        return false;
+    }
+    let home = |person: PersonId| {
+        world
+            .people()
+            .get(&person)
+            .and_then(|person| person.relations.residence)
+    };
+    if rule.same_place
+        && home(subject)
+            .is_some_and(|place| holders.iter().any(|holder| home(*holder) == Some(place)))
+    {
+        return false;
+    }
+    if rule.paid {
+        let economy = world.economy();
+        let owner = |account: Option<fde_core::economy::AccountId>| {
+            account
+                .and_then(|account| economy.accounts.get(&account))
+                .map(|account| account.owner)
+        };
+        let mut whole = economy.opening().is_none();
+        for row in economy.ledger.iter().rev() {
+            if row.tick.get() <= since {
+                whole = true;
+                break;
+            }
+            if row.movement == fde_core::economy::LedgerMovement::Transfer
+                && owner(row.from) == Some(AccountOwner::Organization(main))
+                && owner(row.to) == Some(AccountOwner::Person(subject))
+            {
+                return false;
+            }
+        }
+        if !whole {
+            return false;
+        }
+    }
+    true
+}
+
 /// Leaders send their own into hostile organizations.
 fn plants_turn(
     c: &mut Canonical,
@@ -1063,6 +1244,9 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
     }
     if let Some(plant) = rule.plant {
         plants_turn(c, tick, plant, &mut acts)?;
+    }
+    if let Some(moves) = rule.moves {
+        moves_turn(c, tick, moves, &mut acts)?;
     }
     let subjects: Vec<PersonId> = c
         .world

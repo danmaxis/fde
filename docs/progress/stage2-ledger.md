@@ -4879,3 +4879,39 @@ chat is the user's.
   numbers. The sweeps are run by hand; nothing in the verification does it.
 - **An independent review of the A13 code by a subagent did not happen:**
   it stopped on a usage limit before reporting anything.
+
+### A11, first slice: what moves true loyalty — away and unpaid (2026-12-15)
+
+- **Asked** (plan, "A11 — answers before building"): what moves true
+  loyalty is "Unpaid or late wages, Punished or purged, Promotion and
+  office, Distance from leadership"; contact that stops the drift is
+  "Living at the same place, A visit, Being paid, A shipment or message".
+- **Built:** `Allegiance.moves: Option<Moves>` with `unpaid` and
+  `away: Option<Away { after_ticks, by, same_place, paid }>`. Each period
+  of the regime a living member feels `unpaid` less for their main
+  organization while it owes them a wage past due, and `by` less while
+  they have had no word from it for `after_ticks`. Act `loyalty_moved`
+  (person, organization, cause `unpaid` or `away`, by, loyalty after).
+- **Decisions of mine, not asked:** only an organization with an office
+  exercised has anybody to be away from, and whoever exercises one is not
+  away; joining is word from it; "paid" is anything the ledger shows moved
+  from an account of the organization to an account of theirs in that
+  time; each kind of word is declared on or off; where the ledger was
+  folded and no longer has the whole of that time, what was moved is
+  unknown and the member is not taken to be without word.
+- **Test:** `what_happens_to_a_member_moves_their_loyalty`. Seen failing
+  on its assertions with the declarations in place and an empty turn
+  (`left: [] right: [8, 12, 16, 20, 24]`); before that it failed only by
+  not compiling. Two expectations of mine were wrong about the fixture and
+  were changed to what the record shows, not weakened: a transfer between
+  sites is refused, so the firm cannot "pay" somebody at the market, and
+  the market's first wage comes after tick 12, so those it pays do drift
+  until then; the test now requires a period without word exactly where
+  the ledger has nothing moved to them in the 8 ticks before.
+- **Not built yet of the same answer:** punished or purged; promotion and
+  being passed over; a visit; a shipment or message. The lending fixture
+  has no travel and no shipments, so those two need the servitude world or
+  the server's map as fixture. No world declares `moves` yet. The viewer
+  has no words for `loyalty_moved`.
+- **Checks:** the test and four neighbouring allegiance tests pass; clippy
+  clean for `fde-runtime`. Full verification not run for this slice.
