@@ -113,6 +113,10 @@ pub struct Breakaway {
     pub rival: u8,
     #[serde(default)]
     pub founds: bool,
+    /// Where none is founded: they go over together to the organization
+    /// most hostile to the one they leave, at least this hostile to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defects: Option<u8>,
 }
 
 /// Somebody to follow: a person within `who`, living or dead, whom a
@@ -527,6 +531,7 @@ impl Allegiance {
                     })
                     && rule.rival <= 100
                     && rule.suspected.is_none_or(|seen| seen <= 100)
+                    && rule.defects.is_none_or(|least| (1..=100).contains(&least))
                     && rule
                         .purged
                         .is_none_or(|window| (1..=MAX_REGIME_DUE_TICKS).contains(&window))
@@ -1056,7 +1061,7 @@ fn breakaway_turn(
     rule: Breakaway,
     acts: &mut Vec<Value>,
 ) -> Result<(), RuntimeError> {
-    if !rule.founds {
+    if !rule.founds && rule.defects.is_none() {
         return Ok(());
     }
     let organizations: Vec<OrganizationId> = c
@@ -1307,31 +1312,83 @@ fn found_breakaway(
             return Ok(false);
         }
     }
-    let name = trial
-        .institutions()
-        .organizations
-        .get(&origin)
-        .map_or_else(String::new, |organization| organization.name.clone());
-    let founded = trial.found_organization(fde_core::world::FoundInput {
-        input_id: format!(
-            "regime:allegiance:breakaway:{}:{}:{}",
-            origin.0,
-            people[0].0,
-            tick.get()
-        ),
-        observed_at: tick,
-        source: SOURCE.into(),
-        proof: REGIME_RULE.into(),
-        name: format!("Breakaway of {name} at tick {}", tick.get()),
-        founders: people.clone(),
-        rivals: if rule.rival == 0 {
-            vec![]
-        } else {
-            vec![(origin, rule.rival)]
-        },
-    });
-    let Ok(receipt) = founded else {
-        return Ok(false);
+    let (act, organization) = if rule.founds {
+        let name = trial
+            .institutions()
+            .organizations
+            .get(&origin)
+            .map_or_else(String::new, |organization| organization.name.clone());
+        let founded = trial.found_organization(fde_core::world::FoundInput {
+            input_id: format!(
+                "regime:allegiance:breakaway:{}:{}:{}",
+                origin.0,
+                people[0].0,
+                tick.get()
+            ),
+            observed_at: tick,
+            source: SOURCE.into(),
+            proof: REGIME_RULE.into(),
+            name: format!("Breakaway of {name} at tick {}", tick.get()),
+            founders: people.clone(),
+            rivals: if rule.rival == 0 {
+                vec![]
+            } else {
+                vec![(origin, rule.rival)]
+            },
+        });
+        let Ok(receipt) = founded else {
+            return Ok(false);
+        };
+        ("broke_away", receipt.organization)
+    } else {
+        // The one most against the one they leave has them, where it is
+        // against it enough and none of them is its already.
+        let Some(least) = rule.defects else {
+            return Ok(false);
+        };
+        let receiver = trial
+            .institutions()
+            .organizations
+            .values()
+            .filter(|organization| !organization.dissolved && organization.id != origin)
+            .filter_map(|organization| {
+                let hostility = organization
+                    .relations
+                    .iter()
+                    .find(|relation| relation.target == origin)?
+                    .hostility;
+                (hostility >= i32::from(least))
+                    .then_some((hostility, std::cmp::Reverse(organization.id)))
+            })
+            .max()
+            .map(|(_, id)| id.0);
+        let Some(receiver) = receiver else {
+            return Ok(false);
+        };
+        for person in &people {
+            if trial
+                .affiliation(*person, receiver)
+                .is_some_and(|row| row.ended.is_none())
+                || trial
+                    .record_joining(JoinInput {
+                        input_id: format!(
+                            "regime:allegiance:defected_together:{}:{}:{}",
+                            person.0,
+                            receiver.0,
+                            tick.get()
+                        ),
+                        subject: *person,
+                        organization: receiver,
+                        observed_at: tick,
+                        source: SOURCE.into(),
+                        proof: REGIME_RULE.into(),
+                    })
+                    .is_err()
+            {
+                return Ok(false);
+            }
+        }
+        ("defected_together", receiver)
     };
     // What they feel is for their own now, and what was made of their
     // loyalty to the one they left says nothing of it.
@@ -1341,8 +1398,8 @@ fn found_breakaway(
     }
     c.world = trial;
     let mut row = json!({
-        "act": "broke_away", "tick": tick, "origin": origin,
-        "organization": receipt.organization, "leader": leader,
+        "act": act, "tick": tick, "origin": origin,
+        "organization": organization, "leader": leader,
         "people": people, "causes": causes,
     });
     if let (Some(row), Some(more)) = (row.as_object_mut(), more.as_object()) {

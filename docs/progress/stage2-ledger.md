@@ -4994,3 +4994,28 @@ chat is the user's.
 - **Test:** `the_suspected_the_purged_and_followers_break_away`, seen
   failing on its assertions (`left: 0 right: 1`) with the fields declared
   and no behaviour, then passing with the earlier breakaway test.
+
+### A11, fifth slice: where none is founded they defect together (2026-12-15)
+
+- **Asked:** where new factions cannot be founded, "Inner groups and
+  takeover (Recommended)": an inner group that works toward taking the
+  organization over, "or defect together to an existing organization that
+  will have them; the scenario declares which is allowed".
+- **Built:** `Breakaway.defects: Option<u8>`. Where `founds` is off, a
+  group with a cause leaves and joins the organization most hostile to the
+  one it leaves, if that is at least so hostile to it; act
+  `defected_together`. All or nothing; they feel fully for the new one and
+  what the old one's people made of them is forgotten.
+- **Decisions of mine:** "will have them" is being hostile enough to the
+  organization they leave (ties to the lower id); somebody already of the
+  receiving organization in any way stops the whole group (the fault found
+  by the seed sweeps on 2026-12-14); where both are declared, founding
+  comes first.
+- **Test:** `where_none_is_founded_they_defect_together`, seen failing on
+  its assertions (`left: 0 right: 1`), then passing with the two earlier
+  breakaway tests.
+- **Not built:** the inner group with its bridge. Core's internal group is
+  one the organization authorizes and a fixed organization refuses, and a
+  hidden organization of people who stay members needs a founding core
+  does not have (founders must belong nowhere). It needs a change in core
+  and comes with the takeover slices, which are what an inner group is for.

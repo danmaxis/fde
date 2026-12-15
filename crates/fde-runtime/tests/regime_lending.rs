@@ -12007,6 +12007,7 @@ fn those_who_share_a_cause_break_away_and_found_their_own() {
         figure: None,
         rival: 40,
         founds: true,
+        defects: None,
     };
     let table = |moves: Option<Moves>, breakaway: Breakaway| Allegiance {
         moves,
@@ -12231,6 +12232,7 @@ fn the_suspected_the_purged_and_followers_break_away() {
         figure: None,
         rival: 60,
         founds: true,
+        defects: None,
     };
     let said = |runtime: &Runtime, act: &str| -> Vec<serde_json::Value> {
         runtime
@@ -12433,4 +12435,123 @@ fn the_suspected_the_purged_and_followers_break_away() {
     ] {
         assert!(run_table(&f, vec![], vec![], (vec![], Some(of(wrong))), 0).is_err());
     }
+}
+
+/// Where the world founds no new organization, those who would break away
+/// go over together to an existing one that is against the one they leave.
+#[test]
+fn where_none_is_founded_they_defect_together() {
+    use fde_runtime::Breakaway;
+    use inside::*;
+    use yard::*;
+    let (firm, market) = (OrganizationId(1), OrganizationId(2));
+    let f = fixture_of(12);
+    let free: Vec<u64> = f
+        .scenario
+        .world
+        .people()
+        .values()
+        .filter(|person| person.relations.membership.is_none())
+        .map(|person| person.id.0)
+        .collect();
+    // Three join the firm; the market is against the firm (80).
+    let mut f = enlisting(&joining(&f, &free[..3], firm.0), &[], market.0, firm.0);
+    // Person 2 of the firm takes two of them for disloyal.
+    for id in &free[..2] {
+        f.scenario
+            .world
+            .shift_seen_loyalty(PersonId(2), PersonId(*id), -60)
+            .unwrap();
+    }
+    let rule = Breakaway {
+        at_least: 2,
+        low: None,
+        away: None,
+        grievance: false,
+        suspected: Some(50),
+        purged: None,
+        figure: None,
+        rival: 60,
+        founds: false,
+        defects: Some(50),
+    };
+    let said = |runtime: &Runtime, act: &str| -> Vec<serde_json::Value> {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_allegiance")
+            .flat_map(|event| event.inputs["acts"].as_array().cloned().unwrap_or_default())
+            .filter(|entry| entry["act"] == act)
+            .collect()
+    };
+    let run = |rule: Breakaway| {
+        let table = Allegiance {
+            breakaway: Some(rule),
+            ..Allegiance::default()
+        };
+        let runtime = run_table(&f, vec![], vec![], (vec![], Some(table)), 8).unwrap();
+        let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+        assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+        runtime
+    };
+    let runtime = run(rule);
+    assert!(said(&runtime, "broke_away").is_empty());
+    let rows = said(&runtime, "defected_together");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        (
+            &rows[0]["tick"],
+            &rows[0]["origin"],
+            &rows[0]["organization"],
+            &rows[0]["people"]
+        ),
+        (
+            &json!(4),
+            &json!(firm.0),
+            &json!(market.0),
+            &json!(free[..2])
+        )
+    );
+    assert_eq!(rows[0]["causes"][free[0].to_string()], json!(["suspected"]));
+    assert_eq!(members_of(&runtime, firm), vec![1, 2, free[2]]);
+    assert_eq!(members_of(&runtime, market), vec![3, free[0], free[1]]);
+    for id in &free[..2] {
+        let world = runtime.world();
+        assert_eq!(
+            world.people()[&PersonId(*id)].relations.membership,
+            Some(market)
+        );
+        assert_eq!(world.loyalty(PersonId(*id), None), 100);
+        // What the firm's made of them is forgotten.
+        assert_eq!(world.seen_loyalty(PersonId(2), PersonId(*id)), 100);
+    }
+    // Nobody against the firm enough to have them: they stay.
+    let runtime = run(Breakaway {
+        defects: Some(90),
+        ..rule
+    });
+    assert!(said(&runtime, "defected_together").is_empty());
+    assert_eq!(members_of(&runtime, firm).len(), 5);
+    // Neither declared: they stay.
+    let runtime = run(Breakaway {
+        defects: None,
+        ..rule
+    });
+    assert!(said(&runtime, "defected_together").is_empty());
+    // Where the world founds, they found.
+    let runtime = run(Breakaway {
+        founds: true,
+        ..rule
+    });
+    assert!(said(&runtime, "defected_together").is_empty());
+    assert_eq!(said(&runtime, "broke_away").len(), 1);
+    // Bounded.
+    let wrong = Allegiance {
+        breakaway: Some(Breakaway {
+            defects: Some(0),
+            ..rule
+        }),
+        ..Allegiance::default()
+    };
+    assert!(run_table(&f, vec![], vec![], (vec![], Some(wrong)), 0).is_err());
 }
