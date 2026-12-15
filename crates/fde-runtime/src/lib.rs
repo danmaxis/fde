@@ -74,8 +74,9 @@ pub use prison::{
     Solitary, Tunnel, Turned, Unrest, Weapon, Workshop,
 };
 pub use regime::allegiance::{
-    Allegiance, Allowed, Answer, Away, Beating, Breakaway, Cooling, Divided, Feud, Feuds, Figure,
-    Heat, Kinds, Mark, Marked, Marks, Moves, Operative, Plant, Price, Punish, Silence,
+    Allegiance, Allowed, Answer, Away, Beating, Breakaway, Breakaways, Broke, Cooling, Divided,
+    Feud, Feuds, Figure, Heat, Kinds, Mark, Marked, Marks, Moves, Operative, Plant, Price, Punish,
+    Remerge, Silence,
 };
 pub use regime::{
     CollectorStance, CollectorState, Conduct, CustodyRecord, Discipline, Disregard, Employer,
@@ -853,6 +854,9 @@ struct Canonical {
     /// What organizations hold against each other that may cool.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     feuds: regime::allegiance::Feuds,
+    /// The organizations founded by those who broke away, and from what.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    breakaways: regime::allegiance::Breakaways,
     /// Who was expelled for another allegiance and awaits trial.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     expelled: prison::Expulsions,
@@ -1018,6 +1022,7 @@ impl Runtime {
                 captives: prison::Captives::new(),
                 death_marks: regime::allegiance::Marks::new(),
                 feuds: regime::allegiance::Feuds::new(),
+                breakaways: regime::allegiance::Breakaways::new(),
                 expelled: prison::Expulsions::new(),
                 paroles: prison::Paroles::new(),
                 razed: BTreeSet::new(),
@@ -1073,6 +1078,10 @@ impl Runtime {
     /// What organizations hold against each other that may cool.
     pub fn feuds(&self) -> &regime::allegiance::Feuds {
         &self.canonical.feuds
+    }
+    /// The organizations founded by those who broke away, and from what.
+    pub fn breakaways(&self) -> &regime::allegiance::Breakaways {
+        &self.canonical.breakaways
     }
 
     /// Who was expelled for another allegiance and awaits trial.
@@ -3742,6 +3751,9 @@ fn hash(
     }
 
     field!("action_causes", &canonical.action_causes);
+    if !canonical.breakaways.is_empty() {
+        field!("breakaways", &canonical.breakaways);
+    }
     if !canonical.captives.is_empty() {
         field!("captives", &canonical.captives);
     }

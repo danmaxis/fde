@@ -5019,3 +5019,37 @@ chat is the user's.
   hidden organization of people who stay members needs a founding core
   does not have (founders must belong nowhere). It needs a change in core
   and comes with the takeover slices, which are what an inner group is for.
+
+### A11, sixth slice: a breakaway merges back on terms (2026-12-15)
+
+- **Asked:** "They could merge together again if no major grievances occur
+  and they come into terms (a good leader convinces merging)"; the reading
+  confirmed: a breakaway that left without a major grievance on record may
+  merge back when a leader within declared bounds of character holds
+  office on either side; and "Goods return, old offices only if vacant".
+- **Built:** the regime keeps each organization founded by a breakaway
+  (`breakaways` in the canonical state and its hash: origin, tick, leader,
+  causes, when it merged; `Runtime::breakaways()`), and
+  `Breakaway.remerge: Option<Remerge { who, after_ticks, purged_bars }>`:
+  after so long, where somebody within `who` exercises an office of the
+  organization left, or else leads the one founded, and nothing major
+  stands between them, the living members of the one founded leave it and
+  are of the one left again; act `merged_back` with who convinced. The
+  record stays, marked merged.
+- **Decisions of mine:** major is a wage the organization left still owes
+  one of them past due (so paying is coming to terms) and, where declared,
+  having been expelled; an office holder of the one left is asked before
+  the leader of the one founded.
+- **Gaps, plainly:** core's own merger is not used. It needs both
+  organizations dynamic and an operating capacity configured, which
+  neither the fixtures nor the servitude world have, so here people go
+  back and the organization founded is left standing with no members.
+  That is right only while it owns nothing, which is the case for
+  everything founded this way so far (a founding gives no account); "goods
+  return" has nothing to move and is not tested. Nobody who broke away
+  held an office, so "old offices only if vacant" has nothing to restore
+  yet. The new state is not in the server's `regime_state` nor in the
+  recorded files yet.
+- **Test:** `a_breakaway_merges_back_on_terms`, seen failing on its
+  assertions (`left: 0 right: 1`), then passing; clippy clean; the four
+  breakaway tests pass together.

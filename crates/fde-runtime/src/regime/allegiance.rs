@@ -117,7 +117,42 @@ pub struct Breakaway {
     /// most hostile to the one they leave, at least this hostile to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub defects: Option<u8>,
+    /// Those who founded one of their own may come back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remerge: Option<Remerge>,
 }
+
+/// An organization founded by a breakaway merges back into the one it
+/// left `after_ticks`, where somebody within `who` exercises an office of
+/// the one left or leads the one founded, and nothing major stands
+/// between them: a wage the one left still owes one of them past due, or,
+/// where `purged_bars`, that they were expelled. Its living members leave
+/// it and are of the one left again.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Remerge {
+    pub who: LeaderGate,
+    pub after_ticks: u64,
+    #[serde(default)]
+    pub purged_bars: bool,
+}
+
+/// An organization founded by those who broke away.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Broke {
+    pub origin: OrganizationId,
+    pub tick: Tick,
+    pub leader: PersonId,
+    /// The causes its founders had, ascending and unique.
+    pub causes: Vec<String>,
+    /// When it merged back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged: Option<Tick>,
+}
+
+/// By the organization founded.
+pub type Breakaways = BTreeMap<OrganizationId, Broke>;
 
 /// Somebody to follow: a person within `who`, living or dead, whom a
 /// member trusts `trust` or more, and who exercises no office of that
@@ -532,6 +567,10 @@ impl Allegiance {
                     && rule.rival <= 100
                     && rule.suspected.is_none_or(|seen| seen <= 100)
                     && rule.defects.is_none_or(|least| (1..=100).contains(&least))
+                    && rule.remerge.is_none_or(|rule| {
+                        rule.who.is_valid()
+                            && (1..=MAX_REGIME_DUE_TICKS).contains(&rule.after_ticks)
+                    })
                     && rule
                         .purged
                         .is_none_or(|window| (1..=MAX_REGIME_DUE_TICKS).contains(&window))
@@ -1061,6 +1100,9 @@ fn breakaway_turn(
     rule: Breakaway,
     acts: &mut Vec<Value>,
 ) -> Result<(), RuntimeError> {
+    if let Some(remerge) = rule.remerge {
+        remerge_turn(c, tick, remerge, acts)?;
+    }
     if !rule.founds && rule.defects.is_none() {
         return Ok(());
     }
@@ -1249,6 +1291,117 @@ fn breakaway_turn(
     Ok(())
 }
 
+/// Breakaways come back where the terms are met.
+fn remerge_turn(
+    c: &mut Canonical,
+    tick: Tick,
+    rule: Remerge,
+    acts: &mut Vec<Value>,
+) -> Result<(), RuntimeError> {
+    let open: Vec<(OrganizationId, Broke)> = c
+        .breakaways
+        .iter()
+        .filter(|(_, record)| {
+            record.merged.is_none()
+                && record.tick.get().saturating_add(rule.after_ticks) <= tick.get()
+        })
+        .map(|(id, record)| (*id, record.clone()))
+        .collect();
+    for (founded, record) in open {
+        let origin = record.origin;
+        let standing = |id: &OrganizationId| {
+            c.world
+                .institutions()
+                .organizations
+                .get(id)
+                .is_some_and(|organization| !organization.dissolved)
+        };
+        if !standing(&origin) || !standing(&founded) {
+            continue;
+        }
+        let people: Vec<PersonId> = members(&c.world, founded, PersonId(0))
+            .into_iter()
+            .filter(|person| {
+                c.world
+                    .people()
+                    .get(person)
+                    .is_some_and(|person| person.relations.membership == Some(founded))
+            })
+            .collect();
+        if people.is_empty()
+            || (rule.purged_bars && record.causes.iter().any(|cause| cause == "purged"))
+            || people
+                .iter()
+                .any(|person| owed_wage(&c.world, tick, *person, origin))
+        {
+            continue;
+        }
+        // Who convinces: one who exercises an office of the one left, or
+        // else whoever leads the one founded.
+        let fit = |person: &PersonId| {
+            c.world.people().get(person).is_some_and(|person| {
+                person.life == LifeState::Alive && rule.who.holds(rule.who.value(person))
+            })
+        };
+        let by = exercising(&c.world, origin)
+            .into_iter()
+            .find(|person| fit(person))
+            .or_else(|| {
+                Some(record.leader).filter(|leader| people.contains(leader) && fit(leader))
+            });
+        let Some(by) = by else {
+            continue;
+        };
+        let mut trial = c.world.clone();
+        let mut done = true;
+        for person in &people {
+            let key = format!("{}:{}:{}", person.0, founded.0, tick.get());
+            done &= trial
+                .record_departure(DepartureInput {
+                    input_id: format!("regime:allegiance:merged_back:left:{key}"),
+                    subject: *person,
+                    organization: founded,
+                    observed_at: tick,
+                    source: SOURCE.into(),
+                    proof: REGIME_RULE.into(),
+                })
+                .is_ok()
+                && trial
+                    .affiliation(*person, origin)
+                    .is_none_or(|row| row.ended.is_some())
+                && trial
+                    .record_joining(JoinInput {
+                        input_id: format!("regime:allegiance:merged_back:joined:{key}"),
+                        subject: *person,
+                        organization: origin,
+                        observed_at: tick,
+                        source: SOURCE.into(),
+                        proof: REGIME_RULE.into(),
+                    })
+                    .is_ok();
+            if !done {
+                break;
+            }
+        }
+        if !done {
+            continue;
+        }
+        for person in &people {
+            trial.shift_loyalty(*person, None, 100)?;
+            trial.forget_seen_loyalty(*person)?;
+        }
+        c.world = trial;
+        if let Some(record) = c.breakaways.get_mut(&founded) {
+            record.merged = Some(tick);
+        }
+        acts.push(json!({
+            "act": "merged_back", "tick": tick, "origin": origin,
+            "organization": founded, "people": people, "by": by,
+        }));
+    }
+    Ok(())
+}
+
 /// A group about to leave `origin`: `people` ascending, of it or of none.
 struct Leaving {
     origin: OrganizationId,
@@ -1397,6 +1550,26 @@ fn found_breakaway(
         trial.forget_seen_loyalty(*person)?;
     }
     c.world = trial;
+    if act == "broke_away" {
+        let mut all: Vec<String> = causes
+            .values()
+            .filter_map(Value::as_array)
+            .flatten()
+            .filter_map(|cause| cause.as_str().map(str::to_string))
+            .collect();
+        all.sort();
+        all.dedup();
+        c.breakaways.insert(
+            organization,
+            Broke {
+                origin,
+                tick,
+                leader,
+                causes: all,
+                merged: None,
+            },
+        );
+    }
     let mut row = json!({
         "act": act, "tick": tick, "origin": origin,
         "organization": organization, "leader": leader,

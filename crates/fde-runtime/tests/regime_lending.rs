@@ -12008,6 +12008,7 @@ fn those_who_share_a_cause_break_away_and_found_their_own() {
         rival: 40,
         founds: true,
         defects: None,
+        remerge: None,
     };
     let table = |moves: Option<Moves>, breakaway: Breakaway| Allegiance {
         moves,
@@ -12233,6 +12234,7 @@ fn the_suspected_the_purged_and_followers_break_away() {
         rival: 60,
         founds: true,
         defects: None,
+        remerge: None,
     };
     let said = |runtime: &Runtime, act: &str| -> Vec<serde_json::Value> {
         runtime
@@ -12474,6 +12476,7 @@ fn where_none_is_founded_they_defect_together() {
         rival: 60,
         founds: false,
         defects: Some(50),
+        remerge: None,
     };
     let said = |runtime: &Runtime, act: &str| -> Vec<serde_json::Value> {
         runtime
@@ -12535,6 +12538,7 @@ fn where_none_is_founded_they_defect_together() {
     // Neither declared: they stay.
     let runtime = run(Breakaway {
         defects: None,
+        remerge: None,
         ..rule
     });
     assert!(said(&runtime, "defected_together").is_empty());
@@ -12554,4 +12558,206 @@ fn where_none_is_founded_they_defect_together() {
         ..Allegiance::default()
     };
     assert!(run_table(&f, vec![], vec![], (vec![], Some(wrong)), 0).is_err());
+}
+
+/// A breakaway comes back where somebody fit to convince holds office on
+/// either side and nothing major stands between the two.
+#[test]
+fn a_breakaway_merges_back_on_terms() {
+    use fde_core::world::AffiliateInput;
+    use fde_runtime::{Breakaway, Operative, Remerge};
+    use inside::*;
+    use yard::*;
+    let (firm, ring) = (OrganizationId(1), OrganizationId(2));
+    let f = fixture_of(12);
+    let free: Vec<u64> = f
+        .scenario
+        .world
+        .people()
+        .values()
+        .filter(|person| person.relations.membership.is_none())
+        .map(|person| person.id.0)
+        .collect();
+    let f = joining(&f, &free[..3], firm.0);
+    let coming_back = Remerge {
+        who: EVERYBODY,
+        after_ticks: 8,
+        purged_bars: true,
+    };
+    let none = Breakaway {
+        at_least: 2,
+        low: None,
+        away: None,
+        grievance: false,
+        suspected: None,
+        purged: None,
+        figure: None,
+        rival: 60,
+        founds: true,
+        defects: None,
+        remerge: Some(coming_back),
+    };
+    let said = |runtime: &Runtime, act: &str| -> Vec<serde_json::Value> {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_allegiance")
+            .flat_map(|event| event.inputs["acts"].as_array().cloned().unwrap_or_default())
+            .filter(|entry| entry["act"] == act)
+            .collect()
+    };
+    let run = |f: &Fixture, table: Allegiance, ticks: u32| {
+        let runtime = run_table(f, vec![], vec![], (vec![], Some(table)), ticks).unwrap();
+        let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+        assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+        runtime
+    };
+    let of = |breakaway: Breakaway| Allegiance {
+        breakaway: Some(breakaway),
+        ..Allegiance::default()
+    };
+    // Person 2 of the firm takes two of the three for disloyal: they
+    // break away at tick 4.
+    let mut doubted = Fixture {
+        scenario: f.scenario.clone(),
+        market: f.market,
+        court: f.court,
+    };
+    for id in &free[..2] {
+        doubted
+            .scenario
+            .world
+            .shift_seen_loyalty(PersonId(2), PersonId(*id), -60)
+            .unwrap();
+    }
+    let suspected = Breakaway {
+        suspected: Some(50),
+        ..none
+    };
+    let runtime = run(&doubted, of(suspected), 24);
+    let left = said(&runtime, "broke_away");
+    assert_eq!(left.len(), 1, "{left:?}");
+    let new = OrganizationId(left[0]["organization"].as_u64().unwrap());
+    let back = said(&runtime, "merged_back");
+    assert_eq!(back.len(), 1, "{back:?}");
+    // The commander of the firm is who convinces.
+    assert_eq!(
+        (
+            &back[0]["tick"],
+            &back[0]["origin"],
+            &back[0]["organization"],
+            &back[0]["people"],
+            &back[0]["by"]
+        ),
+        (
+            &json!(12),
+            &json!(firm.0),
+            &json!(new.0),
+            &json!(free[..2]),
+            &json!(1)
+        )
+    );
+    assert_eq!(
+        members_of(&runtime, firm),
+        vec![1, 2, free[0], free[1], free[2]]
+    );
+    assert!(members_of(&runtime, new).is_empty());
+    for id in &free[..2] {
+        let world = runtime.world();
+        assert_eq!(
+            world.people()[&PersonId(*id)].relations.membership,
+            Some(firm)
+        );
+        assert_eq!(world.loyalty(PersonId(*id), None), 100);
+    }
+    // Both histories are kept: the record of the breakaway stays, merged.
+    let record = &runtime.breakaways()[&new];
+    assert_eq!(
+        (
+            record.origin,
+            record.tick.get(),
+            record.leader.0,
+            record.merged.map(|tick| tick.get())
+        ),
+        (firm, 4, free[0], Some(12))
+    );
+    assert_eq!(record.causes, vec!["suspected".to_string()]);
+    // Once back they do not leave again over what was forgotten.
+    assert_eq!(said(&runtime, "broke_away").len(), 1);
+    // Nobody fit to convince on either side: they stay apart.
+    let unfit = Breakaway {
+        remerge: Some(Remerge {
+            who: LeaderGate {
+                leader_trait: LeaderTrait::Discipline,
+                at_least: Some(100),
+                at_most: None,
+            },
+            ..coming_back
+        }),
+        ..suspected
+    };
+    let runtime = run(&doubted, of(unfit), 24);
+    assert!(said(&runtime, "merged_back").is_empty());
+    assert_eq!(runtime.breakaways()[&new].merged, None);
+    // Not declared: apart for good.
+    let apart = Breakaway {
+        remerge: None,
+        ..suspected
+    };
+    assert!(said(&run(&doubted, of(apart), 24), "merged_back").is_empty());
+    // Those expelled do not come back where that bars it, and do where
+    // it does not.
+    let mut purge = Fixture {
+        scenario: f.scenario.clone(),
+        market: f.market,
+        court: f.court,
+    };
+    for id in &free[..2] {
+        let world = &mut purge.scenario.world;
+        world
+            .affiliate(AffiliateInput {
+                subject: PersonId(*id),
+                organization: ring,
+                secret: true,
+                loyalty: 80,
+            })
+            .unwrap();
+        world
+            .learn_affiliation(PersonId(free[2]), PersonId(*id), ring)
+            .unwrap();
+    }
+    let purging = |remerge: Remerge| Allegiance {
+        forbidden: vec![(firm, ring)],
+        report_ticks: 4,
+        expels: true,
+        terms: vec![(ring, Operative::Drop)],
+        breakaway: Some(Breakaway {
+            purged: Some(8),
+            remerge: Some(remerge),
+            ..none
+        }),
+        ..Allegiance::default()
+    };
+    let barred = run(&purge, purging(coming_back), 40);
+    assert_eq!(said(&barred, "broke_away").len(), 1);
+    assert!(said(&barred, "merged_back").is_empty());
+    let forgiven = run(
+        &purge,
+        purging(Remerge {
+            purged_bars: false,
+            ..coming_back
+        }),
+        40,
+    );
+    assert_eq!(said(&forgiven, "broke_away").len(), 1);
+    assert_eq!(said(&forgiven, "merged_back").len(), 1);
+    // Bounded.
+    let wrong = Breakaway {
+        remerge: Some(Remerge {
+            after_ticks: 0,
+            ..coming_back
+        }),
+        ..suspected
+    };
+    assert!(run_table(&f, vec![], vec![], (vec![], Some(of(wrong))), 0).is_err());
 }
