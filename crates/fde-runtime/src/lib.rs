@@ -74,8 +74,8 @@ pub use prison::{
     Solitary, Tunnel, Turned, Unrest, Weapon, Workshop,
 };
 pub use regime::allegiance::{
-    Allegiance, Allowed, Answer, Away, Beating, Breakaway, Cooling, Divided, Feud, Feuds, Heat,
-    Kinds, Mark, Marked, Marks, Moves, Operative, Plant, Price, Punish, Silence,
+    Allegiance, Allowed, Answer, Away, Beating, Breakaway, Cooling, Divided, Feud, Feuds, Figure,
+    Heat, Kinds, Mark, Marked, Marks, Moves, Operative, Plant, Price, Punish, Silence,
 };
 pub use regime::{
     CollectorStance, CollectorState, Conduct, CustodyRecord, Discipline, Disregard, Employer,

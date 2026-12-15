@@ -12002,6 +12002,9 @@ fn those_who_share_a_cause_break_away_and_found_their_own() {
         low: Some(80),
         away: None,
         grievance: false,
+        suspected: None,
+        purged: None,
+        figure: None,
         rival: 40,
         founds: true,
     };
@@ -12196,4 +12199,238 @@ fn members_of(runtime: &Runtime, organization: OrganizationId) -> Vec<u64> {
         .filter(|row| row.left.is_none())
         .map(|row| row.person.0)
         .collect()
+}
+
+/// Three more causes: being taken for disloyal by those beside them,
+/// having been expelled together, and somebody to follow, living or dead.
+#[test]
+fn the_suspected_the_purged_and_followers_break_away() {
+    use fde_core::world::{AffiliateInput, AssaultHarm, AssaultInput};
+    use fde_runtime::{Breakaway, Figure, Operative};
+    use inside::*;
+    use yard::*;
+    let (firm, ring) = (OrganizationId(1), OrganizationId(2));
+    let f = fixture_of(12);
+    let free: Vec<u64> = f
+        .scenario
+        .world
+        .people()
+        .values()
+        .filter(|person| person.relations.membership.is_none())
+        .map(|person| person.id.0)
+        .collect();
+    // Four who live at the market join the firm.
+    let f = joining(&f, &free[..4], firm.0);
+    let none = Breakaway {
+        at_least: 2,
+        low: None,
+        away: None,
+        grievance: false,
+        suspected: None,
+        purged: None,
+        figure: None,
+        rival: 60,
+        founds: true,
+    };
+    let said = |runtime: &Runtime, act: &str| -> Vec<serde_json::Value> {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_allegiance")
+            .flat_map(|event| event.inputs["acts"].as_array().cloned().unwrap_or_default())
+            .filter(|entry| entry["act"] == act)
+            .collect()
+    };
+    let run = |f: &Fixture, table: Allegiance, ticks: u32| {
+        let runtime = run_table(f, vec![], vec![], (vec![], Some(table)), ticks).unwrap();
+        let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+        assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+        runtime
+    };
+    let of = |breakaway: Breakaway| Allegiance {
+        breakaway: Some(breakaway),
+        ..Allegiance::default()
+    };
+    // Suspected: one beside them takes two of the four for disloyal.
+    let mut doubted = Fixture {
+        scenario: f.scenario.clone(),
+        market: f.market,
+        court: f.court,
+    };
+    for id in &free[..2] {
+        doubted
+            .scenario
+            .world
+            .shift_seen_loyalty(PersonId(free[3]), PersonId(*id), -60)
+            .unwrap();
+    }
+    let suspected = Breakaway {
+        suspected: Some(50),
+        ..none
+    };
+    let runtime = run(&doubted, of(suspected), 8);
+    let rows = said(&runtime, "broke_away");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        (&rows[0]["tick"], &rows[0]["origin"], &rows[0]["people"]),
+        (&json!(4), &json!(firm.0), &json!(free[..2]))
+    );
+    assert_eq!(rows[0]["causes"][free[0].to_string()], json!(["suspected"]));
+    // Nobody doubted, nobody leaves.
+    assert!(said(&run(&f, of(suspected), 8), "broke_away").is_empty());
+    // Purged: two are the ring's in secret, a third knows of both, the firm
+    // expels them and the ring drops them. They found one against the firm.
+    let mut purge = Fixture {
+        scenario: f.scenario.clone(),
+        market: f.market,
+        court: f.court,
+    };
+    for id in &free[..2] {
+        let world = &mut purge.scenario.world;
+        world
+            .affiliate(AffiliateInput {
+                subject: PersonId(*id),
+                organization: ring,
+                secret: true,
+                loyalty: 80,
+            })
+            .unwrap();
+        world
+            .learn_affiliation(PersonId(free[2]), PersonId(*id), ring)
+            .unwrap();
+    }
+    let purging = |breakaway: Breakaway| Allegiance {
+        forbidden: vec![(firm, ring)],
+        report_ticks: 4,
+        expels: true,
+        terms: vec![(ring, Operative::Drop)],
+        breakaway: Some(breakaway),
+        ..Allegiance::default()
+    };
+    let purged = Breakaway {
+        purged: Some(8),
+        ..none
+    };
+    let runtime = run(&purge, purging(purged), 24);
+    let out = said(&runtime, "expelled");
+    assert_eq!(out.len(), 2, "{out:?}");
+    let expelled_at = out[0]["tick"].as_u64().unwrap();
+    let rows = said(&runtime, "broke_away");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        (&rows[0]["origin"], &rows[0]["people"]),
+        (&json!(firm.0), &json!(free[..2]))
+    );
+    assert_eq!(rows[0]["causes"][free[1].to_string()], json!(["purged"]));
+    let at = rows[0]["tick"].as_u64().unwrap();
+    assert!(
+        at > expelled_at && at <= expelled_at + 8,
+        "{at} {expelled_at}"
+    );
+    let new = OrganizationId(rows[0]["organization"].as_u64().unwrap());
+    let organization = &runtime.world().institutions().organizations[&new];
+    assert!(
+        organization
+            .relations
+            .iter()
+            .any(|relation| relation.target == firm && relation.hostility == 60)
+    );
+    assert_eq!(members_of(&runtime, new), free[..2]);
+    // Not declared, the expelled stay nowhere.
+    let runtime = run(
+        &purge,
+        purging(Breakaway {
+            low: Some(0),
+            ..none
+        }),
+        24,
+    );
+    assert_eq!(said(&runtime, "expelled").len(), 2);
+    assert!(said(&runtime, "broke_away").is_empty());
+    // A figure: two of the four trust the third of them.
+    let following = |dead: bool| {
+        let mut led = Fixture {
+            scenario: f.scenario.clone(),
+            market: f.market,
+            court: f.court,
+        };
+        let world = &mut led.scenario.world;
+        for id in &free[..2] {
+            world
+                .shift_regard(PersonId(*id), PersonId(free[2]), 70, 0)
+                .unwrap();
+        }
+        // The second trusts the first besides.
+        world
+            .shift_regard(PersonId(free[1]), PersonId(free[0]), 40, 0)
+            .unwrap();
+        if dead {
+            world
+                .assault(AssaultInput {
+                    input_id: "test:figure".into(),
+                    observed_at: world.tick(),
+                    source: "test".into(),
+                    proof: "test".into(),
+                    attacker: PersonId(1),
+                    victim: PersonId(free[2]),
+                    harm: AssaultHarm::Kill,
+                })
+                .unwrap();
+        }
+        led
+    };
+    let figure = Breakaway {
+        figure: Some(Figure {
+            who: EVERYBODY,
+            trust: 60,
+        }),
+        ..none
+    };
+    let runtime = run(&following(false), of(figure), 8);
+    let rows = said(&runtime, "broke_away");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    // The figure goes with them and leads.
+    assert_eq!(
+        (&rows[0]["people"], &rows[0]["figure"], &rows[0]["leader"]),
+        (&json!(free[..3]), &json!(free[2]), &json!(free[2]))
+    );
+    assert_eq!(rows[0]["causes"][free[0].to_string()], json!(["figure"]));
+    // Dead, they are followed all the same, and the follower the others
+    // trust most leads.
+    let runtime = run(&following(true), of(figure), 8);
+    let rows = said(&runtime, "broke_away");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        (&rows[0]["people"], &rows[0]["figure"], &rows[0]["leader"]),
+        (&json!(free[..2]), &json!(free[2]), &json!(free[0]))
+    );
+    // Trusted too little, not followed.
+    let cold = Breakaway {
+        figure: Some(Figure {
+            who: EVERYBODY,
+            trust: 80,
+        }),
+        ..none
+    };
+    assert!(said(&run(&following(false), of(cold), 8), "broke_away").is_empty());
+    // Bounded.
+    for wrong in [
+        Breakaway {
+            suspected: Some(101),
+            ..none
+        },
+        Breakaway {
+            purged: Some(0),
+            ..none
+        },
+        Breakaway {
+            figure: Some(Figure {
+                who: EVERYBODY,
+                trust: 0,
+            }),
+            ..none
+        },
+    ] {
+        assert!(run_table(&f, vec![], vec![], (vec![], Some(of(wrong))), 0).is_err());
+    }
 }

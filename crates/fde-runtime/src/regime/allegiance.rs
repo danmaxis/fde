@@ -98,10 +98,32 @@ pub struct Breakaway {
     pub away: Option<Away>,
     #[serde(default)]
     pub grievance: bool,
+    /// Somebody who works beside them takes them to be this loyal or less.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suspected: Option<u8>,
+    /// Those the organization expelled within so many ticks, who belong
+    /// nowhere and live at one place, found one against it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purged: Option<u64>,
+    /// Those who trust one person enough leave with them, wherever each
+    /// lives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub figure: Option<Figure>,
     #[serde(default)]
     pub rival: u8,
     #[serde(default)]
     pub founds: bool,
+}
+
+/// Somebody to follow: a person within `who`, living or dead, whom a
+/// member trusts `trust` or more, and who exercises no office of that
+/// organization. Living, free and of it or of none, they go along and
+/// lead; otherwise the follower the other followers trust most leads.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Figure {
+    pub who: LeaderGate,
+    pub trust: u8,
 }
 
 /// What happens to a member moves what they feel for their main
@@ -504,7 +526,19 @@ impl Allegiance {
                         (1..=MAX_REGIME_DUE_TICKS).contains(&rule.after_ticks) && rule.by <= 100
                     })
                     && rule.rival <= 100
-                    && (rule.low.is_some() || rule.away.is_some() || rule.grievance)
+                    && rule.suspected.is_none_or(|seen| seen <= 100)
+                    && rule
+                        .purged
+                        .is_none_or(|window| (1..=MAX_REGIME_DUE_TICKS).contains(&window))
+                    && rule
+                        .figure
+                        .is_none_or(|rule| rule.who.is_valid() && (1..=100).contains(&rule.trust))
+                    && (rule.low.is_some()
+                        || rule.away.is_some()
+                        || rule.grievance
+                        || rule.suspected.is_some()
+                        || rule.purged.is_some()
+                        || rule.figure.is_some())
             })
             && self.moves.is_none_or(|rule| {
                 rule.unpaid <= 100
@@ -1033,21 +1067,32 @@ fn breakaway_turn(
         .filter(|organization| !organization.dissolved)
         .map(|organization| organization.id)
         .collect();
+    let free = |world: &World, person: PersonId| {
+        world.people().get(&person).is_some_and(|person| {
+            person.life == LifeState::Alive
+                && !matches!(person.legal_status, LegalStatus::Detained { .. })
+        })
+    };
     for origin in organizations {
-        let holders = exercising(&c.world, origin);
-        let living_members = members(&c.world, origin, PersonId(0));
+        // Members who may leave: free, of it, exercising no office in it.
+        let may_leave = |world: &World| -> Vec<PersonId> {
+            let holders = exercising(world, origin);
+            members(world, origin, PersonId(0))
+                .into_iter()
+                .filter(|subject| {
+                    free(world, *subject)
+                        && !holders.contains(subject)
+                        && world
+                            .people()
+                            .get(subject)
+                            .is_some_and(|person| person.relations.membership == Some(origin))
+                })
+                .collect()
+        };
         // By where they live, each with their causes.
         let mut groups = BTreeMap::<fde_types::LocationId, Vec<(PersonId, Vec<&str>)>>::new();
-        for subject in &living_members {
-            let Some(person) = c.world.people().get(subject) else {
-                continue;
-            };
-            if person.relations.membership != Some(origin)
-                || holders.contains(subject)
-                || matches!(person.legal_status, LegalStatus::Detained { .. })
-            {
-                continue;
-            }
+        for subject in may_leave(&c.world) {
+            let person = &c.world.people()[&subject];
             let Some(place) = person.relations.residence else {
                 continue;
             };
@@ -1057,90 +1102,254 @@ fn breakaway_turn(
             }
             if rule
                 .away
-                .is_some_and(|away| no_word(&c.world, tick, away, (*subject, origin)))
+                .is_some_and(|away| no_word(&c.world, tick, away, (subject, origin)))
             {
                 causes.push("away");
             }
-            if rule.grievance && owed_wage(&c.world, tick, *subject, origin) {
+            if rule.grievance && owed_wage(&c.world, tick, subject, origin) {
                 causes.push("grievance");
             }
+            if rule.suspected.is_some_and(|at| {
+                fellows(&c.world, origin, subject)
+                    .into_iter()
+                    .any(|fellow| c.world.seen_loyalty(fellow, subject) <= at)
+            }) {
+                causes.push("suspected");
+            }
             if !causes.is_empty() {
-                groups.entry(place).or_default().push((*subject, causes));
+                groups.entry(place).or_default().push((subject, causes));
             }
         }
         for (place, group) in groups {
-            if group.len() < rule.at_least as usize || group.len() >= living_members.len() {
-                continue;
-            }
             let people: Vec<PersonId> = group.iter().map(|(person, _)| *person).collect();
-            // All of it or none: they leave and found on a copy first.
-            let mut trial = c.world.clone();
-            let mut left = true;
-            for person in &people {
-                left &= trial
-                    .record_departure(DepartureInput {
-                        input_id: format!(
-                            "regime:allegiance:broke_away:{}:{}:{}",
-                            person.0,
-                            origin.0,
-                            tick.get()
-                        ),
-                        subject: *person,
-                        organization: origin,
-                        observed_at: tick,
-                        source: SOURCE.into(),
-                        proof: REGIME_RULE.into(),
-                    })
-                    .is_ok();
-            }
-            if !left {
-                continue;
-            }
-            let name = trial
-                .institutions()
-                .organizations
-                .get(&origin)
-                .map_or_else(String::new, |organization| organization.name.clone());
-            let founded = trial.found_organization(fde_core::world::FoundInput {
-                input_id: format!(
-                    "regime:allegiance:breakaway:{}:{}:{}",
-                    origin.0,
-                    people[0].0,
-                    tick.get()
-                ),
-                observed_at: tick,
-                source: SOURCE.into(),
-                proof: REGIME_RULE.into(),
-                name: format!("Breakaway of {name} at tick {}", tick.get()),
-                founders: people.clone(),
-                rivals: if rule.rival == 0 {
-                    vec![]
-                } else {
-                    vec![(origin, rule.rival)]
-                },
-            });
-            let Ok(receipt) = founded else {
-                continue;
-            };
-            // What they feel is for their own now, and what was made of
-            // their loyalty to the one they left says nothing of it.
-            for person in &people {
-                trial.shift_loyalty(*person, None, 100)?;
-                trial.forget_seen_loyalty(*person)?;
-            }
-            c.world = trial;
-            let causes: serde_json::Map<String, Value> = group
+            let causes = group
                 .iter()
                 .map(|(person, causes)| (person.0.to_string(), json!(causes)))
                 .collect();
-            acts.push(json!({
-                "act": "broke_away", "tick": tick, "origin": origin,
-                "organization": receipt.organization, "leader": people[0],
-                "people": people, "place": place, "causes": causes,
-            }));
+            let leaving = Leaving {
+                origin,
+                leader: people[0],
+                people,
+                causes,
+                more: json!({"place": place}),
+            };
+            found_breakaway(c, tick, rule, leaving, acts)?;
+        }
+        // Those who trust one person enough, wherever each lives.
+        if let Some(figure) = rule.figure {
+            let holders = exercising(&c.world, origin);
+            let mut followers = BTreeMap::<PersonId, Vec<PersonId>>::new();
+            for subject in may_leave(&c.world) {
+                for (target, regard) in &c.world.people()[&subject].relations.regard {
+                    if *target != subject
+                        && regard.trust >= i16::from(figure.trust)
+                        && !holders.contains(target)
+                        && c.world
+                            .people()
+                            .get(target)
+                            .is_some_and(|person| figure.who.holds(figure.who.value(person)))
+                    {
+                        followers.entry(*target).or_default().push(subject);
+                    }
+                }
+            }
+            for (target, followers) in followers {
+                // Whoever left with an earlier group this turn is gone.
+                let staying = may_leave(&c.world);
+                let followers: Vec<PersonId> = followers
+                    .into_iter()
+                    .filter(|person| staying.contains(person))
+                    .collect();
+                if followers.is_empty() {
+                    continue;
+                }
+                let along = free(&c.world, target)
+                    && c.world.people().get(&target).is_some_and(|person| {
+                        person
+                            .relations
+                            .membership
+                            .is_none_or(|main| main == origin)
+                    });
+                // The follower the other followers trust most.
+                let trusted = followers
+                    .iter()
+                    .copied()
+                    .max_by_key(|candidate| {
+                        let trust: i64 = followers
+                            .iter()
+                            .filter(|other| *other != candidate)
+                            .map(|other| i64::from(c.world.regard(*other, *candidate).trust))
+                            .sum();
+                        (trust, std::cmp::Reverse(*candidate))
+                    })
+                    .unwrap_or(followers[0]);
+                let causes = followers
+                    .iter()
+                    .map(|person| (person.0.to_string(), json!(["figure"])))
+                    .collect();
+                let mut people = followers;
+                if along {
+                    people.push(target);
+                    people.sort();
+                }
+                let leaving = Leaving {
+                    origin,
+                    leader: if along { target } else { trusted },
+                    people,
+                    causes,
+                    more: json!({"figure": target}),
+                };
+                found_breakaway(c, tick, rule, leaving, acts)?;
+            }
+        }
+        // Those it expelled of late, who belong nowhere, by where they live.
+        if let Some(window) = rule.purged {
+            let mut groups = BTreeMap::<fde_types::LocationId, Vec<PersonId>>::new();
+            for receipt in c.world.departure_receipts() {
+                let subject = receipt.input.subject;
+                if receipt.input.organization == origin
+                    && receipt
+                        .input
+                        .input_id
+                        .starts_with("regime:allegiance:expelled:")
+                    && receipt.input.observed_at.get().saturating_add(window) >= tick.get()
+                    && free(&c.world, subject)
+                    && let Some(person) = c.world.people().get(&subject)
+                    && person.relations.membership.is_none()
+                    && let Some(place) = person.relations.residence
+                {
+                    let group = groups.entry(place).or_default();
+                    if !group.contains(&subject) {
+                        group.push(subject);
+                    }
+                }
+            }
+            for (place, mut people) in groups {
+                people.sort();
+                let causes = people
+                    .iter()
+                    .map(|person| (person.0.to_string(), json!(["purged"])))
+                    .collect();
+                let leaving = Leaving {
+                    origin,
+                    leader: people[0],
+                    people,
+                    causes,
+                    more: json!({"place": place}),
+                };
+                found_breakaway(c, tick, rule, leaving, acts)?;
+            }
         }
     }
     Ok(())
+}
+
+/// A group about to leave `origin`: `people` ascending, of it or of none.
+struct Leaving {
+    origin: OrganizationId,
+    people: Vec<PersonId>,
+    leader: PersonId,
+    causes: serde_json::Map<String, Value>,
+    more: Value,
+}
+
+/// They leave and found one of their own, all of it or none. Enough of
+/// them, and somebody of the one they leave left behind.
+fn found_breakaway(
+    c: &mut Canonical,
+    tick: Tick,
+    rule: Breakaway,
+    leaving: Leaving,
+    acts: &mut Vec<Value>,
+) -> Result<bool, RuntimeError> {
+    let Leaving {
+        origin,
+        people,
+        leader,
+        causes,
+        more,
+    } = leaving;
+    let of_it = |world: &World, person: &PersonId| {
+        world
+            .people()
+            .get(person)
+            .is_some_and(|person| person.relations.membership == Some(origin))
+    };
+    let going = people
+        .iter()
+        .filter(|person| of_it(&c.world, person))
+        .count();
+    if people.len() < rule.at_least as usize
+        || (going > 0 && going >= members(&c.world, origin, PersonId(0)).len())
+    {
+        return Ok(false);
+    }
+    // On a copy first.
+    let mut trial = c.world.clone();
+    for person in &people {
+        if of_it(&trial, person)
+            && trial
+                .record_departure(DepartureInput {
+                    input_id: format!(
+                        "regime:allegiance:broke_away:{}:{}:{}",
+                        person.0,
+                        origin.0,
+                        tick.get()
+                    ),
+                    subject: *person,
+                    organization: origin,
+                    observed_at: tick,
+                    source: SOURCE.into(),
+                    proof: REGIME_RULE.into(),
+                })
+                .is_err()
+        {
+            return Ok(false);
+        }
+    }
+    let name = trial
+        .institutions()
+        .organizations
+        .get(&origin)
+        .map_or_else(String::new, |organization| organization.name.clone());
+    let founded = trial.found_organization(fde_core::world::FoundInput {
+        input_id: format!(
+            "regime:allegiance:breakaway:{}:{}:{}",
+            origin.0,
+            people[0].0,
+            tick.get()
+        ),
+        observed_at: tick,
+        source: SOURCE.into(),
+        proof: REGIME_RULE.into(),
+        name: format!("Breakaway of {name} at tick {}", tick.get()),
+        founders: people.clone(),
+        rivals: if rule.rival == 0 {
+            vec![]
+        } else {
+            vec![(origin, rule.rival)]
+        },
+    });
+    let Ok(receipt) = founded else {
+        return Ok(false);
+    };
+    // What they feel is for their own now, and what was made of their
+    // loyalty to the one they left says nothing of it.
+    for person in &people {
+        trial.shift_loyalty(*person, None, 100)?;
+        trial.forget_seen_loyalty(*person)?;
+    }
+    c.world = trial;
+    let mut row = json!({
+        "act": "broke_away", "tick": tick, "origin": origin,
+        "organization": receipt.organization, "leader": leader,
+        "people": people, "causes": causes,
+    });
+    if let (Some(row), Some(more)) = (row.as_object_mut(), more.as_object()) {
+        row.extend(more.clone());
+    }
+    acts.push(row);
+    Ok(true)
 }
 
 /// Whether `organization` owes `subject` a wage past due.

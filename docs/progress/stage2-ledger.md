@@ -4966,3 +4966,31 @@ chat is the user's.
   the other grievances; where the world founds none (inner group with its
   bridge, joint defection); merging back; takeover; the controlled
   organization; no world declares any of it; no viewer wording.
+
+### A11, fourth slice: the suspected, the purged and followers (2026-12-15)
+
+- **Asked:** causes "Purged or suspected together, A figure to follow";
+  the figure: "Any, the dead too" (a dead figure is followed as a martyr;
+  the follower with most standing leads, for good).
+- **Built:** `Breakaway.suspected` (a cause like the others: somebody who
+  works beside them takes them to be so loyal or less), `Breakaway.purged`
+  (those the organization expelled within so many ticks, who belong
+  nowhere and live at one place, found one against it) and
+  `Breakaway.figure: Option<Figure { who, trust }>` (members who trust one
+  person so much leave together wherever each lives; living, free and of
+  it or of none, the figure goes along and leads; dead, held or of another
+  organization, the follower the other followers trust most leads). The
+  row says `figure` or `place`.
+- **Decisions of mine:** "standing" among followers is the trust the other
+  followers have in them, ties to the lower id; a figure who exercises an
+  office of that organization is no cause to leave it; the purged are read
+  from the expulsions on the departure record; the three passes run in a
+  fixed order (by place, by figure, the purged) and somebody gone with an
+  earlier group is not counted again.
+- **Gap:** the new organization is a council with no office, so "leader"
+  is what the act says and nothing more: the rules that ask who leads an
+  organization take its first member. A figure who leads for real needs an
+  office in the organization founded.
+- **Test:** `the_suspected_the_purged_and_followers_break_away`, seen
+  failing on its assertions (`left: 0 right: 1`) with the fields declared
+  and no behaviour, then passing with the earlier breakaway test.
