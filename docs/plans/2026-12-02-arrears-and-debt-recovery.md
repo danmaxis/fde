@@ -987,3 +987,41 @@ covers; courts' fees; a UI for the ladder.
 - Still to build: force by someone who is not the creditor's own (a hired collector, a
   robber), a penalty other than custody (restitution, a fine, action against the
   lender organization), and the harms of slice A5b under a private profile.
+
+### A11 — answers before building (user, 2026-12-15, verbatim)
+
+1. In a world where new organizations cannot be founded, what an inner group
+   is: **"Both, with a bridge"** — the option read: keep core's internal group
+   as the visible record and tie it to a hidden organization used for loyalty
+   and control.
+2. After a coup, who judges: **"Whoever holds the court (Recommended)"** — a
+   failed coup is tried by the court it attacked, unless its judges are of the
+   plotters, who then bend it as a controlled organization does; a coup that
+   wins holds the court and decides: the scenario declares whether it tries
+   the deposed, amnesties itself, or both.
+3. What moves true loyalty over time: **"Unpaid or late wages, Punished or
+   purged, Promotion and office, Distance from leadership"**.
+4. Merging back: **"Goods return, old offices only if vacant (Recommended)"** —
+   assets, contracts and debts of the breakaway come back whole; somebody gets
+   their former office back only if nobody holds it; the breakaway's own
+   offices end; both histories are kept.
+5. Control from inside: **"Keep it as built (Recommended)"** — more than half
+   of those exercising the offices, each office counting the same, secret or
+   open membership both counting; a tie controls nobody.
+6. The figure to follow: **"Any, the dead too"** — a dead figure can be
+   followed as a martyr; the follower with most standing leads, for good.
+7. Contact that stops the drift of those away: **"Living at the same place, A
+   visit, Being paid, A shipment or message"**.
+8. The five readings above under "My reading, to be confirmed": **"Yes, all
+   five"**.
+
+Still not asked (addendum § 18): P1 where thresholds are declared, P4 who
+works beside whom, P8 order and ties, P11 whether suspicion recovers, P13
+whether secret members know each other, P14 protected characters. Where a
+slice needs one of them the choice made is written in the ledger as mine.
+
+Order of building: what moves true loyalty; the five causes and the
+breakaway (founding, inner group or joint defection by what the world
+allows); merging back; takeover (recruiting, capture of offices, coup, open
+merger); what a controlled organization does; the servitude world or another
+declares them; viewer wording.
