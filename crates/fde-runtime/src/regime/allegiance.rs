@@ -80,13 +80,21 @@ pub struct Allegiance {
 
 /// What happens to a member moves what they feel for their main
 /// organization, each period of the regime: `unpaid` less while it owes
-/// them a wage past due, and what `away` says while they live away from
-/// those who hold its offices.
+/// them a wage past due, `punished` less while it has them suspended,
+/// `purged` less when it expels somebody beside them, and what `away`
+/// says while they live away from those who hold its offices.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Moves {
     #[serde(default)]
     pub unpaid: u8,
+    /// While suspended from an office of it, each period.
+    #[serde(default)]
+    pub punished: u8,
+    /// Once for each one working beside them it expels, unless they knew
+    /// what the expelled was.
+    #[serde(default)]
+    pub purged: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub away: Option<Away>,
 }
@@ -465,6 +473,8 @@ impl Allegiance {
             })
             && self.moves.is_none_or(|rule| {
                 rule.unpaid <= 100
+                    && rule.punished <= 100
+                    && rule.purged <= 100
                     && rule.away.is_none_or(|rule| {
                         (1..=MAX_REGIME_DUE_TICKS).contains(&rule.after_ticks)
                             && (1..=100).contains(&rule.by)
@@ -937,6 +947,22 @@ fn moves_turn(
         {
             causes.push(("unpaid", rule.unpaid));
         }
+        if rule.punished > 0
+            && c.world
+                .institutions()
+                .organizations
+                .get(&main)
+                .is_some_and(|organization| {
+                    organization.offices.iter().any(|office| {
+                        office
+                            .titular
+                            .iter()
+                            .any(|row| row.person == subject && row.end.is_none() && row.suspended)
+                    })
+                })
+        {
+            causes.push(("punished", rule.punished));
+        }
         if let Some(away) = rule.away
             && no_word(&c.world, tick, away, (subject, main))
         {
@@ -1377,6 +1403,21 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
             {
                 out = true;
                 acts.push(entry("expelled"));
+                // Those who worked beside them and did not know think
+                // less of the organization for it.
+                if let Some(by) = rule.moves.map(|rule| rule.purged).filter(|by| *by > 0) {
+                    for fellow in fellows(&c.world, main, subject) {
+                        if row.known_to.contains_key(&fellow) {
+                            continue;
+                        }
+                        let loyalty = c.world.shift_loyalty(fellow, None, -i16::from(by))?;
+                        acts.push(json!({
+                            "act": "loyalty_moved", "tick": tick, "person": fellow,
+                            "organization": main, "cause": "purged", "by": -i64::from(by),
+                            "over": subject, "loyalty": loyalty,
+                        }));
+                    }
+                }
                 // What the organization does to them besides: the price
                 // first, where there is one.
                 if let Some(punishment) = rule.punish_of(&c.world, main) {

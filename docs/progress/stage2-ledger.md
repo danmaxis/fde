@@ -4915,3 +4915,19 @@ chat is the user's.
   has no words for `loyalty_moved`.
 - **Checks:** the test and four neighbouring allegiance tests pass; clippy
   clean for `fde-runtime`. Full verification not run for this slice.
+
+### A11, second slice: a suspension and a purge move loyalty (2026-12-15)
+
+- **Built:** `Moves.punished` (each period while suspended from an office
+  of the main organization) and `Moves.purged` (once, when it expels
+  somebody they worked beside, row with `over`). **Decisions of mine:**
+  "punished" is a suspension only, since nothing else an organization does
+  to somebody who stays a member is on record; whoever knew what the
+  expelled was, and whoever holds an office, think no less of it.
+- **Test:** `a_suspension_and_a_purge_move_loyalty`, seen failing on its
+  assertions (`left: [] right: [2, 7, 8]`) with the fields declared and no
+  behaviour, then passing.
+- **Deferred to the slice that captures offices:** "Promotion and office"
+  (appointed, passed over). Nothing in the runtime appoints anybody to an
+  office yet but the cover of a suspension, so there is nothing to test it
+  with before that slice.

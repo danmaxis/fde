@@ -11817,3 +11817,150 @@ fn what_happens_to_a_member_moves_their_loyalty() {
     assert!(moved(&late, 2).is_empty());
     assert!(moved(&owing(0), 3).is_empty());
 }
+
+/// Somebody suspended from an office thinks less of the organization each
+/// period it lasts, and those who worked beside somebody it expels think
+/// less of it once, but for whoever knew what the expelled was.
+#[test]
+fn a_suspension_and_a_purge_move_loyalty() {
+    use fde_core::world::AffiliateInput;
+    use fde_runtime::Moves;
+    use inside::*;
+    use yard::*;
+    let (firm, ring) = (OrganizationId(1), OrganizationId(2));
+    let f = fixture_of(12);
+    let free: Vec<u64> = f
+        .scenario
+        .world
+        .people()
+        .values()
+        .filter(|person| person.relations.membership.is_none())
+        .map(|person| person.id.0)
+        .collect();
+    let (agent, knower) = (free[0], free[1]);
+    // Four join the firm; the first is the ring's in secret, the second knows.
+    let mut f = joining(&f, &free[..4], firm.0);
+    let world = &mut f.scenario.world;
+    world
+        .affiliate(AffiliateInput {
+            subject: PersonId(agent),
+            organization: ring,
+            secret: true,
+            loyalty: 80,
+        })
+        .unwrap();
+    world
+        .learn_affiliation(PersonId(knower), PersonId(agent), ring)
+        .unwrap();
+    let table = |moves: Moves| Allegiance {
+        forbidden: vec![(firm, ring)],
+        report_ticks: 4,
+        expels: true,
+        moves: Some(moves),
+        ..Allegiance::default()
+    };
+    let said = |runtime: &Runtime, act: &str| -> Vec<serde_json::Value> {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_allegiance")
+            .flat_map(|event| event.inputs["acts"].as_array().cloned().unwrap_or_default())
+            .filter(|entry| entry["act"] == act)
+            .collect()
+    };
+    let purging = Moves {
+        purged: 10,
+        ..Moves::default()
+    };
+    let runtime = run_table(&f, vec![], vec![], (vec![], Some(table(purging))), 24).unwrap();
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+    let out = said(&runtime, "expelled");
+    assert_eq!(out.len(), 1, "{out:?}");
+    assert_eq!(out[0]["person"], agent);
+    let moved = said(&runtime, "loyalty_moved");
+    // Person 2 was the firm's from the start and holds no office.
+    let beside = [2, free[2], free[3]];
+    assert_eq!(
+        moved
+            .iter()
+            .map(|row| row["person"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        beside,
+        "{moved:?}"
+    );
+    for row in &moved {
+        assert_eq!(
+            (
+                &row["cause"],
+                &row["by"],
+                &row["over"],
+                &row["tick"],
+                &row["organization"]
+            ),
+            (
+                &json!("purged"),
+                &json!(-10),
+                &json!(agent),
+                &out[0]["tick"],
+                &json!(firm.0)
+            )
+        );
+        assert_eq!(row["loyalty"], 90);
+    }
+    for id in beside {
+        assert_eq!(runtime.world().loyalty(PersonId(id), None), 90);
+    }
+    // Whoever knew and the commander think no less of the firm for it.
+    assert_eq!(runtime.world().loyalty(PersonId(knower), None), 100);
+    assert_eq!(runtime.world().loyalty(PersonId(1), None), 100);
+    // Not declared, an expulsion moves nothing.
+    let plain = run_table(
+        &f,
+        vec![],
+        vec![],
+        (vec![], Some(table(Moves::default()))),
+        24,
+    )
+    .unwrap();
+    assert_eq!(said(&plain, "expelled").len(), 1);
+    assert!(said(&plain, "loyalty_moved").is_empty());
+    // The commander suspended.
+    let suspended = edited(&f, |raw| {
+        raw["institutions"]["organizations"]["1"]["offices"][0]["titular"][0]["suspended"] =
+            json!(true);
+    });
+    let resenting = Moves {
+        punished: 5,
+        ..Moves::default()
+    };
+    let runtime = run_table(
+        &suspended,
+        vec![],
+        vec![],
+        (vec![], Some(table(resenting))),
+        12,
+    )
+    .unwrap();
+    let rows: Vec<_> = said(&runtime, "loyalty_moved")
+        .into_iter()
+        .filter(|row| row["cause"] == "punished")
+        .collect();
+    assert_eq!(
+        rows.iter()
+            .map(|row| (
+                row["person"].as_u64().unwrap(),
+                row["tick"].as_u64().unwrap()
+            ))
+            .collect::<Vec<_>>(),
+        vec![(1, 4), (1, 8), (1, 12)],
+        "{rows:?}"
+    );
+    assert_eq!(runtime.world().loyalty(PersonId(1), None), 85);
+    // Bounded.
+    let wrong = Moves {
+        purged: 101,
+        ..Moves::default()
+    };
+    assert!(run_table(&f, vec![], vec![], (vec![], Some(table(wrong))), 0).is_err());
+}
