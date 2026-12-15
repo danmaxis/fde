@@ -8865,6 +8865,7 @@ fn a_hostage_gets_away_fights_back_resents_leaves_or_is_turned() {
         kinds: None,
         moves: None,
         breakaway: None,
+        takeover: None,
     };
     let exposed = allied(searched(helping), Some(strict.clone()), 140);
     turned(&exposed);
@@ -12760,4 +12761,168 @@ fn a_breakaway_merges_back_on_terms() {
         ..suspected
     };
     assert!(run_table(&f, vec![], vec![], (vec![], Some(of(wrong))), 0).is_err());
+}
+
+/// Somebody secretly of another organization, and more loyal to it, wins
+/// over those beside them who feel little for their own: the first path
+/// of taking an organization over from inside.
+#[test]
+fn an_insider_recruits_those_beside_them() {
+    use fde_core::world::AffiliateInput;
+    use fde_runtime::{Enlist, Takeover};
+    use inside::*;
+    use yard::*;
+    let (firm, ring) = (OrganizationId(1), OrganizationId(2));
+    let f = fixture_of(12);
+    let free: Vec<u64> = f
+        .scenario
+        .world
+        .people()
+        .values()
+        .filter(|person| person.relations.membership.is_none())
+        .map(|person| person.id.0)
+        .collect();
+    let f = joining(&f, &free[..3], firm.0);
+    let nobody = LeaderGate {
+        leader_trait: LeaderTrait::Discipline,
+        at_least: Some(100),
+        at_most: None,
+    };
+    let enlist = Enlist {
+        who: EVERYBODY,
+        below: 50,
+        accepts: EVERYBODY,
+        loyalty: 60,
+    };
+    let said = |runtime: &Runtime, act: &str| -> Vec<serde_json::Value> {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_allegiance")
+            .flat_map(|event| event.inputs["acts"].as_array().cloned().unwrap_or_default())
+            .filter(|entry| entry["act"] == act)
+            .collect()
+    };
+    let run = |f: &Fixture, enlist: Option<Enlist>, ticks: u32| {
+        let table = Allegiance {
+            takeover: Some(Takeover { recruit: enlist }),
+            ..Allegiance::default()
+        };
+        let runtime = run_table(f, vec![], vec![], (vec![], Some(table)), ticks).unwrap();
+        let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+        assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+        runtime
+    };
+    // `agent` is the ring's in secret and feels little for the firm;
+    // `weak` feels little for it too.
+    let with = |agent: u64, weak: u64| {
+        let mut fixture = Fixture {
+            scenario: f.scenario.clone(),
+            market: f.market,
+            court: f.court,
+        };
+        let world = &mut fixture.scenario.world;
+        world
+            .affiliate(AffiliateInput {
+                subject: PersonId(agent),
+                organization: ring,
+                secret: true,
+                loyalty: 90,
+            })
+            .unwrap();
+        world.shift_loyalty(PersonId(agent), None, -60).unwrap();
+        world.shift_loyalty(PersonId(weak), None, -70).unwrap();
+        fixture
+    };
+    // Among those who live at the market.
+    let yard = with(free[0], free[1]);
+    let runtime = run(&yard, Some(enlist), 12);
+    let rows = said(&runtime, "recruited");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        (
+            &rows[0]["tick"],
+            &rows[0]["person"],
+            &rows[0]["by"],
+            &rows[0]["organization"],
+            &rows[0]["main"]
+        ),
+        (
+            &json!(4),
+            &json!(free[1]),
+            &json!(free[0]),
+            &json!(ring.0),
+            &json!(firm.0)
+        )
+    );
+    let row = runtime
+        .world()
+        .affiliation(PersonId(free[1]), ring)
+        .expect("the ring's in secret");
+    assert!(row.secret && row.loyalty == 60 && row.known_to.is_empty());
+    // Whoever feels enough for the firm is not approached, nor whoever
+    // lives elsewhere.
+    assert!(
+        runtime
+            .world()
+            .affiliation(PersonId(free[2]), ring)
+            .is_none()
+    );
+    assert!(runtime.world().affiliation(PersonId(2), ring).is_none());
+    assert!(said(&runtime, "approach_refused").is_empty());
+    // Not declared, nobody is approached.
+    assert!(said(&run(&yard, None, 12), "recruited").is_empty());
+    // Somebody who will not have it knows of the recruiter from then on,
+    // and is not asked again.
+    let runtime = run(
+        &yard,
+        Some(Enlist {
+            accepts: nobody,
+            ..enlist
+        }),
+        12,
+    );
+    assert!(said(&runtime, "recruited").is_empty());
+    let rows = said(&runtime, "approach_refused");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        (&rows[0]["person"], &rows[0]["by"], &rows[0]["tick"]),
+        (&json!(free[1]), &json!(free[0]), &json!(4))
+    );
+    assert!(
+        runtime
+            .world()
+            .knows_affiliation(PersonId(free[1]), PersonId(free[0]), ring)
+    );
+    // A recruiter who is not within the bounds declared recruits nobody.
+    let runtime = run(
+        &yard,
+        Some(Enlist {
+            who: nobody,
+            ..enlist
+        }),
+        12,
+    );
+    assert!(said(&runtime, "recruited").is_empty());
+    assert!(said(&runtime, "approach_refused").is_empty());
+    // Where the one won over holds the only office, the ring controls
+    // the firm from inside.
+    let top = with(2, 1);
+    assert_eq!(top.scenario.world.controller_of(firm), None);
+    let runtime = run(&top, Some(enlist), 8);
+    let rows = said(&runtime, "recruited");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!((&rows[0]["person"], &rows[0]["by"]), (&json!(1), &json!(2)));
+    assert_eq!(runtime.world().controller_of(firm), Some(ring));
+    // Bounded.
+    let wrong = Allegiance {
+        takeover: Some(Takeover {
+            recruit: Some(Enlist {
+                loyalty: 101,
+                ..enlist
+            }),
+        }),
+        ..Allegiance::default()
+    };
+    assert!(run_table(&f, vec![], vec![], (vec![], Some(wrong)), 0).is_err());
 }

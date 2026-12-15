@@ -3265,6 +3265,7 @@ fn daily_life_lending(
             }),
             moves: None,
             breakaway: None,
+            takeover: None,
         });
     }
     Ok(regime)

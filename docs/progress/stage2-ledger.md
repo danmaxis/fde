@@ -5053,3 +5053,33 @@ chat is the user's.
 - **Test:** `a_breakaway_merges_back_on_terms`, seen failing on its
   assertions (`left: 0 right: 1`), then passing; clippy clean; the four
   breakaway tests pass together.
+
+### A11, seventh slice: recruiting from within (2026-12-15)
+
+- **Asked:** takeover by "Quiet capture of offices, Coup, Recruiting from
+  within, Open merger at the end", in the order recruiting, capture, coup
+  where capture fails, open merger once in control.
+- **Built, the first of the four:** `Allegiance.takeover:
+  Option<Takeover { recruit: Option<Enlist { who, below, accepts, loyalty
+  }> }>`. Somebody free, within `who`, secretly of another organization
+  and more loyal to it than to their main one, approaches each period the
+  one who feels least for the main organization among those of it who live
+  where they do and feel `below` or less. Within `accepts` they join the
+  other in secret (`recruited`, with `by` and `main`); otherwise they know
+  what the recruiter is from then on (`approach_refused`) and the rules
+  for telling take it from there. An office holder may be won over, and
+  with enough of them `controller_of` names the other organization.
+- **Decisions of mine:** by character and not by a draw, as the approach
+  inside a jail is; one approach a period for each recruiter; nobody is
+  asked twice by somebody they know of.
+- **Test:** `an_insider_recruits_those_beside_them`, seen failing on its
+  assertions (`left: 0 right: 1`), then passing; clippy clean.
+- **Not built, and why it is not a small step:** quiet capture of offices,
+  the coup and the open merger need core to fill a vacant office with
+  somebody chosen, to remove a holder by force, and to merge
+  organizations that are not dynamic. Core fills an office only by its own
+  succession when a holder dies or leaves, has no forced removal, and its
+  merger refuses fixed organizations and those with no operating capacity.
+  Each is a change of core's contract, to be read against FDE-04 § 3 and
+  § 7 first. The same holds for what a controlled organization does
+  (bent justice, leaks, records) and for the inner group with its bridge.

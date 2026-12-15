@@ -79,6 +79,34 @@ pub struct Allegiance {
     /// Members who share a cause leave together.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub breakaway: Option<Breakaway>,
+    /// How an organization is taken over from inside.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takeover: Option<Takeover>,
+}
+
+/// The paths by which those of another organization inside one take it
+/// over.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Takeover {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recruit: Option<Enlist>,
+}
+
+/// Recruiting from within. Somebody free, within `who`, secretly of
+/// another organization and more loyal to it than to their main one,
+/// approaches each period one who lives where they do, is of the same
+/// main organization, feels `below` or less for it and neither is of the
+/// other nor knows of the recruiter: the one who feels least first.
+/// Within `accepts` they join it in secret, `loyalty` loyal to it;
+/// otherwise they know what the recruiter is from then on.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Enlist {
+    pub who: LeaderGate,
+    pub below: u8,
+    pub accepts: LeaderGate,
+    pub loyalty: u8,
 }
 
 /// Members of one organization who exercise no office in it, live at one
@@ -557,6 +585,14 @@ impl Allegiance {
             })
             && self.plant.is_none_or(|rule| {
                 rule.who.is_valid() && rule.loyal_at_least <= 100 && rule.cover <= 100
+            })
+            && self.takeover.is_none_or(|rule| {
+                rule.recruit.is_none_or(|rule| {
+                    rule.who.is_valid()
+                        && rule.accepts.is_valid()
+                        && rule.below <= 100
+                        && rule.loyalty <= 100
+                })
             })
             && self.breakaway.is_none_or(|rule| {
                 rule.at_least >= 2
@@ -1088,6 +1124,90 @@ fn moves_turn(
                 "organization": main, "cause": cause, "by": -i64::from(by),
                 "loyalty": loyalty,
             }));
+        }
+    }
+    Ok(())
+}
+
+/// The paths of taking an organization over from inside.
+fn takeover_turn(
+    c: &mut Canonical,
+    tick: Tick,
+    rule: Takeover,
+    acts: &mut Vec<Value>,
+) -> Result<(), RuntimeError> {
+    let Some(enlist) = rule.recruit else {
+        return Ok(());
+    };
+    let free = |world: &World, person: PersonId| {
+        world.people().get(&person).is_some_and(|person| {
+            person.life == LifeState::Alive
+                && !matches!(person.legal_status, LegalStatus::Detained { .. })
+        })
+    };
+    // Each insider with the organization they recruit for: the one of
+    // theirs they are most loyal to, more than to their main one.
+    let recruiters: Vec<(PersonId, OrganizationId, OrganizationId)> = c
+        .world
+        .people()
+        .values()
+        .filter(|person| free(&c.world, person.id) && enlist.who.holds(enlist.who.value(person)))
+        .filter_map(|person| {
+            let main = person.relations.membership?;
+            let (loyalty, other) = person
+                .relations
+                .affiliations
+                .iter()
+                .filter(|row| row.ended.is_none() && row.secret)
+                .map(|row| (row.loyalty, std::cmp::Reverse(row.organization)))
+                .max()?;
+            (loyalty > person.relations.loyalty).then_some((person.id, main, other.0))
+        })
+        .collect();
+    for (recruiter, main, other) in recruiters {
+        let home = |world: &World, person: PersonId| {
+            world
+                .people()
+                .get(&person)
+                .and_then(|person| person.relations.residence)
+        };
+        let Some(place) = home(&c.world, recruiter) else {
+            continue;
+        };
+        let target = members(&c.world, main, recruiter)
+            .into_iter()
+            .filter(|person| {
+                free(&c.world, *person)
+                    && home(&c.world, *person) == Some(place)
+                    && c.world.people()[person].relations.membership == Some(main)
+                    && c.world.loyalty(*person, None) <= enlist.below
+                    && c.world.affiliation(*person, other).is_none()
+                    && !c.world.knows_affiliation(*person, recruiter, other)
+            })
+            .min_by_key(|person| (c.world.loyalty(*person, None), *person));
+        let Some(target) = target else {
+            continue;
+        };
+        let mut row = json!({
+            "tick": tick, "person": target, "by": recruiter, "organization": other,
+            "main": main,
+        });
+        let accepts = c.world.people()[&target].clone();
+        if enlist.accepts.holds(enlist.accepts.value(&accepts)) {
+            if soft(c.world.affiliate(fde_core::world::AffiliateInput {
+                subject: target,
+                organization: other,
+                secret: true,
+                loyalty: enlist.loyalty,
+            }))?
+            .is_some()
+            {
+                row["act"] = json!("recruited");
+                acts.push(row);
+            }
+        } else if soft(c.world.learn_affiliation(target, recruiter, other))?.is_some() {
+            row["act"] = json!("approach_refused");
+            acts.push(row);
         }
     }
     Ok(())
@@ -1892,6 +2012,9 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
     }
     if let Some(breakaway) = rule.breakaway {
         breakaway_turn(c, tick, breakaway, &mut acts)?;
+    }
+    if let Some(takeover) = rule.takeover {
+        takeover_turn(c, tick, takeover, &mut acts)?;
     }
     let subjects: Vec<PersonId> = c
         .world
