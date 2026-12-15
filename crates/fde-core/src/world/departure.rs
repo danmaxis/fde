@@ -1974,7 +1974,12 @@ impl World {
                 .iter()
                 .find(|r| r.phase_history_index == phase);
             let case_event = self.case_office_event_at(phase);
-            if status.is_none() && departure.is_none() && case_event.is_none() {
+            let appointment = self.appointment_at_phase(phase);
+            if status.is_none()
+                && departure.is_none()
+                && case_event.is_none()
+                && appointment.is_none()
+            {
                 continue;
             }
             let coordinates = self.office_coordinates(phase)?;
@@ -1989,6 +1994,7 @@ impl World {
                 .map(|r| r.input.observed_at)
                 .or_else(|| status.map(|s| s.at))
                 .or_else(|| case_event.map(|e| e.at))
+                .or_else(|| appointment.map(|r| r.input.observed_at))
                 .expect("office event");
             let revision = departure
                 .map(|r| r.rules_revision)
@@ -2014,6 +2020,18 @@ impl World {
                     .map_err(WorldError::Institution)?;
             }
             organization.offices.push(office);
+            if let Some(receipt) = appointment
+                && receipt.input.organization == owner
+                && receipt.input.office == id
+            {
+                let chosen = eligibility
+                    .iter()
+                    .find(|row| row.person == receipt.input.subject)
+                    .ok_or(WorldError::InvalidReceipt)?;
+                organization
+                    .assign(id, chosen, at, false)
+                    .map_err(|_| WorldError::InvalidReceipt)?;
+            }
             if let Some(status) = status {
                 apply_projected_status(&mut organization, status, &eligibility)?;
             }

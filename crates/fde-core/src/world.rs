@@ -19,6 +19,7 @@ use crate::{
 
 mod actions;
 mod allegiance;
+mod appointment;
 mod assault;
 mod assets;
 mod capacity;
@@ -60,6 +61,7 @@ pub use actions::{
     DeferredPayout, ProgressedAction, Provision, SettlementReceipt,
 };
 pub use allegiance::AffiliateInput;
+pub use appointment::{AppointInput, AppointReceipt};
 pub use assault::{AssaultHarm, AssaultInput, AssaultReceipt};
 use capacity::CapacityStore;
 pub use capacity::{CapacityPoolInput, CapacityReceipt};
@@ -246,6 +248,8 @@ pub struct World {
     issuer_journal: issuer::IssuerStore,
     #[serde(default, skip_serializing_if = "joining::JoinStore::is_empty")]
     join_journal: joining::JoinStore,
+    #[serde(default, skip_serializing_if = "appointment::AppointStore::is_empty")]
+    appointment_journal: appointment::AppointStore,
     #[serde(default, skip_serializing_if = "founding::FoundStore::is_empty")]
     founding_journal: founding::FoundStore,
     #[serde(default, skip_serializing_if = "households::HouseholdStore::is_empty")]
@@ -355,6 +359,7 @@ impl World {
             obligation_journal: obligations::ObligationStore::default(),
             issuer_journal: issuer::IssuerStore::default(),
             join_journal: joining::JoinStore::default(),
+            appointment_journal: appointment::AppointStore::default(),
             founding_journal: founding::FoundStore::default(),
             household_store: households::HouseholdStore::default(),
             robbery_journal: robbery::RobberyStore::default(),
@@ -408,6 +413,7 @@ impl World {
         self.validate_status()?;
         self.validate_departures()?;
         self.validate_joinings()?;
+        self.validate_appointments()?;
         self.validate_foundings()?;
         self.validate_households()?;
         self.validate_robberies()?;

@@ -922,6 +922,14 @@ histórias é um único registro.
 >   sem expulsão na origem (`merged_back`). O regime guarda cada cisão.
 > - **Recrutar por dentro** (`Takeover.recruit`): `recruited` ou
 >   `approach_refused`.
+> - **Captura silenciosa de cargos** (`Takeover.capture`, 2026-12-15): a cada
+>   período, numa organização com vaga em cargo, o infiltrado dentro da
+>   faixa de caráter, mais leal à outra organização e não conhecido como tal
+>   por quem exerce cargo, é nomeado (`office_captured`). O núcleo ganhou a
+>   operação `record_appointment` (nomeação para vaga, com recibo e
+>   reexecução junto das saídas). A regra não preenche vaga com gente da
+>   própria organização. `Moves.promoted` e `Moves.passed_over`: o nomeado
+>   ganha lealdade e os sem cargo com igual ou mais tempo de casa perdem.
 >
 > **Diferenças em relação à proposta dos §§ 13 a 17:** a cisão é saída mais
 > fundação, sem levar bens nem cargos, e não o `split` negociado do núcleo

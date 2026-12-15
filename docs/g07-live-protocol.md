@@ -982,7 +982,7 @@ main organization at the start of the row's turn, or null).
 > |---|---|---|
 > | `moves` | `{unpaid, punished, purged, away?: {after_ticks, by, same_place, paid}}` | What a member feels for their main organization falls each period: by `unpaid` while it owes them a wage past due; by `punished` while suspended from an office of it; by `purged` once when it expels somebody they worked beside; by `away.by` while they have had no word from it for `away.after_ticks` (word is, where on: living where an office holder of it lives; something moved to them from an account of it). Each 0 to 100; `after_ticks` at least 1. |
 > | `breakaway` | `{at_least, low?, away?, grievance, suspected?, purged?, figure?: {who, trust}, rival, founds, defects?, remerge?: {who, after_ticks, purged_bars}}` | Members with a cause leave together: by where they live (`low`, `away`, `grievance`, `suspected`), following one person (`figure`), or after being expelled (`purged`, a window in ticks). `founds`: they found an organization `rival` hostile to the one left; else `defects`: they join the organization most hostile to it, at least so hostile. `remerge`: one founded comes back. At least one cause; `at_least` 2 or more. |
-> | `takeover` | `{recruit?: {who, below, accepts, loyalty}}` | An insider more loyal to another organization wins over those beside them who feel `below` or less for their own. |
+> | `takeover` | `{recruit?: {who, below, accepts, loyalty}, capture?: {who}}` | `recruit`: an insider more loyal to another organization wins over those beside them who feel `below` or less for their own. `capture` (2026-12-15): each period one seat nobody holds goes to an insider within `who` whom no office holder knows for what they are; the one most loyal to the other organization first. `moves` may also carry `promoted` and `passed_over` (0 to 100): what the one seated gains, and what each member with no office who was there as long loses. |
 >
 > | `act` | Meaning | Fields |
 > |---|---|---|
@@ -993,6 +993,8 @@ main organization at the start of the row's turn, or null).
 > | `merged_back` | `people` of `organization` are of `origin` again | `by` (who convinced) |
 > | `recruited` | `person` of `main` joined `organization` in secret | `by` |
 > | `approach_refused` | `person` refused and knows what `by` is | `by`, `main` |
+> | `office_captured` | `person` of `organization` holds its `office` from this tick, and is secretly of `for` (an organization). Core keeps the appointment (`appointment_journal` in the saved world). | `office`, `for` |
+> | `loyalty_moved` with `cause` `promoted` or `passed_over` | as above | `over` (who was seated) |
 
 #### Not covered here
 

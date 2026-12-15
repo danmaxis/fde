@@ -19,8 +19,9 @@ export interface AllegianceActView {
   readonly main: number | null
   readonly by: number | null
   readonly victim: number | null
-  /** Whose act somebody else is beaten for. */
+  /** Whose act somebody else is beaten for; for an office taken, the organization it was taken for. */
   readonly for: number | null
+  readonly office: number | null
   readonly to: number | null
   readonly against: number | null
   readonly amount: number | null
@@ -70,7 +71,7 @@ export function readAllegianceActs(events: readonly unknown[] | null | undefined
       acts.push({
         eventId: count(event.id), tick: count(row.tick) ?? at, act: row.act, person: count(row.person),
         organization: count(row.organization), main: count(row.main), by: count(row.by), victim: count(row.victim),
-        for: count(row.for), to: count(row.to), against: count(row.against), amount: count(row.amount),
+        for: count(row.for), office: count(row.office), to: count(row.to), against: count(row.against), amount: count(row.amount),
         obligation: count(row.obligation), origin: count(row.origin),
         people: list(row.people).map(count).filter((id): id is number => id !== null),
         leader: count(row.leader), figure: count(row.figure),
@@ -104,6 +105,7 @@ const CAUSE_WORDS: Record<string, string> = {
 }
 const MOVED_WORDS: Record<string, string> = {
   away: 'no word from it for long', unpaid: 'it owes them a wage past due', punished: 'suspended from office',
+  promoted: 'put into an office',
 }
 function together(people: readonly number[]): string {
   const names = people.map((id) => `Person ${id}`)
@@ -154,9 +156,12 @@ export function describeAllegianceAct(
       const now = row.loyalty === null ? '' : ` (now ${row.loyalty})`
       const cause = row.cause === 'purged'
         ? `it expelled ${someone(row.over).replace('Somebody', 'somebody')}, who worked beside them`
+        : row.cause === 'passed_over'
+          ? `${someone(row.over)} was put into an office and they were not`
         : row.cause === null ? null : MOVED_WORDS[row.cause] ?? row.cause
       return `${who} feels ${moved} for ${of}${now}${cause === null ? '' : `: ${cause}`}`
     }
+    case 'office_captured': return `${who} was put into a vacant office of ${of}${row.office === null ? '' : ` (office ${row.office})`}, and is secretly of ${name(row.for)}`
     case 'broke_away': return `${together(row.people)} broke away from ${name(row.origin)} and founded ${of}`
       + `${row.leader === null ? '' : `, led by ${someone(row.leader)}`}`
       + `${row.figure === null ? '' : `, following ${someone(row.figure)}`}${why(row)}`

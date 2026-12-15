@@ -5110,3 +5110,50 @@ chat is the user's.
   The three tests that founded out of the fixed firm now declare it
   dynamic, which is a change of their setup and not of what they demand.
   Viewer wording for the act, its test seen failing first.
+
+### A11, eighth slice: quiet capture of offices, and core appoints (2026-12-15)
+
+- **Asked:** takeover by quiet capture of offices; loyalty moved by
+  "Promotion and office".
+- **Core, a change of contract:** `World::record_appointment(AppointInput
+  { input_id, subject, organization, office, observed_at, source, proof
+  })`. The host chooses whom; core checks that the seat is free and that
+  the person is a living, free member with the skills the office asks, and
+  keeps a receipt (`appointment_receipts()`, `appointment_journal` in the
+  saved world, left out while empty). Read against FDE-04 § 3: succession
+  on death or departure stays core's own, and this is the one other way a
+  titular seat begins. Core replays every office from where the world
+  began through each recorded cause; an appointment is now one of those
+  causes, placed in the institutions' shared history with a marker
+  (`world_appointment_phase:`), so a later departure or death of somebody
+  appointed still verifies. Without that, the first departure after an
+  appointment failed core's own check (seen: `InvalidReceipt`).
+- **Runtime:** `Takeover.capture: Option<Capture { who }>`. Each period,
+  in an organization with a seat nobody holds, one member is seated:
+  free, within `who`, with no office of it, secretly of another
+  organization and more loyal to that one, and not known for it by
+  anybody who exercises an office there. The most loyal to the other
+  first, then the lower id; one seat a period for each organization. Act
+  `office_captured` (person, organization, office, for).
+  `Moves.promoted` and `Moves.passed_over`: the one seated feels more for
+  the organization, and each member with no office who was of it at least
+  as long feels less (`loyalty_moved`, causes `promoted`, `passed_over`,
+  with `over`).
+- **Decisions of mine:** nobody "appoints" as an act of a person; the rule
+  stands for the organization's ordinary filling of seats, and what keeps
+  an insider out is a holder who knows. The rule fills no seat with the
+  organization's own members, so a vacant seat with no insider stays
+  vacant. Promotion makes the insider feel more for the organization
+  captured, which can end their being more loyal to the other.
+- **Limit worth knowing:** core's succession takes the eligible member of
+  lowest id whenever a holder dies or leaves, so a seat is vacant only
+  where a world declares one or nobody was eligible. In the worlds built
+  so far that is rare; capture by succession and by winning over holders
+  is the commoner path, and both were already there.
+- **Tests:** core `world_appointment.rs` (4). Two were seen failing only
+  as not compiling and passed once the operation existed, which is less
+  than the rule asks; the third failed for real on a departure after an
+  appointment (`InvalidReceipt`) and led to the replay change. Runtime
+  `an_insider_is_put_into_a_vacant_office`, seen failing on its assertion
+  (`left: 0 right: 1`) with the rule declared and empty, then passing.
+  Viewer wording, its test seen failing first.

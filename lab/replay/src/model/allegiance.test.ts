@@ -57,12 +57,18 @@ describe('breakaways and takeovers in words', () => {
       { act: 'loyalty_moved', tick: 8, person: 7, organization: 1, cause: 'punished', by: -5, loyalty: 80 },
       { act: 'loyalty_moved', tick: 8, person: 7, organization: 1, cause: 'purged', by: -10, over: 9, loyalty: 70 },
       { act: 'loyalty_moved', tick: 8, person: 7, organization: 1, cause: 'later_cause', by: 3, loyalty: 73 },
+      { act: 'office_captured', tick: 8, person: 8, organization: 1, office: 9, for: 2 },
+      { act: 'loyalty_moved', tick: 8, person: 8, organization: 1, cause: 'promoted', by: 10, over: 8, loyalty: 50 },
+      { act: 'loyalty_moved', tick: 8, person: 7, organization: 1, cause: 'passed_over', by: -5, over: 8, loyalty: 68 },
     ])).toEqual([
       'Person 7 feels 5 less for Organization 1 (now 95): no word from it for long',
       'Person 7 feels 10 less for Organization 1 (now 85): it owes them a wage past due',
       'Person 7 feels 5 less for Organization 1 (now 80): suspended from office',
       'Person 7 feels 10 less for Organization 1 (now 70): it expelled Person 9, who worked beside them',
       'Person 7 feels 3 more for Organization 1 (now 73): later_cause',
+      'Person 8 was put into a vacant office of Organization 1 (office 9), and is secretly of Organization 2',
+      'Person 8 feels 10 more for Organization 1 (now 50): put into an office',
+      'Person 7 feels 5 less for Organization 1 (now 68): Person 8 was put into an office and they were not',
     ])
   })
 

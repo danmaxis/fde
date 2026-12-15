@@ -12870,7 +12870,10 @@ fn an_insider_recruits_those_beside_them() {
     };
     let run = |f: &Fixture, enlist: Option<Enlist>, ticks: u32| {
         let table = Allegiance {
-            takeover: Some(Takeover { recruit: enlist }),
+            takeover: Some(Takeover {
+                recruit: enlist,
+                capture: None,
+            }),
             ..Allegiance::default()
         };
         let runtime = run_table(f, vec![], vec![], (vec![], Some(table)), ticks).unwrap();
@@ -12986,6 +12989,217 @@ fn an_insider_recruits_those_beside_them() {
                 loyalty: 101,
                 ..enlist
             }),
+            capture: None,
+        }),
+        ..Allegiance::default()
+    };
+    assert!(run_table(&f, vec![], vec![], (vec![], Some(wrong)), 0).is_err());
+}
+
+/// Quiet capture: somebody secretly of another organization, and more loyal
+/// to it, is put into a seat nobody holds, where none of those who hold an
+/// office knows what they are. An office is felt by whoever gets it and by
+/// those passed over.
+#[test]
+fn an_insider_is_put_into_a_vacant_office() {
+    use fde_core::world::AffiliateInput;
+    use fde_runtime::{Capture, Moves, Takeover};
+    use inside::*;
+    use yard::*;
+    let (firm, ring) = (OrganizationId(1), OrganizationId(2));
+    let f = fixture_of(12);
+    let free: Vec<u64> = f
+        .scenario
+        .world
+        .people()
+        .values()
+        .filter(|person| person.relations.membership.is_none())
+        .map(|person| person.id.0)
+        .collect();
+    let plain = joining(&f, &free[..3], firm.0);
+    // The firm has a second office, with nobody in it.
+    let f = edited(&plain, |raw| {
+        raw["institutions"]["organizations"]["1"]["offices"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "acting": [], "cardinality": 1, "history": [], "id": 9,
+                "name": "Quartermaster", "required_skills": [], "titular": [],
+            }));
+    });
+    let nobody = LeaderGate {
+        leader_trait: LeaderTrait::Discipline,
+        at_least: Some(100),
+        at_most: None,
+    };
+    let said = |runtime: &Runtime, act: &str| -> Vec<serde_json::Value> {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_allegiance")
+            .flat_map(|event| event.inputs["acts"].as_array().cloned().unwrap_or_default())
+            .filter(|entry| entry["act"] == act)
+            .collect()
+    };
+    let felt = Moves {
+        promoted: 10,
+        passed_over: 5,
+        ..Moves::default()
+    };
+    let run = |f: &Fixture, capture: Option<Capture>, moves: Option<Moves>| {
+        let table = Allegiance {
+            moves,
+            takeover: Some(Takeover {
+                recruit: None,
+                capture,
+            }),
+            ..Allegiance::default()
+        };
+        let runtime = run_table(f, vec![], vec![], (vec![], Some(table)), 12).unwrap();
+        let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+        assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+        runtime
+    };
+    // `agent` is the ring's in secret and feels little for the firm.
+    let with = |f: &Fixture, agent: u64| {
+        let mut fixture = Fixture {
+            scenario: f.scenario.clone(),
+            market: f.market,
+            court: f.court,
+        };
+        let world = &mut fixture.scenario.world;
+        world
+            .affiliate(AffiliateInput {
+                subject: PersonId(agent),
+                organization: ring,
+                secret: true,
+                loyalty: 90,
+            })
+            .unwrap();
+        world.shift_loyalty(PersonId(agent), None, -60).unwrap();
+        fixture
+    };
+    let holders = |runtime: &Runtime, office: u64| -> Vec<u64> {
+        runtime.world().institutions().organizations[&firm]
+            .offices
+            .iter()
+            .find(|row| row.id.0 == office)
+            .unwrap()
+            .titular
+            .iter()
+            .filter(|row| row.end.is_none())
+            .map(|row| row.person.0)
+            .collect()
+    };
+    let rule = Capture { who: EVERYBODY };
+    let inside = with(&f, free[1]);
+    let before = inside.scenario.world.loyalty(PersonId(free[1]), None);
+    let runtime = run(&inside, Some(rule), Some(felt));
+    let rows = said(&runtime, "office_captured");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        (
+            &rows[0]["tick"],
+            &rows[0]["person"],
+            &rows[0]["organization"],
+            &rows[0]["office"],
+            &rows[0]["for"]
+        ),
+        (
+            &json!(4),
+            &json!(free[1]),
+            &json!(firm.0),
+            &json!(9),
+            &json!(ring.0)
+        )
+    );
+    assert_eq!(holders(&runtime, 9), vec![free[1]]);
+    assert_eq!(holders(&runtime, 1), vec![1]);
+    let receipts = runtime.world().appointment_receipts();
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(
+        (receipts[0].input.subject, receipts[0].input.office.0),
+        (PersonId(free[1]), 9)
+    );
+    // Whoever got it feels 10 more for the firm; those of it with no office
+    // who were there as long feel 5 less, and whoever holds one feels nothing.
+    let moved = said(&runtime, "loyalty_moved");
+    let of = |cause: &str| -> Vec<(u64, i64)> {
+        moved
+            .iter()
+            .filter(|row| row["cause"] == cause)
+            .map(|row| {
+                assert_eq!(row["over"], json!(free[1]));
+                assert_eq!(row["tick"], json!(4));
+                (row["person"].as_u64().unwrap(), row["by"].as_i64().unwrap())
+            })
+            .collect()
+    };
+    assert_eq!(of("promoted"), vec![(free[1], 10)]);
+    assert_eq!(
+        of("passed_over"),
+        vec![(2, -5), (free[0], -5), (free[2], -5)]
+    );
+    assert_eq!(
+        runtime.world().loyalty(PersonId(free[1]), None),
+        before + 10
+    );
+    // With nothing declared of what an office is felt as, it is taken all
+    // the same and nobody's loyalty moves.
+    let runtime = run(&inside, Some(rule), None);
+    assert_eq!(said(&runtime, "office_captured").len(), 1);
+    assert!(said(&runtime, "loyalty_moved").is_empty());
+    // Not declared, outside the bounds declared, or with no seat free: no.
+    for (fixture, capture) in [
+        (&inside, None),
+        (&inside, Some(Capture { who: nobody })),
+        (&with(&plain, free[1]), Some(rule)),
+    ] {
+        let runtime = run(fixture, capture, Some(felt));
+        assert!(said(&runtime, "office_captured").is_empty());
+        assert!(runtime.world().appointment_receipts().is_empty());
+    }
+    // Nobody of another organization inside: the seat stays empty, for the
+    // rule fills none with the firm's own.
+    let runtime = run(&f, Some(rule), Some(felt));
+    assert!(said(&runtime, "office_captured").is_empty());
+    assert!(holders(&runtime, 9).is_empty());
+    // The commander knows what they are: they are not put there.
+    let mut known = with(&f, free[1]);
+    known
+        .scenario
+        .world
+        .learn_affiliation(PersonId(1), PersonId(free[1]), ring)
+        .unwrap();
+    assert!(said(&run(&known, Some(rule), Some(felt)), "office_captured").is_empty());
+    // Of two inside, the one who feels more for the other organization.
+    let mut two = with(&with(&f, free[1]), free[0]);
+    two.scenario
+        .world
+        .shift_loyalty(PersonId(free[0]), Some(ring), 5)
+        .unwrap();
+    let runtime = run(&two, Some(rule), Some(felt));
+    let rows = said(&runtime, "office_captured");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["person"], json!(free[0]));
+    // Bounded.
+    let wrong = Allegiance {
+        takeover: Some(Takeover {
+            recruit: None,
+            capture: Some(Capture {
+                who: LeaderGate {
+                    at_least: Some(101),
+                    ..nobody
+                },
+            }),
+        }),
+        ..Allegiance::default()
+    };
+    assert!(run_table(&f, vec![], vec![], (vec![], Some(wrong)), 0).is_err());
+    let wrong = Allegiance {
+        moves: Some(Moves {
+            promoted: 101,
+            ..Moves::default()
         }),
         ..Allegiance::default()
     };
