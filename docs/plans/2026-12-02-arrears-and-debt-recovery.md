@@ -868,6 +868,12 @@ Order of building: 3 and 2 (aftermath, the price as a debt), 1 (terms by
 kind), 4 (weapon), rioters keep what they take, 5 with the tunnel and more
 seeds, 6, then A11. None of A13 is built when this section is written.
 
+**Status, 2026-12-15:** answers 1 to 6 and the three additions of answer 8 are
+built and committed (ledger entries of 2026-12-14, the last one "A13, answer 5").
+The review of answer 8 was done and its findings fixed. Open: the price as a
+debt shows in no run of the servitude world (only its own test shows it), and
+A11 (answer 7) is not started.
+
 ### A10 — lost credit records (user idea, 2026-12-05)
 
 A creditor's records can be destroyed ("burn books or datacenter explosion"). After
