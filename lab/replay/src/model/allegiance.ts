@@ -38,6 +38,12 @@ export interface AllegianceActView {
   readonly change: number | null
   readonly loyalty: number | null
   readonly over: number | null
+  /** After a coup: who was put out of office, who took the seats, how many the organization had, who tries, and as what. */
+  readonly deposed: readonly number[]
+  readonly seated: readonly number[]
+  readonly of: number | null
+  readonly court: number | null
+  readonly as: string | null
 }
 
 export interface AllegianceActs {
@@ -79,6 +85,9 @@ export function readAllegianceActs(events: readonly unknown[] | null | undefined
         causes: causesOf(row.causes),
         change: row.act === 'loyalty_moved' && typeof row.by === 'number' && Number.isSafeInteger(row.by) ? row.by : null,
         loyalty: count(row.loyalty), over: count(row.over),
+        deposed: list(row.deposed).map(count).filter((id): id is number => id !== null),
+        seated: list(row.seated).map(count).filter((id): id is number => id !== null),
+        of: count(row.of), court: count(row.court), as: typeof row.as === 'string' ? row.as : null,
       })
     }
   }
@@ -162,6 +171,16 @@ export function describeAllegianceAct(
       return `${who} feels ${moved} for ${of}${now}${cause === null ? '' : `: ${cause}`}`
     }
     case 'office_captured': return `${who} was put into a vacant office of ${of}${row.office === null ? '' : ` (office ${row.office})`}, and is secretly of ${name(row.for)}`
+    case 'coup_attempted': return `${together(row.people)}, ${row.people.length} of the ${row.of ?? 'members'} of ${of}, tried to take it for ${name(row.for)}`
+      + `${row.leader === null ? '' : `, led by ${someone(row.leader)}`}`
+    case 'coup_succeeded': return `The coup in ${of} won for ${name(row.for)}`
+      + `${row.deposed.length === 0 ? '' : `: ${together(row.deposed)} deposed`}`
+      + `${row.seated.length === 0 ? '' : `, ${together(row.seated)} seated`}`
+    case 'coup_failed': return `The coup in ${of} failed${row.people.length === 0 ? '' : `: ${together(row.people)} were put out of it`}`
+    case 'coup_tried': return row.as === 'deposed'
+      ? `${who}, deposed by the coup in ${of}, is to be tried by ${name(row.court)}`
+      : `${who} is to be tried by ${name(row.court)} for the coup in ${of}`
+    case 'coup_trial_bent': return `${who} is not tried for the coup in ${of}: ${name(row.court)} is with ${name(row.for)}`
     case 'broke_away': return `${together(row.people)} broke away from ${name(row.origin)} and founded ${of}`
       + `${row.leader === null ? '' : `, led by ${someone(row.leader)}`}`
       + `${row.figure === null ? '' : `, following ${someone(row.figure)}`}${why(row)}`

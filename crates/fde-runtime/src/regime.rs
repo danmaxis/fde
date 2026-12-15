@@ -6842,7 +6842,12 @@ fn aftermath(
         let who = (ObligationId(0), person, tick);
         let executor = appoint(&c.world, profile, OrderKind::Custody, who, refused);
         let charge = Charge {
-            evidence: format!("expelled:{}:{}", expulsion.from.0, person.0),
+            evidence: format!(
+                "{}:{}:{}",
+                expulsion.cause.as_deref().unwrap_or("expelled"),
+                expulsion.from.0,
+                person.0
+            ),
             case_id,
             person,
             court: profile.issuer,

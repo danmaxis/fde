@@ -926,6 +926,10 @@ pub struct Expulsion {
     pub court: OrganizationId,
     pub jurisdiction: String,
     pub term: u64,
+    /// What they are tried for where it is not an expulsion: `plotter` or
+    /// `deposed`, after a coup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<String>,
 }
 
 /// Per person expelled.

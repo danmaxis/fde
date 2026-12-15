@@ -5157,3 +5157,49 @@ chat is the user's.
   `an_insider_is_put_into_a_vacant_office`, seen failing on its assertion
   (`left: 0 right: 1`) with the rule declared and empty, then passing.
   Viewer wording, its test seen failing first.
+
+### A11, ninth slice: the coup, and core deposes (2026-12-15)
+
+- **Asked:** a coup where capture fails; judged by "Whoever holds the
+  court".
+- **Core, a change of contract:** `World::record_deposition(DeposeInput {
+  input_id, subject, organization, office, successor, observed_at, source,
+  proof })`. The holder's titular seat ends with the new reason `deposed`
+  and, where one is named, a living, free member who may hold the office
+  takes it; cover serving for a suspended holder ends with it; the deposed
+  stays a member. Receipts (`deposition_receipts()`, `deposition_journal`),
+  a marker in the shared history, and replay with every other cause of an
+  office changing, as for appointments. FDE-04 § 3 keeps succession and
+  suspension as they were; this adds removal by force as a recorded cause
+  and decides nothing about when it happens.
+- **Runtime:** `Takeover.coup: Option<Coup { who, at_least, support, tried,
+  tries_deposed, amnesty }>`, as the protocol table says. Acts
+  `coup_attempted`, `coup_succeeded`, `coup_failed`, `coup_tried`,
+  `coup_trial_bent`; the regime keeps `coups`.
+- **The court, as answered:** the court is theirs where it is the
+  organization they are of, the one they took, or one that organization
+  controls. Failed: tried unless the court is theirs (then
+  `coup_trial_bent`). Won: a court that is theirs tries the deposed where
+  declared and never its own; a court that is not theirs tries the
+  plotters unless `amnesty`.
+- **Decisions of mine:** numbers decide, not a draw (plotters as a share of
+  free members); one coup for each organization in a run; each deposed
+  holder is replaced by a plotter, the leader first; a coup makes their
+  membership open; an organization taken by a coup that won does not expel
+  for the organization it was taken for (P8; narrower than "controlled",
+  because a controlled court expelling its own exposed insider is what an
+  earlier test demands, and the first, wider form broke it in full
+  verification); the deposed are tried while still members; the trial uses
+  the existing treason case with the evidence saying `plotter` or
+  `deposed`.
+- **Limits:** the court sits only where a lender uses its recovery table
+  (as built before, and now visible: with no lender nobody is tried). No
+  violence, detention or flight is part of the coup itself. Nothing yet
+  makes loyal members resist beyond their number.
+- **Tests:** core `world_deposition.rs` (3), seen failing on a refusing
+  stub (`InvalidReference`), then passing. Runtime
+  `a_coup_takes_the_offices_or_fails_and_the_court_judges`, seen failing
+  on its assertion (`left: 0 right: 1`) with the rule declared and empty;
+  after implementing, the trial assertions failed until the test gave the
+  court a lender, which is the limit above and not a change of what is
+  demanded. Viewer wording, its test seen failing first.

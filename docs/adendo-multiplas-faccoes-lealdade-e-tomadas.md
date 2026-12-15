@@ -930,6 +930,17 @@ histórias é um único registro.
 >   reexecução junto das saídas). A regra não preenche vaga com gente da
 >   própria organização. `Moves.promoted` e `Moves.passed_over`: o nomeado
 >   ganha lealdade e os sem cargo com igual ou mais tempo de casa perdem.
+> - **Golpe** (`Takeover.coup`, 2026-12-15): uma vez por organização, onde
+>   não há vaga (ou a captura não foi declarada), os membros livres mais
+>   leais a outra organização, em número mínimo e com alguém dentro da
+>   faixa para liderar, tentam tomá-la. Vencem se forem a parcela declarada
+>   dos membros livres: cada titular que não é deles é deposto e um deles
+>   assume (`coup_succeeded`; o núcleo ganhou `record_deposition`). Se não,
+>   são postos para fora (`coup_failed`). Resposta P2, como decidido: julga
+>   quem tem o tribunal. Tribunal deles: julga os depostos, se declarado, e
+>   não julga os seus. Tribunal alheio: julga os conspiradores, salvo
+>   anistia após vitória. Uma organização tomada por golpe vitorioso não
+>   expulsa os que a tomaram (ordem da P8, escolha minha).
 >
 > **Diferenças em relação à proposta dos §§ 13 a 17:** a cisão é saída mais
 > fundação, sem levar bens nem cargos, e não o `split` negociado do núcleo

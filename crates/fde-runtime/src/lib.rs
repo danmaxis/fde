@@ -75,8 +75,8 @@ pub use prison::{
 };
 pub use regime::allegiance::{
     Allegiance, Allowed, Answer, Away, Beating, Breakaway, Breakaways, Broke, Capture, Cooling,
-    Divided, Enlist, Feud, Feuds, Figure, Heat, Kinds, Mark, Marked, Marks, Moves, Operative,
-    Plant, Price, Punish, Remerge, Silence, Takeover,
+    Coup, Coups, Divided, Enlist, Feud, Feuds, Figure, Heat, Kinds, Mark, Marked, Marks, Moves,
+    Operative, Plant, Plot, Price, Punish, Remerge, Silence, Takeover,
 };
 pub use regime::{
     CollectorStance, CollectorState, Conduct, CustodyRecord, Discipline, Disregard, Employer,
@@ -861,6 +861,9 @@ struct Canonical {
     /// that is on record.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     breakaway_denials: BTreeMap<fde_types::OrganizationId, Tick>,
+    /// The coups tried, by the organization they were tried in.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    coups: regime::allegiance::Coups,
     /// Who was expelled for another allegiance and awaits trial.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     expelled: prison::Expulsions,
@@ -1028,6 +1031,7 @@ impl Runtime {
                 feuds: regime::allegiance::Feuds::new(),
                 breakaways: regime::allegiance::Breakaways::new(),
                 breakaway_denials: BTreeMap::new(),
+                coups: regime::allegiance::Coups::new(),
                 expelled: prison::Expulsions::new(),
                 paroles: prison::Paroles::new(),
                 razed: BTreeSet::new(),
@@ -1092,6 +1096,11 @@ impl Runtime {
     /// it was first recorded.
     pub fn breakaway_denials(&self) -> &BTreeMap<fde_types::OrganizationId, Tick> {
         &self.canonical.breakaway_denials
+    }
+
+    /// The coups tried, by the organization they were tried in.
+    pub fn coups(&self) -> &regime::allegiance::Coups {
+        &self.canonical.coups
     }
 
     /// Who was expelled for another allegiance and awaits trial.
@@ -3766,6 +3775,9 @@ fn hash(
     }
     if !canonical.breakaway_denials.is_empty() {
         field!("breakaway_denials", &canonical.breakaway_denials);
+    }
+    if !canonical.coups.is_empty() {
+        field!("coups", &canonical.coups);
     }
     if !canonical.captives.is_empty() {
         field!("captives", &canonical.captives);

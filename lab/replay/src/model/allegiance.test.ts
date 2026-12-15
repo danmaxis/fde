@@ -81,6 +81,13 @@ describe('breakaways and takeovers in words', () => {
       { act: 'merged_back', tick: 28, origin: 1, organization: 4, people: [7, 8, 9], by: 1 },
       { act: 'recruited', tick: 4, person: 8, by: 7, organization: 2, main: 1 },
       { act: 'approach_refused', tick: 4, person: 8, by: 7, organization: 2, main: 1 },
+      { act: 'coup_attempted', tick: 4, organization: 1, for: 2, leader: 7, people: [7, 8], of: 6, support: 30 },
+      { act: 'coup_succeeded', tick: 4, organization: 1, for: 2, deposed: [1], seated: [7] },
+      { act: 'coup_succeeded', tick: 4, organization: 1, for: 2, deposed: [], seated: [] },
+      { act: 'coup_failed', tick: 4, organization: 1, for: 2, people: [7, 8] },
+      { act: 'coup_tried', tick: 4, person: 7, as: 'plotter', organization: 1, for: 2, court: 3 },
+      { act: 'coup_tried', tick: 4, person: 1, as: 'deposed', organization: 1, for: 2, court: 3 },
+      { act: 'coup_trial_bent', tick: 4, person: 7, organization: 1, for: 2, court: 3 },
     ])).toEqual([
       'Person 7, Person 8 and Person 9 broke away from Organization 1 and founded Organization 4, led by Person 7 (little loyalty left, no word from it for long, a wage owed)',
       'Person 7 and Person 8 broke away from Organization 1 and founded Organization 5, led by Person 7, following Person 9',
@@ -89,6 +96,13 @@ describe('breakaways and takeovers in words', () => {
       'Person 7, Person 8 and Person 9 of Organization 4 came back to Organization 1, convinced by Person 1',
       'Person 8 of Organization 1 was won over by Person 7 and is secretly of Organization 2',
       'Person 8 of Organization 1 refused Person 7, and knows now that they are of Organization 2',
+      'Person 7 and Person 8, 2 of the 6 of Organization 1, tried to take it for Organization 2, led by Person 7',
+      'The coup in Organization 1 won for Organization 2: Person 1 deposed, Person 7 seated',
+      'The coup in Organization 1 won for Organization 2',
+      'The coup in Organization 1 failed: Person 7 and Person 8 were put out of it',
+      'Person 7 is to be tried by Organization 3 for the coup in Organization 1',
+      'Person 1, deposed by the coup in Organization 1, is to be tried by Organization 3',
+      'Person 7 is not tried for the coup in Organization 1: Organization 3 is with Organization 2',
     ])
   })
 })

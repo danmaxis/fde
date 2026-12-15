@@ -1975,10 +1975,12 @@ impl World {
                 .find(|r| r.phase_history_index == phase);
             let case_event = self.case_office_event_at(phase);
             let appointment = self.appointment_at_phase(phase);
+            let deposition = self.deposition_at_phase(phase);
             if status.is_none()
                 && departure.is_none()
                 && case_event.is_none()
                 && appointment.is_none()
+                && deposition.is_none()
             {
                 continue;
             }
@@ -1995,6 +1997,7 @@ impl World {
                 .or_else(|| status.map(|s| s.at))
                 .or_else(|| case_event.map(|e| e.at))
                 .or_else(|| appointment.map(|r| r.input.observed_at))
+                .or_else(|| deposition.map(|r| r.input.observed_at))
                 .expect("office event");
             let revision = departure
                 .map(|r| r.rules_revision)
@@ -2030,6 +2033,23 @@ impl World {
                     .ok_or(WorldError::InvalidReceipt)?;
                 organization
                     .assign(id, chosen, at, false)
+                    .map_err(|_| WorldError::InvalidReceipt)?;
+            }
+            if let Some(receipt) = deposition
+                && receipt.input.organization == owner
+                && receipt.input.office == id
+            {
+                let successor = match receipt.input.successor {
+                    Some(person) => Some(
+                        eligibility
+                            .iter()
+                            .find(|row| row.person == person)
+                            .ok_or(WorldError::InvalidReceipt)?,
+                    ),
+                    None => None,
+                };
+                organization
+                    .depose(id, receipt.input.subject, at, successor)
                     .map_err(|_| WorldError::InvalidReceipt)?;
             }
             if let Some(status) = status {

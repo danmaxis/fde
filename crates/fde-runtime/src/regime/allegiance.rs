@@ -93,7 +93,53 @@ pub struct Takeover {
     pub recruit: Option<Enlist>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture: Option<Capture>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coup: Option<Coup>,
 }
+
+/// A coup. In an organization with no seat free (or where no capture is
+/// declared), those of its free members who are another organization's and
+/// more loyal to it, `at_least` of them with one within `who` to lead, try
+/// once to take it where that other does not control it already. They win
+/// where they are `support` percent or more of its free members: every
+/// holder who is not theirs is deposed and one of them seated, and what
+/// they are is no secret any more. Otherwise they are put out of it.
+///
+/// Whoever holds the court judges. The court is the first recovery table's;
+/// it is theirs where it is the organization they are of, the one they
+/// took, or one that organization controls. After a failed coup the
+/// plotters are tried for `tried` ticks unless the court is theirs. After
+/// one that won, a court that is theirs tries the deposed for
+/// `tries_deposed` ticks where declared; a court that is not theirs tries
+/// the plotters for `tried` ticks unless `amnesty`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Coup {
+    pub who: LeaderGate,
+    pub at_least: u32,
+    pub support: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tried: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tries_deposed: Option<u64>,
+    #[serde(default)]
+    pub amnesty: bool,
+}
+
+/// A coup tried in an organization: for which other, when, led by whom,
+/// and whether it won.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Plot {
+    pub organization: OrganizationId,
+    pub tick: Tick,
+    pub leader: PersonId,
+    pub people: Vec<PersonId>,
+    pub won: bool,
+}
+
+/// By the organization it was tried in.
+pub type Coups = BTreeMap<OrganizationId, Plot>;
 
 /// Quiet capture of offices. Each period, in an organization with a seat
 /// nobody holds, one of its members is put into it: free, within `who`,
@@ -617,6 +663,16 @@ impl Allegiance {
                         && rule.below <= 100
                         && rule.loyalty <= 100
                 }) && rule.capture.is_none_or(|rule| rule.who.is_valid())
+                    && rule.coup.is_none_or(|rule| {
+                        let term = |term: Option<u64>| {
+                            term.is_none_or(|term| (1..=MAX_REGIME_DUE_TICKS).contains(&term))
+                        };
+                        rule.who.is_valid()
+                            && rule.at_least >= 2
+                            && (1..=100).contains(&rule.support)
+                            && term(rule.tried)
+                            && term(rule.tries_deposed)
+                    })
             })
             && self.breakaway.is_none_or(|rule| {
                 rule.at_least >= 2
@@ -1165,8 +1221,246 @@ fn takeover_turn(
     if let Some(enlist) = rule.recruit {
         recruit_turn(c, tick, enlist, acts)?;
     }
+    let mut captured = vec![];
     if let Some(capture) = rule.capture {
-        capture_turn(c, tick, (capture, moves.unwrap_or_default()), acts)?;
+        captured = capture_turn(c, tick, (capture, moves.unwrap_or_default()), acts)?;
+    }
+    if let Some(coup) = rule.coup {
+        coup_turn(c, tick, (coup, rule.capture.is_some(), &captured), acts)?;
+    }
+    Ok(())
+}
+
+/// Where taking seats quietly is over, those inside take them by force.
+fn coup_turn(
+    c: &mut Canonical,
+    tick: Tick,
+    (rule, capturing, captured): (Coup, bool, &[OrganizationId]),
+    acts: &mut Vec<Value>,
+) -> Result<(), RuntimeError> {
+    let organizations: Vec<OrganizationId> = c
+        .world
+        .institutions()
+        .organizations
+        .values()
+        .filter(|organization| !organization.dissolved)
+        .map(|organization| organization.id)
+        .collect();
+    let court = c
+        .config
+        .regime
+        .as_ref()
+        .and_then(|regime| regime.recovery.first())
+        .map(|profile| (profile.issuer, profile.jurisdiction.clone()));
+    for main in organizations {
+        if c.coups.contains_key(&main) {
+            continue;
+        }
+        let organization = &c.world.institutions().organizations[&main];
+        let vacant = organization.offices.iter().any(|office| {
+            office
+                .titular
+                .iter()
+                .filter(|row| row.end.is_none())
+                .count()
+                < office.cardinality as usize
+        });
+        if capturing && (vacant || captured.contains(&main)) {
+            continue;
+        }
+        // Its free members, and those of them who are another's first.
+        let free: Vec<PersonId> = members(&c.world, main, PersonId(0))
+            .into_iter()
+            .filter(|subject| {
+                c.world.people().get(subject).is_some_and(|person| {
+                    person.life == LifeState::Alive
+                        && !matches!(person.legal_status, LegalStatus::Detained { .. })
+                        && person.relations.membership == Some(main)
+                })
+            })
+            .collect();
+        let mut sides = BTreeMap::<OrganizationId, Vec<(u8, PersonId)>>::new();
+        for subject in &free {
+            let person = &c.world.people()[subject];
+            if let Some((loyalty, other)) = person
+                .relations
+                .affiliations
+                .iter()
+                .filter(|row| row.ended.is_none())
+                .map(|row| (row.loyalty, std::cmp::Reverse(row.organization)))
+                .max()
+                && loyalty > person.relations.loyalty
+            {
+                sides.entry(other.0).or_default().push((loyalty, *subject));
+            }
+        }
+        // The other with most inside, the lower id first.
+        let Some((other, mut plotters)) = sides
+            .into_iter()
+            .filter(|(other, people)| {
+                people.len() >= rule.at_least as usize
+                    && c.world.controller_of(main) != Some(*other)
+            })
+            .max_by_key(|(other, people)| (people.len(), std::cmp::Reverse(*other)))
+        else {
+            continue;
+        };
+        // The most loyal to it first, then the lower id; whoever may lead
+        // goes before them.
+        plotters.sort_by_key(|(loyalty, person)| (std::cmp::Reverse(*loyalty), *person));
+        let Some(leader) = plotters
+            .iter()
+            .map(|(_, person)| *person)
+            .find(|person| rule.who.holds(rule.who.value(&c.world.people()[person])))
+        else {
+            continue;
+        };
+        let mut people: Vec<PersonId> = plotters.iter().map(|(_, person)| *person).collect();
+        let mut order = vec![leader];
+        order.extend(people.iter().copied().filter(|person| *person != leader));
+        people.sort();
+        let won = people.len() * 100 >= usize::from(rule.support) * free.len();
+        acts.push(json!({
+            "act": "coup_attempted", "tick": tick, "organization": main, "for": other,
+            "leader": leader, "people": people, "of": free.len(),
+            "support": rule.support,
+        }));
+        // A coup is open.
+        for person in &people {
+            soft(c.world.disclose_affiliation(*person, other))?;
+        }
+        c.coups.insert(
+            main,
+            Plot {
+                organization: other,
+                tick,
+                leader,
+                people: people.clone(),
+                won,
+            },
+        );
+        let theirs = |world: &World, court: OrganizationId| {
+            court == other || (won && court == main) || world.controller_of(court) == Some(other)
+        };
+        let mut charged: Vec<(PersonId, &str, u64)> = vec![];
+        if won {
+            let seats: Vec<(fde_types::OfficeId, PersonId)> = c.world.institutions().organizations
+                [&main]
+                .offices
+                .iter()
+                .flat_map(|office| {
+                    office
+                        .titular
+                        .iter()
+                        .filter(|row| row.end.is_none() && !people.contains(&row.person))
+                        .map(|row| (office.id, row.person))
+                })
+                .collect();
+            let (mut deposed, mut seated) = (vec![], vec![]);
+            let mut next = 0;
+            for (office, holder) in seats {
+                let sitting: Vec<PersonId> = c.world.institutions().organizations[&main]
+                    .offices
+                    .iter()
+                    .filter(|row| row.id == office)
+                    .flat_map(|row| row.titular.iter().chain(row.acting.iter()))
+                    .filter(|row| row.end.is_none())
+                    .map(|row| row.person)
+                    .collect();
+                let successor = (0..order.len())
+                    .map(|step| order[(next + step) % order.len()])
+                    .find(|person| !sitting.contains(person));
+                let input = |successor| fde_core::world::DeposeInput {
+                    input_id: format!(
+                        "regime:allegiance:coup:{}:{}:{}:{}",
+                        holder.0,
+                        main.0,
+                        office.0,
+                        tick.get()
+                    ),
+                    subject: holder,
+                    organization: main,
+                    office,
+                    successor,
+                    observed_at: tick,
+                    source: SOURCE.into(),
+                    proof: REGIME_RULE.into(),
+                };
+                let put = match soft(c.world.record_deposition(input(successor)))? {
+                    Some(_) => successor,
+                    None if successor.is_some() => {
+                        if soft(c.world.record_deposition(input(None)))?.is_none() {
+                            continue;
+                        }
+                        None
+                    }
+                    None => continue,
+                };
+                deposed.push(holder);
+                if let Some(person) = put {
+                    seated.push(person);
+                    next = (order.iter().position(|one| *one == person).unwrap_or(0) + 1)
+                        % order.len();
+                }
+            }
+            acts.push(json!({
+                "act": "coup_succeeded", "tick": tick, "organization": main, "for": other,
+                "deposed": deposed, "seated": seated,
+            }));
+            if let Some((court, _)) = &court {
+                if theirs(&c.world, *court) {
+                    if let Some(term) = rule.tries_deposed {
+                        deposed.sort();
+                        deposed.dedup();
+                        charged.extend(deposed.into_iter().map(|person| (person, "deposed", term)));
+                    }
+                } else if let Some(term) = rule.tried.filter(|_| !rule.amnesty) {
+                    charged.extend(people.iter().map(|person| (*person, "plotter", term)));
+                }
+            }
+        } else {
+            let mut out = vec![];
+            for person in &people {
+                if leave(c, tick, *person, main, "coup")? {
+                    out.push(*person);
+                }
+            }
+            acts.push(json!({
+                "act": "coup_failed", "tick": tick, "organization": main, "for": other,
+                "people": out,
+            }));
+            if let (Some((court, _)), Some(term)) = (&court, rule.tried) {
+                if theirs(&c.world, *court) {
+                    for person in &people {
+                        acts.push(json!({
+                            "act": "coup_trial_bent", "tick": tick, "person": person,
+                            "organization": main, "for": other, "court": court,
+                        }));
+                    }
+                } else {
+                    charged.extend(people.iter().map(|person| (*person, "plotter", term)));
+                }
+            }
+        }
+        if let Some((court, jurisdiction)) = &court {
+            for (person, cause, term) in charged {
+                c.expelled.insert(
+                    person,
+                    Expulsion {
+                        from: main,
+                        tick,
+                        court: *court,
+                        jurisdiction: jurisdiction.clone(),
+                        term,
+                        cause: Some(cause.into()),
+                    },
+                );
+                acts.push(json!({
+                    "act": "coup_tried", "tick": tick, "person": person, "as": cause,
+                    "organization": main, "for": other, "court": court,
+                }));
+            }
+        }
     }
     Ok(())
 }
@@ -1177,7 +1471,8 @@ fn capture_turn(
     tick: Tick,
     (rule, moves): (Capture, Moves),
     acts: &mut Vec<Value>,
-) -> Result<(), RuntimeError> {
+) -> Result<Vec<OrganizationId>, RuntimeError> {
+    let mut captured = vec![];
     let organizations: Vec<OrganizationId> = c
         .world
         .institutions()
@@ -1279,6 +1574,7 @@ fn capture_turn(
         {
             continue;
         }
+        captured.push(main);
         acts.push(json!({
             "act": "office_captured", "tick": tick, "person": subject,
             "organization": main, "office": office, "for": other,
@@ -1303,7 +1599,7 @@ fn capture_turn(
             }));
         }
     }
-    Ok(())
+    Ok(captured)
 }
 
 /// Insiders win over those beside them.
@@ -2341,6 +2637,11 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
                 && rule.expels
                 && let Some(main) = main
                 && rule.forbids(&c.world, main, other)
+                // Those who took it by a coup are not put out by it.
+                && !c
+                    .coups
+                    .get(&main)
+                    .is_some_and(|plot| plot.won && plot.organization == other)
                 && leave(c, tick, subject, main, "expelled")?
             {
                 out = true;
@@ -2398,6 +2699,7 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
                             court,
                             jurisdiction,
                             term,
+                            cause: None,
                         },
                     );
                 }

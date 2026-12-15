@@ -103,6 +103,8 @@ struct WorldWire {
     #[serde(default, deserialize_with = "explicit")]
     appointment_journal: Option<super::appointment::AppointStore>,
     #[serde(default, deserialize_with = "explicit")]
+    deposition_journal: Option<super::deposition::DeposeStore>,
+    #[serde(default, deserialize_with = "explicit")]
     founding_journal: Option<super::founding::FoundStore>,
     #[serde(default, deserialize_with = "explicit")]
     household_store: Option<super::households::HouseholdStore>,
@@ -346,6 +348,7 @@ impl<'de> Deserialize<'de> for World {
             issuer_journal: wire.issuer_journal.unwrap_or_default(),
             join_journal: wire.join_journal.unwrap_or_default(),
             appointment_journal: wire.appointment_journal.unwrap_or_default(),
+            deposition_journal: wire.deposition_journal.unwrap_or_default(),
             founding_journal: wire.founding_journal.unwrap_or_default(),
             household_store: wire.household_store.unwrap_or_default(),
             robbery_journal: wire.robbery_journal.unwrap_or_default(),

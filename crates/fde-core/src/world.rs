@@ -28,6 +28,7 @@ mod checkpoint;
 mod conflicts;
 mod contracts;
 mod departure;
+mod deposition;
 mod destination;
 mod finance;
 mod founding;
@@ -76,6 +77,7 @@ pub use conflicts::{ConflictCommitment, ConflictReceipt, ResolveStrategicConflic
 use contracts::ContractStore;
 pub use contracts::{ContractBootstrap, ContractCommand, ContractInput, ContractReceipt};
 pub use departure::{DepartureInput, DepartureOfficeOutcome, DepartureReceipt, DepartureService};
+pub use deposition::{DeposeInput, DeposeReceipt};
 pub use destination::{DestinationDecision, DestinationReason, DestinationReceipt};
 use finance::FinanceStore;
 pub use finance::{
@@ -250,6 +252,8 @@ pub struct World {
     join_journal: joining::JoinStore,
     #[serde(default, skip_serializing_if = "appointment::AppointStore::is_empty")]
     appointment_journal: appointment::AppointStore,
+    #[serde(default, skip_serializing_if = "deposition::DeposeStore::is_empty")]
+    deposition_journal: deposition::DeposeStore,
     #[serde(default, skip_serializing_if = "founding::FoundStore::is_empty")]
     founding_journal: founding::FoundStore,
     #[serde(default, skip_serializing_if = "households::HouseholdStore::is_empty")]
@@ -360,6 +364,7 @@ impl World {
             issuer_journal: issuer::IssuerStore::default(),
             join_journal: joining::JoinStore::default(),
             appointment_journal: appointment::AppointStore::default(),
+            deposition_journal: deposition::DeposeStore::default(),
             founding_journal: founding::FoundStore::default(),
             household_store: households::HouseholdStore::default(),
             robbery_journal: robbery::RobberyStore::default(),
@@ -414,6 +419,7 @@ impl World {
         self.validate_departures()?;
         self.validate_joinings()?;
         self.validate_appointments()?;
+        self.validate_depositions()?;
         self.validate_foundings()?;
         self.validate_households()?;
         self.validate_robberies()?;

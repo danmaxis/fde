@@ -164,6 +164,8 @@ pub enum AssignmentEndReason {
     RestoredByAppeal,
     TemporaryServiceEnded,
     DisplacedForAppealRestoration,
+    /// Put out by force; the host records who did it and why.
+    Deposed,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Membership {
@@ -535,6 +537,79 @@ impl Organization {
             end_reason: None,
         });
         o.titular.sort_by_key(|a| (a.person, a.start));
+        Ok(())
+    }
+    /// End `deposed`'s active titular seat in office `id` by force and, where
+    /// one is named, seat `successor` in it. Cover serving for the seat ends
+    /// with it. Membership is untouched. Nothing is changed on refusal.
+    pub fn depose(
+        &mut self,
+        id: OfficeId,
+        deposed: PersonId,
+        t: Tick,
+        successor: Option<&Eligibility>,
+    ) -> Result<(), String> {
+        if self.dissolved {
+            return Err("organization dissolved".into());
+        }
+        let org = self.id;
+        let members = &self.members;
+        let o = self
+            .offices
+            .iter_mut()
+            .find(|o| o.id == id)
+            .ok_or("unknown office")?;
+        if !o
+            .titular
+            .iter()
+            .any(|a| a.person == deposed && a.end.is_none() && a.start <= t)
+        {
+            return Err("person is not an active office holder".into());
+        }
+        if let Some(next) = successor
+            && (next.person == deposed
+                || !next.can_hold(org, &o.required_skills)
+                || !members
+                    .iter()
+                    .any(|m| m.person == next.person && m.left.is_none() && m.joined <= t)
+                || o.titular
+                    .iter()
+                    .chain(&o.acting)
+                    .any(|a| a.person == next.person && a.end.is_none()))
+        {
+            return Err("ineligible successor".into());
+        }
+        let covered = o
+            .titular
+            .iter()
+            .any(|a| a.person == deposed && a.end.is_none() && a.suspended);
+        if covered {
+            for a in &mut o.acting {
+                if a.end.is_none() {
+                    a.end = Some(t);
+                    a.end_reason = Some(AssignmentEndReason::TemporaryServiceEnded);
+                    o.history.push(a.clone());
+                }
+            }
+        }
+        for a in &mut o.titular {
+            if a.person == deposed && a.end.is_none() {
+                a.end = Some(t);
+                a.end_reason = Some(AssignmentEndReason::Deposed);
+                o.history.push(a.clone());
+            }
+        }
+        if let Some(next) = successor {
+            o.titular.push(Assignment {
+                person: next.person,
+                start: t,
+                end: None,
+                temporary: false,
+                suspended: false,
+                end_reason: None,
+            });
+            o.titular.sort_by_key(|a| (a.person, a.start));
+        }
         Ok(())
     }
     pub fn set_board_weight(&mut self, person: PersonId, weight: u64) -> Result<(), String> {

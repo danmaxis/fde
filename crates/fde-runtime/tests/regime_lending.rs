@@ -12872,7 +12872,7 @@ fn an_insider_recruits_those_beside_them() {
         let table = Allegiance {
             takeover: Some(Takeover {
                 recruit: enlist,
-                capture: None,
+                ..Takeover::default()
             }),
             ..Allegiance::default()
         };
@@ -12989,7 +12989,7 @@ fn an_insider_recruits_those_beside_them() {
                 loyalty: 101,
                 ..enlist
             }),
-            capture: None,
+            ..Takeover::default()
         }),
         ..Allegiance::default()
     };
@@ -13050,8 +13050,8 @@ fn an_insider_is_put_into_a_vacant_office() {
         let table = Allegiance {
             moves,
             takeover: Some(Takeover {
-                recruit: None,
                 capture,
+                ..Takeover::default()
             }),
             ..Allegiance::default()
         };
@@ -13185,6 +13185,7 @@ fn an_insider_is_put_into_a_vacant_office() {
     // Bounded.
     let wrong = Allegiance {
         takeover: Some(Takeover {
+            coup: None,
             recruit: None,
             capture: Some(Capture {
                 who: LeaderGate {
@@ -13204,4 +13205,335 @@ fn an_insider_is_put_into_a_vacant_office() {
         ..Allegiance::default()
     };
     assert!(run_table(&f, vec![], vec![], (vec![], Some(wrong)), 0).is_err());
+}
+
+/// A coup: those inside who are another organization's, enough of them and
+/// with somebody to lead, put the holders out and take the seats where they
+/// are a declared share of the organization; otherwise they are put out of
+/// it. Whoever holds the court judges what follows.
+#[test]
+fn a_coup_takes_the_offices_or_fails_and_the_court_judges() {
+    use fde_core::world::AffiliateInput;
+    use fde_runtime::{Capture, Coup, Takeover};
+    use inside::*;
+    use yard::*;
+    let (firm, ring) = (OrganizationId(1), OrganizationId(2));
+    let base = fixture_of(12);
+    let court = court_of(&base);
+    assert!(court != firm && court != ring);
+    let free: Vec<u64> = base
+        .scenario
+        .world
+        .people()
+        .values()
+        .filter(|person| person.relations.membership.is_none())
+        .map(|person| person.id.0)
+        .collect();
+    // The firm has six: Persons 1 and 2, and four more.
+    let f = joining(&base, &free[..4], firm.0);
+    let nobody = LeaderGate {
+        leader_trait: LeaderTrait::Discipline,
+        at_least: Some(100),
+        at_most: None,
+    };
+    let said = |runtime: &Runtime, act: &str| -> Vec<serde_json::Value> {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_allegiance")
+            .flat_map(|event| event.inputs["acts"].as_array().cloned().unwrap_or_default())
+            .filter(|entry| entry["act"] == act)
+            .collect()
+    };
+    // Two of them are `other`'s in secret and feel little for the firm.
+    let with = |f: &Fixture, other: OrganizationId| {
+        let mut fixture = Fixture {
+            scenario: f.scenario.clone(),
+            market: f.market,
+            court: f.court,
+        };
+        let world = &mut fixture.scenario.world;
+        for agent in &free[..2] {
+            world
+                .affiliate(AffiliateInput {
+                    subject: PersonId(*agent),
+                    organization: other,
+                    secret: true,
+                    loyalty: 90,
+                })
+                .unwrap();
+            world.shift_loyalty(PersonId(*agent), None, -60).unwrap();
+        }
+        fixture
+    };
+    let run_with = |f: &Fixture, table: Allegiance| {
+        // The court's table is in use by a lender, so the court sits.
+        let profile = prosecuting(f, 8);
+        let mut bank = lender(f, 1_000_000, 0);
+        bank.recovery = Some(profile.id.clone());
+        let runtime = run_table(f, vec![bank], vec![profile], (vec![], Some(table)), 12).unwrap();
+        let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+        assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+        assert_eq!(loaded.coups(), runtime.coups());
+        runtime
+    };
+    let run = |f: &Fixture, coup: Option<Coup>| {
+        run_with(
+            f,
+            Allegiance {
+                takeover: Some(Takeover {
+                    coup,
+                    ..Takeover::default()
+                }),
+                ..Allegiance::default()
+            },
+        )
+    };
+    let holders = |runtime: &Runtime, office: u64| -> Vec<u64> {
+        runtime.world().institutions().organizations[&firm]
+            .offices
+            .iter()
+            .find(|row| row.id.0 == office)
+            .unwrap()
+            .titular
+            .iter()
+            .filter(|row| row.end.is_none())
+            .map(|row| row.person.0)
+            .collect()
+    };
+    let tried = |runtime: &Runtime| -> Vec<u64> {
+        let mut people: Vec<u64> = runtime
+            .world()
+            .justice()
+            .cases
+            .values()
+            .filter(|case| case.id.starts_with("treason:"))
+            .map(|case| case.subject.0)
+            .collect();
+        people.sort();
+        people
+    };
+    // Two of six are a third; a third is asked.
+    let rule = Coup {
+        who: EVERYBODY,
+        at_least: 2,
+        support: 30,
+        tried: Some(6),
+        tries_deposed: Some(6),
+        amnesty: true,
+    };
+    let plot = with(&f, ring);
+    let runtime = run(&plot, Some(rule));
+    let rows = said(&runtime, "coup_attempted");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        (
+            &rows[0]["tick"],
+            &rows[0]["organization"],
+            &rows[0]["for"],
+            &rows[0]["leader"],
+            &rows[0]["people"],
+            &rows[0]["of"]
+        ),
+        (
+            &json!(4),
+            &json!(firm.0),
+            &json!(ring.0),
+            &json!(free[0]),
+            &json!(free[..2]),
+            &json!(6)
+        )
+    );
+    let won = said(&runtime, "coup_succeeded");
+    assert_eq!(won.len(), 1, "{won:?}");
+    assert_eq!(
+        (&won[0]["tick"], &won[0]["deposed"], &won[0]["seated"]),
+        (&json!(4), &json!([1]), &json!([free[0]]))
+    );
+    assert!(said(&runtime, "coup_failed").is_empty());
+    assert_eq!(holders(&runtime, 1), vec![free[0]]);
+    assert_eq!(runtime.world().controller_of(firm), Some(ring));
+    let receipts = runtime.world().deposition_receipts();
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(
+        (receipts[0].input.subject, receipts[0].input.successor),
+        (PersonId(1), Some(PersonId(free[0])))
+    );
+    // A coup is open: what they are is no secret any more. The deposed
+    // stays of the firm.
+    for agent in &free[..2] {
+        assert!(
+            !runtime
+                .world()
+                .affiliation(PersonId(*agent), ring)
+                .unwrap()
+                .secret
+        );
+    }
+    assert!(members_of(&runtime, firm).contains(&1));
+    // It is on record, and nobody is tried: the court is not theirs to
+    // try the deposed with, and they amnesty themselves.
+    let record = &runtime.coups()[&firm];
+    assert_eq!(
+        (record.tick, record.organization, record.leader, record.won),
+        (Tick::new(4), ring, PersonId(free[0]), true)
+    );
+    assert_eq!(tried(&runtime), Vec::<u64>::new());
+    // With no amnesty the court, which is not theirs, tries them.
+    let runtime = run(
+        &plot,
+        Some(Coup {
+            amnesty: false,
+            ..rule
+        }),
+    );
+    assert_eq!(said(&runtime, "coup_succeeded").len(), 1);
+    assert_eq!(tried(&runtime), free[..2]);
+    assert_eq!(
+        said(&runtime, "coup_tried")
+            .iter()
+            .map(|row| (row["person"].as_u64().unwrap(), row["as"].clone()))
+            .collect::<Vec<_>>(),
+        vec![(free[0], json!("plotter")), (free[1], json!("plotter"))]
+    );
+    // Where they are the court's own, they hold the court: the deposed is
+    // tried as declared and they are not, amnesty or none.
+    let theirs = with(&f, court);
+    for amnesty in [true, false] {
+        let runtime = run(&theirs, Some(Coup { amnesty, ..rule }));
+        assert_eq!(said(&runtime, "coup_succeeded").len(), 1);
+        assert_eq!(tried(&runtime), vec![1]);
+        let rows = said(&runtime, "coup_tried");
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(
+            (&rows[0]["person"], &rows[0]["as"]),
+            (&json!(1), &json!("deposed"))
+        );
+    }
+    let runtime = run(
+        &theirs,
+        Some(Coup {
+            tries_deposed: None,
+            ..rule
+        }),
+    );
+    assert_eq!(tried(&runtime), Vec::<u64>::new());
+    // Too few of the organization: it fails. They are put out of it and
+    // tried by the court they did not take.
+    let failing = Coup {
+        support: 50,
+        ..rule
+    };
+    let runtime = run(&plot, Some(failing));
+    assert_eq!(said(&runtime, "coup_attempted").len(), 1);
+    assert!(said(&runtime, "coup_succeeded").is_empty());
+    let lost = said(&runtime, "coup_failed");
+    assert_eq!(lost.len(), 1, "{lost:?}");
+    assert_eq!(
+        (&lost[0]["tick"], &lost[0]["people"]),
+        (&json!(4), &json!(free[..2]))
+    );
+    assert_eq!(holders(&runtime, 1), vec![1]);
+    assert_eq!(members_of(&runtime, firm), vec![1, 2, free[2], free[3]]);
+    assert!(runtime.world().deposition_receipts().is_empty());
+    assert_eq!(tried(&runtime), free[..2]);
+    assert!(!runtime.coups()[&firm].won);
+    // Unless its judges are theirs: they are put out and not tried, and
+    // that is said.
+    let runtime = run(&theirs, Some(failing));
+    assert_eq!(said(&runtime, "coup_failed").len(), 1);
+    assert_eq!(tried(&runtime), Vec::<u64>::new());
+    assert_eq!(said(&runtime, "coup_trial_bent").len(), 2);
+    // With nothing declared for the plotters of a failed coup, none is tried.
+    let runtime = run(
+        &plot,
+        Some(Coup {
+            tried: None,
+            ..failing
+        }),
+    );
+    assert_eq!(tried(&runtime), Vec::<u64>::new());
+    // Not declared, too few plotters, or nobody to lead: no coup.
+    for coup in [
+        None,
+        Some(Coup {
+            at_least: 3,
+            ..rule
+        }),
+        Some(Coup {
+            who: nobody,
+            ..rule
+        }),
+    ] {
+        let runtime = run(&plot, coup);
+        assert!(said(&runtime, "coup_attempted").is_empty());
+        assert!(runtime.coups().is_empty());
+    }
+    // An organization that puts out those of the ring does not put out
+    // the ones who took it.
+    let strict = Allegiance {
+        forbidden: vec![(firm.min(ring), firm.max(ring))],
+        expels: true,
+        takeover: Some(Takeover {
+            coup: Some(rule),
+            ..Takeover::default()
+        }),
+        ..Allegiance::default()
+    };
+    let runtime = run_with(&plot, strict);
+    assert_eq!(said(&runtime, "coup_succeeded").len(), 1);
+    assert!(said(&runtime, "expelled").is_empty());
+    assert!(members_of(&runtime, firm).contains(&free[0]));
+    // A coup is for where capture fails: while a seat is free and capture
+    // is declared, the seat is taken first.
+    let vacant = edited(&plot, |raw| {
+        raw["institutions"]["organizations"]["1"]["offices"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "acting": [], "cardinality": 1, "history": [], "id": 9,
+                "name": "Quartermaster", "required_skills": [], "titular": [],
+            }));
+    });
+    let both = Allegiance {
+        takeover: Some(Takeover {
+            recruit: None,
+            capture: Some(Capture { who: EVERYBODY }),
+            coup: Some(rule),
+        }),
+        ..Allegiance::default()
+    };
+    let runtime = run_with(&vacant, both);
+    assert_eq!(said(&runtime, "office_captured")[0]["tick"], json!(4));
+    assert_eq!(said(&runtime, "coup_attempted")[0]["tick"], json!(8));
+    assert_eq!(runtime.world().controller_of(firm), Some(ring));
+    // Bounded.
+    for wrong in [
+        Coup {
+            at_least: 1,
+            ..rule
+        },
+        Coup { support: 0, ..rule },
+        Coup {
+            support: 101,
+            ..rule
+        },
+        Coup {
+            tried: Some(0),
+            ..rule
+        },
+        Coup {
+            tries_deposed: Some(0),
+            ..rule
+        },
+    ] {
+        let table = Allegiance {
+            takeover: Some(Takeover {
+                coup: Some(wrong),
+                ..Takeover::default()
+            }),
+            ..Allegiance::default()
+        };
+        assert!(run_table(&f, vec![], vec![], (vec![], Some(table)), 0).is_err());
+    }
 }
