@@ -69,7 +69,7 @@ const LAB: Recording = Recording {
 /// three, for 240 ticks: the run that shows each rule of its jail.
 const SERVITUDE: Recording = Recording {
     kind: LaboratoryKind::DailyLifeLendingServitude,
-    seed: 42,
+    seed: 246,
     population: 16,
     household_size: 3,
     scenario: "laboratory-daily-life-lending-servitude",

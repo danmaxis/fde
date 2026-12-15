@@ -883,7 +883,8 @@ fn a_saved_founding_is_held_to_what_a_founding_must_be() {
     fn input(raw: &mut serde_json::Value) -> &mut serde_json::Value {
         &mut raw["founding_journal"]["receipts"][0]["input"]
     }
-    let edits: Vec<(&str, Box<dyn Fn(&mut serde_json::Value)>)> = vec![
+    type Edit = Box<dyn Fn(&mut serde_json::Value)>;
+    let edits: Vec<(&str, Edit)> = vec![
         (
             "no founders",
             Box::new(|raw| input(raw)["founders"] = serde_json::json!([])),

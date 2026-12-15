@@ -4834,3 +4834,48 @@ chat is the user's.
   the new acts of the jail. Model test seen failing; the panel's test was
   written together with the panel. **Gap:** the person is picked from a
   list in the panel, not by selecting them on the map.
+
+### A13, answer 5: the servitude world shows every rule, on more than one seed (2026-12-14)
+
+- **Asked:** "Declare and tune to show (Recommended)", with "Tunnel in the
+  recorded run" and "More than one seed".
+- **Tests.** `one_run_of_the_servitude_kind_shows_each_rule_{first,second,
+  third}_seed` run seeds 246, 397 and 658 for 240 ticks and require all 26
+  groups of `SERVITUDE_RULES`. The three were added with a placeholder seed
+  and are first run as tests with these seeds, where they pass; what was
+  seen failing is the probe's `MISSING` list for every seed before. The
+  recorded file's test requires the same 26 groups through the server, the
+  tunnel included, and the viewer's test requires allegiance acts in the
+  file: both seen failing against the old file, passing with the new.
+- **Numbers changed to get there (decisions of mine, none asked):** a
+  servant flees with discipline at most 0 (was -20) and is held 24 ticks
+  for it (16); a tool goes to opportunism from -60 (-20) and a search finds
+  35 in a hundred (50); unrest 5 per person too many, as it was, and 3 calmer a period
+  (2; an attempt at 3 and 4 in between was dropped); every class works
+  and is heard for parole (work: low and normal; parole: low); joining an
+  existing gang needs four members held together (three); a second
+  membership from opportunism -20 (0); a recruiter approaches whoever is at
+  most 70 loyal (50) and it is taken up from opportunism 0 (20); suspicion
+  30 a thing shown (20), a closer look from 80 down (60), found out 60 in a
+  hundred (25), told after 4 ticks (8); hostility cools every 8 ticks (16).
+  Earlier in the day: half the residents keep a blade at the court and the
+  court account opens with 4 spare parts. The assumptions the scenario
+  prints and its comments say these numbers.
+- **How rare a full run is.** 4 seeds of 768 in the runtime, 5 of 128
+  through the server. A run that shows everything is picked, not typical.
+  Rarest: what needs two gangs held together (a second membership in about
+  a third of runs, an answer by kind in about a sixth) and work inside
+  (a third), which needs the debt still owed when the person is held; in
+  the seed looked at it had been settled already, which is the rule as
+  written.
+- **Not shown in any run:** the price as a debt. Gangs have no account, so
+  only other organizations ask it, and none was betrayed in these runs. The
+  group it belongs to is shown by the other punishments. Its only evidence
+  is the test `an_organization_without_terms_answers_by_its_kind_and_its_leader`.
+- **Recorded files.** `replay-servitude.json` regenerated with seed 246
+  (6.1 MB of 8 MiB). `replay-lab.json` regenerated: the only difference is
+  the empty `feuds` in each frame's `regime_state`.
+- **No crash** in 768 runtime seeds and 128 server seeds with the final
+  numbers. The sweeps are run by hand; nothing in the verification does it.
+- **An independent review of the A13 code by a subagent did not happen:**
+  it stopped on a usage limit before reporting anything.

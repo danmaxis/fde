@@ -1316,7 +1316,7 @@ fn one_run_of_the_servitude_kind_shows_each_rule_third_seed() {
     one_run_shows_each_rule(SERVITUDE_SEEDS[2]);
 }
 
-const SERVITUDE_SEEDS: [u64; 3] = [42, 42, 42];
+const SERVITUDE_SEEDS: [u64; 3] = [246, 397, 658];
 
 fn one_run_shows_each_rule(seed: u64) {
     // With households of three: somebody's kin are their visitors.

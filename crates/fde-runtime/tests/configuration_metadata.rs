@@ -496,7 +496,7 @@ fn the_regime_section_lists_the_conduct_a_table_declares_with_signed_bounds() {
     let flee = find("/recovery/0/flight/at_most");
     assert_eq!(
         (&flee["min"], &flee["max"], &flee["value"], &flee["type"]),
-        (&json!(-100), &json!(100), &json!(-20), &json!("integer"))
+        (&json!(-100), &json!(100), &json!(0), &json!("integer"))
     );
     assert_eq!(flee["group"], "recovery servitude");
     for pointer in [
@@ -571,8 +571,5 @@ fn the_regime_section_lists_the_conduct_a_table_declares_with_signed_bounds() {
         .iter()
         .find(|parameter| parameter["pointer"] == "/recovery/0/flight/at_most")
         .unwrap();
-    assert_eq!(
-        (&flee["value"], &flee["default"]),
-        (&json!(-60), &json!(-20))
-    );
+    assert_eq!((&flee["value"], &flee["default"]), (&json!(-60), &json!(0)));
 }

@@ -98,3 +98,34 @@ Notices shown for unknown values:
   and `death_marks` were added. `replay-lab.json` was regenerated for that:
   the same run, two more keys per frame, both empty.
 - `regime_allegiance` events are still not saved.
+
+## Addition (2026-12-14, A13): allegiance events, feuds, a new seed
+
+This replaces what the sections above say on these points.
+
+- **Four event kinds are kept now:** `regime_allegiance` is saved besides
+  `regime_recovery`, `regime_offences` and `contract_shipment_lost`. The
+  viewer lists its acts in words and shows "Who knows what" for a person
+  picked (`lab/replay/src/model/allegiance.ts`, `AllegiancePanel.vue`).
+- **`regime_state` has ten keys:** `feuds` was added, the hostility between
+  two organizations that acts of the regime raised and that has not cooled.
+  `replay-lab.json` was regenerated for that; compared with the file before,
+  the only difference is `feuds` (empty) in each of its four frames.
+- **`replay-servitude.json` is seed 246 now** (16 people, households of 3,
+  frames at ticks 0, 120 and 240), about 6.1 MB, under the same 8 MiB
+  budget. `shipped_servitude_replay_matches_the_server_export` asserts that
+  it shows every one of the 26 groups of rules of the servitude world, the
+  tunnel included: the jail, the weapon, the loot, second memberships,
+  recruiting and reporting, being found out, the answers by kind of
+  organization, punishments, the divided, the planted and hostility cooling.
+- **How the seed was chosen.** The ignored probes `tune_the_servitude_kind`
+  (runtime) and `tune_the_servitude_export` (through the server) print, for
+  each seed in `FDE_TUNE_SEEDS`, which groups a 240-tick run does not show.
+  With the numbers the world declares now, 4 of 768 seeds showed everything
+  in the runtime (246, 397, 658, 735; the runtime tests use the first three)
+  and 5 of 128 tried through the server (22, 118, 246, 397, 735). Most runs
+  do **not** show every rule: the rarest are those that need two gangs held
+  together at once, and work inside, which needs the debt still owed.
+- `lab/replay/src/model/replayServitude.test.ts` checks that the viewer has
+  words for every allegiance act in the file and that somebody at the last
+  frame is of a further organization.
