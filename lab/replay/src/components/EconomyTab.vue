@@ -78,7 +78,7 @@ const open = ref({ economy: false, work: false, recovery: false })
         <span class="group__hint">Debts, takings by force, injuries, bondage, robberies and the collector</span>
       </summary>
       <RecoveryPanel :world="world" :events="events" :quantity-scale="quantityScale" :regime-state="regimeState" />
-      <AllegiancePanel :world="world" :events="events" :quantity-scale="quantityScale" />
+      <AllegiancePanel :world="world" :events="events" :quantity-scale="quantityScale" :regime-state="regimeState" />
     </details>
   </div>
 </template>

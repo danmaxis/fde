@@ -299,3 +299,117 @@ export function readBeliefs(world: unknown, observer: number): BeliefsView {
   rows.sort((a, b) => a.person - b.person)
   return { recorded: true, observer: { person: observer, name: named(self), alive: knows }, rows, skipped }
 }
+
+/** What loyalty has done and the regime still keeps: one row per record. */
+export type StandingRow =
+  | { readonly kind: 'hold'; readonly organization: number; readonly by: number; readonly since: number; readonly merged: number | null; readonly denied: string | null }
+  | { readonly kind: 'coup'; readonly organization: number; readonly for: number; readonly tick: number; readonly leader: number; readonly people: readonly number[]; readonly won: boolean }
+  | { readonly kind: 'breakaway'; readonly organization: number; readonly origin: number; readonly tick: number; readonly leader: number; readonly causes: readonly string[]; readonly merged: number | null }
+  | { readonly kind: 'denial'; readonly organization: number; readonly tick: number }
+  | { readonly kind: 'bent'; readonly case: string; readonly by: number; readonly for: number; readonly term: number | null; readonly held: number | null; readonly destroyed: boolean }
+
+export const STANDING_KEYS = ['holds', 'coups', 'breakaways', 'breakaway_denials', 'bent'] as const
+export type StandingKey = typeof STANDING_KEYS[number]
+
+export interface StandingView {
+  readonly rows: readonly StandingRow[]
+  readonly skipped: number
+  /** The kinds this regime state does not give: not known, which is not none. */
+  readonly unknown: readonly StandingKey[]
+}
+
+function numbered(entries: Record<string, unknown>): [number, unknown][] {
+  return Object.entries(entries)
+    .map(([key, value]): [number | null, unknown] => [/^\d+$/.test(key) ? Number(key) : null, value])
+    .sort((a, b) => (a[0] ?? Infinity) - (b[0] ?? Infinity)) as [number, unknown][]
+}
+
+/**
+ * Reads the snapshot's `scenario.regime_state` for what loyalty has done: the
+ * organizations controlled from inside, coups, foundings and their denials,
+ * and the cases a controller bent. A key that is absent is unknown; a record
+ * that cannot be read is skipped and counted.
+ */
+export function readStanding(regimeState: unknown): StandingView {
+  const state = record(regimeState)
+  const rows: StandingRow[] = []
+  const unknown: StandingKey[] = []
+  let skipped = 0
+  const each = (key: StandingKey, read: (id: number | null, name: string, value: unknown) => StandingRow | null) => {
+    const entries = record(state?.[key])
+    if (entries === null) { unknown.push(key); return }
+    const ordered: [number | null, string, unknown][] = key === 'bent'
+      ? Object.keys(entries).sort().map((name) => [null, name, entries[name]])
+      : numbered(entries).map(([id, value]) => [id, String(id), value])
+    for (const [id, name, value] of ordered) {
+      const row = read(id, name, value)
+      if (row === null) skipped += 1
+      else rows.push(row)
+    }
+  }
+  each('holds', (organization, _name, value) => {
+    const held = record(value)
+    const by = count(held?.by)
+    const since = count(held?.since)
+    if (organization === null || by === null || since === null) return null
+    return { kind: 'hold', organization, by, since, merged: count(held?.merged), denied: typeof held?.denied === 'string' ? held.denied : null }
+  })
+  each('coups', (organization, _name, value) => {
+    const plot = record(value)
+    const side = count(plot?.organization)
+    const tick = count(plot?.tick)
+    const leader = count(plot?.leader)
+    if (organization === null || side === null || tick === null || leader === null || typeof plot?.won !== 'boolean') return null
+    return { kind: 'coup', organization, for: side, tick, leader, people: list(plot.people).map(count).filter((id): id is number => id !== null), won: plot.won }
+  })
+  each('breakaways', (organization, _name, value) => {
+    const broke = record(value)
+    const origin = count(broke?.origin)
+    const tick = count(broke?.tick)
+    const leader = count(broke?.leader)
+    if (organization === null || origin === null || tick === null || leader === null) return null
+    return { kind: 'breakaway', organization, origin, tick, leader, causes: list(broke?.causes).filter((cause): cause is string => typeof cause === 'string'), merged: count(broke?.merged) }
+  })
+  each('breakaway_denials', (organization, _name, value) => {
+    const tick = count(value)
+    return organization === null || tick === null ? null : { kind: 'denial', organization, tick }
+  })
+  each('bent', (_id, name, value) => {
+    const bent = record(value)
+    const by = count(bent?.by)
+    const side = count(bent?.for)
+    if (by === null || side === null) return null
+    return { kind: 'bent', case: name, by, for: side, term: count(bent?.term), held: count(bent?.held), destroyed: bent?.destroyed === true }
+  })
+  return { rows, skipped, unknown }
+}
+
+/** One standing record in words. */
+export function describeStanding(row: StandingRow, name: (id: number | null) => string): string {
+  switch (row.kind) {
+    case 'hold':
+      if (row.merged !== null) return `${name(row.organization)} was controlled from inside by ${name(row.by)} from tick ${row.since} and merged into it at tick ${row.merged}`
+      return `${name(row.organization)} is controlled from inside by ${name(row.by)} since tick ${row.since}${row.denied === null ? '' : `; merging it was refused (${row.denied})`}`
+    case 'coup': {
+      const others = row.people.filter((id) => id !== row.leader)
+      const company = others.length === 0 ? 'alone' : `with ${others.map((id) => `Person ${id}`).join(', ')}`
+      return `A coup for ${name(row.for)} ${row.won ? 'took' : 'failed in'} ${name(row.organization)} at tick ${row.tick}, led by Person ${row.leader} ${company}`
+    }
+    case 'breakaway': {
+      const founded = `${name(row.organization)} was founded out of ${name(row.origin)} at tick ${row.tick}, led by Person ${row.leader}`
+      const why = row.causes.length === 0 ? '' : ` (${row.causes.join(', ')})`
+      return `${founded}${why}${row.merged === null ? '' : `, and merged back at tick ${row.merged}`}`
+    }
+    case 'denial':
+      return `${name(row.organization)} denied a founding out of it at tick ${row.tick}`
+    case 'bent': {
+      const did = [
+        ...(row.destroyed ? ['destroyed the record'] : []),
+        ...(row.held !== null ? [`held the evidence back ${row.held} ticks`] : []),
+        ...(row.term !== null ? [`shortened the term to ${row.term} ticks`] : []),
+      ]
+      return `Case ${row.case}: Person ${row.by} ${did.length === 0 ? 'bent the case' : did.join(' and ')} for ${name(row.for)}`
+    }
+  }
+}
+

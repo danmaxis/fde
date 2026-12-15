@@ -1627,6 +1627,14 @@ async fn a_court_losing_its_records_applies_over_http() {
         "expelled",
         "death_marks",
         "feuds",
+        // And what loyalty has done: who founded out of whom, which
+        // foundings were denied, the coups plotted, the organizations
+        // held from inside and the cases a controller bent.
+        "breakaways",
+        "breakaway_denials",
+        "coups",
+        "holds",
+        "bent",
     ] {
         assert_eq!(state[kept], json!({}), "{kept}");
     }

@@ -10,7 +10,7 @@
  */
 import { computed, ref, watch } from 'vue'
 
-import { describeAllegianceAct, readAllegianceActs, readBeliefs, type BeliefView } from '../model/allegiance'
+import { describeAllegianceAct, describeStanding, readAllegianceActs, readBeliefs, readStanding, type BeliefView, type StandingKey } from '../model/allegiance'
 import { formatQuantity } from '../model/quantity'
 
 const props = withDefaults(defineProps<{
@@ -23,7 +23,9 @@ const props = withDefaults(defineProps<{
   eventsUnknown?: boolean
   /** The person whose knowledge is shown first. */
   observer?: number | null
-}>(), { events: () => [], eventsUnknown: false, observer: null })
+  /** The snapshot's `scenario.regime_state`; absent where the source does not give it. */
+  regimeState?: unknown
+}>(), { events: () => [], eventsUnknown: false, observer: null, regimeState: undefined })
 
 const picked = ref<number | null>(props.observer)
 watch(() => props.observer, (value) => { picked.value = value })
@@ -40,6 +42,15 @@ const name = (id: number | null) => {
 const amount = (scaled: number) => formatQuantity(scaled, props.quantityScale)
 
 const acts = computed(() => readAllegianceActs(props.events))
+const standing = computed(() => readStanding(props.regimeState))
+const MISSING: Record<StandingKey, string> = {
+  holds: 'organizations controlled from inside',
+  coups: 'coups',
+  breakaways: 'organizations founded out of another',
+  breakaway_denials: 'foundings denied',
+  bent: 'cases bent',
+}
+const missing = computed(() => standing.value.unknown.map((key) => MISSING[key]).join(', '))
 const people = computed(() => {
   const all = record(record(props.world)?.people)
   return all === null ? null : Object.keys(all).filter((key) => /^\d+$/.test(key)).map(Number).sort((a, b) => a - b)
@@ -65,6 +76,21 @@ const memberships = (row: BeliefView) => [
       <li v-for="(row, index) in acts.acts" :key="index">Tick {{ row.tick }} · {{ describeAllegianceAct(row, name, amount) }}</li>
     </ul>
     <p v-if="acts.skipped > 0" class="allegiance__note">{{ acts.skipped }} recorded rows could not be read.</p>
+
+    <h3>What stands</h3>
+    <p v-if="standing.unknown.length === 5" class="panel-lead">
+      This snapshot gives no regime state: what stands is not known here.
+    </p>
+    <template v-else>
+      <p v-if="standing.rows.length === 0 && standing.unknown.length === 0" class="panel-lead">
+        No organization is controlled from inside, founded out of another or plotted against, and no case was bent.
+      </p>
+      <ul v-else-if="standing.rows.length > 0">
+        <li v-for="(row, index) in standing.rows" :key="index">{{ describeStanding(row, name) }}</li>
+      </ul>
+      <p v-if="standing.unknown.length > 0" class="allegiance__note">Not known here: {{ missing }}.</p>
+      <p v-if="standing.skipped > 0" class="allegiance__note">{{ standing.skipped }} saved records could not be read.</p>
+    </template>
 
     <h3>Who knows what</h3>
     <p v-if="people === null" class="panel-lead">This snapshot records no people: who knows what is not known here.</p>

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { describeAllegianceAct, readAllegianceActs, readBeliefs, type AllegianceActView } from './allegiance'
+import { describeAllegianceAct, describeStanding, readAllegianceActs, readBeliefs, readStanding, type AllegianceActView } from './allegiance'
 
 const events = [
   { id: 7, kind: 'regime_recovery', tick: 40, inputs: { prosecuted: [{ act: 'fight', tick: 40, debtor: 5, case: 'debt:1' }] } },
@@ -171,5 +171,47 @@ describe('readBeliefs', () => {
     const dead = readBeliefs(world, 12)
     expect(dead.observer).toMatchObject({ alive: false })
     expect(dead.rows.find((row) => row.person === 5)!.known).toEqual([])
+  })
+})
+
+describe('readStanding', () => {
+  const name = (id: number | null) => id === null ? 'an organization' : `Organization ${id}`
+  const state = {
+    breakaways: { 9: { origin: 2, tick: 40, leader: 5, causes: ['unpaid', 'purged'] }, 10: { origin: 2, tick: 44, leader: 7, causes: [], merged: 80 } },
+    breakaway_denials: { 3: 52 },
+    coups: { 3: { organization: 6, tick: 60, leader: 11, people: [11, 12], won: true }, 4: { organization: 6, tick: 64, leader: 13, people: [13], won: false } },
+    holds: { 1: { by: 6, since: 20 }, 2: { by: 6, since: 24, merged: 72 }, 4: { by: 6, since: 28, denied: 'InvalidAuthority' }, 5: { since: 28 } },
+    bent: { 'debt:3': { by: 4, for: 6, term: 2, destroyed: false }, 'debt:4': { by: 4, for: 6, held: 8, destroyed: false }, 'debt:5': { by: 4, for: 6, destroyed: true }, 'debt:6': { by: 4, for: 6, term: 3, held: 8, destroyed: false } },
+  }
+
+  it('reads what loyalty has done and still stands, in words', () => {
+    const view = readStanding(state)
+    expect(view.unknown).toEqual([])
+    // A record that cannot be read is counted, never filled in.
+    expect(view.skipped).toBe(1)
+    expect(view.rows.map((row) => describeStanding(row, name))).toEqual([
+      'Organization 1 is controlled from inside by Organization 6 since tick 20',
+      'Organization 2 was controlled from inside by Organization 6 from tick 24 and merged into it at tick 72',
+      'Organization 4 is controlled from inside by Organization 6 since tick 28; merging it was refused (InvalidAuthority)',
+      'A coup for Organization 6 took Organization 3 at tick 60, led by Person 11 with Person 12',
+      'A coup for Organization 6 failed in Organization 4 at tick 64, led by Person 13 alone',
+      'Organization 9 was founded out of Organization 2 at tick 40, led by Person 5 (unpaid, purged)',
+      'Organization 10 was founded out of Organization 2 at tick 44, led by Person 7, and merged back at tick 80',
+      'Organization 3 denied a founding out of it at tick 52',
+      'Case debt:3: Person 4 shortened the term to 2 ticks for Organization 6',
+      'Case debt:4: Person 4 held the evidence back 8 ticks for Organization 6',
+      'Case debt:5: Person 4 destroyed the record for Organization 6',
+      'Case debt:6: Person 4 held the evidence back 8 ticks and shortened the term to 3 ticks for Organization 6',
+    ])
+  })
+
+  it('keeps not known apart from nothing', () => {
+    // No regime state at all, or one that is not an object: nothing is known.
+    expect(readStanding(undefined)).toEqual({ rows: [], skipped: 0, unknown: ['holds', 'coups', 'breakaways', 'breakaway_denials', 'bent'] })
+    expect(readStanding([1]).unknown).toHaveLength(5)
+    // An older file gives some keys only: the others are not known.
+    expect(readStanding({ holds: {}, coups: {} })).toEqual({ rows: [], skipped: 0, unknown: ['breakaways', 'breakaway_denials', 'bent'] })
+    // Every key there and empty: known, and nothing.
+    expect(readStanding({ holds: {}, coups: {}, breakaways: {}, breakaway_denials: {}, bent: {} })).toEqual({ rows: [], skipped: 0, unknown: [] })
   })
 })

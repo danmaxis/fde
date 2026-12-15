@@ -365,7 +365,10 @@ impl LabBackend for RuntimeBackend {
                 // What the regime keeps beside the world: each custody
                 // under way by case, the courts that lost their records,
                 // who used up their escapes and the places destroyed.
-                "regime_state":{"captives":runtime.captives(),"custody":runtime.custody(),"court_records_lost":runtime.court_records_lost(),"death_marks":runtime.death_marks(),"escapers":runtime.escapers(),"expelled":runtime.expelled(),"feuds":runtime.feuds(),"jails":runtime.jails(),"paroles":runtime.paroles(),"razed":runtime.razed()},
+                // And what loyalty has done: foundings and their denials,
+                // coups plotted, organizations held from inside and the
+                // cases a controller bent.
+                "regime_state":{"bent":runtime.bent(),"breakaway_denials":runtime.breakaway_denials(),"breakaways":runtime.breakaways(),"captives":runtime.captives(),"coups":runtime.coups(),"custody":runtime.custody(),"court_records_lost":runtime.court_records_lost(),"death_marks":runtime.death_marks(),"escapers":runtime.escapers(),"expelled":runtime.expelled(),"feuds":runtime.feuds(),"holds":runtime.holds(),"jails":runtime.jails(),"paroles":runtime.paroles(),"razed":runtime.razed()},
                 "population":runtime.world().people().len(),
                 "map":self.laboratory_map.as_ref().map(LabWorld::snapshot_view),
                 "map_authority":if runtime.scenario().laboratory_space.is_some() { "synthetic-logical-locations" } else { "geometry-only" },

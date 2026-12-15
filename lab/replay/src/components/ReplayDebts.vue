@@ -63,6 +63,7 @@ const custodyUnknown = computed(() =>
       :events="events"
       :quantity-scale="quantityScale"
       :events-unknown="past.some((frame) => frame.events === undefined)"
+      :regime-state="frame.regimeState"
     />
   </div>
 </template>

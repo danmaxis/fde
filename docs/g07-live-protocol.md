@@ -785,6 +785,17 @@ is a known nothing.
 > member, `loot`: object, person id → object, resource id → scaled quantity,
 > what each of the held carried off in a riot and still has.
 
+> Addition (2026-12-15, A11): five more keys, fifteen in all, each an object
+> that is empty when the regime kept nothing of that kind. This replaces the
+> notes below that say these are not in `regime_state` yet.
+> `breakaways`: founded organization id → `origin`, `tick`, `leader`,
+> `causes`, optional `merged`. `breakaway_denials`: organization id → the
+> tick it last denied a founding out of it. `coups`: organization id → the
+> plot under way there. `holds`: organization id → who controls it from
+> inside: `by`, `since`, optional `merged` and `denied`. `bent`: case id →
+> how a court's controller bent it: `by`, `for`, optional `term`, `held`,
+> `destroyed`.
+
 The runtime also keeps lenders' lost credit records
 (`Runtime::lost_records()`) and collector states; these are not in
 `regime_state` at this revision.

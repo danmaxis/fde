@@ -64,4 +64,19 @@ describe('AllegiancePanel', () => {
     expect(text(html)).toContain('Pick a person to see what they know of the others.')
     expect(text(await render({ world: {}, events }))).toContain('This snapshot records no people: who knows what is not known here.')
   })
+
+  it('says what loyalty has done and still stands, and what it cannot know', async () => {
+    const none = { holds: {}, coups: {}, breakaways: {}, breakaway_denials: {}, bent: {} }
+    expect(text(await render({ world, events, regimeState: none })))
+      .toContain('No organization is controlled from inside, founded out of another or plotted against, and no case was bent.')
+    const html = text(await render({ world, events, regimeState: { ...none, holds: { 2: { by: 6, since: 20 } } } }))
+    expect(html).toContain('Market (Organization 2) is controlled from inside by Ring (Organization 6) since tick 20')
+    // Without a regime state this is not known, which is not nothing.
+    const unknown = text(await render({ world, events }))
+    expect(unknown).toContain('This snapshot gives no regime state: what stands is not known here.')
+    expect(unknown).not.toContain('No organization is controlled')
+    // An older file with some of it only says which part is missing.
+    expect(text(await render({ world, events, regimeState: { holds: {}, coups: {} } })))
+      .toContain('Not known here: organizations founded out of another, foundings denied, cases bent.')
+  })
 })

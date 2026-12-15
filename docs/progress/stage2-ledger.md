@@ -5316,3 +5316,29 @@ chat is the user's.
   the investigation to the evidence, with the hearing at least 8 later,
   because of the queue above. Viewer wording in `allegiance.ts` and the
   recovery panel, each test seen failing first.
+
+### A11, thirteenth slice: the server shows what loyalty has done (2026-12-15)
+
+- **What:** the snapshot's `scenario.regime_state` has five more keys,
+  fifteen in all: `breakaways`, `breakaway_denials`, `coups`, `holds` and
+  `bent`. This closes the "not in the server's `regime_state` yet" limits
+  of the slices above.
+- **Recordings:** both shipped files were regenerated, since each frame
+  copies `regime_state`. Compared with the files before, the only
+  difference is the five keys, all empty, in every frame (4 frames of
+  `replay-lab.json`, 3 of `replay-servitude.json`); checked by a script
+  that removes the five keys and compares the documents.
+- **Viewer:** "People of several organizations" has a section "What
+  stands" that reads the five keys in words (`readStanding`,
+  `describeStanding` in `lab/replay/src/model/allegiance.ts`), live and in
+  a recorded frame. A key the state does not give is said to be not known,
+  which is kept apart from an empty one; a record that cannot be read is
+  counted, never filled in.
+- **Limits:** no laboratory kind declares the rules of allegiance yet, so
+  through the server the five are always empty.
+- **Tests:** `a_court_losing_its_records_applies_over_http` now demands
+  the five keys as empty objects (seen failing `breakaways: left: Null
+  right: Object {}`). Viewer: `readStanding` tests (seen failing: the
+  function did not exist; the case of a term and a hold together seen
+  failing on its own) and the panel test; Vitest 948 passed, 2 skipped;
+  `vue-tsc` clean.

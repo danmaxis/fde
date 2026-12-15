@@ -129,3 +129,14 @@ This replaces what the sections above say on these points.
 - `lab/replay/src/model/replayServitude.test.ts` checks that the viewer has
   words for every allegiance act in the file and that somebody at the last
   frame is of a further organization.
+
+## Addition (2026-12-15, A11): fifteen keys of regime state
+
+- **`regime_state` has fifteen keys:** `breakaways`, `breakaway_denials`,
+  `coups`, `holds` and `bent` were added (see `docs/g07-live-protocol.md`).
+  Both files were regenerated for that. Compared with the files before, the
+  only difference is these five keys, all empty, in each frame: neither
+  recorded kind declares the rules of allegiance that would fill them.
+- **The viewer reads them:** "People of several organizations" lists what
+  stands at the selected frame. A frame without `regime_state`, or one
+  without some of the five keys, says which part is not known.
