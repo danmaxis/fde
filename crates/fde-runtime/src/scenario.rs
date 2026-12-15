@@ -3264,6 +3264,7 @@ fn daily_life_lending(
                 cools: Some(crate::Cooling { every: 8, by: 10 }),
             }),
             moves: None,
+            breakaway: None,
         });
     }
     Ok(regime)

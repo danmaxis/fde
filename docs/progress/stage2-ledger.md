@@ -4931,3 +4931,38 @@ chat is the user's.
   (appointed, passed over). Nothing in the runtime appoints anybody to an
   office yet but the cover of a suspension, so there is nothing to test it
   with before that slice.
+
+### A11, third slice: those who share a cause break away (2026-12-15)
+
+- **Asked** (plan A11, answer 1 and the readings confirmed "Yes, all
+  five"): causes "Shared low loyalty, ... A grievance on record, When a
+  group spends a considerate amount of time without contact and physically
+  away from original group leadership"; each cause a declared rule; the
+  scenario declares whether factions can be founded.
+- **Built:** `Allegiance.breakaway: Option<Breakaway { at_least, low, away,
+  grievance, rival, founds }>`. Members of one organization who exercise
+  no office in it, are not held, live at one place and each have a cause
+  leave it together and found one of their own, `rival` hostile to the one
+  left. Causes: feeling `low` or less for it; no word from it (`away`, the
+  same kinds of word as the drift); a wage it owes them past due
+  (`grievance`). Act `broke_away` (origin, organization, leader, people,
+  place, causes per person). They then feel fully for their own, and what
+  was made of their loyalty to the old one is forgotten.
+- **Decisions of mine, not asked:** "together" is living at one place
+  (question P4 of the addendum is open; core has no workplace); the leader
+  is the first of them by id until the figure to follow is built; somebody
+  of the organization must be left behind; office holders and the held do
+  not break away; they leave and found (departures and a founding on
+  record) and take no goods or offices, instead of core's negotiated
+  split, which a fixed organization refuses and which moves holdings by
+  agreement; it is all or nothing, tried on a copy of the world; the only
+  grievance yet is the wage owed; a low loyalty needs no conduct on record
+  to count, against the addendum's suggestion in § 13.1.
+- **Test:** `those_who_share_a_cause_break_away_and_found_their_own`, seen
+  failing on its assertions (`left: 0 right: 1` with the declarations and
+  an empty turn; then `left: 80 right: 100` on what founders feel), then
+  passing.
+- **Not built yet:** purged or suspected together; a figure to follow;
+  the other grievances; where the world founds none (inner group with its
+  bridge, joint defection); merging back; takeover; the controlled
+  organization; no world declares any of it; no viewer wording.

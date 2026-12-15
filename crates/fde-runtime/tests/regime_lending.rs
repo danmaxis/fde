@@ -8864,6 +8864,7 @@ fn a_hostage_gets_away_fights_back_resents_leaves_or_is_turned() {
         feud: None,
         kinds: None,
         moves: None,
+        breakaway: None,
     };
     let exposed = allied(searched(helping), Some(strict.clone()), 140);
     turned(&exposed);
@@ -11963,4 +11964,236 @@ fn a_suspension_and_a_purge_move_loyalty() {
         ..Moves::default()
     };
     assert!(run_table(&f, vec![], vec![], (vec![], Some(table(wrong))), 0).is_err());
+}
+
+/// Members of one organization who live at one place and share a cause
+/// leave it together and found one of their own, where the world lets new
+/// ones be founded: little left of what they feel for it, no word from it
+/// for long, or a wage it owes them past due.
+#[test]
+fn those_who_share_a_cause_break_away_and_found_their_own() {
+    use fde_runtime::{Away, Breakaway, Moves};
+    use inside::*;
+    use yard::*;
+    let (firm_id, market_id) = (OrganizationId(1), OrganizationId(2));
+    let f = fixture_of(12);
+    let free: Vec<u64> = f
+        .scenario
+        .world
+        .people()
+        .values()
+        .filter(|person| person.relations.membership.is_none())
+        .map(|person| person.id.0)
+        .collect();
+    // Three who live at the market join the firm, whose commander lives at
+    // the generator with Person 2.
+    let f = enlisting(&f, &free[..3], firm_id.0, market_id.0);
+    let drift = Moves {
+        away: Some(Away {
+            after_ticks: 8,
+            by: 5,
+            same_place: true,
+            paid: true,
+        }),
+        ..Moves::default()
+    };
+    let low = Breakaway {
+        at_least: 2,
+        low: Some(80),
+        away: None,
+        grievance: false,
+        rival: 40,
+        founds: true,
+    };
+    let table = |moves: Option<Moves>, breakaway: Breakaway| Allegiance {
+        moves,
+        breakaway: Some(breakaway),
+        ..Allegiance::default()
+    };
+    let said = |runtime: &Runtime, act: &str| -> Vec<serde_json::Value> {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_allegiance")
+            .flat_map(|event| event.inputs["acts"].as_array().cloned().unwrap_or_default())
+            .filter(|entry| entry["act"] == act)
+            .collect()
+    };
+    let run = |f: &Fixture, table: Allegiance, ticks: u32| {
+        let runtime = run_table(f, vec![], vec![], (vec![], Some(table)), ticks).unwrap();
+        let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+        assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+        runtime
+    };
+    // They lose 5 a period from tick 8 and are at 80 at tick 20.
+    let runtime = run(&f, table(Some(drift), low), 32);
+    let rows = said(&runtime, "broke_away");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let row = &rows[0];
+    let new = OrganizationId(row["organization"].as_u64().unwrap());
+    assert_eq!(
+        (&row["tick"], &row["origin"], &row["people"], &row["leader"]),
+        (
+            &json!(20),
+            &json!(firm_id.0),
+            &json!(free[..3]),
+            &json!(free[0])
+        )
+    );
+    for id in &free[..3] {
+        assert_eq!(row["causes"][id.to_string()], json!(["low"]));
+    }
+    assert!(new != firm_id && new != market_id);
+    let world = runtime.world();
+    let organizations = &world.institutions().organizations;
+    let members = |id: OrganizationId| -> Vec<u64> {
+        organizations[&id]
+            .members
+            .iter()
+            .filter(|row| row.left.is_none())
+            .map(|row| row.person.0)
+            .collect()
+    };
+    assert_eq!(members(new), free[..3]);
+    assert_eq!(members(firm_id), vec![1, 2]);
+    // It is against the one it left, and they feel for it what one feels
+    // for one's own.
+    assert!(
+        organizations[&new]
+            .relations
+            .iter()
+            .any(|relation| relation.target == firm_id && relation.hostility == 40)
+    );
+    for id in &free[..3] {
+        let person = &world.people()[&PersonId(*id)];
+        assert_eq!(person.relations.membership, Some(new));
+        assert_eq!(world.loyalty(PersonId(*id), None), 100);
+    }
+    // Nobody is away from an organization with no office held.
+    assert!(
+        said(&runtime, "loyalty_moved")
+            .iter()
+            .all(|row| row["tick"].as_u64().unwrap() <= 20)
+    );
+    // Too few for the number declared, or a world that founds none: they stay.
+    for stays in [
+        Breakaway { at_least: 4, ..low },
+        Breakaway {
+            founds: false,
+            ..low
+        },
+    ] {
+        let runtime = run(&f, table(Some(drift), stays), 32);
+        assert!(said(&runtime, "broke_away").is_empty());
+        assert_eq!(members_of(&runtime, firm_id).len(), 5);
+    }
+    // No word for 8 ticks is a cause of its own, with nothing moving what
+    // they feel.
+    let unheard = Breakaway {
+        low: None,
+        away: Some(Away {
+            after_ticks: 8,
+            by: 1,
+            same_place: true,
+            paid: true,
+        }),
+        ..low
+    };
+    let runtime = run(&f, table(None, unheard), 12);
+    let rows = said(&runtime, "broke_away");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        (&rows[0]["tick"], &rows[0]["people"]),
+        (&json!(8), &json!(free[..3]))
+    );
+    assert_eq!(rows[0]["causes"][free[0].to_string()], json!(["away"]));
+    // A wage owed past due: the market, with an office held by Person 3
+    // and two more members, cannot pay.
+    let market = edited(&enlisting(&f, &free[3..5], market_id.0, firm_id.0), |raw| {
+        raw["institutions"]["organizations"][market_id.0.to_string()]["offices"] = json!([{
+            "acting": [], "cardinality": 1, "history": [], "id": 9, "name": "Steward",
+            "required_skills": [],
+            "titular": [{
+                "end": null, "end_reason": null, "person": 3, "start": 0,
+                "suspended": false, "temporary": false,
+            }],
+        }]);
+    });
+    let owed = Breakaway {
+        low: None,
+        grievance: true,
+        ..low
+    };
+    let mut scenario = firm(&market, vec![]);
+    scenario.config.regime.as_mut().unwrap().allegiance = Some(table(None, owed));
+    let mut runtime = Runtime::new(scenario).unwrap();
+    let economy = runtime.world().economy();
+    let site = economy.accounts[&market.market].location;
+    let wallet = economy
+        .accounts
+        .values()
+        .find(|account| {
+            account.location == site && account.owner == AccountOwner::Person(PersonId(1))
+        })
+        .or_else(|| {
+            economy.accounts.values().find(|account| {
+                account.location == site && matches!(account.owner, AccountOwner::Person(_))
+            })
+        })
+        .unwrap()
+        .id;
+    let all = economy.try_available(market.market, CREDITS).unwrap();
+    let drain = Command::new(
+        "drain",
+        &runtime,
+        CommandPayload::Transfer {
+            from: market.market,
+            to: wallet,
+            resource: CREDITS,
+            amount: all,
+        },
+    );
+    runtime.enqueue(drain).unwrap();
+    runtime.step_n(40).unwrap();
+    let rows = said(&runtime, "broke_away");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["origin"], market_id.0);
+    let people: Vec<u64> = rows[0]["people"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| id.as_u64().unwrap())
+        .collect();
+    assert!(people.len() >= 2 && people.iter().all(|id| free[3..5].contains(id)));
+    let at = rows[0]["tick"].as_u64().unwrap();
+    for id in &people {
+        assert_eq!(rows[0]["causes"][id.to_string()], json!(["grievance"]));
+        assert!(runtime.world().obligations().iter().any(|debt| {
+            debt.terms.kind == ObligationKind::Wage
+                && debt.debtor_owner == AccountOwner::Organization(market_id)
+                && debt.creditor_owner == AccountOwner::Person(PersonId(*id))
+                && debt.terms.due_at.get() < at
+        }));
+    }
+    // Bounded.
+    for wrong in [
+        Breakaway { at_least: 1, ..low },
+        Breakaway {
+            low: Some(101),
+            ..low
+        },
+        Breakaway { rival: 101, ..low },
+        Breakaway { low: None, ..low },
+    ] {
+        assert!(run_table(&f, vec![], vec![], (vec![], Some(table(None, wrong))), 0).is_err());
+    }
+}
+
+fn members_of(runtime: &Runtime, organization: OrganizationId) -> Vec<u64> {
+    runtime.world().institutions().organizations[&organization]
+        .members
+        .iter()
+        .filter(|row| row.left.is_none())
+        .map(|row| row.person.0)
+        .collect()
 }

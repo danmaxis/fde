@@ -76,6 +76,32 @@ pub struct Allegiance {
     /// What moves what a member feels for their main organization.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moves: Option<Moves>,
+    /// Members who share a cause leave together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breakaway: Option<Breakaway>,
+}
+
+/// Members of one organization who exercise no office in it, live at one
+/// place and each have a cause, `at_least` of them with somebody of it
+/// left behind, leave it together. A cause is: feeling `low` or less for
+/// it; no word from it as `away` says (its `by` is not used here); a wage
+/// it owes them past due (`grievance`). Where the world founds new
+/// organizations (`founds`) they found one, `rival` hostile to the one
+/// they left, led by the first of them; otherwise they stay.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Breakaway {
+    pub at_least: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub low: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub away: Option<Away>,
+    #[serde(default)]
+    pub grievance: bool,
+    #[serde(default)]
+    pub rival: u8,
+    #[serde(default)]
+    pub founds: bool,
 }
 
 /// What happens to a member moves what they feel for their main
@@ -470,6 +496,15 @@ impl Allegiance {
             })
             && self.plant.is_none_or(|rule| {
                 rule.who.is_valid() && rule.loyal_at_least <= 100 && rule.cover <= 100
+            })
+            && self.breakaway.is_none_or(|rule| {
+                rule.at_least >= 2
+                    && rule.low.is_none_or(|low| low <= 100)
+                    && rule.away.is_none_or(|rule| {
+                        (1..=MAX_REGIME_DUE_TICKS).contains(&rule.after_ticks) && rule.by <= 100
+                    })
+                    && rule.rival <= 100
+                    && (rule.low.is_some() || rule.away.is_some() || rule.grievance)
             })
             && self.moves.is_none_or(|rule| {
                 rule.unpaid <= 100
@@ -980,6 +1015,148 @@ fn moves_turn(
     Ok(())
 }
 
+/// Those who share a cause leave together.
+fn breakaway_turn(
+    c: &mut Canonical,
+    tick: Tick,
+    rule: Breakaway,
+    acts: &mut Vec<Value>,
+) -> Result<(), RuntimeError> {
+    if !rule.founds {
+        return Ok(());
+    }
+    let organizations: Vec<OrganizationId> = c
+        .world
+        .institutions()
+        .organizations
+        .values()
+        .filter(|organization| !organization.dissolved)
+        .map(|organization| organization.id)
+        .collect();
+    for origin in organizations {
+        let holders = exercising(&c.world, origin);
+        let living_members = members(&c.world, origin, PersonId(0));
+        // By where they live, each with their causes.
+        let mut groups = BTreeMap::<fde_types::LocationId, Vec<(PersonId, Vec<&str>)>>::new();
+        for subject in &living_members {
+            let Some(person) = c.world.people().get(subject) else {
+                continue;
+            };
+            if person.relations.membership != Some(origin)
+                || holders.contains(subject)
+                || matches!(person.legal_status, LegalStatus::Detained { .. })
+            {
+                continue;
+            }
+            let Some(place) = person.relations.residence else {
+                continue;
+            };
+            let mut causes = Vec::new();
+            if rule.low.is_some_and(|low| person.relations.loyalty <= low) {
+                causes.push("low");
+            }
+            if rule
+                .away
+                .is_some_and(|away| no_word(&c.world, tick, away, (*subject, origin)))
+            {
+                causes.push("away");
+            }
+            if rule.grievance && owed_wage(&c.world, tick, *subject, origin) {
+                causes.push("grievance");
+            }
+            if !causes.is_empty() {
+                groups.entry(place).or_default().push((*subject, causes));
+            }
+        }
+        for (place, group) in groups {
+            if group.len() < rule.at_least as usize || group.len() >= living_members.len() {
+                continue;
+            }
+            let people: Vec<PersonId> = group.iter().map(|(person, _)| *person).collect();
+            // All of it or none: they leave and found on a copy first.
+            let mut trial = c.world.clone();
+            let mut left = true;
+            for person in &people {
+                left &= trial
+                    .record_departure(DepartureInput {
+                        input_id: format!(
+                            "regime:allegiance:broke_away:{}:{}:{}",
+                            person.0,
+                            origin.0,
+                            tick.get()
+                        ),
+                        subject: *person,
+                        organization: origin,
+                        observed_at: tick,
+                        source: SOURCE.into(),
+                        proof: REGIME_RULE.into(),
+                    })
+                    .is_ok();
+            }
+            if !left {
+                continue;
+            }
+            let name = trial
+                .institutions()
+                .organizations
+                .get(&origin)
+                .map_or_else(String::new, |organization| organization.name.clone());
+            let founded = trial.found_organization(fde_core::world::FoundInput {
+                input_id: format!(
+                    "regime:allegiance:breakaway:{}:{}:{}",
+                    origin.0,
+                    people[0].0,
+                    tick.get()
+                ),
+                observed_at: tick,
+                source: SOURCE.into(),
+                proof: REGIME_RULE.into(),
+                name: format!("Breakaway of {name} at tick {}", tick.get()),
+                founders: people.clone(),
+                rivals: if rule.rival == 0 {
+                    vec![]
+                } else {
+                    vec![(origin, rule.rival)]
+                },
+            });
+            let Ok(receipt) = founded else {
+                continue;
+            };
+            // What they feel is for their own now, and what was made of
+            // their loyalty to the one they left says nothing of it.
+            for person in &people {
+                trial.shift_loyalty(*person, None, 100)?;
+                trial.forget_seen_loyalty(*person)?;
+            }
+            c.world = trial;
+            let causes: serde_json::Map<String, Value> = group
+                .iter()
+                .map(|(person, causes)| (person.0.to_string(), json!(causes)))
+                .collect();
+            acts.push(json!({
+                "act": "broke_away", "tick": tick, "origin": origin,
+                "organization": receipt.organization, "leader": people[0],
+                "people": people, "place": place, "causes": causes,
+            }));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `organization` owes `subject` a wage past due.
+fn owed_wage(world: &World, tick: Tick, subject: PersonId, organization: OrganizationId) -> bool {
+    world.obligations().iter().any(|debt| {
+        debt.terms.kind == fde_core::world::ObligationKind::Wage
+            && matches!(
+                debt.status,
+                ObligationStatus::Open | ObligationStatus::Defaulted
+            )
+            && debt.debtor_owner == AccountOwner::Organization(organization)
+            && debt.creditor_owner == AccountOwner::Person(subject)
+            && debt.terms.due_at < tick
+    })
+}
+
 /// Those who exercise an office of `organization` now: titular or acting,
 /// not ended, not suspended, living.
 fn exercising(world: &World, organization: OrganizationId) -> Vec<PersonId> {
@@ -1273,6 +1450,9 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
     }
     if let Some(moves) = rule.moves {
         moves_turn(c, tick, moves, &mut acts)?;
+    }
+    if let Some(breakaway) = rule.breakaway {
+        breakaway_turn(c, tick, breakaway, &mut acts)?;
     }
     let subjects: Vec<PersonId> = c
         .world
