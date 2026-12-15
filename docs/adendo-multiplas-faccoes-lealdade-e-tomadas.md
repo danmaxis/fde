@@ -966,11 +966,34 @@ histórias é um único registro.
 > membros, porque o `merge` do núcleo exige organizações dinâmicas com
 > capacidade operacional; lealdade baixa conta sem conduta registrada.
 >
-> **Não construído (em 2026-12-15, depois da fusão aberta):** visita e
-> remessa como notícia; grupo interno com a ponte; o que faz a organização
-> controlada. O grupo interno pede mudança de contrato no núcleo (fundar
-> organização de quem continua membro de outra). Nenhum mundo declara
-> estas regras ainda.
+> - **O que faz a organização controlada** (`Allegiance.controlled`,
+>   2026-12-15), três dos seis desvios do § 16. Cada um é o ato de uma
+>   pessoa: quem exerce o cargo de governo (hierarquia) ou o primeiro que
+>   exerce algum cargo, livre e mais leal ao controlador; sem ela, nada
+>   acontece. Cada ato é suspeito: quem trabalha ao lado passa a vê-la como
+>   menos leal (`suspicion`).
+>   - **Vazamento** (`leak`): a cada período, uma parcela do que cada conta
+>     tem disponível vai para uma conta do controlador no mesmo lugar.
+>     Transferência real e conservada (`leaked`).
+>   - **Justiça torcida** (`justice`): num tribunal controlado, julgando
+>     alguém do controlador, decidido uma vez na abertura do caso (`bent`):
+>     pena menor para as faltas declaradas menores (`sentence_bent`), prova
+>     retida por um prazo (`record_held`), ou prova destruída
+>     (`record_destroyed`): ela fica no registro como prova que não pode ser
+>     usada (o estado `accessible: false` que o núcleo já tinha) e o caso
+>     caduca (`lapsed_unproven`). Nada é apagado.
+>   - **Relações seguem o controlador** (`relations`): a hostilidade para
+>     com terceiros anda um passo por período em direção à do controlador
+>     (`relation_bent`). Só a hostilidade: o núcleo não tem operação para
+>     confiança, dependência ou cooperação legal.
+>   - As nomeações já eram a captura (`office_captured`).
+>
+> **Não construído (em 2026-12-15, depois dos desvios acima):** contratos e
+> contratações favorecidos (não há propostas concorrentes no regime para
+> preterir); polícia que alivia ou ajuda a esconder; visita e remessa como
+> notícia; grupo interno com a ponte, que pede mudança de contrato no
+> núcleo (fundar organização de quem continua membro de outra). Nenhum
+> mundo declara estas regras ainda.
 
 - A Parte A descreve o código do commit `7144950` do ramo `g07-integration`,
   lido e não executado: nenhum teste foi rodado para escrever este arquivo.

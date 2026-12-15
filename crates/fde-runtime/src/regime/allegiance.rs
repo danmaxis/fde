@@ -83,6 +83,170 @@ pub struct Allegiance {
     /// How an organization is taken over from inside.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub takeover: Option<Takeover>,
+    /// What an organization controlled from inside does for its controller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controlled: Option<Controlled>,
+}
+
+/// What an organization controlled from inside does for the one that
+/// controls it. Nothing here is an order carried out by itself: each act is
+/// that of one person who exercises an office of the organization and is
+/// more loyal to the controller, and with no such person it does not
+/// happen. Each act shows: those beside whoever did it take them for less
+/// loyal, by the table's `suspicion`.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Controlled {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leak: Option<Leak>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub justice: Option<BentJustice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relations: Option<Follows>,
+}
+
+/// Its justice is bent. Where a court is controlled and tries somebody who
+/// is the controller's (a member, or of it besides), whoever decides in
+/// the court and is the controller's does this once, as the case opens.
+/// For an allegation among `destroys` the evidence is entered as one that
+/// cannot be used, and the case lapses. Otherwise the evidence is held
+/// back for `holds` ticks where declared, and for an allegation among
+/// `minor` the term is shorter by `relief_ppm` of it (never under one
+/// tick; a term with no end stays so).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BentJustice {
+    #[serde(default)]
+    pub minor: Vec<String>,
+    #[serde(default)]
+    pub relief_ppm: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holds: Option<u64>,
+    #[serde(default)]
+    pub destroys: Vec<String>,
+}
+
+/// What was bent in one case, for which organization and by whom.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bent {
+    pub by: PersonId,
+    #[serde(rename = "for")]
+    pub side: OrganizationId,
+    /// The term given in place of the declared one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub term: Option<u64>,
+    /// For how long the evidence is held back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<u64>,
+    #[serde(default)]
+    pub destroyed: bool,
+}
+
+/// By case.
+pub type BentCases = BTreeMap<String, Bent>;
+
+/// Its relations follow the controller: each period its hostility toward
+/// every other organization moves by up to `step` toward what the
+/// controller's is toward that one.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Follows {
+    pub step: u8,
+}
+
+/// What the court's controller has done to a case: decided once, as the
+/// case opens, and the same from then on.
+pub(super) fn bend(
+    c: &mut Canonical,
+    tick: Tick,
+    (case, person, court): (&str, PersonId, OrganizationId),
+    (allegation, term): (&str, u64),
+    entry: &Value,
+    acts: &mut Vec<Value>,
+) -> Option<Bent> {
+    if let Some(bent) = c.bent.get(case) {
+        return Some(bent.clone());
+    }
+    if c.world.justice().cases.contains_key(case) {
+        return None;
+    }
+    let rule = c
+        .config
+        .regime
+        .as_ref()?
+        .allegiance
+        .as_ref()?
+        .controlled
+        .as_ref()?
+        .justice
+        .clone()?;
+    let side = c.world.controller_of(court)?;
+    let accused = c.world.people().get(&person)?;
+    let theirs = accused.relations.membership == Some(side)
+        || c.world
+            .affiliation(person, side)
+            .is_some_and(|row| row.ended.is_none());
+    if !theirs {
+        return None;
+    }
+    let by = hand(&c.world, court, side)?;
+    let named = |names: &[String]| names.iter().any(|name| name == allegation);
+    let destroyed = named(&rule.destroys);
+    let bent = Bent {
+        by,
+        side,
+        term: (!destroyed && named(&rule.minor) && term != u64::MAX && term > 0)
+            .then(|| {
+                let off = u128::from(term) * u128::from(rule.relief_ppm) / 1_000_000;
+                (term - u64::try_from(off).unwrap_or(term)).max(1)
+            })
+            .filter(|shorter| *shorter < term),
+        held: rule.holds.filter(|_| !destroyed),
+        destroyed,
+    };
+    if bent.term.is_none() && bent.held.is_none() && !bent.destroyed {
+        return None;
+    }
+    let mut note = |act: &str, more: Value| {
+        let mut row = entry.clone();
+        row["case"] = json!(case);
+        row["act"] = json!(act);
+        row["tick"] = json!(tick);
+        row["person"] = json!(person);
+        row["court"] = json!(court);
+        row["for"] = json!(side);
+        row["by"] = json!(by);
+        for (key, value) in more.as_object().into_iter().flatten() {
+            row[key.as_str()] = value.clone();
+        }
+        acts.push(row);
+    };
+    if bent.destroyed {
+        note("record_destroyed", json!({}));
+    }
+    if let Some(ticks) = bent.held {
+        note("record_held", json!({"ticks": ticks}));
+    }
+    if let Some(shorter) = bent.term {
+        note("sentence_bent", json!({"term": shorter, "of": term}));
+    }
+    c.bent.insert(case.to_string(), bent.clone());
+    suspect(c, by);
+    Some(bent)
+}
+
+/// Its money or goods leak. Each period `share_ppm` of what each of its
+/// accounts has available of `resource` goes to an account of the
+/// controller at the same place; where the controller has none there,
+/// nothing leaves that account. Who does it: under a hierarchy, whoever
+/// exercises the governing office; otherwise the first who exercises any
+/// office; and only if they are the controller's.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Leak {
+    pub resource: ResourceId,
+    pub share_ppm: u32,
 }
 
 /// The paths by which those of another organization inside one take it
@@ -714,6 +878,31 @@ impl Allegiance {
                             && rule.rest_loyalty <= 100
                     })
             })
+            && self.controlled.as_ref().is_none_or(|rule| {
+                let known = |names: &[String]| {
+                    names.iter().all(|name| {
+                        [FLIGHT, ESCAPE, UNPAID_DEBT, ASSAULT, PAROLE, TREASON]
+                            .contains(&name.as_str())
+                    }) && names.windows(2).all(|pair| pair[0] < pair[1])
+                };
+                rule.leak
+                    .is_none_or(|rule| (1..=1_000_000).contains(&rule.share_ppm))
+                    && rule.justice.as_ref().is_none_or(|rule| {
+                        known(&rule.minor)
+                            && known(&rule.destroys)
+                            && rule.relief_ppm <= 1_000_000
+                            && (rule.minor.is_empty() == (rule.relief_ppm == 0))
+                            && rule
+                                .holds
+                                .is_none_or(|ticks| (1..=MAX_REGIME_DUE_TICKS).contains(&ticks))
+                            && (!rule.minor.is_empty()
+                                || !rule.destroys.is_empty()
+                                || rule.holds.is_some())
+                    })
+                    && rule
+                        .relations
+                        .is_none_or(|rule| (1..=100).contains(&rule.step))
+            })
             && self.breakaway.is_none_or(|rule| {
                 rule.at_least >= 2
                     && rule.low.is_none_or(|low| low <= 100)
@@ -1247,6 +1436,176 @@ fn moves_turn(
                 "loyalty": loyalty,
             }));
         }
+    }
+    Ok(())
+}
+
+/// What those who control an organization from inside do with it.
+fn controlled_turn(
+    c: &mut Canonical,
+    tick: Tick,
+    rule: &Controlled,
+    acts: &mut Vec<Value>,
+) -> Result<(), RuntimeError> {
+    let organizations: Vec<OrganizationId> = c
+        .world
+        .institutions()
+        .organizations
+        .values()
+        .filter(|organization| !organization.dissolved)
+        .map(|organization| organization.id)
+        .collect();
+    for main in organizations {
+        let Some(other) = c.world.controller_of(main) else {
+            continue;
+        };
+        if let Some(leak) = rule.leak {
+            leak_turn(c, tick, (main, other, leak), acts)?;
+        }
+        if let Some(follows) = rule.relations {
+            follow_turn(c, tick, (main, other, follows), acts)?;
+        }
+    }
+    Ok(())
+}
+
+/// Who decides for `organization` and is `other`'s: under a hierarchy one
+/// who exercises the governing office, otherwise the first who exercises
+/// any; free, and more loyal to `other` than to it.
+fn hand(world: &World, organization: OrganizationId, other: OrganizationId) -> Option<PersonId> {
+    let row = world.institutions().organizations.get(&organization)?;
+    let governing = match row.governance {
+        GovernancePolicy::Hierarchical { office } => Some(office),
+        _ => None,
+    };
+    let mut deciding: Vec<PersonId> = row
+        .offices
+        .iter()
+        .filter(|office| governing.is_none_or(|id| id == office.id))
+        .flat_map(|office| office.titular.iter().chain(office.acting.iter()))
+        .filter(|seat| seat.end.is_none() && !seat.suspended)
+        .map(|seat| seat.person)
+        .collect();
+    deciding.sort();
+    deciding.dedup();
+    deciding.into_iter().find(|subject| {
+        world.people().get(subject).is_some_and(|person| {
+            person.life == LifeState::Alive
+                && !matches!(person.legal_status, LegalStatus::Detained { .. })
+                && person.relations.membership == Some(organization)
+                && world.affiliation(*subject, other).is_some_and(|side| {
+                    side.ended.is_none() && side.loyalty > person.relations.loyalty
+                })
+        })
+    })
+}
+
+/// The hostility of `main` toward each other organization moves a step
+/// toward what `other`'s is.
+fn follow_turn(
+    c: &mut Canonical,
+    tick: Tick,
+    (main, other, rule): (OrganizationId, OrganizationId, Follows),
+    acts: &mut Vec<Value>,
+) -> Result<(), RuntimeError> {
+    let Some(by) = hand(&c.world, main, other) else {
+        return Ok(());
+    };
+    let toward = |world: &World, from: OrganizationId, to: OrganizationId| -> i32 {
+        world
+            .institutions()
+            .organizations
+            .get(&from)
+            .and_then(|organization| {
+                organization
+                    .relations
+                    .iter()
+                    .find(|relation| relation.target == to)
+            })
+            .map_or(0, |relation| relation.hostility)
+    };
+    let third: Vec<OrganizationId> = c
+        .world
+        .institutions()
+        .organizations
+        .values()
+        .filter(|organization| {
+            !organization.dissolved && organization.id != main && organization.id != other
+        })
+        .map(|organization| organization.id)
+        .collect();
+    let mut shown = false;
+    for third in third {
+        let (now, theirs) = (
+            toward(&c.world, main, third),
+            toward(&c.world, other, third),
+        );
+        let step = (theirs - now).clamp(-i32::from(rule.step), i32::from(rule.step));
+        if step == 0 {
+            continue;
+        }
+        let Some(after) = soft(c.world.shift_hostility(main, third, step as i16))? else {
+            continue;
+        };
+        if after == now {
+            continue;
+        }
+        shown = true;
+        acts.push(json!({
+            "act": "relation_bent", "tick": tick, "organization": main, "toward": third,
+            "for": other, "by": by, "was": now, "now": after,
+        }));
+    }
+    if shown {
+        suspect(c, by);
+    }
+    Ok(())
+}
+
+/// A share of what `main` has goes to `other`, account by account, where
+/// both keep one at the same place.
+fn leak_turn(
+    c: &mut Canonical,
+    tick: Tick,
+    (main, other, rule): (OrganizationId, OrganizationId, Leak),
+    acts: &mut Vec<Value>,
+) -> Result<(), RuntimeError> {
+    let Some(by) = hand(&c.world, main, other) else {
+        return Ok(());
+    };
+    let sources: Vec<(AccountId, Quantity)> = c
+        .world
+        .economy()
+        .accounts
+        .values()
+        .filter(|account| account.owner == AccountOwner::Organization(main))
+        .filter_map(|account| {
+            let available = account.balances.get(&rule.resource)?.available.scaled();
+            let part = i128::from(available) * i128::from(rule.share_ppm) / 1_000_000;
+            let amount = Quantity::from_scaled(i64::try_from(part).ok()?)?;
+            (amount > Quantity::ZERO).then_some((account.id, amount))
+        })
+        .collect();
+    let mut shown = false;
+    for (from, amount) in sources {
+        let Some(into) = account_beside(&c.world, AccountOwner::Organization(other), from) else {
+            continue;
+        };
+        match c.world.transfer_resource(from, into, rule.resource, amount) {
+            Ok(_) => {
+                shown = true;
+                acts.push(json!({
+                    "act": "leaked", "tick": tick, "organization": main, "for": other,
+                    "by": by, "resource": rule.resource, "amount": amount.scaled(),
+                    "from_account": from, "to_account": into,
+                }));
+            }
+            Err(error) if is_fatal_scheduled(&error) => return Err(RuntimeError::World(error)),
+            Err(_) => {}
+        }
+    }
+    if shown {
+        suspect(c, by);
     }
     Ok(())
 }
@@ -2714,6 +3073,9 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
     }
     if let Some(takeover) = rule.takeover {
         takeover_turn(c, tick, (takeover, rule.moves), &mut acts)?;
+    }
+    if let Some(controlled) = &rule.controlled {
+        controlled_turn(c, tick, controlled, &mut acts)?;
     }
     let subjects: Vec<PersonId> = c
         .world

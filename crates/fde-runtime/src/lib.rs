@@ -74,9 +74,10 @@ pub use prison::{
     Solitary, Tunnel, Turned, Unrest, Weapon, Workshop,
 };
 pub use regime::allegiance::{
-    Allegiance, Allowed, Answer, Away, Beating, Breakaway, Breakaways, Broke, Capture, Cooling,
-    Coup, Coups, Divided, Enlist, Feud, Feuds, Figure, Heat, Held, Holds, Kinds, Mark, Marked,
-    Marks, Merger, Moves, Operative, Plant, Plot, Price, Punish, Remerge, Silence, Takeover,
+    Allegiance, Allowed, Answer, Away, Beating, Bent, BentCases, BentJustice, Breakaway,
+    Breakaways, Broke, Capture, Controlled, Cooling, Coup, Coups, Divided, Enlist, Feud, Feuds,
+    Figure, Follows, Heat, Held, Holds, Kinds, Leak, Mark, Marked, Marks, Merger, Moves, Operative,
+    Plant, Plot, Price, Punish, Remerge, Silence, Takeover,
 };
 pub use regime::{
     CollectorStance, CollectorState, Conduct, CustodyRecord, Discipline, Disregard, Employer,
@@ -867,6 +868,9 @@ struct Canonical {
     /// The organizations controlled from inside, by whom and since when.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     holds: regime::allegiance::Holds,
+    /// The cases a court's controller bent, and how.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    bent: regime::allegiance::BentCases,
     /// Who was expelled for another allegiance and awaits trial.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     expelled: prison::Expulsions,
@@ -1036,6 +1040,7 @@ impl Runtime {
                 breakaway_denials: BTreeMap::new(),
                 coups: regime::allegiance::Coups::new(),
                 holds: regime::allegiance::Holds::new(),
+                bent: regime::allegiance::BentCases::new(),
                 expelled: prison::Expulsions::new(),
                 paroles: prison::Paroles::new(),
                 razed: BTreeSet::new(),
@@ -1109,6 +1114,10 @@ impl Runtime {
     /// The organizations controlled from inside, by whom and since when.
     pub fn holds(&self) -> &regime::allegiance::Holds {
         &self.canonical.holds
+    }
+    /// The cases a court's controller bent, and how.
+    pub fn bent(&self) -> &regime::allegiance::BentCases {
+        &self.canonical.bent
     }
 
     /// Who was expelled for another allegiance and awaits trial.
@@ -3789,6 +3798,9 @@ fn hash(
     }
     if !canonical.holds.is_empty() {
         field!("holds", &canonical.holds);
+    }
+    if !canonical.bent.is_empty() {
+        field!("bent", &canonical.bent);
     }
     if !canonical.captives.is_empty() {
         field!("captives", &canonical.captives);

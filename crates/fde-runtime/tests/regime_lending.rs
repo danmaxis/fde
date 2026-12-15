@@ -8866,6 +8866,7 @@ fn a_hostage_gets_away_fights_back_resents_leaves_or_is_turned() {
         moves: None,
         breakaway: None,
         takeover: None,
+        controlled: None,
     };
     let exposed = allied(searched(helping), Some(strict.clone()), 140);
     turned(&exposed);
@@ -13738,5 +13739,600 @@ fn a_controlled_organization_is_merged_into_its_controller() {
             ..Allegiance::default()
         };
         assert!(run_table(&dynamic, vec![], vec![], (vec![], Some(table)), 0).is_err());
+    }
+}
+
+/// A controlled organization leaks: each period a declared share of what
+/// it has goes to its controller, by the hand of one who exercises its
+/// office and is the controller's. It is a real transfer, and it shows.
+#[test]
+fn a_controlled_organization_leaks_to_its_controller() {
+    use fde_core::economy::AccountOwner;
+    use fde_core::world::AffiliateInput;
+    use fde_runtime::{Controlled, Coup, Leak, Takeover};
+    use inside::*;
+    use yard::*;
+    let (firm, ring) = (OrganizationId(1), OrganizationId(2));
+    let base = fixture_of(12);
+    let free: Vec<u64> = base
+        .scenario
+        .world
+        .people()
+        .values()
+        .filter(|person| person.relations.membership.is_none())
+        .map(|person| person.id.0)
+        .collect();
+    let mut f = joining(&base, &free[..4], firm.0);
+    for agent in &free[..2] {
+        let world = &mut f.scenario.world;
+        world
+            .affiliate(AffiliateInput {
+                subject: PersonId(*agent),
+                organization: ring,
+                secret: true,
+                loyalty: 90,
+            })
+            .unwrap();
+        world.shift_loyalty(PersonId(*agent), None, -60).unwrap();
+    }
+    // The firm keeps money where the ring has an account too.
+    {
+        let world = &mut f.scenario.world;
+        let of = |world: &fde_core::world::World, organization, funded: bool| {
+            world
+                .economy()
+                .accounts
+                .values()
+                .find(|account| {
+                    account.owner == AccountOwner::Organization(organization)
+                        && account.location == Some(fde_core::economy::StockLocation(1))
+                        && (!funded
+                            || account
+                                .balances
+                                .get(&CREDITS)
+                                .is_some_and(|balance| balance.available >= q(100_000)))
+                })
+                .map(|account| account.id)
+                .unwrap()
+        };
+        let (from, to) = (of(world, ring, true), of(world, firm, false));
+        world
+            .transfer_resource(from, to, CREDITS, q(100_000))
+            .unwrap();
+    }
+    let said = |runtime: &Runtime, act: &str| -> Vec<serde_json::Value> {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_allegiance")
+            .flat_map(|event| event.inputs["acts"].as_array().cloned().unwrap_or_default())
+            .filter(|entry| entry["act"] == act)
+            .collect()
+    };
+    // What an organization has of credits, over all its accounts.
+    let has = |runtime: &Runtime, organization: OrganizationId| -> i64 {
+        runtime
+            .world()
+            .economy()
+            .accounts
+            .values()
+            .filter(|account| account.owner == AccountOwner::Organization(organization))
+            .filter_map(|account| account.balances.get(&CREDITS))
+            .map(|balance| balance.available.scaled())
+            .sum()
+    };
+    let run = |coup: bool, controlled: Option<Controlled>| {
+        let table = Allegiance {
+            suspicion: 10,
+            takeover: Some(Takeover {
+                coup: coup.then_some(Coup {
+                    who: EVERYBODY,
+                    at_least: 2,
+                    support: 30,
+                    tried: None,
+                    tries_deposed: None,
+                    amnesty: true,
+                }),
+                ..Takeover::default()
+            }),
+            controlled,
+            ..Allegiance::default()
+        };
+        let runtime = run_table(&f, vec![], vec![], (vec![], Some(table)), 12).unwrap();
+        let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+        assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+        runtime
+    };
+    let rule = Controlled {
+        leak: Some(Leak {
+            resource: CREDITS,
+            share_ppm: 100_000,
+        }),
+        ..Controlled::default()
+    };
+    let honest = run(true, None);
+    assert!(has(&honest, firm) > 0, "the firm has nothing to leak");
+    let runtime = run(true, Some(rule.clone()));
+    assert_eq!(runtime.world().controller_of(firm), Some(ring));
+    // Taken at tick 4: it leaks then, and at 8 and 12.
+    let rows = said(&runtime, "leaked");
+    assert_eq!(
+        rows.iter()
+            .map(|row| row["tick"].clone())
+            .collect::<Vec<_>>(),
+        vec![json!(4), json!(8), json!(12)],
+        "{rows:?}"
+    );
+    let accounts = &runtime.world().economy().accounts;
+    let mut leaked = 0;
+    for row in &rows {
+        assert_eq!(
+            (
+                &row["organization"],
+                &row["for"],
+                &row["by"],
+                &row["resource"]
+            ),
+            (
+                &json!(firm.0),
+                &json!(ring.0),
+                &json!(free[0]),
+                &json!(CREDITS.0)
+            )
+        );
+        let (from, into) = (
+            &accounts[&AccountId(row["from_account"].as_u64().unwrap())],
+            &accounts[&AccountId(row["to_account"].as_u64().unwrap())],
+        );
+        assert_eq!(from.owner, AccountOwner::Organization(firm));
+        assert_eq!(into.owner, AccountOwner::Organization(ring));
+        assert_eq!(from.location, into.location);
+        assert!(row["amount"].as_i64().unwrap() > 0);
+        leaked += row["amount"].as_i64().unwrap();
+    }
+    // Nothing is made or lost: what left the firm is what there is less of.
+    assert_eq!(total_credits(&runtime), total_credits(&honest));
+    assert_eq!(has(&honest, firm) - has(&runtime, firm), leaked);
+    // It shows: those beside the one who did it take them for less loyal.
+    let seen = |runtime: &Runtime| {
+        runtime
+            .world()
+            .seen_loyalty(PersonId(free[2]), PersonId(free[0]))
+    };
+    assert!(seen(&runtime) < seen(&honest), "{:?}", seen(&runtime));
+    // With nobody of another in its offices, nothing leaks.
+    let runtime = run(false, Some(rule));
+    assert!(said(&runtime, "leaked").is_empty());
+    assert_eq!(has(&runtime, firm), has(&run(false, None), firm));
+    // A wrong rule is refused.
+    for share_ppm in [0, 1_000_001] {
+        let table = Allegiance {
+            controlled: Some(Controlled {
+                leak: Some(Leak {
+                    resource: CREDITS,
+                    share_ppm,
+                }),
+                ..Controlled::default()
+            }),
+            ..Allegiance::default()
+        };
+        assert!(run_table(&f, vec![], vec![], (vec![], Some(table)), 0).is_err());
+    }
+}
+
+/// A court controlled from inside bends justice for the controller's own:
+/// a shorter term for a fault declared minor, evidence held back, or
+/// evidence destroyed so that the case lapses. Each is the act of the one
+/// who decides in the court and is the controller's, and is on record.
+#[test]
+fn a_controlled_court_bends_justice_for_its_controllers_own() {
+    use fde_core::world::AffiliateInput;
+    use fde_runtime::{Allegiance, BentJustice, Controlled};
+    let f = fixture();
+    let (ring, court) = (OrganizationId(2), court_of(&f));
+    let judge = f.scenario.world.institutions().organizations[&court]
+        .members
+        .iter()
+        .find(|row| row.left.is_none())
+        .unwrap()
+        .person;
+    let run = |f: &Fixture, justice: Option<BentJustice>| {
+        let mut shark = lender(f, 1_000_000, 0);
+        shark.recovery = Some("civil".into());
+        let table = Allegiance {
+            controlled: Some(Controlled {
+                justice,
+                ..Controlled::default()
+            }),
+            ..Allegiance::default()
+        };
+        let runtime = run_table(
+            f,
+            vec![shark],
+            vec![prosecuting(f, 8)],
+            (vec![], Some(table)),
+            60,
+        )
+        .unwrap();
+        let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+        assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+        assert_eq!(loaded.bent(), runtime.bent());
+        runtime
+    };
+    let at = |runtime: &Runtime, case: &str, act: &str| -> Option<i64> {
+        prosecuted(runtime)
+            .iter()
+            .find(|entry| entry["case"] == case && entry["act"] == act)
+            .map(|entry| entry["tick"].as_i64().unwrap())
+    };
+    let served = |runtime: &Runtime, case: &str| -> Option<i64> {
+        Some(at(runtime, case, "released")? - at(runtime, case, "detained")?)
+    };
+    // With nothing bent, who is prosecuted and serves the term.
+    let honest = run(&f, None);
+    let cases: Vec<(String, PersonId)> = honest
+        .world()
+        .justice()
+        .cases
+        .values()
+        .filter(|case| case.allegation == "unpaid_debt" && served(&honest, &case.id).is_some())
+        .filter(|case| {
+            honest.world().people()[&case.subject].relations.membership != Some(ring)
+                && case.subject != judge
+        })
+        .map(|case| (case.id.clone(), case.subject))
+        .collect();
+    assert!(cases.len() >= 2, "{cases:?}");
+    let (mine, theirs) = (cases[0].clone(), cases[1].clone());
+    // The first of them is openly the ring's. The judge is the ring's in
+    // secret and feels more for it, or is not.
+    let with = |judge_too: bool| {
+        let mut fixture = Fixture {
+            scenario: f.scenario.clone(),
+            market: f.market,
+            court: f.court,
+        };
+        let world = &mut fixture.scenario.world;
+        world
+            .affiliate(AffiliateInput {
+                subject: mine.1,
+                organization: ring,
+                secret: false,
+                loyalty: 50,
+            })
+            .unwrap();
+        if judge_too {
+            world
+                .affiliate(AffiliateInput {
+                    subject: judge,
+                    organization: ring,
+                    secret: true,
+                    loyalty: 90,
+                })
+                .unwrap();
+            world.shift_loyalty(judge, None, -60).unwrap();
+        }
+        fixture
+    };
+    let bent = with(true);
+    assert_eq!(bent.scenario.world.controller_of(court), Some(ring));
+    let rule = BentJustice {
+        minor: vec!["unpaid_debt".into()],
+        relief_ppm: 500_000,
+        holds: None,
+        destroys: vec![],
+    };
+    // Nothing declared: as with an honest court.
+    let runtime = run(&bent, None);
+    assert_eq!(served(&runtime, &mine.0), served(&honest, &mine.0));
+    assert!(runtime.bent().is_empty());
+    // A fault declared minor: half the term for the ring's own, the whole
+    // for the other.
+    let runtime = run(&bent, Some(rule.clone()));
+    let rows: Vec<_> = prosecuted(&runtime)
+        .into_iter()
+        .filter(|entry| entry["act"] == "sentence_bent" && entry["case"] == mine.0)
+        .collect();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        (
+            &rows[0]["case"],
+            &rows[0]["person"],
+            &rows[0]["court"],
+            &rows[0]["for"],
+            &rows[0]["by"],
+            &rows[0]["term"],
+            &rows[0]["of"],
+        ),
+        (
+            &json!(mine.0),
+            &json!(mine.1.0),
+            &json!(court.0),
+            &json!(ring.0),
+            &json!(judge.0),
+            &json!(4),
+            &json!(8),
+        )
+    );
+    assert_eq!(
+        served(&runtime, &mine.0).unwrap(),
+        served(&honest, &mine.0).unwrap() - 4
+    );
+    assert_eq!(served(&runtime, &theirs.0), served(&honest, &theirs.0));
+    let record = &runtime.bent()[&mine.0];
+    assert_eq!(
+        (
+            record.by,
+            record.side,
+            record.term,
+            record.held,
+            record.destroyed
+        ),
+        (judge, ring, Some(4), None, false)
+    );
+    // Only the ring's own: the one made so here, and its member.
+    assert!(!runtime.bent().contains_key(&theirs.0));
+    for case in runtime.bent().keys() {
+        let subject = runtime.world().justice().cases[case].subject;
+        assert!(
+            subject == mine.1
+                || runtime.world().people()[&subject].relations.membership == Some(ring)
+        );
+    }
+    // Evidence held back: their hearing comes that much later.
+    let runtime = run(
+        &bent,
+        Some(BentJustice {
+            minor: vec![],
+            relief_ppm: 0,
+            holds: Some(8),
+            destroys: vec![],
+        }),
+    );
+    let rows: Vec<_> = prosecuted(&runtime)
+        .into_iter()
+        .filter(|entry| entry["act"] == "record_held" && entry["case"] == mine.0)
+        .collect();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        (&rows[0]["case"], &rows[0]["by"], &rows[0]["ticks"]),
+        (&json!(mine.0), &json!(judge.0), &json!(8))
+    );
+    // The court takes one investigation at a time, so a case held back
+    // also keeps the next one waiting: the hold itself is read from the
+    // case, from the start of its investigation to its evidence.
+    let waited = |runtime: &Runtime, case: &str| -> u64 {
+        let case = &runtime.world().justice().cases[case];
+        let began = case
+            .filings
+            .iter()
+            .find(|filing| filing.stage == CaseStage::Investigating)
+            .unwrap()
+            .tick;
+        case.evidence[0].tick.get() - began.get()
+    };
+    assert_eq!(waited(&honest, &mine.0), 0);
+    assert_eq!(waited(&runtime, &mine.0), 8);
+    assert_eq!(waited(&runtime, &theirs.0), 0);
+    assert!(
+        at(&runtime, &mine.0, "hearing").unwrap() >= at(&honest, &mine.0, "hearing").unwrap() + 8
+    );
+    assert_eq!(served(&runtime, &mine.0), served(&honest, &mine.0));
+    // Evidence destroyed: it stays on record as one that cannot be used,
+    // and the case lapses with nobody held.
+    let runtime = run(
+        &bent,
+        Some(BentJustice {
+            destroys: vec!["unpaid_debt".into()],
+            ..rule.clone()
+        }),
+    );
+    let rows: Vec<_> = prosecuted(&runtime)
+        .into_iter()
+        .filter(|entry| entry["act"] == "record_destroyed" && entry["case"] == mine.0)
+        .collect();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        (&rows[0]["case"], &rows[0]["by"], &rows[0]["for"]),
+        (&json!(mine.0), &json!(judge.0), &json!(ring.0))
+    );
+    let case = &runtime.world().justice().cases[&mine.0];
+    assert_eq!(case.stage, CaseStage::Lapsed);
+    assert_eq!(case.outcome, None);
+    assert_eq!(case.evidence.len(), 1);
+    assert!(!case.evidence[0].accessible);
+    assert!(at(&runtime, &mine.0, "lapsed_unproven").is_some());
+    assert!(at(&runtime, &mine.0, "lapsed").is_none());
+    assert!(at(&runtime, &mine.0, "detained").is_none());
+    assert!(runtime.bent()[&mine.0].destroyed);
+    // The other is tried as before, on evidence that can be used.
+    assert_eq!(served(&runtime, &theirs.0), served(&honest, &theirs.0));
+    assert!(runtime.world().justice().cases[&theirs.0].evidence[0].accessible);
+    // A judge who is nobody's bends nothing.
+    let runtime = run(&with(false), Some(rule.clone()));
+    assert!(runtime.bent().is_empty());
+    assert_eq!(served(&runtime, &mine.0), served(&honest, &mine.0));
+    // A wrong rule is refused.
+    for wrong in [
+        BentJustice {
+            minor: vec!["jaywalking".into()],
+            ..rule.clone()
+        },
+        BentJustice {
+            relief_ppm: 1_000_001,
+            ..rule.clone()
+        },
+        BentJustice {
+            relief_ppm: 0,
+            ..rule.clone()
+        },
+        BentJustice {
+            holds: Some(0),
+            ..rule.clone()
+        },
+        BentJustice {
+            minor: vec![],
+            relief_ppm: 0,
+            holds: None,
+            destroys: vec![],
+        },
+    ] {
+        let table = Allegiance {
+            controlled: Some(Controlled {
+                justice: Some(wrong),
+                ..Controlled::default()
+            }),
+            ..Allegiance::default()
+        };
+        assert!(run_table(&f, vec![], vec![], (vec![], Some(table)), 0).is_err());
+    }
+}
+
+/// A controlled organization's relations follow its controller: each
+/// period its hostility toward every other organization moves a declared
+/// step toward the controller's own, by the hand of one who decides there
+/// and is the controller's.
+#[test]
+fn a_controlled_organizations_relations_follow_its_controller() {
+    use fde_core::world::AffiliateInput;
+    use fde_runtime::{Controlled, Coup, Follows, Takeover};
+    use inside::*;
+    use yard::*;
+    let (firm, ring) = (OrganizationId(1), OrganizationId(2));
+    let base = fixture_of(12);
+    let court = court_of(&base);
+    let free: Vec<u64> = base
+        .scenario
+        .world
+        .people()
+        .values()
+        .filter(|person| person.relations.membership.is_none())
+        .map(|person| person.id.0)
+        .collect();
+    let hostility = |world: &fde_core::world::World, from: OrganizationId, toward| {
+        world.institutions().organizations[&from]
+            .relations
+            .iter()
+            .find(|relation| relation.target == toward)
+            .map_or(0, |relation| relation.hostility)
+    };
+    // The ring is hostile to the court by `theirs`, the firm by `own`.
+    let fixture = |theirs: i16, own: i16| {
+        let mut f = joining(&base, &free[..4], firm.0);
+        let world = &mut f.scenario.world;
+        for agent in &free[..2] {
+            world
+                .affiliate(AffiliateInput {
+                    subject: PersonId(*agent),
+                    organization: ring,
+                    secret: true,
+                    loyalty: 90,
+                })
+                .unwrap();
+            world.shift_loyalty(PersonId(*agent), None, -60).unwrap();
+        }
+        let (before, was) = (hostility(world, ring, court), hostility(world, firm, court));
+        world
+            .shift_hostility(ring, court, theirs - before as i16)
+            .unwrap();
+        world
+            .shift_hostility(firm, court, own - was as i16)
+            .unwrap();
+        f
+    };
+    let said = |runtime: &Runtime| -> Vec<serde_json::Value> {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_allegiance")
+            .flat_map(|event| event.inputs["acts"].as_array().cloned().unwrap_or_default())
+            .filter(|entry| entry["act"] == "relation_bent" && entry["toward"] == court.0)
+            .collect()
+    };
+    let run = |f: &Fixture, coup: bool, step: Option<u8>| {
+        let table = Allegiance {
+            takeover: Some(Takeover {
+                coup: coup.then_some(Coup {
+                    who: EVERYBODY,
+                    at_least: 2,
+                    support: 30,
+                    tried: None,
+                    tries_deposed: None,
+                    amnesty: true,
+                }),
+                ..Takeover::default()
+            }),
+            controlled: Some(Controlled {
+                relations: step.map(|step| Follows { step }),
+                ..Controlled::default()
+            }),
+            ..Allegiance::default()
+        };
+        let runtime = run_table(f, vec![], vec![], (vec![], Some(table)), 16).unwrap();
+        let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+        assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+        runtime
+    };
+    // Taken at tick 4. The ring is hostile to the court and the firm is
+    // not: the firm's rises 15 a period until it is the ring's.
+    let rising = fixture(40, 0);
+    let runtime = run(&rising, true, Some(15));
+    assert_eq!(runtime.world().controller_of(firm), Some(ring));
+    let rows = said(&runtime);
+    assert_eq!(
+        rows.iter()
+            .map(|row| (
+                row["tick"].as_u64().unwrap(),
+                row["was"].as_i64().unwrap(),
+                row["now"].as_i64().unwrap()
+            ))
+            .collect::<Vec<_>>(),
+        vec![(4, 0, 15), (8, 15, 30), (12, 30, 40)],
+        "{rows:?}"
+    );
+    for row in &rows {
+        assert_eq!(
+            (&row["organization"], &row["for"], &row["by"]),
+            (&json!(firm.0), &json!(ring.0), &json!(free[0]))
+        );
+    }
+    assert_eq!(hostility(runtime.world(), firm, court), 40);
+    assert_eq!(hostility(runtime.world(), ring, court), 40);
+    // The other way: the firm's own quarrel is dropped.
+    let falling = fixture(0, 20);
+    let runtime = run(&falling, true, Some(15));
+    assert_eq!(
+        said(&runtime)
+            .iter()
+            .map(|row| (row["was"].as_i64().unwrap(), row["now"].as_i64().unwrap()))
+            .collect::<Vec<_>>(),
+        vec![(20, 5), (5, 0)]
+    );
+    assert_eq!(hostility(runtime.world(), firm, court), 0);
+    // Nothing is said of the controller itself, or where they agree.
+    assert!(
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_allegiance")
+            .flat_map(|event| event.inputs["acts"].as_array().cloned().unwrap_or_default())
+            .all(|entry| entry["act"] != "relation_bent" || entry["toward"] != ring.0)
+    );
+    // Not controlled, or not declared: its relations stay its own.
+    for (coup, step) in [(false, Some(15)), (true, None)] {
+        let runtime = run(&rising, coup, step);
+        assert!(said(&runtime).is_empty());
+        assert_eq!(hostility(runtime.world(), firm, court), 0);
+    }
+    // A wrong rule is refused.
+    for step in [0, 101] {
+        let table = Allegiance {
+            controlled: Some(Controlled {
+                relations: Some(Follows { step }),
+                ..Controlled::default()
+            }),
+            ..Allegiance::default()
+        };
+        assert!(run_table(&rising, vec![], vec![], (vec![], Some(table)), 0).is_err());
     }
 }

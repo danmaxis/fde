@@ -443,7 +443,7 @@ export function readRecovery(world: unknown, events: readonly unknown[] | null |
   const out = new Map<string, CaseActView | null>()
   for (const row of cases) {
     if (row.act === 'escaped') out.set(row.caseId, row)
-    else if (['recaptured', 'released', 'walked_free', 'closed', 'lapsed'].includes(row.act)) out.set(row.caseId, null)
+    else if (['recaptured', 'released', 'walked_free', 'closed', 'lapsed', 'lapsed_unproven'].includes(row.act)) out.set(row.caseId, null)
   }
   const atLarge: AtLargeView[] = []
   const saved = record(record(regimeState)?.custody)

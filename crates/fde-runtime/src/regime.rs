@@ -7480,6 +7480,19 @@ fn pursue(
         conduct,
     } = charge;
     let (person, court, term) = (*person, *court, *term);
+    // What the court's controller did to this case, if anything.
+    let bent = allegiance::bend(
+        c,
+        tick,
+        (case_id, person, court),
+        (allegation, term),
+        entry,
+        acts,
+    );
+    let term = bent.as_ref().and_then(|bent| bent.term).unwrap_or(term);
+    let (held_back, destroyed) = bent
+        .as_ref()
+        .map_or((0, false), |bent| (bent.held.unwrap_or(0), bent.destroyed));
     // What was done to guards in a breakout, told after the other acts.
     let mut harmed = Vec::<Value>::new();
     let mut note = |act: &str| {
@@ -7732,6 +7745,20 @@ fn pursue(
                 (transition(CaseStage::Finalized), Some("closed"))
             }
             Some(CaseStage::Reported) => (transition(CaseStage::Investigating), None),
+            // The evidence is held back by somebody in the court.
+            Some(CaseStage::Investigating)
+                if case.as_ref().is_some_and(|case| case.evidence.is_empty())
+                    && tick.get().saturating_sub(since.get()) < held_back =>
+            {
+                break;
+            }
+            // Evidence that cannot be used carries no case.
+            Some(CaseStage::Investigating)
+                if destroyed && case.as_ref().is_some_and(|case| !case.evidence.is_empty()) =>
+            {
+                last = true;
+                (transition(CaseStage::Lapsed), Some("lapsed_unproven"))
+            }
             Some(CaseStage::Investigating)
                 if case.as_ref().is_some_and(|case| case.evidence.is_empty()) =>
             {
@@ -7745,7 +7772,7 @@ fn pursue(
                             origin: origin.to_string(),
                             source: None,
                             reliability: 100,
-                            accessible: true,
+                            accessible: !destroyed,
                             admissible: true,
                             tick,
                         },

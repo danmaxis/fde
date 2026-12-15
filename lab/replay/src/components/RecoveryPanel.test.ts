@@ -170,6 +170,10 @@ describe('RecoveryPanel', () => {
           prosecuted: [
             { obligation: 4, debtor: 6, case: 'debt:4', act: 'unexecuted', tick: 20 },
             { obligation: 4, debtor: 6, case: 'debt:4', act: 'lapsed', tick: 24 },
+            { obligation: 8, debtor: 11, case: 'debt:8', act: 'sentence_bent', tick: 20, person: 11, court: 3, for: 2, by: 4, term: 4, of: 8 },
+            { obligation: 8, debtor: 11, case: 'debt:8', act: 'record_held', tick: 20, person: 11, court: 3, for: 2, by: 4, ticks: 8 },
+            { obligation: 8, debtor: 11, case: 'debt:8', act: 'record_destroyed', tick: 20, person: 11, court: 3, for: 2, by: 4 },
+            { obligation: 8, debtor: 11, case: 'debt:8', act: 'lapsed_unproven', tick: 24 },
             { obligation: 5, debtor: 7, case: 'debt:5', act: 'resisted', tick: 20 },
             { obligation: 5, debtor: 7, case: 'debt:5', act: 'misconduct', tick: 24 },
             { obligation: 5, debtor: 7, case: 'debt:5', act: 'escaped', tick: 28 },
@@ -185,6 +189,10 @@ describe('RecoveryPanel', () => {
     for (const text of [
       'supply (penalty)', 'Court cases, as recorded', 'debt:4', 'Sentence stands: nobody will carry it out',
       'Lapsed: the records are gone and nobody is left who knows of it', 'Resisted being taken',
+      'A shorter term was given: somebody in the court serves their organization',
+      'The evidence was held back by somebody in the court who serves their organization',
+      'The evidence was destroyed by somebody in the court who serves their organization',
+      'Lapsed: the evidence cannot be used',
       'Misconduct in custody', 'Escaped from custody', 'Brought back to custody',
       'Walked free: nobody is left to hold them', 'Fled the servitude',
       'Tried to escape and failed', 'Injured guard Person 3 breaking out', 'Killed guard Person 4 breaking out',

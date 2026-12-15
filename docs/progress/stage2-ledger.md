@@ -5249,3 +5249,70 @@ chat is the user's.
   (stricter). A temporary probe in `world.rs` located the failing check
   and was removed (file identical to the commit). Viewer wording, its
   test seen failing first.
+
+### A11, eleventh slice: a controlled organization leaks (2026-12-15)
+
+- **What:** the first of the acts of an organization controlled from
+  inside (addendum § 16): its money or goods leak to the controller. Each
+  leak is the act of one person who exercises an office there and is more
+  loyal to the controller; with no such person nothing leaks. It is a real,
+  conserved transfer between accounts at the same place, and it shows:
+  those beside the one who did it take them for less loyal.
+- **Contract (planned before the test):** `controlled: Option<Controlled {
+  leak?: Leak { resource, share_ppm } }>` on the allegiance table; act
+  `leaked` (`organization`, `to`, `by`, `resource`, `amount`, `from`,
+  `into`).
+
+### A11, twelfth slice: a controlled court bends justice; relations follow (2026-12-15)
+
+- **What:** two more acts of a controlled organization (addendum § 16).
+  A court controlled from inside, trying somebody who is the controller's,
+  by the hand of whoever decides there and is the controller's: gives a
+  shorter term for the faults declared minor, holds the evidence back for a
+  declared time, or destroys it so the case lapses. And a controlled
+  organization's hostility toward third parties moves, a declared step a
+  period, toward the controller's own.
+- **Contract (planned before the tests):** `controlled.justice: { minor:
+  [allegation], relief_ppm, holds?: ticks, destroys: [allegation] }`,
+  decided once when the case opens and kept by case (`bent`); acts
+  `sentence_bent`, `record_held`, `record_destroyed` among the case's
+  acts. "Destroyed" is core's existing state for evidence that is on
+  record and cannot be used (`accessible: false`), not an erasure.
+  `controlled.relations: { step }`; act `relation_bent`.
+- **As built (slices eleven and twelve together):** as planned. Who acts
+  (`hand`): under a hierarchy one who exercises the governing office,
+  otherwise the first who exercises any office; free, a member, and more
+  loyal to the controller. No core change.
+- **Decisions of mine:** the leak goes only between accounts at the same
+  place (nothing travels by itself) and one resource is declared; the bent
+  case is decided once as it opens and stays so even if control changes
+  later; one of the controller's is a member of it or of it besides, openly
+  or in secret; destroying comes before holding and relief; a term with no
+  end is never shortened; a case that lapses for unusable evidence says
+  `lapsed_unproven`, so the viewer does not call it lost records; only
+  hostility follows the controller, because core has no operation for the
+  other three numbers of a relation; act fields were named so that they do
+  not clash with earlier ones (`for`, `from_account`, `to_account`, `was`,
+  `now`).
+- **Limits:** favoured contracts and hires are not built (the regime has no
+  competing offers to pass over), nor police that relieve or hide; what
+  leaks is not yet something a suspicious member can audit beyond the
+  suspicion it raises and the ledger rows themselves; the judge in the
+  test court has nobody beside them, so suspicion from a bent case is not
+  exercised there (it is by the leak test); `bent` is not in the server's
+  `regime_state` yet.
+- **Emergent, noted:** the court takes one investigation at a time, so a
+  case whose evidence is held back also keeps the next case waiting.
+- **Tests:** `a_controlled_organization_leaks_to_its_controller` (seen
+  failing `left: [] right: [4, 8, 12]`; its fixture first had to give the
+  firm money by a real transfer, since it holds none),
+  `a_controlled_court_bends_justice_for_its_controllers_own` (seen failing
+  `left: 0 right: 1`), `a_controlled_organizations_relations_follow_its_controller`
+  (seen failing `left: []`). Two expectations of the justice test were
+  mine and wrong, and were corrected to what is demanded rather than
+  loosened: the ring's own member is also the ring's, so the test now
+  reads its own case and checks that only the ring's are bent; and the
+  hold is read exactly (8 ticks) from the case record, from the start of
+  the investigation to the evidence, with the hearing at least 8 later,
+  because of the queue above. Viewer wording in `allegiance.ts` and the
+  recovery panel, each test seen failing first.

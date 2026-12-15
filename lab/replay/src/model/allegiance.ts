@@ -48,6 +48,10 @@ export interface AllegianceActView {
   readonly into: number | null
   readonly since: number | null
   readonly reason: string | null
+  /** A relation bent: toward which organization, and its hostility before and after. */
+  readonly toward: number | null
+  readonly was: number | null
+  readonly now: number | null
 }
 
 export interface AllegianceActs {
@@ -93,6 +97,7 @@ export function readAllegianceActs(events: readonly unknown[] | null | undefined
         seated: list(row.seated).map(count).filter((id): id is number => id !== null),
         of: count(row.of), court: count(row.court), as: typeof row.as === 'string' ? row.as : null,
         into: count(row.into), since: count(row.since), reason: typeof row.reason === 'string' ? row.reason : null,
+        toward: count(row.toward), was: count(row.was), now: count(row.now),
       })
     }
   }
@@ -186,6 +191,9 @@ export function describeAllegianceAct(
       ? `${who}, deposed by the coup in ${of}, is to be tried by ${name(row.court)}`
       : `${who} is to be tried by ${name(row.court)} for the coup in ${of}`
     case 'coup_trial_bent': return `${who} is not tried for the coup in ${of}: ${name(row.court)} is with ${name(row.for)}`
+    case 'leaked': return `${by} moved ${row.amount === null ? 'some' : amount(row.amount)} of what ${of} has to ${name(row.for)}, which controls it`
+    case 'relation_bent': return `${by} made ${of} ${row.was !== null && row.now !== null && row.now < row.was ? 'less' : 'more'} hostile to ${name(row.toward)}`
+      + `${row.was === null || row.now === null ? '' : ` (${row.was} to ${row.now})`}, as ${name(row.for)} is`
     case 'merged_openly': return `${of}, controlled by ${name(row.into)}${row.since === null ? '' : ` since tick ${row.since}`}, was merged into it`
       + `${row.by === null ? '' : ` at the asking of ${someone(row.by)}`}`
       + `${row.people.length === 0 ? '' : `: ${together(row.people)} are of ${name(row.into)} now`}`
