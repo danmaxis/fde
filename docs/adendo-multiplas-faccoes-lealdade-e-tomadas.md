@@ -898,6 +898,41 @@ histórias é um único registro.
 > ou contra guardas; a Parte B (rupturas, refusão, tomadas, organização
 > controlada) segue sem código.
 
+> **Acréscimo de 2026-12-15 (A11, primeiras fatias).** As respostas do
+> usuário estão no plano, em "A11 — answers before building". Construído e
+> testado no runtime (`crates/fde-runtime/src/regime/allegiance.rs`):
+>
+> - **O que move a lealdade verdadeira** (`Allegiance.moves`): salário
+>   vencido devido pela organização, suspensão de cargo, expulsão de um
+>   colega, e falta de notícia dela (morar onde mora um ocupante de cargo e
+>   receber algo de uma conta dela contam como notícia). Ato
+>   `loyalty_moved`. Responde P10 em parte.
+> - **As cinco causas de cisão** (`Allegiance.breakaway`): lealdade baixa,
+>   falta de notícia, queixa (salário vencido), suspeitos, expurgados
+>   juntos e figura a seguir, viva ou morta. Onde o mundo funda, saem e
+>   fundam (`broke_away`); onde não funda, desertam juntos para a
+>   organização mais hostil à de origem (`defected_together`).
+> - **Refusão** (`Breakaway.remerge`): com alguém dentro da faixa de caráter
+>   em cargo de um dos lados, sem salário vencido pendente e, se declarado,
+>   sem expulsão na origem (`merged_back`). O regime guarda cada cisão.
+> - **Recrutar por dentro** (`Takeover.recruit`): `recruited` ou
+>   `approach_refused`.
+>
+> **Diferenças em relação à proposta dos §§ 13 a 17:** a cisão é saída mais
+> fundação, sem levar bens nem cargos, e não o `split` negociado do núcleo
+> (que uma organização `fixed` recusa); "juntos" é morar no mesmo lugar; o
+> líder da nova organização é só o que o ato diz, porque ela nasce sem
+> cargo; a refusão devolve as pessoas e deixa a organização fundada sem
+> membros, porque o `merge` do núcleo exige organizações dinâmicas com
+> capacidade operacional; lealdade baixa conta sem conduta registrada.
+>
+> **Não construído:** promoção e preterição; visita e remessa como notícia;
+> grupo interno com a ponte; captura de cargos, golpe e fusão aberta; o que
+> faz a organização controlada. Captura, golpe, fusão e grupo interno pedem
+> mudança de contrato no núcleo (preencher cargo vago por escolha, remover
+> ocupante à força, fundir organizações não dinâmicas, fundar organização de
+> quem continua membro de outra). Nenhum mundo declara estas regras ainda.
+
 - A Parte A descreve o código do commit `7144950` do ramo `g07-integration`,
   lido e não executado: nenhum teste foi rodado para escrever este arquivo.
 - A rodada que construiu a Parte A está marcada "in progress" no ledger e não

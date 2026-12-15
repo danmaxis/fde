@@ -25,6 +25,18 @@ export interface AllegianceActView {
   readonly against: number | null
   readonly amount: number | null
   readonly obligation: number | null
+  /** The organization a group left. */
+  readonly origin: number | null
+  readonly people: readonly number[]
+  readonly leader: number | null
+  readonly figure: number | null
+  /** Why a loyalty moved, and the causes of those who left together, each once. */
+  readonly cause: string | null
+  readonly causes: readonly string[]
+  /** By how much a loyalty moved, signed, and what it is after. */
+  readonly change: number | null
+  readonly loyalty: number | null
+  readonly over: number | null
 }
 
 export interface AllegianceActs {
@@ -59,7 +71,13 @@ export function readAllegianceActs(events: readonly unknown[] | null | undefined
         eventId: count(event.id), tick: count(row.tick) ?? at, act: row.act, person: count(row.person),
         organization: count(row.organization), main: count(row.main), by: count(row.by), victim: count(row.victim),
         for: count(row.for), to: count(row.to), against: count(row.against), amount: count(row.amount),
-        obligation: count(row.obligation),
+        obligation: count(row.obligation), origin: count(row.origin),
+        people: list(row.people).map(count).filter((id): id is number => id !== null),
+        leader: count(row.leader), figure: count(row.figure),
+        cause: typeof row.cause === 'string' ? row.cause : null,
+        causes: causesOf(row.causes),
+        change: row.act === 'loyalty_moved' && typeof row.by === 'number' && Number.isSafeInteger(row.by) ? row.by : null,
+        loyalty: count(row.loyalty), over: count(row.over),
       })
     }
   }
@@ -67,6 +85,36 @@ export function readAllegianceActs(events: readonly unknown[] | null | undefined
 }
 
 const someone = (id: number | null) => id === null ? 'Somebody' : `Person ${id}`
+
+/** The causes of a group, each once, in the order the regime checks them. */
+const CAUSES = ['low', 'away', 'grievance', 'suspected', 'purged', 'figure']
+function causesOf(value: unknown): string[] {
+  const seen = new Set<string>()
+  for (const entry of Object.values(record(value) ?? {})) {
+    for (const cause of list(entry)) if (typeof cause === 'string') seen.add(cause)
+  }
+  return [...seen].sort((a, b) => {
+    const [x, y] = [CAUSES.indexOf(a), CAUSES.indexOf(b)]
+    return (x < 0 ? CAUSES.length : x) - (y < 0 ? CAUSES.length : y) || a.localeCompare(b)
+  })
+}
+const CAUSE_WORDS: Record<string, string> = {
+  low: 'little loyalty left', away: 'no word from it for long', grievance: 'a wage owed',
+  suspected: 'taken for disloyal', purged: 'expelled together',
+}
+const MOVED_WORDS: Record<string, string> = {
+  away: 'no word from it for long', unpaid: 'it owes them a wage past due', punished: 'suspended from office',
+}
+function together(people: readonly number[]): string {
+  const names = people.map((id) => `Person ${id}`)
+  if (names.length === 0) return 'Some people'
+  if (names.length === 1) return names[0]!
+  return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
+}
+function why(row: AllegianceActView): string {
+  const words = row.causes.filter((cause) => cause !== 'figure').map((cause) => CAUSE_WORDS[cause] ?? cause)
+  return words.length === 0 ? '' : ` (${words.join(', ')})`
+}
 
 /**
  * The recorded act in words. `name` says an organization, `amount` a scaled
@@ -101,6 +149,22 @@ export function describeAllegianceAct(
     case 'price_unpaid': return `${who} did not pay the price ${of} asked in time`
     case 'planted': return `${who} was sent by ${name(row.main)} into ${of}, and stays its member in secret`
     case 'cooled': return `${of} holds ${row.by ?? 'somewhat'} less against ${name(row.against)}`
+    case 'loyalty_moved': {
+      const moved = row.change === null ? 'differently' : `${Math.abs(row.change)} ${row.change < 0 ? 'less' : 'more'}`
+      const now = row.loyalty === null ? '' : ` (now ${row.loyalty})`
+      const cause = row.cause === 'purged'
+        ? `it expelled ${someone(row.over).replace('Somebody', 'somebody')}, who worked beside them`
+        : row.cause === null ? null : MOVED_WORDS[row.cause] ?? row.cause
+      return `${who} feels ${moved} for ${of}${now}${cause === null ? '' : `: ${cause}`}`
+    }
+    case 'broke_away': return `${together(row.people)} broke away from ${name(row.origin)} and founded ${of}`
+      + `${row.leader === null ? '' : `, led by ${someone(row.leader)}`}`
+      + `${row.figure === null ? '' : `, following ${someone(row.figure)}`}${why(row)}`
+    case 'defected_together': return `${together(row.people)} left ${name(row.origin)} together for ${of}${why(row)}`
+    case 'merged_back': return `${together(row.people)} of ${of} came back to ${name(row.origin)}`
+      + `${row.by === null ? '' : `, convinced by ${someone(row.by)}`}`
+    case 'recruited': return `${who} of ${name(row.main)} was won over by ${by} and is secretly of ${of}`
+    case 'approach_refused': return `${who} of ${name(row.main)} refused ${by}, and knows now that they are of ${of}`
     default: {
       const parts = [row.person === null ? null : who, row.organization === null ? null : of].filter((part) => part !== null)
       return parts.length === 0 ? row.act : `${row.act}: ${parts.join(', ')}`

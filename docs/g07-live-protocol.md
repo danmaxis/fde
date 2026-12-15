@@ -971,6 +971,28 @@ main organization at the start of the row's turn, or null).
 > the turn that told the riot. `records_burned` has `courts`: the courts whose
 > records burned.
 
+> Addition (2026-12-15, A11, first slices): the allegiance table has three
+> further optional members, and `regime_allegiance` further acts. None of
+> the laboratory kinds declares them yet. The regime also keeps the
+> organizations founded by a breakaway (`breakaways` in the saved runtime:
+> founded id → `origin`, `tick`, `leader`, `causes`, optional `merged`);
+> that is **not** in `regime_state` yet.
+>
+> | Member | Shape | Meaning |
+> |---|---|---|
+> | `moves` | `{unpaid, punished, purged, away?: {after_ticks, by, same_place, paid}}` | What a member feels for their main organization falls each period: by `unpaid` while it owes them a wage past due; by `punished` while suspended from an office of it; by `purged` once when it expels somebody they worked beside; by `away.by` while they have had no word from it for `away.after_ticks` (word is, where on: living where an office holder of it lives; something moved to them from an account of it). Each 0 to 100; `after_ticks` at least 1. |
+> | `breakaway` | `{at_least, low?, away?, grievance, suspected?, purged?, figure?: {who, trust}, rival, founds, defects?, remerge?: {who, after_ticks, purged_bars}}` | Members with a cause leave together: by where they live (`low`, `away`, `grievance`, `suspected`), following one person (`figure`), or after being expelled (`purged`, a window in ticks). `founds`: they found an organization `rival` hostile to the one left; else `defects`: they join the organization most hostile to it, at least so hostile. `remerge`: one founded comes back. At least one cause; `at_least` 2 or more. |
+> | `takeover` | `{recruit?: {who, below, accepts, loyalty}}` | An insider more loyal to another organization wins over those beside them who feel `below` or less for their own. |
+>
+> | `act` | Meaning | Fields |
+> |---|---|---|
+> | `loyalty_moved` | What `person` feels for `organization` (their main) moved | `cause` (`unpaid`, `punished`, `purged`, `away`), `by` (signed), `loyalty` (after), `over` (who was expelled, for `purged`) |
+> | `broke_away` | `people` left `origin` and founded `organization` | `leader`, `causes` (person id → list), `place` or `figure` |
+> | `defected_together` | `people` left `origin` and joined `organization` | as `broke_away` |
+> | `merged_back` | `people` of `organization` are of `origin` again | `by` (who convinced) |
+> | `recruited` | `person` of `main` joined `organization` in secret | `by` |
+> | `approach_refused` | `person` refused and knows what `by` is | `by`, `main` |
+
 #### Not covered here
 
 The regime also emits `regime_deferral`, `regime_blocked`, `regime_rescue`,

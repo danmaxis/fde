@@ -44,6 +44,47 @@ describe('readAllegianceActs', () => {
   })
 })
 
+describe('breakaways and takeovers in words', () => {
+  const name = (id: number | null) => id === null ? 'an organization' : `Organization ${id}`
+  const amount = (scaled: number) => `${scaled}`
+  const told = (acts: unknown[]) => readAllegianceActs([{ id: 1, tick: 20, kind: 'regime_allegiance', inputs: { acts } }]).acts
+    .map((row) => describeAllegianceAct(row, name, amount))
+
+  it('says what moved somebody\'s loyalty and by how much', () => {
+    expect(told([
+      { act: 'loyalty_moved', tick: 8, person: 7, organization: 1, cause: 'away', by: -5, loyalty: 95 },
+      { act: 'loyalty_moved', tick: 8, person: 7, organization: 1, cause: 'unpaid', by: -10, loyalty: 85 },
+      { act: 'loyalty_moved', tick: 8, person: 7, organization: 1, cause: 'punished', by: -5, loyalty: 80 },
+      { act: 'loyalty_moved', tick: 8, person: 7, organization: 1, cause: 'purged', by: -10, over: 9, loyalty: 70 },
+      { act: 'loyalty_moved', tick: 8, person: 7, organization: 1, cause: 'later_cause', by: 3, loyalty: 73 },
+    ])).toEqual([
+      'Person 7 feels 5 less for Organization 1 (now 95): no word from it for long',
+      'Person 7 feels 10 less for Organization 1 (now 85): it owes them a wage past due',
+      'Person 7 feels 5 less for Organization 1 (now 80): suspended from office',
+      'Person 7 feels 10 less for Organization 1 (now 70): it expelled Person 9, who worked beside them',
+      'Person 7 feels 3 more for Organization 1 (now 73): later_cause',
+    ])
+  })
+
+  it('says who broke away, went over or came back, and who was won over', () => {
+    expect(told([
+      { act: 'broke_away', tick: 20, origin: 1, organization: 4, leader: 7, people: [7, 8, 9], place: 2, causes: { 7: ['low'], 8: ['low', 'away'], 9: ['grievance'] } },
+      { act: 'broke_away', tick: 20, origin: 1, organization: 5, leader: 7, people: [7, 8], figure: 9, causes: { 7: ['figure'], 8: ['figure'] } },
+      { act: 'defected_together', tick: 20, origin: 1, organization: 2, leader: 7, people: [7, 8], causes: { 7: ['suspected'], 8: ['suspected'] } },
+      { act: 'merged_back', tick: 28, origin: 1, organization: 4, people: [7, 8, 9], by: 1 },
+      { act: 'recruited', tick: 4, person: 8, by: 7, organization: 2, main: 1 },
+      { act: 'approach_refused', tick: 4, person: 8, by: 7, organization: 2, main: 1 },
+    ])).toEqual([
+      'Person 7, Person 8 and Person 9 broke away from Organization 1 and founded Organization 4, led by Person 7 (little loyalty left, no word from it for long, a wage owed)',
+      'Person 7 and Person 8 broke away from Organization 1 and founded Organization 5, led by Person 7, following Person 9',
+      'Person 7 and Person 8 left Organization 1 together for Organization 2 (taken for disloyal)',
+      'Person 7, Person 8 and Person 9 of Organization 4 came back to Organization 1, convinced by Person 1',
+      'Person 8 of Organization 1 was won over by Person 7 and is secretly of Organization 2',
+      'Person 8 of Organization 1 refused Person 7, and knows now that they are of Organization 2',
+    ])
+  })
+})
+
 const world = {
   tick: 60,
   institutions: { organizations: {
