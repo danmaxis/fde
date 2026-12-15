@@ -11988,7 +11988,9 @@ fn those_who_share_a_cause_break_away_and_found_their_own() {
         .collect();
     // Three who live at the market join the firm, whose commander lives at
     // the generator with Person 2.
+    // Both may have one founded out of them.
     let f = enlisting(&f, &free[..3], firm_id.0, market_id.0);
+    let f = mode(&mode(&f, firm_id.0, "dynamic"), market_id.0, "dynamic");
     let drift = Moves {
         away: Some(Away {
             after_ticks: 8,
@@ -12195,6 +12197,14 @@ fn those_who_share_a_cause_break_away_and_found_their_own() {
     }
 }
 
+/// `organization` with the lifecycle `mode` named.
+fn mode(f: &Fixture, organization: u64, mode: &str) -> Fixture {
+    yard::edited(f, |raw| {
+        raw["institutions"]["organizations"][organization.to_string()]["lifecycle_mode"] =
+            json!(mode);
+    })
+}
+
 fn members_of(runtime: &Runtime, organization: OrganizationId) -> Vec<u64> {
     runtime.world().institutions().organizations[&organization]
         .members
@@ -12223,7 +12233,7 @@ fn the_suspected_the_purged_and_followers_break_away() {
         .map(|person| person.id.0)
         .collect();
     // Four who live at the market join the firm.
-    let f = joining(&f, &free[..4], firm.0);
+    let f = mode(&joining(&f, &free[..4], firm.0), firm.0, "dynamic");
     let none = Breakaway {
         at_least: 2,
         low: None,
@@ -12543,13 +12553,68 @@ fn where_none_is_founded_they_defect_together() {
         ..rule
     });
     assert!(said(&runtime, "defected_together").is_empty());
-    // Where the world founds, they found.
+    // The firm is fixed: none is founded out of it (FDE-04 § 7). That is on
+    // record once, and where the world lets them they defect instead.
     let runtime = run(Breakaway {
         founds: true,
         ..rule
     });
+    assert!(said(&runtime, "broke_away").is_empty());
+    let denied = said(&runtime, "breakaway_denied");
+    assert_eq!(denied.len(), 1, "{denied:?}");
+    assert_eq!(
+        (
+            &denied[0]["tick"],
+            &denied[0]["origin"],
+            &denied[0]["mode"],
+            &denied[0]["people"]
+        ),
+        (
+            &json!(4),
+            &json!(firm.0),
+            &json!("fixed"),
+            &json!(free[..2])
+        )
+    );
+    assert_eq!(said(&runtime, "defected_together").len(), 1);
+    assert_eq!(members_of(&runtime, market), vec![3, free[0], free[1]]);
+    // With nowhere to defect to they stay, and it is said once in 8 ticks.
+    let runtime = run(Breakaway {
+        founds: true,
+        defects: None,
+        ..rule
+    });
+    assert_eq!(said(&runtime, "breakaway_denied").len(), 1);
     assert!(said(&runtime, "defected_together").is_empty());
+    assert_eq!(members_of(&runtime, firm).len(), 5);
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.breakaway_denials(), runtime.breakaway_denials());
+    assert_eq!(
+        runtime.breakaway_denials().get(&firm).copied(),
+        Some(Tick::new(4))
+    );
+    // An organization that may only group within denies it the same.
+    let within = mode(&f, firm.0, "internal_only");
+    let table = |rule: Breakaway| Allegiance {
+        breakaway: Some(rule),
+        ..Allegiance::default()
+    };
+    let founding = Breakaway {
+        founds: true,
+        ..rule
+    };
+    let runtime = run_table(&within, vec![], vec![], (vec![], Some(table(founding))), 8).unwrap();
+    let denied = said(&runtime, "breakaway_denied");
+    assert_eq!(denied.len(), 1, "{denied:?}");
+    assert_eq!(denied[0]["mode"], json!("internal_only"));
+    assert!(said(&runtime, "broke_away").is_empty());
+    // Out of a dynamic one they found, and nothing is denied.
+    let open = mode(&f, firm.0, "dynamic");
+    let runtime = run_table(&open, vec![], vec![], (vec![], Some(table(founding))), 8).unwrap();
+    assert!(said(&runtime, "defected_together").is_empty());
+    assert!(said(&runtime, "breakaway_denied").is_empty());
     assert_eq!(said(&runtime, "broke_away").len(), 1);
+    assert!(runtime.breakaway_denials().is_empty());
     // Bounded.
     let wrong = Allegiance {
         breakaway: Some(Breakaway {
@@ -12579,7 +12644,7 @@ fn a_breakaway_merges_back_on_terms() {
         .filter(|person| person.relations.membership.is_none())
         .map(|person| person.id.0)
         .collect();
-    let f = joining(&f, &free[..3], firm.0);
+    let f = mode(&joining(&f, &free[..3], firm.0), firm.0, "dynamic");
     let coming_back = Remerge {
         who: EVERYBODY,
         after_ticks: 8,

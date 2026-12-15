@@ -857,6 +857,10 @@ struct Canonical {
     /// The organizations founded by those who broke away, and from what.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     breakaways: regime::allegiance::Breakaways,
+    /// The organizations out of which none may be founded, and since when
+    /// that is on record.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    breakaway_denials: BTreeMap<fde_types::OrganizationId, Tick>,
     /// Who was expelled for another allegiance and awaits trial.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     expelled: prison::Expulsions,
@@ -1023,6 +1027,7 @@ impl Runtime {
                 death_marks: regime::allegiance::Marks::new(),
                 feuds: regime::allegiance::Feuds::new(),
                 breakaways: regime::allegiance::Breakaways::new(),
+                breakaway_denials: BTreeMap::new(),
                 expelled: prison::Expulsions::new(),
                 paroles: prison::Paroles::new(),
                 razed: BTreeSet::new(),
@@ -1082,6 +1087,11 @@ impl Runtime {
     /// The organizations founded by those who broke away, and from what.
     pub fn breakaways(&self) -> &regime::allegiance::Breakaways {
         &self.canonical.breakaways
+    }
+    /// The organizations that denied a founding out of them, and the tick
+    /// it was first recorded.
+    pub fn breakaway_denials(&self) -> &BTreeMap<fde_types::OrganizationId, Tick> {
+        &self.canonical.breakaway_denials
     }
 
     /// Who was expelled for another allegiance and awaits trial.
@@ -3753,6 +3763,9 @@ fn hash(
     field!("action_causes", &canonical.action_causes);
     if !canonical.breakaways.is_empty() {
         field!("breakaways", &canonical.breakaways);
+    }
+    if !canonical.breakaway_denials.is_empty() {
+        field!("breakaway_denials", &canonical.breakaway_denials);
     }
     if !canonical.captives.is_empty() {
         field!("captives", &canonical.captives);

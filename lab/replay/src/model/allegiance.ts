@@ -161,6 +161,7 @@ export function describeAllegianceAct(
       + `${row.leader === null ? '' : `, led by ${someone(row.leader)}`}`
       + `${row.figure === null ? '' : `, following ${someone(row.figure)}`}${why(row)}`
     case 'defected_together': return `${together(row.people)} left ${name(row.origin)} together for ${of}${why(row)}`
+    case 'breakaway_denied': return `${together(row.people)} would have broken away from ${name(row.origin)}, which lets none be founded out of it${why(row)}`
     case 'merged_back': return `${together(row.people)} of ${of} came back to ${name(row.origin)}`
       + `${row.by === null ? '' : `, convinced by ${someone(row.by)}`}`
     case 'recruited': return `${who} of ${name(row.main)} was won over by ${by} and is secretly of ${of}`

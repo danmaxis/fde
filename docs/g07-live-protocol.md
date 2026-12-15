@@ -989,6 +989,7 @@ main organization at the start of the row's turn, or null).
 > | `loyalty_moved` | What `person` feels for `organization` (their main) moved | `cause` (`unpaid`, `punished`, `purged`, `away`), `by` (signed), `loyalty` (after), `over` (who was expelled, for `purged`) |
 > | `broke_away` | `people` left `origin` and founded `organization` | `leader`, `causes` (person id → list), `place` or `figure` |
 > | `defected_together` | `people` left `origin` and joined `organization` | as `broke_away` |
+> | `breakaway_denied` | `people` of `origin` had cause and number to found one, and `origin` is not `dynamic` (FDE-04 § 7). Told once for each `origin`; the saved runtime keeps `breakaway_denials` (organization → tick). Where `defects` is declared they defect instead. | `mode` (`fixed`, `internal_only`), `leader`, `causes` |
 > | `merged_back` | `people` of `organization` are of `origin` again | `by` (who convinced) |
 > | `recruited` | `person` of `main` joined `organization` in secret | `by` |
 > | `approach_refused` | `person` refused and knows what `by` is | `by`, `main` |

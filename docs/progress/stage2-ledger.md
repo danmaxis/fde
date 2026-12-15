@@ -5083,3 +5083,30 @@ chat is the user's.
   Each is a change of core's contract, to be read against FDE-04 § 3 and
   § 7 first. The same holds for what a controlled organization does
   (bent justice, leaks, records) and for the inner group with its bridge.
+
+### A11, correction: a founding out of a fixed organization is denied (2026-12-15)
+
+- **Why:** FDE-04 § 7 says an organization configured `fixed` rejects the
+  autonomous creation of a faction, and `internal_only` allows groups
+  within and no new organization. The breakaway of the third to sixth
+  slices founded one whenever the table said the world founds, without
+  reading the organization's own mode. Found by me on reading § 7 for the
+  next slices, not by a test.
+- **Built:** members of an organization found one out of it only where it
+  is `dynamic`. Otherwise the founding is denied: act `breakaway_denied`
+  (origin, mode, leader, people, causes), told once for each organization
+  and kept in the saved runtime (`breakaway_denials`, organization → tick,
+  hashed when not empty), and where `defects` is declared the group
+  defects together instead. Those already expelled, who belong nowhere,
+  found as before.
+- **Decision of mine:** the runtime reads the mode and denies; it does not
+  go through core's `attempt_split`, which is a split approved by the
+  organization's own governance and moves accounts and offices. A
+  breakaway is people leaving without leave and taking nothing. The
+  `internal_only` case records the denial and creates no internal group
+  yet; that is the inner group with its bridge, still to build.
+- **Tests:** `where_none_is_founded_they_defect_together` changed first and
+  seen failing (`said(&runtime, "broke_away").is_empty()`), then passing.
+  The three tests that founded out of the fixed firm now declare it
+  dynamic, which is a change of their setup and not of what they demand.
+  Viewer wording for the act, its test seen failing first.

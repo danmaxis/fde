@@ -912,6 +912,11 @@ histórias é um único registro.
 >   juntos e figura a seguir, viva ou morta. Onde o mundo funda, saem e
 >   fundam (`broke_away`); onde não funda, desertam juntos para a
 >   organização mais hostil à de origem (`defected_together`).
+>   Correção (2026-12-15): só de uma organização `dynamic` os próprios
+>   membros fundam outra (FDE-04 § 7). De uma `fixed` ou `internal_only` a
+>   fundação é negada e fica registrada uma vez (`breakaway_denied`), e o
+>   grupo deserta junto onde isso foi declarado. Quem já foi expulso e não
+>   pertence a nenhuma funda livremente.
 > - **Refusão** (`Breakaway.remerge`): com alguém dentro da faixa de caráter
 >   em cargo de um dos lados, sem salário vencido pendente e, se declarado,
 >   sem expulsão na origem (`merged_back`). O regime guarda cada cisão.

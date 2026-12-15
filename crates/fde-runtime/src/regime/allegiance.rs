@@ -1562,6 +1562,32 @@ fn found_breakaway(
     {
         return Ok(false);
     }
+    // Out of an organization that is not dynamic none is founded by its
+    // own members (FDE-04 § 7). That is on record once for each, and where
+    // the world lets them they defect instead. Those who belong nowhere
+    // found freely.
+    let mode = c
+        .world
+        .institutions()
+        .organizations
+        .get(&origin)
+        .map(|organization| organization.lifecycle_mode);
+    let founds =
+        rule.founds && (going == 0 || mode == Some(fde_core::institutions::LifecycleMode::Dynamic));
+    if rule.founds && !founds {
+        if let std::collections::btree_map::Entry::Vacant(first) = c.breakaway_denials.entry(origin)
+        {
+            first.insert(tick);
+            acts.push(json!({
+                "act": "breakaway_denied", "tick": tick, "origin": origin,
+                "mode": mode, "leader": leader, "people": people,
+                "causes": causes,
+            }));
+        }
+        if rule.defects.is_none() {
+            return Ok(false);
+        }
+    }
     // On a copy first.
     let mut trial = c.world.clone();
     for person in &people {
@@ -1585,7 +1611,7 @@ fn found_breakaway(
             return Ok(false);
         }
     }
-    let (act, organization) = if rule.founds {
+    let (act, organization) = if founds {
         let name = trial
             .institutions()
             .organizations
