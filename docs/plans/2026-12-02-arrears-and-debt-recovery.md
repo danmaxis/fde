@@ -1025,3 +1025,72 @@ breakaway (founding, inner group or joint defection by what the world
 allows); merging back; takeover (recruiting, capture of offices, coup, open
 merger); what a controlled organization does; the servitude world or another
 declares them; viewer wording.
+
+### A14 — making the loyalty rules run (user, 2026-12-16, verbatim)
+
+Request, with the list of gaps reported after the servitude world declared
+the A11 rules: "I need you already plan tackling these gaps". The answers,
+each to the question in front of it:
+
+1. Where the full chain is shown end to end: **"A new world built for it
+   (Recommended)"** — a new laboratory kind with late wages, an outpost away
+   from leadership and organizations with several offices that can be
+   founded and merged; the servitude world keeps the rules declared and is
+   not bent to show them.
+2. What a gang founded inside has: **"Leader plus lieutenants"**, and how
+   many seats: **"One more seat per 3 members (Recommended)"** — a leader at
+   founding, the founder with most standing; a lieutenant's seat at 4
+   members, another at 7, and so on, filled by the member with most standing;
+   the world declares the step; seats stay when members leave.
+3. Loyalty when somebody's main organization changes: **"Start fresh, keep
+   the old on record (Recommended)"** — what they feel for the new one starts
+   at a value the world declares (founders at full; somebody who went over
+   at what they already felt for it in secret); what they felt for the old
+   one stays on the ended membership.
+4. Which pieces recorded as not built are in this plan: **"Favoured
+   contracts and hires, Visit and shipment as contact, Police that relieve
+   or hide, Inner group with its bridge"**.
+5. The court that investigates one case at a time: **"The court capacity
+   should also depend on court staff being able to investigate. It takes
+   people and their intelligence. Also like option 1, held back allows other
+   cases to proceed."** How staff count: **"Investigators by office, speed
+   by skill (Recommended)"** — each free, living holder of an investigating
+   office takes one case at a time; how long it takes depends on that
+   person against a declared base; no investigator, no investigation; a
+   held-back case frees its investigator.
+6. The seed tests: **"Keep exact seeds, add a sweep tool (Recommended)"**.
+7. The six open addendum questions: **"Ask me all six now"**.
+8. The search for rules with nobody doing them: **"Audit every act, plus a
+   standing check (Recommended)"**.
+9. P1, where the loyalty numbers are declared: **"World, kind and single
+   organization"**.
+10. P4, who works beside somebody: **"Chain of command too"** — fellow
+    members at the same place (the same block inside a jail), and an office
+    holder also watches whoever answers to their office wherever they are.
+11. P8, order and ties: **"Fixed order, then standing, then id
+    (Recommended)"** — the rules run in the declared order; among people the
+    one with most standing (loyalty to their side, then longest membership)
+    goes first; lower id last; versioned with the pipeline.
+12. P11, whether suspicion recovers: **"Cleared at once, else slowly
+    (Recommended)"** — found innocent, seen as loyal again at once by those
+    who know of the finding; otherwise it rises a declared step each period
+    with nothing new showing.
+13. P13, whether secret members know each other: **"Only through whoever
+    brought them in (Recommended)"** — recruiter and recruit, sender and
+    planted; a coup makes the plotters known to each other.
+14. P14, protected characters: **"Host lists them and what is barred
+    (Recommended)"** — a barred act does nothing and records that it was
+    barred; nobody is protected unless listed.
+
+Mine, to be confirmed when its slice starts: core has no "intelligence";
+people have named skills with levels. Investigation speed is to be read from
+a skill the world names, not from a new attribute.
+
+Order of building: (0) commit the servitude declaration, the two fixes
+found with it and a committed sweep tool; (1) the audit of who does each act
+and a standing check; (2) loyalty belongs to a membership; (3) gangs get
+seats; (4) who is beside whom, order and ties, secret peers; (5) suspicion
+recovers, protected people, thresholds by scope; (6) the court's staff
+investigate; (7) visit and shipment as contact, favoured contracts and
+hires, police that relieve or hide, the inner group with its bridge; (8) the
+world that shows the chain, its seeds, its recording and the viewer.

@@ -1026,6 +1026,34 @@ pub(super) fn hostile(world: &World, a: OrganizationId, b: OrganizationId) -> bo
     toward(a, b) || toward(b, a)
 }
 
+/// Whether `organization` has a living member besides `subject` who is
+/// not openly of `other`: somebody to put a member of `other` out. Two who
+/// are both openly of it do not expel each other; one who is of it in
+/// secret keeps their cover and goes along.
+fn has_its_own(
+    world: &World,
+    organization: OrganizationId,
+    other: OrganizationId,
+    subject: PersonId,
+) -> bool {
+    world
+        .institutions()
+        .organizations
+        .get(&organization)
+        .is_some_and(|row| {
+            row.members
+                .iter()
+                .filter(|member| member.left.is_none() && member.person != subject)
+                .map(|member| member.person)
+                .any(|person| {
+                    living(world, person)
+                        && world
+                            .affiliation(person, other)
+                            .is_none_or(|row| row.secret)
+                })
+        })
+}
+
 /// The living members of `organization` who hold no office in it, but for
 /// `subject`: the people who work beside them.
 pub(super) fn fellows(
@@ -1828,6 +1856,14 @@ fn coup_turn(
                 < office.cardinality as usize
         });
         if capturing && (vacant || captured.contains(&main)) {
+            continue;
+        }
+        // A coup takes offices: where nobody exercises one there is
+        // nothing to take.
+        if !organization.offices.iter().any(|office| {
+            office.titular.iter().any(|row| row.end.is_none())
+                || office.acting.iter().any(|row| row.end.is_none())
+        }) {
             continue;
         }
         // Its free members, and those of them who are another's first.
@@ -3202,6 +3238,8 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
                 && rule.expels
                 && let Some(main) = main
                 && rule.forbids(&c.world, main, other)
+                // Somebody of it who is not of the other one puts them out.
+                && has_its_own(&c.world, main, other, subject)
                 // Those who took it by a coup are not put out by it.
                 && !c
                     .coups

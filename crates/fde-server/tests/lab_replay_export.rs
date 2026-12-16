@@ -69,7 +69,7 @@ const LAB: Recording = Recording {
 /// three, for 240 ticks: the run that shows each rule of its jail.
 const SERVITUDE: Recording = Recording {
     kind: LaboratoryKind::DailyLifeLendingServitude,
-    seed: 246,
+    seed: 22,
     population: 16,
     household_size: 3,
     scenario: "laboratory-daily-life-lending-servitude",
@@ -651,6 +651,8 @@ const SERVITUDE_RULES: &[&[&str]] = &[
     &["contraband:weapon"],
     &["weapon_found", "weapon_taken", "weapon_passed"],
     &["riot_looted"],
+    // What happens to a member moves what they feel for their own.
+    &["loyalty_moved"],
 ];
 
 fn not_shown(seen: &std::collections::BTreeMap<String, usize>) -> Vec<&'static [&'static str]> {

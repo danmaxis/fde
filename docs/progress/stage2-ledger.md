@@ -5342,3 +5342,52 @@ chat is the user's.
   function did not exist; the case of a term and a hold together seen
   failing on its own) and the panel test; Vitest 948 passed, 2 skipped;
   `vue-tsc` clean.
+
+### A14, step 0: the servitude world declares the loyalty rules; two rules that nobody did (2026-12-16)
+
+- **Why:** the plan section "A14 — making the loyalty rules run" (user
+  answers of 2026-12-16, verbatim there). This is its step 0.
+- **What:** the servitude kind declares what moves loyalty, the breakaway
+  and merging back, recruiting, capture, coup, merger and what a controlled
+  organization does, each with numbers written into its assumptions. The
+  numbers are mine.
+- **What its runs show:** of all of it, only loyalty moving, and from one
+  cause (somebody beside them was expelled). Over 1,400 seeds no breakaway,
+  recruiting from within, capture, coup, merger or control starts: nobody
+  is owed a wage, nobody is out of contact, loyalty stays high, and the
+  gangs founded inside have no offices. Steps 2 to 8 of the plan are for
+  that. `loyalty_moved` is a line of both coverage lists now.
+- **Defect, fixed:** an expulsion had nobody doing it. In seed 108 two
+  people founded a gang, both openly of a rival it forbids; the rule put
+  both out, they belonged nowhere, founded another, and so on through
+  thirteen organizations. Now a member is put out only where the
+  organization has somebody living who is not themselves openly of the
+  other one (`has_its_own`); one who is of it in secret keeps their cover
+  and goes along. The choice of who counts is mine. My first version also
+  excluded secret members and broke
+  `a_hostage_gets_away_fights_back_resents_leaves_or_is_turned`, where
+  every member of the court has been turned and none knows of the others;
+  the rule was narrowed, the test left as it was.
+- **Defect, fixed:** a coup "succeeded" in a gang with no offices, deposing
+  and seating nobody. A coup is tried only where somebody exercises an
+  office of the organization.
+- **Noticed, not fixed here:** loyalty to the main organization is one
+  number that follows the person into the next organization (step 2).
+- **Seeds:** the runtime tests use 658, 821 and 1017 (were 246, 397, 658);
+  of seeds 1 to 1,400, eight show every line (658, 821, 1017, 1132, 1149,
+  1184, 1209, 1335). None of those eight shows every line through the
+  server; the recorded run is seed 22 (was 246), the first found complete
+  there among the 88 tried, 5.5 MB.
+- **Tool:** `scripts/sweep-seeds.sh runtime FIRST LAST` and
+  `scripts/sweep-seeds.sh server "SEEDS"` build in release into `target/fg`
+  and print the seeds with fewest lines missing first; about 135 s a seed
+  through the server, eight at a time. It proposes; the seeds in the tests
+  are still edited by hand.
+- **Tests:** `the_servitude_kind_declares_breakaways_takeovers_and_control`
+  (seen failing: `what moves loyalty`);
+  `nobody_is_expelled_where_everybody_is_of_the_other_organization` (seen
+  failing on its first assertion); the officeless case in
+  `a_coup_takes_the_offices_or_fails_and_the_court_judges` (seen failing:
+  a coup was attempted).
+- **Process:** several edits of this step were made with replacement
+  scripts, not the patch tool.

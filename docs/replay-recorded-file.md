@@ -140,3 +140,20 @@ This replaces what the sections above say on these points.
 - **The viewer reads them:** "People of several organizations" lists what
   stands at the selected frame. A frame without `regime_state`, or one
   without some of the five keys, says which part is not known.
+
+## Addition (2026-12-16, A14 step 0): the servitude run is seed 22
+
+This replaces what the sections above say on these points.
+
+- **`replay-servitude.json` is seed 22 now**, about 5.5 MB, same people,
+  households and frames. The servitude kind declares the loyalty rules of
+  A11, which changes its runs, and the coverage list has one more line,
+  `loyalty_moved`.
+- Of seeds 1 to 1,400 eight show every line in the runtime (658, 821, 1017,
+  1132, 1149, 1184, 1209, 1335; the runtime tests use the first three); none
+  of the eight does through the server. Seed 22 was the first complete one
+  among 88 tried there.
+- Seeds are proposed by `scripts/sweep-seeds.sh` (see its header).
+- In this file `breakaways`, `coups`, `holds` and `bent` are empty in every
+  frame: the rules are declared and do not start in this world.
+

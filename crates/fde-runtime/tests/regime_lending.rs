@@ -12217,6 +12217,93 @@ fn members_of(runtime: &Runtime, organization: OrganizationId) -> Vec<u64> {
 
 /// Three more causes: being taken for disloyal by those beside them,
 /// having been expelled together, and somebody to follow, living or dead.
+/// Somebody is put out by those of their organization who are not
+/// themselves openly of the other one. Where there is nobody such, nobody
+/// is expelled: two who are both openly of an organization theirs forbids
+/// do not put each other out. One who is of it in secret keeps their cover
+/// and goes along.
+#[test]
+fn nobody_is_expelled_where_everybody_is_of_the_other_organization() {
+    use fde_core::world::AffiliateInput;
+    use inside::*;
+    use yard::*;
+    let (firm, ring) = (OrganizationId(1), OrganizationId(2));
+    let f = fixture_of(12);
+    let free: Vec<u64> = f
+        .scenario
+        .world
+        .people()
+        .values()
+        .filter(|person| person.relations.membership.is_none())
+        .map(|person| person.id.0)
+        .collect();
+    let table = Allegiance {
+        forbidden: vec![(firm, ring)],
+        expels: true,
+        ..Allegiance::default()
+    };
+    let expelled = |f: &Fixture| -> Vec<u64> {
+        let runtime = run_table(f, vec![], vec![], (vec![], Some(table.clone())), 8).unwrap();
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_allegiance")
+            .flat_map(|event| event.inputs["acts"].as_array().cloned().unwrap_or_default())
+            .filter(|entry| entry["act"] == "expelled")
+            .map(|entry| entry["person"].as_u64().unwrap())
+            .collect()
+    };
+    let openly = |f: &Fixture, people: &[u64]| {
+        let mut f = Fixture {
+            scenario: f.scenario.clone(),
+            market: f.market,
+            court: f.court,
+        };
+        for id in people {
+            f.scenario
+                .world
+                .affiliate(AffiliateInput {
+                    subject: PersonId(*id),
+                    organization: firm,
+                    secret: false,
+                    loyalty: 50,
+                })
+                .unwrap();
+        }
+        f
+    };
+    // The ring is these alone, and all of them are openly the firm's.
+    let ring_of: Vec<u64> = f.scenario.world.institutions().organizations[&ring]
+        .members
+        .iter()
+        .filter(|row| row.left.is_none())
+        .map(|row| row.person.0)
+        .collect();
+    assert!(!ring_of.is_empty());
+    assert!(expelled(&openly(&f, &ring_of)).is_empty());
+    // With one more of the ring who is not the firm's, they are put out.
+    let joined = joining(&f, &free[..1], ring.0);
+    assert_eq!(expelled(&openly(&joined, &ring_of)), ring_of);
+    // And that one too being the firm's, again nobody is.
+    let mut all = ring_of.clone();
+    all.push(free[0]);
+    assert!(expelled(&openly(&joined, &all)).is_empty());
+    // But being the firm's in secret, they keep their cover and put the
+    // others out.
+    let mut covert = openly(&joined, &ring_of);
+    covert
+        .scenario
+        .world
+        .affiliate(AffiliateInput {
+            subject: PersonId(free[0]),
+            organization: firm,
+            secret: true,
+            loyalty: 50,
+        })
+        .unwrap();
+    assert_eq!(expelled(&covert), ring_of);
+}
+
 #[test]
 fn the_suspected_the_purged_and_followers_break_away() {
     use fde_core::world::{AffiliateInput, AssaultHarm, AssaultInput};
@@ -13471,6 +13558,30 @@ fn a_coup_takes_the_offices_or_fails_and_the_court_judges() {
         assert!(said(&runtime, "coup_attempted").is_empty());
         assert!(runtime.coups().is_empty());
     }
+    // A coup takes offices: where nobody exercises one there is nothing
+    // to take, and none is tried. The ring has no office; two of its
+    // members are the firm's in secret.
+    assert!(
+        base.scenario.world.institutions().organizations[&ring]
+            .offices
+            .is_empty()
+    );
+    let mut officeless = joining(&base, &free[..2], ring.0);
+    for agent in &free[..2] {
+        let world = &mut officeless.scenario.world;
+        world
+            .affiliate(AffiliateInput {
+                subject: PersonId(*agent),
+                organization: firm,
+                secret: true,
+                loyalty: 90,
+            })
+            .unwrap();
+        world.shift_loyalty(PersonId(*agent), None, -60).unwrap();
+    }
+    let runtime = run(&officeless, Some(rule));
+    assert!(said(&runtime, "coup_attempted").is_empty());
+    assert!(runtime.coups().is_empty());
     // An organization that puts out those of the ring does not put out
     // the ones who took it.
     let strict = Allegiance {

@@ -759,6 +759,38 @@ São decisões do usuário. Nenhuma está respondida neste adendo.
 - **P15 — Confirmações pendentes da Parte A.** As escolhas marcadas "não
   confirmada" nos §§ 2, 5, 7, 8, 9, 10 e 11.
 
+### 18.1 Respostas de 2026-12-16
+
+As perguntas P1, P4, P8, P11, P13 e P14 foram respondidas pelo usuário em
+2026-12-16. As respostas literais estão no plano
+(`docs/plans/2026-12-02-arrears-and-debt-recovery.md`, seção "A14"). Em
+resumo:
+
+- **P1:** os números são declarados no mundo, por tipo de organização e por
+  organização individual.
+- **P4:** trabalha ao lado quem é da mesma organização e está no mesmo lugar
+  (o mesmo bloco, na prisão); quem ocupa um cargo também observa quem
+  responde ao seu cargo, onde quer que esteja.
+- **P8:** ordem fixa das regras; entre pessoas, primeiro quem tem mais
+  prestígio (lealdade ao seu lado, depois mais tempo de filiação), e o menor
+  id só por último.
+- **P11:** a suspeita se recupera: de imediato para quem sabe de uma
+  absolvição, e aos poucos a cada período sem nada novo.
+- **P13:** membros secretos só se conhecem por quem os trouxe (recrutador e
+  recrutado, quem enviou e o infiltrado); um golpe revela os conspiradores
+  uns aos outros.
+- **P14:** o host lista os protegidos e, para cada um, os atos vedados; um
+  ato vedado não acontece e fica registrado como vedado.
+
+Nenhuma delas está construída quando esta seção é escrita; o que o código
+faz hoje continua sendo o descrito nas seções anteriores. No mesmo dia o
+usuário decidiu ainda: gangues fundadas na prisão têm um líder e um
+lugar-tenente a mais a cada três membros; a lealdade recomeça quando a
+organização principal muda e a antiga fica no registro; a capacidade do
+tribunal depende de quem investiga (por cargo, com rapidez pela perícia), e
+um caso retido deixa os outros andarem; e a cadeia completa será mostrada
+num mundo novo, feito para isso.
+
 ## 19. Cadeias emergentes
 
 Três exemplos em prosa. Não fixam números. Cada trecho indica se usa regra

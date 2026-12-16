@@ -1216,6 +1216,56 @@ fn the_servitude_kind_declares_life_inside_its_jail() {
     assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
 }
 
+/// The servitude kind declares what loyalty does over time: what moves
+/// it, how a group leaves and may come back, how one organization takes
+/// another from inside, and what a controlled one does for its controller.
+#[test]
+fn the_servitude_kind_declares_breakaways_takeovers_and_control() {
+    let scenario = build(LaboratoryKind::DailyLifeLendingServitude, 16);
+    let rule = scenario
+        .config
+        .regime
+        .as_ref()
+        .unwrap()
+        .allegiance
+        .clone()
+        .expect("rules of allegiance");
+    let moves = rule.moves.expect("what moves loyalty");
+    assert!(moves.unpaid > 0 && moves.punished > 0 && moves.purged > 0);
+    assert!(moves.promoted > 0 && moves.passed_over > 0);
+    assert!(moves.away.is_some_and(|away| away.same_place && away.paid));
+    let leaves = rule.breakaway.expect("a breakaway");
+    assert!(leaves.founds && leaves.grievance);
+    assert!(leaves.low.is_some() && leaves.away.is_some());
+    assert!(leaves.suspected.is_some() && leaves.purged.is_some());
+    assert!(leaves.figure.is_some() && leaves.defects.is_some());
+    assert!(leaves.remerge.is_some_and(|back| back.purged_bars));
+    let takes = rule.takeover.expect("a takeover");
+    assert!(takes.recruit.is_some() && takes.capture.is_some());
+    assert!(takes.coup.is_some_and(|coup| coup.tried.is_some()));
+    assert!(takes.merger.is_some());
+    let held = rule
+        .controlled
+        .expect("what a controlled organization does");
+    assert!(held.leak.is_some() && held.relations.is_some());
+    assert!(
+        held.justice
+            .is_some_and(|bent| !bent.minor.is_empty() && bent.holds.is_some())
+    );
+    for word in [
+        "break away",
+        "merge back",
+        "coup",
+        "controlled from inside",
+        "leaks",
+    ] {
+        assert!(
+            scenario.assumptions.iter().any(|line| line.contains(word)),
+            "the assumptions do not say {word}"
+        );
+    }
+}
+
 /// One line per rule of the servitude kind's jail and of its people of
 /// several organizations; any act of a line shows it.
 const SERVITUDE_RULES: &[&[&str]] = &[
@@ -1255,6 +1305,8 @@ const SERVITUDE_RULES: &[&[&str]] = &[
     &["contraband:weapon"],
     &["weapon_found", "weapon_taken", "weapon_passed"],
     &["riot_looted"],
+    // What happens to a member moves what they feel for their own.
+    &["loyalty_moved"],
 ];
 
 /// How often each act shows in what the regime tells, a smuggled thing by
@@ -1316,7 +1368,7 @@ fn one_run_of_the_servitude_kind_shows_each_rule_third_seed() {
     one_run_shows_each_rule(SERVITUDE_SEEDS[2]);
 }
 
-const SERVITUDE_SEEDS: [u64; 3] = [246, 397, 658];
+const SERVITUDE_SEEDS: [u64; 3] = [658, 821, 1017];
 
 fn one_run_shows_each_rule(seed: u64) {
     // With households of three: somebody's kin are their visitors.
