@@ -8850,6 +8850,7 @@ fn a_hostage_gets_away_fights_back_resents_leaves_or_is_turned() {
     let strict = Allegiance {
         seats: None,
         credit: None,
+        extract: None,
         forbidden: vec![pair],
         suspicion: 60,
         scrutiny_at: 50,
@@ -15427,6 +15428,244 @@ fn what_is_founded_has_a_leader_from_the_start() {
     assert_eq!(loaded.state_hash().unwrap(), whole.state_hash().unwrap());
 }
 
+/// Somebody the leader sent is in danger once one of the rival's knows of
+/// them: where word of it reaches him he orders them out, and gives it to
+/// somebody he trusts who trusts him (user, 2026-12-16). Got out, they are
+/// openly his again and it is to his credit; a slip gives them away.
+#[test]
+fn a_leader_has_his_agent_got_out() {
+    use fde_core::world::{FoundInput, FoundOffice};
+    use fde_runtime::{Allegiance, Beating, Credit, Extract, Hurt, Operative, Plant, Punish};
+    use inside::EVERYBODY;
+    use serde_json::json;
+    let base = fixture_of(12);
+    let market = OrganizationId(2);
+    let crew: Vec<PersonId> = base
+        .scenario
+        .world
+        .people()
+        .values()
+        .filter(|person| person.relations.membership.is_none())
+        .map(|person| person.id)
+        .take(5)
+        .collect();
+    let mut f = Fixture {
+        scenario: base.scenario.clone(),
+        market: base.market,
+        court: base.court,
+    };
+    f.scenario.laboratory = false;
+    f.scenario.laboratory_kind = fde_runtime::LaboratoryKind::Standard;
+    f.scenario.laboratory_space = None;
+    let world = &mut f.scenario.world;
+    let ring = world
+        .found_organization(FoundInput {
+            input_id: "found:ring".into(),
+            observed_at: world.tick(),
+            source: "host".into(),
+            proof: "rule".into(),
+            name: "Ring".into(),
+            founders: crew.clone(),
+            rivals: vec![(market, 60)],
+            offices: vec![FoundOffice {
+                name: "leader".into(),
+                holder: crew[0],
+                held_in_custody: true,
+            }],
+        })
+        .unwrap()
+        .organization;
+    // They trust him; whom he trusts is set below.
+    for person in &crew[1..] {
+        world.shift_regard(*person, crew[0], 50, 0).unwrap();
+    }
+    let hurt = Hurt {
+        severity: 20,
+        heal_ticks: 4,
+    };
+    let extract = Extract {
+        word: 100,
+        trust: 50,
+        slips: 0,
+        bond: 10,
+    };
+    let table = |extract: Option<Extract>| Allegiance {
+        scrutiny_at: 100,
+        find_chance: 100,
+        report_ticks: 8,
+        expels: true,
+        plant: Some(Plant {
+            who: EVERYBODY,
+            loyal_at_least: 50,
+            cover: 60,
+        }),
+        punish: Some(Punish {
+            beating: Some(Beating { chance: 100, hurt }),
+            ..Punish::default()
+        }),
+        terms: vec![(ring, Operative::Retaliate { hurt })],
+        credit: Some(Credit {
+            exposed: 10,
+            hurt: 5,
+            killed: 25,
+            succeeded: 8,
+        }),
+        extract,
+        ..Allegiance::default()
+    };
+    let run = |f: &Fixture, extract: Option<Extract>, ticks: u32| {
+        let runtime = run_table(f, vec![], vec![], (vec![], Some(table(extract))), ticks).unwrap();
+        let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+        assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+        runtime
+    };
+    let said = |runtime: &Runtime, act: &str| -> Vec<serde_json::Value> {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_allegiance")
+            .flat_map(|event| event.inputs["acts"].as_array().cloned().unwrap_or_default())
+            .filter(|entry| entry["act"] == act)
+            .collect()
+    };
+    let changes = |runtime: &Runtime, cause: &str| -> Vec<serde_json::Value> {
+        said(runtime, "leader_answers")
+            .iter()
+            .filter(|row| row["cause"] == cause)
+            .map(|row| row["change"].clone())
+            .collect()
+    };
+    // Undeclared, he is told of and nobody gets him out.
+    let left = run(&f, None, 16);
+    let agent = PersonId(said(&left, "planted")[0]["person"].as_u64().unwrap());
+    assert_eq!(said(&left, "reported").len(), 1);
+    assert!(said(&left, "extracted").is_empty());
+
+    // He trusts nobody as they trust him: he goes himself.
+    let alone = run(&f, Some(extract), 12);
+    let rows = said(&alone, "extracted");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        (&rows[0]["by"], &rows[0]["leader"]),
+        (&json!(crew[0]), &json!(crew[0]))
+    );
+    // After somebody in there knows, before they would have told.
+    let at = |row: &serde_json::Value| row["tick"].as_u64().unwrap();
+    let known = at(&said(&left, "found_out")[0]);
+    let told = at(&said(&left, "reported")[0]);
+    let gone = at(&rows[0]);
+    assert!(known < gone && gone < told, "{known} {gone} {told}");
+    assert_eq!((known, gone, told), (4, 8, 12));
+
+    // He trusts two of those who trust him, one more than the other: that
+    // one goes. One he trusts who does not trust him is not asked.
+    let others: Vec<PersonId> = crew[1..]
+        .iter()
+        .copied()
+        .filter(|person| *person != agent)
+        .collect();
+    let mut trusting = Fixture {
+        scenario: f.scenario.clone(),
+        market: f.market,
+        court: f.court,
+    };
+    let world = &mut trusting.scenario.world;
+    world.shift_regard(crew[0], others[0], 55, 0).unwrap();
+    world.shift_regard(crew[0], others[1], 60, 0).unwrap();
+    world.shift_regard(others[1], crew[0], 5, 0).unwrap();
+    world.shift_regard(crew[0], others[2], 90, 0).unwrap();
+    world.shift_regard(others[2], crew[0], -20, 0).unwrap();
+    let out = run(&trusting, Some(extract), 12);
+    let rows = said(&out, "extracted");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        (
+            &rows[0]["person"],
+            &rows[0]["organization"],
+            &rows[0]["main"],
+            &rows[0]["by"],
+            &rows[0]["leader"]
+        ),
+        (
+            &json!(agent),
+            &json!(ring),
+            &json!(market),
+            &json!(others[1]),
+            &json!(crew[0])
+        )
+    );
+    let back = &out.world().people()[&agent];
+    assert_eq!(back.relations.membership, Some(ring));
+    assert!(out.world().affiliation(agent, ring).is_none());
+    assert_eq!(out.world().loyalty(agent, None), 100);
+    // All of them trust him more for it, and the two each other besides.
+    assert_eq!(changes(&out, "succeeded"), vec![json!(8)]);
+    let trust = |from: PersonId, toward: PersonId| out.world().regard(from, toward).trust;
+    assert_eq!(trust(others[0], crew[0]), 58);
+    assert_eq!(trust(others[1], crew[0]), 73);
+    assert_eq!(trust(crew[0], others[1]), 70);
+    assert_eq!(trust(crew[0], others[0]), 55);
+    // Nobody tells of them any more, and they are not sent in there again.
+    let later = run(&trusting, Some(extract), 32);
+    for act in ["reported", "expelled", "beaten"] {
+        assert!(
+            said(&later, act)
+                .iter()
+                .all(|row| row["person"] != json!(agent)),
+            "{act}"
+        );
+    }
+    assert!(
+        said(&later, "planted")
+            .iter()
+            .filter(|row| row["person"] == json!(agent))
+            .count()
+            == 1
+    );
+
+    // It slips: they are given away at once, with all that follows, and he
+    // answers for it once.
+    let slipped = run(
+        &trusting,
+        Some(Extract {
+            slips: 100,
+            ..extract
+        }),
+        12,
+    );
+    assert!(said(&slipped, "extracted").is_empty());
+    assert_eq!(said(&slipped, "extraction_failed").len(), 1);
+    for act in ["expelled", "beaten", "retaliated"] {
+        assert_eq!(said(&slipped, act).len(), 1, "{act}");
+    }
+    assert!(said(&slipped, "reported").is_empty());
+    assert_eq!(changes(&slipped, "exposed"), vec![json!(-10)]);
+    assert_eq!(changes(&slipped, "hurt"), vec![json!(-5)]);
+    assert_eq!(slipped.world().regard(crew[0], others[1]).trust, 60);
+
+    for wrong in [
+        Extract { word: 0, ..extract },
+        Extract {
+            word: 101,
+            ..extract
+        },
+        Extract {
+            trust: 101,
+            ..extract
+        },
+        Extract {
+            slips: 101,
+            ..extract
+        },
+        Extract {
+            bond: 101,
+            ..extract
+        },
+    ] {
+        assert!(run_table(&f, vec![], vec![], (vec![], Some(table(Some(wrong)))), 0).is_err());
+    }
+}
+
 /// A leader answers for what he orders: where somebody he sent is exposed,
 /// hurt or killed his people trust him less, and where what he ordered is
 /// done, more (user, 2026-12-16). Whoever leads after him does not answer
@@ -15533,7 +15772,7 @@ fn a_leader_answers_for_what_he_orders() {
             .collect()
     };
     let trust = |runtime: &Runtime, person: PersonId| runtime.world().regard(person, crew[0]).trust;
-    // Told of at tick 16: sent at 4, found out at 8.
+    // By tick 16 the one he sent was found out and told of.
     let blamed = run(&table, 16);
     let sent = said(&blamed, "planted");
     assert_eq!(sent[0]["by"], json!(crew[0]));

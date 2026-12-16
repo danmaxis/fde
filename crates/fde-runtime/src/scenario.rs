@@ -3354,6 +3354,7 @@ fn daily_life_lending(
             // hostility moves 5 a period toward the controller's.
             seats: None,
             credit: None,
+            extract: None,
             controlled: Some(crate::Controlled {
                 leak: Some(crate::Leak {
                     resource: ResourceId(1),

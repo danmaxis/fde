@@ -1112,6 +1112,19 @@ How, mine and open to correction:
   think); where it succeeds, more. Only a leader who led already when it
   was ordered answers for it. It reaches the lieutenants' "both must hold"
   test of step 3, so a run of bad orders can cost him the seat.
+- **3h, getting an agent out** (user, the same day: "just add this order to
+  the leader, he can delegate the extraction to a mutually trusted gang
+  member"). Built right after 3b. Where somebody he sent is in danger,
+  because one of the rival's has found them out and not told yet, the
+  leader may order them out. He acts only on what he could know: word of it
+  reaches him or it does not, by a declared chance, and the record of who
+  knows is never simply handed to him. He gives the job to a free member
+  where each trusts the other at least so much, or does it himself where
+  there is none. The agent leaves the rival and is openly the sender's
+  again. It can fail: leaving may itself expose them, and somebody in
+  custody cannot walk out. Got out, the members trust him more (and he
+  and whoever did it trust each other more); failed, it costs him as an
+  exposure does.
 - **3c, the leader's ear.** Where the world declares it, a decision the
   leader's character settles today (answer an exposure, send a plant, mark
   somebody) is settled by the character of the lieutenant he trusts most,
@@ -1167,7 +1180,7 @@ a skill the world names, not from a new attribute.
 Order of building: (0) commit the servitude declaration, the two fixes
 found with it and a committed sweep tool; (1) the audit of who does each act
 and a standing check; (2) loyalty belongs to a membership; (3) gangs get
-seats, then 3b, 3e, 3c, 3d, 3f and 3g above; (4) who is beside whom, order and ties,
+seats, then 3b, 3h, 3e, 3c, 3d, 3f and 3g above; (4) who is beside whom, order and ties,
 secret peers; (5) suspicion
 recovers, protected people, thresholds by scope; (6) the court's staff
 investigate; (7) visit and shipment as contact, favoured contracts and

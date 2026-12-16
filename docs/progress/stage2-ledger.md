@@ -5707,4 +5707,31 @@ hold" (trust in the leader and loyalty to the organization); the scope is
   such rule), viewer wording (seen failing). In review, before any commit:
   leading was dated from the oldest office held, not from the one they lead
   by; corrected, with no test of its own.
-- **Process:** the new test was appended with the shell.
+- **Process:** the new test was appended with the shell. Committed locally
+  before its full verification ended; pushed only after it.
+
+### A14, step 3h: a leader has his agent got out (2026-12-16)
+
+- **Asked** (user): "just add this order to the leader, he can delegate the
+  extraction to a mutually trusted gang member".
+- **Rule** (`Allegiance.extract`, `regime/allegiance/extract.rs`): somebody
+  sent is in danger once a living member of where they are has found them
+  out. At `word` percent a period the leader hears of it and orders them
+  out, before anybody tells that turn. The free member with whom he shares
+  the most trust, `trust` at least each way, goes; with nobody like that he
+  goes himself, if free. Done, the agent is openly the sender's again, as
+  loyal as they stayed; at `slips` percent they are given away instead,
+  with all that follows an exposure.
+- **Trust:** through `credit`, as `succeeded` or `exposed`; and the leader
+  and whoever went trust each other `bond` more when it is done.
+- **Mine, open to correction:** every leader would do it, whatever his
+  character; somebody once got out of an organization is not sent into it
+  again; where both the agent and the leader's free people are in custody
+  nothing is ordered and nothing recorded.
+- **Left open:** whoever goes may themselves be secretly the rival's; that
+  belongs to step 3g. No world declares `extract` yet.
+- **Tests:** runtime `a_leader_has_his_agent_got_out` (seen failing: no such
+  rule; then on my own wrong guess of the tick, now checked as after they
+  are found out and before they are told of); viewer wording (seen failing).
+  Not tested: an agent or a leader in custody.
+- **Process:** two lines of the tests were corrected by a script.

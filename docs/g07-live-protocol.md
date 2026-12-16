@@ -1076,6 +1076,16 @@ main organization at the start of the row's turn, or null).
 > leader moves by, `over` whom the order was about). Trust stays within its
 > bounds, so it may move by less than `change`. `mark_killed` carries
 > `since`, the tick they were marked.
+>
+> Getting an agent out (2026-12-16, A14 step 3h). The allegiance table may
+> carry `extract`: `{word, trust, slips, bond?}`, each 0 to 100 (`word` 1 or
+> more, `bond` absent: 0). New acts in `regime_allegiance`: `extracted` and
+> `extraction_failed` (`person` the one sent, `organization` the sender,
+> `main` the one they were sent into, `by` who went, `leader` who ordered
+> it; the two are the same where he went himself). After `extracted` the
+> person is an open member of the sender again; after `extraction_failed`
+> their membership of it is open knowledge. For `credit` the first counts
+> as `succeeded`, the second as `exposed`.
 
 #### Not covered here
 

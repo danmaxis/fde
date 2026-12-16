@@ -7,8 +7,10 @@ use fde_core::institutions::GovernancePolicy;
 use fde_core::world::{DepartureInput, JoinInput, LifecycleRequest};
 
 mod credit;
+mod extract;
 pub(super) mod seats;
 pub use credit::Credit;
+pub use extract::Extract;
 pub use seats::Seats;
 
 /// How the joining of somebody their leader sent is entered.
@@ -97,6 +99,9 @@ pub struct Allegiance {
     /// What comes of a leader's orders moves his people's trust in him.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credit: Option<Credit>,
+    /// A leader has somebody he sent got out before they are told of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extract: Option<Extract>,
 }
 
 /// What an organization controlled from inside does for the one that
@@ -853,6 +858,7 @@ impl Allegiance {
             && self.distrust <= 100
             && self.seats.is_none_or(|rule| rule.is_valid())
             && self.credit.is_none_or(|rule| rule.is_valid())
+            && self.extract.is_none_or(|rule| rule.is_valid())
             && self.terms.len() <= 32
             && self.terms.windows(2).all(|pair| pair[0].0 < pair[1].0)
             && self
@@ -2999,6 +3005,8 @@ fn plants_turn(
                 .into_iter()
                 .filter(|person| *person != head)
                 .filter(free)
+                // Somebody once got out of there is known there.
+                .filter(|person| !extract::was_out_of(&c.world, *person, *target))
                 .map(|person| (c.world.loyalty(person, None), person))
                 .filter(|(loyalty, _)| *loyalty >= rule.loyal_at_least)
                 .max_by_key(|(loyalty, person)| (*loyalty, std::cmp::Reverse(*person)))
@@ -3160,6 +3168,12 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
     if let Some(controlled) = &rule.controlled {
         controlled_turn(c, tick, controlled, &mut acts)?;
     }
+    // Before anybody tells this turn; whoever is given away by it is found
+    // out below like anybody else.
+    let slipped = match rule.extract {
+        Some(extract) => extract::turn(c, tick, extract, &mut acts)?,
+        None => Default::default(),
+    };
     let subjects: Vec<PersonId> = c
         .world
         .people()
@@ -3199,7 +3213,7 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
                     "main": main,
                 })
             };
-            let mut exposed = false;
+            let mut exposed = slipped.contains(&(subject, other));
             if row.secret
                 && let Some(main) = main
             {

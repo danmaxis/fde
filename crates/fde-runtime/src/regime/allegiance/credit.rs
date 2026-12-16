@@ -7,7 +7,8 @@ use super::*;
 /// than nothing. Less, where somebody he sent into another organization is
 /// found out (`exposed`), is beaten for it (`hurt`) or killed for it, or he
 /// has one of their own killed (`killed`). More, where what he ordered is
-/// done (`succeeded`): somebody struck back at, somebody marked killed.
+/// done (`succeeded`): somebody struck back at, somebody marked killed,
+/// somebody he sent got out in time.
 ///
 /// Only a leader who led already when it was ordered answers for it.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -42,7 +43,7 @@ struct Outcome {
 
 /// Who sent `person` into `organization`, and when, where somebody did.
 /// They stayed the sender's from the tick they joined.
-fn sent_by(
+pub(super) fn sent_by(
     world: &World,
     person: PersonId,
     organization: OrganizationId,
@@ -117,6 +118,9 @@ fn outcomes(world: &World, tick: Tick, rule: Credit, acts: &[Value]) -> Vec<Outc
                     put(sender, ordered, "exposed", rule.exposed, -1);
                 }
             }
+            // He ordered them out this turn, whoever sent them.
+            "extracted" => put(organization, tick, "succeeded", rule.succeeded, 1),
+            "extraction_failed" => put(organization, tick, "exposed", rule.exposed, -1),
             // A beating of their kin is not one of somebody sent.
             "beaten" if row["for"].is_null() => {
                 if let Some((sender, ordered)) = sent_by(world, over, organization) {

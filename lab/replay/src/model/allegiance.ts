@@ -192,6 +192,14 @@ export function describeAllegianceAct(
     case 'seat_opened': return `${of} opened a seat${row.name === null ? '' : `: ${row.name}`}${row.office === null ? '' : ` (office ${row.office})`}`
     case 'seated': return `${who} was seated in ${of}${row.office === null ? '' : ` (office ${row.office})`}${row.by === null ? '' : ` by ${someone(row.by)}`}`
     case 'leader_deposed': return `${together(row.people)}, ${row.people.length} of the ${row.of ?? 'several'} lieutenants of ${of}, put ${who} out as leader${row.held === true ? ', who was in custody' : ''}; ${someone(row.by)} leads now`
+    case 'extracted':
+    case 'extraction_failed': {
+      const doer = by.replace('somebody', 'Somebody')
+      const word = row.leader === null || row.leader === row.by ? '' : ` at the word of ${someone(row.leader)}`
+      return row.act === 'extracted'
+        ? `${doer} got ${who} out of ${name(row.main)}${word}; they are openly of ${of} again`
+        : `${doer} tried to get ${who} out of ${name(row.main)}${word} and gave them away as of ${of}`
+    }
     case 'leader_answers': {
       const moved = row.change === null ? 'differently' : `${Math.abs(row.change)} ${row.change < 0 ? 'less' : 'more'}`
       const over = someone(row.over)

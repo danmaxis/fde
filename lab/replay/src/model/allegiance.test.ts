@@ -86,6 +86,21 @@ describe('breakaways and takeovers in words', () => {
     ])
   })
 
+  it('says who got somebody sent out, at whose word', () => {
+    const row = { tick: 8, person: 6, organization: 7, main: 2, leader: 4 }
+    expect(told([
+      { ...row, act: 'extracted', by: 5 },
+      { ...row, act: 'extracted', by: 4 },
+      { ...row, act: 'extraction_failed', by: 5 },
+      { ...row, act: 'extraction_failed', by: 4 },
+    ])).toEqual([
+      'Person 5 got Person 6 out of Organization 2 at the word of Person 4; they are openly of Organization 7 again',
+      'Person 4 got Person 6 out of Organization 2; they are openly of Organization 7 again',
+      'Person 5 tried to get Person 6 out of Organization 2 at the word of Person 4 and gave them away as of Organization 7',
+      'Person 4 tried to get Person 6 out of Organization 2 and gave them away as of Organization 7',
+    ])
+  })
+
   it('says what a leader answers for', () => {
     const row = { act: 'leader_answers', tick: 16, person: 4, organization: 7, over: 6, people: [5, 6] }
     expect(told([
