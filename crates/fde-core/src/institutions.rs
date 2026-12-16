@@ -126,8 +126,24 @@ pub struct Office {
     pub titular: Vec<Assignment>,
     pub acting: Vec<Assignment>,
     pub history: Vec<Assignment>,
+    /// Held even in custody: somebody held may be seated in it, and a
+    /// holder taken in is neither suspended nor covered. Only an office of
+    /// an organization that was founded carries it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held_in_custody: bool,
 }
 impl Office {
+    /// Whether `e` may sit in it as one of `org`: alive, a member, with the
+    /// skills it asks, and free unless the office is held even in custody.
+    pub fn may_seat(&self, org: OrganizationId, e: &Eligibility) -> bool {
+        if self.held_in_custody {
+            e.alive
+                && e.member_of.contains(&org)
+                && self.required_skills.iter().all(|s| e.skills.contains(s))
+        } else {
+            e.can_hold(org, &self.required_skills)
+        }
+    }
     pub fn new(
         id: OfficeId,
         name: impl Into<String>,
@@ -142,6 +158,7 @@ impl Office {
             titular: vec![],
             acting: vec![],
             history: vec![],
+            held_in_custody: false,
         }
     }
 }
@@ -529,7 +546,7 @@ impl Organization {
             .iter_mut()
             .find(|x| x.id == id)
             .ok_or("unknown office")?;
-        if !eligibility.can_hold(self.id, &o.required_skills) || self.dissolved || temporary {
+        if !o.may_seat(self.id, eligibility) || self.dissolved || temporary {
             return Err("ineligible office holder".into());
         }
         if o.titular.iter().any(|a| a.person == p && a.end.is_none()) {
@@ -578,7 +595,7 @@ impl Organization {
         }
         if let Some(next) = successor
             && (next.person == deposed
-                || !next.can_hold(org, &o.required_skills)
+                || !o.may_seat(org, next)
                 || !members
                     .iter()
                     .any(|m| m.person == next.person && m.left.is_none() && m.joined <= t)
@@ -941,6 +958,17 @@ impl Organization {
         Ok(())
     }
     fn suspend_inner(&mut self, p: PersonId, t: Tick, e: &[Eligibility]) -> Result<(), String> {
+        // Seats held even in custody are left as they are.
+        let held = |o: &Office| {
+            o.titular
+                .iter()
+                .any(|a| a.person == p && a.end.is_none() && !a.suspended)
+        };
+        if self.offices.iter().any(|o| o.held_in_custody && held(o))
+            && !self.offices.iter().any(|o| !o.held_in_custody && held(o))
+        {
+            return Ok(());
+        }
         if !self.offices.iter().any(|o| {
             o.titular
                 .iter()
@@ -956,7 +984,7 @@ impl Organization {
         {
             return Err("suspension predates titular assignment".into());
         }
-        for o in &mut self.offices {
+        for o in self.offices.iter_mut().filter(|o| !o.held_in_custody) {
             let Some(i) = o
                 .titular
                 .iter()

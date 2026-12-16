@@ -70,6 +70,22 @@ describe('breakaways and takeovers in words', () => {
     ])
   })
 
+  it('says who leads a founded organization and who put a leader out', () => {
+    expect(told([
+      { act: 'seat_opened', tick: 8, organization: 7, office: 12, name: 'lieutenant 1' },
+      { act: 'seated', tick: 12, person: 5, organization: 7, office: 12, by: 4 },
+      { act: 'seated', tick: 12, person: 5, organization: 7, office: 11, by: null },
+      { act: 'leader_deposed', tick: 16, person: 4, by: 5, organization: 7, people: [5, 6], of: 2, held: true, weight: 200, support: 50 },
+      { act: 'leader_deposed', tick: 16, person: 4, by: 5, organization: 7, people: [5], of: 2, held: false, weight: 100, support: 50 },
+    ])).toEqual([
+      'Organization 7 opened a seat: lieutenant 1 (office 12)',
+      'Person 5 was seated in Organization 7 (office 12) by Person 4',
+      'Person 5 was seated in Organization 7 (office 11)',
+      'Person 5 and Person 6, 2 of the 2 lieutenants of Organization 7, put Person 4 out as leader, who was in custody; Person 5 leads now',
+      'Person 5, 1 of the 2 lieutenants of Organization 7, put Person 4 out as leader; Person 5 leads now',
+    ])
+  })
+
   it('says what moved somebody\'s loyalty and by how much', () => {
     expect(told([
       { act: 'loyalty_moved', tick: 8, person: 7, organization: 1, cause: 'away', by: -5, loyalty: 95 },

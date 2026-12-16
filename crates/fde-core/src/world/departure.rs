@@ -109,6 +109,15 @@ struct OfficeLineage {
     history_start: usize,
     at: Tick,
     split_origin: Option<usize>,
+    /// Made by a founding or opened after one, by a receipt of its own.
+    founded: bool,
+}
+
+impl OfficeLineage {
+    /// Whether a receipt made the office, and so owns its whole service.
+    fn born(&self) -> bool {
+        self.split_origin.is_some() || self.founded
+    }
 }
 
 type GovernanceBootstrapWitness = (
@@ -1508,6 +1517,7 @@ impl World {
                 history_start,
                 at,
                 split_origin: None,
+                founded: false,
             })
             .collect();
         for lineage in &lineages {
@@ -1522,6 +1532,24 @@ impl World {
                 return Err(WorldError::InvalidReceipt);
             }
             self.validate_office_projection(lineage, &lineage.office, at)?;
+        }
+        // A seat made since begins where its own receipt says; one made
+        // before is among the anchors already.
+        for birth in self.seat_births()? {
+            if birth.phase < history_start {
+                continue;
+            }
+            let lineage = OfficeLineage {
+                organization: birth.organization,
+                office: birth.office,
+                after: self.office_coordinates(birth.phase)?,
+                history_start: birth.phase + 1,
+                at: birth.at,
+                split_origin: None,
+                founded: true,
+            };
+            self.validate_office_projection(&lineage, &lineage.office, lineage.at)?;
+            lineages.push(lineage);
         }
         let phases = self.validate_departure_phase_history()?;
         for (index, receipt) in self.split_receipts.iter().enumerate().skip(after.1) {
@@ -1594,6 +1622,7 @@ impl World {
                 history_start: phase + 1,
                 at: receipt.request.tick,
                 split_origin: Some(index),
+                founded: false,
             };
             self.validate_office_projection(&lineage, &lineage.office, lineage.at)?;
             lineages.push(lineage);
@@ -1626,8 +1655,9 @@ impl World {
         if actual.name != projected.name
             || actual.cardinality != projected.cardinality
             || actual.required_skills != projected.required_skills
+            || actual.held_in_custody != projected.held_in_custody
             || !actual.history.starts_with(&projected.history)
-            || (anchor.split_origin.is_some()
+            || (anchor.born()
                 && actual
                     .titular
                     .iter()
@@ -1720,7 +1750,7 @@ impl World {
             initial.offices.push(anchor.office.clone());
             initial.validate().map_err(|_| WorldError::InvalidReceipt)?;
             self.validate_office_projection(anchor, &anchor.office, anchor.at)?;
-            if anchor.split_origin.is_some() {
+            if anchor.born() {
                 // The creation receipt owns the entire newborn service state.
                 // Its copied prefix plus subsequent supported canonical causes
                 // must explain ALL rows, not merely a matching history prefix.

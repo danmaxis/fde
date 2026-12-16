@@ -669,6 +669,7 @@ fn people_who_belong_nowhere_found_an_organization() {
         name: "Ring".into(),
         founders: vec![PersonId(2), PersonId(3)],
         rivals: vec![],
+        offices: vec![],
     };
     let receipt = world.found_organization(input.clone()).unwrap();
     assert_eq!(receipt.sequence, 1);
@@ -745,6 +746,7 @@ fn a_founded_organization_may_be_hostile_to_others_from_the_start() {
         name: "Ring".into(),
         founders: vec![PersonId(2), PersonId(3)],
         rivals,
+        offices: vec![],
     };
     let mut founded = world.clone();
     let receipt = founded
@@ -824,6 +826,7 @@ fn hostility_between_organizations_moves_one_way_within_bounds() {
             name: "Ring".into(),
             founders: vec![PersonId(2), PersonId(3)],
             rivals: vec![],
+            offices: vec![],
         })
         .unwrap()
         .organization;
@@ -876,6 +879,7 @@ fn a_saved_founding_is_held_to_what_a_founding_must_be() {
             name: "Ring".into(),
             founders: vec![PersonId(2), PersonId(3)],
             rivals: vec![(OrganizationId(1), 60)],
+            offices: vec![],
         })
         .unwrap();
     let saved = serde_json::to_value(&world).unwrap();
@@ -977,6 +981,7 @@ fn a_founder_s_membership_is_on_record_like_any_other() {
             name: "Ring".into(),
             founders: vec![PersonId(2), PersonId(3)],
             rivals: vec![],
+            offices: vec![],
         })
         .expect("whoever left may found")
         .organization;
@@ -1143,6 +1148,7 @@ fn loyalty_belongs_to_a_membership() {
             name: "Ring".into(),
             founders: vec![two, three],
             rivals: vec![],
+            offices: vec![],
         })
         .unwrap()
         .organization;
@@ -1166,4 +1172,182 @@ fn loyalty_belongs_to_a_membership() {
     world.validate().unwrap();
     let saved = serde_json::to_value(&world).unwrap();
     assert_eq!(serde_json::from_value::<World>(saved).unwrap(), world);
+}
+
+/// An organization that was founded may have seats held even in custody:
+/// its founders take them at the founding, a further one is opened later,
+/// and neither an appointment nor being taken in is barred by custody.
+/// Every other office keeps the standing rule (user, 2026-12-16: "regarded
+/// as leaders even under custody", "Founded ones only").
+#[test]
+fn a_founded_organization_has_seats_held_even_in_custody() {
+    use fde_core::world::{
+        AppointInput, DepartureInput, DeposeInput, FoundInput, FoundOffice, OpenOfficeInput,
+    };
+    let mut world = fixture(false);
+    let (two, three) = (PersonId(2), PersonId(3));
+    world.set_tick(Tick::new(1)).unwrap();
+    for person in [two, three] {
+        world
+            .record_departure(DepartureInput {
+                input_id: format!("left:{}", person.0),
+                subject: person,
+                organization: OrganizationId(1),
+                observed_at: world.tick(),
+                source: "host".into(),
+                proof: "rule".into(),
+            })
+            .unwrap();
+        world
+            .apply_status(input(
+                &format!("held:{}", person.0),
+                person.0,
+                1,
+                LifeChange::Detained,
+            ))
+            .unwrap();
+    }
+    world.set_tick(Tick::new(2)).unwrap();
+    let founding = |holder: PersonId, held_in_custody: bool| FoundInput {
+        input_id: "found:ring".into(),
+        observed_at: Tick::new(2),
+        source: "host".into(),
+        proof: "rule".into(),
+        name: "Ring".into(),
+        founders: vec![two, three],
+        rivals: vec![],
+        offices: vec![FoundOffice {
+            name: "leader".into(),
+            holder,
+            held_in_custody,
+        }],
+    };
+    // The holder is a founder; held, they sit only in a seat so marked.
+    assert!(
+        world
+            .clone()
+            .found_organization(founding(PersonId(1), true))
+            .is_err()
+    );
+    assert!(
+        world
+            .clone()
+            .found_organization(founding(two, false))
+            .is_err()
+    );
+    let ring = world
+        .found_organization(founding(two, true))
+        .unwrap()
+        .organization;
+    let offices = |world: &World| world.institutions().organizations[&ring].offices.clone();
+    let leader = offices(&world)[0].clone();
+    assert!(leader.held_in_custody);
+    assert_eq!(leader.name, "leader");
+    assert_eq!(leader.titular.len(), 1);
+    assert_eq!(leader.titular[0].person, two);
+    assert!(!leader.titular[0].suspended);
+    // A further seat, on an organization that was founded only.
+    world.set_tick(Tick::new(3)).unwrap();
+    let opening = |organization: OrganizationId| OpenOfficeInput {
+        input_id: "seat:ring:2".into(),
+        organization,
+        name: "lieutenant".into(),
+        held_in_custody: true,
+        observed_at: Tick::new(3),
+        source: "host".into(),
+        proof: "rule".into(),
+    };
+    assert!(
+        world
+            .clone()
+            .open_office(opening(OrganizationId(1)))
+            .is_err()
+    );
+    let seat = world.open_office(opening(ring)).unwrap();
+    assert_eq!(world.open_office(opening(ring)).unwrap(), seat);
+    assert_ne!(seat.office, leader.id);
+    world
+        .record_appointment(AppointInput {
+            input_id: "seated:3".into(),
+            subject: three,
+            organization: ring,
+            office: seat.office,
+            observed_at: world.tick(),
+            source: "host".into(),
+            proof: "rule".into(),
+        })
+        .expect("somebody held takes a seat so marked");
+    // Let go and taken in again: the seat is neither suspended nor covered.
+    world.set_tick(Tick::new(4)).unwrap();
+    world
+        .apply_status(input("freed:2", 2, 4, LifeChange::Released))
+        .unwrap();
+    world.set_tick(Tick::new(5)).unwrap();
+    world
+        .apply_status(input("held:2:again", 2, 5, LifeChange::Detained))
+        .unwrap();
+    let leader = offices(&world)[0].clone();
+    assert!(!leader.titular[0].suspended && leader.titular[0].end.is_none());
+    assert!(leader.acting.is_empty());
+    // Deposed by somebody who is held too.
+    world.set_tick(Tick::new(6)).unwrap();
+    world
+        .record_deposition(DeposeInput {
+            input_id: "deposed:2".into(),
+            subject: two,
+            organization: ring,
+            office: leader.id,
+            successor: Some(three),
+            observed_at: world.tick(),
+            source: "host".into(),
+            proof: "rule".into(),
+        })
+        .expect("a held lieutenant takes the leader's seat");
+    let leader = offices(&world)[0].clone();
+    assert!(
+        leader
+            .titular
+            .iter()
+            .any(|row| row.person == three && row.end.is_none())
+    );
+    world.validate().unwrap();
+    let saved = serde_json::to_value(&world).unwrap();
+    assert_eq!(
+        serde_json::from_value::<World>(saved.clone()).unwrap(),
+        world
+    );
+    // Whoever sits in such a seat may leave or die, from either way of
+    // making one, and the seat's whole service is accounted for.
+    let leave = |world: &mut World, person: PersonId| {
+        world.record_departure(DepartureInput {
+            input_id: format!("left:ring:{}", person.0),
+            subject: person,
+            organization: ring,
+            observed_at: world.tick(),
+            source: "host".into(),
+            proof: "rule".into(),
+        })
+    };
+    world.set_tick(Tick::new(7)).unwrap();
+    let mut left = world.clone();
+    let receipt = leave(&mut left, three).expect("whoever sits in two seats leaves both");
+    assert_eq!(receipt.ended_service.len(), 2);
+    let mut dead = world.clone();
+    dead.apply_status(input("died:3", 3, 7, LifeChange::Dead))
+        .unwrap();
+    for world in [&left, &dead] {
+        world.validate().unwrap();
+        let saved = serde_json::to_value(world).unwrap();
+        assert_eq!(&serde_json::from_value::<World>(saved).unwrap(), world);
+    }
+    // Service nothing accounts for is refused.
+    let mut raw = serde_json::to_value(&left).unwrap();
+    raw["institutions"]["organizations"][ring.0.to_string()]["offices"][0]["titular"][0]["start"] =
+        serde_json::json!(3);
+    assert!(serde_json::from_value::<World>(raw).is_err());
+    // The mark is of a founded organization's office only.
+    let mut raw = saved;
+    raw["institutions"]["organizations"]["1"]["offices"][0]["held_in_custody"] =
+        serde_json::json!(true);
+    assert!(serde_json::from_value::<World>(raw).is_err());
 }

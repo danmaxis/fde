@@ -8848,6 +8848,7 @@ fn a_hostage_gets_away_fights_back_resents_leaves_or_is_turned() {
     // now where they belong.
     let pair = (court.min(ring), court.max(ring));
     let strict = Allegiance {
+        seats: None,
         forbidden: vec![pair],
         suspicion: 60,
         scrutiny_at: 50,
@@ -15052,4 +15053,375 @@ fn a_controlled_organizations_relations_follow_its_controller() {
         };
         assert!(run_table(&rising, vec![], vec![], (vec![], Some(table)), 0).is_err());
     }
+}
+
+/// A founded organization has a leader and, with every few members more, a
+/// lieutenant. He leads while his lieutenants trust him and feel for the
+/// organization, even in custody; held, he needs more of it, and those who
+/// would put him out count for less while they are held themselves (user,
+/// 2026-12-16).
+#[test]
+fn lieutenants_keep_their_leader_or_put_him_out() {
+    use fde_core::world::{FoundInput, FoundOffice, LifeChange, StatusObservation};
+    use fde_runtime::{Allegiance, Seats};
+    use serde_json::json;
+    let base = fixture_of(12);
+    let free: Vec<u64> = base
+        .scenario
+        .world
+        .people()
+        .values()
+        .filter(|person| person.relations.membership.is_none())
+        .map(|person| person.id.0)
+        .collect();
+    let crew: Vec<PersonId> = free[..7].iter().copied().map(PersonId).collect();
+    // Seven found a ring, the first of them its leader.
+    let ring_with = |held: &[PersonId], cold: &[PersonId]| {
+        let mut f = Fixture {
+            scenario: base.scenario.clone(),
+            market: base.market,
+            court: base.court,
+        };
+        // One organization more than its kind has: no laboratory any more.
+        f.scenario.laboratory = false;
+        f.scenario.laboratory_kind = fde_runtime::LaboratoryKind::Standard;
+        f.scenario.laboratory_space = None;
+        let world = &mut f.scenario.world;
+        let ring = world
+            .found_organization(FoundInput {
+                input_id: "found:ring".into(),
+                observed_at: world.tick(),
+                source: "host".into(),
+                proof: "rule".into(),
+                name: "Ring".into(),
+                founders: crew.clone(),
+                rivals: vec![],
+                offices: vec![FoundOffice {
+                    name: "leader".into(),
+                    holder: crew[0],
+                    held_in_custody: true,
+                }],
+            })
+            .unwrap()
+            .organization;
+        for person in held {
+            world
+                .apply_status(StatusObservation {
+                    input_id: format!("held:{}", person.0),
+                    subject: *person,
+                    observed_at: world.tick(),
+                    change: LifeChange::Detained,
+                    source: "host".into(),
+                    proof: "rule".into(),
+                })
+                .unwrap();
+        }
+        for person in cold {
+            world.shift_loyalty(*person, None, -45).unwrap();
+        }
+        (f, ring)
+    };
+    let rule = Seats {
+        every: 3,
+        begins: 50,
+        trust: 40,
+        loyalty: 50,
+        held_more: 20,
+        held_weight: 50,
+        support: 50,
+    };
+    let run = |f: &Fixture, rule: Seats, ticks: u32| {
+        let table = Allegiance {
+            seats: Some(rule),
+            ..Allegiance::default()
+        };
+        let runtime = run_table(f, vec![], vec![], (vec![], Some(table)), ticks).unwrap();
+        let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+        assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+        runtime
+    };
+    let said = |runtime: &Runtime, act: &str| -> Vec<serde_json::Value> {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_allegiance")
+            .flat_map(|event| event.inputs["acts"].as_array().cloned().unwrap_or_default())
+            .filter(|entry| entry["act"] == act)
+            .collect()
+    };
+    let seated = |runtime: &Runtime, ring: OrganizationId| -> Vec<(String, Vec<PersonId>)> {
+        runtime.world().institutions().organizations[&ring]
+            .offices
+            .iter()
+            .map(|office| {
+                let holders = office
+                    .titular
+                    .iter()
+                    .filter(|row| row.end.is_none())
+                    .map(|row| row.person)
+                    .collect();
+                (office.name.clone(), holders)
+            })
+            .collect()
+    };
+    let leads = |runtime: &Runtime, ring: OrganizationId| seated(runtime, ring)[0].1.clone();
+
+    // Seven are a leader and two lieutenants, seated by standing; trusted
+    // and free, he stays.
+    let (f, ring) = ring_with(&[], &[]);
+    let calm = run(&f, rule, 24);
+    assert_eq!(
+        seated(&calm, ring),
+        vec![
+            ("leader".to_string(), vec![crew[0]]),
+            ("lieutenant 1".to_string(), vec![crew[1]]),
+            ("lieutenant 2".to_string(), vec![crew[2]]),
+        ]
+    );
+    assert_eq!(said(&calm, "seat_opened").len(), 2);
+    let rows = said(&calm, "seated");
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(rows.iter().all(|row| row["by"] == json!(crew[0])));
+    assert_eq!(calm.world().regard(crew[1], crew[0]).trust, 50);
+    assert!(said(&calm, "leader_deposed").is_empty());
+
+    // Held, the same trust is too little, and free lieutenants put him out.
+    let (f, ring) = ring_with(&crew[..1], &[]);
+    let fallen = run(&f, rule, 24);
+    let rows = said(&fallen, "leader_deposed");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        (
+            &rows[0]["person"],
+            &rows[0]["by"],
+            &rows[0]["people"],
+            &rows[0]["held"]
+        ),
+        (
+            &json!(crew[0]),
+            &json!(crew[1]),
+            &json!(crew[1..3]),
+            &json!(true)
+        )
+    );
+    // Whoever led them has one seat, the one left is another's, and he who
+    // was put out is not the one to have it.
+    assert_eq!(
+        seated(&fallen, ring),
+        vec![
+            ("leader".to_string(), vec![crew[1]]),
+            ("lieutenant 1".to_string(), vec![crew[3]]),
+            ("lieutenant 2".to_string(), vec![crew[2]]),
+        ]
+    );
+
+    // Trusted enough for a held leader, he leads from custody.
+    let trusted = Seats { begins: 60, ..rule };
+    let kept = run(&f, trusted, 24);
+    assert!(said(&kept, "leader_deposed").is_empty());
+    assert_eq!(leads(&kept, ring), vec![crew[0]]);
+    // Trust alone is not enough: both must hold.
+    let (f, ring) = ring_with(&crew[..1], &crew[1..]);
+    let cold = run(&f, trusted, 24);
+    assert_eq!(said(&cold, "leader_deposed").len(), 1);
+    assert_eq!(leads(&cold, ring), vec![crew[1]]);
+
+    // All held, two lieutenants are worth one: half is enough where half is
+    // asked, and not where more is.
+    let (f, ring) = ring_with(&crew, &[]);
+    assert_eq!(leads(&run(&f, rule, 12), ring), vec![crew[1]]);
+    let harder = Seats {
+        support: 51,
+        ..rule
+    };
+    let inside = run(&f, harder, 24);
+    assert!(said(&inside, "leader_deposed").is_empty());
+    assert_eq!(leads(&inside, ring), vec![crew[0]]);
+
+    // Undeclared, nothing is opened; out of bounds, it is refused.
+    let none = run_table(&f, vec![], vec![], (vec![], Some(Allegiance::default())), 8).unwrap();
+    assert_eq!(seated(&none, ring).len(), 1);
+    for wrong in [
+        Seats { every: 0, ..rule },
+        Seats {
+            begins: 101,
+            ..rule
+        },
+        Seats { trust: 101, ..rule },
+        Seats {
+            loyalty: 101,
+            ..rule
+        },
+        Seats {
+            held_more: 101,
+            ..rule
+        },
+        Seats {
+            held_weight: 101,
+            ..rule
+        },
+        Seats { support: 0, ..rule },
+        Seats {
+            support: 101,
+            ..rule
+        },
+    ] {
+        let table = Allegiance {
+            seats: Some(wrong),
+            ..Allegiance::default()
+        };
+        assert!(run_table(&f, vec![], vec![], (vec![], Some(table)), 0).is_err());
+    }
+}
+
+/// A breakaway and a gang founded inside a jail both have their leader from
+/// the first tick, in custody or not; and what was seated stands up to a
+/// seated member leaving or dying.
+#[test]
+fn what_is_founded_has_a_leader_from_the_start() {
+    use fde_core::world::{DepartureInput, LifeChange, StatusObservation, World};
+    use fde_runtime::{Allegiance, Away, Breakaway, Seats};
+    use inside::*;
+    use yard::*;
+    let rule = Seats {
+        every: 2,
+        begins: 80,
+        trust: 40,
+        loyalty: 50,
+        held_more: 20,
+        held_weight: 50,
+        support: 50,
+    };
+    let (firm, market) = (OrganizationId(1), OrganizationId(2));
+    let holder = |world: &World, organization: OrganizationId, seat: usize| {
+        world.institutions().organizations[&organization].offices[seat]
+            .titular
+            .iter()
+            .find(|row| row.end.is_none())
+            .map(|row| row.person)
+    };
+    let base = fixture_of(12);
+    let free: Vec<u64> = base
+        .scenario
+        .world
+        .people()
+        .values()
+        .filter(|person| person.relations.membership.is_none())
+        .map(|person| person.id.0)
+        .collect();
+    let f = mode(
+        &enlisting(&base, &free[..3], firm.0, market.0),
+        firm.0,
+        "dynamic",
+    );
+    let table = Allegiance {
+        breakaway: Some(Breakaway {
+            at_least: 2,
+            low: None,
+            away: Some(Away {
+                after_ticks: 8,
+                by: 1,
+                same_place: true,
+                paid: true,
+            }),
+            grievance: false,
+            suspected: None,
+            purged: None,
+            figure: None,
+            rival: 40,
+            founds: true,
+            defects: None,
+            remerge: None,
+        }),
+        seats: Some(rule),
+        ..Allegiance::default()
+    };
+    let runtime = run_table(&f, vec![], vec![], (vec![], Some(table)), 16).unwrap();
+    let receipt = &runtime.world().foundings()[0];
+    assert_eq!(receipt.input.offices.len(), 1);
+    assert_eq!(receipt.input.offices[0].holder, PersonId(free[0]));
+    let ring = receipt.organization;
+    // Three are a leader and a lieutenant.
+    assert_eq!(holder(runtime.world(), ring, 0), Some(PersonId(free[0])));
+    assert_eq!(holder(runtime.world(), ring, 1), Some(PersonId(free[1])));
+    // The lieutenant leaves; the leader dies. The world stands either way.
+    let mut left = runtime.world().clone();
+    left.record_departure(DepartureInput {
+        input_id: "left:lieutenant".into(),
+        subject: PersonId(free[1]),
+        organization: ring,
+        observed_at: left.tick(),
+        source: "host".into(),
+        proof: "rule".into(),
+    })
+    .unwrap();
+    let mut dead = runtime.world().clone();
+    dead.apply_status(StatusObservation {
+        input_id: "died:leader".into(),
+        subject: PersonId(free[0]),
+        observed_at: dead.tick(),
+        change: LifeChange::Dead,
+        source: "host".into(),
+        proof: "rule".into(),
+    })
+    .unwrap();
+    for world in [&left, &dead] {
+        world.validate().unwrap();
+        let saved = serde_json::to_value(world).unwrap();
+        assert_eq!(&serde_json::from_value::<World>(saved).unwrap(), world);
+    }
+    assert_ne!(holder(&dead, ring, 0), Some(PersonId(free[0])));
+
+    // Two held together found a gang; one of them leads it from custody.
+    let f = fixture();
+    let mut profile = prosecuting(&f, 24);
+    profile.conduct = Some(Conduct {
+        inside: Some(Inside {
+            gangs: Some(Gangs {
+                chance_per_member: 0,
+                max_bonus: 0,
+                fight_every: None,
+                fight: None,
+                added_ticks: 0,
+                joins: None,
+                forms: Some(GangForm {
+                    who: EVERYBODY,
+                    at_least: 2,
+                    rival: 0,
+                }),
+                second: None,
+            }),
+            ..Inside::default()
+        }),
+        ..QUIET
+    });
+    let mut bank = lender(&f, 1_000_000, 0);
+    bank.loan = q(12_000);
+    bank.recovery = Some(profile.id.clone());
+    let table = Allegiance {
+        seats: Some(rule),
+        ..Allegiance::default()
+    };
+    let run = |ticks| {
+        run_table(
+            &f,
+            vec![bank.clone()],
+            vec![profile.clone()],
+            (vec![], Some(table.clone())),
+            ticks,
+        )
+        .unwrap()
+    };
+    let whole = run(100);
+    let receipt = whole.world().foundings()[0].clone();
+    let at = u32::try_from(receipt.input.observed_at.get()).unwrap();
+    let then = run(at);
+    let leader = receipt.input.founders[0];
+    assert_eq!(holder(then.world(), receipt.organization, 0), Some(leader));
+    assert!(matches!(
+        then.world().people()[&leader].legal_status,
+        fde_core::people::LegalStatus::Detained { .. }
+    ));
+    let loaded = Runtime::load_json(&whole.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), whole.state_hash().unwrap());
 }

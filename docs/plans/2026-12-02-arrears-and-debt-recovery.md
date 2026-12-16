@@ -1065,6 +1065,17 @@ each to the question in front of it:
    a seed may be held to exactly what it is known not to show, each line
    still shown by another of the three; the coverage list is not shortened
    and the last step searches again.
+   Gang seats while its people are held (asked 2026-12-16 when step 3
+   began, because core lets nobody in custody hold an office): **"Leaders
+   with high loyalty by its immediate subbordinates (subleaders,
+   seargents...) are regarded as leaders even under custody. Otherwise they
+   will/can coup with some penalty for those in custody."** Who bears the
+   penalty: **"Both"** — a held leader needs more loyalty to stay, and held
+   plotters count for less. Whose loyalty, to what: **"Both must hold"** —
+   the lieutenants' trust in the leader and their loyalty to the
+   organization, each against its own declared level. Scope: **"Founded
+   ones only (Recommended)"** — gangs and breakaways; firms, courts and
+   police keep the rule that a held office holder is suspended and covered.
 7. The six open addendum questions: **"Ask me all six now"**.
 8. The search for rules with nobody doing them: **"Audit every act, plus a
    standing check (Recommended)"**.
@@ -1088,6 +1099,65 @@ each to the question in front of it:
     (Recommended)"** — a barred act does nothing and records that it was
     barred; nobody is protected unless listed.
 
+Added the same day, while step 3 was being built (user: "can we do some
+little adition to cover these scenarios", with a list of what the rules do
+not cover): a faction inside a gang with no outside organization behind it;
+swaying the leader's decisions; disorder caused by the leader's own choices.
+How, mine and open to correction:
+
+- **3b, the leader answers for what he orders.** What a leader ordered is
+  on the record with his name. Where it fails, or one of theirs is hurt or
+  dies of it, those who answer to him trust him less by declared amounts;
+  where it succeeds, more. It reaches the lieutenants' "both must hold"
+  test of step 3, so a run of bad orders can cost him the seat.
+- **3c, the leader's ear.** Where the world declares it, a decision the
+  leader's character settles today (answer an exposure, send a plant, mark
+  somebody) is settled by the character of the lieutenant he trusts most,
+  if he trusts them at least so much. The act names them as `swayed_by`.
+  An adviser whose advice fails loses the leader's trust.
+- **3d, a clique of their own.** Members who trust one lieutenant more than
+  the leader, by a declared margin, back that lieutenant when the leader's
+  seat is contested. No outside organization, no new membership: it is read
+  from trust each period, and only the attempt is recorded. The hidden
+  group with a bridge to another organization stays in step 7.4.
+
+- **3e, a leader who is for gain** (user, the same day: "a leader that
+  doesn make direct attack its priority but it is focused on
+  resource/monetary gains from the gang and improving the gang dominance
+  and money also has improve his trust"). A leader within a declared
+  character runs the gang for gain: while he leads it sends no plant,
+  strikes nobody back and has nobody marked. It takes protection money each
+  period from those around it who belong nowhere, into an account of its
+  own, and shares a declared part of it among its members; every transfer is
+  real. Its members trust him more for each period it took at least so
+  much, and more while it is the strongest of those it is hostile to (more
+  living members, then more money). A period with nothing taken costs him.
+  Core gains one thing: an account opened for an organization that was
+  founded, which has none today.
+
+- **Two special scenarios** (user, the same day: "One inspired by red dead
+  2, inner gang factions convincing a leader to take bid their actions; and
+  inspired by godfather 1, where a well consolidated leader is seeking who
+  in his inner circle is undermining him or something like that"). Original
+  worlds: the dynamic is borrowed, never names, people, places or events.
+  - **3f, two voices.** An outlaw band on the run whose leader hears two
+    lieutenants of opposite character, one for striking and one for gain.
+    Whoever he trusts more settles his decisions (3c); how those turn out
+    moves his trust in the adviser and the band's trust in him (3b, 3e);
+    members gather behind the one they trust (3d). It should be able to
+    end either way: the band follows him, or a faction puts him out.
+  - **3g, the one at the table.** A settled family whose leader is trusted
+    by all, with one of his lieutenants secretly a rival's. New rule, the
+    leader's inquiry: when an order fails or the rival is seen to know of
+    it, he looks among those who knew of the order, takes each for less
+    loyal, and tests one he suspects with an order only they know of. If
+    that one is betrayed too, they are found out. He may be wrong: an
+    innocent lieutenant accused trusts him less. He knows only what the
+    record shows he could know, never the hidden membership itself.
+
+Each is optional in the declaration; a world that does not declare it runs
+as before.
+
 Mine, to be confirmed when its slice starts: core has no "intelligence";
 people have named skills with levels. Investigation speed is to be read from
 a skill the world names, not from a new attribute.
@@ -1095,7 +1165,8 @@ a skill the world names, not from a new attribute.
 Order of building: (0) commit the servitude declaration, the two fixes
 found with it and a committed sweep tool; (1) the audit of who does each act
 and a standing check; (2) loyalty belongs to a membership; (3) gangs get
-seats; (4) who is beside whom, order and ties, secret peers; (5) suspicion
+seats, then 3b, 3c and 3d above; (4) who is beside whom, order and ties,
+secret peers; (5) suspicion
 recovers, protected people, thresholds by scope; (6) the court's staff
 investigate; (7) visit and shipment as contact, favoured contracts and
 hires, police that relieve or hide, the inner group with its bridge; (8) the

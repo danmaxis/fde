@@ -52,6 +52,9 @@ export interface AllegianceActView {
   readonly toward: number | null
   readonly was: number | null
   readonly now: number | null
+  /** A seat opened: what it is called. A leader put out: whether they were in custody. */
+  readonly name: string | null
+  readonly held: boolean | null
 }
 
 export interface AllegianceActs {
@@ -98,6 +101,8 @@ export function readAllegianceActs(events: readonly unknown[] | null | undefined
         of: count(row.of), court: count(row.court), as: typeof row.as === 'string' ? row.as : null,
         into: count(row.into), since: count(row.since), reason: typeof row.reason === 'string' ? row.reason : null,
         toward: count(row.toward), was: count(row.was), now: count(row.now),
+        name: typeof row.name === 'string' ? row.name : null,
+        held: typeof row.held === 'boolean' ? row.held : null,
       })
     }
   }
@@ -181,6 +186,9 @@ export function describeAllegianceAct(
       return `${who} feels ${moved} for ${of}${now}${cause === null ? '' : `: ${cause}`}`
     }
     case 'office_captured': return `${who} was put into a vacant office of ${of}${row.office === null ? '' : ` (office ${row.office})`}${row.by === null ? '' : ` by ${someone(row.by)}`}, and is secretly of ${name(row.for)}`
+    case 'seat_opened': return `${of} opened a seat${row.name === null ? '' : `: ${row.name}`}${row.office === null ? '' : ` (office ${row.office})`}`
+    case 'seated': return `${who} was seated in ${of}${row.office === null ? '' : ` (office ${row.office})`}${row.by === null ? '' : ` by ${someone(row.by)}`}`
+    case 'leader_deposed': return `${together(row.people)}, ${row.people.length} of the ${row.of ?? 'several'} lieutenants of ${of}, put ${who} out as leader${row.held === true ? ', who was in custody' : ''}; ${someone(row.by)} leads now`
     case 'coup_attempted': return `${together(row.people)}, ${row.people.length} of the ${row.of ?? 'members'} of ${of}, tried to take it for ${name(row.for)}`
       + `${row.leader === null ? '' : `, led by ${someone(row.leader)}`}`
     case 'coup_succeeded': return `The coup in ${of} won for ${name(row.for)}`

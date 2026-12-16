@@ -5619,3 +5619,67 @@ keep the old on record".
   A row ended by death carries no `felt`.
 - **Process:** the two contract fields and the `loyalty: None` of plain
   joining literals in tests were added with a script, not the patch tool.
+
+### A14, step 3 (core): a founded organization has seats, held even in custody (2026-12-16)
+
+User, 2026-12-16: gangs are "Leader plus lieutenants", "One more seat per 3
+members". Asked how a seat works while everybody of a jail gang is in
+custody, which core bars from any office: "Leaders with high loyalty by its
+immediate subbordinates (subleaders, seargents...) are regarded as leaders
+even under custody. Otherwise they will/can coup with some penalty for
+those in custody."; the penalty falls on "Both"; the loyalty is "Both must
+hold" (trust in the leader and loyalty to the organization); the scope is
+"Founded ones only".
+
+- **Contract (core):** an office may be marked `held_in_custody`. Somebody
+  in custody may be appointed to it or succeed to it by a deposition, and a
+  holder taken into custody is not suspended and gets no cover. The mark is
+  given only by a founding (`FoundInput.offices`: name, holder, mark; each
+  holder a founder) or by opening a further seat on an organization that
+  was founded (`World::open_office`, with a receipt). No other office can
+  carry it: the standing rule for every organization that was not founded
+  is untouched.
+- **Invariant kept:** a seat still needs a living member with the skills
+  the office asks; a dissolved organization seats nobody.
+- **Not changed:** succession on death and temporary cover still look for
+  somebody free, so a marked seat whose holder dies may fall vacant; the
+  host fills it by appointment. Who may authorize an organization's acts
+  is as before.
+- **Found by a test:** a seat made by a founding had no beginning in core's
+  replay of offices, which knew those there at the first departure and
+  those a split made. Whoever sat in one could not leave: the world was
+  refused (`InvalidReceipt`). A founding with seats, and each seat opened,
+  now leaves an entry in the institutions' shared history and a receipt
+  bound to it, and the replay begins there. A founding with no seats leaves
+  no entry, so worlds without them are unchanged.
+
+### A14, step 3 (host): who leads, and who puts them out (2026-12-16)
+
+- **Rule** (`Allegiance.seats`, `regime/allegiance/seats.rs`): a founded
+  organization has a leader, and a lieutenant for every `every` members
+  past the first. A breakaway is led by whoever led it out, a gang founded
+  inside by its founder of lower id (all join at once, all feel full).
+  Other seats go by standing: loyalty, longest membership, lower id.
+- **What keeps a leader:** each lieutenant's trust in them and loyalty to
+  the organization, each against its level, both asking `held_more` more
+  while the leader is held. Lieutenants not kept put them out together at
+  `support` percent of all lieutenants; a held one counts `held_weight`.
+- **Mine, open to correction:** there is no attempt that fails; too few do
+  not try. A new leader or lieutenant begins with `begins` trust for one
+  period, because trust between two people starts at nothing and every
+  leader would fall at once. Whoever was put out is not seated again in
+  that organization. A new seat stays empty one period, so that a capture
+  may take it.
+- **Seen in the test:** where `begins` is below `trust + held_more`, no
+  held leader lasts: each in turn is put out. The numbers are the world's.
+- **Left open:** core ends the lieutenant's seat of one who becomes leader
+  as `Deposed`; it has no reason for stepping up. No world declares `seats`
+  yet; that is step 8.
+- **Tests:** core `a_founded_organization_has_seats_held_even_in_custody`
+  (seen failing: refused by the integrity check, then by office ids not
+  unique, then on departure); runtime
+  `lieutenants_keep_their_leader_or_put_him_out` (seen failing: no such
+  rule) and `what_is_founded_has_a_leader_from_the_start` (seen failing:
+  the departure above); viewer wording (seen failing).
+- **Process:** `seats.rs` was once edited by a script, not the patch tool;
+  new tests were appended with the shell.

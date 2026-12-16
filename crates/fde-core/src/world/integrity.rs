@@ -143,9 +143,11 @@ impl World {
                         .people
                         .get(&assignment.person)
                         .ok_or(WorldError::MissingPerson(assignment.person))?;
-                    // An open, unsuspended assignment needs a living, free holder.
+                    // An open, unsuspended assignment needs a living, free
+                    // holder; in an office held even in custody, a living one.
                     let holder_unavailable = person.life != LifeState::Alive
-                        || matches!(person.legal_status, LegalStatus::Detained { .. });
+                        || (!office.held_in_custody
+                            && matches!(person.legal_status, LegalStatus::Detained { .. }));
                     if assignment.start > self.tick
                         || assignment.end.is_some_and(|at| at > self.tick)
                         || (assignment.end.is_none() && !assignment.suspended && holder_unavailable)

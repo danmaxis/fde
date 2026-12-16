@@ -1052,6 +1052,21 @@ main organization at the start of the row's turn, or null).
 > for the organization as a further member; and for a gang joined inside,
 > the `loyalty` its `joins` rule declares (optional, 0 to 100, absent 100).
 > A split, a merger and a succession carry what was felt as before.
+>
+> Seats of a founded organization (2026-12-16, A14 step 3). The allegiance
+> table may carry `seats`: `{every, begins, trust, loyalty, held_more?,
+> held_weight, support}`, each but `every` 0 to 100 (`support` 1 or more).
+> An organization founded during a run, or before it by a founding, has an
+> office `leader` and `lieutenant 1`, `lieutenant 2`, … one for every
+> `every` members past the first. An office may carry
+> `held_in_custody: true` (absent: false): its holder keeps it in custody
+> and is neither suspended nor covered. A founding receipt may carry
+> `offices` and `seats_phase`. New acts in `regime_allegiance`:
+> `seat_opened` (`organization`, `office`, `name`); `seated` (`person`,
+> `organization`, `office`, `by` the leader, null for the leader's own
+> seat); `leader_deposed` (`person` put out, `by` who leads now,
+> `organization`, `people` who did it, `of` all lieutenants, `held` whether
+> the one put out was in custody, `weight` and `support`).
 
 #### Not covered here
 

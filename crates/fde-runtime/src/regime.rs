@@ -8660,6 +8660,8 @@ fn pursue(
                                 name: format!("Gang founded inside at tick {}", tick.get()),
                                 founders: founders.clone(),
                                 rivals,
+                                // All of them join it now: the lower id leads.
+                                offices: allegiance::seats::first(c, founders[0]),
                             });
                             match done {
                                 Ok(receipt) => {

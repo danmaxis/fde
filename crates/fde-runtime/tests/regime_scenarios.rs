@@ -1404,6 +1404,10 @@ const DOERS: &[(&str, Doer)] = &[
     ("leaked", Doer::Of("by")),
     ("merged_openly", Doer::Of("by")),
     ("merged_back", Doer::Of("by")),
+    // A seat is filled by whoever leads; the leader's own by standing.
+    ("leader_deposed", Doer::Named("by", "person")),
+    ("seated", Doer::NamedIfAny("by", "person")),
+    ("seat_opened", Doer::Body),
     ("coup_attempted", Doer::Of("leader")),
     // What follows from an attempt, and what a court or a refusal does.
     ("coup_succeeded", Doer::Body),

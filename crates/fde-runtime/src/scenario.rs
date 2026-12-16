@@ -3352,6 +3352,7 @@ fn daily_life_lending(
             // parole, holds the evidence back 8 ticks and destroys the
             // record of having served another organization; and its
             // hostility moves 5 a period toward the controller's.
+            seats: None,
             controlled: Some(crate::Controlled {
                 leak: Some(crate::Leak {
                     resource: ResourceId(1),

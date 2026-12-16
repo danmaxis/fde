@@ -6,6 +6,9 @@ use super::*;
 use fde_core::institutions::GovernancePolicy;
 use fde_core::world::{DepartureInput, JoinInput, LifecycleRequest};
 
+pub(super) mod seats;
+pub use seats::Seats;
+
 /// How the joining of somebody their leader sent is entered.
 const PLANTED: &str = "regime:allegiance:planted:";
 
@@ -86,6 +89,9 @@ pub struct Allegiance {
     /// What an organization controlled from inside does for its controller.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub controlled: Option<Controlled>,
+    /// Who leads an organization that was founded, and what keeps them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seats: Option<Seats>,
 }
 
 /// What an organization controlled from inside does for the one that
@@ -840,6 +846,7 @@ impl Allegiance {
                 .is_none_or(|term| (1..=MAX_REGIME_DUE_TICKS).contains(&term))
             && self.defect_margin.is_none_or(|margin| margin <= 100)
             && self.distrust <= 100
+            && self.seats.is_none_or(|rule| rule.is_valid())
             && self.terms.len() <= 32
             && self.terms.windows(2).all(|pair| pair[0].0 < pair[1].0)
             && self
@@ -2716,6 +2723,14 @@ fn found_breakaway(
             } else {
                 vec![(origin, rule.rival)]
             },
+            offices: seats::first(
+                c,
+                if people.contains(&leader) {
+                    leader
+                } else {
+                    people[0]
+                },
+            ),
         });
         let Ok(receipt) = founded else {
             return Ok(false);
@@ -3128,6 +3143,11 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
     }
     if let Some(takeover) = rule.takeover {
         takeover_turn(c, tick, (takeover, rule.moves), &mut acts)?;
+    }
+    // After the takeover, so that a seat left empty is first another's to
+    // take.
+    if let Some(seats) = rule.seats {
+        seats::turn(c, tick, seats, &mut acts)?;
     }
     if let Some(controlled) = &rule.controlled {
         controlled_turn(c, tick, controlled, &mut acts)?;

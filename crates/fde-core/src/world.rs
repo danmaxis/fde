@@ -87,7 +87,7 @@ pub use finance::{
     FundingConsent, FundingKind, FundingObligation, FundingObligationId, FundingOutcome,
     FundingRegistration, FundingSettlementReceipt, FundingSettlementRequest,
 };
-pub use founding::{FoundInput, FoundReceipt};
+pub use founding::{FoundInput, FoundOffice, FoundReceipt, OpenOfficeInput, OpenOfficeReceipt};
 pub use groups::{InternalGroupFormationRequest, InternalGroupReceipt};
 pub use households::Household;
 pub use issuer::{
