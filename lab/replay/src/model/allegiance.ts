@@ -55,6 +55,9 @@ export interface AllegianceActView {
   /** A seat opened: what it is called. A leader put out: whether they were in custody. */
   readonly name: string | null
   readonly held: boolean | null
+  /** Who had the leader's ear when it was decided, and the members behind a lieutenant. */
+  readonly swayedBy: number | null
+  readonly backedBy: readonly number[]
 }
 
 export interface AllegianceActs {
@@ -106,6 +109,8 @@ export function readAllegianceActs(events: readonly unknown[] | null | undefined
         toward: count(row.toward), was: count(row.was), now: count(row.now),
         name: typeof row.name === 'string' ? row.name : null,
         held: typeof row.held === 'boolean' ? row.held : null,
+        swayedBy: count(row.swayed_by),
+        backedBy: list(row.backed_by).map(count).filter((id): id is number => id !== null),
       })
     }
   }
@@ -154,6 +159,21 @@ export function describeAllegianceAct(
   name: (organization: number | null) => string,
   amount: (scaled: number) => string,
 ): string {
+  const told = describeAct(row, name, amount)
+  return row.swayedBy === null ? told : `${told}; ${someone(row.swayedBy)} had the ear of its leader`
+}
+
+const ADVICE_WORDS: Record<string, string> = {
+  exposed: 'somebody they sent was found out', hurt: 'somebody they sent was beaten for it',
+  killed: 'one of their own was killed', succeeded: 'it was done',
+  earned: 'money came in', nothing: 'nothing came in',
+}
+
+function describeAct(
+  row: AllegianceActView,
+  name: (organization: number | null) => string,
+  amount: (scaled: number) => string,
+): string {
   const who = someone(row.person)
   const of = name(row.organization)
   const by = someone(row.by).replace('Somebody', 'somebody')
@@ -191,7 +211,7 @@ export function describeAllegianceAct(
     case 'office_captured': return `${who} was put into a vacant office of ${of}${row.office === null ? '' : ` (office ${row.office})`}${row.by === null ? '' : ` by ${someone(row.by)}`}, and is secretly of ${name(row.for)}`
     case 'seat_opened': return `${of} opened a seat${row.name === null ? '' : `: ${row.name}`}${row.office === null ? '' : ` (office ${row.office})`}`
     case 'seated': return `${who} was seated in ${of}${row.office === null ? '' : ` (office ${row.office})`}${row.by === null ? '' : ` by ${someone(row.by)}`}`
-    case 'leader_deposed': return `${together(row.people)}, ${row.people.length} of the ${row.of ?? 'several'} lieutenants of ${of}, put ${who} out as leader${row.held === true ? ', who was in custody' : ''}; ${someone(row.by)} leads now`
+    case 'leader_deposed': return `${together(row.people)}, ${row.people.length} of the ${row.of ?? 'several'} lieutenants of ${of}, put ${who} out as leader${row.held === true ? ', who was in custody' : ''}${row.backedBy.length === 0 ? '' : `, backed by ${together(row.backedBy)}`}; ${someone(row.by)} leads now`
     case 'protection_taken': return `${by.replace('somebody', 'Somebody')} took ${row.amount === null ? 'some' : amount(row.amount)} of protection money for ${of}`
       + `${row.leader === null ? '' : `, led by ${someone(row.leader)}`}, from ${together(row.people).replace('Some people', 'some people')}`
     case 'gain_shared': return `${of}${row.leader === null ? '' : `, led by ${someone(row.leader)},`} shared what came in: `
@@ -203,6 +223,11 @@ export function describeAllegianceAct(
       return row.act === 'extracted'
         ? `${doer} got ${who} out of ${name(row.main)}${word}; they are openly of ${of} again`
         : `${doer} tried to get ${who} out of ${name(row.main)}${word} and gave them away as of ${of}`
+    }
+    case 'adviser_answers': {
+      const moved = row.change === null ? 'differently' : `${Math.abs(row.change)} ${row.change < 0 ? 'less' : 'more'}`
+      return `${someone(row.leader)}, who leads ${of}, trusts ${who} ${moved} for the advice`
+        + `${row.cause === null ? '' : `: ${ADVICE_WORDS[row.cause] ?? row.cause}`}`
     }
     case 'leader_answers': {
       const moved = row.change === null ? 'differently' : `${Math.abs(row.change)} ${row.change < 0 ? 'less' : 'more'}`

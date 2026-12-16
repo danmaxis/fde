@@ -1417,6 +1417,7 @@ const DOERS: &[(&str, Doer)] = &[
     ("gain_shared", Doer::Of("leader")),
     // What came of an order: the row names who answers for it.
     ("leader_answers", Doer::Body),
+    ("adviser_answers", Doer::Body),
     ("coup_attempted", Doer::Of("leader")),
     // What follows from an attempt, and what a court or a refusal does.
     ("coup_succeeded", Doer::Body),

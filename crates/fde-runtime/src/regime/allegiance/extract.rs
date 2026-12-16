@@ -89,7 +89,7 @@ pub(super) fn turn(
         .filter(|person| free(&c.world, person.id))
         .filter_map(|person| {
             let main = person.relations.membership?;
-            let (sender, _) = credit::sent_by(&c.world, person.id, main)?;
+            let (sender, ..) = credit::sent_by(&c.world, person.id, main)?;
             let row = c
                 .world
                 .affiliation(person.id, sender)

@@ -75,9 +75,10 @@ pub use prison::{
 };
 pub use regime::allegiance::{
     Allegiance, Allowed, Answer, Away, Beating, Bent, BentCases, BentJustice, Breakaway,
-    Breakaways, Broke, Capture, Controlled, Cooling, Coup, Coups, Credit, Divided, Enlist, Extract,
-    Feud, Feuds, Figure, Follows, Gain, Heat, Held, Holds, Kinds, Leak, Mark, Marked, Marks,
-    Merger, Moves, Operative, Plant, Plot, Price, Punish, Remerge, Seats, Silence, Takeover,
+    Breakaways, Broke, Capture, Clique, Controlled, Cooling, Coup, Coups, Credit, Divided, Ear,
+    Enlist, Extract, Feud, Feuds, Figure, Follows, Gain, Heat, Held, Holds, Kinds, Leak, Mark,
+    Marked, Marks, Merger, Moves, Operative, Plant, Plot, Price, Punish, Remerge, Seats, Silence,
+    Takeover,
 };
 pub use regime::{
     CollectorStance, CollectorState, Conduct, CustodyRecord, Discipline, Disregard, Employer,

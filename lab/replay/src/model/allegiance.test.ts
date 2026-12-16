@@ -118,6 +118,22 @@ describe('breakaways and takeovers in words', () => {
     ])
   })
 
+  it('says who swayed a leader, how it turned out for them, and who backed a lieutenant', () => {
+    expect(told([
+      { act: 'planted', tick: 4, person: 6, organization: 2, main: 7, by: 4, swayed_by: 5 },
+      { act: 'marked', tick: 4, person: 9, organization: 7, swayed_by: 5 },
+      { act: 'adviser_answers', tick: 8, person: 5, organization: 7, leader: 4, cause: 'exposed', change: -20 },
+      { act: 'adviser_answers', tick: 8, person: 5, organization: 7, leader: 4, cause: 'earned', change: 5 },
+      { act: 'leader_deposed', tick: 8, person: 4, by: 5, organization: 7, people: [5], of: 2, held: false, weight: 100, support: 100, backed_by: [8, 9] },
+    ])).toEqual([
+      'Person 6 was sent by Organization 7 (by Person 4) into Organization 2, and stays its member in secret; Person 5 had the ear of its leader',
+      'Organization 7 marked Person 9 for death; Person 5 had the ear of its leader',
+      'Person 4, who leads Organization 7, trusts Person 5 20 less for the advice: somebody they sent was found out',
+      'Person 4, who leads Organization 7, trusts Person 5 5 more for the advice: money came in',
+      'Person 5, 1 of the 2 lieutenants of Organization 7, put Person 4 out as leader, backed by Person 8 and Person 9; Person 5 leads now',
+    ])
+  })
+
   it('says what a leader answers for', () => {
     const row = { act: 'leader_answers', tick: 16, person: 4, organization: 7, over: 6, people: [5, 6] }
     expect(told([

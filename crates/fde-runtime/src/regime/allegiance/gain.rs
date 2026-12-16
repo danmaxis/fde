@@ -48,15 +48,18 @@ impl Gain {
             })
     }
 
-    /// Whether `organization` is run for gain now.
-    pub(super) fn runs(&self, world: &World, organization: OrganizationId) -> bool {
+    /// Whether `organization`, where `voice` decides, is run for gain now.
+    pub(super) fn runs(
+        &self,
+        world: &World,
+        organization: OrganizationId,
+        voice: Option<Voice>,
+    ) -> bool {
         world
             .foundings()
             .iter()
             .any(|receipt| receipt.organization == organization)
-            && leader(world, organization)
-                .and_then(|head| world.people().get(&head))
-                .is_some_and(|head| self.who.holds(self.who.value(head)))
+            && voice.is_some_and(|voice| voice.fits(world, self.who))
     }
 }
 
@@ -140,19 +143,22 @@ fn dominant(
 pub(super) fn turn(
     c: &mut Canonical,
     tick: Tick,
-    rule: Gain,
+    (table, rule): (&Allegiance, Gain),
     acts: &mut Vec<Value>,
 ) -> Result<(), RuntimeError> {
-    let run: Vec<(OrganizationId, PersonId)> = c
+    let run: Vec<(OrganizationId, PersonId, Option<PersonId>)> = c
         .world
         .institutions()
         .organizations
         .values()
-        .filter(|row| !row.dissolved && rule.runs(&c.world, row.id))
-        .filter_map(|row| Some((row.id, leader(&c.world, row.id)?)))
+        .filter(|row| !row.dissolved && table.for_gain(&c.world, row.id))
+        .filter_map(|row| {
+            let adviser = table.voice(&c.world, row.id)?.adviser;
+            Some((row.id, leader(&c.world, row.id)?, adviser))
+        })
         .collect();
-    for (organization, head) in run {
-        let came = collect(c, tick, rule, (organization, head), acts)?;
+    for (organization, head, adviser) in run {
+        let came = collect(c, tick, rule, (organization, head, adviser), acts)?;
         let change = if came >= rule.enough {
             Some(("earned", i16::from(rule.earned)))
         } else if came == Quantity::ZERO {
@@ -162,6 +168,9 @@ pub(super) fn turn(
         };
         if let Some((cause, change)) = change {
             credit::answer(c, tick, (organization, head), (cause, change, None), acts)?;
+            let well = came > Quantity::ZERO;
+            let who = (organization, head, adviser);
+            ear::answer(c, tick, table.ear, who, (cause, well), acts)?;
         }
         if rule.dominant > 0 && dominant(&c.world, organization, rule.resource)? {
             let change = i16::from(rule.dominant);
@@ -182,7 +191,7 @@ fn collect(
     c: &mut Canonical,
     tick: Tick,
     rule: Gain,
-    (organization, head): (OrganizationId, PersonId),
+    (organization, head, adviser): (OrganizationId, PersonId, Option<PersonId>),
     acts: &mut Vec<Value>,
 ) -> Result<Quantity, RuntimeError> {
     let free = |c: &Canonical, person: PersonId| {
@@ -238,11 +247,13 @@ fn collect(
     if payers.is_empty() {
         return Ok(came);
     }
-    acts.push(json!({
+    let mut row = json!({
         "act": "protection_taken", "tick": tick, "organization": organization, "by": by,
         "leader": head, "resource": rule.resource, "amount": came.scaled(),
         "account": purse, "people": payers,
-    }));
+    });
+    swayed(&mut row, adviser);
+    acts.push(row);
     let sharers: Vec<(PersonId, AccountId)> = members(&c.world, organization, head)
         .into_iter()
         .chain([head])

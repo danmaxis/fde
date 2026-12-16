@@ -7,13 +7,19 @@ use fde_core::institutions::GovernancePolicy;
 use fde_core::world::{DepartureInput, JoinInput, LifecycleRequest};
 
 mod credit;
+mod ear;
 mod extract;
 mod gain;
 pub(super) mod seats;
 pub use credit::Credit;
+pub use ear::Ear;
+use ear::{Voice, swayed};
 pub use extract::Extract;
 pub use gain::Gain;
-pub use seats::Seats;
+pub use seats::{Clique, Seats};
+
+/// What follows in that entry where somebody swayed the leader to it.
+const SWAYED: &str = ":swayed:";
 
 /// How the joining of somebody their leader sent is entered.
 const PLANTED: &str = "regime:allegiance:planted:";
@@ -107,6 +113,12 @@ pub struct Allegiance {
     /// A founded organization whose leader is for gain, not for fighting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gain: Option<Gain>,
+    /// A leader listens to the lieutenant he trusts most.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ear: Option<Ear>,
+    /// Members who trust a lieutenant more than the leader back them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clique: Option<Clique>,
 }
 
 /// What an organization controlled from inside does for the one that
@@ -826,6 +838,9 @@ pub struct Mark {
     /// demanded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claim: Option<ObligationId>,
+    /// Who had the leader's ear when he had them marked for death.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swayed_by: Option<PersonId>,
 }
 
 /// Per person.
@@ -865,6 +880,10 @@ impl Allegiance {
             && self.credit.is_none_or(|rule| rule.is_valid())
             && self.extract.is_none_or(|rule| rule.is_valid())
             && self.gain.is_none_or(|rule| rule.is_valid(world))
+            && self.ear.is_none_or(|rule| rule.is_valid())
+            && self
+                .clique
+                .is_none_or(|rule| rule.is_valid() && self.seats.is_some())
             && self.terms.len() <= 32
             && self.terms.windows(2).all(|pair| pair[0].0 < pair[1].0)
             && self
@@ -991,21 +1010,34 @@ impl Allegiance {
     }
 
     fn for_gain(&self, world: &World, organization: OrganizationId) -> bool {
-        self.gain.is_some_and(|rule| rule.runs(world, organization))
+        self.gain
+            .is_some_and(|rule| rule.runs(world, organization, self.voice(world, organization)))
+    }
+
+    /// Who settles what `organization` does.
+    fn voice(&self, world: &World, organization: OrganizationId) -> Option<Voice> {
+        ear::voice(world, self.ear, organization)
+    }
+
+    /// Whoever swayed its leader where its terms go by character.
+    fn swayed_terms(&self, world: &World, organization: OrganizationId) -> Option<PersonId> {
+        if self.terms.iter().any(|(id, _)| *id == organization) {
+            return None;
+        }
+        self.voice(world, organization)?.adviser
     }
 
     fn declared_terms(&self, world: &World, organization: OrganizationId) -> Operative {
         if let Some((_, terms)) = self.terms.iter().find(|(id, _)| *id == organization) {
             return *terms;
         }
-        let head = leader(world, organization).and_then(|leader| world.people().get(&leader));
         self.allowed(world, organization)
-            .zip(head)
-            .and_then(|(allowed, head)| {
+            .zip(self.voice(world, organization))
+            .and_then(|(allowed, voice)| {
                 allowed
                     .answers
                     .iter()
-                    .find(|answer| answer.who.holds(answer.who.value(head)))
+                    .find(|answer| voice.fits(world, answer.who))
             })
             .map_or(Operative::TakeIn, |answer| answer.does)
     }
@@ -1031,9 +1063,8 @@ impl Allegiance {
     fn punish_of(&self, world: &World, organization: OrganizationId) -> Option<Punish> {
         let by_kind = self.allowed(world, organization).and_then(|allowed| {
             let willing = allowed.punishes.is_none_or(|who| {
-                leader(world, organization)
-                    .and_then(|leader| world.people().get(&leader))
-                    .is_some_and(|leader| who.holds(who.value(leader)))
+                self.voice(world, organization)
+                    .is_some_and(|voice| voice.fits(world, who))
             });
             allowed.punish.map(|punish| willing.then_some(punish))
         });
@@ -1384,7 +1415,7 @@ fn demand(
 fn punish(
     c: &mut Canonical,
     tick: Tick,
-    rule: Punish,
+    (rule, voice): (Punish, Option<Voice>),
     (subject, by): (PersonId, OrganizationId),
     acts: &mut Vec<Value>,
 ) -> Result<Option<PersonId>, RuntimeError> {
@@ -1424,11 +1455,9 @@ fn punish(
             acts.push(row);
         }
     }
-    let marks = rule.marked.is_some_and(|marked| {
-        leader(&c.world, by)
-            .and_then(|leader| c.world.people().get(&leader))
-            .is_some_and(|leader| marked.who.holds(marked.who.value(leader)))
-    });
+    let marks = rule
+        .marked
+        .is_some_and(|marked| voice.is_some_and(|voice| voice.fits(&c.world, marked.who)));
     if marks && living(&c.world, subject) {
         c.death_marks.insert(
             subject,
@@ -1438,9 +1467,12 @@ fn punish(
                 due: None,
                 death: true,
                 claim: None,
+                swayed_by: voice.and_then(|voice| voice.adviser),
             },
         );
-        acts.push(entry("marked", subject));
+        let mut row = entry("marked", subject);
+        swayed(&mut row, voice.and_then(|voice| voice.adviser));
+        acts.push(row);
     } else {
         c.death_marks.remove(&subject);
     }
@@ -2975,7 +3007,7 @@ fn no_word(
 fn plants_turn(
     c: &mut Canonical,
     tick: Tick,
-    (rule, gain): (Plant, Option<Gain>),
+    (table, rule): (&Allegiance, Plant),
     acts: &mut Vec<Value>,
 ) -> Result<(), RuntimeError> {
     let live: Vec<OrganizationId> = c
@@ -2991,13 +3023,11 @@ fn plants_turn(
         let Some(head) = leader(&c.world, *sender) else {
             continue;
         };
-        let led = c
-            .world
-            .people()
-            .get(&head)
-            .is_some_and(|leader| rule.who.holds(rule.who.value(leader)));
+        let voice = table.voice(&c.world, *sender);
+        let led = voice.is_some_and(|voice| voice.fits(&c.world, rule.who));
+        let adviser = voice.and_then(|voice| voice.adviser);
         // Run for gain, it sends nobody.
-        if !led || gain.is_some_and(|gain| gain.runs(&c.world, *sender)) {
+        if !led || table.for_gain(&c.world, *sender) {
             continue;
         }
         for target in &live {
@@ -3043,7 +3073,15 @@ fn plants_turn(
                 continue;
             }
             let joined = soft(c.world.record_joining(JoinInput {
-                input_id: format!("{PLANTED}{}:{}:{}", agent.0, target.0, tick.get()),
+                // Who swayed the leader to it is kept with the joining, for
+                // when it is known how it turned out.
+                input_id: format!(
+                    "{PLANTED}{}:{}:{}{}",
+                    agent.0,
+                    target.0,
+                    tick.get(),
+                    adviser.map_or_else(String::new, |by| format!("{SWAYED}{}", by.0))
+                ),
                 subject: agent,
                 organization: *target,
                 observed_at: tick,
@@ -3063,10 +3101,12 @@ fn plants_turn(
                 loyalty,
             }))?;
             if kept.is_some() {
-                acts.push(json!({
+                let mut row = json!({
                     "act": "planted", "tick": tick, "person": agent,
                     "organization": target, "main": sender, "by": head,
-                }));
+                });
+                swayed(&mut row, adviser);
+                acts.push(row);
             }
             // One a period for each sender.
             break;
@@ -3146,7 +3186,8 @@ fn marks_turn(
                 acts.push(entry("price_unpaid"));
                 // The debt stays on the ledger; the mark is no longer
                 // waiting for it.
-                punish(c, tick, punishment, (subject, mark.by), acts)?;
+                let voice = rule.voice(&c.world, mark.by);
+                punish(c, tick, (punishment, voice), (subject, mark.by), acts)?;
             }
             continue;
         }
@@ -3161,6 +3202,7 @@ fn marks_turn(
             row["by"] = json!(killer);
             // Since when they were marked: whoever led then ordered it.
             row["since"] = json!(mark.since);
+            swayed(&mut row, mark.swayed_by);
             acts.push(row);
         }
     }
@@ -3175,7 +3217,7 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
         cool(c, tick, cooling, &mut acts);
     }
     if let Some(plant) = rule.plant {
-        plants_turn(c, tick, (plant, rule.gain), &mut acts)?;
+        plants_turn(c, tick, (rule, plant), &mut acts)?;
     }
     if let Some(moves) = rule.moves {
         moves_turn(c, tick, moves, &mut acts)?;
@@ -3189,7 +3231,7 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
     // After the takeover, so that a seat left empty is first another's to
     // take.
     if let Some(seats) = rule.seats {
-        seats::turn(c, tick, seats, &mut acts)?;
+        seats::turn(c, tick, (seats, rule.clique), &mut acts)?;
     }
     if let Some(controlled) = &rule.controlled {
         controlled_turn(c, tick, controlled, &mut acts)?;
@@ -3368,11 +3410,14 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
                                     due: Some(due),
                                     death: false,
                                     claim,
+                                    swayed_by: None,
                                 },
                             );
                         }
                         None => {
-                            beater = punish(c, tick, punishment, (subject, main), &mut acts)?;
+                            let voice = rule.voice(&c.world, main);
+                            beater =
+                                punish(c, tick, (punishment, voice), (subject, main), &mut acts)?;
                         }
                     }
                 }
@@ -3417,6 +3462,7 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
             if exposed {
                 let own = members(&c.world, other, subject).into_iter().next();
                 let mut feuding = false;
+                let adviser = rule.swayed_terms(&c.world, other);
                 match rule.terms_of(&c.world, other) {
                     Operative::TakeIn => {}
                     Operative::Drop => {
@@ -3425,6 +3471,7 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
                             && soft(c.world.end_affiliation(subject, other))?.is_some()
                         {
                             let mut row = entry("dropped");
+                            swayed(&mut row, adviser);
                             row["by"] = json!(by);
                             acts.push(row);
                         }
@@ -3443,6 +3490,7 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
                             )?
                         {
                             let mut row = entry("retaliated");
+                            swayed(&mut row, adviser);
                             row["by"] = json!(by);
                             row["victim"] = json!(victim);
                             acts.push(row);
@@ -3455,6 +3503,7 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
                             && strike(c, tick, "silenced", (by, subject), AssaultHarm::Kill)?
                         {
                             let mut row = entry("silenced_by_own");
+                            swayed(&mut row, adviser);
                             row["by"] = json!(by);
                             acts.push(row);
                             feuding = true;
@@ -3533,11 +3582,11 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
         }
     }
     if let Some(gain) = rule.gain {
-        gain::turn(c, tick, gain, &mut acts)?;
+        gain::turn(c, tick, (rule, gain), &mut acts)?;
     }
     // Last, when all that came of it this turn is known.
     if let Some(credit) = rule.credit {
-        credit::turn(c, tick, credit, &mut acts)?;
+        credit::turn(c, tick, (credit, rule.ear), &mut acts)?;
     }
     if acts.is_empty() {
         return Ok(());

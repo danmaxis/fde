@@ -1098,6 +1098,18 @@ main organization at the start of the row's turn, or null).
 > more causes: `earned`, `nothing`, `dominant`, with `over` null. The
 > organization's account is opened the first time, with ownership cause
 > `founded_account`.
+>
+> The leader's ear and a clique (2026-12-16, A14 steps 3c and 3d). The
+> allegiance table may carry `ear`: `{trust, right?, wrong?}`, each 0 to
+> 100, and, only with `seats`, `clique`: `{margin, at_least, support}`
+> (`margin` 0 to 100, `at_least` 1 or more, `support` 1 to 100). `planted`,
+> `marked`, `mark_killed`, `retaliated`, `silenced_by_own`, `dropped` and
+> `protection_taken` carry `swayed_by`, the lieutenant whose character
+> settled it; absent where the leader's own did. A death mark in the regime
+> state may carry it too. New act `adviser_answers` (`person` the adviser,
+> `leader`, `organization`, `cause`, `change` signed, what the leader's
+> trust in them moved by). `leader_deposed` carries `backed_by`, the
+> members behind the lieutenant, where a clique decided it.
 
 #### Not covered here
 

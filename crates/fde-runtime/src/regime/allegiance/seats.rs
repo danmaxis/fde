@@ -35,6 +35,56 @@ pub struct Seats {
     pub support: u8,
 }
 
+/// Members with no seat who trust a lieutenant `margin` or more above the
+/// leader are that lieutenant's. A lieutenant the leader does not keep, with
+/// too few others to put him out, does it with his own, where they are
+/// `at_least` or more and `support` percent of all who have no seat.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Clique {
+    pub margin: u8,
+    pub at_least: u32,
+    pub support: u8,
+}
+
+impl Clique {
+    pub(super) fn is_valid(&self) -> bool {
+        self.margin <= 100 && self.at_least >= 1 && (1..=100).contains(&self.support)
+    }
+
+    /// Which of `against` has enough of his own, the one with most first,
+    /// and who they are.
+    fn behind(
+        &self,
+        world: &World,
+        (organization, leader): (OrganizationId, PersonId),
+        against: &[PersonId],
+    ) -> Option<(PersonId, Vec<PersonId>)> {
+        let seated = seats(world, organization);
+        let mut rest = by_standing(world, organization);
+        rest.retain(|person| seated.iter().all(|(_, _, holder)| *holder != Some(*person)));
+        rest.sort();
+        let mut best: Option<(PersonId, Vec<PersonId>)> = None;
+        for lieutenant in against {
+            let own: Vec<PersonId> = rest
+                .iter()
+                .copied()
+                .filter(|person| {
+                    world.regard(*person, *lieutenant).trust
+                        >= world.regard(*person, leader).trust + i16::from(self.margin)
+                })
+                .collect();
+            if own.len() >= self.at_least as usize
+                && own.len() * 100 >= usize::from(self.support) * rest.len()
+                && best.as_ref().is_none_or(|(_, most)| own.len() > most.len())
+            {
+                best = Some((*lieutenant, own));
+            }
+        }
+        best
+    }
+}
+
 impl Seats {
     pub(super) fn is_valid(&self) -> bool {
         self.every >= 1
@@ -147,7 +197,7 @@ fn vacate(
 pub(super) fn turn(
     c: &mut Canonical,
     tick: Tick,
-    rule: Seats,
+    (rule, clique): (Seats, Option<Clique>),
     acts: &mut Vec<Value>,
 ) -> Result<(), RuntimeError> {
     let founded: BTreeSet<OrganizationId> = c
@@ -161,7 +211,7 @@ pub(super) fn turn(
             continue;
         }
         trusts(c, tick, rule, organization);
-        contest(c, tick, rule, organization, acts)?;
+        contest(c, tick, (rule, clique), organization, acts)?;
         fill(c, tick, organization, acts)?;
         open(c, tick, rule, organization, acts)?;
     }
@@ -169,11 +219,11 @@ pub(super) fn turn(
 }
 
 /// The lieutenants the leader does not keep put him out, where they are
-/// enough.
+/// enough, or one of them does with his own.
 fn contest(
     c: &mut Canonical,
     tick: Tick,
-    rule: Seats,
+    (rule, clique): (Seats, Option<Clique>),
     organization: OrganizationId,
     acts: &mut Vec<Value>,
 ) -> Result<(), RuntimeError> {
@@ -214,18 +264,28 @@ fn contest(
     let Some(next) = against.first().copied() else {
         return Ok(());
     };
-    if weight < usize::from(rule.support) * lieutenants.len()
-        || !vacate(c, tick, (organization, office), leader, Some(next))?
+    let (next, mut people, backed_by) = if weight >= usize::from(rule.support) * lieutenants.len() {
+        (next, against, None)
+    } else if let Some((own, backers)) =
+        clique.and_then(|rule| rule.behind(&c.world, (organization, leader), &against))
     {
+        (own, vec![own], Some(backers))
+    } else {
+        return Ok(());
+    };
+    if !vacate(c, tick, (organization, office), leader, Some(next))? {
         return Ok(());
     }
-    let mut people = against;
     people.sort();
-    acts.push(json!({
+    let mut row = json!({
         "act": "leader_deposed", "tick": tick, "person": leader, "by": next,
         "organization": organization, "people": people, "of": lieutenants.len(),
         "held": held, "weight": weight, "support": rule.support,
-    }));
+    });
+    if let Some(backers) = backed_by {
+        row["backed_by"] = json!(backers);
+    }
+    acts.push(row);
     Ok(())
 }
 

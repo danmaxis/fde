@@ -39,16 +39,19 @@ struct Outcome {
     ordered: Tick,
     cause: &'static str,
     change: i16,
+    /// Who had the ear of whoever ordered it.
+    adviser: Option<PersonId>,
 }
 
-/// Who sent `person` into `organization`, and when, where somebody did.
+/// Who sent `person` into `organization`, when, and who swayed them to it,
+/// where somebody did.
 /// They stayed the sender's from the tick they joined.
 pub(super) fn sent_by(
     world: &World,
     person: PersonId,
     organization: OrganizationId,
-) -> Option<(OrganizationId, Tick)> {
-    let joined = world
+) -> Option<(OrganizationId, Tick, Option<PersonId>)> {
+    let input = &world
         .join_receipts()
         .iter()
         .rev()
@@ -56,8 +59,13 @@ pub(super) fn sent_by(
             receipt.input.subject == person && receipt.input.organization == organization
         })
         .filter(|receipt| receipt.input.input_id.starts_with(PLANTED))?
-        .input
-        .observed_at;
+        .input;
+    let joined = input.observed_at;
+    let adviser = input
+        .input_id
+        .split_once(SWAYED)
+        .and_then(|(_, id)| id.parse().ok())
+        .map(PersonId);
     world
         .people()
         .get(&person)?
@@ -65,7 +73,7 @@ pub(super) fn sent_by(
         .affiliations
         .iter()
         .find(|row| row.since == joined && row.organization != organization)
-        .map(|row| (row.organization, joined))
+        .map(|row| (row.organization, joined, adviser))
 }
 
 /// Since when `person` leads `organization`: in the first office they hold,
@@ -97,7 +105,8 @@ fn outcomes(world: &World, tick: Tick, rule: Credit, acts: &[Value]) -> Vec<Outc
         else {
             continue;
         };
-        let mut put = |organization, ordered, cause, by: u8, sign: i16| {
+        let now = id("swayed_by").map(PersonId);
+        let mut put = |organization, (ordered, adviser), cause, by: u8, sign: i16| {
             if by > 0 {
                 found.push(Outcome {
                     organization,
@@ -105,37 +114,38 @@ fn outcomes(world: &World, tick: Tick, rule: Credit, acts: &[Value]) -> Vec<Outc
                     ordered,
                     cause,
                     change: sign * i16::from(by),
+                    adviser,
                 });
             }
         };
         match row["act"].as_str().unwrap_or_default() {
             // Told of in `main`, where they were sent.
             "reported" => {
-                if let Some((sender, ordered)) = id("main")
+                if let Some((sender, ordered, adviser)) = id("main")
                     .and_then(|main| sent_by(world, over, OrganizationId(main)))
-                    .filter(|(sender, _)| *sender == organization)
+                    .filter(|(sender, ..)| *sender == organization)
                 {
-                    put(sender, ordered, "exposed", rule.exposed, -1);
+                    put(sender, (ordered, adviser), "exposed", rule.exposed, -1);
                 }
             }
             // He ordered them out this turn, whoever sent them.
-            "extracted" => put(organization, tick, "succeeded", rule.succeeded, 1),
-            "extraction_failed" => put(organization, tick, "exposed", rule.exposed, -1),
+            "extracted" => put(organization, (tick, None), "succeeded", rule.succeeded, 1),
+            "extraction_failed" => put(organization, (tick, None), "exposed", rule.exposed, -1),
             // A beating of their kin is not one of somebody sent.
             "beaten" if row["for"].is_null() => {
-                if let Some((sender, ordered)) = sent_by(world, over, organization) {
-                    put(sender, ordered, "hurt", rule.hurt, -1);
+                if let Some((sender, ordered, adviser)) = sent_by(world, over, organization) {
+                    put(sender, (ordered, adviser), "hurt", rule.hurt, -1);
                 }
             }
             "mark_killed" => {
-                if let Some((sender, ordered)) = sent_by(world, over, organization) {
-                    put(sender, ordered, "killed", rule.killed, -1);
+                if let Some((sender, ordered, adviser)) = sent_by(world, over, organization) {
+                    put(sender, (ordered, adviser), "killed", rule.killed, -1);
                 }
                 let ordered = id("since").map_or(tick, Tick::new);
-                put(organization, ordered, "succeeded", rule.succeeded, 1);
+                put(organization, (ordered, now), "succeeded", rule.succeeded, 1);
             }
-            "silenced_by_own" => put(organization, tick, "killed", rule.killed, -1),
-            "retaliated" => put(organization, tick, "succeeded", rule.succeeded, 1),
+            "silenced_by_own" => put(organization, (tick, now), "killed", rule.killed, -1),
+            "retaliated" => put(organization, (tick, now), "succeeded", rule.succeeded, 1),
             _ => {}
         }
     }
@@ -146,7 +156,7 @@ fn outcomes(world: &World, tick: Tick, rule: Credit, acts: &[Value]) -> Vec<Outc
 pub(super) fn turn(
     c: &mut Canonical,
     tick: Tick,
-    rule: Credit,
+    (rule, ear): (Credit, Option<Ear>),
     acts: &mut Vec<Value>,
 ) -> Result<(), RuntimeError> {
     for outcome in outcomes(&c.world, tick, rule, acts) {
@@ -163,6 +173,8 @@ pub(super) fn turn(
             (outcome.cause, outcome.change, Some(outcome.over)),
             acts,
         )?;
+        let who = (organization, head, outcome.adviser);
+        ear::answer(c, tick, ear, who, (outcome.cause, outcome.change > 0), acts)?;
     }
     Ok(())
 }

@@ -3356,6 +3356,8 @@ fn daily_life_lending(
             credit: None,
             extract: None,
             gain: None,
+            ear: None,
+            clique: None,
             controlled: Some(crate::Controlled {
                 leak: Some(crate::Leak {
                     resource: ResourceId(1),

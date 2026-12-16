@@ -5769,3 +5769,33 @@ hold" (trust in the leader and loyalty to the organization); the scope is
   negative quantity, which the type refuses), viewer wording (seen failing).
 - **Process:** the rule was wired in and the tests corrected by scripts, not
   the patch tool.
+
+### A14, steps 3c and 3d: the leader's ear, and a clique (2026-12-16)
+
+- **Asked** (user): "swaying the leader's decisions", and "a faction inside
+  the same gang with no outside organization behind it".
+- **The ear** (`Allegiance.ear`, `regime/allegiance/ear.rs`): what a
+  leader's character settles (sending somebody, the terms for one found
+  out, punishing and marking, being run for gain) is settled by that of the
+  seated person he trusts most, at `trust` or more; the acts name them as
+  `swayed_by`. As it turns out he trusts them `right` more or `wrong` less.
+  Who advised is kept with the joining of somebody sent and with a death
+  mark, so that whoever advised then answers later.
+- **A clique** (`Allegiance.clique`, in `seats.rs`): members with no seat
+  who trust a lieutenant `margin` or more above the leader are his. Where
+  the leader does not keep that lieutenant and too few lieutenants are
+  against him, the lieutenant puts him out with his own, at `at_least`
+  people and `support` percent of those with no seat. It is read from trust
+  each period; nothing is founded.
+- **Mine, open to correction:** a lieutenant the leader still keeps does not
+  try, however many are his; too few do not try, so nothing is recorded of
+  them; being the strongest is the leader's credit alone, not the adviser's;
+  an extraction is nobody's advice, since no character settles it; the ear
+  works in any organization whose offices are held, not only founded ones.
+- **Left open:** no world declares either yet; that is 3f.
+- **Tests:** runtime `a_leader_listens_to_the_lieutenant_he_trusts_most` and
+  `a_clique_of_members_backs_its_lieutenant` (both seen failing: no such
+  rules), viewer wording (seen failing). Not tested: an adviser behind a
+  death mark, a retaliation or a silencing.
+- **Process:** wired in by script, not the patch tool; the first run of the
+  script stopped halfway and the rest was applied all or nothing.
