@@ -34,7 +34,7 @@ export interface AllegianceActView {
   /** Why a loyalty moved, and the causes of those who left together, each once. */
   readonly cause: string | null
   readonly causes: readonly string[]
-  /** By how much a loyalty moved, signed, and what it is after. */
+  /** By how much a loyalty, or the trust in a leader, moved, signed, and what a loyalty is after. */
   readonly change: number | null
   readonly loyalty: number | null
   readonly over: number | null
@@ -71,6 +71,9 @@ function list(value: unknown): unknown[] { return Array.isArray(value) ? value :
 function count(value: unknown): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
 }
+function signed(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) ? value : null
+}
 
 export function readAllegianceActs(events: readonly unknown[] | null | undefined): AllegianceActs {
   const acts: AllegianceActView[] = []
@@ -94,7 +97,7 @@ export function readAllegianceActs(events: readonly unknown[] | null | undefined
         leader: count(row.leader), figure: count(row.figure),
         cause: typeof row.cause === 'string' ? row.cause : null,
         causes: causesOf(row.causes),
-        change: row.act === 'loyalty_moved' && typeof row.by === 'number' && Number.isSafeInteger(row.by) ? row.by : null,
+        change: signed(row.act === 'loyalty_moved' ? row.by : row.change),
         loyalty: count(row.loyalty), over: count(row.over),
         deposed: list(row.deposed).map(count).filter((id): id is number => id !== null),
         seated: list(row.seated).map(count).filter((id): id is number => id !== null),
@@ -189,6 +192,16 @@ export function describeAllegianceAct(
     case 'seat_opened': return `${of} opened a seat${row.name === null ? '' : `: ${row.name}`}${row.office === null ? '' : ` (office ${row.office})`}`
     case 'seated': return `${who} was seated in ${of}${row.office === null ? '' : ` (office ${row.office})`}${row.by === null ? '' : ` by ${someone(row.by)}`}`
     case 'leader_deposed': return `${together(row.people)}, ${row.people.length} of the ${row.of ?? 'several'} lieutenants of ${of}, put ${who} out as leader${row.held === true ? ', who was in custody' : ''}; ${someone(row.by)} leads now`
+    case 'leader_answers': {
+      const moved = row.change === null ? 'differently' : `${Math.abs(row.change)} ${row.change < 0 ? 'less' : 'more'}`
+      const over = someone(row.over)
+      const cause = row.cause === 'exposed' ? `${over}, whom they sent, was found out`
+        : row.cause === 'hurt' ? `${over}, whom they sent, was beaten for it`
+        : row.cause === 'killed' ? `${over}, one of its own, was killed`
+        : row.cause === 'succeeded' ? `what they ordered over ${over.replace('Somebody', 'somebody')} was done`
+        : row.cause
+      return `${of} trusts ${who}, who leads it, ${moved}${cause === null ? '' : `: ${cause}`}`
+    }
     case 'coup_attempted': return `${together(row.people)}, ${row.people.length} of the ${row.of ?? 'members'} of ${of}, tried to take it for ${name(row.for)}`
       + `${row.leader === null ? '' : `, led by ${someone(row.leader)}`}`
     case 'coup_succeeded': return `The coup in ${of} won for ${name(row.for)}`

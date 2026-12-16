@@ -5682,4 +5682,29 @@ hold" (trust in the leader and loyalty to the organization); the scope is
   rule) and `what_is_founded_has_a_leader_from_the_start` (seen failing:
   the departure above); viewer wording (seen failing).
 - **Process:** `seats.rs` was once edited by a script, not the patch tool;
-  new tests were appended with the shell.
+  new tests were appended with the shell. Committed (`54204dc`) at the
+  user's word with its full verification still on its last tests; the
+  verification of step 3b covers the same tree and more.
+
+### A14, step 3b: the leader answers for what he orders (2026-12-16)
+
+- **Rule** (`Allegiance.credit`, `regime/allegiance/credit.rs`): at the end
+  of a turn the acts of that turn are read for what came of a leader's
+  orders, and the trust of every living member in him moves by the declared
+  amount. Less: somebody he sent is found out (`exposed`), is beaten by
+  those they were sent into (`hurt`), is killed for it, or he has one of
+  their own killed (`killed`). More: somebody struck back at, or somebody
+  marked killed (`succeeded`).
+- **Who answers:** whoever leads now, if they led already when it was
+  ordered: the sending, the marking, or this turn. A successor does not.
+- **How it costs the seat:** through `seats`, whose `trust` level reads the
+  same trust. Nothing new puts anybody out.
+- **Mine, open to correction:** all members react, not only lieutenants,
+  because step 3d compares what members think. Orders are read from the
+  acts, so an order that came to nothing costs nothing.
+- **Left open:** no world declares `credit` yet.
+- **Tests:** runtime `a_leader_answers_for_what_he_orders` (seen failing: no
+  such rule), viewer wording (seen failing). In review, before any commit:
+  leading was dated from the oldest office held, not from the one they lead
+  by; corrected, with no test of its own.
+- **Process:** the new test was appended with the shell.

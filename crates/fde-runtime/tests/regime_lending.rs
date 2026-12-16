@@ -8849,6 +8849,7 @@ fn a_hostage_gets_away_fights_back_resents_leaves_or_is_turned() {
     let pair = (court.min(ring), court.max(ring));
     let strict = Allegiance {
         seats: None,
+        credit: None,
         forbidden: vec![pair],
         suspicion: 60,
         scrutiny_at: 50,
@@ -15424,4 +15425,227 @@ fn what_is_founded_has_a_leader_from_the_start() {
     ));
     let loaded = Runtime::load_json(&whole.save_json().unwrap()).unwrap();
     assert_eq!(loaded.state_hash().unwrap(), whole.state_hash().unwrap());
+}
+
+/// A leader answers for what he orders: where somebody he sent is exposed,
+/// hurt or killed his people trust him less, and where what he ordered is
+/// done, more (user, 2026-12-16). Whoever leads after him does not answer
+/// for it, and enough of it costs him his seat.
+#[test]
+fn a_leader_answers_for_what_he_orders() {
+    use fde_core::world::{FoundInput, FoundOffice};
+    use fde_runtime::{Allegiance, Beating, Credit, Hurt, Operative, Plant, Punish, Seats};
+    use inside::EVERYBODY;
+    use serde_json::json;
+    let base = fixture_of(12);
+    let market = OrganizationId(2);
+    let free: Vec<u64> = base
+        .scenario
+        .world
+        .people()
+        .values()
+        .filter(|person| person.relations.membership.is_none())
+        .map(|person| person.id.0)
+        .collect();
+    let crew: Vec<PersonId> = free[..5].iter().copied().map(PersonId).collect();
+    let mut f = Fixture {
+        scenario: base.scenario.clone(),
+        market: base.market,
+        court: base.court,
+    };
+    f.scenario.laboratory = false;
+    f.scenario.laboratory_kind = fde_runtime::LaboratoryKind::Standard;
+    f.scenario.laboratory_space = None;
+    let world = &mut f.scenario.world;
+    // Five are a ring against the market, where Person 3 works.
+    let ring = world
+        .found_organization(FoundInput {
+            input_id: "found:ring".into(),
+            observed_at: world.tick(),
+            source: "host".into(),
+            proof: "rule".into(),
+            name: "Ring".into(),
+            founders: crew.clone(),
+            rivals: vec![(market, 60)],
+            offices: vec![FoundOffice {
+                name: "leader".into(),
+                holder: crew[0],
+                held_in_custody: true,
+            }],
+        })
+        .unwrap()
+        .organization;
+    for person in &crew[1..] {
+        world.shift_regard(*person, crew[0], 50, 0).unwrap();
+    }
+    let hurt = Hurt {
+        severity: 20,
+        heal_ticks: 4,
+    };
+    let credit = Credit {
+        exposed: 10,
+        hurt: 5,
+        killed: 25,
+        succeeded: 8,
+    };
+    // He sends one of them in; they are found out, beaten and put out.
+    let table = Allegiance {
+        scrutiny_at: 100,
+        find_chance: 100,
+        report_ticks: 8,
+        expels: true,
+        plant: Some(Plant {
+            who: EVERYBODY,
+            loyal_at_least: 50,
+            cover: 60,
+        }),
+        punish: Some(Punish {
+            beating: Some(Beating { chance: 100, hurt }),
+            ..Punish::default()
+        }),
+        credit: Some(credit),
+        ..Allegiance::default()
+    };
+    let run = |table: &Allegiance, ticks: u32| {
+        let runtime = run_table(&f, vec![], vec![], (vec![], Some(table.clone())), ticks).unwrap();
+        let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+        assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+        runtime
+    };
+    let said = |runtime: &Runtime, act: &str| -> Vec<serde_json::Value> {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_allegiance")
+            .flat_map(|event| event.inputs["acts"].as_array().cloned().unwrap_or_default())
+            .filter(|entry| entry["act"] == act)
+            .collect()
+    };
+    let causes = |runtime: &Runtime| -> Vec<(String, i64)> {
+        said(runtime, "leader_answers")
+            .iter()
+            .map(|row| {
+                (
+                    row["cause"].as_str().unwrap().to_string(),
+                    row["change"].as_i64().unwrap(),
+                )
+            })
+            .collect()
+    };
+    let trust = |runtime: &Runtime, person: PersonId| runtime.world().regard(person, crew[0]).trust;
+    // Told of at tick 16: sent at 4, found out at 8.
+    let blamed = run(&table, 16);
+    let sent = said(&blamed, "planted");
+    assert_eq!(sent[0]["by"], json!(crew[0]));
+    let agent = &sent[0]["person"];
+    let rows = said(&blamed, "leader_answers");
+    assert_eq!(
+        causes(&blamed),
+        vec![("exposed".to_string(), -10), ("hurt".to_string(), -5)],
+        "{rows:?}"
+    );
+    for row in &rows {
+        assert_eq!(
+            (&row["person"], &row["organization"], &row["over"]),
+            (&json!(crew[0]), &json!(ring), agent)
+        );
+    }
+    for person in &crew[1..] {
+        assert_eq!(trust(&blamed, *person), 35);
+    }
+    // What he orders in answer is done: that is to his credit.
+    let answering = Allegiance {
+        terms: vec![(ring, Operative::Retaliate { hurt })],
+        ..table.clone()
+    };
+    let struck = run(&answering, 16);
+    assert!(causes(&struck).contains(&("succeeded".to_string(), 8)));
+    assert_eq!(trust(&struck, crew[2]), 43);
+    // Having one of his own killed is not.
+    let silencing = Allegiance {
+        terms: vec![(ring, Operative::Silence { chance: 100 })],
+        ..table.clone()
+    };
+    let dead = run(&silencing, 16);
+    assert!(causes(&dead).contains(&("killed".to_string(), -25)));
+
+    // It costs him his seat, and whoever leads then does not answer for
+    // what he ordered.
+    let seats = Seats {
+        every: 2,
+        begins: 50,
+        trust: 40,
+        loyalty: 0,
+        held_more: 0,
+        held_weight: 100,
+        support: 50,
+    };
+    let led = |seats: Seats, ticks: u32| {
+        run(
+            &Allegiance {
+                seats: Some(seats),
+                ..table.clone()
+            },
+            ticks,
+        )
+    };
+    let fallen = led(seats, 24);
+    let rows = said(&fallen, "leader_deposed");
+    assert_eq!(rows[0]["person"], json!(crew[0]), "{rows:?}");
+    // Put out before the agent is found out: nobody answers for it.
+    let early = led(
+        Seats {
+            begins: 0,
+            trust: 60,
+            ..seats
+        },
+        16,
+    );
+    assert!(
+        said(&early, "leader_deposed")[0]["tick"].as_u64().unwrap() < 16,
+        "he was to fall first"
+    );
+    assert!(!said(&early, "reported").is_empty());
+    assert!(causes(&early).is_empty(), "{:?}", causes(&early));
+
+    // Undeclared, nothing moves; out of bounds or empty, it is refused.
+    let silent = run(
+        &Allegiance {
+            credit: None,
+            ..table.clone()
+        },
+        16,
+    );
+    assert_eq!(trust(&silent, crew[1]), 50);
+    let nothing = Credit {
+        exposed: 0,
+        hurt: 0,
+        killed: 0,
+        succeeded: 0,
+    };
+    for wrong in [
+        nothing,
+        Credit {
+            exposed: 101,
+            ..credit
+        },
+        Credit {
+            hurt: 101,
+            ..credit
+        },
+        Credit {
+            killed: 101,
+            ..credit
+        },
+        Credit {
+            succeeded: 101,
+            ..credit
+        },
+    ] {
+        let table = Allegiance {
+            credit: Some(wrong),
+            ..table.clone()
+        };
+        assert!(run_table(&f, vec![], vec![], (vec![], Some(table)), 0).is_err());
+    }
 }

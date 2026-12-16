@@ -1067,6 +1067,15 @@ main organization at the start of the row's turn, or null).
 > seat); `leader_deposed` (`person` put out, `by` who leads now,
 > `organization`, `people` who did it, `of` all lieutenants, `held` whether
 > the one put out was in custody, `weight` and `support`).
+>
+> A leader answers for his orders (2026-12-16, A14 step 3b). The allegiance
+> table may carry `credit`: `{exposed?, hurt?, killed?, succeeded?}`, each 0
+> to 100 (absent: 0), one at least above 0. New act in `regime_allegiance`:
+> `leader_answers` (`person` the leader, `organization`, `cause` one of
+> those four, `change` signed, what the trust of each of `people` in the
+> leader moves by, `over` whom the order was about). Trust stays within its
+> bounds, so it may move by less than `change`. `mark_killed` carries
+> `since`, the tick they were marked.
 
 #### Not covered here
 

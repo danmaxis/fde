@@ -86,6 +86,25 @@ describe('breakaways and takeovers in words', () => {
     ])
   })
 
+  it('says what a leader answers for', () => {
+    const row = { act: 'leader_answers', tick: 16, person: 4, organization: 7, over: 6, people: [5, 6] }
+    expect(told([
+      { ...row, cause: 'exposed', change: -10 },
+      { ...row, cause: 'hurt', change: -5 },
+      { ...row, cause: 'killed', change: -25 },
+      { ...row, cause: 'succeeded', change: 8 },
+      { ...row, cause: 'luck', change: 3, over: null },
+      { act: 'leader_answers', tick: 16, person: 4, organization: 7, cause: 'exposed', over: 6 },
+    ])).toEqual([
+      'Organization 7 trusts Person 4, who leads it, 10 less: Person 6, whom they sent, was found out',
+      'Organization 7 trusts Person 4, who leads it, 5 less: Person 6, whom they sent, was beaten for it',
+      'Organization 7 trusts Person 4, who leads it, 25 less: Person 6, one of its own, was killed',
+      'Organization 7 trusts Person 4, who leads it, 8 more: what they ordered over Person 6 was done',
+      'Organization 7 trusts Person 4, who leads it, 3 more: luck',
+      'Organization 7 trusts Person 4, who leads it, differently: Person 6, whom they sent, was found out',
+    ])
+  })
+
   it('says what moved somebody\'s loyalty and by how much', () => {
     expect(told([
       { act: 'loyalty_moved', tick: 8, person: 7, organization: 1, cause: 'away', by: -5, loyalty: 95 },

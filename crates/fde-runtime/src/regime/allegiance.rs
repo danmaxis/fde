@@ -6,7 +6,9 @@ use super::*;
 use fde_core::institutions::GovernancePolicy;
 use fde_core::world::{DepartureInput, JoinInput, LifecycleRequest};
 
+mod credit;
 pub(super) mod seats;
+pub use credit::Credit;
 pub use seats::Seats;
 
 /// How the joining of somebody their leader sent is entered.
@@ -92,6 +94,9 @@ pub struct Allegiance {
     /// Who leads an organization that was founded, and what keeps them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seats: Option<Seats>,
+    /// What comes of a leader's orders moves his people's trust in him.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credit: Option<Credit>,
 }
 
 /// What an organization controlled from inside does for the one that
@@ -847,6 +852,7 @@ impl Allegiance {
             && self.defect_margin.is_none_or(|margin| margin <= 100)
             && self.distrust <= 100
             && self.seats.is_none_or(|rule| rule.is_valid())
+            && self.credit.is_none_or(|rule| rule.is_valid())
             && self.terms.len() <= 32
             && self.terms.windows(2).all(|pair| pair[0].0 < pair[1].0)
             && self
@@ -3119,6 +3125,8 @@ fn marks_turn(
             c.death_marks.remove(&subject);
             let mut row = entry("mark_killed");
             row["by"] = json!(killer);
+            // Since when they were marked: whoever led then ordered it.
+            row["since"] = json!(mark.since);
             acts.push(row);
         }
     }
@@ -3483,6 +3491,10 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
                 break;
             }
         }
+    }
+    // Last, when all that came of it this turn is known.
+    if let Some(credit) = rule.credit {
+        credit::turn(c, tick, credit, &mut acts)?;
     }
     if acts.is_empty() {
         return Ok(());

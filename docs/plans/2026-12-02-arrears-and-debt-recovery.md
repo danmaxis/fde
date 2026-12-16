@@ -1107,8 +1107,10 @@ How, mine and open to correction:
 
 - **3b, the leader answers for what he orders.** What a leader ordered is
   on the record with his name. Where it fails, or one of theirs is hurt or
-  dies of it, those who answer to him trust him less by declared amounts;
-  where it succeeds, more. It reaches the lieutenants' "both must hold"
+  dies of it, every living member trusts him less by declared amounts (all
+  of them, not only the lieutenants, because 3d compares what members
+  think); where it succeeds, more. Only a leader who led already when it
+  was ordered answers for it. It reaches the lieutenants' "both must hold"
   test of step 3, so a run of bad orders can cost him the seat.
 - **3c, the leader's ear.** Where the world declares it, a decision the
   leader's character settles today (answer an exposure, send a plant, mark
@@ -1165,7 +1167,7 @@ a skill the world names, not from a new attribute.
 Order of building: (0) commit the servitude declaration, the two fixes
 found with it and a committed sweep tool; (1) the audit of who does each act
 and a standing check; (2) loyalty belongs to a membership; (3) gangs get
-seats, then 3b, 3c and 3d above; (4) who is beside whom, order and ties,
+seats, then 3b, 3e, 3c, 3d, 3f and 3g above; (4) who is beside whom, order and ties,
 secret peers; (5) suspicion
 recovers, protected people, thresholds by scope; (6) the court's staff
 investigate; (7) visit and shipment as contact, favoured contracts and

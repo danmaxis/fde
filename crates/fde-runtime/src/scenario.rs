@@ -3353,6 +3353,7 @@ fn daily_life_lending(
             // record of having served another organization; and its
             // hostility moves 5 a period toward the controller's.
             seats: None,
+            credit: None,
             controlled: Some(crate::Controlled {
                 leak: Some(crate::Leak {
                     resource: ResourceId(1),

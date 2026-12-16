@@ -1408,6 +1408,8 @@ const DOERS: &[(&str, Doer)] = &[
     ("leader_deposed", Doer::Named("by", "person")),
     ("seated", Doer::NamedIfAny("by", "person")),
     ("seat_opened", Doer::Body),
+    // What came of an order: the row names who answers for it.
+    ("leader_answers", Doer::Body),
     ("coup_attempted", Doer::Of("leader")),
     // What follows from an attempt, and what a court or a refusal does.
     ("coup_succeeded", Doer::Body),
