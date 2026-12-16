@@ -212,6 +212,22 @@ describe('readRecovery', () => {
     expect(readRecovery({ tick: 1 }, []).refused).toEqual([])
   })
 
+  it('lists an order passed over where an executor had nobody to carry it out', () => {
+    const view = readRecovery({ tick: 30, obligation_journal: { obligations: [], offences: [] } }, [
+      { id: 4, tick: 20, kind: 'regime_recovery', inputs: { lender: 'bank', refused: [
+        { obligation: 3, debtor: 10, order: 'garnish', refused_by: [], nobody_at: [5], executor: 2, tick: 20 },
+        { obligation: 4, debtor: 11, order: 'exile', refused_by: [5], nobody_at: [2], executor: null, tick: 20 },
+        { obligation: 5, debtor: 12, order: 'garnish', refused_by: [], executor: null, tick: 20 },
+        { obligation: 6, debtor: 13, order: 'garnish', refused_by: [], nobody_at: ['x'], executor: null, tick: 20 },
+      ] } },
+    ])
+    expect(view.refused).toEqual([
+      { eventId: 4, tick: 20, obligation: 3, debtor: 10, order: 'garnish', refusedBy: [], nobodyAt: [5], executor: 2 },
+      { eventId: 4, tick: 20, obligation: 4, debtor: 11, order: 'exile', refusedBy: [5], nobodyAt: [2], executor: null },
+    ])
+    expect(view.skipped).toBe(2)
+  })
+
   it('shows each robbery with what was returned and what is outstanding', () => {
     expect(view.robberies).toEqual([
       { sequence: 1, tick: 19, robber: 8, victim: { kind: 'organization', id: 2 }, from: 2, to: 14, resource: 1,

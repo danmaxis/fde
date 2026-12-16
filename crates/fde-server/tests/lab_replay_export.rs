@@ -69,7 +69,7 @@ const LAB: Recording = Recording {
 /// three, for 240 ticks: the run that shows each rule of its jail.
 const SERVITUDE: Recording = Recording {
     kind: LaboratoryKind::DailyLifeLendingServitude,
-    seed: 22,
+    seed: 928,
     population: 16,
     household_size: 3,
     scenario: "laboratory-daily-life-lending-servitude",
@@ -655,6 +655,14 @@ const SERVITUDE_RULES: &[&[&str]] = &[
     &["loyalty_moved"],
 ];
 
+/// Owed: of the 32 seeds tried through the server once nothing is done by
+/// nobody (A14, step 1), none shows every line. Until the last step of A14
+/// chooses the seed again, the recorded run is held to exactly what it is
+/// known not to show (user, 2026-12-16: "proceed with partial seeds and
+/// leave the complete seed search to the final step"). Empty when the
+/// search is done.
+const SERVITUDE_OWED: &[&[&str]] = &[&["tunnelled", "tunnel_found"]];
+
 fn not_shown(seen: &std::collections::BTreeMap<String, usize>) -> Vec<&'static [&'static str]> {
     SERVITUDE_RULES
         .iter()
@@ -696,7 +704,11 @@ async fn shipped_servitude_replay_matches_the_server_export() {
     assert_eq!(document["frames"].as_array().map(Vec::len), Some(3));
     let seen = acts_of(&document);
     let missing = not_shown(&seen);
-    assert!(missing.is_empty(), "not shown: {missing:?}\nseen: {seen:?}");
+    assert_eq!(
+        missing,
+        SERVITUDE_OWED.to_vec(),
+        "not shown: {missing:?}\nseen: {seen:?}"
+    );
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../lab/replay/public")
         .join(SERVITUDE.file);

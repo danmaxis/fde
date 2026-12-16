@@ -1018,6 +1018,30 @@ main organization at the start of the row's turn, or null).
 > | `office_captured` | `person` of `organization` holds its `office` from this tick, and is secretly of `for` (an organization). Core keeps the appointment (`appointment_journal` in the saved world). | `office`, `for` |
 > | `loyalty_moved` with `cause` `promoted` or `passed_over` | as above | `over` (who was seated) |
 
+> **Addition of 2026-12-16 (A14, step 1): who did it.** Rows that had no
+> actor carry one now. In `regime_allegiance`: `expelled`, `dropped` and
+> `office_captured` have `by` (a person id: who put them out, who dropped
+> them, who filled the seat). In `prosecuted`: `detained`,
+> `contraband_found`, `weapon_found`, `tunnel_found` and `loot_found` have
+> `officer`; `recaptured` has it where an officer is fit to serve. Older
+> recordings lack these fields; a reader treats an absent one as not
+> recorded. `merger_denied` is no longer written for a merger nobody could
+> ask for or answer: only what core refuses is on record.
+>
+> **Addition of 2026-12-16 (A14, step 1, second part): orders.** An
+> executor carries out an order through one of its members who is alive,
+> free and unhurt. In `regime_recovery`, rows of `garnished`, `seized`,
+> `killed`, `exiled` and `recaptured` (the servitude one), and `dissolved`,
+> carry `officer` (a person id) where a lawful table did it; a private
+> table's rows do not, and the event carries `collector` (the person acting
+> for a private table, `null` for a lawful one). A row of `refused` may
+> carry `nobody_at`: the executors passed over because nobody of them could
+> act, in the order asked. `refused_by` may then be empty. With `executor`
+> `null` the order stands unexecuted, as for a refusal. A wage recovery
+> whose executor has nobody counts one `blocked` and does nothing. In
+> `prosecuted`, `solitary` and `recruiter_isolated` carry `officer`; in
+> `regime_allegiance`, `planted` carries `by` (the sender's leader).
+
 #### Not covered here
 
 The regime also emits `regime_deferral`, `regime_blocked`, `regime_rescue`,

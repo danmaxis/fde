@@ -1026,32 +1026,25 @@ pub(super) fn hostile(world: &World, a: OrganizationId, b: OrganizationId) -> bo
     toward(a, b) || toward(b, a)
 }
 
-/// Whether `organization` has a living member besides `subject` who is
-/// not openly of `other`: somebody to put a member of `other` out. Two who
-/// are both openly of it do not expel each other; one who is of it in
-/// secret keeps their cover and goes along.
-fn has_its_own(
+/// A living member of `organization` besides `subject` who is not openly
+/// of `other`: somebody to put a member of `other` out, whoever leads it
+/// where that is one of them. Two who are both openly of it do not expel
+/// each other; one who is of it in secret keeps their cover and goes along.
+fn its_own(
     world: &World,
     organization: OrganizationId,
     other: OrganizationId,
     subject: PersonId,
-) -> bool {
-    world
-        .institutions()
-        .organizations
-        .get(&organization)
-        .is_some_and(|row| {
-            row.members
-                .iter()
-                .filter(|member| member.left.is_none() && member.person != subject)
-                .map(|member| member.person)
-                .any(|person| {
-                    living(world, person)
-                        && world
-                            .affiliation(person, other)
-                            .is_none_or(|row| row.secret)
-                })
-        })
+) -> Option<PersonId> {
+    let fit = |person: &PersonId| {
+        *person != subject
+            && world
+                .affiliation(*person, other)
+                .is_none_or(|row| row.secret)
+    };
+    leader(world, organization)
+        .filter(fit)
+        .or_else(|| members(world, organization, subject).into_iter().find(fit))
 }
 
 /// The living members of `organization` who hold no office in it, but for
@@ -1246,19 +1239,24 @@ fn members(world: &World, organization: OrganizationId, subject: PersonId) -> Ve
 }
 
 /// Who leads `organization`: the first holder of an office in it, or else
-/// its first living member.
+/// the living member who has been of it longest, the lower id first.
 fn leader(world: &World, organization: OrganizationId) -> Option<PersonId> {
-    let held = world
-        .institutions()
-        .organizations
-        .get(&organization)?
+    let row = world.institutions().organizations.get(&organization)?;
+    let held = row
         .offices
         .iter()
         .flat_map(|office| office.titular.iter())
         .filter(|row| row.end.is_none())
         .map(|row| row.person)
         .find(|person| living(world, *person));
-    held.or_else(|| members(world, organization, PersonId(0)).into_iter().next())
+    held.or_else(|| {
+        row.members
+            .iter()
+            .filter(|member| member.left.is_none() && living(world, member.person))
+            .map(|member| (member.joined, member.person))
+            .min()
+            .map(|(_, person)| person)
+    })
 }
 
 fn strike(
@@ -1756,10 +1754,18 @@ fn merger_turn(
             .into_iter()
             .filter(|person| people.contains(person) && theirs(&c.world, *person))
             .collect();
-        let mut reason = String::from("nobody to ask for it");
-        let mut done = None;
-        if let Some(actor) =
+        // Nobody to ask for it, or nobody of the other to answer: nothing
+        // was refused, and it waits for somebody.
+        let Some(actor) =
             leader(&c.world, other).filter(|actor| free(&c.world, other).contains(actor))
+        else {
+            continue;
+        };
+        if askers.is_empty() {
+            continue;
+        }
+        let mut reason = String::new();
+        let mut done = None;
         {
             for asker in askers {
                 let mut trial = c.world.clone();
@@ -1788,8 +1794,6 @@ fn merger_turn(
                     Err(error) => reason = error.to_string(),
                 }
             }
-        } else {
-            reason = String::from("nobody of the other to answer for it");
         }
         let Some((mut trial, asker)) = done else {
             if let Some(held) = c.holds.get_mut(&main) {
@@ -2105,6 +2109,15 @@ fn capture_turn(
             .map(|row| row.person)
             .collect();
         let holders = exercising(&c.world, main);
+        // One who exercises an office of it and is free fills the seat.
+        let Some(by) = holders.iter().copied().find(|holder| {
+            c.world
+                .people()
+                .get(holder)
+                .is_some_and(|person| !matches!(person.legal_status, LegalStatus::Detained { .. }))
+        }) else {
+            continue;
+        };
         // The one inside who feels most for another organization, and for
         // which.
         let chosen = members(&c.world, main, PersonId(0))
@@ -2175,7 +2188,7 @@ fn capture_turn(
         captured.push(main);
         acts.push(json!({
             "act": "office_captured", "tick": tick, "person": subject,
-            "organization": main, "office": office, "for": other,
+            "organization": main, "office": office, "for": other, "by": by,
         }));
         let mut felt = vec![];
         if moves.promoted > 0 {
@@ -2920,8 +2933,14 @@ fn plants_turn(
         .map(|organization| organization.id)
         .collect();
     for sender in &live {
-        let led = leader(&c.world, *sender)
-            .and_then(|leader| c.world.people().get(&leader))
+        // Whoever leads sends somebody else: never themself.
+        let Some(head) = leader(&c.world, *sender) else {
+            continue;
+        };
+        let led = c
+            .world
+            .people()
+            .get(&head)
             .is_some_and(|leader| rule.who.holds(rule.who.value(leader)));
         if !led {
             continue;
@@ -2955,6 +2974,7 @@ fn plants_turn(
             };
             let Some((loyalty, agent)) = fellows(&c.world, *sender, PersonId(0))
                 .into_iter()
+                .filter(|person| *person != head)
                 .filter(free)
                 .map(|person| (c.world.loyalty(person, None), person))
                 .filter(|(loyalty, _)| *loyalty >= rule.loyal_at_least)
@@ -2991,7 +3011,7 @@ fn plants_turn(
             if kept.is_some() {
                 acts.push(json!({
                     "act": "planted", "tick": tick, "person": agent,
-                    "organization": target, "main": sender,
+                    "organization": target, "main": sender, "by": head,
                 }));
             }
             // One a period for each sender.
@@ -3239,7 +3259,7 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
                 && let Some(main) = main
                 && rule.forbids(&c.world, main, other)
                 // Somebody of it who is not of the other one puts them out.
-                && has_its_own(&c.world, main, other, subject)
+                && let Some(by) = its_own(&c.world, main, other, subject)
                 // Those who took it by a coup are not put out by it.
                 && !c
                     .coups
@@ -3248,7 +3268,9 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
                 && leave(c, tick, subject, main, "expelled")?
             {
                 out = true;
-                acts.push(entry("expelled"));
+                let mut put = entry("expelled");
+                put["by"] = json!(by);
+                acts.push(put);
                 // Those who worked beside them and did not know think
                 // less of the organization for it.
                 if let Some(by) = rule.moves.map(|rule| rule.purged).filter(|by| *by > 0) {
@@ -3313,12 +3335,16 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
                 && rule.distrust > 0
                 && let Some(main) = main
             {
-                for fellow in fellows(&c.world, main, subject) {
+                let beside = fellows(&c.world, main, subject);
+                for fellow in &beside {
                     let _ = c
                         .world
-                        .shift_seen_loyalty(fellow, subject, -i16::from(rule.distrust));
+                        .shift_seen_loyalty(*fellow, subject, -i16::from(rule.distrust));
                 }
-                acts.push(entry("distrusted"));
+                // Nobody beside them, nobody to trust them less.
+                if !beside.is_empty() {
+                    acts.push(entry("distrusted"));
+                }
             }
             // The other organization's terms for one of its own found out.
             if exposed {
@@ -3327,8 +3353,13 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
                 match rule.terms_of(&c.world, other) {
                     Operative::TakeIn => {}
                     Operative::Drop => {
-                        if soft(c.world.end_affiliation(subject, other))?.is_some() {
-                            acts.push(entry("dropped"));
+                        // Somebody of it drops them.
+                        if let Some(by) = own
+                            && soft(c.world.end_affiliation(subject, other))?.is_some()
+                        {
+                            let mut row = entry("dropped");
+                            row["by"] = json!(by);
+                            acts.push(row);
                         }
                     }
                     Operative::Retaliate { hurt } => {

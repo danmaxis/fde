@@ -1762,13 +1762,21 @@ fn related(world: &World, holder: AccountOwner, who: Relation, person: PersonId)
 /// the profile's executor, or the first substitute that does not refuse it.
 /// A refusal goes on `refused`, with whoever was appointed instead.
 fn appoint(
-    world: &World,
+    c: &Canonical,
     profile: &RecoveryProfile,
     kind: OrderKind,
     (obligation, person, tick): (ObligationId, PersonId, Tick),
     refused: &mut Vec<Value>,
 ) -> Option<OrganizationId> {
-    if profile.refusals.is_empty() {
+    let world = &c.world;
+    // An order is carried out by somebody: an executor with nobody alive,
+    // free and unhurt is passed over like one that refuses. Custody is
+    // carried out act by act in `pursue`, which asks for an officer where
+    // the act needs one.
+    let staffed = |executor: OrganizationId| {
+        kind == OrderKind::Custody || !guards(world, &c.captives, executor).is_empty()
+    };
+    if profile.refusals.is_empty() && staffed(profile.executor) {
         return Some(profile.executor);
     }
     let refuses = |executor: OrganizationId| {
@@ -1782,24 +1790,31 @@ fn appoint(
         })
     };
     let mut refused_by = Vec::new();
+    let mut nobody_at = Vec::new();
     let mut acting = None;
     for executor in std::iter::once(profile.executor).chain(profile.substitutes.iter().copied()) {
         if refuses(executor) {
             refused_by.push(executor);
+        } else if !staffed(executor) {
+            nobody_at.push(executor);
         } else {
             acting = Some(executor);
             break;
         }
     }
-    if !refused_by.is_empty() {
-        refused.push(json!({
+    if !refused_by.is_empty() || !nobody_at.is_empty() {
+        let mut row = json!({
             "obligation": obligation.0,
             "debtor": person,
             "order": kind.name(),
             "refused_by": refused_by,
             "executor": acting,
             "tick": tick,
-        }));
+        });
+        if !nobody_at.is_empty() {
+            row["nobody_at"] = json!(nobody_at);
+        }
+        refused.push(row);
     }
     acting
 }
@@ -3702,6 +3717,15 @@ fn recover_wages(
         }) else {
             continue;
         };
+        // An order against the employer is carried out by somebody too:
+        // one of the executor's own who is alive, free and unhurt.
+        let Some(officer) = guards(&c.world, &c.captives, profile.executor)
+            .first()
+            .copied()
+        else {
+            blocked += 1;
+            break;
+        };
         if let RecoveryKind::Dissolve {
             successor,
             receiver,
@@ -3713,7 +3737,10 @@ fn recover_wages(
                 receiver,
             };
             match liquidate_and_dissolve(c, tick, employer, profile, &heir, &input_id)? {
-                Some(entry) => dissolved.push(entry),
+                Some(mut entry) => {
+                    entry["officer"] = json!(officer);
+                    dissolved.push(entry);
+                }
                 None => blocked += 1,
             }
             break;
@@ -3765,6 +3792,7 @@ fn recover_wages(
                                 "obligation": id.0,
                                 "creditor": creditor,
                                 "order": order,
+                                "officer": officer,
                                 "held": has,
                                 "taken": add(principal, interest)?,
                                 "tick": tick,
@@ -3795,7 +3823,10 @@ fn recover_wages(
                     custody,
                 };
                 match seize_and_sell(c, tick, &sale, &input_id)? {
-                    Some(Ok(entry)) => seized.push(entry),
+                    Some(Ok(mut entry)) => {
+                        entry["officer"] = json!(officer);
+                        seized.push(entry);
+                    }
                     Some(Err(())) => blocked += 1,
                     None => {}
                 }
@@ -4328,8 +4359,7 @@ fn recover(
                         order,
                     };
                     let who = (*id, person, tick);
-                    let Some(executor) =
-                        appoint(&c.world, profile, OrderKind::Death, who, &mut refused)
+                    let Some(executor) = appoint(c, profile, OrderKind::Death, who, &mut refused)
                     else {
                         continue;
                     };
@@ -4338,8 +4368,14 @@ fn recover(
                         ..profile.clone()
                     };
                     let profile = &appointed;
+                    // Whoever of the executor was to do it, named before
+                    // the killing changes who is fit.
+                    let officer = officer_for(c, executor, person, tick);
                     match kill_and_settle(c, tick, lender, profile, &target, &input_id)? {
-                        Some(entry) => killed.push(entry),
+                        Some(mut entry) => {
+                            entry["officer"] = json!(officer);
+                            killed.push(entry);
+                        }
                         None => blocked += 1,
                     }
                     continue;
@@ -4351,8 +4387,7 @@ fn recover(
                     custody,
                 } => {
                     let who = (*id, person, tick);
-                    let Some(executor) =
-                        appoint(&c.world, profile, OrderKind::Seize, who, &mut refused)
+                    let Some(executor) = appoint(c, profile, OrderKind::Seize, who, &mut refused)
                     else {
                         continue;
                     };
@@ -4368,7 +4403,10 @@ fn recover(
                         custody,
                     };
                     match seize_and_sell(c, tick, &sale, &input_id)? {
-                        Some(Ok(entry)) => seized.push(entry),
+                        Some(Ok(mut entry)) => {
+                            entry["officer"] = json!(officer_for(c, executor, person, tick));
+                            seized.push(entry);
+                        }
                         Some(Err(())) => blocked += 1,
                         None => {}
                     }
@@ -4390,8 +4428,7 @@ fn recover(
                 continue;
             }
             let who = (*id, person, tick);
-            let Some(executor) = appoint(&c.world, profile, OrderKind::Garnish, who, &mut refused)
-            else {
+            let Some(executor) = appoint(c, profile, OrderKind::Garnish, who, &mut refused) else {
                 continue;
             };
             let receipt = c.world.apply_obligation(ObligationInput {
@@ -4433,6 +4470,9 @@ fn recover(
                             "taken": add(principal, interest)?,
                             "tick": tick,
                         });
+                        if !profile.private {
+                            entry["officer"] = json!(officer_for(c, executor, person, tick));
+                        }
                         if profile.private {
                             // The taking core has just recorded as an offence.
                             entry["offence"] = json!(
@@ -5023,6 +5063,7 @@ fn recover(
                     "profile": profile.id,
                     "issuer": profile.issuer,
                     "executor": profile.executor,
+                    "collector": profile.collector.filter(|_| profile.private),
                     "garnished": garnished,
                     "seized": seized,
                     "prosecuted": prosecuted,
@@ -5590,13 +5631,9 @@ fn serve(
                     continue;
                 };
                 let who = (*id, person, tick);
-                let Some(executor) = appoint(
-                    &c.world,
-                    profile,
-                    OrderKind::Servitude,
-                    who,
-                    &mut done.refused,
-                ) else {
+                let Some(executor) =
+                    appoint(c, profile, OrderKind::Servitude, who, &mut done.refused)
+                else {
                     continue;
                 };
                 let command = ObligationCommand::Recapture {
@@ -5610,6 +5647,7 @@ fn serve(
                             "obligation": id.0,
                             "debtor": person,
                             "executor": executor,
+                            "officer": officer_for(c, executor, person, tick),
                             "fled": fled,
                             "away": away,
                             "until": c.world.servitude_of(person).map(|served| served.until),
@@ -5708,15 +5746,7 @@ fn serve(
                     let amount = floored(&c.world, resource, i128::from(free.scaled()))?.min(owed);
                     let who = (*id, person, tick);
                     (amount > Quantity::ZERO)
-                        .then(|| {
-                            appoint(
-                                &c.world,
-                                profile,
-                                OrderKind::Garnish,
-                                who,
-                                &mut done.refused,
-                            )
-                        })
+                        .then(|| appoint(c, profile, OrderKind::Garnish, who, &mut done.refused))
                         .flatten()
                         .map(|executor| ObligationCommand::Garnish {
                             executor,
@@ -5821,13 +5851,7 @@ fn serve(
                     )?;
                     let who = (*id, person, tick);
                     let Some(executor) = order.and_then(|_| {
-                        appoint(
-                            &c.world,
-                            profile,
-                            OrderKind::Servitude,
-                            who,
-                            &mut done.refused,
-                        )
+                        appoint(c, profile, OrderKind::Servitude, who, &mut done.refused)
                     }) else {
                         // Issued and refused, the order stands unexecuted.
                         if order.is_none() {
@@ -5969,13 +5993,7 @@ fn try_flights(
     }
     for ((id, fled), person) in work {
         let who = (ObligationId(id), person, tick);
-        let executor = appoint(
-            &c.world,
-            profile,
-            OrderKind::Custody,
-            who,
-            &mut done.refused,
-        );
+        let executor = appoint(c, profile, OrderKind::Custody, who, &mut done.refused);
         // Somebody the court has no regard for who walked out of a
         // sentence is held for life where the table has that step.
         let term = life_step(c, profile, person).map_or(term, |_| u64::MAX);
@@ -6096,7 +6114,7 @@ fn exile(
             continue;
         };
         let who = (*id, person, tick);
-        let Some(executor) = appoint(&c.world, profile, OrderKind::Exile, who, refused) else {
+        let Some(executor) = appoint(c, profile, OrderKind::Exile, who, refused) else {
             continue;
         };
         if !super::justice::apply_for_regime(
@@ -6120,6 +6138,7 @@ fn exile(
             "debtor": person,
             "organization": organization,
             "order": order_id,
+            "officer": officer_for(c, executor, person, tick),
             "tick": tick,
         }));
     }
@@ -6392,7 +6411,7 @@ fn prosecute(
         // With nobody to take the debtor into custody the case is tried
         // all the same and the sentence waits.
         let who = (ObligationId(id), person, tick);
-        let executor = appoint(&c.world, profile, OrderKind::Custody, who, refused);
+        let executor = appoint(c, profile, OrderKind::Custody, who, refused);
         let charge = Charge {
             case_id: format!("debt:{id}"),
             person,
@@ -6477,7 +6496,7 @@ fn prosecute(
             break;
         }
         let who = (ObligationId(id), person, tick);
-        let executor = appoint(&c.world, profile, OrderKind::Custody, who, refused);
+        let executor = appoint(c, profile, OrderKind::Custody, who, refused);
         let charge = Charge {
             evidence: format!("custody:{case_id}"),
             case_id,
@@ -6723,10 +6742,10 @@ fn aftermath(
             None
         };
         if let Some(why) = why {
-            // A captor with a grudge does not simply let them go.
+            // A captor with a grudge does not simply let them go. Brought
+            // back, the captor is in custody and does nothing to them.
             let grudge = held.grudge.filter(|_| {
-                why != "captor_dead"
-                    && has_grudge(&c.world, held.grudge_at, held.jailer, held.by, guard)
+                why == "let_go" && has_grudge(&c.world, held.grudge_at, held.jailer, held.by, guard)
             });
             match grudge {
                 Some(harm) => {
@@ -6840,7 +6859,7 @@ fn aftermath(
             continue;
         }
         let who = (ObligationId(0), person, tick);
-        let executor = appoint(&c.world, profile, OrderKind::Custody, who, refused);
+        let executor = appoint(c, profile, OrderKind::Custody, who, refused);
         let charge = Charge {
             evidence: format!(
                 "{}:{}:{}",
@@ -6935,7 +6954,7 @@ fn aftermath(
             .find_map(|part| part.parse::<u64>().ok())
             .unwrap_or(0);
         let who = (ObligationId(debt), person, tick);
-        let executor = appoint(&c.world, profile, OrderKind::Custody, who, refused);
+        let executor = appoint(c, profile, OrderKind::Custody, who, refused);
         let charge = Charge {
             evidence: format!("parole:{origin}"),
             case_id,
@@ -7000,7 +7019,7 @@ fn aftermath(
             .find_map(|part| part.parse::<u64>().ok())
             .unwrap_or(0);
         let who = (ObligationId(debt), attacker, tick);
-        let executor = appoint(&c.world, profile, OrderKind::Custody, who, refused);
+        let executor = appoint(c, profile, OrderKind::Custody, who, refused);
         let term = match harm {
             AssaultHarm::Injure { .. } => term,
             AssaultHarm::Kill | AssaultHarm::Seize if for_life => u64::MAX,
@@ -7495,11 +7514,16 @@ fn pursue(
         .map_or((0, false), |bent| (bent.held.unwrap_or(0), bent.destroyed));
     // What was done to guards in a breakout, told after the other acts.
     let mut harmed = Vec::<Value>::new();
+    // The officer who does the next act noted, where one does.
+    let acting = std::cell::Cell::new(None::<PersonId>);
     let mut note = |act: &str| {
         let mut entry = entry.clone();
         entry["case"] = json!(case_id);
         entry["act"] = json!(act);
         entry["tick"] = json!(tick);
+        if let Some(officer) = acting.take() {
+            entry["officer"] = json!(officer);
+        }
         acts.push(entry);
     };
     let transition = |to: CaseStage| JusticeCommand::Transition {
@@ -8030,10 +8054,12 @@ fn pursue(
                         row["guard"] = json!(guard);
                         harmed.push(row);
                         if rule.solitary_ticks > 0 {
+                            // The guard who treats them harder locks them up.
                             if solitary_room(c, inside.places, Some(jailer), tick) {
                                 record.solitary_until =
                                     Some(Tick::new(tick.get().saturating_add(rule.solitary_ticks)));
                                 record.solitary += 1;
+                                acting.set(Some(guard));
                                 note("solitary");
                             } else {
                                 note("solitary_full");
@@ -8187,11 +8213,15 @@ fn pursue(
                         } else if !bought
                             && tick.get().is_multiple_of(rule.search_every)
                             && searched(rule.search_every)
+                            // An officer fit to serve makes the search.
+                            && let Some(officer) =
+                                jailer.and_then(|jailer| officer_for(c, jailer, person, tick))
                         {
                             if record.tool
                                 && roll(c.seed, person, tick, 2) < u64::from(rule.find_chance)
                             {
                                 taken(c)?;
+                                acting.set(Some(officer));
                                 record.tool = false;
                                 record.tool_since = Some(tick);
                                 record.finds += 1;
@@ -8222,6 +8252,7 @@ fn pursue(
                                             row["case"] = json!(case_id);
                                             row["tick"] = json!(tick);
                                             row["act"] = json!("loot_found");
+                                            row["officer"] = json!(officer);
                                             row["resource"] = json!(resource);
                                             row["amount"] = json!(amount);
                                             harmed.push(row);
@@ -8263,6 +8294,7 @@ fn pursue(
                                 changed = true;
                                 punished += 1;
                                 lock |= locks(|rule| rule.for_contraband);
+                                acting.set(Some(officer));
                                 note("weapon_found");
                             }
                             if record.dug > 0
@@ -8280,6 +8312,7 @@ fn pursue(
                                 changed = true;
                                 punished += 1;
                                 lock |= locks(|rule| rule.for_contraband);
+                                acting.set(Some(officer));
                                 note("tunnel_found");
                             }
                         }
@@ -8335,13 +8368,18 @@ fn pursue(
                             record.failed += 1;
                             record.last_attempt = Some(tick);
                             note("escape_failed");
+                            // Locked alone by an officer; by nobody where
+                            // none is fit to serve.
                             if locks(|rule| rule.for_failed_escape)
                                 && let Some(rule) = inside.solitary
+                                && let Some(officer) =
+                                    jailer.and_then(|jailer| officer_for(c, jailer, person, tick))
                             {
                                 if solitary_room(c, inside.places, jailer, tick) {
                                     record.solitary_until =
                                         Some(Tick::new(tick.get().saturating_add(rule.ticks)));
                                     record.solitary += 1;
+                                    acting.set(Some(officer));
                                     note("solitary");
                                 } else {
                                     note("solitary_full");
@@ -8807,14 +8845,17 @@ fn pursue(
                                                 .is_some_and(|case| case.subject == by)
                                         })
                                         .cloned();
+                                    let officer = officer_for(c, jailer, by, tick);
                                     if let Some((ticks, case)) = after.solitary.zip(theirs_case)
                                         && room
+                                        && let Some(officer) = officer
                                         && let Some(record) = c.custody.get_mut(&case)
                                     {
                                         record.solitary_until =
                                             Some(Tick::new(tick.get().saturating_add(ticks)));
                                         record.solitary += 1;
                                         let mut isolated = row.clone();
+                                        isolated["officer"] = json!(officer);
                                         isolated["act"] = json!("recruiter_isolated");
                                         isolated["until"] = json!(tick.get().saturating_add(ticks));
                                         isolated.as_object_mut().map(|row| row.remove("by"));
@@ -9120,12 +9161,17 @@ fn pursue(
                         }
                     }
                     let room = solitary_room(c, inside.places, jailer, tick);
-                    if lock && let Some(rule) = inside.solitary {
+                    if lock
+                        && let Some(rule) = inside.solitary
+                        && let Some(officer) =
+                            jailer.and_then(|jailer| officer_for(c, jailer, person, tick))
+                    {
                         if room {
                             record.solitary_until =
                                 Some(Tick::new(tick.get().saturating_add(rule.ticks)));
                             record.solitary += 1;
                             changed = true;
+                            acting.set(Some(officer));
                             note("solitary");
                         } else {
                             note("solitary_full");
@@ -9163,6 +9209,12 @@ fn pursue(
                     let Some(executor) = *executor else {
                         break;
                     };
+                    // One of the executor's fit to serve takes them in: with
+                    // none, the order waits. Bringing back somebody who
+                    // got out is the executor's as a whole, as it was.
+                    if !record.returning && officer_for(c, executor, person, tick).is_none() {
+                        break;
+                    }
                     // Somebody who resists is not taken at once: for the
                     // declared delay, or by a draw where the table has one.
                     let mut hurt = None;
@@ -9288,6 +9340,9 @@ fn pursue(
             c.custody.remove(case_id);
         }
         if let Some(act) = act {
+            if let Some((jailer, _)) = taken {
+                acting.set(officer_for(c, jailer, person, tick));
+            }
             note(act);
         }
         // Taken in or brought back: resented, and hurt where they resisted

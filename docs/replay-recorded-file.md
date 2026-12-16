@@ -157,3 +157,22 @@ This replaces what the sections above say on these points.
 - In this file `breakaways`, `coups`, `holds` and `bent` are empty in every
   frame: the rules are declared and do not start in this world.
 
+
+## Addition (2026-12-16, A14 step 1): the servitude run is seed 928, one line owed
+
+This replaces what the sections above say on these points.
+
+- **`replay-servitude.json` is seed 928 now**, about 5.6 MB, same people,
+  households and frames. Nothing is done by nobody any more (an order, a
+  jail's act and an organization's act each need a living, free, unhurt
+  person and name them), which changes the runs.
+- **It does not show one line of the coverage list:** `tunnelled` /
+  `tunnel_found`. Of 32 seeds tried through the server none shows every
+  line; five miss one. By the user's decision of 2026-12-16 the complete
+  search waits for the last step of A14; until then the test holds the file
+  to exactly that one line missing (`SERVITUDE_OWED`).
+- In the runtime, of seeds 1 to 1,400 two show every line (1149, 1184); the
+  tests use those and 1017, which is held to its one missing line
+  (`recruited` / `approach_reported`).
+- Rows carry who did it: `officer` on what a jail or an executor does,
+  `by` on what an organization does, `nobody_at` on an order passed over.

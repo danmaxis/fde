@@ -170,6 +170,8 @@ export interface RefusedView {
   readonly order: string
   /** Organizations that refused it, in the order they were asked. */
   readonly refusedBy: readonly number[]
+  /** Organizations passed over because nobody of them was alive, free and unhurt; absent when none. */
+  readonly nobodyAt?: readonly number[]
   /** The organization appointed instead; `null` when the order stands unexecuted. */
   readonly executor: number | null
 }
@@ -417,11 +419,13 @@ export function readRecovery(world: unknown, events: readonly unknown[] | null |
       const obligation = count(row?.obligation)
       const debtor = count(row?.debtor)
       const by = list(row?.refused_by).map(count)
+      const nobody = list(row?.nobody_at).map(count)
       if (row === null || obligation === null || debtor === null || typeof row.order !== 'string' ||
-        by.length === 0 || by.some((id) => id === null)) { skipped += 1; continue }
+        by.length + nobody.length === 0 || by.some((id) => id === null) || nobody.some((id) => id === null)) { skipped += 1; continue }
       refused.push({
         eventId, tick: count(row.tick) ?? at, obligation, debtor, order: row.order,
         refusedBy: by as number[], executor: count(row.executor),
+        ...(nobody.length > 0 ? { nobodyAt: nobody as number[] } : {}),
       })
     }
     const advance = count(inputs.advance_ticks)

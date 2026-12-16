@@ -59,4 +59,4 @@ for worker in $(seq 0 $((workers - 1))); do
     pids+=($!)
 done
 wait "${pids[@]}" || true
-cat target/logs/sweep-"$mode"-*.log | grep -E '^MISSING|^FAILED|panicked' | sort -t' ' -k3 -n
+cat target/logs/sweep-"$mode"-*.log | grep -E '^MISSING|^FAILED|^UNACCOUNTED|panicked' | sort -t' ' -k3 -n

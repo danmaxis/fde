@@ -50,6 +50,26 @@ describe('breakaways and takeovers in words', () => {
   const told = (acts: unknown[]) => readAllegianceActs([{ id: 1, tick: 20, kind: 'regime_allegiance', inputs: { acts } }]).acts
     .map((row) => describeAllegianceAct(row, name, amount))
 
+  it('names who did it where the record does, and not where it does not', () => {
+    expect(told([
+      { act: 'expelled', tick: 8, person: 9, organization: 2, main: 1, by: 1 },
+      { act: 'expelled', tick: 8, person: 9, organization: 2, main: 1 },
+      { act: 'dropped', tick: 8, person: 9, organization: 2, main: 1, by: 3 },
+      { act: 'dropped', tick: 8, person: 9, organization: 2, main: 1 },
+      { act: 'office_captured', tick: 8, person: 8, organization: 1, office: 9, for: 2, by: 1 },
+      { act: 'planted', tick: 8, person: 5, organization: 1, main: 2, by: 3 },
+      { act: 'planted', tick: 8, person: 5, organization: 1, main: 2 },
+    ])).toEqual([
+      'Organization 1 expelled Person 9 for being of Organization 2, put out by Person 1',
+      'Organization 1 expelled Person 9 for being of Organization 2',
+      'Organization 2 dropped Person 9, by Person 3: found out, they are no use to it',
+      'Organization 2 dropped Person 9: found out, they are no use to it',
+      'Person 8 was put into a vacant office of Organization 1 (office 9) by Person 1, and is secretly of Organization 2',
+      'Person 5 was sent by Organization 2 (by Person 3) into Organization 1, and stays its member in secret',
+      'Person 5 was sent by Organization 2 into Organization 1, and stays its member in secret',
+    ])
+  })
+
   it('says what moved somebody\'s loyalty and by how much', () => {
     expect(told([
       { act: 'loyalty_moved', tick: 8, person: 7, organization: 1, cause: 'away', by: -5, loyalty: 95 },

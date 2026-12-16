@@ -12304,6 +12304,583 @@ fn nobody_is_expelled_where_everybody_is_of_the_other_organization() {
     assert_eq!(expelled(&covert), ring_of);
 }
 
+/// Nothing is done where there is nobody to do it. A leader does not send
+/// themself into another organization. A merger nobody can ask for is not
+/// refused: it waits. Somebody found out is not said to be trusted less
+/// where nobody works beside them, nor dropped by an organization with
+/// nobody in it.
+#[test]
+fn nothing_is_done_where_there_is_nobody_to_do_it() {
+    use fde_core::world::AffiliateInput;
+    use fde_runtime::{Merger, Operative, Plant, Takeover};
+    use inside::*;
+    use yard::*;
+    let (firm, ring) = (OrganizationId(1), OrganizationId(2));
+    let f = fixture_of(12);
+    let free: Vec<u64> = f
+        .scenario
+        .world
+        .people()
+        .values()
+        .filter(|person| person.relations.membership.is_none())
+        .map(|person| person.id.0)
+        .collect();
+    let said = |runtime: &Runtime, act: &str| -> Vec<serde_json::Value> {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_allegiance")
+            .flat_map(|event| event.inputs["acts"].as_array().cloned().unwrap_or_default())
+            .filter(|entry| entry["act"] == act)
+            .collect()
+    };
+    let run = |f: &Fixture, table: Allegiance, ticks: u32| {
+        let runtime = run_table(f, vec![], vec![], (vec![], Some(table)), ticks).unwrap();
+        let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+        assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+        runtime
+    };
+    let clone = |f: &Fixture| Fixture {
+        scenario: f.scenario.clone(),
+        market: f.market,
+        court: f.court,
+    };
+    let ring_of: Vec<u64> = f.scenario.world.institutions().organizations[&ring]
+        .members
+        .iter()
+        .filter(|row| row.left.is_none())
+        .map(|row| row.person.0)
+        .collect();
+    assert!(
+        f.scenario.world.institutions().organizations[&ring]
+            .offices
+            .is_empty()
+    );
+
+    // The ring has no office: its first member leads it. Against the firm,
+    // it sends one of the others, never its leader; alone, nobody.
+    let sending = Allegiance {
+        plant: Some(Plant {
+            who: EVERYBODY,
+            loyal_at_least: 50,
+            cover: 60,
+        }),
+        ..Allegiance::default()
+    };
+    let against = |f: &Fixture| {
+        edited(f, |raw| {
+            raw["institutions"]["organizations"]["2"]["relations"] = json!([{
+                "target": 1, "trust": 0, "hostility": 80, "dependence": 0,
+                "legal_cooperation": 0,
+            }]);
+        })
+    };
+    let alone = run(&against(&f), sending.clone(), 12);
+    let from_ring = |runtime: &Runtime| -> Vec<u64> {
+        said(runtime, "planted")
+            .iter()
+            .filter(|entry| entry["main"] == ring.0)
+            .map(|entry| entry["person"].as_u64().unwrap())
+            .collect()
+    };
+    assert!(!from_ring(&alone).contains(&ring_of[0]), "{ring_of:?}");
+    assert!(members_of(&alone, ring).contains(&ring_of[0]));
+    let more = run(&against(&joining(&f, &free[..2], ring.0)), sending, 12);
+    let sent = from_ring(&more);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_ne!(sent[0], ring_of[0]);
+    // Who sent them is on the row: the ring's leader.
+    for entry in said(&more, "planted") {
+        if entry["main"] == ring.0 {
+            assert_eq!(entry["by"], ring_of[0], "{entry}");
+        }
+    }
+
+    // The firm is the ring's by its one office holder, and nobody is left
+    // in the ring to answer for a merger. It is not refused; it waits.
+    let empty = edited(&f, |raw| {
+        raw["institutions"]["organizations"]["2"]["members"] = json!([]);
+        for id in &ring_of {
+            raw["people"][id.to_string()]["relations"]["membership"] = json!(null);
+        }
+    });
+    let merger = Allegiance {
+        takeover: Some(Takeover {
+            merger: Some(Merger {
+                after_ticks: 4,
+                rest_loyalty: 20,
+            }),
+            ..Takeover::default()
+        }),
+        ..Allegiance::default()
+    };
+    let mut taken = edited(&mode(&mode(&empty, 1, "dynamic"), 2, "dynamic"), |raw| {
+        raw["institutions"]["organizations"]["1"]["capacities"] = json!([["operating", 1]]);
+    });
+    taken
+        .scenario
+        .world
+        .affiliate(AffiliateInput {
+            subject: PersonId(1),
+            organization: ring,
+            secret: true,
+            loyalty: 90,
+        })
+        .unwrap();
+    taken
+        .scenario
+        .world
+        .shift_loyalty(PersonId(1), None, -60)
+        .unwrap();
+    assert_eq!(taken.scenario.world.controller_of(firm), Some(ring));
+    let waiting = run(&taken, merger, 16);
+    assert!(
+        said(&waiting, "merger_denied").is_empty(),
+        "{:?}",
+        said(&waiting, "merger_denied")
+    );
+    assert!(said(&waiting, "merged_openly").is_empty());
+    assert_eq!(waiting.holds()[&firm].denied, None);
+
+    // Person 2 is the firm's with nobody beside them but its office
+    // holder, who knows they are the ring's and tells.
+    let burned = |f: &Fixture| {
+        let mut f = clone(f);
+        let world = &mut f.scenario.world;
+        world
+            .affiliate(AffiliateInput {
+                subject: PersonId(2),
+                organization: ring,
+                secret: true,
+                loyalty: 80,
+            })
+            .unwrap();
+        world
+            .learn_affiliation(PersonId(1), PersonId(2), ring)
+            .unwrap();
+        f
+    };
+    let telling = |terms: Vec<(OrganizationId, Operative)>| Allegiance {
+        report_ticks: 4,
+        distrust: 30,
+        terms,
+        ..Allegiance::default()
+    };
+    let kept = run(&burned(&f), telling(vec![]), 16);
+    assert_eq!(said(&kept, "reported").len(), 1);
+    assert!(said(&kept, "distrusted").is_empty());
+    // The ring drops whoever is found out; with nobody in it, nobody does.
+    let dropping = telling(vec![(ring, Operative::Drop)]);
+    let dropped = run(&burned(&f), dropping.clone(), 16);
+    assert_eq!(said(&dropped, "dropped").len(), 1);
+    let nobody = run(&burned(&empty), dropping, 16);
+    assert_eq!(said(&nobody, "reported").len(), 1);
+    assert!(said(&nobody, "dropped").is_empty());
+    assert!(nobody.world().affiliation(PersonId(2), ring).is_some());
+}
+
+/// Whoever does a thing is on its record. A vacant seat is filled by one
+/// who exercises an office of the organization and is free; with none, it
+/// stays vacant. Somebody is put out by one of the organization who is not
+/// openly of the other: whoever leads it, where that is one of them.
+#[test]
+fn what_is_done_names_who_did_it() {
+    use fde_core::world::AffiliateInput;
+    use fde_runtime::{Capture, Takeover};
+    use inside::*;
+    use yard::*;
+    let (firm, ring) = (OrganizationId(1), OrganizationId(2));
+    let f = fixture_of(12);
+    let free: Vec<u64> = f
+        .scenario
+        .world
+        .people()
+        .values()
+        .filter(|person| person.relations.membership.is_none())
+        .map(|person| person.id.0)
+        .collect();
+    let said = |runtime: &Runtime, act: &str| -> Vec<serde_json::Value> {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_allegiance")
+            .flat_map(|event| event.inputs["acts"].as_array().cloned().unwrap_or_default())
+            .filter(|entry| entry["act"] == act)
+            .collect()
+    };
+    let run = |f: &Fixture, table: Allegiance| {
+        let runtime = run_table(f, vec![], vec![], (vec![], Some(table)), 12).unwrap();
+        let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+        assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+        runtime
+    };
+    // `agent` of the firm is the ring's in secret and feels little for it.
+    let with = |f: &Fixture, agent: u64| {
+        let mut fixture = Fixture {
+            scenario: f.scenario.clone(),
+            market: f.market,
+            court: f.court,
+        };
+        let world = &mut fixture.scenario.world;
+        world
+            .affiliate(AffiliateInput {
+                subject: PersonId(agent),
+                organization: ring,
+                secret: true,
+                loyalty: 90,
+            })
+            .unwrap();
+        world.shift_loyalty(PersonId(agent), None, -60).unwrap();
+        fixture
+    };
+    // The firm has a second office, with nobody in it; Person 1 commands.
+    let seat = edited(&joining(&f, &free[..3], firm.0), |raw| {
+        raw["institutions"]["organizations"]["1"]["offices"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "acting": [], "cardinality": 1, "history": [], "id": 9,
+                "name": "Quartermaster", "required_skills": [], "titular": [],
+            }));
+    });
+    let capturing = Allegiance {
+        takeover: Some(Takeover {
+            capture: Some(Capture { who: EVERYBODY }),
+            ..Takeover::default()
+        }),
+        ..Allegiance::default()
+    };
+    let taken = run(&with(&seat, free[1]), capturing.clone());
+    let rows = said(&taken, "office_captured");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["by"], json!(1));
+    // The commander suspended, nobody exercises an office: nobody appoints.
+    let headless = edited(&with(&seat, free[1]), |raw| {
+        raw["institutions"]["organizations"]["1"]["offices"][0]["titular"][0]["suspended"] =
+            json!(true);
+    });
+    let vacant = run(&headless, capturing);
+    assert!(said(&vacant, "office_captured").is_empty());
+    assert!(vacant.world().appointment_receipts().is_empty());
+
+    // Found out, the agent is put out by the commander.
+    let mut known = with(&joining(&f, &free[..3], firm.0), free[0]);
+    known
+        .scenario
+        .world
+        .learn_affiliation(PersonId(free[1]), PersonId(free[0]), ring)
+        .unwrap();
+    let out = run(
+        &known,
+        Allegiance {
+            forbidden: vec![(firm, ring)],
+            report_ticks: 4,
+            expels: true,
+            ..Allegiance::default()
+        },
+    );
+    let rows = said(&out, "expelled");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["by"], json!(1));
+}
+
+/// A jail acts through its officers. Whoever is taken in is taken by one,
+/// and a search is made by one: with no member of the executor fit to
+/// serve, nobody is taken in. A captor brought back is in custody: the
+/// guard they held is freed, whatever the captor holds against them.
+#[test]
+fn a_jail_does_nothing_without_an_officer() {
+    use inside::*;
+    use yard::*;
+    let f = fixture();
+    let court = court_of(&f);
+    let officers: Vec<u64> = f.scenario.world.institutions().organizations[&court]
+        .members
+        .iter()
+        .filter(|row| row.left.is_none())
+        .map(|row| row.person.0)
+        .collect();
+    let searching = Conduct {
+        escape: Some(ONCE),
+        reckoning: Some(RECKON),
+        inside: Some(Inside {
+            contraband: Some(Contraband {
+                who: EVERYBODY,
+                after_ticks: 4,
+                chance_bonus: 60,
+                search_every: 4,
+                find_chance: 100,
+                added_ticks: 2,
+                goods: None,
+            }),
+            ..Inside::default()
+        }),
+        ..QUIET
+    };
+    let searched = run_for(&f, searching, 16, 80);
+    let (taken, found) = (
+        acts(&searched, "detained"),
+        acts(&searched, "contraband_found"),
+    );
+    assert!(!taken.is_empty() && !found.is_empty());
+    for row in taken.iter().chain(&found) {
+        let officer = row["officer"].as_u64().unwrap_or_else(|| panic!("{row}"));
+        assert!(officers.contains(&officer), "{row}");
+        // Nobody takes themselves in or searches themselves.
+        assert_ne!(row["debtor"], officer, "{row}");
+    }
+    // One of the jail's own is taken in by another of them, and by nobody
+    // where they are the only one.
+    let debtors: std::collections::BTreeSet<u64> = taken
+        .iter()
+        .map(|row| row["debtor"].as_u64().unwrap())
+        .collect();
+    assert!(
+        officers.len() > 1 || officers.iter().all(|officer| !debtors.contains(officer)),
+        "{officers:?} {debtors:?}"
+    );
+    // Every officer hurt from the start: nobody is taken in.
+    let unfit = edited(&f, |raw| {
+        for officer in &officers {
+            raw["people"][officer.to_string()]["injured_until"] = json!(100_000);
+            raw["people"][officer.to_string()]["health"] = json!({"injured": 20});
+        }
+    });
+    let nobody = run_for(&unfit, searching, 16, 80);
+    assert!(acts(&nobody, "detained").is_empty());
+    assert!(acts(&nobody, "contraband_found").is_empty());
+    // Whoever is locked alone is locked there by an officer.
+    let locking = Conduct {
+        inside: searching.inside.map(|inside| Inside {
+            solitary: Some(Solitary {
+                ticks: 1_000,
+                for_misconduct: false,
+                for_failed_escape: false,
+                for_contraband: true,
+            }),
+            ..inside
+        }),
+        ..searching
+    };
+    let locked = run_for(&f, locking, 16, 80);
+    let alone = acts(&locked, "solitary");
+    assert!(!alone.is_empty(), "nobody was put in solitary");
+    for row in &alone {
+        let officer = row["officer"].as_u64().unwrap_or_else(|| panic!("{row}"));
+        assert!(officers.contains(&officer), "{row}");
+    }
+
+    // A captor with a grudge who is brought back harms nobody.
+    let grudges = Grudges {
+        at: 30,
+        taken_in: 40,
+        brought_back: 0,
+        punished: 0,
+        attacked: 0,
+        fades: 0,
+    };
+    let bitter = Conduct {
+        escape: Some(NO_ESCAPE),
+        reckoning: Some(Reckoning {
+            violence: Some(Violence {
+                grudge: Some(GrudgeHarm::Injure),
+                hostage: Some(GuardHostage {
+                    who: EVERYBODY,
+                    slows_pursuit: 4,
+                    free_after: None,
+                    ransom: None,
+                    own: None,
+                }),
+                ..HARM
+            }),
+            ..BREAKOUT
+        }),
+        grudges: Some(grudges),
+        ..QUIET
+    };
+    let back = run(&f, bitter, 80);
+    let freed: Vec<_> = acts(&back, "hostage_freed")
+        .into_iter()
+        .filter(|row| row["why"] == "recaptured")
+        .collect();
+    assert!(!freed.is_empty(), "{:?}", listed(&back, "prosecuted"));
+    assert!(acts(&back, "hostage_harmed").is_empty());
+}
+
+/// An executor carries out an order through one of its own who is alive,
+/// free and unhurt, and the row names them. With nobody such it carries out
+/// nothing: the next executor the table names does, and with none the order
+/// stands unexecuted and the record says where nobody was to be had.
+#[test]
+fn an_order_is_carried_out_by_somebody_of_the_executor() {
+    use yard::edited;
+    let (f, police) = policed(&fixture());
+    let court = court_of(&f);
+    let mut profile = civil(&f);
+    profile.executor = police;
+    let base = lending(&f, Some(profile.clone()), 40);
+    let of_police = members_of(&base, police);
+    let of_court = members_of(&base, court);
+    let garnished = listed(&base, "garnished");
+    assert!(!garnished.is_empty(), "nothing was garnished");
+    for row in &garnished {
+        let officer = row["officer"].as_u64().unwrap_or_else(|| panic!("{row}"));
+        assert!(of_police.contains(&officer), "{row}");
+    }
+    assert!(listed(&base, "refused").is_empty());
+
+    // Everybody of the police hurt from the start: nothing is garnished.
+    let unfit = edited(&f, |raw| {
+        for officer in &of_police {
+            raw["people"][officer.to_string()]["injured_until"] = json!(100_000);
+            raw["people"][officer.to_string()]["health"] = json!({"injured": 20});
+        }
+    });
+    let nobody = lending(&unfit, Some(profile.clone()), 40);
+    assert!(
+        listed(&nobody, "garnished").is_empty(),
+        "{:?}",
+        listed(&nobody, "garnished")
+    );
+    let passed = listed(&nobody, "refused");
+    assert!(!passed.is_empty());
+    for row in &passed {
+        assert_eq!(row["order"], "garnish", "{row}");
+        assert_eq!(row["nobody_at"], json!([police]), "{row}");
+        assert_eq!(row["refused_by"], json!([]), "{row}");
+        assert!(row["executor"].is_null(), "{row}");
+    }
+    assert!(
+        nobody
+            .world()
+            .obligation_receipts()
+            .iter()
+            .all(|receipt| { !matches!(receipt.input.command, ObligationCommand::Garnish { .. }) })
+    );
+
+    // The court named to stand in: one of the court garnishes.
+    profile.substitutes = vec![court];
+    let stood_in = lending(&unfit, Some(profile.clone()), 40);
+    let garnished = listed(&stood_in, "garnished");
+    assert!(!garnished.is_empty());
+    for row in &garnished {
+        let officer = row["officer"].as_u64().unwrap_or_else(|| panic!("{row}"));
+        assert!(of_court.contains(&officer), "{row}");
+    }
+    let passed = listed(&stood_in, "refused");
+    assert!(!passed.is_empty());
+    for row in &passed {
+        assert_eq!(row["nobody_at"], json!([police]), "{row}");
+        assert_eq!(row["executor"], json!(court), "{row}");
+    }
+    let loaded = Runtime::load_json(&stood_in.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), stood_in.state_hash().unwrap());
+
+    // A private table has no executor: what it does names its collector.
+    let plain = fixture();
+    let shark = run_shark(&plain, None, 24);
+    let recoveries = |runtime: &Runtime| -> Vec<serde_json::Value> {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_recovery")
+            .map(|event| event.inputs["collector"].clone())
+            .collect()
+    };
+    let named = recoveries(&shark);
+    assert!(!named.is_empty());
+    assert!(
+        named.iter().all(|who| *who == json!(steward(&plain))),
+        "{named:?}"
+    );
+    assert!(recoveries(&base).iter().all(serde_json::Value::is_null));
+}
+
+/// The same for an order against an organization: an employer's late wages
+/// are garnished by somebody of the executor, and by nobody where it has
+/// nobody alive, free and unhurt.
+#[test]
+fn late_wages_are_garnished_by_somebody_of_the_executor() {
+    let f = fixture();
+    let court = court_of(&f);
+    // As in the wage garnishing test: the market's money leaves at once and
+    // 5 credits come back at tick 28.
+    let go = |f: &Fixture| {
+        let mut profile = civil(f);
+        profile.employers = vec!["market".into()];
+        profile.steps[0].kind = RecoveryKind::Garnish {
+            share_ppm: 1_000_000,
+            protected: q(1_000),
+        };
+        let mut runtime = Runtime::new(firm(f, vec![profile])).unwrap();
+        let economy = runtime.world().economy();
+        let site = economy.accounts[&f.market].location;
+        let wallet = economy
+            .accounts
+            .values()
+            .find(|account| {
+                account.location == site && matches!(account.owner, AccountOwner::Person(_))
+            })
+            .unwrap()
+            .id;
+        let all = economy.try_available(f.market, CREDITS).unwrap();
+        let drain = Command::new(
+            "drain",
+            &runtime,
+            CommandPayload::Transfer {
+                from: f.market,
+                to: wallet,
+                resource: CREDITS,
+                amount: all,
+            },
+        );
+        runtime.enqueue(drain).unwrap();
+        runtime.step_n(27).unwrap();
+        let back = Command::new(
+            "back",
+            &runtime,
+            CommandPayload::Transfer {
+                from: wallet,
+                to: f.market,
+                resource: CREDITS,
+                amount: q(5_000),
+            },
+        );
+        runtime.enqueue(back).unwrap();
+        runtime.step_n(13).unwrap();
+        runtime
+    };
+    let base = go(&f);
+    let of_court = members_of(&base, court);
+    let garnished = listed(&base, "garnished");
+    assert!(!garnished.is_empty(), "no wages were garnished");
+    for row in &garnished {
+        let officer = row["officer"].as_u64().unwrap_or_else(|| panic!("{row}"));
+        assert!(of_court.contains(&officer), "{row}");
+    }
+
+    let unfit = yard::edited(&f, |raw| {
+        for officer in &of_court {
+            raw["people"][officer.to_string()]["injured_until"] = json!(100_000);
+            raw["people"][officer.to_string()]["health"] = json!({"injured": 20});
+        }
+    });
+    let nobody = go(&unfit);
+    assert!(wage_debt(&nobody) > 0, "the market owes late wages");
+    assert!(
+        listed(&nobody, "garnished").is_empty(),
+        "{:?}",
+        listed(&nobody, "garnished")
+    );
+    let blocked: u64 = nobody
+        .events()
+        .iter()
+        .filter(|event| event.kind == "regime_recovery")
+        .map(|event| event.inputs["blocked"].as_u64().unwrap_or(0))
+        .sum();
+    assert!(blocked > 0);
+}
+
 #[test]
 fn the_suspected_the_purged_and_followers_break_away() {
     use fde_core::world::{AffiliateInput, AssaultHarm, AssaultInput};

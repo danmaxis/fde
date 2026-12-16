@@ -1059,6 +1059,12 @@ each to the question in front of it:
    person against a declared base; no investigator, no investigation; a
    held-back case frees its investigator.
 6. The seed tests: **"Keep exact seeds, add a sweep tool (Recommended)"**.
+   Later the same day, when seeds 1 to 1,400 had given only two runs that
+   show every line: **"Can we proceed with partial seeds and leave the
+   complete seed search to the final step?"** — until the last step of A14
+   a seed may be held to exactly what it is known not to show, each line
+   still shown by another of the three; the coverage list is not shortened
+   and the last step searches again.
 7. The six open addendum questions: **"Ask me all six now"**.
 8. The search for rules with nobody doing them: **"Audit every act, plus a
    standing check (Recommended)"**.

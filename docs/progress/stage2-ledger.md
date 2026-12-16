@@ -5391,3 +5391,190 @@ chat is the user's.
   a coup was attempted).
 - **Process:** several edits of this step were made with replacement
   scripts, not the patch tool.
+
+### A14, step 1 (first part): rules need somebody to do them (2026-12-16)
+
+- **What it is:** an independent read of every act in `regime.rs` (jail
+  half) and `regime/allegiance.rs` listed seventeen places where something
+  might be recorded with nobody doing it. Each was checked against the
+  code. Fixed here, each seen failing first:
+  - **A leader sent themself.** With no office, whoever leads was among
+    those who could be sent into a hostile organization; a ring of one sent
+    its only member. Whoever leads sends somebody else.
+  - **Who leads an organization with no office** was its lowest id, so a
+    newcomer with a low id led it from the tick they joined (the firm's
+    plant led the ring it was sent into, and sent the ring's own member
+    back). It is the living member who has been of it longest, then the
+    lower id. The choice is mine, ahead of the `standing` rule of step 4.
+  - **A merger nobody asked for was refused for good.** With nobody inside
+    to ask, or nobody of the controller free to answer, `merger_denied`
+    was recorded and the merger never tried again. Now it waits; only what
+    core refuses is a refusal.
+  - **`distrusted` with nobody beside them** is no longer recorded.
+  - **`dropped` by an organization with nobody in it** no longer happens;
+    the row names who dropped them (`by`).
+  - **A vacant seat was filled with nobody to appoint.** It is filled by
+    one who exercises an office of the organization and is not held; the
+    row names them (`by`). With none the seat stays vacant.
+  - **`expelled` names who put them out** (`by`): whoever leads, where
+    they are not openly of the other organization, else the first member
+    who is not. `has_its_own` became `its_own`.
+  - **Taken in with no officer.** A first arrest needs a member of the
+    executor fit to serve; with none the order waits. `detained` and
+    `recaptured` name the officer where one is fit.
+  - **Searches with no officer.** A search is made by an officer fit to
+    serve; `contraband_found`, `weapon_found`, `tunnel_found` and
+    `loot_found` name them.
+  - **A captor brought back harmed their hostage.** In custody they do
+    nothing to them: the guard is freed. A grudge is settled only by a
+    captor who lets go.
+- **Not changed, on purpose:** bringing back somebody who got out does not
+  need a fit officer. Three existing tests specify that a captor is
+  brought back while the only guard is their hostage or hurt
+  (`a_guard_taken_hostage_is_freed_let_go_ransomed_or_harmed`,
+  `a_hostage_gets_away_fights_back_resents_leaves_or_is_turned`,
+  `an_attack_on_a_guard_is_tried_when_the_attacker_is_held_again`). My
+  first version required an officer there too and broke all three; the
+  rule was narrowed and the tests left as they were. Whether a jail with
+  nobody fit can bring anybody back is a question for the user.
+- **Checked, not a defect:** `coup_trial_bent` (it records why a court
+  that is the plotters' does not try them); a gang founded by people who
+  belong to another organization besides; `defected` after `expelled`
+  carrying the organization they were put out of.
+- **Checked, left open, with the reason:**
+  - whoever beats, kills a marked person, retaliates or silences is the
+    first living member, who may be held or elsewhere: it belongs with
+    "who is beside whom" (step 4);
+  - somebody found out or reported by a fellow who is secretly of the same
+    other organization: secret peers (step 4);
+  - a riot reckoned with everybody in solitary, and what it destroys with
+    nobody in the yard: no fixture reaches it yet;
+  - a price asked by an organization that keeps no account is never on the
+    ledger and is later "unpaid": only gangs founded inside keep no
+    account, and no test fixture has one outside a jail run;
+  - somebody who leaves and then cannot join is left belonging nowhere
+    with no record of it;
+  - a coup where nobody outside the plot holds a seat: core ends a dead
+    holder's seat and plotters who hold every seat already control, so no
+    fixture reaches it.
+- **Not yet done of step 1:** my own read of the debt and flight half of
+  `regime.rs`; the standing check over a pool of seeds.
+- **Tests:** `nothing_is_done_where_there_is_nobody_to_do_it` (seen
+  failing case by case: the ring's leader planted; `merger_denied` "nobody
+  of the other to answer for it"; `distrusted`; `dropped`),
+  `what_is_done_names_who_did_it` (seen failing: no `by`),
+  `a_jail_does_nothing_without_an_officer` (seen failing: `detained` with
+  no `officer`; and, with that one fix taken out again, the hostage harmed
+  by a captor brought back).
+- **Process:** two of these edits were again made with a replacement
+  script, not the patch tool.
+
+### A14, step 1 (second part): an order is carried out by somebody (2026-12-16)
+
+- **Found reading the debt and flight half of `regime.rs`:** a lawful
+  order (garnish, seizure, death, exile, custody, servitude, the wage
+  recovery against an organization) is carried out by the executor
+  *organization*. Core checks that the organization has the authority; it
+  does not, and should not, decide who of it acts. The host never asked
+  whether anybody of it could: an executor whose every member is dead,
+  held, taken along or hurt still garnished, seized, killed and expelled,
+  and no row named a person.
+- **Rule now:** an executor carries out an order through one of its
+  members who is alive, free and unhurt (the same people a jail counts as
+  fit to guard, taken by turns). An executor with nobody such is passed
+  over the way one that refuses is: the next one the table names acts, and
+  with none the order stands unexecuted. The `refused` row says so under
+  `nobody_at`. Each row of something carried out under an order names the
+  `officer`.
+- **Private tables:** not changed. Core already refuses a taking, injury,
+  killing, abduction or binding whose hand is dead or held
+  (`can_take_for`), and counts it as blocked. The event now names the
+  `collector` acting, which it did not.
+- **Checked and not a defect:** exile and death skip the dead; a hostage
+  whose captor died is freed; a court whose members are all dead or newer
+  than the sentence forgets it (`sentence_forgotten`).
+- **Left open, with the reason:**
+  - A private collector who dies or is held is never replaced unless they
+    were withholding; the table then recovers nothing for good. Replacing
+    them is a rule about who succeeds, which is the host's to declare, and
+    nothing declares it yet.
+  - A court with nobody alive and free still opens cases, hears and
+    sentences. That is step 6 (the court's staff investigate), where who
+    of the court can act is decided once for all its acts.
+  - A hurt collector of a private table still acts (core asks only alive
+    and free). Whether hurt should stop them is a core contract question.
+- **Custody is the exception in `appoint`:** an executor with nobody fit
+  is still appointed for a custody order, because `pursue` decides act by
+  act (a first arrest and a search need an officer; a return does not, the
+  rule kept in the first part and still open for the user).
+- **Also found, by reading rows of real runs:**
+  - Somebody was locked alone by nobody. `solitary` (for a find, for
+    misconduct, for a failed escape) and `recruiter_isolated` now need an
+    officer fit to serve and name them; the solitary that comes with
+    harder treatment names the guard who treats them harder. With no
+    officer nobody is locked alone, and `solitary_full` is not written
+    either.
+  - `planted` did not say who sent them: it carries `by`, the sender's
+    leader.
+- **The standing check** (`unaccounted` in `tests/regime_scenarios.rs`,
+  run inside each of the three seed tests and printed by the tuning run as
+  `UNACCOUNTED`, which `scripts/sweep-seeds.sh` lists): a table of every
+  act the regime records and who does it. Somebody named in a field to
+  somebody named in another (`officer`→`debtor`, `by`→`person`,
+  `by`→`guard`, …); themselves; or a body (a court's, a jail's or an
+  organization's standing act, or a rule's consequence). It fails on an
+  act the table does not have, on a doer who is no person of the world or
+  is missing, on somebody doing it to themselves, and on `expelled`,
+  `dropped`, `planted`, `defected` or `office_captured` recorded more than
+  three times for the same person and organization. Seen flagging: first
+  written with the guard acts the wrong way round (the prisoner is the
+  doer, the guard the one it is done to), it flagged them on all eight
+  seeds tried; with the table corrected, eight seeds are clean.
+- **What the table says openly is not personal yet:** a court's acts
+  (`opened`, `hearing`, `convicted`, `acquitted`, `closed`, `released`,
+  paroles, `held_back`), `housed`, `repaired`, `marked`, `distrusted`, the
+  price acts, `loyalty_moved` and `cooled` are a body's. Step 6 gives the
+  court's acts their person.
+- **Checked, no failing test to be had:** an officer could in principle be
+  picked to take themselves in (`officer_for` does not leave the person
+  out). The fixture never does it and eight real seeds do not either; the
+  jail test and the standing check both guard it, and the code is not
+  changed without a failing case.
+- **Viewer:** a `refused` row with only `nobody_at` was skipped as
+  unreadable; it is read and worded now, and `planted` says who sent them.
+- **Seeds:** the runs changed again with these rules, so the sweep begun
+  on the first part's code was stopped; complete seeds are rare (none in
+  the first 724 on the first part's code). On the final code,
+  `scripts/sweep-seeds.sh runtime 1 1400` gave two runs that show every
+  line, seeds 1149 and 1184, and fourteen that miss one.
+- **Owed, by the user's decision of 2026-12-16** ("Can we proceed with
+  partial seeds and leave the complete seed search to the final step?"):
+  the first two seed tests stay strict on 1149 and 1184; the third, seed
+  1017, is held to exactly what it is known not to show
+  (`SERVITUDE_OWED`: `recruited`/`approach_reported`), which the other two
+  show. The coverage list is not shortened. Steps 2 to 7 change the runs
+  again: after each, the seeds are kept or swapped for near ones and
+  what each does not show is listed the same way, each line still shown
+  by at least one of the three; the last step of A14 searches again and
+  empties the list.
+- **Found by the sweep:** the standing check flagged `hostage_escaped` on
+  seeds 1228 and 1311 as an act nobody was declared as doing. Reading the
+  source against the table gave twelve more of the same kind, none of
+  which the servitude runs had shown: `hostage_turned`, the coup acts,
+  `merged_openly`, `merged_back`, `merger_denied`, `breakaway_denied`,
+  `leaked`, `relation_bent`. All are in the table now; those done to an
+  organization name their person (`by`, or the coup's `leader`).
+- **Tests:** `an_order_is_carried_out_by_somebody_of_the_executor` (seen
+  failing: `garnished` with no `officer`; and `collector` null with that
+  line taken out), `late_wages_are_garnished_by_somebody_of_the_executor`
+  (seen failing: no `officer`), `a_jail_does_nothing_without_an_officer`
+  extended (seen failing: `solitary` with no `officer`),
+  `nothing_is_done_where_there_is_nobody_to_do_it` extended (seen failing:
+  `planted` with no `by`); viewer `lists an order passed over where an
+  executor had nobody to carry it out` and the `planted` wording (both
+  seen failing).
+- **Process:** the `collector` line and the row fields of the loan
+  recovery were written before their assertion existed; the assertion was
+  added after and seen failing with the line taken out. The change of
+  seeds in `tests/regime_scenarios.rs` was made with a script, not the
+  patch tool.

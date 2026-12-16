@@ -153,9 +153,9 @@ export function describeAllegianceAct(
     case 'found_out': return `${who} was found out by ${by} as secretly of ${of}`
     case 'reported': return `${by.replace('somebody', 'Somebody')} told ${name(row.main)} that ${who} is secretly of ${of}: it is no secret any more`
     case 'silenced': return `${who}, secretly of ${of}, killed ${someone(row.victim).replace('Somebody', 'somebody')}, who knew`
-    case 'expelled': return `${name(row.main)} expelled ${who} for being of ${of}`
+    case 'expelled': return `${name(row.main)} expelled ${who} for being of ${of}${row.by === null ? '' : `, put out by ${someone(row.by)}`}`
     case 'distrusted': return `${who} is trusted less in ${name(row.main)} for being of ${of}`
-    case 'dropped': return `${of} dropped ${who}: found out, they are no use to it`
+    case 'dropped': return `${of} dropped ${who}${row.by === null ? '' : `, by ${someone(row.by)}`}: found out, they are no use to it`
     case 'retaliated': return `${by.replace('somebody', 'Somebody')} of ${of} attacked ${someone(row.victim).replace('Somebody', 'somebody')} for what was done to ${who}`
     case 'silenced_by_own': return `${who} was killed by ${by} of ${of} before they could talk`
     case 'defected': return `${who} left ${name(row.main)} for ${of}`
@@ -168,7 +168,7 @@ export function describeAllegianceAct(
     case 'price_part': return `${who} paid ${row.amount === null ? 'part' : amount(row.amount)} of the price ${of} asks${row.obligation === null ? '' : ` (debt ${row.obligation})`}`
     case 'price_paid': return `${who} paid ${row.amount === null ? 'the rest' : amount(row.amount)} and owes ${of} nothing more${row.obligation === null ? '' : ` (debt ${row.obligation})`}`
     case 'price_unpaid': return `${who} did not pay the price ${of} asked in time`
-    case 'planted': return `${who} was sent by ${name(row.main)} into ${of}, and stays its member in secret`
+    case 'planted': return `${who} was sent by ${name(row.main)}${row.by === null ? '' : ` (by ${someone(row.by)})`} into ${of}, and stays its member in secret`
     case 'cooled': return `${of} holds ${row.by ?? 'somewhat'} less against ${name(row.against)}`
     case 'loyalty_moved': {
       const moved = row.change === null ? 'differently' : `${Math.abs(row.change)} ${row.change < 0 ? 'less' : 'more'}`
@@ -180,7 +180,7 @@ export function describeAllegianceAct(
         : row.cause === null ? null : MOVED_WORDS[row.cause] ?? row.cause
       return `${who} feels ${moved} for ${of}${now}${cause === null ? '' : `: ${cause}`}`
     }
-    case 'office_captured': return `${who} was put into a vacant office of ${of}${row.office === null ? '' : ` (office ${row.office})`}, and is secretly of ${name(row.for)}`
+    case 'office_captured': return `${who} was put into a vacant office of ${of}${row.office === null ? '' : ` (office ${row.office})`}${row.by === null ? '' : ` by ${someone(row.by)}`}, and is secretly of ${name(row.for)}`
     case 'coup_attempted': return `${together(row.people)}, ${row.people.length} of the ${row.of ?? 'members'} of ${of}, tried to take it for ${name(row.for)}`
       + `${row.leader === null ? '' : `, led by ${someone(row.leader)}`}`
     case 'coup_succeeded': return `The coup in ${of} won for ${name(row.for)}`
