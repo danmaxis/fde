@@ -217,6 +217,7 @@ impl InstitutionCommand {
                 observed_at: tick,
                 source: source.into(),
                 proof: proof.into(),
+                loyalty: None,
             })?)?,
         })
     }

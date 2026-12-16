@@ -4,7 +4,7 @@ use fde_types::{OrganizationId, PersonId, Tick};
 use serde::{Deserialize, Serialize};
 
 use super::{World, WorldError};
-use crate::people::LifeState;
+use crate::people::{FULL_LOYALTY, LifeState};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -15,6 +15,10 @@ pub struct JoinInput {
     pub observed_at: Tick,
     pub source: String,
     pub proof: String,
+    /// What they feel for it from the start, 0 to 100; absent, the
+    /// ordinary full. The host decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loyalty: Option<u8>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -64,6 +68,7 @@ impl World {
                 || input.input_id.trim().is_empty()
                 || input.source.trim().is_empty()
                 || input.proof.trim().is_empty()
+                || input.loyalty.is_some_and(|loyalty| loyalty > FULL_LOYALTY)
             {
                 return Err(WorldError::InvalidObservation);
             }
@@ -81,12 +86,15 @@ impl World {
                 .ok_or(WorldError::MissingOrganization(input.organization))?
                 .add_member(input.subject, world.tick)
                 .map_err(|_| WorldError::InvalidReference)?;
-            world
+            let relations = &mut world
                 .people
                 .get_mut(&input.subject)
                 .ok_or(WorldError::MissingPerson(input.subject))?
-                .relations
-                .membership = Some(input.organization);
+                .relations;
+            relations.membership = Some(input.organization);
+            // A membership begins at what the host passes, unseen.
+            relations.loyalty = input.loyalty.unwrap_or(FULL_LOYALTY);
+            relations.seen.clear();
             let sequence = u64::try_from(world.join_journal.receipts.len())
                 .ok()
                 .and_then(|count| count.checked_add(1))

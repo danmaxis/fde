@@ -2578,6 +2578,7 @@ fn remerge_turn(
                         observed_at: tick,
                         source: SOURCE.into(),
                         proof: REGIME_RULE.into(),
+                        loyalty: None,
                     })
                     .is_ok();
             if !done {
@@ -2762,6 +2763,7 @@ fn found_breakaway(
                         observed_at: tick,
                         source: SOURCE.into(),
                         proof: REGIME_RULE.into(),
+                        loyalty: None,
                     })
                     .is_err()
             {
@@ -2992,22 +2994,19 @@ fn plants_turn(
                 observed_at: tick,
                 source: SOURCE.into(),
                 proof: REGIME_RULE.into(),
+                // They begin at the cover the rule declares; what others
+                // made of their loyalty ended with the membership they left.
+                loyalty: Some(rule.cover),
             }))?;
             if joined.is_none() {
                 continue;
             }
-            // What others made of their loyalty was about the organization
-            // they left.
-            let _ = c.world.forget_seen_loyalty(agent);
             let kept = soft(c.world.affiliate(fde_core::world::AffiliateInput {
                 subject: agent,
                 organization: *sender,
                 secret: true,
                 loyalty,
             }))?;
-            let _ = c
-                .world
-                .shift_loyalty(agent, None, i16::from(rule.cover) - i16::from(loyalty));
             if kept.is_some() {
                 acts.push(json!({
                     "act": "planted", "tick": tick, "person": agent,
@@ -3454,13 +3453,12 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
                 observed_at: tick,
                 source: SOURCE.into(),
                 proof: REGIME_RULE.into(),
+                // They begin at what they felt for it as a further member;
+                // what the old fellows made of them ended with the old
+                // membership.
+                loyalty: Some(row.loyalty),
             }))?;
             if joined.is_some() {
-                let _ =
-                    c.world
-                        .shift_loyalty(subject, None, i16::from(row.loyalty) - i16::from(own));
-                // What the old fellows made of them is of no use now.
-                let _ = c.world.forget_seen_loyalty(subject);
                 acts.push(entry("defected"));
                 break;
             }

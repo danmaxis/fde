@@ -5578,3 +5578,44 @@ chat is the user's.
   added after and seen failing with the line taken out. The change of
   seeds in `tests/regime_scenarios.rs` was made with a script, not the
   patch tool.
+
+### A14, step 2: loyalty belongs to a membership (2026-12-16)
+
+User, 2026-12-16: loyalty on changing main organization — "Start fresh,
+keep the old on record".
+
+- **Before:** what somebody felt for their main organization was one number
+  on the person. Leaving and joining elsewhere carried it over, with what
+  each observer took them to be; a grievance against the old organization
+  became disloyalty to the new one.
+- **Contract (core):** a membership row gains `felt`, what the person felt
+  when it ended (absent while it runs and on rows ended before this).
+  A departure writes it there, and the person, belonging nowhere, is back
+  at the ordinary full with nothing seen of them. A joining takes an
+  optional `loyalty`, 0 to 100, absent meaning full, and begins there with
+  nothing seen. Founders begin full.
+- **Policy (host):** what a joiner begins at is the host's: what they felt
+  for it as a further member where they were one, else what the world
+  declares.
+- **Not changed:** a split, a merger and a succession move people between
+  organizations as one body; what they feel goes with them as before.
+- **Host:** a plant begins at the rule's `cover` and somebody going over at
+  what they felt for the organization as a further member, both passed to
+  the joining now and no longer set by moving the carried number after it
+  (which, starting from full, would have given the wrong value). A gang's
+  `joins` rule may declare `loyalty` (0 to 100, absent full; more is
+  refused as configuration); the servitude world leaves it at full.
+- **Tests:** core `loyalty_belongs_to_a_membership` (seen failing: first
+  not compiling for want of the two fields, then `felt` absent where 30
+  was expected); runtime `people_inside_join_a_gang_or_found_one` extended
+  (seen failing: a joiner at 100 where the world declares 60). The plant
+  and going-over tests that were there hold the values those sites pass.
+- **Runs:** the three runtime seeds show what they showed (1149 and 1184
+  everything, 1017 all but its one owed line) and the server's 928 still
+  misses only its owed line; the servitude recording changed in its bytes
+  and is regenerated.
+- **Left open:** the starting value of an ordinary joining through the
+  host command stays the ordinary full; no world declares another yet.
+  A row ended by death carries no `felt`.
+- **Process:** the two contract fields and the `loyalty: None` of plain
+  joining literals in tests were added with a script, not the patch tool.

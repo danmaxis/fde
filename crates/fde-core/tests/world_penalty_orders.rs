@@ -374,6 +374,7 @@ fn join(w: &mut World, id: &str, person: PersonId, organization: OrganizationId)
         observed_at: w.tick(),
         source: "host".into(),
         proof: format!("proof-{id}"),
+        loyalty: None,
     }
 }
 

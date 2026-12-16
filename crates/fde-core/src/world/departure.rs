@@ -700,11 +700,25 @@ impl World {
         self.institutions
             .leave_member(input.organization, input.subject, self.tick)
             .map_err(WorldError::Institution)?;
-        self.people
-            .get_mut(&input.subject)
-            .expect("checked person")
-            .desert(self.tick)
-            .map_err(WorldError::People)?;
+        let person = self.people.get_mut(&input.subject).expect("checked person");
+        person.desert(self.tick).map_err(WorldError::People)?;
+        // What they felt for it stays on the membership that ended; nowhere,
+        // they are at the ordinary full and nothing is seen of them.
+        let felt = std::mem::replace(&mut person.relations.loyalty, crate::people::FULL_LOYALTY);
+        person.relations.seen.clear();
+        let tick = self.tick;
+        if let Some(row) = self
+            .institutions
+            .organizations
+            .get_mut(&input.organization)
+            .and_then(|organization| {
+                organization.members.iter_mut().rev().find(|row| {
+                    row.person == input.subject && row.left == Some(tick) && row.felt.is_none()
+                })
+            })
+        {
+            row.felt = Some(felt);
+        }
         let eligibility = self.eligibility();
         let org = self
             .institutions

@@ -997,6 +997,7 @@ fn a_founder_s_membership_is_on_record_like_any_other() {
             observed_at: world.tick(),
             source: "host".into(),
             proof: "rule".into(),
+            loyalty: None,
         })
         .expect("a founder joins again");
     for world in [&world, &at_once] {
@@ -1078,4 +1079,91 @@ fn control_from_inside_goes_by_who_exercises_the_offices() {
     world.shift_loyalty(deputy, None, -50).unwrap();
     assert_eq!(world.controller_of(guard), Some(crew));
     world.validate().unwrap();
+}
+
+/// What somebody feels for their main organization belongs to that
+/// membership: ended, it stays on the row; nowhere, they are at the
+/// ordinary full with nothing seen of them; a joining begins at what the
+/// host passes (user, 2026-12-16: "Start fresh, keep the old on record").
+#[test]
+fn loyalty_belongs_to_a_membership() {
+    use fde_core::world::{DepartureInput, FoundInput, JoinInput};
+    let mut world = fixture(false);
+    let (one, two, three) = (PersonId(1), PersonId(2), PersonId(3));
+    let leaves = |world: &mut World, id: &str, person: PersonId, organization: OrganizationId| {
+        world.record_departure(DepartureInput {
+            input_id: id.into(),
+            subject: person,
+            organization,
+            observed_at: world.tick(),
+            source: "host".into(),
+            proof: "rule".into(),
+        })
+    };
+    let joins = |world: &mut World, id: &str, person: PersonId, organization, loyalty| {
+        world.record_joining(JoinInput {
+            input_id: id.into(),
+            subject: person,
+            organization,
+            observed_at: world.tick(),
+            source: "host".into(),
+            proof: "rule".into(),
+            loyalty,
+        })
+    };
+    let felt = |world: &World, organization: OrganizationId, person: PersonId| -> Vec<Option<u8>> {
+        world.institutions().organizations[&organization]
+            .members
+            .iter()
+            .filter(|row| row.person == person)
+            .map(|row| row.felt)
+            .collect()
+    };
+    let first = OrganizationId(1);
+    world.shift_loyalty(two, None, -70).unwrap();
+    world.shift_seen_loyalty(one, two, -40).unwrap();
+    world.shift_loyalty(three, None, -20).unwrap();
+    assert_eq!(felt(&world, first, two), vec![None]);
+    world.set_tick(Tick::new(1)).unwrap();
+    leaves(&mut world, "left:2", two, first).unwrap();
+    leaves(&mut world, "left:3", three, first).unwrap();
+    // What was felt is on the ended rows, and they are back at full.
+    assert_eq!(felt(&world, first, two), vec![Some(30)]);
+    assert_eq!(felt(&world, first, three), vec![Some(80)]);
+    assert_eq!(world.loyalty(two, None), 100);
+    assert_eq!(world.seen_loyalty(one, two), 100);
+    // Founders begin full.
+    world.set_tick(Tick::new(2)).unwrap();
+    let ring = world
+        .found_organization(FoundInput {
+            input_id: "found:ring".into(),
+            observed_at: world.tick(),
+            source: "host".into(),
+            proof: "rule".into(),
+            name: "Ring".into(),
+            founders: vec![two, three],
+            rivals: vec![],
+        })
+        .unwrap()
+        .organization;
+    assert_eq!(world.loyalty(three, None), 100);
+    world.shift_loyalty(three, None, -45).unwrap();
+    world.shift_seen_loyalty(two, three, -10).unwrap();
+    world.set_tick(Tick::new(3)).unwrap();
+    leaves(&mut world, "left:ring:3", three, ring).unwrap();
+    assert_eq!(felt(&world, ring, three), vec![Some(55)]);
+    // A joining begins at what is passed, or full; never past 100.
+    world.set_tick(Tick::new(4)).unwrap();
+    let mut plain = world.clone();
+    joins(&mut plain, "joined:3", three, first, None).unwrap();
+    assert_eq!(plain.loyalty(three, None), 100);
+    assert!(joins(&mut world.clone(), "joined:3", three, first, Some(101)).is_err());
+    joins(&mut world, "joined:3", three, first, Some(40)).unwrap();
+    assert_eq!(world.loyalty(three, None), 40);
+    assert_eq!(world.seen_loyalty(two, three), 100);
+    // The earlier membership keeps what was felt under it.
+    assert_eq!(felt(&world, first, three), vec![Some(80), None]);
+    world.validate().unwrap();
+    let saved = serde_json::to_value(&world).unwrap();
+    assert_eq!(serde_json::from_value::<World>(saved).unwrap(), world);
 }

@@ -2785,6 +2785,7 @@ fn a_collector_may_delay_or_refuse_and_is_dismissed_for_it() {
             observed_at: now,
             source: "test".into(),
             proof: "join-market".into(),
+            loyalty: None,
         })
         .unwrap();
     let go = |collector: PersonId, stance: Option<CollectorStance>| -> Runtime {
@@ -9010,10 +9011,38 @@ fn people_inside_join_a_gang_or_found_one() {
         who: EVERYBODY,
         attacked: false,
         at_least: 1,
+        loyalty: None,
     };
     let joined = run_for(&f, gangs(Some(joining), None), 24, 100);
     let rows = acts(&joined, "joined_gang");
     assert!(!rows.is_empty(), "nobody joined");
+    // They begin at what the world declares for it, or at the ordinary
+    // full: what somebody feels belongs to the membership (A14, step 2).
+    let declared = GangJoin {
+        loyalty: Some(60),
+        ..joining
+    };
+    let cooler = run_for(&f, gangs(Some(declared), None), 24, 100);
+    let cool = acts(&cooler, "joined_gang");
+    assert_eq!(debtors(&cool), debtors(&rows));
+    for (runtime, rows, felt) in [(&joined, &rows, 100), (&cooler, &cool, 60)] {
+        for entry in rows {
+            let person = PersonId(entry["debtor"].as_u64().unwrap());
+            assert_eq!(runtime.world().loyalty(person, None), felt);
+        }
+        assert!(
+            runtime
+                .world()
+                .join_receipts()
+                .iter()
+                .all(|receipt| receipt.input.loyalty == Some(felt).filter(|felt| *felt < 100))
+        );
+    }
+    let over = GangJoin {
+        loyalty: Some(101),
+        ..joining
+    };
+    refused(&f, gangs(Some(over), None));
     for entry in &rows {
         let person = entry["debtor"].as_u64().unwrap();
         assert_eq!(entry["organization"], market.0);

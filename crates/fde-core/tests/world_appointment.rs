@@ -262,6 +262,7 @@ fn appointments_are_replayed_with_departures_and_joinings_in_order() {
             observed_at: Tick::new(2),
             source: "host".into(),
             proof: "rule".into(),
+            loyalty: None,
         })
         .unwrap();
     world

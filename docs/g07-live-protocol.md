@@ -1041,6 +1041,17 @@ main organization at the start of the row's turn, or null).
 > whose executor has nobody counts one `blocked` and does nothing. In
 > `prosecuted`, `solitary` and `recruiter_isolated` carry `officer`; in
 > `regime_allegiance`, `planted` carries `by` (the sender's leader).
+>
+> Loyalty belongs to a membership (2026-12-16, A14 step 2). In the world's
+> organizations a `members` row may carry `felt`, 0 to 100: what the person
+> felt for it when that main membership ended by a departure; absent while
+> it runs and on rows ended before this. Whoever leaves is at 100 with
+> nothing in `seen` while they belong nowhere. A joining receipt's `input`
+> may carry `loyalty`, 0 to 100, what the membership began at; absent, 100.
+> The regime passes: the `cover` of a plant; what somebody going over felt
+> for the organization as a further member; and for a gang joined inside,
+> the `loyalty` its `joins` rule declares (optional, 0 to 100, absent 100).
+> A split, a merger and a succession carry what was felt as before.
 
 #### Not covered here
 

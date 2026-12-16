@@ -591,6 +591,10 @@ pub struct GangJoin {
     #[serde(default)]
     pub attacked: bool,
     pub at_least: u32,
+    /// What they feel for it from the start, 0 to 100; absent, the
+    /// ordinary full.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loyalty: Option<u8>,
 }
 
 /// `at_least` people within `who` who belong nowhere, held together, found
@@ -796,6 +800,10 @@ impl Inside {
                     && rule
                         .joins
                         .is_none_or(|rule| rule.who.is_valid() && (1..=1_000).contains(&rule.at_least))
+                    && rule
+                        .joins
+                        .and_then(|rule| rule.loyalty)
+                        .is_none_or(|loyalty| loyalty <= 100)
                     && rule
                         .forms
                         .is_none_or(|rule| {

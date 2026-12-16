@@ -2995,6 +2995,7 @@ fn daily_life_lending(
                         },
                         attacked: true,
                         at_least: 4,
+                        loyalty: None,
                     }),
                     forms: Some(crate::GangForm {
                         who: LeaderGate {

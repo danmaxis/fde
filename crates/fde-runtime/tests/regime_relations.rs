@@ -85,6 +85,7 @@ fn a_member_and_a_former_member_of_the_holder_s_organization_get_their_own_terms
                 observed_at: tick,
                 source: "test".into(),
                 proof: "test".into(),
+                loyalty: None,
             })
             .unwrap();
     }

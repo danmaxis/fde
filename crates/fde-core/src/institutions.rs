@@ -172,6 +172,10 @@ pub struct Membership {
     pub person: PersonId,
     pub joined: Tick,
     pub left: Option<Tick>,
+    /// What the person felt for the organization when a main membership
+    /// ended, 0 to 100. Absent while it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub felt: Option<u8>,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Relation {
@@ -312,6 +316,11 @@ impl Organization {
             .members
             .iter()
             .any(|m| m.left.is_some_and(|left| left < m.joined))
+            // What was felt is of a membership that ended, within bounds.
+            || self.members.iter().any(|m| {
+                m.felt
+                    .is_some_and(|felt| m.left.is_none() || felt > crate::people::FULL_LOYALTY)
+            })
             || self
                 .members
                 .windows(2)
@@ -429,6 +438,7 @@ impl Organization {
             person: p,
             joined: t,
             left: None,
+            felt: None,
         });
         self.members
             .sort_by_key(|m| (m.person, m.joined, m.left.is_none(), m.left));
@@ -1809,6 +1819,7 @@ impl Institutions {
                 person: *p,
                 joined: tick,
                 left: None,
+                felt: None,
             });
         }
         next.organizations
@@ -2061,6 +2072,7 @@ impl Institutions {
                 person: *m,
                 joined: tick,
                 left: None,
+                felt: None,
             });
         }
         target_org

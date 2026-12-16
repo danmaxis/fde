@@ -138,12 +138,15 @@ impl World {
                 .collect();
             world.institutions.organizations.insert(id, organization);
             for founder in &input.founders {
-                world
+                let relations = &mut world
                     .people
                     .get_mut(founder)
                     .ok_or(WorldError::MissingPerson(*founder))?
-                    .relations
-                    .membership = Some(id);
+                    .relations;
+                relations.membership = Some(id);
+                // Founders begin at the ordinary full, unseen.
+                relations.loyalty = crate::people::FULL_LOYALTY;
+                relations.seen.clear();
             }
             let sequence = u64::try_from(world.founding_journal.receipts.len())
                 .ok()

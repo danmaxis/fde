@@ -8601,7 +8601,7 @@ fn pursue(
                             founders.sort();
                             (rule, founders)
                         });
-                        if let Some((_, (organization, _))) = join {
+                        if let Some((joining, (organization, _))) = join {
                             let done = c.world.record_joining(fde_core::world::JoinInput {
                                 input_id: format!("regime:gang:{case_id}:{}", tick.get()),
                                 subject: person,
@@ -8609,6 +8609,7 @@ fn pursue(
                                 observed_at: tick,
                                 source: SOURCE.into(),
                                 proof: REGIME_RULE.into(),
+                                loyalty: joining.loyalty.filter(|loyalty| *loyalty < 100),
                             });
                             match done {
                                 Ok(_) => {
