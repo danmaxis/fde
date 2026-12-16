@@ -8851,6 +8851,7 @@ fn a_hostage_gets_away_fights_back_resents_leaves_or_is_turned() {
         seats: None,
         credit: None,
         extract: None,
+        gain: None,
         forbidden: vec![pair],
         suspicion: 60,
         scrutiny_at: 50,
@@ -15426,6 +15427,268 @@ fn what_is_founded_has_a_leader_from_the_start() {
     ));
     let loaded = Runtime::load_json(&whole.save_json().unwrap()).unwrap();
     assert_eq!(loaded.state_hash().unwrap(), whole.state_hash().unwrap());
+}
+
+/// The same gang under a leader who attacks and under one who is for gain
+/// (user, 2026-12-16): the second sends nobody and strikes nobody, takes
+/// protection money into the gang's own account, shares it, and his people
+/// trust him for the money and for being the strongest.
+#[test]
+fn a_leader_for_gain_is_kept_for_what_he_brings_in() {
+    use fde_core::world::{FoundInput, FoundOffice};
+    use fde_runtime::{Allegiance, Beating, Credit, Gain, Hurt, Plant, Punish, Seats};
+    use inside::EVERYBODY;
+    use yard::edited;
+    let base = fixture_of(12);
+    let market = OrganizationId(2);
+    let nowhere = |f: &Fixture| -> Vec<PersonId> {
+        f.scenario
+            .world
+            .people()
+            .values()
+            .filter(|person| person.relations.membership.is_none())
+            .map(|person| person.id)
+            .collect()
+    };
+    let crew: Vec<PersonId> = nowhere(&base).into_iter().take(5).collect();
+    let mut f = Fixture {
+        scenario: base.scenario.clone(),
+        market: base.market,
+        court: base.court,
+    };
+    f.scenario.laboratory = false;
+    f.scenario.laboratory_kind = LaboratoryKind::Standard;
+    f.scenario.laboratory_space = None;
+    let world = &mut f.scenario.world;
+    let ring = world
+        .found_organization(FoundInput {
+            input_id: "found:ring".into(),
+            observed_at: world.tick(),
+            source: "host".into(),
+            proof: "rule".into(),
+            name: "Ring".into(),
+            founders: crew.clone(),
+            rivals: vec![(market, 60)],
+            offices: vec![FoundOffice {
+                name: "leader".into(),
+                holder: crew[0],
+                held_in_custody: true,
+            }],
+        })
+        .unwrap()
+        .organization;
+    for person in &crew[1..] {
+        world.shift_regard(*person, crew[0], 50, 0).unwrap();
+    }
+    let led_by = |opportunism: i16| {
+        edited(&f, |raw| {
+            raw["people"][crew[0].0.to_string()]["traits"]["opportunism"] = json!(opportunism);
+        })
+    };
+    let (striker, earner) = (led_by(0), led_by(100));
+    let gain = Gain {
+        who: LeaderGate {
+            leader_trait: LeaderTrait::Opportunism,
+            at_least: Some(50),
+            at_most: None,
+        },
+        resource: CREDITS,
+        take: q(100),
+        leave: q(200),
+        share: 50,
+        enough: q(100),
+        earned: 6,
+        nothing: 4,
+        dominant: 3,
+    };
+    let table = |gain: Option<Gain>| Allegiance {
+        scrutiny_at: 100,
+        find_chance: 100,
+        report_ticks: 8,
+        expels: true,
+        plant: Some(Plant {
+            who: EVERYBODY,
+            loyal_at_least: 50,
+            cover: 60,
+        }),
+        punish: Some(Punish {
+            beating: Some(Beating {
+                chance: 100,
+                hurt: Hurt {
+                    severity: 20,
+                    heal_ticks: 4,
+                },
+            }),
+            ..Punish::default()
+        }),
+        credit: Some(Credit {
+            exposed: 10,
+            hurt: 5,
+            killed: 25,
+            succeeded: 8,
+        }),
+        seats: Some(Seats {
+            every: 2,
+            begins: 50,
+            trust: 40,
+            loyalty: 0,
+            held_more: 0,
+            held_weight: 100,
+            support: 50,
+        }),
+        gain,
+        ..Allegiance::default()
+    };
+    let run = |f: &Fixture, gain: Option<Gain>, ticks: u32| {
+        let runtime = run_table(f, vec![], vec![], (vec![], Some(table(gain))), ticks).unwrap();
+        let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+        assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+        runtime
+    };
+    let said = |runtime: &Runtime, act: &str| -> Vec<serde_json::Value> {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_allegiance")
+            .flat_map(|event| event.inputs["acts"].as_array().cloned().unwrap_or_default())
+            .filter(|entry| entry["act"] == act && entry["organization"] != json!(market))
+            .collect()
+    };
+    // What was done to one of the ring by anybody.
+    let said_of = |runtime: &Runtime, act: &str| -> Vec<serde_json::Value> {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_allegiance")
+            .flat_map(|event| event.inputs["acts"].as_array().cloned().unwrap_or_default())
+            .filter(|entry| entry["act"] == act)
+            .filter(|entry| crew.iter().any(|person| entry["person"] == json!(person)))
+            .collect()
+    };
+    let money = |runtime: &Runtime, owner: AccountOwner| -> i64 {
+        let accounts = &runtime.world().economy().accounts;
+        accounts
+            .values()
+            .filter(|account| account.owner == owner)
+            .filter_map(|account| account.balances.get(&CREDITS))
+            .map(|balance| balance.available.scaled())
+            .sum()
+    };
+    let purse = |runtime: &Runtime| money(runtime, AccountOwner::Organization(ring));
+
+    // One period: from each of those who belong nowhere, at most `take`
+    // and never below `leave`; half of it goes to the members.
+    let (before, first) = (run(&earner, None, 4), run(&earner, Some(gain), 4));
+    let rows = said(&first, "protection_taken");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let payers: Vec<u64> = rows[0]["people"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| id.as_u64().unwrap())
+        .collect();
+    assert!(!payers.is_empty());
+    assert!(
+        payers
+            .iter()
+            .all(|id| nowhere(&f).contains(&PersonId(*id)) && !crew.contains(&PersonId(*id)))
+    );
+    let taken = rows[0]["amount"].as_i64().unwrap();
+    assert!(taken > 0 && taken <= 100 * i64::try_from(payers.len()).unwrap());
+    let shares = said(&first, "gain_shared");
+    let each = shares[0]["amount"].as_i64().unwrap();
+    let sharers = i64::try_from(shares[0]["people"].as_array().unwrap().len()).unwrap();
+    assert!(each > 0 && each * sharers <= taken / 2);
+    assert_eq!(purse(&first), taken - each * sharers);
+    // It is theirs before it is the gang's: nothing is made.
+    let all = |runtime: &Runtime| -> i64 {
+        let accounts = &runtime.world().economy().accounts;
+        accounts
+            .values()
+            .filter_map(|account| account.balances.get(&CREDITS))
+            .map(|balance| balance.available.scaled())
+            .sum()
+    };
+    assert_eq!(all(&before), all(&first));
+
+    // The two leaders, side by side.
+    let (war, trade) = (run(&striker, Some(gain), 24), run(&earner, Some(gain), 24));
+    assert!(!said(&war, "leader_answers").is_empty());
+    assert_eq!(said(&war, "leader_deposed")[0]["person"], json!(crew[0]));
+    assert!(said(&trade, "leader_deposed").is_empty());
+    assert!(said(&trade, "protection_taken").len() > 1);
+    for act in ["planted", "marked", "retaliated"] {
+        assert!(
+            said(&trade, act)
+                .iter()
+                .all(|row| row["main"] != json!(ring)),
+            "{act}"
+        );
+    }
+    let count = |runtime: &Runtime| {
+        runtime
+            .world()
+            .people()
+            .values()
+            .filter(|person| {
+                person.relations.membership == Some(ring) && person.life == LifeState::Alive
+            })
+            .count()
+    };
+    assert_eq!(count(&trade), 5);
+    // His agents are beaten for it; nobody is hurt for the other.
+    assert!(!said_of(&war, "beaten").is_empty());
+    assert!(said_of(&trade, "beaten").is_empty());
+    assert!(purse(&trade) > purse(&war));
+    let causes = |runtime: &Runtime| -> std::collections::BTreeSet<String> {
+        said(runtime, "leader_answers")
+            .iter()
+            .map(|row| row["cause"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert!(causes(&trade).contains("earned") && causes(&trade).contains("dominant"));
+    let trust = trade.world().regard(crew[1], crew[0]).trust;
+    assert!(trust > 50, "{trust}");
+
+    // Nobody has anything to take: it costs him.
+    let poor = run(
+        &earner,
+        Some(Gain {
+            leave: q(1_000_000_000),
+            dominant: 0,
+            ..gain
+        }),
+        4,
+    );
+    assert!(said(&poor, "protection_taken").is_empty());
+    assert_eq!(poor.world().regard(crew[1], crew[0]).trust, 46);
+
+    for wrong in [
+        Gain { take: q(0), ..gain },
+        Gain { share: 101, ..gain },
+        Gain {
+            enough: q(0),
+            ..gain
+        },
+        Gain {
+            earned: 101,
+            ..gain
+        },
+        Gain {
+            nothing: 101,
+            ..gain
+        },
+        Gain {
+            dominant: 101,
+            ..gain
+        },
+        Gain {
+            resource: ResourceId(9_999),
+            ..gain
+        },
+    ] {
+        assert!(run_table(&f, vec![], vec![], (vec![], Some(table(Some(wrong)))), 0).is_err());
+    }
 }
 
 /// Somebody the leader sent is in danger once one of the rival's knows of

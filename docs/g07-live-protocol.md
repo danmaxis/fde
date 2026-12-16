@@ -1086,6 +1086,18 @@ main organization at the start of the row's turn, or null).
 > person is an open member of the sender again; after `extraction_failed`
 > their membership of it is open knowledge. For `credit` the first counts
 > as `succeeded`, the second as `exposed`.
+>
+> Run for gain (2026-12-16, A14 step 3e). The allegiance table may carry
+> `gain`: `{who, resource, take, leave, share?, enough, earned?, nothing?,
+> dominant?}`: `who` a leader gate, `take`, `leave` and `enough` scaled
+> quantities (`take` and `enough` above 0), the rest 0 to 100. It holds for
+> organizations that were founded. New acts in `regime_allegiance`:
+> `protection_taken` (`organization`, `by` who asked, `leader`, `resource`,
+> `amount` in all, `account` it went to, `people` who paid) and
+> `gain_shared` (`amount` to each of `people`). `leader_answers` has three
+> more causes: `earned`, `nothing`, `dominant`, with `over` null. The
+> organization's account is opened the first time, with ownership cause
+> `founded_account`.
 
 #### Not covered here
 

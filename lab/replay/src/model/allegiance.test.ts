@@ -101,6 +101,23 @@ describe('breakaways and takeovers in words', () => {
     ])
   })
 
+  it('says what an organization run for gain takes and shares', () => {
+    const row = { tick: 8, organization: 7, leader: 4, resource: 1 }
+    expect(told([
+      { ...row, act: 'protection_taken', by: 5, amount: 300, people: [8, 9] },
+      { ...row, act: 'gain_shared', amount: 30, people: [4, 5] },
+      { act: 'leader_answers', tick: 8, person: 4, organization: 7, cause: 'earned', change: 6, over: null, people: [5] },
+      { act: 'leader_answers', tick: 8, person: 4, organization: 7, cause: 'nothing', change: -4, over: null, people: [5] },
+      { act: 'leader_answers', tick: 8, person: 4, organization: 7, cause: 'dominant', change: 3, over: null, people: [5] },
+    ])).toEqual([
+      `Person 5 took ${amount(300)} of protection money for Organization 7, led by Person 4, from Person 8 and Person 9`,
+      `Organization 7, led by Person 4, shared what came in: ${amount(30)} each to Person 4 and Person 5`,
+      'Organization 7 trusts Person 4, who leads it, 6 more: they brought money in',
+      'Organization 7 trusts Person 4, who leads it, 4 less: nothing came in',
+      'Organization 7 trusts Person 4, who leads it, 3 more: it is stronger than those against it',
+    ])
+  })
+
   it('says what a leader answers for', () => {
     const row = { act: 'leader_answers', tick: 16, person: 4, organization: 7, over: 6, people: [5, 6] }
     expect(told([

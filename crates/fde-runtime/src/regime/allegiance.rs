@@ -8,9 +8,11 @@ use fde_core::world::{DepartureInput, JoinInput, LifecycleRequest};
 
 mod credit;
 mod extract;
+mod gain;
 pub(super) mod seats;
 pub use credit::Credit;
 pub use extract::Extract;
+pub use gain::Gain;
 pub use seats::Seats;
 
 /// How the joining of somebody their leader sent is entered.
@@ -102,6 +104,9 @@ pub struct Allegiance {
     /// A leader has somebody he sent got out before they are told of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extract: Option<Extract>,
+    /// A founded organization whose leader is for gain, not for fighting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gain: Option<Gain>,
 }
 
 /// What an organization controlled from inside does for the one that
@@ -859,6 +864,7 @@ impl Allegiance {
             && self.seats.is_none_or(|rule| rule.is_valid())
             && self.credit.is_none_or(|rule| rule.is_valid())
             && self.extract.is_none_or(|rule| rule.is_valid())
+            && self.gain.is_none_or(|rule| rule.is_valid(world))
             && self.terms.len() <= 32
             && self.terms.windows(2).all(|pair| pair[0].0 < pair[1].0)
             && self
@@ -977,6 +983,18 @@ impl Allegiance {
     /// another: its declared terms, or else what its kind allows and its
     /// leader is for, or else it takes them in.
     fn terms_of(&self, world: &World, organization: OrganizationId) -> Operative {
+        match self.declared_terms(world, organization) {
+            // Run for gain, it strikes nobody back.
+            Operative::Retaliate { .. } if self.for_gain(world, organization) => Operative::TakeIn,
+            terms => terms,
+        }
+    }
+
+    fn for_gain(&self, world: &World, organization: OrganizationId) -> bool {
+        self.gain.is_some_and(|rule| rule.runs(world, organization))
+    }
+
+    fn declared_terms(&self, world: &World, organization: OrganizationId) -> Operative {
         if let Some((_, terms)) = self.terms.iter().find(|(id, _)| *id == organization) {
             return *terms;
         }
@@ -1019,10 +1037,17 @@ impl Allegiance {
             });
             allowed.punish.map(|punish| willing.then_some(punish))
         });
-        match by_kind {
+        let decided = match by_kind {
             Some(decided) => decided,
             None => self.punish,
-        }
+        };
+        // Run for gain, it has nobody marked or hunted.
+        decided.map(|punish| Punish {
+            marked: punish
+                .marked
+                .filter(|_| !self.for_gain(world, organization)),
+            ..punish
+        })
     }
 
     fn forbids(&self, world: &World, a: OrganizationId, b: OrganizationId) -> bool {
@@ -2950,7 +2975,7 @@ fn no_word(
 fn plants_turn(
     c: &mut Canonical,
     tick: Tick,
-    rule: Plant,
+    (rule, gain): (Plant, Option<Gain>),
     acts: &mut Vec<Value>,
 ) -> Result<(), RuntimeError> {
     let live: Vec<OrganizationId> = c
@@ -2971,7 +2996,8 @@ fn plants_turn(
             .people()
             .get(&head)
             .is_some_and(|leader| rule.who.holds(rule.who.value(leader)));
-        if !led {
+        // Run for gain, it sends nobody.
+        if !led || gain.is_some_and(|gain| gain.runs(&c.world, *sender)) {
             continue;
         }
         for target in &live {
@@ -3149,7 +3175,7 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
         cool(c, tick, cooling, &mut acts);
     }
     if let Some(plant) = rule.plant {
-        plants_turn(c, tick, plant, &mut acts)?;
+        plants_turn(c, tick, (plant, rule.gain), &mut acts)?;
     }
     if let Some(moves) = rule.moves {
         moves_turn(c, tick, moves, &mut acts)?;
@@ -3505,6 +3531,9 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
                 break;
             }
         }
+    }
+    if let Some(gain) = rule.gain {
+        gain::turn(c, tick, gain, &mut acts)?;
     }
     // Last, when all that came of it this turn is known.
     if let Some(credit) = rule.credit {

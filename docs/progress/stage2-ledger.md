@@ -5735,3 +5735,37 @@ hold" (trust in the leader and loyalty to the organization); the scope is
   are found out and before they are told of); viewer wording (seen failing).
   Not tested: an agent or a leader in custody.
 - **Process:** two lines of the tests were corrected by a script.
+
+### A14, step 3e: a leader who is for gain (2026-12-16)
+
+- **Asked** (user): "a leader that doesn make direct attack its priority but
+  it is focused on resource/monetary gains from the gang and improving the
+  gang dominance and money also has improve his trust".
+- **Core contract:** `World::open_account(organization, location)` opens an
+  empty account, one at a place, for an organization that was founded and
+  stands. Its beginning is on the ownership history (`founded_account`).
+- **Rule** (`Allegiance.gain`, `regime/allegiance/gain.rs`): a founded
+  organization whose leader is within `who` sends nobody, strikes nobody
+  back and has nobody marked or hunted while they lead. Each period a free
+  member takes at most `take` from everybody who belongs nowhere and keeps
+  an account where its own is, leaving them `leave`; `share` percent is
+  split among the members. The members trust the leader more for a period
+  that brought `enough` and for being stronger than every rival (more
+  living members, then more of the resource), less for one with nothing.
+- **Seen in the test**, 24 ticks, the same gang: led by one who attacks, the
+  leader is put out once his first agent is caught and beaten, and 0 is
+  kept; led by one for gain, he still leads, is trusted 100 and 0.9 credits
+  are kept.
+- **Mine, open to correction:** a mark made before stands but is not hunted
+  while such a leader leads; killing one of its own before they talk is
+  still allowed, since that is no attack on others; a period that brought
+  less than `enough` moves nothing.
+- **Left open:** nobody reports the protection money and no court tries it:
+  it is no offence yet. No world declares `gain` yet.
+- **Tests:** core `a_founded_organization_opens_an_account_of_its_own` (seen
+  failing), runtime `a_leader_for_gain_is_kept_for_what_he_brings_in` (seen
+  failing: no such rule; then on two wrong expectations of mine: that the
+  attacking gang loses members, whom it takes back once put out, and a
+  negative quantity, which the type refuses), viewer wording (seen failing).
+- **Process:** the rule was wired in and the tests corrected by scripts, not
+  the patch tool.

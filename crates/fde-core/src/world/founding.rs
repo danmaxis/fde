@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::logistics::ensure;
 use super::{World, WorldError};
+use crate::economy::{AccountId, AccountOwner, StockLocation};
 use crate::institutions::{Assignment, GovernancePolicy, Office, Organization, Relation};
 use crate::people::LifeState;
 
@@ -285,6 +286,41 @@ impl World {
             ));
             world.founding_journal.seats.push(receipt.clone());
             Ok(receipt)
+        })
+    }
+
+    /// An account, with nothing in it, of an organization that was founded
+    /// and still stands: one at a place. Its beginning is on the ownership
+    /// history, as that of every account.
+    pub fn open_account(
+        &mut self,
+        organization: OrganizationId,
+        location: StockLocation,
+    ) -> Result<AccountId, WorldError> {
+        self.transaction(|world| {
+            let owner = AccountOwner::Organization(organization);
+            ensure(
+                world
+                    .foundings()
+                    .iter()
+                    .any(|receipt| receipt.organization == organization)
+                    && world
+                        .institutions
+                        .organizations
+                        .get(&organization)
+                        .is_some_and(|row| !row.dissolved)
+                    && world
+                        .economy
+                        .accounts
+                        .values()
+                        .all(|row| row.owner != owner || row.location != Some(location)),
+                WorldError::InvalidReference,
+            )?;
+            let tick = world.tick;
+            world
+                .economy
+                .create_account_at(owner, Some(location), tick, "founded_account")
+                .map_err(WorldError::Economy)
         })
     }
 

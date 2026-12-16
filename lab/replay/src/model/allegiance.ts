@@ -192,6 +192,10 @@ export function describeAllegianceAct(
     case 'seat_opened': return `${of} opened a seat${row.name === null ? '' : `: ${row.name}`}${row.office === null ? '' : ` (office ${row.office})`}`
     case 'seated': return `${who} was seated in ${of}${row.office === null ? '' : ` (office ${row.office})`}${row.by === null ? '' : ` by ${someone(row.by)}`}`
     case 'leader_deposed': return `${together(row.people)}, ${row.people.length} of the ${row.of ?? 'several'} lieutenants of ${of}, put ${who} out as leader${row.held === true ? ', who was in custody' : ''}; ${someone(row.by)} leads now`
+    case 'protection_taken': return `${by.replace('somebody', 'Somebody')} took ${row.amount === null ? 'some' : amount(row.amount)} of protection money for ${of}`
+      + `${row.leader === null ? '' : `, led by ${someone(row.leader)}`}, from ${together(row.people).replace('Some people', 'some people')}`
+    case 'gain_shared': return `${of}${row.leader === null ? '' : `, led by ${someone(row.leader)},`} shared what came in: `
+      + `${row.amount === null ? 'some' : amount(row.amount)} each to ${together(row.people).replace('Some people', 'some people')}`
     case 'extracted':
     case 'extraction_failed': {
       const doer = by.replace('somebody', 'Somebody')
@@ -207,6 +211,9 @@ export function describeAllegianceAct(
         : row.cause === 'hurt' ? `${over}, whom they sent, was beaten for it`
         : row.cause === 'killed' ? `${over}, one of its own, was killed`
         : row.cause === 'succeeded' ? `what they ordered over ${over.replace('Somebody', 'somebody')} was done`
+        : row.cause === 'earned' ? 'they brought money in'
+        : row.cause === 'nothing' ? 'nothing came in'
+        : row.cause === 'dominant' ? 'it is stronger than those against it'
         : row.cause
       return `${of} trusts ${who}, who leads it, ${moved}${cause === null ? '' : `: ${cause}`}`
     }

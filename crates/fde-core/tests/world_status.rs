@@ -1180,6 +1180,62 @@ fn loyalty_belongs_to_a_membership() {
 /// Every other office keeps the standing rule (user, 2026-12-16: "regarded
 /// as leaders even under custody", "Founded ones only").
 #[test]
+fn a_founded_organization_opens_an_account_of_its_own() {
+    use fde_core::{
+        economy::{AccountOwner, StockLocation},
+        world::{DepartureInput, FoundInput},
+    };
+    let mut world = fixture(false);
+    let founders = vec![PersonId(2), PersonId(3)];
+    world.set_tick(Tick::new(1)).unwrap();
+    for person in &founders {
+        world
+            .record_departure(DepartureInput {
+                input_id: format!("left:{}", person.0),
+                subject: *person,
+                organization: OrganizationId(1),
+                observed_at: world.tick(),
+                source: "host".into(),
+                proof: "rule".into(),
+            })
+            .unwrap();
+    }
+    let ring = world
+        .found_organization(FoundInput {
+            input_id: "found:ring".into(),
+            observed_at: world.tick(),
+            source: "host".into(),
+            proof: "rule".into(),
+            name: "Ring".into(),
+            founders,
+            rivals: vec![],
+            offices: vec![],
+        })
+        .unwrap()
+        .organization;
+    world.set_tick(Tick::new(2)).unwrap();
+    let (here, there) = (StockLocation(1), StockLocation(2));
+    let account = world.open_account(ring, here).unwrap();
+    let row = world.economy().accounts[&account].clone();
+    assert_eq!(row.owner, AccountOwner::Organization(ring));
+    assert_eq!(row.location, Some(here));
+    assert!(row.balances.is_empty());
+    let event = &world.economy().ownership_history(account).unwrap()[0];
+    assert_eq!((event.tick, event.previous_owner), (Tick::new(2), None));
+    // One at a place; another at another. None for one that was not
+    // founded, or that is not there; a refusal changes nothing.
+    let before = world.clone();
+    assert!(world.open_account(ring, here).is_err());
+    assert!(world.open_account(OrganizationId(1), there).is_err());
+    assert!(world.open_account(OrganizationId(99), there).is_err());
+    assert_eq!(world, before);
+    assert_ne!(world.open_account(ring, there).unwrap(), account);
+    world.validate().unwrap();
+    let saved = serde_json::to_value(&world).unwrap();
+    assert_eq!(serde_json::from_value::<World>(saved).unwrap(), world);
+}
+
+#[test]
 fn a_founded_organization_has_seats_held_even_in_custody() {
     use fde_core::world::{
         AppointInput, DepartureInput, DeposeInput, FoundInput, FoundOffice, OpenOfficeInput,
