@@ -6065,3 +6065,5 @@ Answers P11, P1 and P14 of the user (plan, A14, items 12, 9 and 14).
   `host_controls` 28, `lab_replay_export` 5: the recordings are unchanged.
   Viewer 964 passed, 2 skipped; type check, Clippy and formatting clean. Full
   verification follows.
+- **Verified (2026-12-17):** `bash scripts/verify.sh` on `92b43d5` ended with
+  `verify exit 0`: 3224 passed, 0 failed, 27 ignored.
