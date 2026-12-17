@@ -155,6 +155,11 @@ const DOERS: &[(&str, Doer)] = &[
     ("price_paid", Doer::Body),
     ("price_unpaid", Doer::Body),
     ("loyalty_moved", Doer::Body),
+    // The world bars it: nobody does it.
+    ("barred", Doer::Body),
+    // Several think better of somebody, each by themselves.
+    ("suspicion_faded", Doer::Body),
+    ("trusted_again", Doer::Body),
     // Between two organizations, with time.
     ("cooled", Doer::Body),
 ];

@@ -344,6 +344,13 @@ pub(crate) fn apply_for_regime(
     command: &JusticeCommand,
     tick: Tick,
 ) -> Result<bool, RuntimeError> {
+    // Where the world bars it about somebody, the order stands and nobody
+    // is taken to have carried it out.
+    if let JusticeCommand::ExecuteOrder { target, action, .. } = command
+        && crate::regime::allegiance::stops_order(c, *target, *action)
+    {
+        return Ok(false);
+    }
     apply_now(
         c,
         id,

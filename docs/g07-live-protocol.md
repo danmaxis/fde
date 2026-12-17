@@ -1169,6 +1169,27 @@ main organization at the start of the row's turn, or null).
 > told from 1. `leader_answers` has one more cause, `convicted`, with `over`
 > whoever was found guilty. In both the rows of `regime_offences` name
 > `offence` `<n>` and `offender`.
+>
+> Suspicion that fades, numbers by organization, protected people
+> (2026-12-17, A14 step 5). The allegiance table has three further optional
+> members. None of the laboratory kinds declares them yet.
+>
+> | Member | Shape | Meaning |
+> |---|---|---|
+> | `recovers` | `{every, by, cleared?}` | After `every` ticks (1 or more) with nothing new showing of somebody to one who takes them for less loyal, that one takes them to be `by` (1 to 100) more loyal, and again each `every` ticks. With `cleared: true` (absent: false) a court's finding of innocence, whatever the charge, ends it at once for those beside them and whoever exercises an office of the court |
+> | `own` | list of `[organization, numbers]`, ascending, at most 32 | What one organization goes by. `numbers` is `{moves?, breakaway?, takeover?, controlled?}`, not empty, each shaped like the table's member of that name. `kinds.of_crime` and `kinds.of_others` may carry the same as `numbers`. Each of the four is looked up by itself and taken whole: the organization's own, or else its kind's, or else the table's. One declared with nothing in it turns that rule off there |
+> | `protected` | list of `{person, barred}`, ascending, at most 64 | `barred` is an ascending, non-empty list out of `arrest` (custody, seized as a guard, hostage, bondage, forced servitude), `kill`, `hurt`, `affiliation` (what they belong to) and `office` (put out of one by others). An act barred is not done: a court's order stands unexecuted |
+>
+> New acts in `regime_allegiance`: `suspicion_faded` (`person`,
+> `organization` their main one or null, `people` who think better of them,
+> `by`); `barred` (`person`, `what` from the list above, `why` the rule that
+> tried it, `by` who would have done it or null). `barred` is told the first
+> time for each person, `what` and `why`; the saved runtime counts the rest
+> in `bars` (`since`, `last`, `times`). New act among the rows of
+> `regime_recovery` and `regime_offences`: `trusted_again`, after
+> `acquitted`, with `people`. The saved runtime also keeps `doubts` (person
+> → observer → tick something last showed). Neither `bars` nor `doubts` is in
+> `regime_state`.
 
 #### Not covered here
 

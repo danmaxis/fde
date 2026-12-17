@@ -61,6 +61,8 @@ export interface AllegianceActView {
   /** Of somebody accused: whether it could be shown, and whose they are. */
   readonly proven: boolean | null
   readonly rival: number | null
+  /** Of something the world bars about a protected person: what. */
+  readonly what: string | null
 }
 
 export interface AllegianceActs {
@@ -116,6 +118,7 @@ export function readAllegianceActs(events: readonly unknown[] | null | undefined
         backedBy: list(row.backed_by).map(count).filter((id): id is number => id !== null),
         proven: typeof row.proven === 'boolean' ? row.proven : null,
         rival: count(row.rival),
+        what: typeof row.what === 'string' ? row.what : null,
       })
     }
   }
@@ -172,6 +175,18 @@ const ADVICE_WORDS: Record<string, string> = {
   exposed: 'somebody they sent was found out', hurt: 'somebody they sent was beaten for it',
   killed: 'one of their own was killed', succeeded: 'it was done',
   earned: 'money came in', nothing: 'nothing came in',
+}
+
+function barred(row: AllegianceActView): string {
+  const does = (verb: string) => row.by === null ? `nobody could ${verb} them` : `${someone(row.by)} could not ${verb} them`
+  switch (row.what) {
+    case 'kill': return does('kill')
+    case 'hurt': return does('hurt')
+    case 'arrest': return row.by === null ? 'they could not be taken or held' : does('take or hold')
+    case 'affiliation': return 'what they belong to could not be changed'
+    case 'office': return 'they could not be put out of their office'
+    default: return `${row.what ?? 'what was tried'} was barred`
+  }
 }
 
 function describeAct(
@@ -256,6 +271,8 @@ function describeAct(
     case 'accused': return row.proven === true
       ? `${someone(row.by)}, who leads ${of}, accused ${who}, who had told ${name(row.rival)} of the order: they are found out`
       : `${someone(row.by)}, who leads ${of}, accused ${who}, as the order came out; nothing could be shown of them`
+    case 'suspicion_faded': return `${together(row.people)} ${row.people.length === 1 ? 'takes' : 'take'} ${who}${row.organization === null ? '' : ` of ${of}`} to be ${row.by === null ? '' : `${row.by} `}more loyal: nothing new has shown`
+    case 'barred': return `${who} is protected: ${barred(row)}`
     case 'coup_attempted': return `${together(row.people)}, ${row.people.length} of the ${row.of ?? 'members'} of ${of}, tried to take it for ${name(row.for)}`
       + `${row.leader === null ? '' : `, led by ${someone(row.leader)}`}`
     case 'coup_succeeded': return `The coup in ${of} won for ${name(row.for)}`

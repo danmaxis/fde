@@ -929,15 +929,18 @@ fn riot_damage(
         } else {
             continue;
         };
-        match c.world.assault(AssaultInput {
-            input_id: format!("regime:riot:{}:{}:{}", jailer.0, tick.get(), victim.0),
-            observed_at: tick,
-            source: SOURCE.into(),
-            proof: REGIME_RULE.into(),
-            attacker: by,
-            victim: *victim,
-            harm,
-        }) {
+        match allegiance::assault(
+            c,
+            AssaultInput {
+                input_id: format!("regime:riot:{}:{}:{}", jailer.0, tick.get(), victim.0),
+                observed_at: tick,
+                source: SOURCE.into(),
+                proof: REGIME_RULE.into(),
+                attacker: by,
+                victim: *victim,
+                harm,
+            },
+        ) {
             Ok(_) => {
                 let mut entry = own_row(c, (jailer, tick), *victim, row);
                 entry["act"] = json!(act);
@@ -4727,20 +4730,23 @@ fn recover(
             let Some((id, _)) = reached else {
                 continue;
             };
-            let receipt = c.world.apply_obligation(ObligationInput {
-                input_id: input_id(&format!("injure:{}", id.0)),
-                observed_at: tick,
-                source: SOURCE.into(),
-                proof: REGIME_RULE.into(),
-                command: ObligationCommand::Harm {
-                    taker: lender_owner,
-                    hand,
-                    victim: relative,
-                    obligation: *id,
-                    severity,
-                    heal_ticks,
+            let receipt = allegiance::obligation(
+                c,
+                ObligationInput {
+                    input_id: input_id(&format!("injure:{}", id.0)),
+                    observed_at: tick,
+                    source: SOURCE.into(),
+                    proof: REGIME_RULE.into(),
+                    command: ObligationCommand::Harm {
+                        taker: lender_owner,
+                        hand,
+                        victim: relative,
+                        obligation: *id,
+                        severity,
+                        heal_ticks,
+                    },
                 },
-            });
+            );
             match receipt {
                 Ok(receipt) => injured.push(json!({
                     "obligation": id.0,
@@ -4833,18 +4839,21 @@ fn recover(
             let Some((id, _)) = reached else {
                 continue;
             };
-            let receipt = c.world.apply_obligation(ObligationInput {
-                input_id: input_id(&format!("slay:{}", id.0)),
-                observed_at: tick,
-                source: SOURCE.into(),
-                proof: REGIME_RULE.into(),
-                command: ObligationCommand::Slay {
-                    taker: lender_owner,
-                    hand,
-                    victim: relative,
-                    obligation: *id,
+            let receipt = allegiance::obligation(
+                c,
+                ObligationInput {
+                    input_id: input_id(&format!("slay:{}", id.0)),
+                    observed_at: tick,
+                    source: SOURCE.into(),
+                    proof: REGIME_RULE.into(),
+                    command: ObligationCommand::Slay {
+                        taker: lender_owner,
+                        hand,
+                        victim: relative,
+                        obligation: *id,
+                    },
                 },
-            });
+            );
             match receipt {
                 Ok(receipt) => slain.push(json!({
                     "obligation": id.0,
@@ -4927,18 +4936,21 @@ fn recover(
             }) else {
                 continue;
             };
-            let receipt = c.world.apply_obligation(ObligationInput {
-                input_id: input_id(&format!("abduct:{}", id.0)),
-                observed_at: tick,
-                source: SOURCE.into(),
-                proof: REGIME_RULE.into(),
-                command: ObligationCommand::Abduct {
-                    taker: lender_owner,
-                    hand,
-                    victim: hostage,
-                    obligation: *id,
+            let receipt = allegiance::obligation(
+                c,
+                ObligationInput {
+                    input_id: input_id(&format!("abduct:{}", id.0)),
+                    observed_at: tick,
+                    source: SOURCE.into(),
+                    proof: REGIME_RULE.into(),
+                    command: ObligationCommand::Abduct {
+                        taker: lender_owner,
+                        hand,
+                        victim: hostage,
+                        obligation: *id,
+                    },
                 },
-            });
+            );
             match receipt {
                 Ok(receipt) => abducted.push(json!({
                     "obligation": id.0,
@@ -5007,18 +5019,21 @@ fn recover(
             let Some((id, _)) = reached else {
                 continue;
             };
-            let receipt = c.world.apply_obligation(ObligationInput {
-                input_id: input_id(&format!("bond:{}", id.0)),
-                observed_at: tick,
-                source: SOURCE.into(),
-                proof: REGIME_RULE.into(),
-                command: ObligationCommand::Bind {
-                    taker: lender_owner,
-                    hand,
-                    obligation: *id,
-                    employer,
+            let receipt = allegiance::obligation(
+                c,
+                ObligationInput {
+                    input_id: input_id(&format!("bond:{}", id.0)),
+                    observed_at: tick,
+                    source: SOURCE.into(),
+                    proof: REGIME_RULE.into(),
+                    command: ObligationCommand::Bind {
+                        taker: lender_owner,
+                        hand,
+                        obligation: *id,
+                        employer,
+                    },
                 },
-            });
+            );
             match receipt {
                 Ok(receipt) => bonded.push(json!({
                     "obligation": id.0,
@@ -5209,19 +5224,21 @@ fn serve_hostages(
         _ => None,
     };
     let offers = work.by == HostageWorkBy::Offer;
-    let apply = |c: &mut Canonical, what: String, command: ObligationCommand| match c
-        .world
-        .apply_obligation(ObligationInput {
-            input_id: input_id(&what),
-            observed_at: tick,
-            source: SOURCE.into(),
-            proof: REGIME_RULE.into(),
-            command,
-        }) {
-        Ok(receipt) => Ok(Some(receipt)),
-        Err(error) if is_fatal_scheduled(&error) => Err(RuntimeError::World(error)),
-        Err(_) => Ok(None),
-    };
+    let apply =
+        |c: &mut Canonical, what: String, command: ObligationCommand| match allegiance::obligation(
+            c,
+            ObligationInput {
+                input_id: input_id(&what),
+                observed_at: tick,
+                source: SOURCE.into(),
+                proof: REGIME_RULE.into(),
+                command,
+            },
+        ) {
+            Ok(receipt) => Ok(Some(receipt)),
+            Err(error) if is_fatal_scheduled(&error) => Err(RuntimeError::World(error)),
+            Err(_) => Ok(None),
+        };
     // The first account of a person that holds the resource.
     let purse_of = |world: &World, person: PersonId| {
         world
@@ -5572,19 +5589,21 @@ fn serve(
         } => Some((step.after_ticks, employer, term_ticks, protected)),
         _ => None,
     });
-    let apply = |c: &mut Canonical, what: String, command: ObligationCommand| match c
-        .world
-        .apply_obligation(ObligationInput {
-            input_id: input_id(&what),
-            observed_at: tick,
-            source: SOURCE.into(),
-            proof: REGIME_RULE.into(),
-            command,
-        }) {
-        Ok(receipt) => Ok(Some(receipt)),
-        Err(error) if is_fatal_scheduled(&error) => Err(RuntimeError::World(error)),
-        Err(_) => Ok(None),
-    };
+    let apply =
+        |c: &mut Canonical, what: String, command: ObligationCommand| match allegiance::obligation(
+            c,
+            ObligationInput {
+                input_id: input_id(&what),
+                observed_at: tick,
+                source: SOURCE.into(),
+                proof: REGIME_RULE.into(),
+                command,
+            },
+        ) {
+            Ok(receipt) => Ok(Some(receipt)),
+            Err(error) if is_fatal_scheduled(&error) => Err(RuntimeError::World(error)),
+            Err(_) => Ok(None),
+        };
     let mut rest = BTreeMap::new();
     // Fugitives brought back this turn: debt, tick of the flight, person.
     let mut back = Vec::<(u64, u64, PersonId)>::new();
@@ -6613,15 +6632,18 @@ fn aftermath(
             continue;
         }
         let attack = |c: &mut Canonical, harm: AssaultHarm, why: &str| {
-            c.world.assault(AssaultInput {
-                input_id: format!("regime:hostage-{why}:{}:{}", held.case, guard.0),
-                observed_at: tick,
-                source: SOURCE.into(),
-                proof: REGIME_RULE.into(),
-                attacker: held.by,
-                victim: guard,
-                harm,
-            })
+            allegiance::assault(
+                c,
+                AssaultInput {
+                    input_id: format!("regime:hostage-{why}:{}:{}", held.case, guard.0),
+                    observed_at: tick,
+                    source: SOURCE.into(),
+                    proof: REGIME_RULE.into(),
+                    attacker: held.by,
+                    victim: guard,
+                    harm,
+                },
+            )
         };
         let injure = AssaultHarm::Injure {
             severity: u16::from(held.hurt.severity),
@@ -6649,12 +6671,16 @@ fn aftermath(
             && organization != held.jailer
             && c.world.affiliation(guard, organization).is_none()
         {
-            let sent = c.world.affiliate(fde_core::world::AffiliateInput {
-                subject: guard,
-                organization,
-                secret: true,
-                loyalty: turn.loyalty,
-            });
+            let sent = allegiance::affiliate(
+                c,
+                fde_core::world::AffiliateInput {
+                    subject: guard,
+                    organization,
+                    secret: true,
+                    loyalty: turn.loyalty,
+                },
+                "regime:hostage-turned",
+            );
             match sent {
                 Ok(()) => {
                     let _ = c
@@ -6705,18 +6731,21 @@ fn aftermath(
             } else {
                 (held.by, guard)
             };
-            let fought = c.world.assault(AssaultInput {
-                input_id: format!("regime:hostage-fought:{}:{}", held.case, guard.0),
-                observed_at: tick,
-                source: SOURCE.into(),
-                proof: REGIME_RULE.into(),
-                attacker,
-                victim,
-                harm: AssaultHarm::Injure {
-                    severity: u16::from(rule.hurt.severity),
-                    heal_ticks: rule.hurt.heal_ticks,
+            let fought = allegiance::assault(
+                c,
+                AssaultInput {
+                    input_id: format!("regime:hostage-fought:{}:{}", held.case, guard.0),
+                    observed_at: tick,
+                    source: SOURCE.into(),
+                    proof: REGIME_RULE.into(),
+                    attacker,
+                    victim,
+                    harm: AssaultHarm::Injure {
+                        severity: u16::from(rule.hurt.severity),
+                        heal_ticks: rule.hurt.heal_ticks,
+                    },
                 },
-            });
+            );
             match fought {
                 Ok(_) => {
                     let mut entry = row("hostage_fought", if won { "won" } else { "lost" });
@@ -8510,15 +8539,18 @@ fn pursue(
                                 (person, takes.is_some()),
                             );
                             for (guard, harm) in harms {
-                                let done = c.world.assault(AssaultInput {
-                                    input_id: format!("regime:breakout:{case_id}:{}", guard.0),
-                                    observed_at: tick,
-                                    source: SOURCE.into(),
-                                    proof: REGIME_RULE.into(),
-                                    attacker: person,
-                                    victim: guard,
-                                    harm,
-                                });
+                                let done = allegiance::assault(
+                                    c,
+                                    AssaultInput {
+                                        input_id: format!("regime:breakout:{case_id}:{}", guard.0),
+                                        observed_at: tick,
+                                        source: SOURCE.into(),
+                                        proof: REGIME_RULE.into(),
+                                        attacker: person,
+                                        victim: guard,
+                                        harm,
+                                    },
+                                );
                                 match done {
                                     Ok(_) => {
                                         if let (AssaultHarm::Seize, Some(rule)) = (harm, takes) {
@@ -8649,19 +8681,33 @@ fn pursue(
                                 })
                                 .collect();
                             founders.push(person);
+                            // Whoever may not belong to it does not found it.
+                            if founders.len() >= rule.at_least as usize {
+                                founders.retain(|founder| {
+                                    !allegiance::stops(
+                                        c,
+                                        (*founder, allegiance::Bar::Affiliation),
+                                        "regime:gang-founded",
+                                        None,
+                                    )
+                                });
+                            }
                             founders.sort();
                             (rule, founders)
                         });
                         if let Some((joining, (organization, _))) = join {
-                            let done = c.world.record_joining(fde_core::world::JoinInput {
-                                input_id: format!("regime:gang:{case_id}:{}", tick.get()),
-                                subject: person,
-                                organization,
-                                observed_at: tick,
-                                source: SOURCE.into(),
-                                proof: REGIME_RULE.into(),
-                                loyalty: joining.loyalty.filter(|loyalty| *loyalty < 100),
-                            });
+                            let done = allegiance::join(
+                                c,
+                                fde_core::world::JoinInput {
+                                    input_id: format!("regime:gang:{case_id}:{}", tick.get()),
+                                    subject: person,
+                                    organization,
+                                    observed_at: tick,
+                                    source: SOURCE.into(),
+                                    proof: REGIME_RULE.into(),
+                                    loyalty: joining.loyalty.filter(|loyalty| *loyalty < 100),
+                                },
+                            );
                             match done {
                                 Ok(_) => {
                                     let mut row = entry.clone();
@@ -8678,6 +8724,7 @@ fn pursue(
                             }
                         } else if let Some((rule, founders)) = found
                             && founders.len() >= rule.at_least as usize
+                            && founders.contains(&person)
                         {
                             // Against the gangs founded inside before it
                             // that are still there to be against.
@@ -8773,12 +8820,16 @@ fn pursue(
                             .map(|(id, size)| (*id, *size))
                             .filter(|(_, size)| *size >= rule.at_least);
                         let affiliate = |c: &mut Canonical, organization, secret| {
-                            c.world.affiliate(fde_core::world::AffiliateInput {
-                                subject: person,
-                                organization,
-                                secret,
-                                loyalty: rule.loyalty,
-                            })
+                            allegiance::affiliate(
+                                c,
+                                fde_core::world::AffiliateInput {
+                                    subject: person,
+                                    organization,
+                                    secret,
+                                    loyalty: rule.loyalty,
+                                },
+                                "regime:gang-second",
+                            )
                         };
                         let mut row = entry.clone();
                         row["case"] = json!(case_id);
@@ -8859,8 +8910,9 @@ fn pursue(
                                         })
                                         .min();
                                     if let Some((hurt, beater)) = after.beaten.zip(beater) {
-                                        let struck =
-                                            c.world.assault(fde_core::world::AssaultInput {
+                                        let struck = allegiance::assault(
+                                            c,
+                                            fde_core::world::AssaultInput {
                                                 input_id: format!(
                                                     "regime:recruiter:{case_id}:{}:{}",
                                                     by.0,
@@ -8875,7 +8927,8 @@ fn pursue(
                                                     severity: u16::from(hurt.severity),
                                                     heal_ticks: hurt.heal_ticks,
                                                 },
-                                            });
+                                            },
+                                        );
                                         match struck {
                                             Ok(_) => {
                                                 let mut beaten = row.clone();
@@ -8933,10 +8986,11 @@ fn pursue(
                                     Ok(()) => {
                                         if !secret && rule.open_cost > 0 {
                                             for fellow in allegiance::fellows(c, own, person) {
-                                                let _ = c.world.shift_seen_loyalty(
+                                                let _ = allegiance::doubt(
+                                                    c,
                                                     fellow,
                                                     person,
-                                                    -i16::from(rule.open_cost),
+                                                    rule.open_cost,
                                                 );
                                             }
                                         }
@@ -8995,24 +9049,29 @@ fn pursue(
                         let done = if stance == allegiance::Stance::HoldBack {
                             Err(WorldError::InvalidBinding)
                         } else {
-                            c.world.assault(AssaultInput {
-                                input_id: format!("regime:fight:{case_id}:{}", tick.get()),
-                                observed_at: tick,
-                                source: SOURCE.into(),
-                                proof: REGIME_RULE.into(),
-                                attacker: person,
-                                victim: rival,
-                                harm: if kills {
-                                    AssaultHarm::Kill
-                                } else {
-                                    AssaultHarm::Injure {
-                                        severity: u16::from(hurt.severity)
-                                            .saturating_add(u16::from(with.map_or(0, |w| w.harm)))
-                                            .min(100),
-                                        heal_ticks: hurt.heal_ticks,
-                                    }
+                            allegiance::assault(
+                                c,
+                                AssaultInput {
+                                    input_id: format!("regime:fight:{case_id}:{}", tick.get()),
+                                    observed_at: tick,
+                                    source: SOURCE.into(),
+                                    proof: REGIME_RULE.into(),
+                                    attacker: person,
+                                    victim: rival,
+                                    harm: if kills {
+                                        AssaultHarm::Kill
+                                    } else {
+                                        AssaultHarm::Injure {
+                                            severity: u16::from(hurt.severity)
+                                                .saturating_add(u16::from(
+                                                    with.map_or(0, |w| w.harm),
+                                                ))
+                                                .min(100),
+                                            heal_ticks: hurt.heal_ticks,
+                                        }
+                                    },
                                 },
-                            })
+                            )
                         };
                         match done {
                             Ok(_) => {
@@ -9401,6 +9460,17 @@ fn pursue(
             }
             note(act);
         }
+        if act == Some("acquitted") {
+            let people = allegiance::found_innocent(c, person, court)?;
+            if !people.is_empty() {
+                let mut row = entry.clone();
+                row["case"] = json!(case_id);
+                row["tick"] = json!(tick);
+                row["act"] = json!("trusted_again");
+                row["people"] = json!(people);
+                harmed.push(row);
+            }
+        }
         // Taken in or brought back: resented, and hurt where they resisted
         // and the draw went against them.
         if let Some((jailer, hurt)) = taken {
@@ -9414,18 +9484,21 @@ fn pursue(
                 resent(c, person, officer, amount);
             }
             if let (Some(hurt), Some(officer)) = (hurt, officer) {
-                let done = c.world.assault(AssaultInput {
-                    input_id: format!("regime:resisted:{case_id}:{}", tick.get()),
-                    observed_at: tick,
-                    source: SOURCE.into(),
-                    proof: REGIME_RULE.into(),
-                    attacker: officer,
-                    victim: person,
-                    harm: AssaultHarm::Injure {
-                        severity: u16::from(hurt.severity),
-                        heal_ticks: hurt.heal_ticks,
+                let done = allegiance::assault(
+                    c,
+                    AssaultInput {
+                        input_id: format!("regime:resisted:{case_id}:{}", tick.get()),
+                        observed_at: tick,
+                        source: SOURCE.into(),
+                        proof: REGIME_RULE.into(),
+                        attacker: officer,
+                        victim: person,
+                        harm: AssaultHarm::Injure {
+                            severity: u16::from(hurt.severity),
+                            heal_ticks: hurt.heal_ticks,
+                        },
                     },
-                });
+                );
                 match done {
                     Ok(_) => {
                         let mut row = entry.clone();

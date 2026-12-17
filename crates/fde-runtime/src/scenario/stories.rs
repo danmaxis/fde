@@ -222,6 +222,7 @@ fn two_voices(
                     ..crate::Punish::default()
                 }),
                 punishes: None,
+                numbers: None,
             },
         }),
         seats: Some(crate::Seats {
@@ -453,6 +454,7 @@ fn for_gain(
                     ..crate::Punish::default()
                 }),
                 punishes: None,
+                numbers: None,
             },
         }),
         seats: Some(crate::Seats {

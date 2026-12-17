@@ -6,12 +6,15 @@ use super::*;
 use fde_core::institutions::GovernancePolicy;
 use fde_core::world::{DepartureInput, JoinInput, LifecycleRequest};
 
+mod bars;
 mod credit;
 mod ear;
 mod extract;
 mod gain;
 mod inquiry;
 pub(super) mod seats;
+pub use bars::{Bar, Barred, Bars, Protected};
+pub(crate) use bars::{affiliate, assault, join, obligation, stops, stops_order, tell};
 pub use credit::Credit;
 pub use ear::Ear;
 use ear::{Voice, swayed};
@@ -124,7 +127,38 @@ pub struct Allegiance {
     /// A leader looks for whoever beside him tells a rival of his orders.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inquiry: Option<Inquiry>,
+    /// How somebody taken for disloyal is trusted again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovers: Option<Recovers>,
+    /// What single organizations go by in place of their kind's or the
+    /// world's, ascending and unique, at most 32.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub own: Vec<(OrganizationId, Thresholds)>,
+    /// People the host protects, and what it bars about each, ascending
+    /// and unique, at most 64. Nobody is protected unless listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub protected: Vec<Protected>,
 }
+
+/// After `every` ticks with nothing new showing of somebody to one who
+/// takes them for less loyal, that one takes them to be `by` more loyal,
+/// and again each `every` ticks until nothing is held against them. With
+/// `cleared`, a court that finds them innocent, of whatever it was, ends it
+/// at once for those who know of the finding: those beside them then and
+/// whoever exercises an office of the court.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Recovers {
+    pub every: u64,
+    pub by: u8,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cleared: bool,
+}
+
+/// When something last showed of somebody to one who takes them for less
+/// loyal: by who is taken for it, then by whom. Kept only while a table
+/// says how it recovers.
+pub type Doubts = BTreeMap<PersonId, BTreeMap<PersonId, Tick>>;
 
 /// What an organization controlled from inside does for the one that
 /// controls it. Nothing here is an order carried out by itself: each act is
@@ -215,10 +249,8 @@ pub(super) fn bend(
         .as_ref()?
         .allegiance
         .as_ref()?
-        .controlled
-        .as_ref()?
-        .justice
-        .clone()?;
+        .controlled_of(&c.world, court)?
+        .justice?;
     let side = c.world.controller_of(court)?;
     let accused = c.world.people().get(&person)?;
     let theirs = accused.relations.membership == Some(side)
@@ -764,6 +796,26 @@ pub struct Allowed {
     pub punish: Option<Punish>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub punishes: Option<LeaderGate>,
+    /// What this kind goes by in place of the world's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub numbers: Option<Thresholds>,
+}
+
+/// What moves and breaks loyalty, as one kind of organization or a single
+/// one goes by it. Each of the four is looked up by itself, whole: the
+/// organization's own, or else its kind's, or else the world's. One
+/// declared with nothing in it turns that rule off there.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Thresholds {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moves: Option<Moves>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breakaway: Option<Breakaway>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takeover: Option<Takeover>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controlled: Option<Controlled>,
 }
 
 /// One answer a kind allows, for a leader within `who`.
@@ -784,9 +836,107 @@ impl Operative {
     }
 }
 
+impl Thresholds {
+    fn is_valid(&self) -> bool {
+        self.takeover.is_none_or(|rule| {
+            rule.recruit.is_none_or(|rule| {
+                rule.who.is_valid()
+                    && rule.accepts.is_valid()
+                    && rule.below <= 100
+                    && rule.loyalty <= 100
+            }) && rule.capture.is_none_or(|rule| rule.who.is_valid())
+                && rule.coup.is_none_or(|rule| {
+                    let term = |term: Option<u64>| {
+                        term.is_none_or(|term| (1..=MAX_REGIME_DUE_TICKS).contains(&term))
+                    };
+                    rule.who.is_valid()
+                        && rule.at_least >= 2
+                        && (1..=100).contains(&rule.support)
+                        && term(rule.tried)
+                        && term(rule.tries_deposed)
+                })
+                && rule.merger.is_none_or(|rule| {
+                    (1..=MAX_REGIME_DUE_TICKS).contains(&rule.after_ticks)
+                        && rule.rest_loyalty <= 100
+                })
+        }) && self.controlled.as_ref().is_none_or(|rule| {
+            let known = |names: &[String]| {
+                names.iter().all(|name| {
+                    [
+                        FLIGHT,
+                        ESCAPE,
+                        UNPAID_DEBT,
+                        ASSAULT,
+                        PAROLE,
+                        TREASON,
+                        BEATING,
+                        EXTORTION,
+                    ]
+                    .contains(&name.as_str())
+                }) && names.windows(2).all(|pair| pair[0] < pair[1])
+            };
+            rule.leak
+                .is_none_or(|rule| (1..=1_000_000).contains(&rule.share_ppm))
+                && rule.justice.as_ref().is_none_or(|rule| {
+                    known(&rule.minor)
+                        && known(&rule.destroys)
+                        && rule.relief_ppm <= 1_000_000
+                        && (rule.minor.is_empty() == (rule.relief_ppm == 0))
+                        && rule
+                            .holds
+                            .is_none_or(|ticks| (1..=MAX_REGIME_DUE_TICKS).contains(&ticks))
+                        && (!rule.minor.is_empty()
+                            || !rule.destroys.is_empty()
+                            || rule.holds.is_some())
+                })
+                && rule
+                    .relations
+                    .is_none_or(|rule| (1..=100).contains(&rule.step))
+        }) && self.breakaway.is_none_or(|rule| {
+            rule.at_least >= 2
+                && rule.low.is_none_or(|low| low <= 100)
+                && rule.away.is_none_or(|rule| {
+                    (1..=MAX_REGIME_DUE_TICKS).contains(&rule.after_ticks) && rule.by <= 100
+                })
+                && rule.rival <= 100
+                && rule.suspected.is_none_or(|seen| seen <= 100)
+                && rule.defects.is_none_or(|least| (1..=100).contains(&least))
+                && rule.remerge.is_none_or(|rule| {
+                    rule.who.is_valid() && (1..=MAX_REGIME_DUE_TICKS).contains(&rule.after_ticks)
+                })
+                && rule
+                    .purged
+                    .is_none_or(|window| (1..=MAX_REGIME_DUE_TICKS).contains(&window))
+                && rule
+                    .figure
+                    .is_none_or(|rule| rule.who.is_valid() && (1..=100).contains(&rule.trust))
+                && (rule.low.is_some()
+                    || rule.away.is_some()
+                    || rule.grievance
+                    || rule.suspected.is_some()
+                    || rule.purged.is_some()
+                    || rule.figure.is_some())
+        }) && self.moves.is_none_or(|rule| {
+            rule.unpaid <= 100
+                && rule.punished <= 100
+                && rule.purged <= 100
+                && rule.promoted <= 100
+                && rule.passed_over <= 100
+                && rule.away.is_none_or(|rule| {
+                    (1..=MAX_REGIME_DUE_TICKS).contains(&rule.after_ticks)
+                        && (1..=100).contains(&rule.by)
+                })
+        })
+    }
+}
+
 impl Allowed {
     fn is_valid(&self, world: &World) -> bool {
         self.answers.len() <= 8
+            && self
+                .numbers
+                .as_ref()
+                .is_none_or(|numbers| *numbers != Thresholds::default() && numbers.is_valid())
             && self
                 .answers
                 .iter()
@@ -890,6 +1040,9 @@ impl Allegiance {
             && self.gain.is_none_or(|rule| rule.is_valid(world))
             && self.ear.is_none_or(|rule| rule.is_valid())
             && self.inquiry.is_none_or(|rule| rule.is_valid())
+            && self.recovers.is_none_or(|rule| {
+                (1..=MAX_REGIME_DUE_TICKS).contains(&rule.every) && (1..=100).contains(&rule.by)
+            })
             && self
                 .clique
                 .is_none_or(|rule| rule.is_valid() && self.seats.is_some())
@@ -909,98 +1062,12 @@ impl Allegiance {
             && self.plant.is_none_or(|rule| {
                 rule.who.is_valid() && rule.loyal_at_least <= 100 && rule.cover <= 100
             })
-            && self.takeover.is_none_or(|rule| {
-                rule.recruit.is_none_or(|rule| {
-                    rule.who.is_valid()
-                        && rule.accepts.is_valid()
-                        && rule.below <= 100
-                        && rule.loyalty <= 100
-                }) && rule.capture.is_none_or(|rule| rule.who.is_valid())
-                    && rule.coup.is_none_or(|rule| {
-                        let term = |term: Option<u64>| {
-                            term.is_none_or(|term| (1..=MAX_REGIME_DUE_TICKS).contains(&term))
-                        };
-                        rule.who.is_valid()
-                            && rule.at_least >= 2
-                            && (1..=100).contains(&rule.support)
-                            && term(rule.tried)
-                            && term(rule.tries_deposed)
-                    })
-                    && rule.merger.is_none_or(|rule| {
-                        (1..=MAX_REGIME_DUE_TICKS).contains(&rule.after_ticks)
-                            && rule.rest_loyalty <= 100
-                    })
-            })
-            && self.controlled.as_ref().is_none_or(|rule| {
-                let known = |names: &[String]| {
-                    names.iter().all(|name| {
-                        [
-                            FLIGHT,
-                            ESCAPE,
-                            UNPAID_DEBT,
-                            ASSAULT,
-                            PAROLE,
-                            TREASON,
-                            BEATING,
-                            EXTORTION,
-                        ]
-                        .contains(&name.as_str())
-                    }) && names.windows(2).all(|pair| pair[0] < pair[1])
-                };
-                rule.leak
-                    .is_none_or(|rule| (1..=1_000_000).contains(&rule.share_ppm))
-                    && rule.justice.as_ref().is_none_or(|rule| {
-                        known(&rule.minor)
-                            && known(&rule.destroys)
-                            && rule.relief_ppm <= 1_000_000
-                            && (rule.minor.is_empty() == (rule.relief_ppm == 0))
-                            && rule
-                                .holds
-                                .is_none_or(|ticks| (1..=MAX_REGIME_DUE_TICKS).contains(&ticks))
-                            && (!rule.minor.is_empty()
-                                || !rule.destroys.is_empty()
-                                || rule.holds.is_some())
-                    })
-                    && rule
-                        .relations
-                        .is_none_or(|rule| (1..=100).contains(&rule.step))
-            })
-            && self.breakaway.is_none_or(|rule| {
-                rule.at_least >= 2
-                    && rule.low.is_none_or(|low| low <= 100)
-                    && rule.away.is_none_or(|rule| {
-                        (1..=MAX_REGIME_DUE_TICKS).contains(&rule.after_ticks) && rule.by <= 100
-                    })
-                    && rule.rival <= 100
-                    && rule.suspected.is_none_or(|seen| seen <= 100)
-                    && rule.defects.is_none_or(|least| (1..=100).contains(&least))
-                    && rule.remerge.is_none_or(|rule| {
-                        rule.who.is_valid()
-                            && (1..=MAX_REGIME_DUE_TICKS).contains(&rule.after_ticks)
-                    })
-                    && rule
-                        .purged
-                        .is_none_or(|window| (1..=MAX_REGIME_DUE_TICKS).contains(&window))
-                    && rule
-                        .figure
-                        .is_none_or(|rule| rule.who.is_valid() && (1..=100).contains(&rule.trust))
-                    && (rule.low.is_some()
-                        || rule.away.is_some()
-                        || rule.grievance
-                        || rule.suspected.is_some()
-                        || rule.purged.is_some()
-                        || rule.figure.is_some())
-            })
-            && self.moves.is_none_or(|rule| {
-                rule.unpaid <= 100
-                    && rule.punished <= 100
-                    && rule.purged <= 100
-                    && rule.promoted <= 100
-                    && rule.passed_over <= 100
-                    && rule.away.is_none_or(|rule| {
-                        (1..=MAX_REGIME_DUE_TICKS).contains(&rule.after_ticks)
-                            && (1..=100).contains(&rule.by)
-                    })
+            && bars::are_valid(&self.protected, world)
+            && self.thresholds().is_valid()
+            && self.own.len() <= 32
+            && self.own.windows(2).all(|pair| pair[0].0 < pair[1].0)
+            && self.own.iter().all(|(organization, numbers)| {
+                known(organization) && *numbers != Thresholds::default() && numbers.is_valid()
             })
             && self.divided.is_none_or(|rule| {
                 rule.cover_cost <= 100 && rule.keeps_cover.is_none_or(|who| who.is_valid())
@@ -1014,6 +1081,56 @@ impl Allegiance {
                         .iter()
                         .all(|allowed| allowed.is_valid(world))
             })
+    }
+
+    /// What the world declares for every organization.
+    fn thresholds(&self) -> Thresholds {
+        Thresholds {
+            moves: self.moves,
+            breakaway: self.breakaway,
+            takeover: self.takeover,
+            controlled: self.controlled.clone(),
+        }
+    }
+
+    /// What `organization` goes by of one rule: its own, or else its
+    /// kind's, or else the world's.
+    fn of<T>(
+        &self,
+        world: &World,
+        organization: OrganizationId,
+        (rule, everybodys): (impl Fn(&Thresholds) -> Option<T>, Option<T>),
+    ) -> Option<T> {
+        self.own
+            .iter()
+            .find(|(id, _)| *id == organization)
+            .and_then(|(_, own)| rule(own))
+            .or_else(|| {
+                self.allowed(world, organization)
+                    .and_then(|allowed| allowed.numbers.as_ref())
+                    .and_then(&rule)
+            })
+            .or(everybodys)
+    }
+
+    fn moves_of(&self, world: &World, organization: OrganizationId) -> Option<Moves> {
+        self.of(world, organization, (|rule| rule.moves, self.moves))
+    }
+
+    fn breakaway_of(&self, world: &World, organization: OrganizationId) -> Option<Breakaway> {
+        self.of(world, organization, (|rule| rule.breakaway, self.breakaway))
+    }
+
+    fn takeover_of(&self, world: &World, organization: OrganizationId) -> Option<Takeover> {
+        self.of(world, organization, (|rule| rule.takeover, self.takeover))
+    }
+
+    fn controlled_of(&self, world: &World, organization: OrganizationId) -> Option<Controlled> {
+        self.of(
+            world,
+            organization,
+            (|rule| rule.controlled.clone(), self.controlled.clone()),
+        )
     }
 
     /// What `organization` does about one of its own found out in
@@ -1268,10 +1385,130 @@ pub(super) fn suspect(c: &mut Canonical, subject: PersonId) {
         return;
     };
     for fellow in fellows(c, main, subject) {
-        let _ = c
-            .world
-            .shift_seen_loyalty(fellow, subject, -i16::from(amount));
+        let _ = doubt(c, fellow, subject, amount);
     }
+}
+
+/// Something showed of `subject` to `observer`, who takes them to be `by`
+/// less loyal. When it did is kept where a table says how that recovers.
+pub(super) fn doubt(
+    c: &mut Canonical,
+    observer: PersonId,
+    subject: PersonId,
+    by: u8,
+) -> Result<u8, WorldError> {
+    let seen = c
+        .world
+        .shift_seen_loyalty(observer, subject, -i16::from(by))?;
+    if by > 0 && recovery(c).is_some() {
+        let tick = c.world.tick();
+        c.doubts.entry(subject).or_default().insert(observer, tick);
+    }
+    Ok(seen)
+}
+
+fn recovery(c: &Canonical) -> Option<Recovers> {
+    c.config.regime.as_ref()?.allegiance.as_ref()?.recovers
+}
+
+/// Where nothing new showed for long enough, they are trusted more again.
+/// What was held against them before anything of it was counted is counted
+/// from this turn on.
+fn recover_turn(
+    c: &mut Canonical,
+    tick: Tick,
+    rule: Recovers,
+    acts: &mut Vec<Value>,
+) -> Result<(), RuntimeError> {
+    let held: Vec<(PersonId, Option<OrganizationId>, Vec<PersonId>)> = c
+        .world
+        .people()
+        .values()
+        .filter(|person| person.life == LifeState::Alive && !person.relations.seen.is_empty())
+        .map(|person| {
+            (
+                person.id,
+                person.relations.membership,
+                person.relations.seen.keys().copied().collect(),
+            )
+        })
+        .collect();
+    let mut left = Doubts::new();
+    for (subject, main, observers) in held {
+        let mut people = Vec::new();
+        for observer in observers {
+            let last = c
+                .doubts
+                .get(&subject)
+                .and_then(|row| row.get(&observer))
+                .copied()
+                .unwrap_or(tick);
+            // The dead think no better of anybody.
+            let due =
+                living(&c.world, observer) && tick.get().saturating_sub(last.get()) >= rule.every;
+            let mut seen = None;
+            if due {
+                seen = Some(
+                    c.world
+                        .shift_seen_loyalty(observer, subject, i16::from(rule.by))?,
+                );
+                people.push(observer);
+            }
+            if seen != Some(fde_core::people::FULL_LOYALTY) {
+                left.entry(subject)
+                    .or_default()
+                    .insert(observer, if due { tick } else { last });
+            }
+        }
+        if !people.is_empty() {
+            acts.push(json!({
+                "act": "suspicion_faded", "tick": tick, "person": subject,
+                "organization": main, "people": people, "by": rule.by,
+            }));
+        }
+    }
+    c.doubts = left;
+    Ok(())
+}
+
+/// `court` found `subject` innocent: those who know of it, beside them or
+/// exercising an office of the court, hold nothing against them any more.
+/// Who did until then.
+pub(super) fn found_innocent(
+    c: &mut Canonical,
+    subject: PersonId,
+    court: OrganizationId,
+) -> Result<Vec<PersonId>, RuntimeError> {
+    if !recovery(c).is_some_and(|rule| rule.cleared) {
+        return Ok(vec![]);
+    }
+    let mut know = exercising(&c.world, court);
+    if let Some(main) = c
+        .world
+        .people()
+        .get(&subject)
+        .and_then(|person| person.relations.membership)
+    {
+        know.extend(fellows(c, main, subject));
+    }
+    know.sort();
+    know.dedup();
+    know.retain(|observer| {
+        *observer != subject
+            && c.world.seen_loyalty(*observer, subject) < fde_core::people::FULL_LOYALTY
+    });
+    for observer in &know {
+        c.world.shift_seen_loyalty(
+            *observer,
+            subject,
+            i16::from(fde_core::people::FULL_LOYALTY),
+        )?;
+        if let Some(row) = c.doubts.get_mut(&subject) {
+            row.remove(observer);
+        }
+    }
+    c.doubts.retain(|_, row| !row.is_empty());
+    Ok(know)
 }
 
 /// What `person` does about `rival`, an enemy by their main organizations.
@@ -1364,6 +1601,10 @@ fn leave(
     organization: OrganizationId,
     why: &str,
 ) -> Result<bool, RuntimeError> {
+    let rule = format!("regime:allegiance:{why}");
+    if bars::stops(c, (subject, Bar::Affiliation), &rule, None) {
+        return Ok(false);
+    }
     Ok(soft(c.world.record_departure(DepartureInput {
         input_id: format!(
             "regime:allegiance:{why}:{}:{}:{}",
@@ -1485,20 +1726,23 @@ fn strike(
     (attacker, victim): (PersonId, PersonId),
     harm: AssaultHarm,
 ) -> Result<bool, RuntimeError> {
-    Ok(soft(c.world.assault(AssaultInput {
-        input_id: format!(
-            "regime:allegiance:{why}:{}:{}:{}",
-            attacker.0,
-            victim.0,
-            tick.get()
-        ),
-        observed_at: tick,
-        source: SOURCE.into(),
-        proof: REGIME_RULE.into(),
-        attacker,
-        victim,
-        harm,
-    }))?
+    Ok(soft(bars::assault(
+        c,
+        AssaultInput {
+            input_id: format!(
+                "regime:allegiance:{why}:{}:{}:{}",
+                attacker.0,
+                victim.0,
+                tick.get()
+            ),
+            observed_at: tick,
+            source: SOURCE.into(),
+            proof: REGIME_RULE.into(),
+            attacker,
+            victim,
+            harm,
+        },
+    ))?
     .is_some())
 }
 
@@ -1628,7 +1872,7 @@ fn punish(
 fn moves_turn(
     c: &mut Canonical,
     tick: Tick,
-    rule: Moves,
+    table: &Allegiance,
     acts: &mut Vec<Value>,
 ) -> Result<(), RuntimeError> {
     let subjects: Vec<(PersonId, OrganizationId)> = c
@@ -1639,6 +1883,9 @@ fn moves_turn(
         .filter_map(|person| Some((person.id, person.relations.membership?)))
         .collect();
     for (subject, main) in subjects {
+        let Some(rule) = table.moves_of(&c.world, main) else {
+            continue;
+        };
         let mut causes = Vec::<(&str, u8)>::new();
         if rule.unpaid > 0
             && c.world.obligations().iter().any(|debt| {
@@ -1691,7 +1938,7 @@ fn moves_turn(
 fn controlled_turn(
     c: &mut Canonical,
     tick: Tick,
-    rule: &Controlled,
+    table: &Allegiance,
     acts: &mut Vec<Value>,
 ) -> Result<(), RuntimeError> {
     let organizations: Vec<OrganizationId> = c
@@ -1703,6 +1950,9 @@ fn controlled_turn(
         .map(|organization| organization.id)
         .collect();
     for main in organizations {
+        let Some(rule) = table.controlled_of(&c.world, main) else {
+            continue;
+        };
         let Some(other) = c.world.controller_of(main) else {
             continue;
         };
@@ -1861,30 +2111,20 @@ fn leak_turn(
 fn takeover_turn(
     c: &mut Canonical,
     tick: Tick,
-    (rule, moves): (Takeover, Option<Moves>),
+    table: &Allegiance,
     acts: &mut Vec<Value>,
 ) -> Result<(), RuntimeError> {
-    if let Some(enlist) = rule.recruit {
-        recruit_turn(c, tick, enlist, acts)?;
-    }
-    let mut captured = vec![];
-    if let Some(capture) = rule.capture {
-        captured = capture_turn(c, tick, (capture, moves.unwrap_or_default()), acts)?;
-    }
-    if let Some(coup) = rule.coup {
-        coup_turn(c, tick, (coup, rule.capture.is_some(), &captured), acts)?;
-    }
-    if let Some(merger) = rule.merger {
-        merger_turn(c, tick, merger, acts)?;
-    }
-    Ok(())
+    recruit_turn(c, tick, table, acts)?;
+    let captured = capture_turn(c, tick, table, acts)?;
+    coup_turn(c, tick, (table, &captured), acts)?;
+    merger_turn(c, tick, table, acts)
 }
 
 /// What has been controlled long enough is merged into its controller.
 fn merger_turn(
     c: &mut Canonical,
     tick: Tick,
-    rule: Merger,
+    table: &Allegiance,
     acts: &mut Vec<Value>,
 ) -> Result<(), RuntimeError> {
     let organizations: Vec<OrganizationId> = c
@@ -1896,6 +2136,12 @@ fn merger_turn(
         .map(|organization| organization.id)
         .collect();
     for main in organizations {
+        let Some(rule) = table
+            .takeover_of(&c.world, main)
+            .and_then(|rule| rule.merger)
+        else {
+            continue;
+        };
         // How long it has been controlled by the same one without a break.
         let Some(other) = c.world.controller_of(main) else {
             c.holds.remove(&main);
@@ -1975,6 +2221,19 @@ fn merger_turn(
             .into_iter()
             .filter(|person| people.contains(person) && theirs(&c.world, *person))
             .collect();
+        // It would change what they all belong to.
+        let mut stopped = false;
+        for person in &all {
+            stopped |= bars::stops(
+                c,
+                (*person, Bar::Affiliation),
+                "regime:allegiance:merger",
+                None,
+            );
+        }
+        if stopped {
+            continue;
+        }
         // Nobody to ask for it, or nobody of the other to answer: nothing
         // was refused, and it waits for somebody.
         let Some(actor) =
@@ -2050,7 +2309,7 @@ fn merger_turn(
 fn coup_turn(
     c: &mut Canonical,
     tick: Tick,
-    (rule, capturing, captured): (Coup, bool, &[OrganizationId]),
+    (table, captured): (&Allegiance, &[OrganizationId]),
     acts: &mut Vec<Value>,
 ) -> Result<(), RuntimeError> {
     let organizations: Vec<OrganizationId> = c
@@ -2068,6 +2327,13 @@ fn coup_turn(
         .and_then(|regime| regime.recovery.first())
         .map(|profile| (profile.issuer, profile.jurisdiction.clone()));
     for main in organizations {
+        let Some(takeover) = table.takeover_of(&c.world, main) else {
+            continue;
+        };
+        let Some(rule) = takeover.coup else {
+            continue;
+        };
+        let capturing = takeover.capture.is_some();
         if c.coups.contains_key(&main) {
             continue;
         }
@@ -2182,6 +2448,14 @@ fn coup_turn(
             let (mut deposed, mut seated) = (vec![], vec![]);
             let mut next = 0;
             for (office, holder) in seats {
+                if bars::stops(
+                    c,
+                    (holder, Bar::Office),
+                    "regime:allegiance:coup",
+                    Some(leader),
+                ) {
+                    continue;
+                }
                 let sitting: Vec<PersonId> = c.world.institutions().organizations[&main]
                     .offices
                     .iter()
@@ -2292,7 +2566,7 @@ fn coup_turn(
 fn capture_turn(
     c: &mut Canonical,
     tick: Tick,
-    (rule, moves): (Capture, Moves),
+    table: &Allegiance,
     acts: &mut Vec<Value>,
 ) -> Result<Vec<OrganizationId>, RuntimeError> {
     let mut captured = vec![];
@@ -2305,6 +2579,13 @@ fn capture_turn(
         .map(|organization| organization.id)
         .collect();
     for main in organizations {
+        let Some(rule) = table
+            .takeover_of(&c.world, main)
+            .and_then(|rule| rule.capture)
+        else {
+            continue;
+        };
+        let moves = table.moves_of(&c.world, main).unwrap_or_default();
         let organization = &c.world.institutions().organizations[&main];
         let Some(office) = organization
             .offices
@@ -2459,7 +2740,7 @@ pub(super) fn acquaint(
 fn recruit_turn(
     c: &mut Canonical,
     tick: Tick,
-    enlist: Enlist,
+    table: &Allegiance,
     acts: &mut Vec<Value>,
 ) -> Result<(), RuntimeError> {
     let free = |world: &World, person: PersonId| {
@@ -2470,13 +2751,18 @@ fn recruit_turn(
     };
     // Each insider with the organization they recruit for: the one of
     // theirs they are most loyal to, more than to their main one.
-    let recruiters: Vec<(PersonId, OrganizationId, OrganizationId)> = c
+    let recruiters: Vec<(PersonId, OrganizationId, OrganizationId, Enlist)> = c
         .world
         .people()
         .values()
-        .filter(|person| free(&c.world, person.id) && enlist.who.holds(enlist.who.value(person)))
+        .filter(|person| free(&c.world, person.id))
         .filter_map(|person| {
             let main = person.relations.membership?;
+            // By what the organization they work in goes by.
+            let enlist = table
+                .takeover_of(&c.world, main)?
+                .recruit
+                .filter(|rule| rule.who.holds(rule.who.value(person)))?;
             let (loyalty, other) = person
                 .relations
                 .affiliations
@@ -2484,10 +2770,10 @@ fn recruit_turn(
                 .filter(|row| row.ended.is_none() && row.secret)
                 .map(|row| (row.loyalty, std::cmp::Reverse(row.organization)))
                 .max()?;
-            (loyalty > person.relations.loyalty).then_some((person.id, main, other.0))
+            (loyalty > person.relations.loyalty).then_some((person.id, main, other.0, enlist))
         })
         .collect();
-    for (recruiter, main, other) in recruiters {
+    for (recruiter, main, other, enlist) in recruiters {
         let home = |world: &World, person: PersonId| {
             world
                 .people()
@@ -2497,7 +2783,7 @@ fn recruit_turn(
         let Some(place) = home(&c.world, recruiter) else {
             continue;
         };
-        let target = members(&c.world, main, recruiter)
+        let mut beside: Vec<PersonId> = members(&c.world, main, recruiter)
             .into_iter()
             .filter(|person| {
                 free(&c.world, *person)
@@ -2508,11 +2794,20 @@ fn recruit_turn(
                     && !c.world.knows_affiliation(recruiter, *person, other)
                     && !c.world.knows_affiliation(*person, recruiter, other)
             })
-            .min_by_key(|person| {
-                let (std::cmp::Reverse(loyalty), since, _) = standing(&c.world, *person, main);
-                (loyalty, std::cmp::Reverse(since), *person)
-            });
-        let Some(target) = target else {
+            .collect();
+        beside.sort_by_key(|person| {
+            let (std::cmp::Reverse(loyalty), since, _) = standing(&c.world, *person, main);
+            (loyalty, std::cmp::Reverse(since), *person)
+        });
+        // One who may not be won over is left for the next.
+        let Some(target) = beside.into_iter().find(|person| {
+            !bars::stops(
+                c,
+                (*person, Bar::Affiliation),
+                "regime:allegiance:recruit",
+                Some(recruiter),
+            )
+        }) else {
             continue;
         };
         let mut row = json!({
@@ -2552,15 +2847,10 @@ fn recruit_turn(
 fn breakaway_turn(
     c: &mut Canonical,
     tick: Tick,
-    rule: Breakaway,
+    table: &Allegiance,
     acts: &mut Vec<Value>,
 ) -> Result<(), RuntimeError> {
-    if let Some(remerge) = rule.remerge {
-        remerge_turn(c, tick, remerge, acts)?;
-    }
-    if !rule.founds && rule.defects.is_none() {
-        return Ok(());
-    }
+    remerge_turn(c, tick, table, acts)?;
     let organizations: Vec<OrganizationId> = c
         .world
         .institutions()
@@ -2576,6 +2866,12 @@ fn breakaway_turn(
         })
     };
     for origin in organizations {
+        let Some(rule) = table
+            .breakaway_of(&c.world, origin)
+            .filter(|rule| rule.founds || rule.defects.is_some())
+        else {
+            continue;
+        };
         // Members who may leave: free, of it, exercising no office in it.
         let may_leave = |world: &World| -> Vec<PersonId> {
             let holders = exercising(world, origin);
@@ -2753,19 +3049,21 @@ fn breakaway_turn(
 fn remerge_turn(
     c: &mut Canonical,
     tick: Tick,
-    rule: Remerge,
+    table: &Allegiance,
     acts: &mut Vec<Value>,
 ) -> Result<(), RuntimeError> {
-    let open: Vec<(OrganizationId, Broke)> = c
+    // On the terms of the organization they left.
+    let open: Vec<(OrganizationId, Broke, Remerge)> = c
         .breakaways
         .iter()
-        .filter(|(_, record)| {
-            record.merged.is_none()
-                && record.tick.get().saturating_add(rule.after_ticks) <= tick.get()
+        .filter(|(_, record)| record.merged.is_none())
+        .filter_map(|(id, record)| {
+            let rule = table.breakaway_of(&c.world, record.origin)?.remerge?;
+            (record.tick.get().saturating_add(rule.after_ticks) <= tick.get())
+                .then(|| (*id, record.clone(), rule))
         })
-        .map(|(id, record)| (*id, record.clone()))
         .collect();
-    for (founded, record) in open {
+    for (founded, record, rule) in open {
         let origin = record.origin;
         let standing = |id: &OrganizationId| {
             c.world
@@ -2810,6 +3108,18 @@ fn remerge_turn(
         let Some(by) = by else {
             continue;
         };
+        let mut stopped = false;
+        for person in &people {
+            stopped |= bars::stops(
+                c,
+                (*person, Bar::Affiliation),
+                "regime:allegiance:merged_back",
+                Some(by).filter(|by| by != person),
+            );
+        }
+        if stopped {
+            continue;
+        }
         let mut trial = c.world.clone();
         let mut done = true;
         for person in &people {
@@ -2881,11 +3191,29 @@ fn found_breakaway(
 ) -> Result<bool, RuntimeError> {
     let Leaving {
         origin,
-        people,
-        leader,
-        causes,
+        mut people,
+        mut leader,
+        mut causes,
         more,
     } = leaving;
+    // Enough of them to leave: whoever may not stays, and the rest go if
+    // they are still enough.
+    if people.len() >= rule.at_least as usize {
+        people.retain(|person| {
+            !bars::stops(
+                c,
+                (*person, Bar::Affiliation),
+                "regime:allegiance:broke_away",
+                None,
+            )
+        });
+        causes.retain(|person, _| people.iter().any(|one| one.0.to_string() == *person));
+        if !people.contains(&leader)
+            && let Some(first) = people.first()
+        {
+            leader = *first;
+        }
+    }
     let of_it = |world: &World, person: &PersonId| {
         world
             .people()
@@ -3250,7 +3578,7 @@ fn plants_turn(
                             .all(|row| row.ended.is_some())
                 })
             };
-            let Some((loyalty, agent)) = unseated(&c.world, *sender, PersonId(0))
+            let mut fit: Vec<(u8, PersonId)> = unseated(&c.world, *sender, PersonId(0))
                 .into_iter()
                 .filter(|person| *person != head)
                 .filter(free)
@@ -3259,8 +3587,17 @@ fn plants_turn(
                 .filter(|person| !rule.once || !put_out_of(&c.world, *person, *target))
                 .map(|person| (c.world.loyalty(person, None), person))
                 .filter(|(loyalty, _)| *loyalty >= rule.loyal_at_least)
-                .min_by_key(|(_, person)| standing(&c.world, *person, *sender))
-            else {
+                .collect();
+            fit.sort_by_key(|(_, person)| standing(&c.world, *person, *sender));
+            // One who may not be sent is left for the next.
+            let Some((loyalty, agent)) = fit.into_iter().find(|(_, person)| {
+                !bars::stops(
+                    c,
+                    (*person, Bar::Affiliation),
+                    "regime:allegiance:planted",
+                    Some(head),
+                )
+            }) else {
                 continue;
             };
             if !leave(c, tick, agent, *sender, "planted")? {
@@ -3408,29 +3745,25 @@ fn marks_turn(
 pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<(), RuntimeError> {
     let mut acts = Vec::new();
     marks_turn(c, tick, rule, &mut acts)?;
+    // Before anything shows this turn.
+    if let Some(recovers) = rule.recovers {
+        recover_turn(c, tick, recovers, &mut acts)?;
+    }
     if let Some(cooling) = rule.feud.and_then(|rule| rule.cools) {
         cool(c, tick, cooling, &mut acts);
     }
     if let Some(plant) = rule.plant {
         plants_turn(c, tick, (rule, plant), &mut acts)?;
     }
-    if let Some(moves) = rule.moves {
-        moves_turn(c, tick, moves, &mut acts)?;
-    }
-    if let Some(breakaway) = rule.breakaway {
-        breakaway_turn(c, tick, breakaway, &mut acts)?;
-    }
-    if let Some(takeover) = rule.takeover {
-        takeover_turn(c, tick, (takeover, rule.moves), &mut acts)?;
-    }
+    moves_turn(c, tick, rule, &mut acts)?;
+    breakaway_turn(c, tick, rule, &mut acts)?;
+    takeover_turn(c, tick, rule, &mut acts)?;
     // After the takeover, so that a seat left empty is first another's to
     // take.
     if let Some(seats) = rule.seats {
         seats::turn(c, tick, (seats, rule.clique), &mut acts)?;
     }
-    if let Some(controlled) = &rule.controlled {
-        controlled_turn(c, tick, controlled, &mut acts)?;
-    }
+    controlled_turn(c, tick, rule, &mut acts)?;
     // Before anybody tells this turn; whoever is given away by it is found
     // out below like anybody else.
     if let Some(inquiry) = rule.inquiry {
@@ -3514,20 +3847,23 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
                     });
                     if silences.is_some()
                         && together(c, subject, *knower)
-                        && soft(c.world.assault(AssaultInput {
-                            input_id: format!(
-                                "regime:silence:{}:{}:{}",
-                                subject.0,
-                                knower.0,
-                                tick.get()
-                            ),
-                            observed_at: tick,
-                            source: SOURCE.into(),
-                            proof: REGIME_RULE.into(),
-                            attacker: subject,
-                            victim: *knower,
-                            harm: AssaultHarm::Kill,
-                        }))?
+                        && soft(bars::assault(
+                            c,
+                            AssaultInput {
+                                input_id: format!(
+                                    "regime:silence:{}:{}:{}",
+                                    subject.0,
+                                    knower.0,
+                                    tick.get()
+                                ),
+                                observed_at: tick,
+                                source: SOURCE.into(),
+                                proof: REGIME_RULE.into(),
+                                attacker: subject,
+                                victim: *knower,
+                                harm: AssaultHarm::Kill,
+                            },
+                        ))?
                         .is_some()
                     {
                         let mut done = entry("silenced");
@@ -3593,7 +3929,11 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
                 acts.push(put);
                 // Those who worked beside them and did not know think
                 // less of the organization for it.
-                if let Some(by) = rule.moves.map(|rule| rule.purged).filter(|by| *by > 0) {
+                if let Some(by) = rule
+                    .moves_of(&c.world, main)
+                    .map(|rule| rule.purged)
+                    .filter(|by| *by > 0)
+                {
                     for fellow in fellows(c, main, subject) {
                         // Nor does whoever put them out.
                         if row.known_to.contains_key(&fellow) || fellow == expeller {
@@ -3661,9 +4001,7 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
             {
                 let beside = fellows(c, main, subject);
                 for fellow in &beside {
-                    let _ = c
-                        .world
-                        .shift_seen_loyalty(*fellow, subject, -i16::from(rule.distrust));
+                    let _ = doubt(c, *fellow, subject, rule.distrust);
                 }
                 // Nobody beside them, nobody to trust them less.
                 if !beside.is_empty() {
@@ -3682,6 +4020,12 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
                     Operative::Drop => {
                         // Somebody of it drops them.
                         if let Some(by) = own
+                            && !bars::stops(
+                                c,
+                                (subject, Bar::Affiliation),
+                                "regime:allegiance:dropped",
+                                Some(by),
+                            )
                             && soft(c.world.end_affiliation(subject, other))?.is_some()
                         {
                             let mut row = entry("dropped");
@@ -3764,7 +4108,15 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
                         })
                 }
             };
-            if !goes || held(c, subject) {
+            if !goes
+                || held(c, subject)
+                || bars::stops(
+                    c,
+                    (subject, Bar::Affiliation),
+                    "regime:allegiance:defected",
+                    None,
+                )
+            {
                 continue;
             }
             if let Some(main) = main

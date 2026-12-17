@@ -3255,6 +3255,7 @@ fn daily_life_lending(
                         kin: true,
                     }),
                     punishes: None,
+                    numbers: None,
                 },
                 of_others: crate::Allowed {
                     answers: vec![crate::Answer {
@@ -3277,6 +3278,7 @@ fn daily_life_lending(
                         kin: false,
                     }),
                     punishes: None,
+                    numbers: None,
                 },
             }),
             // Somebody secretly of the other side holds back from
@@ -3392,6 +3394,9 @@ fn daily_life_lending(
             ear: None,
             clique: None,
             inquiry: None,
+            recovers: None,
+            own: vec![],
+            protected: vec![],
             controlled: Some(crate::Controlled {
                 leak: Some(crate::Leak {
                     resource: ResourceId(1),

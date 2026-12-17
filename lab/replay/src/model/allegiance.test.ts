@@ -157,6 +157,29 @@ describe('breakaways and takeovers in words', () => {
     ])
   })
 
+  it('says who is trusted again, and what the world bars about somebody', () => {
+    const row = { act: 'barred', tick: 8, person: 5, by: null }
+    expect(told([
+      { act: 'suspicion_faded', tick: 8, person: 5, organization: 7, people: [4, 6], by: 10 },
+      { act: 'suspicion_faded', tick: 8, person: 5, organization: null, people: [4], by: 10 },
+      { ...row, what: 'kill', by: 9, why: 'regime:allegiance:mark' },
+      { ...row, what: 'hurt', by: 9, why: 'regime:riot' },
+      { ...row, what: 'arrest', why: 'detain' },
+      { ...row, what: 'affiliation', why: 'regime:allegiance:expelled' },
+      { ...row, what: 'office', why: 'regime:allegiance:coup' },
+      { ...row, what: 'something_new' },
+    ])).toEqual([
+      'Person 4 and Person 6 take Person 5 of Organization 7 to be 10 more loyal: nothing new has shown',
+      'Person 4 takes Person 5 to be 10 more loyal: nothing new has shown',
+      'Person 5 is protected: Person 9 could not kill them',
+      'Person 5 is protected: Person 9 could not hurt them',
+      'Person 5 is protected: they could not be taken or held',
+      'Person 5 is protected: what they belong to could not be changed',
+      'Person 5 is protected: they could not be put out of their office',
+      'Person 5 is protected: something_new was barred',
+    ])
+  })
+
   it('tells whom a leader is trying now', () => {
     const view = readStanding({ loyalty_tests: { 7: { of: 5, by: 4, since: 24 }, 8: { of: 5 } } })
     expect(view.rows.map((row) => describeStanding(row, (id) => `Organization ${id}`))).toEqual([

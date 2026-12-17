@@ -310,10 +310,7 @@ pub(super) fn suspect(
             continue;
         }
         for person in &people {
-            soft(
-                c.world
-                    .shift_seen_loyalty(head, *person, -i16::from(rule.suspicion)),
-            )?;
+            soft(doubt(c, head, *person, rule.suspicion))?;
         }
         rows.push(json!({
             "act": "suspected", "tick": tick, "organization": organization, "by": head,

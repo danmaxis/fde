@@ -6018,3 +6018,50 @@ passes". The rule was built in 3e; this is its world.
 - **Found on the way:** `lab/replay/dist` was built before the new recording
   existed, so `/?replay=for-gain` had no file until the viewer was rebuilt.
   `dist` is not committed; rebuild it after a recording changes.
+
+### A14, step 5: suspicion that fades, numbers by organization, protected people (2026-12-17)
+
+Answers P11, P1 and P14 of the user (plan, A14, items 12, 9 and 14).
+
+- **Suspicion fades** (`recovers`): a declared step after each stretch with
+  nothing new showing. Found innocent, somebody is trusted again at once by
+  those beside them and whoever exercises an office of the court. When
+  something last showed is kept in `doubts`, only where the rule is declared.
+- **Numbers by organization** (`own`, and `numbers` in each kind): `moves`,
+  `breakaway`, `takeover` and `controlled` are looked up one by one, whole:
+  its own, its kind's, the world's.
+- **Protected people** (`protected`): the host lists each and what is barred.
+  The list of what may be barred follows FDE-06 § 10: `arrest`, `kill`,
+  `affiliation`, `office`; `hurt` is added. The bar sits where the host asks
+  core to act (attacks, memberships, a creditor's force, a court's order), so
+  no rule has to remember it. What was barred is told once and counted in
+  `bars`.
+- **Mine, open to correction:** a finding of innocence clears whatever the
+  charge, a debt included; what was held before anything was counted starts to
+  count on the regime's first turn; several people barred in a merger or a
+  return stop it whole, while a breakaway goes without them if enough are
+  left; a leader or recruiter passes over whoever is protected and tries the
+  next; `arrest` covers hostages, bondage and forced servitude too.
+- **Not covered:** `can_override_hostility` of FDE-06 is about organizations
+  and is not built. A conviction still takes a protected person's office:
+  core removes it with the finding, and that is an invariant. Acts the host
+  itself commands (joining, leaving, merging) are not barred.
+- **No laboratory kind declares these yet;** step 8's world will. Runs and
+  recordings of the existing worlds must stay byte for byte as they were.
+- **Tests, seen failing first:** `what_is_held_against_a_member_fades_while_nothing_new_shows`,
+  `a_court_that_finds_somebody_innocent_clears_them_with_those_who_know`,
+  `an_organization_goes_by_its_own_numbers_then_its_kinds_then_the_worlds`,
+  `what_is_done_over_a_debt_is_barred_about_a_protected_person`,
+  `what_is_done_over_loyalty_is_barred_about_a_protected_person`, and two of
+  the viewer. `run_table` now runs every table that declares one of the four
+  rules a second time with the numbers said by kind, and demands the same
+  events and world: without the lookup 17 tests failed. The leak test gained
+  a check that what goes on showing does not fade; it passed before the rule
+  existed, so it was seen failing with the rule broken on purpose.
+- **Process:** many edits were made by script, not the patch tool.
+- **Checked before commit** (optimized build): `regime_lending` 124 tests, the
+  precedence test after its set-up was corrected (its second organization had
+  no office to hear from); `regime_scenarios` 19, `stories` 13,
+  `host_controls` 28, `lab_replay_export` 5: the recordings are unchanged.
+  Viewer 964 passed, 2 skipped; type check, Clippy and formatting clean. Full
+  verification follows.

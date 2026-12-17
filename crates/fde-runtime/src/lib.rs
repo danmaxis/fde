@@ -74,11 +74,11 @@ pub use prison::{
     Solitary, Tunnel, Turned, Unrest, Weapon, Workshop,
 };
 pub use regime::allegiance::{
-    Allegiance, Allowed, Answer, Away, Beating, Bent, BentCases, BentJustice, Breakaway,
-    Breakaways, Broke, Capture, Clique, Controlled, Cooling, Coup, Coups, Credit, Divided, Ear,
-    Enlist, Extract, Feud, Feuds, Figure, Follows, Gain, Heat, Held, Holds, Inquiry, Kinds, Leak,
-    LoyaltyTest, LoyaltyTests, Mark, Marked, Marks, Merger, Moves, Operative, Plant, Plot, Price,
-    Punish, Remerge, Seats, Silence, Takeover,
+    Allegiance, Allowed, Answer, Away, Bar, Barred, Bars, Beating, Bent, BentCases, BentJustice,
+    Breakaway, Breakaways, Broke, Capture, Clique, Controlled, Cooling, Coup, Coups, Credit,
+    Divided, Doubts, Ear, Enlist, Extract, Feud, Feuds, Figure, Follows, Gain, Heat, Held, Holds,
+    Inquiry, Kinds, Leak, LoyaltyTest, LoyaltyTests, Mark, Marked, Marks, Merger, Moves, Operative,
+    Plant, Plot, Price, Protected, Punish, Recovers, Remerge, Seats, Silence, Takeover, Thresholds,
 };
 pub use regime::{
     CollectorStance, CollectorState, Conduct, CustodyRecord, Discipline, Disregard, Employer,
@@ -867,6 +867,12 @@ struct Canonical {
     /// Whom a leader is trying with an order only they know of.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     loyalty_tests: regime::allegiance::LoyaltyTests,
+    /// What the world bars about somebody and was tried.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    bars: regime::allegiance::Bars,
+    /// When something last showed of somebody taken for less loyal.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    doubts: regime::allegiance::Doubts,
     /// What organizations hold against each other that may cool.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     feuds: regime::allegiance::Feuds,
@@ -1054,6 +1060,8 @@ impl Runtime {
                 captives: prison::Captives::new(),
                 death_marks: regime::allegiance::Marks::new(),
                 loyalty_tests: regime::allegiance::LoyaltyTests::new(),
+                bars: regime::allegiance::Bars::new(),
+                doubts: regime::allegiance::Doubts::new(),
                 feuds: regime::allegiance::Feuds::new(),
                 breakaways: regime::allegiance::Breakaways::new(),
                 breakaway_denials: BTreeMap::new(),
@@ -1117,6 +1125,15 @@ impl Runtime {
     /// organization he leads.
     pub fn loyalty_tests(&self) -> &regime::allegiance::LoyaltyTests {
         &self.canonical.loyalty_tests
+    }
+    /// What the world bars about somebody and was tried, by person.
+    pub fn bars(&self) -> &regime::allegiance::Bars {
+        &self.canonical.bars
+    }
+    /// When something last showed of somebody taken for less loyal, by who
+    /// is taken for it and by whom.
+    pub fn doubts(&self) -> &regime::allegiance::Doubts {
+        &self.canonical.doubts
     }
     /// What organizations hold against each other that may cool.
     pub fn feuds(&self) -> &regime::allegiance::Feuds {
@@ -1682,6 +1699,7 @@ impl Runtime {
         {
             let start = self.profiler.start();
             let examined = regime::run(&mut candidate, next)?;
+            regime::allegiance::tell(&mut candidate, next)?;
             self.profiler.finish("regime", next.get(), start, examined);
         }
 
@@ -3812,6 +3830,9 @@ fn hash(
     }
 
     field!("action_causes", &canonical.action_causes);
+    if !canonical.bars.is_empty() {
+        field!("bars", &canonical.bars);
+    }
     if !canonical.breakaways.is_empty() {
         field!("breakaways", &canonical.breakaways);
     }
@@ -3842,6 +3863,9 @@ fn hash(
     }
     if !canonical.death_marks.is_empty() {
         field!("death_marks", &canonical.death_marks);
+    }
+    if !canonical.doubts.is_empty() {
+        field!("doubts", &canonical.doubts);
     }
     if !canonical.escapers.is_empty() {
         field!("escapers", &canonical.escapers);

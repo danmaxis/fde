@@ -119,6 +119,80 @@ fn run_table(
     (disregard, allegiance): (Vec<Disregard>, Option<fde_runtime::Allegiance>),
     ticks: u32,
 ) -> Result<Runtime, RuntimeError> {
+    // What the world declares, a kind may: said by every kind instead, with
+    // the world's turned off, the same happens.
+    let by_kind = allegiance
+        .as_ref()
+        .filter(|_| ticks > 0)
+        .and_then(said_by_kind);
+    let run = |allegiance| {
+        run_table_as_is(
+            f,
+            lenders.clone(),
+            recovery.clone(),
+            (disregard.clone(), allegiance),
+            ticks,
+        )
+    };
+    let runtime = run(allegiance)?;
+    if let Some(by_kind) = by_kind {
+        let other = run(Some(by_kind))?;
+        assert_eq!(other.events().len(), runtime.events().len());
+        for (theirs, ours) in other.events().iter().zip(runtime.events()) {
+            assert_eq!((&theirs.kind, &theirs.inputs), (&ours.kind, &ours.inputs));
+        }
+        assert!(
+            serde_json::to_value(other.world()).unwrap()
+                == serde_json::to_value(runtime.world()).unwrap(),
+            "declared by kind the world ends otherwise"
+        );
+    }
+    Ok(runtime)
+}
+
+/// The table with what it declares of the four rules an organization may
+/// go by its own numbers in declared by both kinds, and nothing of them by
+/// the world. None where it declares none, or says something of its own.
+fn said_by_kind(table: &fde_runtime::Allegiance) -> Option<fde_runtime::Allegiance> {
+    use fde_runtime::{Breakaway, Controlled, Moves, Takeover, Thresholds};
+    let numbers = Thresholds {
+        moves: table.moves,
+        breakaway: table.breakaway,
+        takeover: table.takeover,
+        controlled: table.controlled.clone(),
+    };
+    if numbers == Thresholds::default() || !table.own.is_empty() {
+        return None;
+    }
+    let mut kinds = table.kinds.clone().unwrap_or_default();
+    if kinds.of_crime.numbers.is_some() || kinds.of_others.numbers.is_some() {
+        return None;
+    }
+    kinds.of_crime.numbers = Some(numbers.clone());
+    kinds.of_others.numbers = Some(numbers);
+    Some(fde_runtime::Allegiance {
+        moves: table.moves.map(|_| Moves::default()),
+        // With neither a founding nor a side to go over to, nobody leaves.
+        breakaway: table.breakaway.map(|rule| Breakaway {
+            founds: false,
+            defects: None,
+            remerge: None,
+            ..rule
+        }),
+        takeover: table.takeover.map(|_| Takeover::default()),
+        controlled: table.controlled.as_ref().map(|_| Controlled::default()),
+        kinds: Some(kinds),
+        ..table.clone()
+    })
+}
+
+fn run_table_as_is(
+    f: &Fixture,
+    lenders: Vec<Lender>,
+    recovery: Vec<RecoveryProfile>,
+    (disregard, allegiance): (Vec<Disregard>, Option<fde_runtime::Allegiance>),
+    ticks: u32,
+) -> Result<Runtime, RuntimeError> {
     let mut scenario = f.scenario.clone();
     scenario.config.regime = Some(RegimeConfig {
         version: 1,
@@ -8874,6 +8948,9 @@ fn a_hostage_gets_away_fights_back_resents_leaves_or_is_turned() {
         ear: None,
         clique: None,
         inquiry: None,
+        recovers: None,
+        own: vec![],
+        protected: vec![],
         forbidden: vec![pair],
         suspicion: 60,
         scrutiny_at: 50,
@@ -14660,6 +14737,41 @@ fn a_controlled_organization_leaks_to_its_controller() {
             .seen_loyalty(PersonId(free[2]), PersonId(free[0]))
     };
     assert!(seen(&runtime) < seen(&honest), "{:?}", seen(&runtime));
+    // It leaks every period, so there is always something new of whoever
+    // does it: nothing of it fades.
+    let held = |recovers: Option<fde_runtime::Recovers>| {
+        let table = Allegiance {
+            suspicion: 10,
+            takeover: Some(Takeover {
+                coup: Some(Coup {
+                    who: EVERYBODY,
+                    at_least: 2,
+                    support: 30,
+                    tried: None,
+                    tries_deposed: None,
+                    amnesty: true,
+                }),
+                ..Takeover::default()
+            }),
+            controlled: Some(rule.clone()),
+            recovers,
+            ..Allegiance::default()
+        };
+        run_table(&f, vec![], vec![], (vec![], Some(table)), 24).unwrap()
+    };
+    let recovers = fde_runtime::Recovers {
+        every: 8,
+        by: 10,
+        cleared: false,
+    };
+    let (without, with) = (held(None), held(Some(recovers)));
+    assert!(said(&with, "leaked").len() >= 6);
+    assert_eq!(seen(&with), seen(&without));
+    assert!(
+        said(&with, "suspicion_faded")
+            .iter()
+            .all(|row| row["person"] != free[0])
+    );
     // With nobody of another in its offices, nothing leaks.
     let runtime = run(false, Some(rule));
     assert!(said(&runtime, "leaked").is_empty());
@@ -17215,5 +17327,805 @@ fn a_world_that_declares_allegiance_runs_under_its_own_pipeline_version() {
     assert_eq!(
         Runtime::load_json(&save.to_string()).err(),
         Some(RuntimeError::InvalidSnapshot)
+    );
+}
+
+/// What a member is taken to be mends: a declared step for each stretch in
+/// which nothing new shows, until nothing is held against them.
+#[test]
+fn what_is_held_against_a_member_fades_while_nothing_new_shows() {
+    use fde_runtime::{Allegiance, Recovers};
+    let firm = OrganizationId(1);
+    let base = fixture_of(12);
+    let free: Vec<u64> = base
+        .scenario
+        .world
+        .people()
+        .values()
+        .filter(|person| person.relations.membership.is_none())
+        .map(|person| person.id.0)
+        .collect();
+    let mut f = yard::joining(&base, &free[..4], firm.0);
+    let (observer, subject) = (PersonId(free[2]), PersonId(free[3]));
+    f.scenario
+        .world
+        .shift_seen_loyalty(observer, subject, -25)
+        .unwrap();
+    let run = |recovers: Option<Recovers>, ticks: u32| {
+        let table = Allegiance {
+            recovers,
+            ..Allegiance::default()
+        };
+        let runtime = run_table(&f, vec![], vec![], (vec![], Some(table)), ticks).unwrap();
+        let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+        assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+        runtime
+    };
+    let seen = |runtime: &Runtime| runtime.world().seen_loyalty(observer, subject);
+    let rule = Recovers {
+        every: 8,
+        by: 10,
+        cleared: false,
+    };
+    // Nothing declared: it stays as it is, and nothing is kept of when.
+    let still = run(None, 40);
+    assert_eq!(seen(&still), 75);
+    assert!(still.doubts().is_empty());
+    // First counted on the regime's first turn, at 4: up at 12, 20 and 28,
+    // the last time by what is left.
+    for (ticks, value) in [(11, 75), (12, 85), (19, 85), (20, 95), (28, 100)] {
+        assert_eq!(seen(&run(Some(rule), ticks)), value, "{ticks}");
+    }
+    let halfway = run(Some(rule), 20);
+    assert_eq!(halfway.doubts()[&subject][&observer].get(), 20);
+    let mended = run(Some(rule), 40);
+    assert!(mended.doubts().is_empty());
+    let rows: Vec<serde_json::Value> = mended
+        .events()
+        .iter()
+        .filter(|event| event.kind == "regime_allegiance")
+        .flat_map(|event| event.inputs["acts"].as_array().cloned().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        rows,
+        [(12, 85), (20, 95), (28, 100)]
+            .map(|(tick, _)| json!({
+                "act": "suspicion_faded", "tick": tick, "person": subject,
+                "organization": firm, "people": [observer], "by": 10,
+            }))
+            .to_vec()
+    );
+    // A rule that does nothing is refused.
+    for wrong in [Recovers { every: 0, ..rule }, Recovers { by: 0, ..rule }] {
+        let table = Allegiance {
+            recovers: Some(wrong),
+            ..Allegiance::default()
+        };
+        assert!(run_table(&f, vec![], vec![], (vec![], Some(table)), 0).is_err());
+    }
+}
+
+/// Found innocent, somebody is trusted again at once by those who know of
+/// the finding: whoever is beside them and whoever sits in the court. The
+/// rest hold against them what they held.
+#[test]
+fn a_court_that_finds_somebody_innocent_clears_them_with_those_who_know() {
+    use fde_runtime::{Allegiance, Recovers};
+    let base = fixture();
+    // Everybody takes everybody else for half loyal.
+    let mut f = fixture();
+    let everybody: Vec<PersonId> = base.scenario.world.people().keys().copied().collect();
+    for observer in &everybody {
+        for subject in everybody.iter().filter(|subject| *subject != observer) {
+            f.scenario
+                .world
+                .shift_seen_loyalty(*observer, *subject, -50)
+                .unwrap();
+        }
+    }
+    let run = |cleared: bool| {
+        let mut shark = lender(&f, 1_000_000, 0);
+        shark.recovery = Some("civil".into());
+        let mut profile = prosecuting(&f, 6);
+        profile.steps.push(RecoveryStep {
+            after_ticks: 8,
+            kind: RecoveryKind::Garnish {
+                share_ppm: 1_000_000,
+                protected: q(0),
+            },
+        });
+        let table = Allegiance {
+            recovers: Some(Recovers {
+                every: 1_000,
+                by: 1,
+                cleared,
+            }),
+            ..Allegiance::default()
+        };
+        run_table(&f, vec![shark], vec![profile], (vec![], Some(table)), 40).unwrap()
+    };
+    let runtime = run(true);
+    let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+    assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+    let acts = prosecuted(&runtime);
+    let of = |act: &str| -> Vec<serde_json::Value> {
+        acts.iter()
+            .filter(|row| row["act"] == act)
+            .cloned()
+            .collect()
+    };
+    let (acquitted, cleared) = (of("acquitted"), of("trusted_again"));
+    assert!(!acquitted.is_empty(), "{acts:?}");
+    assert!(!cleared.is_empty(), "{acts:?}");
+    let world = runtime.world();
+    let court = world
+        .justice()
+        .cases
+        .values()
+        .find(|case| case.outcome == Some(Finding::Innocent))
+        .unwrap()
+        .jurisdiction
+        .clone();
+    let issuer = prosecuting(&f, 6).issuer;
+    assert_eq!(court, prosecuting(&f, 6).jurisdiction);
+    let main = |person: &PersonId| world.people()[person].relations.membership;
+    let mut knew = std::collections::BTreeSet::new();
+    for row in &cleared {
+        assert!(acquitted.iter().any(|found| found["case"] == row["case"]));
+        let subject = PersonId(row["debtor"].as_u64().unwrap());
+        for observer in row["people"].as_array().unwrap() {
+            let observer = PersonId(observer.as_u64().unwrap());
+            assert!(
+                main(&observer) == Some(issuer)
+                    || (main(&observer).is_some() && main(&observer) == main(&subject)),
+                "{row}"
+            );
+            assert_eq!(world.seen_loyalty(observer, subject), 100);
+            knew.insert((observer, subject));
+        }
+    }
+    let mut others = 0;
+    for observer in &everybody {
+        for subject in everybody.iter().filter(|subject| *subject != observer) {
+            if !knew.contains(&(*observer, *subject)) {
+                assert_eq!(world.seen_loyalty(*observer, *subject), 50);
+                others += 1;
+            }
+        }
+    }
+    assert!(others > 0);
+    // Not declared, a finding changes nobody's view.
+    let unmoved = run(false);
+    assert!(
+        prosecuted(&unmoved)
+            .iter()
+            .all(|row| row["act"] != "trusted_again")
+    );
+    assert_eq!(unmoved.world().seen_loyalty(everybody[0], everybody[1]), 50);
+}
+
+/// An organization goes by its own numbers, or else by its kind's, or else
+/// by the world's; each of the rules is looked up by itself.
+#[test]
+fn an_organization_goes_by_its_own_numbers_then_its_kinds_then_the_worlds() {
+    use fde_runtime::{Allegiance, Allowed, Away, Kinds, Moves, Takeover, Thresholds};
+    let base = fixture_of(12);
+    // Two with somebody in an office of theirs to hear from.
+    let (firm, court) = (OrganizationId(1), court_of(&base));
+    let free: Vec<u64> = base
+        .scenario
+        .world
+        .people()
+        .values()
+        .filter(|person| person.relations.membership.is_none())
+        .map(|person| person.id.0)
+        .collect();
+    // Two more of each, none of whom hears from their own.
+    let f = yard::joining(
+        &yard::joining(&base, &free[..2], firm.0),
+        &free[2..4],
+        court.0,
+    );
+    let away = |by: u8| Moves {
+        away: Some(Away {
+            after_ticks: 4,
+            by,
+            same_place: false,
+            paid: false,
+        }),
+        ..Moves::default()
+    };
+    let numbers = |by: u8| Thresholds {
+        moves: Some(away(by)),
+        ..Thresholds::default()
+    };
+    let nothing = Thresholds {
+        takeover: Some(Takeover::default()),
+        ..Thresholds::default()
+    };
+    // What each of the two kinds and each of the two declares for itself.
+    let felt = |kinds: Option<(Thresholds, Thresholds)>, own: Vec<(OrganizationId, Thresholds)>| {
+        let table = Allegiance {
+            moves: Some(away(5)),
+            kinds: kinds.map(|(crime, others)| Kinds {
+                crime: vec![court],
+                of_crime: Allowed {
+                    numbers: Some(crime),
+                    ..Allowed::default()
+                },
+                of_others: Allowed {
+                    numbers: Some(others),
+                    ..Allowed::default()
+                },
+            }),
+            own,
+            ..Allegiance::default()
+        };
+        let runtime = run_table(&f, vec![], vec![], (vec![], Some(table)), 12).unwrap();
+        let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+        assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+        [free[0], free[2]].map(|person| runtime.world().loyalty(PersonId(person), None))
+    };
+    // On three turns: at 4, 8 and 12.
+    let world = felt(None, vec![]);
+    assert_eq!(world, [85, 85]);
+    assert_eq!(felt(Some((numbers(9), numbers(1))), vec![]), [97, 73]);
+    let kinds = || Some((numbers(9), numbers(1)));
+    assert_eq!(felt(kinds(), vec![(court, numbers(2))]), [97, 94]);
+    assert_eq!(
+        felt(None, vec![(firm, numbers(3)), (court, numbers(2))]),
+        [91, 94]
+    );
+    // One that says nothing of this rule goes on up.
+    assert_eq!(felt(kinds(), vec![(court, nothing.clone())]), [97, 73]);
+    assert_eq!(felt(None, vec![(court, nothing.clone())]), world);
+    // Nothing in it: the rule is off there.
+    let off = Thresholds {
+        moves: Some(Moves::default()),
+        ..Thresholds::default()
+    };
+    assert_eq!(felt(kinds(), vec![(court, off)]), [97, 100]);
+    // Out of bounds, empty, twice, out of order or of nobody: refused.
+    let refused = |table: Allegiance| {
+        assert!(matches!(
+            run_table(&f, vec![], vec![], (vec![], Some(table)), 0),
+            Err(RuntimeError::InvalidConfig)
+        ));
+    };
+    let own = |own| Allegiance {
+        own,
+        ..Allegiance::default()
+    };
+    let wrong = Thresholds {
+        moves: Some(Moves {
+            unpaid: 101,
+            ..Moves::default()
+        }),
+        ..Thresholds::default()
+    };
+    refused(own(vec![(firm, wrong.clone())]));
+    refused(own(vec![(firm, Thresholds::default())]));
+    refused(own(vec![(firm, numbers(1)), (firm, numbers(1))]));
+    refused(own(vec![(court, numbers(1)), (firm, numbers(1))]));
+    refused(own(vec![(OrganizationId(9_999), numbers(1))]));
+    for numbers in [wrong, Thresholds::default()] {
+        refused(Allegiance {
+            kinds: Some(Kinds {
+                of_crime: Allowed {
+                    numbers: Some(numbers),
+                    ..Allowed::default()
+                },
+                ..Kinds::default()
+            }),
+            ..Allegiance::default()
+        });
+    }
+}
+
+/// What the world bars about one person, told and counted.
+fn barred_of(runtime: &Runtime, person: PersonId) -> Vec<(fde_runtime::Bar, String)> {
+    let told: Vec<serde_json::Value> = runtime
+        .events()
+        .iter()
+        .filter(|event| event.kind == "regime_allegiance")
+        .flat_map(|event| event.inputs["acts"].as_array().cloned().unwrap_or_default())
+        .filter(|row| row["act"] == "barred")
+        .collect();
+    let kept: usize = runtime.bars().values().map(Vec::len).sum();
+    // Told once each, the first time.
+    assert_eq!(told.len(), kept, "{told:?}");
+    let rows = runtime.bars().get(&person).cloned().unwrap_or_default();
+    for row in &rows {
+        assert!(row.times >= 1 && row.since <= row.last);
+        assert!(told.iter().any(|entry| entry["person"] == person.0
+            && entry["what"] == json!(row.what)
+            && entry["why"] == row.why
+            && entry["tick"] == json!(row.since)));
+    }
+    rows.into_iter().map(|row| (row.what, row.why)).collect()
+}
+
+/// Whatever a creditor or a court does to somebody by force is not done to
+/// one the host protects from it: it is on record as barred, the debt and
+/// the order stand, and the rest are treated as before.
+#[test]
+fn what_is_done_over_a_debt_is_barred_about_a_protected_person() {
+    use fde_core::world::Household;
+    use fde_runtime::{Allegiance, Bar, Protected};
+    let (mut f, police) = policed(&fixture());
+    f.scenario
+        .world
+        .declare_households(vec![
+            Household {
+                id: 1,
+                members: vec![PersonId(5), PersonId(6)],
+            },
+            Household {
+                id: 2,
+                members: vec![PersonId(7), PersonId(8)],
+            },
+        ])
+        .unwrap();
+    let mut shark = lender(&f, 1_000_000, 0);
+    shark.loan = q(12_000);
+    shark.recovery = Some("civil".into());
+    let lawful = |kind: RecoveryKind| {
+        let mut profile = civil(&f);
+        profile.executor = police;
+        profile.steps = vec![
+            RecoveryStep {
+                after_ticks: 4,
+                kind: RecoveryKind::Garnish {
+                    share_ppm: 100_000,
+                    protected: q(500),
+                },
+            },
+            RecoveryStep {
+                after_ticks: 8,
+                kind,
+            },
+        ];
+        profile
+    };
+    let private = |kind: RecoveryKind| {
+        let mut profile = lawful(kind);
+        let market = f.scenario.world.economy().accounts[&f.market].owner;
+        let AccountOwner::Organization(market) = market else {
+            panic!("the market is an organization's");
+        };
+        (profile.issuer, profile.executor) = (market, market);
+        profile.private = true;
+        profile.collector = Some(steward(&f));
+        profile
+    };
+    let go = |profile: &RecoveryProfile, protected: Vec<Protected>| {
+        let table = Allegiance {
+            protected,
+            ..Allegiance::default()
+        };
+        let runtime = run_table(
+            &f,
+            vec![shark.clone()],
+            vec![profile.clone()],
+            (vec![], Some(table)),
+            // A trial takes longer than the rest.
+            match profile.steps[1].kind {
+                RecoveryKind::Prosecute { .. } => 48,
+                _ => 24,
+            },
+        )
+        .unwrap_or_else(|error| panic!("{error:?}: {profile:?}"));
+        let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+        assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+        runtime
+    };
+    // Whom it was done to, by the list that tells it.
+    let done = |runtime: &Runtime, list: &str| -> Vec<u64> {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_recovery")
+            .flat_map(|event| event.inputs[list].as_array().cloned().unwrap_or_default())
+            .filter(|row| list != "prosecuted" || row["act"] == "detained")
+            .filter_map(|row| {
+                row["hostage"]
+                    .as_u64()
+                    .or_else(|| row["kin"].as_u64())
+                    .or_else(|| row["debtor"].as_u64())
+            })
+            .collect()
+    };
+    for (profile, list, what, why) in [
+        (
+            lawful(RecoveryKind::Prosecute { term_ticks: 6 }),
+            "prosecuted",
+            Bar::Arrest,
+            "custody",
+        ),
+        (
+            lawful(RecoveryKind::Kill),
+            "killed",
+            Bar::Kill,
+            "death_order",
+        ),
+        (
+            lawful(RecoveryKind::Exile),
+            "exiled",
+            Bar::Affiliation,
+            "exile",
+        ),
+        (
+            lawful(RecoveryKind::Servitude {
+                employer: f.market,
+                term_ticks: 8,
+                protected: q(500),
+            }),
+            "sentenced",
+            Bar::Arrest,
+            "servitude",
+        ),
+        (private(RecoveryKind::Slay), "slain", Bar::Kill, "slay"),
+        (
+            private(RecoveryKind::Injure {
+                severity: 20,
+                heal_ticks: 4,
+            }),
+            "injured",
+            Bar::Hurt,
+            "injure",
+        ),
+        (
+            private(RecoveryKind::Bond { employer: f.court }),
+            "bonded",
+            Bar::Arrest,
+            "bond",
+        ),
+        (
+            private(RecoveryKind::Hostage),
+            "abducted",
+            Bar::Arrest,
+            "abduct",
+        ),
+    ] {
+        let open = go(&profile, vec![]);
+        let suffered = done(&open, list);
+        assert!(!suffered.is_empty(), "{list}: it is done to nobody");
+        assert!(open.bars().is_empty());
+        let person = PersonId(suffered[0]);
+        let protect = |barred: Vec<Bar>| go(&profile, vec![Protected { person, barred }]);
+        let runtime = protect(vec![what]);
+        assert!(
+            !done(&runtime, list).contains(&person.0),
+            "{list}: done to {person:?} all the same"
+        );
+        assert_eq!(
+            barred_of(&runtime, person),
+            [(what, why.to_string())],
+            "{list}"
+        );
+        let row = &runtime.world().people()[&person];
+        assert_eq!(row.life, LifeState::Alive, "{list}");
+        assert!(
+            !matches!(row.legal_status, LegalStatus::Detained { .. }),
+            "{list}"
+        );
+        // Protected from something else, it is done.
+        if what == Bar::Kill {
+            let same = protect(vec![Bar::Office]);
+            assert_eq!(done(&same, list), suffered, "{list}");
+            assert!(same.bars().is_empty());
+        }
+    }
+    // Nobody twice, out of order, unknown or protected from nothing.
+    let refused = |protected: Vec<Protected>| {
+        let table = Allegiance {
+            protected,
+            ..Allegiance::default()
+        };
+        assert!(matches!(
+            run_table(&f, vec![], vec![], (vec![], Some(table)), 0),
+            Err(RuntimeError::InvalidConfig)
+        ));
+    };
+    let row = |person: u64, barred: &[Bar]| Protected {
+        person: PersonId(person),
+        barred: barred.to_vec(),
+    };
+    refused(vec![row(3, &[])]);
+    refused(vec![row(9_999, &[Bar::Kill])]);
+    refused(vec![row(3, &[Bar::Kill, Bar::Kill])]);
+    refused(vec![row(3, &[Bar::Kill, Bar::Arrest])]);
+    refused(vec![row(3, &[Bar::Kill]), row(3, &[Bar::Hurt])]);
+    refused(vec![row(5, &[Bar::Kill]), row(3, &[Bar::Kill])]);
+}
+
+/// The same between people of several organizations: one who may not be
+/// put out, beaten, hunted, sent, won over, led away or deposed is not.
+#[test]
+fn what_is_done_over_loyalty_is_barred_about_a_protected_person() {
+    use fde_core::people::LifeState;
+    use fde_core::world::AffiliateInput;
+    use fde_runtime::{
+        Allegiance, Bar, Beating, Breakaway, Coup, Enlist, Hurt, Marked, Plant, Protected, Punish,
+        Takeover,
+    };
+    let everybody = LeaderGate {
+        leader_trait: LeaderTrait::Discipline,
+        at_least: None,
+        at_most: Some(100),
+    };
+    let (firm, ring) = (OrganizationId(1), OrganizationId(2));
+    let base = fixture_of(12);
+    let free: Vec<u64> = base
+        .scenario
+        .world
+        .people()
+        .values()
+        .filter(|person| person.relations.membership.is_none())
+        .map(|person| person.id.0)
+        .collect();
+    let f = yard::joining(&base, &free[..4], firm.0);
+    // The first so many are the ring's in secret, and feel little for the
+    // firm.
+    let with = |agents: usize| {
+        let mut fixture = Fixture {
+            scenario: f.scenario.clone(),
+            market: f.market,
+            court: f.court,
+        };
+        let world = &mut fixture.scenario.world;
+        for agent in &free[..agents] {
+            world
+                .affiliate(AffiliateInput {
+                    subject: PersonId(*agent),
+                    organization: ring,
+                    secret: true,
+                    loyalty: 90,
+                })
+                .unwrap();
+            world.shift_loyalty(PersonId(*agent), None, -60).unwrap();
+        }
+        fixture
+    };
+    let run = |f: &Fixture, table: &Allegiance, protected: &[(u64, &[Bar])], ticks: u32| {
+        let table = Allegiance {
+            protected: protected
+                .iter()
+                .map(|(person, barred)| Protected {
+                    person: PersonId(*person),
+                    barred: barred.to_vec(),
+                })
+                .collect(),
+            ..table.clone()
+        };
+        let runtime = run_table(f, vec![], vec![], (vec![], Some(table)), ticks).unwrap();
+        let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+        assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+        runtime
+    };
+    let said = |runtime: &Runtime, act: &str| -> Vec<serde_json::Value> {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_allegiance")
+            .flat_map(|event| event.inputs["acts"].as_array().cloned().unwrap_or_default())
+            .filter(|entry| entry["act"] == act)
+            .collect()
+    };
+    let main = |runtime: &Runtime, person: u64| {
+        runtime.world().people()[&PersonId(person)]
+            .relations
+            .membership
+    };
+    let alive = |runtime: &Runtime, person: u64| {
+        runtime.world().people()[&PersonId(person)].life == LifeState::Alive
+    };
+
+    // An agent found out: expelled, beaten and hunted down.
+    let agent = free[0];
+    let mut found = with(1);
+    found
+        .scenario
+        .world
+        .learn_affiliation(PersonId(free[1]), PersonId(agent), ring)
+        .unwrap();
+    let hunted = Allegiance {
+        forbidden: vec![(firm, ring)],
+        report_ticks: 4,
+        expels: true,
+        punish: Some(Punish {
+            beating: Some(Beating {
+                chance: 100,
+                hurt: Hurt {
+                    severity: 20,
+                    heal_ticks: 4,
+                },
+            }),
+            marked: Some(Marked {
+                who: everybody,
+                chance: 100,
+            }),
+            ..Punish::default()
+        }),
+        ..Allegiance::default()
+    };
+    let open = run(&found, &hunted, &[], 24);
+    assert!(!alive(&open, agent));
+    assert_eq!(said(&open, "beaten").len(), 1);
+    // May not be put out: nothing that follows from it does.
+    let kept = run(&found, &hunted, &[(agent, &[Bar::Affiliation])], 24);
+    assert_eq!(main(&kept, agent), Some(firm));
+    assert!(alive(&kept, agent) && said(&kept, "expelled").is_empty());
+    assert_eq!(
+        barred_of(&kept, PersonId(agent)),
+        [(Bar::Affiliation, "regime:allegiance:expelled".to_string())]
+    );
+    // Tried again each period, told once.
+    assert!(kept.bars()[&PersonId(agent)][0].times > 1);
+    // Put out, but neither beaten nor killed.
+    let spared = run(&found, &hunted, &[(agent, &[Bar::Kill, Bar::Hurt])], 24);
+    assert!(alive(&spared, agent));
+    assert_eq!(said(&spared, "expelled").len(), 1);
+    assert!(said(&spared, "beaten").is_empty() && said(&spared, "mark_killed").is_empty());
+    assert_eq!(
+        barred_of(&spared, PersonId(agent)),
+        [
+            (Bar::Hurt, "regime:allegiance:beaten".to_string()),
+            (Bar::Kill, "regime:allegiance:mark".to_string()),
+        ]
+    );
+    assert!(spared.bars()[&PersonId(agent)][0].by.is_some());
+
+    // A coup that wins leaves whoever may not be deposed where they sit.
+    let coup = Allegiance {
+        takeover: Some(Takeover {
+            coup: Some(Coup {
+                who: everybody,
+                at_least: 2,
+                support: 30,
+                tried: None,
+                tries_deposed: None,
+                amnesty: true,
+            }),
+            ..Takeover::default()
+        }),
+        ..Allegiance::default()
+    };
+    let plotting = with(2);
+    let open = run(&plotting, &coup, &[], 8);
+    let deposed = said(&open, "coup_succeeded")[0]["deposed"].clone();
+    let holder = deposed[0].as_u64().unwrap();
+    let kept = run(&plotting, &coup, &[(holder, &[Bar::Office])], 8);
+    let won = said(&kept, "coup_succeeded");
+    assert!(
+        !won[0]["deposed"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(holder))
+    );
+    assert_eq!(
+        kept.world().institutions().organizations[&firm].offices[0]
+            .titular
+            .iter()
+            .filter(|seat| seat.end.is_none())
+            .map(|seat| seat.person.0)
+            .filter(|person| *person == holder)
+            .count(),
+        1
+    );
+    assert_eq!(
+        barred_of(&kept, PersonId(holder)),
+        [(Bar::Office, "regime:allegiance:coup".to_string())]
+    );
+
+    // One who may not be won over or sent is passed over for the next.
+    let mut wooed = with(1);
+    for person in &free[1..4] {
+        wooed
+            .scenario
+            .world
+            .shift_loyalty(PersonId(*person), None, -80)
+            .unwrap();
+    }
+    let recruits = Allegiance {
+        takeover: Some(Takeover {
+            recruit: Some(Enlist {
+                who: everybody,
+                below: 30,
+                accepts: everybody,
+                loyalty: 50,
+            }),
+            ..Takeover::default()
+        }),
+        ..Allegiance::default()
+    };
+    let open = run(&wooed, &recruits, &[], 4);
+    let first = said(&open, "recruited")[0]["person"].as_u64().unwrap();
+    let passed = run(&wooed, &recruits, &[(first, &[Bar::Affiliation])], 4);
+    let rows = said(&passed, "recruited");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_ne!(rows[0]["person"], first);
+    assert!(passed.world().affiliation(PersonId(first), ring).is_none());
+    assert_eq!(
+        barred_of(&passed, PersonId(first)),
+        [(Bar::Affiliation, "regime:allegiance:recruit".to_string())]
+    );
+    let mut enemies = yard::joining(&base, &free[..4], firm.0);
+    enemies
+        .scenario
+        .world
+        .shift_hostility(firm, ring, 60)
+        .unwrap();
+    let sends = Allegiance {
+        plant: Some(Plant {
+            who: everybody,
+            loyal_at_least: 50,
+            cover: 60,
+            once: false,
+        }),
+        ..Allegiance::default()
+    };
+    let open = run(&enemies, &sends, &[], 4);
+    let sent = |runtime: &Runtime| {
+        said(runtime, "planted")
+            .into_iter()
+            .find(|row| row["main"] == firm.0)
+            .map(|row| row["person"].as_u64().unwrap())
+            .unwrap()
+    };
+    let first = sent(&open);
+    let passed = run(&enemies, &sends, &[(first, &[Bar::Affiliation])], 4);
+    assert_ne!(sent(&passed), first);
+    assert_eq!(main(&passed, first), Some(firm));
+
+    // Those who break away go without whoever may not.
+    let mut leaving = with(0);
+    for person in &free[..4] {
+        leaving
+            .scenario
+            .world
+            .shift_loyalty(PersonId(*person), None, -90)
+            .unwrap();
+    }
+    leaving
+        .scenario
+        .world
+        .shift_hostility(ring, firm, 60)
+        .unwrap();
+    let breaks = Allegiance {
+        breakaway: Some(Breakaway {
+            at_least: 2,
+            low: Some(20),
+            away: None,
+            grievance: false,
+            suspected: None,
+            purged: None,
+            figure: None,
+            rival: 0,
+            founds: false,
+            defects: Some(10),
+            remerge: None,
+        }),
+        ..Allegiance::default()
+    };
+    let open = run(&leaving, &breaks, &[], 4);
+    let rows = said(&open, "defected_together");
+    let group = rows
+        .iter()
+        .find(|row| row["people"].as_array().unwrap().len() >= 3)
+        .unwrap_or_else(|| panic!("no group of three leaves: {rows:?}"));
+    let first = group["people"][0].as_u64().unwrap();
+    let without = run(&leaving, &breaks, &[(first, &[Bar::Affiliation])], 4);
+    let rows = said(&without, "defected_together");
+    assert!(!rows.is_empty());
+    for row in &rows {
+        assert!(!row["people"].as_array().unwrap().contains(&json!(first)));
+        assert!(row["causes"].get(first.to_string()).is_none());
+        assert_ne!(row["leader"], first);
+    }
+    assert_eq!(main(&without, first), Some(firm));
+    assert_eq!(
+        barred_of(&without, PersonId(first)),
+        [(Bar::Affiliation, "regime:allegiance:broke_away".to_string())]
     );
 }

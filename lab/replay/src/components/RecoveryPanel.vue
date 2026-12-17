@@ -34,6 +34,7 @@ const ACTS: Record<OffenceView['act'], string> = { taking: 'Taking', injury: 'In
 
 const COURT_ACTS: Record<string, string> = {
   opened: 'Case opened', hearing: 'Hearing', convicted: 'Found guilty', acquitted: 'Found innocent',
+  trusted_again: 'Found innocent: trusted again by those who know of it',
   detained: 'Taken into custody', released: 'Released: term served', closed: 'Case closed',
   unexecuted: 'Sentence stands: nobody will carry it out',
   lapsed: 'Lapsed: the records are gone and nobody is left who knows of it',

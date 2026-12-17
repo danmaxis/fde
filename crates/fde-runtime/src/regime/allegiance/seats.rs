@@ -255,7 +255,13 @@ fn contest(
     } else {
         return Ok(());
     };
-    if !vacate(c, tick, (organization, office), leader, Some(next))? {
+    if bars::stops(
+        c,
+        (leader, Bar::Office),
+        "regime:allegiance:seat",
+        Some(next),
+    ) || !vacate(c, tick, (organization, office), leader, Some(next))?
+    {
         return Ok(());
     }
     people.sort();

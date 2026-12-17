@@ -782,6 +782,10 @@ resumo:
 - **P14:** o host lista os protegidos e, para cada um, os atos vedados; um
   ato vedado não acontece e fica registrado como vedado.
 
+Atualização de 2026-12-17: P4, P8 e P13 foram construídas no passo 4 do A14;
+P1, P11 e P14, no passo 5. Nenhum mundo do laboratório declara ainda as do
+passo 5. O parágrafo seguinte vale para a data em que foi escrito.
+
 Nenhuma delas está construída quando esta seção é escrita; o que o código
 faz hoje continua sendo o descrito nas seções anteriores. No mesmo dia o
 usuário decidiu ainda: gangues fundadas na prisão têm um líder e um

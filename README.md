@@ -202,18 +202,18 @@ From section A14 of the
 [plan](docs/plans/2026-12-02-arrears-and-debt-recovery.md):
 
 - A world about a leader who runs his crew for gain is built and verified.
-  Step 5 comes next.
+- **Step 5** (suspicion that recovers, protected people, thresholds by
+  organization) is built; its full verification is pending. Step 6 comes next.
 
 ### Planned
 
 The remaining A14 steps, in order:
 
-1. **Step 5:** suspicion that recovers, protected people, thresholds by scope.
-2. **Step 6:** a court limited by the staff able to investigate.
-3. **Step 7:** visits and shipments as contact, favoured contracts and hires,
+1. **Step 6:** a court limited by the staff able to investigate.
+2. **Step 7:** visits and shipments as contact, favoured contracts and hires,
    police that relieve or hide, an inner group with a bridge to another
    organization.
-4. **Step 8:** a world that shows the whole chain, its recording, and the
+3. **Step 8:** a world that shows the whole chain, its recording, and the
    complete seed search.
 
 Further out:
