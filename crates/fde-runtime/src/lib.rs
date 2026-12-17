@@ -76,9 +76,10 @@ pub use prison::{
 pub use regime::allegiance::{
     Allegiance, Allowed, Answer, Away, Bar, Barred, Bars, Beating, Bent, BentCases, BentJustice,
     Breakaway, Breakaways, Broke, Capture, Clique, Controlled, Cooling, Coup, Coups, Credit,
-    Divided, Doubts, Ear, Enlist, Extract, Feud, Feuds, Figure, Follows, Gain, Heat, Held, Holds,
-    Inquiry, Kinds, Leak, LoyaltyTest, LoyaltyTests, Mark, Marked, Marks, Merger, Moves, Operative,
-    Plant, Plot, Price, Protected, Punish, Recovers, Remerge, Seats, Silence, Takeover, Thresholds,
+    Divided, Doubts, Ear, Enlist, Extract, Favours, Feud, Feuds, Figure, Follows, Gain, Heat, Held,
+    Holds, Inquiry, Kinds, Leak, LoyaltyTest, LoyaltyTests, Mark, Marked, Marks, Merger, Moves,
+    Operative, Plant, Plot, Price, Protected, Punish, Recovers, Remerge, Seats, Silence, Takeover,
+    Thresholds,
 };
 pub use regime::court::{Investigators, MAX_REGIME_INVESTIGATORS};
 pub use regime::{
@@ -1819,10 +1820,11 @@ impl Runtime {
             candidate.world.admit_bound_actions(&bonded)?
         };
         let (first, after) = regime::admission_order(&candidate, &eligible);
-        admitted.extend(candidate.world.admit_bound_actions(&first)?);
-        if !after.is_empty() {
-            admitted.extend(candidate.world.admit_bound_actions(&after)?);
-        }
+        admitted.extend(regime::allegiance::favours::admit(
+            &mut candidate,
+            next,
+            [first, after],
+        )?);
         let hired: Vec<_> = admitted
             .iter()
             .filter(|record| record.transition.is_some())

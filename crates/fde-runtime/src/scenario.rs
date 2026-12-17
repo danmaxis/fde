@@ -3427,6 +3427,7 @@ fn daily_life_lending(
                     destroys: vec!["served_another_organization".into()],
                 }),
                 relations: Some(crate::Follows { step: 5 }),
+                favours: None,
             }),
         });
     }

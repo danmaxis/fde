@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 
 use crate::{
     Canonical, EventSpec, ReasonCode, RuntimeError, TRAVEL_PIPELINE_VERSION, changes, emit,
-    is_fatal_scheduled,
+    is_fatal_scheduled, regime::allegiance::favours,
 };
 
 pub const PLANNER_VERSION: u32 = 1;
@@ -952,7 +952,9 @@ pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
     let mut decisions = Vec::new();
     let mut run_orders = 0u32;
     let mut org_orders: BTreeMap<AccountOwner, u32> = BTreeMap::new();
-    for (tier, owner, lane) in &agenda(c, &config)? {
+    let favoured = favours::lanes(c, &config.lanes);
+    let mut passed_over = Vec::new();
+    for (tier, owner, lane) in &agenda(c, &config, &favoured)? {
         let (tier, owner) = (*tier, *owner);
         let observed = c.planner.lanes.get(&lane.id);
         let lead = observed.map_or(0, |o| o.evidence.route.duration);
@@ -1011,6 +1013,17 @@ pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
                 entry["blocked"] = why.into();
                 c.planner.cooldowns.insert(lane.id.clone(), tick);
                 acting.push(blocked_event(c, entry.clone(), why)?);
+            }
+            // While its controller supplies it, nobody else is asked for more.
+            Decision::Act(verb, ..)
+                if new_commitment(verb)
+                    && let Some(favour) = favoured
+                        .iter()
+                        .find(|favour| favour.over(lane) && supplies(c, &favour.lane)) =>
+            {
+                entry["outcome"] = "skipped".into();
+                entry["skipped"] = "passed_over".into();
+                passed_over.push((favour.clone(), lane.clone()));
             }
             Decision::Act(verb, ..)
                 if new_commitment(verb)
@@ -1113,6 +1126,7 @@ pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
         }
         decisions.push(entry);
     }
+    favours::tell(c, tick, &passed_over)?;
     // A commitment whose contract ended (failed or cancelled) frees its lane.
     let contracts = &c.world.economy().contracts;
     c.planner
@@ -1731,13 +1745,23 @@ fn new_commitment(verb: &str) -> bool {
     matches!(verb, "create" | "resume")
 }
 
+/// Whether the lane's contract is running.
+fn supplies(c: &Canonical, lane: &SupplyLane) -> bool {
+    c.planner
+        .commitments
+        .get(&lane.id)
+        .and_then(|id| c.world.economy().contracts.get(id))
+        .is_some_and(|contract| contract.active && !contract.failed)
+}
+
 /// This run's lanes in evaluation order, frozen at the start of the run:
 /// tier (a lane with a running contract is an obligation), then customer
 /// owners ascending from the successor of the rotation cursor (wrapping),
-/// then lane id.
+/// then offers their customer favours, then lane id.
 fn agenda(
     c: &Canonical,
     config: &PlannerConfig,
+    favoured: &[favours::Favoured],
 ) -> Result<Vec<(LaneTier, AccountOwner, SupplyLane)>, RuntimeError> {
     let economy = c.world.economy();
     let cursor = c.planner.rotation_cursor;
@@ -1750,12 +1774,7 @@ fn agenda(
                 .get(&lane.customer)
                 .ok_or(RuntimeError::InvalidSnapshot)?
                 .owner;
-            let running = c
-                .planner
-                .commitments
-                .get(&lane.id)
-                .and_then(|id| economy.contracts.get(id))
-                .is_some_and(|contract| contract.active && !contract.failed);
+            let running = supplies(c, lane);
             let tier = if running {
                 LaneTier::Obligations
             } else {
@@ -1770,6 +1789,7 @@ fn agenda(
             *tier,
             cursor.is_some_and(|cursor| *owner <= cursor),
             *owner,
+            favoured.iter().all(|favour| favour.lane.id != lane.id),
             lane.id.clone(),
         )
     });

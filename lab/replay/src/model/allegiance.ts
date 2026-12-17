@@ -61,8 +61,12 @@ export interface AllegianceActView {
   /** Of somebody accused: whether it could be shown, and whose they are. */
   readonly proven: boolean | null
   readonly rival: number | null
-  /** Of something the world bars about a protected person: what. */
+  /** Of something the world bars about a protected person, or of a favour: what. */
   readonly what: string | null
+  /** Who went without for a favour, and the offer taken and the one left. */
+  readonly passedOver: readonly number[]
+  readonly lane: string | null
+  readonly insteadOf: string | null
 }
 
 export interface AllegianceActs {
@@ -119,6 +123,9 @@ export function readAllegianceActs(events: readonly unknown[] | null | undefined
         proven: typeof row.proven === 'boolean' ? row.proven : null,
         rival: count(row.rival),
         what: typeof row.what === 'string' ? row.what : null,
+        passedOver: list(row.passed_over).map(count).filter((id): id is number => id !== null),
+        lane: typeof row.lane === 'string' ? row.lane : null,
+        insteadOf: typeof row.instead_of === 'string' ? row.instead_of : null,
       })
     }
   }
@@ -284,6 +291,9 @@ function describeAct(
       : `${who} is to be tried by ${name(row.court)} for the coup in ${of}`
     case 'coup_trial_bent': return `${who} is not tried for the coup in ${of}: ${name(row.court)} is with ${name(row.for)}`
     case 'leaked': return `${by} moved ${row.amount === null ? 'some' : amount(row.amount)} of what ${of} has to ${name(row.for)}, which controls it`
+    case 'favoured': return row.what === 'contract'
+      ? `${by} had ${of} buy on ${row.lane ?? 'one lane'}, the offer of ${name(row.for)}, which controls it, and not on ${row.insteadOf ?? 'another'}`
+      : `${by} gave work of ${of} to ${together(row.people).replace('Some people', 'some people')}, of ${name(row.for)}, which controls it, over ${together(row.passedOver).replace('Some people', 'some people')}`
     case 'relation_bent': return `${by} made ${of} ${row.was !== null && row.now !== null && row.now < row.was ? 'less' : 'more'} hostile to ${name(row.toward)}`
       + `${row.was === null || row.now === null ? '' : ` (${row.was} to ${row.now})`}, as ${name(row.for)} is`
     case 'merged_openly': return `${of}, controlled by ${name(row.into)}${row.since === null ? '' : ` since tick ${row.since}`}, was merged into it`

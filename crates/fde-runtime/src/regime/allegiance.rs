@@ -11,6 +11,7 @@ mod contact;
 mod credit;
 mod ear;
 mod extract;
+pub(crate) mod favours;
 mod gain;
 mod inquiry;
 pub(super) mod seats;
@@ -21,6 +22,7 @@ pub use credit::Credit;
 pub use ear::Ear;
 use ear::{Voice, swayed};
 pub use extract::Extract;
+pub use favours::Favours;
 pub use gain::Gain;
 pub use inquiry::{Inquiry, LoyaltyTest, LoyaltyTests};
 pub use seats::{Clique, Seats};
@@ -177,6 +179,8 @@ pub struct Controlled {
     pub justice: Option<BentJustice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relations: Option<Follows>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub favours: Option<Favours>,
 }
 
 /// Its justice is bent. Where a court is controlled and tries somebody who
@@ -926,6 +930,7 @@ impl Thresholds {
                 && rule
                     .relations
                     .is_none_or(|rule| (1..=100).contains(&rule.step))
+                && rule.favours.is_none_or(|rule| rule.hires || rule.contracts)
         }) && self.breakaway.is_none_or(|rule| {
             rule.at_least >= 2
                 && rule.low.is_none_or(|low| low <= 100)

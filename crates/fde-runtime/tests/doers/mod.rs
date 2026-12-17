@@ -74,6 +74,7 @@ const DOERS: &[(&str, Doer)] = &[
     ("investigating", Doer::Of("by")),
     ("investigated", Doer::Of("by")),
     ("leaked", Doer::Of("by")),
+    ("favoured", Doer::Of("by")),
     ("merged_openly", Doer::Of("by")),
     ("merged_back", Doer::Of("by")),
     ("broke_away", Doer::Of("leader")),

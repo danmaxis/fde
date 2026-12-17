@@ -211,13 +211,15 @@ From section A14 of the
   organization) is built and verified.
 - **Step 8, first version** (a world that shows how organizations are lost and
   won back) is built; its full verification is pending.
+- **Step 7, second part** (a controlled organization hires and buys from its
+  controller first) is built; its full verification is pending.
 
 ### Planned
 
 The remaining A14 steps, in order:
 
-1. **Rest of step 7:** favoured contracts and hires, police that relieve or
-   hide, an inner group with a bridge to another organization.
+1. **Rest of step 7:** police that relieve or hide, an inner group with a
+   bridge to another organization.
 2. **Step 8, completed:** its recording and the complete seed search.
 
 Further out:

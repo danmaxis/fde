@@ -6230,3 +6230,46 @@ case held back lets others proceed.
   `fde-runtime`, `fde-cli` and `fde-server`: 1909 passed, 0 failed, 26
   ignored; the recordings are unchanged. Viewer, Clippy and formatting clean.
   Full verification follows.
+
+### A14, step 7.2: a controlled organization favours its controller's (2026-12-17)
+
+- **Answer of the user this builds:** "Secretly favor contracts, hires and
+  goods". It was recorded as not built because the regime had no competing
+  offers to pass over. It has two: the order in which people are asked for a
+  bounded amount of paid work, and the order in which supply offers for the
+  same goods are planned.
+- **Declared as** `controlled.favours: {hires, contracts}`. Like every act of a
+  controlled organization it is done by one person who decides for it and is
+  the controller's; with nobody like that nothing happens.
+- **Hires:** where an employer of the organization pays a bounded number of
+  wages, the controller's people are asked before everybody else. To know who
+  went without, the same tick is also tried in the ordinary order on a copy of
+  the world. An act is recorded only where somebody who would have been paid
+  at once is not.
+- **Contracts:** an offer of the controller's, or of one of its people, is
+  planned before the others for the same goods at the same place. While it
+  supplies, the others get no new order, whatever their terms. A contract of
+  another that already runs is not broken.
+- **The act** is `favoured`, with who decided and who or what was passed over.
+  It shows to those beside whoever decided, like a leak does.
+- **Core, one addition:** an admitted action now says whether its wage was
+  left owed (`ActionTransition.deferred`). Nothing saved changes.
+- **Mine, open to correction:**
+  - Being owed the wage instead of paid at once counts as going without.
+  - A favoured supplier too small for the need still keeps the others out. The
+    organization may run short for it.
+  - Those passed over learn nothing by it and feel no less for it; only the
+    one who decided is suspected.
+- **No laboratory kind declares it yet.** The world of step 8 has so much food
+  that its market never orders; it will declare both in its final version.
+- **Cost:** a world that declares `hires` is copied once in every tick in
+  which one of the controller's people may be hired.
+- **Tests, seen failing first:** hires and contracts in
+  `crates/fde-runtime/tests/regime_favours.rs`, the refusal of a table that
+  favours nothing, and the viewer's wording. The test that an honest
+  organization favours nobody passed before the rule existed.
+- **Process:** edits were made by script, not the patch tool.
+- **Checked before commit** (optimized build): all of `fde-core`,
+  `fde-runtime`, `fde-cli` and `fde-server`: 1913 passed, 0 failed, 26
+  ignored; the recordings are unchanged. Viewer tests of the changed file,
+  type check, Clippy and formatting clean. Full verification follows.

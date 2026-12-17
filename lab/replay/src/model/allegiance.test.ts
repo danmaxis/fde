@@ -251,6 +251,8 @@ describe('breakaways and takeovers in words', () => {
       { act: 'merged_openly', tick: 12, organization: 1, into: 2, since: 4, people: [1, 7, 8], by: 7 },
       { act: 'merger_denied', tick: 12, organization: 1, into: 2, since: 4, reason: 'institution: merge precondition failed' },
       { act: 'leaked', tick: 8, organization: 1, for: 2, by: 7, resource: 1, amount: 10000, from_account: 1, to_account: 41 },
+      { act: 'favoured', what: 'hire', tick: 9, organization: 1, for: 2, by: 7, account: 1, people: [11], passed_over: [3, 4] },
+      { act: 'favoured', what: 'contract', tick: 12, organization: 1, for: 2, by: 7, lane: 'food-b', instead_of: 'food-a', resource: 2, quantity: 10000, price: 20000, other_quantity: 10000, other_price: 10000 },
       { act: 'relation_bent', tick: 8, organization: 1, toward: 3, for: 2, by: 7, was: 0, now: 15 },
       { act: 'relation_bent', tick: 8, organization: 1, toward: 3, for: 2, by: 7, was: 20, now: 5 },
     ])).toEqual([
@@ -272,6 +274,8 @@ describe('breakaways and takeovers in words', () => {
       'Organization 1, controlled by Organization 2 since tick 4, was merged into it at the asking of Person 7: Person 1, Person 7 and Person 8 are of Organization 2 now',
       'Organization 1, controlled by Organization 2 since tick 4, was not merged into it (institution: merge precondition failed)',
       'Person 7 moved 10000 of what Organization 1 has to Organization 2, which controls it',
+      'Person 7 gave work of Organization 1 to Person 11, of Organization 2, which controls it, over Person 3 and Person 4',
+      'Person 7 had Organization 1 buy on food-b, the offer of Organization 2, which controls it, and not on food-a',
       'Person 7 made Organization 1 more hostile to Organization 3 (0 to 15), as Organization 2 is',
       'Person 7 made Organization 1 less hostile to Organization 3 (20 to 5), as Organization 2 is',
     ])

@@ -1055,6 +1055,14 @@ histórias é um único registro.
 > quem. Remessa (`away.delivery`): uma remessa de uma conta da organização
 > que chegou à conta da pessoa ou a um depósito da organização no lugar onde
 > ela mora. Carta ou mensagem continua sem existir no núcleo.
+>
+> **Construído depois (2026-12-17, A14, passo 7.2):** contratos e
+> contratações favorecidos (`controlled.favours`, ato `favoured`). Nas
+> contratações, os do controlador são chamados primeiro onde o empregador
+> paga um número limitado de trabalhos. Nos contratos, a oferta do
+> controlador é escolhida antes das outras para a mesma mercadoria no mesmo
+> lugar, mesmo mais cara. O ato nomeia quem foi preterido, e conta como
+> suspeito sobre quem decidiu.
 
 - A Parte A descreve o código do commit `7144950` do ramo `g07-integration`,
   lido e não executado: nenhum teste foi rodado para escrever este arquivo.

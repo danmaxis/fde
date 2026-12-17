@@ -85,6 +85,8 @@ pub struct ActionOutcome {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ActionTransition {
     pub outcome: ActionOutcome,
+    /// What it pays is owed rather than paid, in whole or in part.
+    pub deferred: bool,
     pub person_before: Individual,
     pub person_after: Individual,
     pub accounts_before: BTreeMap<AccountId, Account>,
@@ -220,8 +222,22 @@ impl World {
                                 .map_err(WorldError::Economy)
                         })
                         .collect::<Result<BTreeMap<_, _>, _>>()?;
+                    // Under way it is pending; done at once, it is the last
+                    // receipt.
+                    let deferred = if outcome.completed {
+                        candidate
+                            .receipts
+                            .last()
+                            .is_some_and(|receipt| !receipt.deferred.is_empty())
+                    } else {
+                        candidate
+                            .pending
+                            .get(&actor)
+                            .is_some_and(|pending| !pending.deferred.is_empty())
+                    };
                     Some(ActionTransition {
                         outcome,
+                        deferred,
                         person_before,
                         person_after: candidate.people[&actor].clone(),
                         accounts_before,
