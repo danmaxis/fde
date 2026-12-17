@@ -186,3 +186,14 @@ This replaces what the sections above say on these points.
   behind them.
 - Written by the ignored test `export_two_voices_replay` and compared byte
   for byte by `shipped_two_voices_replay_matches_the_server_export`.
+
+## Addition (2026-12-16, A14 step 3g): the family, and sixteen keys
+
+- `lab/replay/public/replay-one-at-the-table.json`, about 3.2 MB, loaded with
+  `?replay=one-at-the-table`: the kind `daily_life_one_at_the_table`, seed
+  35, 20 people, no households, frames at ticks 0, 48 and 96. The leader
+  accuses an innocent at tick 24 and the one who betrays him at tick 52; that
+  one is killed at tick 56, and he still leads.
+- **`regime_state` has sixteen keys:** `loyalty_tests` was added. The other
+  recorded files were regenerated; compared with the files before, the only
+  difference is that key, empty, in each frame.

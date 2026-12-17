@@ -134,6 +134,35 @@ describe('breakaways and takeovers in words', () => {
     ])
   })
 
+  it('says how a leader looks for whoever betrays him', () => {
+    const row = { tick: 24, organization: 7, by: 4 }
+    expect(told([
+      { act: 'order_betrayed', tick: 8, person: 9, organization: 7, main: 2, by: 6, to: 3 },
+      { ...row, act: 'suspected', over: 9, people: [5, 6], change: -30 },
+      { ...row, act: 'tested', person: 5, seen: 40 },
+      { ...row, act: 'cleared', person: 5 },
+      { ...row, act: 'accused', person: 6, proven: true, rival: 2 },
+      { ...row, act: 'accused', person: 5, proven: false, rival: null },
+    ])).toEqual([
+      'Person 6, who knew of it at the table of Organization 7, told Person 3 of Organization 2 that Person 9 was sent',
+      'Person 4, who leads Organization 7, takes Person 5 and Person 6 to be 30 less loyal: they knew that Person 9 was sent',
+      'Person 4, who leads Organization 7, tries Person 5 with an order only they know of',
+      'Person 4, who leads Organization 7, cleared Person 5: the order did not come out',
+      'Person 4, who leads Organization 7, accused Person 6, who had told Organization 2 of the order: they are found out',
+      'Person 4, who leads Organization 7, accused Person 5, as the order came out; nothing could be shown of them',
+    ])
+  })
+
+  it('tells whom a leader is trying now', () => {
+    const view = readStanding({ loyalty_tests: { 7: { of: 5, by: 4, since: 24 }, 8: { of: 5 } } })
+    expect(view.rows.map((row) => describeStanding(row, (id) => `Organization ${id}`))).toEqual([
+      'Person 4, who leads Organization 7, is trying Person 5 with an order only they know of since tick 24',
+    ])
+    expect(view.skipped).toBe(1)
+    expect(view.unknown).not.toContain('loyalty_tests')
+    expect(readStanding({}).unknown).toContain('loyalty_tests')
+  })
+
   it('says what a leader answers for', () => {
     const row = { act: 'leader_answers', tick: 16, person: 4, organization: 7, over: 6, people: [5, 6] }
     expect(told([
@@ -282,6 +311,7 @@ describe('readStanding', () => {
   const state = {
     breakaways: { 9: { origin: 2, tick: 40, leader: 5, causes: ['unpaid', 'purged'] }, 10: { origin: 2, tick: 44, leader: 7, causes: [], merged: 80 } },
     breakaway_denials: { 3: 52 },
+    loyalty_tests: {},
     coups: { 3: { organization: 6, tick: 60, leader: 11, people: [11, 12], won: true }, 4: { organization: 6, tick: 64, leader: 13, people: [13], won: false } },
     holds: { 1: { by: 6, since: 20 }, 2: { by: 6, since: 24, merged: 72 }, 4: { by: 6, since: 28, denied: 'InvalidAuthority' }, 5: { since: 28 } },
     bent: { 'debt:3': { by: 4, for: 6, term: 2, destroyed: false }, 'debt:4': { by: 4, for: 6, held: 8, destroyed: false }, 'debt:5': { by: 4, for: 6, destroyed: true }, 'debt:6': { by: 4, for: 6, term: 3, held: 8, destroyed: false } },
@@ -310,11 +340,11 @@ describe('readStanding', () => {
 
   it('keeps not known apart from nothing', () => {
     // No regime state at all, or one that is not an object: nothing is known.
-    expect(readStanding(undefined)).toEqual({ rows: [], skipped: 0, unknown: ['holds', 'coups', 'breakaways', 'breakaway_denials', 'bent'] })
-    expect(readStanding([1]).unknown).toHaveLength(5)
+    expect(readStanding(undefined)).toEqual({ rows: [], skipped: 0, unknown: ['holds', 'coups', 'breakaways', 'breakaway_denials', 'bent', 'loyalty_tests'] })
+    expect(readStanding([1]).unknown).toHaveLength(6)
     // An older file gives some keys only: the others are not known.
-    expect(readStanding({ holds: {}, coups: {} })).toEqual({ rows: [], skipped: 0, unknown: ['breakaways', 'breakaway_denials', 'bent'] })
+    expect(readStanding({ holds: {}, coups: {} })).toEqual({ rows: [], skipped: 0, unknown: ['breakaways', 'breakaway_denials', 'bent', 'loyalty_tests'] })
     // Every key there and empty: known, and nothing.
-    expect(readStanding({ holds: {}, coups: {}, breakaways: {}, breakaway_denials: {}, bent: {} })).toEqual({ rows: [], skipped: 0, unknown: [] })
+    expect(readStanding({ holds: {}, coups: {}, breakaways: {}, breakaway_denials: {}, bent: {}, loyalty_tests: {} })).toEqual({ rows: [], skipped: 0, unknown: [] })
   })
 })

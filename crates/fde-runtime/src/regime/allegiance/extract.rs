@@ -10,7 +10,8 @@ const EXTRACTED: &str = "extracted";
 /// leader hears of it and orders them out. The free member of his with whom
 /// he shares the most trust, `trust` at least each way, gets them out; with
 /// nobody like that he goes himself, if he is free. Somebody in custody
-/// cannot be got out. At `slips` in a hundred it fails and gives them away;
+/// cannot be got out. At `slips` in a hundred it fails and gives them away,
+/// and always where whoever goes is secretly the other organization's;
 /// done, whoever did it and the leader trust each other `bond` more.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -42,7 +43,7 @@ pub(super) fn was_out_of(world: &World, person: PersonId, organization: Organiza
     })
 }
 
-fn free(world: &World, person: PersonId) -> bool {
+pub(super) fn free(world: &World, person: PersonId) -> bool {
     living(world, person)
         && world
             .people()
@@ -117,7 +118,9 @@ pub(super) fn turn(
                 "main": main, "by": by, "leader": head,
             })
         };
-        if roll(c.seed, agent, tick, 44) < u64::from(rule.slips) {
+        if roll(c.seed, agent, tick, 44) < u64::from(rule.slips)
+            || inquiry::is_of(&c.world, by, main)
+        {
             if soft(c.world.disclose_affiliation(agent, sender))?.is_some() {
                 acts.push(entry("extraction_failed"));
                 slipped.insert((agent, sender));

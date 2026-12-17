@@ -5831,3 +5831,53 @@ hold" (trust in the leader and loyalty to the organization); the scope is
 - **Tests:** runtime `stories.rs` (seen failing: no such kind), server export
   and reset, viewer list, source and wording (seen failing).
 - **Process:** several edits were made by script, not the patch tool.
+
+### A14, step 3g: the one at the table (2026-12-16)
+
+- **Asked** (user): a scenario "inspired by godfather 1, where a well
+  consolidated leader is seeking who in his inner circle is undermining him".
+  Only the dynamic is borrowed.
+- **Rule** (`Allegiance.inquiry`, `regime/allegiance/inquiry.rs`): those
+  seated beside a leader know whom he sends into another organization. One of
+  them who is secretly of that one, and more loyal to it, tells it. The
+  leader sees only that it was known (an agent told of, or in danger and got
+  out); he takes everybody who knew to be less loyal, and tries the one he
+  takes to be least loyal with an order only they know of. It comes out
+  because they told, and they are found out like anybody else, or by itself,
+  and then nothing can be shown of them and they trust him less; or it does
+  not, and they are cleared. He never reads a secret membership: a test
+  clears a loyal lieutenant the market's man sat beside.
+- **Extraction:** whoever is sent to get an agent out may be the rival's, and
+  then it always fails; he is suspected with those who knew. This closes what
+  3h left open.
+- **`plant.once`:** found while reading the first run: somebody just put out
+  of an organization was sent into it again, and the unmasked traitor was
+  sent back by his own. Optional, off where not declared, so the servitude
+  world runs as before; on in both new worlds. Two voices still ends all
+  three ways with it: over the same 32 seeds and 96 ticks he is put out in 5
+  (3, 8, 21, 22, 27). This replaces the counts under 3f.
+- **State:** the trial under way is kept (`Runtime::loyalty_tests()`,
+  `regime_state.loyalty_tests`), absent from the saved form while empty.
+- **World** (`daily_life_one_at_the_table`): Saltmarsh House (leader Person 5,
+  lieutenants 6 to 8, members 9 to 12) at war with the Quarry Ring (13 to
+  15). Which lieutenant is the ring's comes from the seed. At least 16 people.
+- **How it ends**, seeds 1 to 48, 20 people, 96 ticks, in the runtime: in 35
+  the traitor is found and he still leads, in 8 he is put out (7, 12, 22, 24,
+  27, 36, 37, 42), in 5 the traitor is never found (8, 34, 41, 44, 46).
+- **Corrected while building:** the ring's people had no trust in their own
+  leader and put him out every few ticks; a traitor accused only because the
+  order came out by itself was recorded as innocent, so the row says `proven`
+  and not `guilty`.
+- **Recorded:** `replay-one-at-the-table.json`, seed 35.
+- **Mine, open to correction:** the table is everybody seated; one is tried
+  at a time; a lieutenant accused with nothing to show keeps the seat; one
+  cleared is taken as fully loyal again, so a traitor who kept quiet through
+  a trial starts clean; the names and the numbers.
+- **Not tested:** a trial cut short because the leader or the one tried is
+  gone; a traitor in custody, who cannot tell.
+- **Tests:** runtime `a_leader_looks_for_the_one_who_betrays_him` (seen
+  failing: no such rule), viewer wording, standing, list and source (seen
+  failing). The four of the world in `stories.rs`, `once` and the server's
+  export and reset were written with the code, not seen failing first. Tests
+  that list every key of the regime state were given the new one.
+- **Process:** several edits were made by script, not the patch tool.

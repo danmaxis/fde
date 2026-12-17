@@ -10,7 +10,7 @@
  */
 import { computed, ref, watch } from 'vue'
 
-import { describeAllegianceAct, describeStanding, readAllegianceActs, readBeliefs, readStanding, type BeliefView, type StandingKey } from '../model/allegiance'
+import { describeAllegianceAct, describeStanding, readAllegianceActs, readBeliefs, readStanding, STANDING_KEYS, type BeliefView, type StandingKey } from '../model/allegiance'
 import { formatQuantity } from '../model/quantity'
 
 const props = withDefaults(defineProps<{
@@ -49,6 +49,7 @@ const MISSING: Record<StandingKey, string> = {
   breakaways: 'organizations founded out of another',
   breakaway_denials: 'foundings denied',
   bent: 'cases bent',
+  loyalty_tests: 'loyalty under trial',
 }
 const missing = computed(() => standing.value.unknown.map((key) => MISSING[key]).join(', '))
 const people = computed(() => {
@@ -78,12 +79,13 @@ const memberships = (row: BeliefView) => [
     <p v-if="acts.skipped > 0" class="allegiance__note">{{ acts.skipped }} recorded rows could not be read.</p>
 
     <h3>What stands</h3>
-    <p v-if="standing.unknown.length === 5" class="panel-lead">
+    <p v-if="standing.unknown.length === STANDING_KEYS.length" class="panel-lead">
       This snapshot gives no regime state: what stands is not known here.
     </p>
     <template v-else>
       <p v-if="standing.rows.length === 0 && standing.unknown.length === 0" class="panel-lead">
         No organization is controlled from inside, founded out of another or plotted against, and no case was bent.
+        Nobody's loyalty is being tried.
       </p>
       <ul v-else-if="standing.rows.length > 0">
         <li v-for="(row, index) in standing.rows" :key="index">{{ describeStanding(row, name) }}</li>

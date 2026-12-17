@@ -199,6 +199,9 @@ pub enum LaboratoryKind {
     /// hears two lieutenants, one for striking and one for gain, and the
     /// riders who hunt it.
     DailyLifeTwoVoices,
+    /// The same economy with a settled family whose leader all trust, one
+    /// of his lieutenants secretly its rival's, and his search for them.
+    DailyLifeOneAtTheTable,
 }
 
 impl LaboratoryKind {
@@ -222,7 +225,7 @@ impl LaboratoryKind {
             | Self::DailyLifeLendingBank
             | Self::DailyLifeLendingShark => 3,
             Self::DailyLifeLendingServitude => 4,
-            Self::DailyLifeTwoVoices => 5,
+            Self::DailyLifeTwoVoices | Self::DailyLifeOneAtTheTable => 5,
         }
     }
 
@@ -245,6 +248,7 @@ impl LaboratoryKind {
                 | Self::DailyLifeLendingShark
                 | Self::DailyLifeLendingServitude
                 | Self::DailyLifeTwoVoices
+                | Self::DailyLifeOneAtTheTable
         )
     }
 
@@ -253,7 +257,8 @@ impl LaboratoryKind {
         match self {
             Self::DailyLifeRegionalFlexible
             | Self::DailyLifeCirculationFlexible
-            | Self::DailyLifeTwoVoices => Some(false),
+            | Self::DailyLifeTwoVoices
+            | Self::DailyLifeOneAtTheTable => Some(false),
             Self::DailyLifeRegionalResolute
             | Self::DailyLifeCirculationResolute
             | Self::DailyLifeLendingBank
@@ -273,6 +278,7 @@ impl LaboratoryKind {
                 | Self::DailyLifeLendingShark
                 | Self::DailyLifeLendingServitude
                 | Self::DailyLifeTwoVoices
+                | Self::DailyLifeOneAtTheTable
         )
     }
 
@@ -474,7 +480,8 @@ impl Scenario {
             | LaboratoryKind::DailyLifeLendingBank
             | LaboratoryKind::DailyLifeLendingShark
             | LaboratoryKind::DailyLifeLendingServitude
-            | LaboratoryKind::DailyLifeTwoVoices => {
+            | LaboratoryKind::DailyLifeTwoVoices
+            | LaboratoryKind::DailyLifeOneAtTheTable => {
                 Self::build_daily_life_laboratory(seed, options, space, kind)
             }
         }?;
@@ -3278,6 +3285,7 @@ fn daily_life_lending(
                 who: gate(LeaderTrait::RiskAversion, None, Some(20)),
                 loyal_at_least: 60,
                 cover: 70,
+                once: false,
             }),
             // Avenging or silencing an agent costs 20 between the two
             // organizations, and what was raised cools by 10 each 8
@@ -3374,6 +3382,7 @@ fn daily_life_lending(
             gain: None,
             ear: None,
             clique: None,
+            inquiry: None,
             controlled: Some(crate::Controlled {
                 leak: Some(crate::Leak {
                     resource: ResourceId(1),

@@ -91,6 +91,16 @@ const TWO_VOICES: Recording = Recording {
     file: "replay-two-voices.json",
 };
 
+/// The family whose leader accuses an innocent at his table, and then finds
+/// the one who betrays him.
+const ONE_AT_THE_TABLE: Recording = Recording {
+    kind: LaboratoryKind::DailyLifeOneAtTheTable,
+    seed: 35,
+    scenario: "laboratory-daily-life-one-at-the-table",
+    file: "replay-one-at-the-table.json",
+    ..TWO_VOICES
+};
+
 fn app_of(recording: Recording) -> axum::Router {
     // The daily-life laboratory is the connected FDE-15 fixture: the same map
     // and logical space the server binary builds for `--laboratory-kind
@@ -811,5 +821,29 @@ async fn shipped_two_voices_replay_matches_the_server_export() {
         rows_of(&document, "leader_deposed")
             .iter()
             .any(|row| row["person"] == 5 && row["backed_by"].is_array())
+    );
+}
+
+#[tokio::test]
+#[ignore = "writes the recorded run where FDE_REPLAY_OUTPUT says"]
+async fn export_one_at_the_table_replay() {
+    tell(ONE_AT_THE_TABLE).await;
+}
+
+/// The recorded family: its leader accuses one wrongly, then finds the one
+/// who tells the ring of his orders, and still leads.
+#[tokio::test]
+async fn shipped_one_at_the_table_replay_matches_the_server_export() {
+    let document = shipped(ONE_AT_THE_TABLE).await;
+    assert!(!rows_of(&document, "order_betrayed").is_empty());
+    let proven: Vec<bool> = rows_of(&document, "accused")
+        .iter()
+        .filter_map(|row| row["proven"].as_bool())
+        .collect();
+    assert_eq!(proven, [false, true]);
+    assert!(
+        rows_of(&document, "leader_deposed")
+            .iter()
+            .all(|row| row["person"] != 5)
     );
 }

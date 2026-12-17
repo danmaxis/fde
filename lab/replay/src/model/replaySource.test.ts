@@ -31,6 +31,10 @@ describe('resolveReplaySource', () => {
     expect(!other.ok && other.error).toContain('?replay=two-voices')
   })
 
+  it('loads the recorded family for ?replay=one-at-the-table', () => {
+    expect(resolveReplaySource('?replay=one-at-the-table')).toEqual({ ok: true, file: 'replay-one-at-the-table.json' })
+  })
+
   it('refuses any other replay value and names the parameter', () => {
     const other = resolveReplaySource('?replay=staging')
     expect(other.ok).toBe(false)

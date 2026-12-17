@@ -98,6 +98,7 @@
         "feuds": {},
         "holds": {},
         "jails": {},
+        "loyalty_tests": {},
         "paroles": {},
         "razed": []
       },
@@ -19257,6 +19258,7 @@
         "feuds": {},
         "holds": {},
         "jails": {},
+        "loyalty_tests": {},
         "paroles": {},
         "razed": []
       },
@@ -40528,6 +40530,7 @@
         "feuds": {},
         "holds": {},
         "jails": {},
+        "loyalty_tests": {},
         "paroles": {},
         "razed": []
       },
@@ -67246,6 +67249,7 @@
         "feuds": {},
         "holds": {},
         "jails": {},
+        "loyalty_tests": {},
         "paroles": {},
         "razed": []
       },

@@ -58,6 +58,9 @@ export interface AllegianceActView {
   /** Who had the leader's ear when it was decided, and the members behind a lieutenant. */
   readonly swayedBy: number | null
   readonly backedBy: readonly number[]
+  /** Of somebody accused: whether it could be shown, and whose they are. */
+  readonly proven: boolean | null
+  readonly rival: number | null
 }
 
 export interface AllegianceActs {
@@ -111,6 +114,8 @@ export function readAllegianceActs(events: readonly unknown[] | null | undefined
         held: typeof row.held === 'boolean' ? row.held : null,
         swayedBy: count(row.swayed_by),
         backedBy: list(row.backed_by).map(count).filter((id): id is number => id !== null),
+        proven: typeof row.proven === 'boolean' ? row.proven : null,
+        rival: count(row.rival),
       })
     }
   }
@@ -242,6 +247,13 @@ function describeAct(
         : row.cause
       return `${of} trusts ${who}, who leads it, ${moved}${cause === null ? '' : `: ${cause}`}`
     }
+    case 'order_betrayed': return `${by.replace('somebody', 'Somebody')}, who knew of it at the table of ${of}, told ${someone(row.to).replace('Somebody', 'somebody')} of ${name(row.main)} that ${who} was sent`
+    case 'suspected': return `${someone(row.by)}, who leads ${of}, takes ${together(row.people).replace('Some people', 'some people')} to be ${row.change === null ? '' : `${Math.abs(row.change)} `}less loyal: they knew that ${someone(row.over).replace('Somebody', 'somebody')} was sent`
+    case 'tested': return `${someone(row.by)}, who leads ${of}, tries ${who} with an order only they know of`
+    case 'cleared': return `${someone(row.by)}, who leads ${of}, cleared ${who}: the order did not come out`
+    case 'accused': return row.proven === true
+      ? `${someone(row.by)}, who leads ${of}, accused ${who}, who had told ${name(row.rival)} of the order: they are found out`
+      : `${someone(row.by)}, who leads ${of}, accused ${who}, as the order came out; nothing could be shown of them`
     case 'coup_attempted': return `${together(row.people)}, ${row.people.length} of the ${row.of ?? 'members'} of ${of}, tried to take it for ${name(row.for)}`
       + `${row.leader === null ? '' : `, led by ${someone(row.leader)}`}`
     case 'coup_succeeded': return `The coup in ${of} won for ${name(row.for)}`
@@ -368,8 +380,9 @@ export type StandingRow =
   | { readonly kind: 'breakaway'; readonly organization: number; readonly origin: number; readonly tick: number; readonly leader: number; readonly causes: readonly string[]; readonly merged: number | null }
   | { readonly kind: 'denial'; readonly organization: number; readonly tick: number }
   | { readonly kind: 'bent'; readonly case: string; readonly by: number; readonly for: number; readonly term: number | null; readonly held: number | null; readonly destroyed: boolean }
+  | { readonly kind: 'test'; readonly organization: number; readonly of: number; readonly by: number; readonly since: number }
 
-export const STANDING_KEYS = ['holds', 'coups', 'breakaways', 'breakaway_denials', 'bent'] as const
+export const STANDING_KEYS = ['holds', 'coups', 'breakaways', 'breakaway_denials', 'bent', 'loyalty_tests'] as const
 export type StandingKey = typeof STANDING_KEYS[number]
 
 export interface StandingView {
@@ -388,7 +401,7 @@ function numbered(entries: Record<string, unknown>): [number, unknown][] {
 /**
  * Reads the snapshot's `scenario.regime_state` for what loyalty has done: the
  * organizations controlled from inside, coups, foundings and their denials,
- * and the cases a controller bent. A key that is absent is unknown; a record
+ * the cases a controller bent and whom a leader is trying. A key that is absent is unknown; a record
  * that cannot be read is skipped and counted.
  */
 export function readStanding(regimeState: unknown): StandingView {
@@ -442,6 +455,13 @@ export function readStanding(regimeState: unknown): StandingView {
     if (by === null || side === null) return null
     return { kind: 'bent', case: name, by, for: side, term: count(bent?.term), held: count(bent?.held), destroyed: bent?.destroyed === true }
   })
+  each('loyalty_tests', (organization, _name, value) => {
+    const test = record(value)
+    const of = count(test?.of)
+    const by = count(test?.by)
+    const since = count(test?.since)
+    return organization === null || of === null || by === null || since === null ? null : { kind: 'test', organization, of, by, since }
+  })
   return { rows, skipped, unknown }
 }
 
@@ -463,6 +483,8 @@ export function describeStanding(row: StandingRow, name: (id: number | null) => 
     }
     case 'denial':
       return `${name(row.organization)} denied a founding out of it at tick ${row.tick}`
+    case 'test':
+      return `Person ${row.by}, who leads ${name(row.organization)}, is trying Person ${row.of} with an order only they know of since tick ${row.since}`
     case 'bent': {
       const did = [
         ...(row.destroyed ? ['destroyed the record'] : []),

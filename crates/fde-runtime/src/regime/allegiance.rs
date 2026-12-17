@@ -10,12 +10,14 @@ mod credit;
 mod ear;
 mod extract;
 mod gain;
+mod inquiry;
 pub(super) mod seats;
 pub use credit::Credit;
 pub use ear::Ear;
 use ear::{Voice, swayed};
 pub use extract::Extract;
 pub use gain::Gain;
+pub use inquiry::{Inquiry, LoyaltyTest, LoyaltyTests};
 pub use seats::{Clique, Seats};
 
 /// What follows in that entry where somebody swayed the leader to it.
@@ -119,6 +121,9 @@ pub struct Allegiance {
     /// Members who trust a lieutenant more than the leader back them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clique: Option<Clique>,
+    /// A leader looks for whoever beside him tells a rival of his orders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inquiry: Option<Inquiry>,
 }
 
 /// What an organization controlled from inside does for the one that
@@ -645,13 +650,16 @@ fn cool(c: &mut Canonical, tick: Tick, rule: Cooling, acts: &mut Vec<Value>) {
 /// in a hostile one yet, its most loyal free member without an office or
 /// another allegiance, at least `loyal_at_least` loyal, leaves it, joins
 /// the hostile one and stays the sender's in secret, as loyal to it as
-/// before. What they show the new one is `cover`.
+/// before. What they show the new one is `cover`. With `once`, somebody it
+/// put out before is known there and not sent into it again.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Plant {
     pub who: LeaderGate,
     pub loyal_at_least: u8,
     pub cover: u8,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub once: bool,
 }
 
 /// Somebody secretly of the other side holds back from fighting its
@@ -881,6 +889,7 @@ impl Allegiance {
             && self.extract.is_none_or(|rule| rule.is_valid())
             && self.gain.is_none_or(|rule| rule.is_valid(world))
             && self.ear.is_none_or(|rule| rule.is_valid())
+            && self.inquiry.is_none_or(|rule| rule.is_valid())
             && self
                 .clique
                 .is_none_or(|rule| rule.is_valid() && self.seats.is_some())
@@ -3003,6 +3012,18 @@ fn no_word(
     true
 }
 
+/// Whether `organization` once put `person` out.
+fn put_out_of(world: &World, person: PersonId, organization: OrganizationId) -> bool {
+    world.departure_receipts().iter().any(|receipt| {
+        receipt.input.subject == person
+            && receipt.input.organization == organization
+            && receipt
+                .input
+                .input_id
+                .starts_with("regime:allegiance:expelled:")
+    })
+}
+
 /// Leaders send their own into hostile organizations.
 fn plants_turn(
     c: &mut Canonical,
@@ -3063,6 +3084,7 @@ fn plants_turn(
                 .filter(free)
                 // Somebody once got out of there is known there.
                 .filter(|person| !extract::was_out_of(&c.world, *person, *target))
+                .filter(|person| !rule.once || !put_out_of(&c.world, *person, *target))
                 .map(|person| (c.world.loyalty(person, None), person))
                 .filter(|(loyalty, _)| *loyalty >= rule.loyal_at_least)
                 .max_by_key(|(loyalty, person)| (*loyalty, std::cmp::Reverse(*person)))
@@ -3238,10 +3260,17 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
     }
     // Before anybody tells this turn; whoever is given away by it is found
     // out below like anybody else.
-    let slipped = match rule.extract {
+    if let Some(inquiry) = rule.inquiry {
+        inquiry::tell(c, tick, inquiry, &mut acts)?;
+    }
+    let mut slipped = match rule.extract {
         Some(extract) => extract::turn(c, tick, extract, &mut acts)?,
         None => Default::default(),
     };
+    // So is whoever their leader finds out.
+    if let Some(inquiry) = rule.inquiry {
+        slipped.extend(inquiry::turn(c, tick, inquiry, &mut acts)?);
+    }
     let subjects: Vec<PersonId> = c
         .world
         .people()
@@ -3584,7 +3613,10 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
     if let Some(gain) = rule.gain {
         gain::turn(c, tick, (rule, gain), &mut acts)?;
     }
-    // Last, when all that came of it this turn is known.
+    // When all that came of it this turn is known.
+    if let Some(inquiry) = rule.inquiry {
+        inquiry::suspect(c, tick, inquiry, &mut acts)?;
+    }
     if let Some(credit) = rule.credit {
         credit::turn(c, tick, (credit, rule.ear), &mut acts)?;
     }

@@ -8854,6 +8854,7 @@ fn a_hostage_gets_away_fights_back_resents_leaves_or_is_turned() {
         gain: None,
         ear: None,
         clique: None,
+        inquiry: None,
         forbidden: vec![pair],
         suspicion: 60,
         scrutiny_at: 50,
@@ -10847,6 +10848,7 @@ fn a_leader_sends_a_loyal_member_into_a_hostile_organization() {
         who: EVERYBODY,
         loyal_at_least: 50,
         cover: 60,
+        once: false,
     };
     let sent = run(Some(sending), 24);
     let rows = said(&sent, "planted");
@@ -10913,6 +10915,7 @@ fn a_leader_sends_a_loyal_member_into_a_hostile_organization() {
     let wrong = Allegiance {
         plant: Some(Plant {
             cover: 101,
+            once: false,
             ..sending
         }),
         ..Allegiance::default()
@@ -12399,6 +12402,7 @@ fn nothing_is_done_where_there_is_nobody_to_do_it() {
             who: EVERYBODY,
             loyal_at_least: 50,
             cover: 60,
+            once: false,
         }),
         ..Allegiance::default()
     };
@@ -15513,6 +15517,7 @@ fn a_leader_listens_to_the_lieutenant_he_trusts_most() {
             who: EVERYBODY,
             loyal_at_least: 50,
             cover: 60,
+            once: false,
         }),
         punish: Some(Punish {
             beating: Some(Beating {
@@ -15824,6 +15829,7 @@ fn a_leader_for_gain_is_kept_for_what_he_brings_in() {
             who: EVERYBODY,
             loyal_at_least: 50,
             cover: 60,
+            once: false,
         }),
         punish: Some(Punish {
             beating: Some(Beating {
@@ -16075,6 +16081,7 @@ fn a_leader_has_his_agent_got_out() {
             who: EVERYBODY,
             loyal_at_least: 50,
             cover: 60,
+            once: false,
         }),
         punish: Some(Punish {
             beating: Some(Beating { chance: 100, hurt }),
@@ -16314,6 +16321,7 @@ fn a_leader_answers_for_what_he_orders() {
             who: EVERYBODY,
             loyal_at_least: 50,
             cover: 60,
+            once: false,
         }),
         punish: Some(Punish {
             beating: Some(Beating { chance: 100, hurt }),
@@ -16463,5 +16471,205 @@ fn a_leader_answers_for_what_he_orders() {
             ..table.clone()
         };
         assert!(run_table(&f, vec![], vec![], (vec![], Some(table)), 0).is_err());
+    }
+}
+
+/// Somebody at the leader's own table is the rival's: they tell it of what
+/// he orders. He knows only that it was known, suspects whoever knew of the
+/// order and tries them one by one with one only they know of (user,
+/// 2026-12-16: "a well consolidated leader is seeking who in his inner
+/// circle is undermining him").
+#[test]
+fn a_leader_looks_for_the_one_who_betrays_him() {
+    use fde_core::world::AffiliateInput;
+    use fde_runtime::{Allegiance, Extract, Inquiry, Plant};
+    use inside::EVERYBODY;
+    let (f, ring, crew) = ringed();
+    let market = OrganizationId(2);
+    let rule = Inquiry {
+        tells: 100,
+        suspicion: 50,
+        test_at: 60,
+        within_ticks: 8,
+        leaks: 0,
+        wronged: 30,
+        doubted: 20,
+    };
+    let table = |inquiry: Option<Inquiry>| Allegiance {
+        report_ticks: 4,
+        expels: true,
+        plant: Some(Plant {
+            who: EVERYBODY,
+            loyal_at_least: 50,
+            cover: 60,
+            once: true,
+        }),
+        inquiry,
+        ..Allegiance::default()
+    };
+    // The second lieutenant is the market's; everybody trusts the leader.
+    let mut f = f;
+    let world = &mut f.scenario.world;
+    for person in &crew[1..] {
+        world.shift_regard(*person, crew[0], 80, 0).unwrap();
+        world.shift_regard(crew[0], *person, 60, 0).unwrap();
+    }
+    world.shift_loyalty(crew[2], None, -60).unwrap();
+    world
+        .affiliate(AffiliateInput {
+            subject: crew[2],
+            organization: market,
+            secret: true,
+            loyalty: 90,
+        })
+        .unwrap();
+    let of = |runtime: &Runtime, act: &str| told_of(runtime, act);
+    let at = |row: &serde_json::Value| row["tick"].as_u64().unwrap();
+
+    // Without the rule the market never hears of it.
+    let quiet = run_ring(&f, table(None), 40);
+    assert_eq!(of(&quiet, "planted").len(), 1);
+    assert!(of(&quiet, "reported").is_empty());
+
+    let found = run_ring(&f, table(Some(rule)), 40);
+    let told = of(&found, "order_betrayed");
+    let agent = of(&found, "planted")[0]["person"].clone();
+    assert_eq!(
+        (
+            &told[0]["person"],
+            &told[0]["by"],
+            &told[0]["organization"],
+            &told[0]["main"]
+        ),
+        (&agent, &json!(crew[2]), &json!(ring), &json!(market))
+    );
+    assert!(
+        found.world().people()[&PersonId(told[0]["to"].as_u64().unwrap())]
+            .relations
+            .membership
+            == Some(market)
+    );
+    // He sees the agent told of, and suspects both who knew.
+    let reported = of(&found, "reported")[0].clone();
+    let suspected = of(&found, "suspected")[0].clone();
+    assert_eq!(at(&suspected), at(&reported));
+    assert_eq!(suspected["by"], json!(crew[0]));
+    assert_eq!(suspected["people"], json!([crew[1], crew[2]]));
+    assert_eq!(suspected["over"], agent);
+    // The first is tried and cleared, the second gives themself away.
+    let tested = of(&found, "tested");
+    assert_eq!(tested[0]["person"], json!(crew[1]));
+    assert!(at(&tested[0]) > at(&suspected));
+    let cleared = of(&found, "cleared");
+    assert_eq!(cleared[0]["person"], json!(crew[1]));
+    assert_eq!(at(&cleared[0]), at(&tested[0]) + 8);
+    assert_eq!(found.world().seen_loyalty(crew[0], crew[1]), 100);
+    assert_eq!(tested[1]["person"], json!(crew[2]));
+    let accused = of(&found, "accused");
+    assert_eq!(accused.len(), 1, "{accused:?}");
+    assert_eq!(
+        (
+            &accused[0]["person"],
+            &accused[0]["proven"],
+            &accused[0]["rival"]
+        ),
+        (&json!(crew[2]), &json!(true), &json!(market))
+    );
+    // Found out, they are put out of it like anybody else.
+    assert!(
+        of(&found, "expelled")
+            .iter()
+            .any(|row| row["person"] == json!(crew[2]) && row["organization"] == json!(market))
+    );
+    assert_eq!(
+        found.world().people()[&crew[2]].relations.membership,
+        Some(market)
+    );
+    assert_eq!(found.world().regard(crew[1], crew[0]).trust, 80);
+    // Nothing is left under way, and a test under way is kept in between.
+    assert!(found.loyalty_tests().is_empty());
+    let middle = run_ring(&f, table(Some(rule)), at(&tested[0]) as u32);
+    assert_eq!(middle.loyalty_tests()[&ring].of, crew[1]);
+
+    // It gets out though nobody told: the wrong one is accused.
+    let unlucky = run_ring(
+        &f,
+        table(Some(Inquiry { leaks: 100, ..rule })),
+        at(&tested[0]) as u32 + 4,
+    );
+    let accused = of(&unlucky, "accused");
+    assert_eq!(
+        (
+            &accused[0]["person"],
+            &accused[0]["proven"],
+            &accused[0]["rival"]
+        ),
+        (&json!(crew[1]), &json!(false), &json!(null))
+    );
+    assert_eq!(unlucky.world().regard(crew[1], crew[0]).trust, 50);
+    assert_eq!(unlucky.world().regard(crew[0], crew[1]).trust, 40);
+    assert_eq!(
+        unlucky.world().people()[&crew[1]].relations.membership,
+        Some(ring)
+    );
+
+    // Whoever is sent to get the agent out may be the rival's too.
+    let mut trusted = Fixture {
+        scenario: f.scenario.clone(),
+        market: f.market,
+        court: f.court,
+    };
+    for (from, toward) in [(crew[0], crew[2]), (crew[2], crew[0])] {
+        trusted
+            .scenario
+            .world
+            .shift_regard(from, toward, 40, 0)
+            .unwrap();
+    }
+    let rescue = Allegiance {
+        report_ticks: 40,
+        extract: Some(Extract {
+            word: 100,
+            trust: 50,
+            slips: 0,
+            bond: 0,
+        }),
+        ..table(Some(rule))
+    };
+    let failed = run_ring(&trusted, rescue, 12);
+    let rows = of(&failed, "extraction_failed");
+    assert_eq!(rows[0]["by"], json!(crew[2]), "{rows:?}");
+    assert!(of(&failed, "extracted").is_empty());
+
+    for wrong in [
+        Inquiry { tells: 0, ..rule },
+        Inquiry { tells: 101, ..rule },
+        Inquiry {
+            suspicion: 0,
+            ..rule
+        },
+        Inquiry {
+            suspicion: 101,
+            ..rule
+        },
+        Inquiry {
+            test_at: 100,
+            ..rule
+        },
+        Inquiry {
+            within_ticks: 0,
+            ..rule
+        },
+        Inquiry { leaks: 101, ..rule },
+        Inquiry {
+            wronged: 101,
+            ..rule
+        },
+        Inquiry {
+            doubted: 101,
+            ..rule
+        },
+    ] {
+        assert!(run_table(&f, vec![], vec![], (vec![], Some(table(Some(wrong)))), 0).is_err());
     }
 }

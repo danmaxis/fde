@@ -74,6 +74,13 @@ const DOERS: &[(&str, Doer)] = &[
     // Whoever goes for somebody sent, the leader or one he trusts.
     ("extracted", Doer::Named("by", "person")),
     ("extraction_failed", Doer::Named("by", "person")),
+    // Somebody at the leader's table betrays whom he sent; he suspects
+    // several and tries them one by one.
+    ("order_betrayed", Doer::Named("by", "person")),
+    ("suspected", Doer::Of("by")),
+    ("tested", Doer::Named("by", "person")),
+    ("cleared", Doer::Named("by", "person")),
+    ("accused", Doer::Named("by", "person")),
     // One of the gang asks for it, from several; what is shared is the
     // gang's to give.
     ("protection_taken", Doer::Of("by")),

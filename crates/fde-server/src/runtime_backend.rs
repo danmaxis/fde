@@ -67,6 +67,7 @@ fn scenario_id(kind: LaboratoryKind, spatial: bool) -> &'static str {
         (LaboratoryKind::DailyLifeLendingShark, _) => "laboratory-daily-life-lending-shark",
         (LaboratoryKind::DailyLifeLendingServitude, _) => "laboratory-daily-life-lending-servitude",
         (LaboratoryKind::DailyLifeTwoVoices, _) => "laboratory-daily-life-two-voices",
+        (LaboratoryKind::DailyLifeOneAtTheTable, _) => "laboratory-daily-life-one-at-the-table",
     }
 }
 
@@ -369,7 +370,7 @@ impl LabBackend for RuntimeBackend {
                 // And what loyalty has done: foundings and their denials,
                 // coups plotted, organizations held from inside and the
                 // cases a controller bent.
-                "regime_state":{"bent":runtime.bent(),"breakaway_denials":runtime.breakaway_denials(),"breakaways":runtime.breakaways(),"captives":runtime.captives(),"coups":runtime.coups(),"custody":runtime.custody(),"court_records_lost":runtime.court_records_lost(),"death_marks":runtime.death_marks(),"escapers":runtime.escapers(),"expelled":runtime.expelled(),"feuds":runtime.feuds(),"holds":runtime.holds(),"jails":runtime.jails(),"paroles":runtime.paroles(),"razed":runtime.razed()},
+                "regime_state":{"bent":runtime.bent(),"breakaway_denials":runtime.breakaway_denials(),"breakaways":runtime.breakaways(),"captives":runtime.captives(),"coups":runtime.coups(),"custody":runtime.custody(),"court_records_lost":runtime.court_records_lost(),"death_marks":runtime.death_marks(),"escapers":runtime.escapers(),"expelled":runtime.expelled(),"feuds":runtime.feuds(),"holds":runtime.holds(),"jails":runtime.jails(),"loyalty_tests":runtime.loyalty_tests(),"paroles":runtime.paroles(),"razed":runtime.razed()},
                 "population":runtime.world().people().len(),
                 "map":self.laboratory_map.as_ref().map(LabWorld::snapshot_view),
                 "map_authority":if runtime.scenario().laboratory_space.is_some() { "synthetic-logical-locations" } else { "geometry-only" },

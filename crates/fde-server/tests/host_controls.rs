@@ -1635,6 +1635,8 @@ async fn a_court_losing_its_records_applies_over_http() {
         "coups",
         "holds",
         "bent",
+        // And whom a leader is trying.
+        "loyalty_tests",
     ] {
         assert_eq!(state[kept], json!({}), "{kept}");
     }
@@ -1672,22 +1674,32 @@ async fn a_court_losing_its_records_applies_over_http() {
 /// A world told around one dynamic of the trust rules is a kind like any
 /// other.
 #[tokio::test]
-async fn the_two_voices_world_is_a_kind_a_host_can_reset_to() {
-    let mut client = Client::spatial_fde15(8).await;
-    client
-        .post(
-            "reset",
-            "two-voices",
-            json!({"seed": 22, "population": 20, "kind": "daily_life_two_voices"}),
-        )
-        .await;
-    assert_eq!(
-        client.snapshot["scenario"]["id"],
-        "laboratory-daily-life-two-voices"
-    );
-    let rule = &client.snapshot["scenario"]["configuration"]["regime"]["config"]["allegiance"];
-    for declared in ["seats", "clique", "credit", "extract", "gain", "ear"] {
-        assert!(rule[declared].is_object(), "{declared}");
+async fn the_worlds_of_one_dynamic_are_kinds_a_host_can_reset_to() {
+    for (kind, id, rules) in [
+        (
+            "daily_life_two_voices",
+            "laboratory-daily-life-two-voices",
+            &["seats", "clique", "credit", "extract", "gain", "ear"][..],
+        ),
+        (
+            "daily_life_one_at_the_table",
+            "laboratory-daily-life-one-at-the-table",
+            &["seats", "credit", "extract", "inquiry"][..],
+        ),
+    ] {
+        let mut client = Client::spatial_fde15(8).await;
+        client
+            .post(
+                "reset",
+                kind,
+                json!({"seed": 22, "population": 20, "kind": kind}),
+            )
+            .await;
+        assert_eq!(client.snapshot["scenario"]["id"], id);
+        let rule = &client.snapshot["scenario"]["configuration"]["regime"]["config"]["allegiance"];
+        for declared in rules {
+            assert!(rule[*declared].is_object(), "{declared}");
+        }
     }
 }
 

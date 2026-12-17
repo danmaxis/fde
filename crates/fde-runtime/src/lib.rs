@@ -76,9 +76,9 @@ pub use prison::{
 pub use regime::allegiance::{
     Allegiance, Allowed, Answer, Away, Beating, Bent, BentCases, BentJustice, Breakaway,
     Breakaways, Broke, Capture, Clique, Controlled, Cooling, Coup, Coups, Credit, Divided, Ear,
-    Enlist, Extract, Feud, Feuds, Figure, Follows, Gain, Heat, Held, Holds, Kinds, Leak, Mark,
-    Marked, Marks, Merger, Moves, Operative, Plant, Plot, Price, Punish, Remerge, Seats, Silence,
-    Takeover,
+    Enlist, Extract, Feud, Feuds, Figure, Follows, Gain, Heat, Held, Holds, Inquiry, Kinds, Leak,
+    LoyaltyTest, LoyaltyTests, Mark, Marked, Marks, Merger, Moves, Operative, Plant, Plot, Price,
+    Punish, Remerge, Seats, Silence, Takeover,
 };
 pub use regime::{
     CollectorStance, CollectorState, Conduct, CustodyRecord, Discipline, Disregard, Employer,
@@ -853,6 +853,9 @@ struct Canonical {
     /// Who an organization has a score with: a price owed or a mark.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     death_marks: regime::allegiance::Marks,
+    /// Whom a leader is trying with an order only they know of.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    loyalty_tests: regime::allegiance::LoyaltyTests,
     /// What organizations hold against each other that may cool.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     feuds: regime::allegiance::Feuds,
@@ -1036,6 +1039,7 @@ impl Runtime {
                 jails: prison::Jails::new(),
                 captives: prison::Captives::new(),
                 death_marks: regime::allegiance::Marks::new(),
+                loyalty_tests: regime::allegiance::LoyaltyTests::new(),
                 feuds: regime::allegiance::Feuds::new(),
                 breakaways: regime::allegiance::Breakaways::new(),
                 breakaway_denials: BTreeMap::new(),
@@ -1093,6 +1097,11 @@ impl Runtime {
     /// Who an organization has a score with: a price owed or a mark.
     pub fn death_marks(&self) -> &regime::allegiance::Marks {
         &self.canonical.death_marks
+    }
+    /// Whom a leader is trying with an order only they know of, by the
+    /// organization he leads.
+    pub fn loyalty_tests(&self) -> &regime::allegiance::LoyaltyTests {
+        &self.canonical.loyalty_tests
     }
     /// What organizations hold against each other that may cool.
     pub fn feuds(&self) -> &regime::allegiance::Feuds {
@@ -3867,6 +3876,9 @@ fn hash(
     }
     if !canonical.lost_records.is_empty() {
         field!("lost_records", &canonical.lost_records);
+    }
+    if !canonical.loyalty_tests.is_empty() {
+        field!("loyalty_tests", &canonical.loyalty_tests);
     }
     if !canonical.maintenance_jobs.is_empty() {
         field!("maintenance_jobs", &canonical.maintenance_jobs);

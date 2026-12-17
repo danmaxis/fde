@@ -66,7 +66,7 @@ describe('AllegiancePanel', () => {
   })
 
   it('says what loyalty has done and still stands, and what it cannot know', async () => {
-    const none = { holds: {}, coups: {}, breakaways: {}, breakaway_denials: {}, bent: {} }
+    const none = { holds: {}, coups: {}, breakaways: {}, breakaway_denials: {}, bent: {}, loyalty_tests: {} }
     expect(text(await render({ world, events, regimeState: none })))
       .toContain('No organization is controlled from inside, founded out of another or plotted against, and no case was bent.')
     const html = text(await render({ world, events, regimeState: { ...none, holds: { 2: { by: 6, since: 20 } } } }))
@@ -77,6 +77,6 @@ describe('AllegiancePanel', () => {
     expect(unknown).not.toContain('No organization is controlled')
     // An older file with some of it only says which part is missing.
     expect(text(await render({ world, events, regimeState: { holds: {}, coups: {} } })))
-      .toContain('Not known here: organizations founded out of another, foundings denied, cases bent.')
+      .toContain('Not known here: organizations founded out of another, foundings denied, cases bent, loyalty under trial.')
   })
 })

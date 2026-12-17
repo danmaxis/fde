@@ -16,11 +16,21 @@ const RIDERS_LAST: u64 = 13;
 /// The cast, and three who belong nowhere besides.
 const TWO_VOICES_MIN_POPULATION: usize = 16;
 
+/// The family, its leader and the three at his table, one of whom the seed
+/// makes the rival's.
+const FAMILY_LEADER: PersonId = PersonId(5);
+const FAMILY_TABLE: [PersonId; 3] = [PersonId(6), PersonId(7), PersonId(8)];
+const FAMILY_LAST: u64 = 12;
+const RING_LEADER: PersonId = PersonId(13);
+const RING_LAST: u64 = 15;
+const ONE_AT_THE_TABLE_MIN_POPULATION: usize = 16;
+
 impl LaboratoryKind {
     /// Fewer people than its cast is refused.
     pub(super) fn least_population(self) -> usize {
         match self {
             Self::DailyLifeTwoVoices => TWO_VOICES_MIN_POPULATION,
+            Self::DailyLifeOneAtTheTable => ONE_AT_THE_TABLE_MIN_POPULATION,
             _ => FDE15_MIN_POPULATION,
         }
     }
@@ -28,17 +38,20 @@ impl LaboratoryKind {
 
 /// The character of somebody of the cast, whatever the seed.
 pub(super) fn character(kind: LaboratoryKind, person: &mut Individual) {
-    if kind != LaboratoryKind::DailyLifeTwoVoices {
-        return;
-    }
     // How cautious and how much for gain.
-    let (risk_aversion, opportunism) = match person.id {
-        // He would strike rather than not, but mostly he listens.
-        BAND_LEADER => (0, 0),
-        BAND_BOLD => (-60, -60),
-        BAND_GREEDY => (60, 80),
-        // The riders wait for whoever comes, and are not for gain.
-        RIDERS_LEADER => (60, -60),
+    let (risk_aversion, opportunism) = match (kind, person.id) {
+        // He sends his own out and does not forgive; the ring waits.
+        (LaboratoryKind::DailyLifeOneAtTheTable, FAMILY_LEADER) => (-20, 0),
+        (LaboratoryKind::DailyLifeOneAtTheTable, RING_LEADER) => (60, 0),
+        (LaboratoryKind::DailyLifeTwoVoices, id) => match id {
+            // He would strike rather than not, but mostly he listens.
+            BAND_LEADER => (0, 0),
+            BAND_BOLD => (-60, -60),
+            BAND_GREEDY => (60, 80),
+            // The riders wait for whoever comes, and are not for gain.
+            RIDERS_LEADER => (60, -60),
+            _ => return,
+        },
         _ => return,
     };
     person.traits.risk_aversion = risk_aversion;
@@ -98,7 +111,22 @@ pub(super) fn tell(
         (LaboratoryKind::DailyLifeTwoVoices, Some(regime)) => {
             two_voices(seed, world, regime).map(Some)
         }
+        (LaboratoryKind::DailyLifeOneAtTheTable, Some(regime)) => {
+            one_at_the_table(seed, world, regime).map(Some)
+        }
         _ => Ok(None),
+    }
+}
+
+/// The court tries whoever did a beating or a killing.
+fn beatings_tried() -> OffenceRule {
+    OffenceRule {
+        court: FDE15_COURT,
+        executor: FDE15_COURT,
+        jurisdiction: FDE15_JURISDICTION.into(),
+        term_ticks: 8,
+        restitution: None,
+        conduct: None,
     }
 }
 
@@ -143,14 +171,7 @@ fn two_voices(
             }
         }
     }
-    regime.offences = Some(OffenceRule {
-        court: FDE15_COURT,
-        executor: FDE15_COURT,
-        jurisdiction: FDE15_JURISDICTION.into(),
-        term_ticks: 8,
-        restitution: None,
-        conduct: None,
-    });
+    regime.offences = Some(beatings_tried());
     regime.allegiance = Some(crate::Allegiance {
         scrutiny_at: 100,
         find_chance: 20,
@@ -160,6 +181,7 @@ fn two_voices(
             who: gate(LeaderTrait::RiskAversion, None, Some(20)),
             loyal_at_least: 50,
             cover: 60,
+            once: true,
         }),
         kinds: Some(crate::Kinds {
             crime: vec![],
@@ -234,5 +256,119 @@ fn two_voices(
     Ok(format!(
         "Two voices: Persons {} to {BAND_LAST} are the Ashway Band, a band on the run led by Person {}, and Persons {} to {RIDERS_LAST} the Fenmoor riders who hunt it, 60 hostile each to the other; he hears two lieutenants, Person {} who is for striking and Person {} who is for gain, and the one he trusts more, 50 at least, settles what he orders (3 more trust for advice that turns out well, 15 less for advice that does not); for striking, somebody of the band is sent among the riders, who find them out one time in five a period each, tell after 8 ticks and beat them seven times in ten, and is got out at one chance in two a period once found out, which fails one time in four, or else avenged, and the court holds whoever did a beating for 8 ticks; for gain, nobody is sent and the band takes protection money, at most 2 credits a period from each who belongs nowhere, leaving them 8, half of it shared; the band trusts its leader 10 less for an agent found out, 8 less for a beating, 8 more for a success, 4 more for a period that brought 3 credits and 8 less for one that brought nothing; a lieutenant who trusts him less than 35 or is less than 30 loyal no longer keeps him, and puts him out together with the other or with two or more of the members, six in ten of them, who trust that lieutenant 20 more than him; what the band makes of him and of each other as it opens comes from the seed",
         BAND_LEADER.0, BAND_LEADER.0, RIDERS_LEADER.0, BAND_BOLD.0, BAND_GREEDY.0
+    ))
+}
+
+/// A settled family. Its leader is trusted by all; one at his table tells
+/// the ring it is at war with of whom he sends into it, and he looks for
+/// whoever that is.
+fn one_at_the_table(
+    seed: u64,
+    world: &mut World,
+    regime: &mut RegimeConfig,
+) -> Result<String, RuntimeError> {
+    let family = founded(
+        world,
+        "Saltmarsh House",
+        FAMILY_LEADER.0..=FAMILY_LAST,
+        vec![],
+        &[
+            ("leader", FAMILY_LEADER),
+            ("lieutenant 1", FAMILY_TABLE[0]),
+            ("lieutenant 2", FAMILY_TABLE[1]),
+            ("lieutenant 3", FAMILY_TABLE[2]),
+        ],
+    )?;
+    let ring = founded(
+        world,
+        "Quarry Ring",
+        RING_LEADER.0..=RING_LAST,
+        vec![(family, 60)],
+        &[("leader", RING_LEADER)],
+    )?;
+    world.shift_hostility(family, ring, 60)?;
+    for person in (FAMILY_TABLE[0].0..=FAMILY_LAST).map(PersonId) {
+        let trust = drawn(seed, person, FAMILY_LEADER, 70, 20);
+        world.shift_regard(person, FAMILY_LEADER, trust, 0)?;
+        // He trusts those at his table more than the rest.
+        let least = if FAMILY_TABLE.contains(&person) {
+            60
+        } else {
+            40
+        };
+        let trust = drawn(seed, FAMILY_LEADER, person, least, 20);
+        world.shift_regard(FAMILY_LEADER, person, trust, 0)?;
+    }
+    for person in (RING_LEADER.0 + 1..=RING_LAST).map(PersonId) {
+        world.shift_regard(person, RING_LEADER, 70, 0)?;
+    }
+    // Which of them it is, from the seed; nothing of it shows.
+    let digest = Sha256::digest([&seed.to_le_bytes()[..], b"one at the table"].concat());
+    let traitor = FAMILY_TABLE[usize::from(digest[0] % 3)];
+    world.shift_loyalty(traitor, None, -80)?;
+    world.affiliate(fde_core::world::AffiliateInput {
+        subject: traitor,
+        organization: ring,
+        secret: true,
+        loyalty: 80,
+    })?;
+    let hurt = crate::Hurt {
+        severity: 20,
+        heal_ticks: 4,
+    };
+    regime.offences = Some(beatings_tried());
+    regime.allegiance = Some(crate::Allegiance {
+        report_ticks: 8,
+        expels: true,
+        plant: Some(crate::Plant {
+            who: gate(LeaderTrait::RiskAversion, None, Some(20)),
+            loyal_at_least: 50,
+            cover: 60,
+            once: true,
+        }),
+        punish: Some(crate::Punish {
+            beating: Some(crate::Beating { chance: 60, hurt }),
+            // Whoever sold him is hunted; the ring only beats.
+            marked: Some(crate::Marked {
+                who: gate(LeaderTrait::RiskAversion, None, Some(0)),
+                chance: 20,
+            }),
+            ..crate::Punish::default()
+        }),
+        seats: Some(crate::Seats {
+            every: 2,
+            begins: 50,
+            trust: 35,
+            loyalty: 30,
+            held_more: 10,
+            held_weight: 50,
+            support: 60,
+        }),
+        credit: Some(crate::Credit {
+            exposed: 8,
+            hurt: 5,
+            killed: 15,
+            succeeded: 5,
+        }),
+        extract: Some(crate::Extract {
+            word: 40,
+            trust: 50,
+            slips: 10,
+            bond: 5,
+        }),
+        inquiry: Some(crate::Inquiry {
+            tells: 40,
+            suspicion: 30,
+            test_at: 60,
+            within_ticks: 12,
+            leaks: 8,
+            wronged: 45,
+            doubted: 20,
+        }),
+        ..crate::Allegiance::default()
+    });
+    Ok(format!(
+        "One at the table: Persons {} to {FAMILY_LAST} are Saltmarsh House, a settled family all of whom trust their leader, Person {}, 70 or more, and Persons {} to {RING_LAST} the Quarry Ring it is at war with, 60 hostile each to the other, whose people trust its leader 70; of the three lieutenants at his table, Persons {} to {}, one is secretly of the ring, 80 loyal to it and 20 to the family, and the seed says which; he sends one member at a time into the ring, each once, and his table knows of it: the one who is the ring's tells its leader at 40 in a hundred a period, who makes it known after 8 ticks, puts the agent out and has them beaten six times in ten; the leader hears that an agent is in danger at 40 in a hundred a period and has them got out by whoever he shares the most trust with, which fails one time in ten and always where that is the traitor; he never sees who told, only that it was known: each time he takes everybody who knew of it to be 30 less loyal, and tries whoever he takes to be 60 loyal or less, the least loyal first, with an order only they know of; if it comes out within 12 ticks he accuses them and trusts them 20 less, and if not they are cleared; the traitor gives themself away at 40 in a hundred a period, is put out, beaten six times in ten and hunted, killed at 20 in a hundred a period; the order comes out by itself at 8 in a hundred a period, and then whoever is tried is accused with nothing to show for it, often an innocent, and trusts him 45 less; the family trusts him 8 less for an agent found out, 5 less for a beating and 5 more for one got out or a death he ordered; a lieutenant who trusts him less than 35 or is less than 30 loyal no longer keeps him, as the traitor never did, and six in ten of them put him out, and they begin with at least 50 trust in whoever leads after him; the court holds whoever did a beating or a killing for 8 ticks",
+        FAMILY_LEADER.0, FAMILY_LEADER.0, RING_LEADER.0, FAMILY_TABLE[0].0, FAMILY_TABLE[2].0
     ))
 }

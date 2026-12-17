@@ -796,6 +796,10 @@ is a known nothing.
 > how a court's controller bent it: `by`, `for`, optional `term`, `held`,
 > `destroyed`.
 
+> Addition (2026-12-16, A14 step 3g): a sixteenth key. `loyalty_tests`:
+> object, organization id → the trial under way there: `of` (who is tried),
+> `by` (the leader who tries them), `since`.
+
 The runtime also keeps lenders' lost credit records
 (`Runtime::lost_records()`) and collector states; these are not in
 `regime_state` at this revision.
@@ -1110,6 +1114,23 @@ main organization at the start of the row's turn, or null).
 > `leader`, `organization`, `cause`, `change` signed, what the leader's
 > trust in them moved by). `leader_deposed` carries `backed_by`, the
 > members behind the lieutenant, where a clique decided it.
+>
+> The leader's inquiry (2026-12-16, A14 step 3g). The allegiance table may
+> carry `inquiry`: `{tells, suspicion, test_at, within_ticks, leaks?,
+> wronged?, doubted?}` (`tells` and `suspicion` 1 to 100, `test_at` 0 to 99,
+> `within_ticks` 1 or more, the rest 0 to 100), and `plant` may carry
+> `once: true` (absent: false): somebody put out of an organization is not
+> sent into it again. New acts in `regime_allegiance`: `order_betrayed`
+> (`person` the one sent, `organization` the sender, `main` the one they
+> were sent into, `by` who told, `to` whom); `suspected` (`organization`,
+> `by` its leader, `over` the one sent, `people` who knew, `change` signed,
+> how loyal he takes each to be); `tested` (`person`, `organization`, `by`,
+> `seen` how loyal he took them to be); `cleared` (`person`, `organization`,
+> `by`); `accused` (the same, with `proven` and `rival`, the organization
+> they are secretly of, null where nothing could be shown: that does not say
+> they are innocent). `order_betrayed` is what happened, not what the leader
+> knows. `extraction_failed` also follows where whoever went is secretly of
+> the organization the agent is in.
 
 #### Not covered here
 

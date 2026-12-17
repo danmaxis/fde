@@ -69,7 +69,7 @@ mod two_voices {
     /// The band still follows him; his two lieutenants put him out
     /// together; one of them does, with members of his own.
     const KEPT: u64 = 16;
-    const FALLEN: u64 = 5;
+    const FALLEN: u64 = 8;
     const BETRAYED: u64 = 22;
 
     /// A band on the run whose leader hears two lieutenants of opposite
@@ -188,6 +188,167 @@ mod two_voices {
                     println!("  {row}");
                 }
             }
+        }
+    }
+}
+
+mod one_at_the_table {
+    use super::*;
+
+    const KIND: LaboratoryKind = LaboratoryKind::DailyLifeOneAtTheTable;
+    const FAMILY: OrganizationId = OrganizationId(4);
+    const RING: OrganizationId = OrganizationId(5);
+    const LEADER: PersonId = PersonId(5);
+    const TABLE: [PersonId; 3] = [PersonId(6), PersonId(7), PersonId(8)];
+    /// He finds them; he accuses an innocent and is put out; they are never
+    /// found while the run lasts.
+    const FOUND: u64 = 35;
+    const WRONGED: u64 = 12;
+    const HIDDEN: u64 = 8;
+
+    /// The one at the table who is secretly the ring's as the world opens.
+    fn traitor(seed: u64) -> PersonId {
+        let scenario = build(KIND, seed, 20).unwrap();
+        let of: Vec<PersonId> = TABLE
+            .into_iter()
+            .filter(|person| {
+                scenario
+                    .world
+                    .affiliation(*person, RING)
+                    .is_some_and(|row| row.secret)
+            })
+            .collect();
+        assert_eq!(of.len(), 1);
+        of[0]
+    }
+
+    /// A leader all trust, and one at his table who is the rival's.
+    #[test]
+    fn the_world_declares_its_people_and_says_so() {
+        let scenario = build(KIND, FOUND, 20).unwrap();
+        let organizations = &scenario.world.institutions().organizations;
+        let holders: Vec<PersonId> = organizations[&FAMILY]
+            .offices
+            .iter()
+            .map(|office| office.titular[0].person)
+            .collect();
+        assert_eq!(holders, [LEADER, TABLE[0], TABLE[1], TABLE[2]]);
+        for person in 6..=12 {
+            assert!(scenario.world.regard(PersonId(person), LEADER).trust >= 70);
+        }
+        // Nothing of it shows as the world opens.
+        for person in TABLE {
+            assert_eq!(scenario.world.seen_loyalty(LEADER, person), 100);
+        }
+        let rule = scenario.config.regime.as_ref().unwrap();
+        let rule = rule.allegiance.as_ref().unwrap();
+        assert!(rule.inquiry.is_some() && rule.seats.is_some() && rule.extract.is_some());
+        for word in ["family", "table", "accuses", "innocent"] {
+            assert!(
+                scenario.assumptions.iter().any(|line| line.contains(word)),
+                "the assumptions do not say {word}"
+            );
+        }
+        assert_eq!(build(KIND, FOUND, 15), Err(RuntimeError::InvalidScenario));
+        // Each of the three may be the one.
+        let who: std::collections::BTreeSet<PersonId> = (1..=12).map(traitor).collect();
+        assert_eq!(who.into_iter().collect::<Vec<_>>(), TABLE);
+    }
+
+    #[test]
+    fn he_finds_the_one_who_betrays_him() {
+        let (runtime, acts) = told(FOUND);
+        let traitor = traitor(FOUND);
+        let accused = of(&acts, "accused", FAMILY);
+        assert!(
+            accused
+                .iter()
+                .any(|row| row["person"] == json!(traitor) && row["proven"] == true)
+        );
+        assert_ne!(
+            runtime.world().people()[&traitor].relations.membership,
+            Some(FAMILY)
+        );
+        assert_eq!(leads(&runtime, FAMILY), Some(LEADER));
+    }
+
+    #[test]
+    fn he_accuses_an_innocent_and_is_put_out() {
+        let (runtime, acts) = told(WRONGED);
+        let wronged = of(&acts, "accused", FAMILY)
+            .into_iter()
+            .find(|row| row["proven"] == false && row["person"] != json!(traitor(WRONGED)))
+            .expect("an innocent accused");
+        let fallen = of(&acts, "leader_deposed", FAMILY);
+        assert_eq!(fallen[0]["person"], json!(LEADER));
+        let people = fallen[0]["people"].as_array().unwrap();
+        assert!(people.contains(&wronged["person"]));
+        assert_ne!(leads(&runtime, FAMILY), Some(LEADER));
+    }
+
+    #[test]
+    fn the_one_who_betrays_him_stays_hidden() {
+        let (runtime, acts) = told(HIDDEN);
+        let traitor = traitor(HIDDEN);
+        assert!(!of(&acts, "order_betrayed", FAMILY).is_empty());
+        assert!(!of(&acts, "tested", FAMILY).is_empty());
+        assert!(
+            runtime
+                .world()
+                .affiliation(traitor, RING)
+                .is_some_and(|row| row.secret)
+        );
+    }
+
+    fn told(seed: u64) -> (Runtime, Vec<Value>) {
+        let runtime = played(KIND, seed);
+        let wrong = unaccounted(&runtime);
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+        assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+        let acts = acts(&runtime);
+        (runtime, acts)
+    }
+
+    /// Not a check: how each seed ends, for tuning.
+    #[test]
+    #[ignore = "prints how each seed ends; for tuning"]
+    fn tune_one_at_the_table() {
+        let seeds = std::env::var("FDE_TUNE_SEEDS").unwrap_or_else(|_| "1,2,3,4,5,6,7,8".into());
+        for seed in seeds.split(',').map(|seed| seed.parse::<u64>().unwrap()) {
+            let runtime = played(KIND, seed);
+            print!(
+                "SEED {seed}: leads {:?}, traitor {:?};",
+                leads(&runtime, FAMILY).map(|person| person.0),
+                traitor(seed).0
+            );
+            for row in acts(&runtime) {
+                let act = row["act"].as_str().unwrap();
+                if std::env::var_os("FDE_TUNE_ALL").is_some() {
+                    print!("\n  {row}");
+                } else if [
+                    "planted",
+                    "order_betrayed",
+                    "extracted",
+                    "extraction_failed",
+                    "reported",
+                    "tested",
+                    "cleared",
+                    "accused",
+                    "leader_deposed",
+                    "mark_killed",
+                ]
+                .contains(&act)
+                {
+                    print!(
+                        " {}:{act}:{}{}",
+                        row["tick"],
+                        row["person"],
+                        if row["proven"] == false { "!" } else { "" }
+                    );
+                }
+            }
+            println!();
         }
     }
 }
