@@ -6179,6 +6179,10 @@ case held back lets others proceed.
   ignored; the recordings are unchanged. Clippy first refused three needless
   copies in the unit test; they were removed, and lint, formatting and the unit
   tests are clean. The viewer is untouched. Full verification follows.
+- **Verified (2026-12-17):** `bash scripts/verify.sh` on `0b0be94` ended with
+  `verify exit 0`: 3249 passed, 0 failed, 27 ignored. A first run was stopped
+  at the user's request, with 1884 passed and 0 failed until then, and does
+  not count.
 
 ### A14, step 8, first version: a world that shows the whole chain (2026-12-17)
 

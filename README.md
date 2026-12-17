@@ -208,7 +208,7 @@ From section A14 of the
 - **Step 6** (a court limited by its staff able to investigate) is built and
   verified.
 - **Step 7, first part** (a meeting and a delivery count as word from one's
-  organization) is built; its full verification is pending.
+  organization) is built and verified.
 - **Step 8, first version** (a world that shows how organizations are lost and
   won back) is built; its full verification is pending.
 
