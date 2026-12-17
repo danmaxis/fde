@@ -1027,7 +1027,8 @@ histórias é um único registro.
 >   - **Justiça torcida** (`justice`): num tribunal controlado, julgando
 >     alguém do controlador, decidido uma vez na abertura do caso (`bent`):
 >     pena menor para as faltas declaradas menores (`sentence_bent`), prova
->     retida por um prazo (`record_held`), ou prova destruída
+>     retida por um prazo (`record_held`; desde 2026-12-17, passo 6 da A14,
+>     o caso espera sem ocupar ninguém e os outros seguem), ou prova destruída
 >     (`record_destroyed`): ela fica no registro como prova que não pode ser
 >     usada (o estado `accessible: false` que o núcleo já tinha) e o caso
 >     caduca (`lapsed_unproven`). Nada é apagado.

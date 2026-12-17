@@ -1191,6 +1191,34 @@ main organization at the start of the row's turn, or null).
 > → observer → tick something last showed). Neither `bars` nor `doubts` is in
 > `regime_state`.
 
+> **Addition of 2026-12-17 (A14, step 6): the court's staff investigate.** The
+> regime table has one further optional member, `investigators`: a list, one row
+> for each court, ascending by `court`, at most 16. None of the laboratory
+> kinds declares it yet.
+>
+> | Member | Meaning |
+> |---|---|
+> | `court`, `office` | The organization, and which of its offices investigates |
+> | `skill` | The skill read of each holder. Somebody with none of it cannot investigate |
+> | `base_level`, `base_ticks` | Somebody of level `base_level` (1 or more) needs `base_ticks` (1 to 10000) for a case; another level needs `base_ticks × base_level / level`, rounded up |
+>
+> Each living, free holder of the office takes one case at a time, never
+> their own; of several, the quickest first, then the lower id. With nobody
+> able the case waits, reported. If whoever is on a case is lost, the next one
+> free takes over and starts their own time. New acts among the rows of
+> `regime_recovery` and `regime_offences`: `investigating` (`by`, `until`),
+> once for each person who takes the case, and `investigated` (`by`).
+>
+> `record_held` (with or without `investigators`): the case now waits
+> *reported* for `ticks`, and nobody takes it up meanwhile. Before, it waited
+> under investigation and kept a place of the court's staff. In
+> `regime_state.bent` a case held back gains `asked`, the tick it last came up
+> for somebody to investigate it after its hold; a case that comes up later in
+> that turn gives way to it.
+>
+> The justice input has one more command, `assign_investigator`, with `input`
+> `{case_id, authority, office, person, until}`.
+
 #### Not covered here
 
 The regime also emits `regime_deferral`, `regime_blocked`, `regime_rescue`,

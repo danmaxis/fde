@@ -80,9 +80,15 @@ pub struct RegimeConfig {
     /// Omitted while nothing does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allegiance: Option<allegiance::Allegiance>,
+    /// Who investigates for which court, by the skill of each. Sorted and
+    /// unique by `court`. The unnamed staff of a court with none declared
+    /// investigate at once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub investigators: Vec<court::Investigators>,
 }
 
 pub mod allegiance;
+pub mod court;
 
 /// One faction's declared disregard for the human condition: of the people
 /// in `of` (everybody when empty), each relation read from the faction's
@@ -2982,6 +2988,12 @@ impl RegimeConfig {
                 .allegiance
                 .as_ref()
                 .is_none_or(|rule| rule.is_valid(world))
+            && self.investigators.len() <= court::MAX_REGIME_INVESTIGATORS
+            && self
+                .investigators
+                .windows(2)
+                .all(|pair| pair[0].court < pair[1].court)
+            && self.investigators.iter().all(|row| row.is_valid(world))
             && self.disregard.len() <= 16
             && self
                 .disregard
@@ -7592,6 +7604,14 @@ fn pursue(
     let mut harmed = Vec::<Value>::new();
     // The officer who does the next act noted, where one does.
     let acting = std::cell::Cell::new(None::<PersonId>);
+    // Whoever investigates, where the table names who does, and until when.
+    let named = c
+        .config
+        .regime
+        .as_ref()
+        .and_then(|regime| regime.investigators_of(court))
+        .cloned();
+    let at_work = std::cell::Cell::new(None::<(PersonId, Option<Tick>)>);
     let mut note = |act: &str| {
         let mut entry = entry.clone();
         entry["case"] = json!(case_id);
@@ -7599,6 +7619,12 @@ fn pursue(
         entry["tick"] = json!(tick);
         if let Some(officer) = acting.take() {
             entry["officer"] = json!(officer);
+        }
+        if let Some((by, until)) = at_work.take() {
+            entry["by"] = json!(by);
+            if let Some(until) = until {
+                entry["until"] = json!(until);
+            }
         }
         acts.push(entry);
     };
@@ -7814,6 +7840,23 @@ fn pursue(
         let mut last = false;
         // Taken by this executor on this pass, and hurt for resisting.
         let mut taken = None::<(OrganizationId, Option<Hurt>)>;
+        // The hold is from the report on, and once.
+        let held_yet = held_back > 0
+            && case
+                .as_ref()
+                .and_then(|case| {
+                    case.filings
+                        .iter()
+                        .find(|filing| filing.stage == CaseStage::Reported)
+                })
+                .is_some_and(|filing| tick.get().saturating_sub(filing.tick.get()) < held_back);
+        if held_back > 0
+            && stage == Some(CaseStage::Reported)
+            && !held_yet
+            && let Some(bent) = c.bent.get_mut(case_id)
+        {
+            bent.asked = Some(tick);
+        }
         let (command, act) = match stage {
             None => {
                 let mut case = LegalCase::new(
@@ -7844,11 +7887,45 @@ fn pursue(
                 last = true;
                 (transition(CaseStage::Finalized), Some("closed"))
             }
+            // The evidence is held back by somebody in the court: nobody
+            // takes the case up meanwhile, and others go ahead of it.
+            Some(CaseStage::Reported) if held_yet => {
+                break;
+            }
+            Some(CaseStage::Reported) if allegiance::gives_way(c, court, case_id, tick) => {
+                break;
+            }
+            // Somebody able takes it up, or takes over from somebody who no
+            // longer is; with nobody free it waits.
+            Some(CaseStage::Reported | CaseStage::Investigating)
+                if named.is_some()
+                    && (stage == Some(CaseStage::Reported)
+                        || !c.world.investigator_able(case_id)) =>
+            {
+                let Some(put) = named
+                    .as_ref()
+                    .and_then(|rule| rule.appoint(&c.world, case_id, person, tick))
+                else {
+                    break;
+                };
+                at_work.set(Some((put.person, Some(put.until))));
+                (
+                    JusticeCommand::AssignInvestigator { input: put },
+                    Some("investigating"),
+                )
+            }
             Some(CaseStage::Reported) => (transition(CaseStage::Investigating), None),
-            // The evidence is held back by somebody in the court.
             Some(CaseStage::Investigating)
-                if case.as_ref().is_some_and(|case| case.evidence.is_empty())
-                    && tick.get().saturating_sub(since.get()) < held_back =>
+                if c.world
+                    .justice()
+                    .investigator_of(case_id)
+                    .is_some_and(|row| tick < row.until) =>
+            {
+                break;
+            }
+            // Held back in a run saved before it was held at the door.
+            Some(CaseStage::Investigating)
+                if case.as_ref().is_some_and(|case| case.evidence.is_empty()) && held_yet =>
             {
                 break;
             }
@@ -7880,7 +7957,15 @@ fn pursue(
                     None,
                 )
             }
-            Some(CaseStage::Investigating) => (transition(CaseStage::Accused), None),
+            Some(CaseStage::Investigating) => {
+                let by = c
+                    .world
+                    .justice()
+                    .investigator_of(case_id)
+                    .map(|row| row.person);
+                at_work.set(by.map(|by| (by, None)));
+                (transition(CaseStage::Accused), by.map(|_| "investigated"))
+            }
             Some(CaseStage::Accused) => {
                 last = true;
                 (transition(CaseStage::Hearing), Some("hearing"))

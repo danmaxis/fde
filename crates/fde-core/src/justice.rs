@@ -1,5 +1,5 @@
 //! Scenario-configured legal workflow. Findings and effect confirmations are explicit inputs.
-use fde_types::{OrganizationId, PersonId, Quantity, Tick};
+use fde_types::{OfficeId, OrganizationId, PersonId, Quantity, Tick};
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use std::collections::BTreeMap;
 
@@ -407,6 +407,21 @@ pub enum JusticeEffect {
         tick: Tick,
     },
 }
+/// One person's work on one case.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Investigation {
+    pub authority: OrganizationId,
+    /// The office of the authority they investigate from.
+    pub office: OfficeId,
+    pub person: PersonId,
+    pub taken: Tick,
+    /// When their work is done; the case goes to no accusation before.
+    pub until: Tick,
+    /// When they were off the case, done with it or not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<Tick>,
+}
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct Justice {
     pub profile: LegalProfile,
@@ -421,6 +436,10 @@ pub struct Justice {
     pub effects: Vec<JusticeEffect>,
     pub conflicts: BTreeMap<String, StrategicConflict>,
     pub next_order: u64,
+    /// By case, who was put on it, in order; only the last may still be.
+    /// A case investigated by unnamed staff is not here.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub investigations: BTreeMap<String, Vec<Investigation>>,
 }
 #[derive(Deserialize)]
 struct JusticeWire {
@@ -437,6 +456,8 @@ struct JusticeWire {
     effects: Vec<JusticeEffect>,
     conflicts: BTreeMap<String, StrategicConflict>,
     next_order: u64,
+    #[serde(default)]
+    investigations: BTreeMap<String, Vec<Investigation>>,
 }
 impl<'de> Deserialize<'de> for Justice {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -454,6 +475,7 @@ impl<'de> Deserialize<'de> for Justice {
             effects: w.effects,
             conflicts: w.conflicts,
             next_order: w.next_order,
+            investigations: w.investigations,
         };
         s.validate().map_err(D::Error::custom)?;
         Ok(s)
@@ -481,6 +503,7 @@ impl Justice {
             effects: vec![],
             conflicts: BTreeMap::new(),
             next_order: 1,
+            investigations: BTreeMap::new(),
         })
     }
     pub fn validate(&self) -> Result<(), String> {
@@ -494,6 +517,7 @@ impl Justice {
         if self.processing.len() > self.profile.investigation_capacity as usize {
             return Err("processing capacity".into());
         }
+        self.validate_investigations()?;
         if self.next_order == 0 {
             return Err("invalid next-order counter".into());
         }
@@ -997,6 +1021,84 @@ impl Justice {
             profile_version: self.profile.version,
         })
     }
+    /// Who is on the case now.
+    pub fn investigator_of(&self, id: &str) -> Option<&Investigation> {
+        self.investigations
+            .get(id)?
+            .last()
+            .filter(|row| row.ended.is_none())
+    }
+    /// The case `person` is at work on at `now`: from the tick their work is
+    /// done they are free, the case brought or not.
+    pub fn case_of(&self, person: PersonId, now: Tick) -> Option<&str> {
+        self.investigations.iter().find_map(|(id, rows)| {
+            rows.last()
+                .is_some_and(|row| row.person == person && row.ended.is_none() && now < row.until)
+                .then_some(id.as_str())
+        })
+    }
+    /// Put somebody on a case under investigation, in place of whoever was.
+    /// World decides who can do it; see `World::assign_investigator`.
+    pub(crate) fn put_on(&mut self, id: &str, row: Investigation) -> Result<(), String> {
+        let tick = row.taken;
+        self.history.push(format!(
+            "investigator_assigned:{id}:{}:{}:{}",
+            row.person.0,
+            tick.get(),
+            row.until.get()
+        ));
+        self.take_off(id, tick);
+        self.investigations
+            .entry(id.to_owned())
+            .or_default()
+            .push(row);
+        self.validate_investigations()
+    }
+    fn take_off(&mut self, id: &str, tick: Tick) {
+        if let Some(row) = self
+            .investigations
+            .get_mut(id)
+            .and_then(|rows| rows.last_mut())
+            .filter(|row| row.ended.is_none())
+        {
+            row.ended = Some(tick);
+        }
+    }
+    fn validate_investigations(&self) -> Result<(), String> {
+        // By person, when they were at work: never on two cases at once.
+        let mut work = BTreeMap::<PersonId, Vec<(Tick, Tick)>>::new();
+        for (id, rows) in &self.investigations {
+            let case = self
+                .cases
+                .get(id)
+                .ok_or("investigation of a missing case")?;
+            let open = case.stage == CaseStage::Investigating;
+            for (index, row) in rows.iter().enumerate() {
+                let last = index + 1 == rows.len();
+                if row.person == case.subject
+                    || row.taken < case.opened
+                    || row.until <= row.taken
+                    || row.ended.is_some_and(|ended| ended < row.taken)
+                    || row.ended.is_none() != (last && open)
+                    || (index > 0 && rows[index - 1].ended > Some(row.taken))
+                {
+                    return Err("invalid investigation".into());
+                }
+                let off = row.ended.map_or(row.until, |ended| ended.min(row.until));
+                work.entry(row.person).or_default().push((row.taken, off));
+            }
+            if rows.is_empty() {
+                return Err("invalid investigation".into());
+            }
+        }
+        for spans in work.values_mut() {
+            spans.sort();
+            if spans.windows(2).any(|pair| pair[0].1 > pair[1].0) {
+                return Err("somebody investigates two cases at once".into());
+            }
+        }
+        Ok(())
+    }
     pub fn process_queue(
         &mut self,
         actor: OrganizationId,
@@ -1109,6 +1211,9 @@ impl Justice {
             _ => return Err("illegal lifecycle transition".into()),
         };
         self.authorize(actor, competency, &c.jurisdiction)?;
+        if to == CaseStage::Accused && self.investigator_of(id).is_some_and(|row| t < row.until) {
+            return Err("the investigation is not done".into());
+        }
         if to == CaseStage::Accused
             && self.qualifying_evidence_at(id, t) < self.profile.minimum_evidence
         {
@@ -1160,6 +1265,7 @@ impl Justice {
                 | CaseStage::Lapsed
         ) {
             self.processing.retain(|x| x != id);
+            self.take_off(id, t);
         }
         let cost = match to {
             CaseStage::Investigating => Some(self.profile.investigation_cost),

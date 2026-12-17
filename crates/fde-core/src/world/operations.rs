@@ -258,9 +258,39 @@ impl World {
         members
             .iter()
             .filter(|id| !occupied.contains(id) && self.person_is_idle(**id))
+            // Whoever is named to a case is at work on it, and is not among
+            // the unnamed staff the others draw on.
+            .filter(|id| self.justice.case_of(**id, self.tick).is_none())
             .filter_map(|id| self.people.get(id))
             .filter(|person| Self::person_is_free(person))
             .count() as u64
+    }
+
+    /// Whether `person` can be named to a case of `organization` with its
+    /// unnamed staff still enough for the cases that hold them. Being at a
+    /// meal or asleep takes nobody off a case of many ticks; an operation
+    /// does.
+    pub(super) fn can_spare(&self, organization: OrganizationId, person: PersonId) -> bool {
+        let Some(org) = self.institutions.organizations.get(&organization) else {
+            return false;
+        };
+        let occupied = self.occupied_people();
+        let left: BTreeSet<PersonId> = org
+            .members
+            .iter()
+            .filter(|member| member.left.is_none() && member.joined <= self.tick)
+            .map(|member| member.person)
+            .filter(|id| *id != person && !occupied.contains(id))
+            .filter(|id| self.justice.case_of(*id, self.tick).is_none())
+            .filter(|id| {
+                self.people.get(id).is_some_and(|row| {
+                    row.life == LifeState::Alive
+                        && !matches!(row.legal_status, LegalStatus::Detained { .. })
+                })
+            })
+            .collect();
+        !occupied.contains(&person)
+            && self.legal_slots(organization, None, None) <= left.len() as u64
     }
 
     fn eligible_personnel(&self, organization: OrganizationId) -> u32 {
@@ -809,7 +839,7 @@ impl World {
         }
         let occupied_people = self.occupied_people();
         for id in &request.personnel {
-            if occupied_people.contains(id) {
+            if occupied_people.contains(id) || self.justice.case_of(*id, self.tick).is_some() {
                 return Err(WorldError::Busy);
             }
             let member = self

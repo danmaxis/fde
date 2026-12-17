@@ -213,6 +213,26 @@ pub struct Bent {
     pub held: Option<u64>,
     #[serde(default)]
     pub destroyed: bool,
+    /// When, its hold over, it last came up for somebody to investigate it.
+    /// What the court would take up after it that turn gives way to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<Tick>,
+}
+
+/// Whether a case held back before, its hold over, came up this turn and is
+/// still waiting for somebody of `court`.
+pub(super) fn gives_way(c: &Canonical, court: OrganizationId, case: &str, tick: Tick) -> bool {
+    c.bent.iter().any(|(id, bent)| {
+        id != case
+            && bent.asked == Some(tick)
+            && c.world.justice().cases.get(id).is_some_and(|row| {
+                row.stage == CaseStage::Reported
+                    && row
+                        .filings
+                        .last()
+                        .is_some_and(|filing| filing.authority == court)
+            })
+    })
 }
 
 /// By case.
@@ -274,6 +294,7 @@ pub(super) fn bend(
             .filter(|shorter| *shorter < term),
         held: rule.holds.filter(|_| !destroyed),
         destroyed,
+        asked: None,
     };
     if bent.term.is_none() && bent.held.is_none() && !bent.destroyed {
         return None;

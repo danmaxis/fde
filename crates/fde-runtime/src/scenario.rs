@@ -2625,6 +2625,7 @@ fn daily_life_regime(
         offences: None,
         disregard: Vec::new(),
         allegiance: None,
+        investigators: Vec::new(),
     })
 }
 

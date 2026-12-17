@@ -11,7 +11,10 @@
 use fde_core::{
     institutions::RestorationConflictPolicy,
     justice::{CaseStage, Evidence, Finding, LegalCase, OrderAction},
-    world::{CurrentPosition, OrderExecutionInput, World, WorldConfirmation, WorldError},
+    world::{
+        AssignInvestigator, CurrentPosition, OrderExecutionInput, World, WorldConfirmation,
+        WorldError,
+    },
 };
 use fde_types::{OfficeId, OrganizationId, PersonId, Tick};
 use serde::{Deserialize, Serialize};
@@ -65,6 +68,10 @@ pub enum JusticeCommand {
         to: CaseStage,
         authority: OrganizationId,
     },
+    /// Put one person of the authority on one case.
+    AssignInvestigator {
+        input: AssignInvestigator,
+    },
     RecordFinding {
         case_id: String,
         authority: OrganizationId,
@@ -98,6 +105,7 @@ impl JusticeCommand {
             Self::AddEvidence { .. } => "add_evidence",
             Self::AssociateOffices { .. } => "associate_offices",
             Self::Transition { .. } => "transition",
+            Self::AssignInvestigator { .. } => "assign_investigator",
             Self::RecordFinding { .. } => "record_finding",
             Self::RestoreAfterAppeal { .. } => "restore_after_appeal",
             Self::IssueOrder { .. } => "issue_order",
@@ -145,6 +153,10 @@ impl JusticeCommand {
                 authority,
             } => {
                 world.transition_case(case_id, *to, *authority)?;
+                Value::Bool(true)
+            }
+            Self::AssignInvestigator { input } => {
+                world.assign_investigator(input.clone())?;
                 Value::Bool(true)
             }
             Self::RecordFinding {

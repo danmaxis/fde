@@ -217,6 +217,7 @@ fn run_table_as_is(
         offences: None,
         disregard,
         allegiance,
+        investigators: vec![],
     });
     let mut runtime = Runtime::new(scenario)?;
     if ticks > 0 {
@@ -1145,6 +1146,7 @@ fn firm(f: &Fixture, recovery: Vec<RecoveryProfile>) -> Scenario {
         offences: None,
         disregard: vec![],
         allegiance: None,
+        investigators: vec![],
     });
     scenario
 }
@@ -14970,22 +14972,35 @@ fn a_controlled_court_bends_justice_for_its_controllers_own() {
         (&rows[0]["case"], &rows[0]["by"], &rows[0]["ticks"]),
         (&json!(mine.0), &json!(judge.0), &json!(8))
     );
-    // The court takes one investigation at a time, so a case held back
-    // also keeps the next one waiting: the hold itself is read from the
-    // case, from the start of its investigation to its evidence.
-    let waited = |runtime: &Runtime, case: &str| -> u64 {
-        let case = &runtime.world().justice().cases[case];
-        let began = case
+    // The court takes one investigation at a time. A case held back is not
+    // taken up meanwhile, so the next is heard no later than with an honest
+    // court. The hold is read from the case, from its report to the start
+    // of its investigation, where its evidence is in at once.
+    let reached = |runtime: &Runtime, case: &str, stage: CaseStage| -> u64 {
+        runtime.world().justice().cases[case]
             .filings
             .iter()
-            .find(|filing| filing.stage == CaseStage::Investigating)
+            .find(|filing| filing.stage == stage)
             .unwrap()
-            .tick;
-        case.evidence[0].tick.get() - began.get()
+            .tick
+            .get()
     };
-    assert_eq!(waited(&honest, &mine.0), 0);
-    assert_eq!(waited(&runtime, &mine.0), 8);
-    assert_eq!(waited(&runtime, &theirs.0), 0);
+    let waited = |runtime: &Runtime, case: &str| -> u64 {
+        reached(runtime, case, CaseStage::Investigating)
+            - reached(runtime, case, CaseStage::Reported)
+    };
+    assert!(waited(&honest, &mine.0) < 8);
+    assert!(waited(&runtime, &mine.0) >= 8);
+    for case in [&mine.0, &theirs.0] {
+        assert_eq!(
+            runtime.world().justice().cases[case].evidence[0].tick.get(),
+            reached(&runtime, case, CaseStage::Investigating)
+        );
+    }
+    assert!(waited(&runtime, &theirs.0) <= waited(&honest, &theirs.0));
+    assert!(
+        at(&runtime, &theirs.0, "hearing").unwrap() <= at(&honest, &theirs.0, "hearing").unwrap()
+    );
     assert!(
         at(&runtime, &mine.0, "hearing").unwrap() >= at(&honest, &mine.0, "hearing").unwrap() + 8
     );

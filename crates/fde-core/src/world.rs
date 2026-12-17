@@ -35,6 +35,7 @@ mod founding;
 mod groups;
 mod households;
 mod integrity;
+mod investigation;
 mod issuer;
 mod joining;
 mod knowledge;
@@ -90,6 +91,7 @@ pub use finance::{
 pub use founding::{FoundInput, FoundOffice, FoundReceipt, OpenOfficeInput, OpenOfficeReceipt};
 pub use groups::{InternalGroupFormationRequest, InternalGroupReceipt};
 pub use households::Household;
+pub use investigation::AssignInvestigator;
 pub use issuer::{
     IssuerChannel, IssuerCommand, IssuerDeclared, IssuerInput, IssuerOpening, IssuerReceipt,
 };

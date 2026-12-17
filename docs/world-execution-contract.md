@@ -172,3 +172,21 @@ These add to the tables above and replace them where they differ. The source is
   qualify, the one with the greater total loyalty controls; a tie means none.
 - **`shift_hostility`** and **`forget_seen_loyalty`** are plain state operations
   with no receipt.
+- **`assign_investigator`** (2026-12-17,
+  `crates/fde-core/src/world/investigation.rs`) puts one person on one case:
+  `case_id`, `authority`, `office`, `person`, `until`. A reported case is taken
+  up by it; a case already under investigation goes to somebody else only where
+  whoever was on it can no longer do it. Like the other case operations it has
+  no receipt; `Justice.investigations` keeps, by case, everybody who was on it.
+  - Refused (`InvalidCase`): somebody dead, in custody, not exercising that
+    office of that authority, at work on another case, occupied by an
+    operation, or accused in this one; and an `until` that is not after now.
+  - The case goes to no accusation before `until`, nor while whoever worked on
+    it can no longer do it. Closing it without an accusation ends the work.
+  - From `until` on the person is free for another case, this one brought or
+    not.
+  - `legal_staff` and `investigation_capacity` still bound how many cases are
+    open. Somebody named to a case is not counted among the unnamed staff the
+    other cases draw on, and no operation may take them.
+  - A case opened by `transition_case` is investigated by unnamed staff, as
+    before. Core does not know which courts name theirs: that is the host's.

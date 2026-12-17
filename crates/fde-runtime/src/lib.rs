@@ -80,6 +80,7 @@ pub use regime::allegiance::{
     Inquiry, Kinds, Leak, LoyaltyTest, LoyaltyTests, Mark, Marked, Marks, Merger, Moves, Operative,
     Plant, Plot, Price, Protected, Punish, Recovers, Remerge, Seats, Silence, Takeover, Thresholds,
 };
+pub use regime::court::{Investigators, MAX_REGIME_INVESTIGATORS};
 pub use regime::{
     CollectorStance, CollectorState, Conduct, CustodyRecord, Discipline, Disregard, Employer,
     Escape, Flight, GoodConduct, GrudgeHarm, HostageTerms, HostageWork, HostageWorkBy, Indenture,

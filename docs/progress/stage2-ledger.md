@@ -6067,3 +6067,74 @@ Answers P11, P1 and P14 of the user (plan, A14, items 12, 9 and 14).
   verification follows.
 - **Verified (2026-12-17):** `bash scripts/verify.sh` on `92b43d5` ended with
   `verify exit 0`: 3224 passed, 0 failed, 27 ignored.
+
+### A14, step 6: the court's staff investigate (2026-12-17)
+
+Answer of the user (plan, A14, item 5): the court's capacity depends on its
+people being able to investigate; investigators by office, speed by skill; a
+case held back lets others proceed.
+
+- **Core contract change, written before the code.** `Justice` gains
+  `investigations`: by case, whoever was put on it, in order
+  (`assigned_investigators` of FDE-06 § 3), each with the office they act
+  from, the tick they took it, the tick their work is done and the tick it
+  ended. Absent from the saved form while empty, so a world that names no
+  investigator keeps its state hash. A new operation,
+  `World::assign_investigator`, puts one person on one case:
+  - the case is reported, and the assignment opens its investigation; or it
+    is already under investigation and whoever was on it can no longer do it;
+  - core refuses somebody dead, held, not exercising that office of that
+    authority, already on another case, or accused in this one;
+  - the case is not brought to an accusation before the work is done, nor by
+    somebody who can no longer do it. Closing it otherwise ends the work.
+  `investigation_capacity` and `legal_staff` stay as upper bounds.
+- **Host.** The regime's table may declare, for a court, the investigating
+  office, the skill read, a base level and the ticks somebody of that level
+  needs. Time is base ticks times base level over their level, rounded up.
+  Nobody able: the case waits, reported. A court with none declared goes on
+  as before, with unnamed staff.
+- **Mine, open to correction:**
+  - "Intelligence" is read from a named skill; core has no such attribute.
+  - Somebody with none of the skill cannot investigate.
+  - Of several free investigators the quickest takes the case, then the lower
+    id.
+  - Whoever takes over a case starts their own time from the beginning.
+  - A case held back waits before anybody takes it up, for every court, so it
+    occupies nobody while held.
+- **What the tests found wrong in the first version, and changed:**
+  - Core counted whoever was named to a case twice when they were at a meal:
+    as not free, and as the place their case holds. A named investigator is
+    now their own case's, and is not among the unnamed staff. In return no
+    operation may take them.
+  - Somebody was free only when their finished case was brought, after older
+    waiting cases had been passed over that turn: the oldest could wait for
+    ever. They are free from the tick their work is done.
+  - A case past its hold lost its turn for the same reason in a court with
+    one unnamed place. It now leaves word that it came up (`asked`), and cases
+    that come up after it that turn give way.
+  - A hold was served twice, once reported and once under investigation.
+  - `record_held`, `record_destroyed` and `sentence_bent` were missing from
+    the standing table of who does what (step 1). They are in it now.
+- **Changed test:** `a_controlled_court_bends_justice_for_its_controllers_own`
+  measured the hold from the start of the investigation, and noted that the
+  next case had to wait for it. The answer of the user changes that: it now
+  measures from the report, and demands that the next case is heard no later
+  than in an honest court. The bent saved state gains `asked`.
+- **Known limits:** debts are gone through before offences in a turn, so of
+  cases waiting at the same turn a debt is taken up first, as before. If the
+  table stops naming a court's investigators while one who is lost has a case,
+  that case waits. Only the investigation has its person: what a court decides
+  stays the court's act.
+- **No laboratory kind declares it yet;** step 8's world will.
+- **Tests, seen failing first:** the eight of
+  `crates/fde-core/tests/world_investigators.rs`, and one
+  of the viewer. The five of `crates/fde-runtime/tests/regime_investigators.rs`
+  were written together with the rule: three were seen failing, on the faults
+  above and on set-up mistakes; the refusal of wrong tables and the count of
+  investigators passed at the first run and were never seen failing.
+- **Process:** many edits were made by script, not the patch tool.
+- **Checked before commit** (optimized build): all of `fde-core` and
+  `fde-server`, and nine test files of `fde-runtime`, `regime_lending` (124),
+  `regime_scenarios` (19) and `stories` (13) among them: 1531 passed, 0
+  failed, 15 ignored; the recordings are unchanged. Viewer 964 passed, 2
+  skipped; type check, Clippy and formatting clean. Full verification follows.

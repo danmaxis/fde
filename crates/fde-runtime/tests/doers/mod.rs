@@ -17,8 +17,8 @@ enum Doer {
     /// Whoever the row is about does it themselves.
     Own,
     /// A court's or an organization's standing act, or what follows from a
-    /// rule: no one person does it. A court's acts get their person when
-    /// its staff investigate (A14, step 6).
+    /// rule: no one person does it. What a court's staff investigate has
+    /// its person; what it decides is the court's.
     Body,
 }
 
@@ -66,6 +66,13 @@ const DOERS: &[(&str, Doer)] = &[
     ("hostage_escaped", Doer::Named("guard", "by")),
     // Somebody acts on an organization, or in its name.
     ("relation_bent", Doer::Of("by")),
+    // Somebody of a court bends a case for another organization.
+    ("record_held", Doer::Named("by", "debtor")),
+    ("record_destroyed", Doer::Named("by", "debtor")),
+    ("sentence_bent", Doer::Named("by", "debtor")),
+    // Somebody of a court works on a case, in its name.
+    ("investigating", Doer::Of("by")),
+    ("investigated", Doer::Of("by")),
     ("leaked", Doer::Of("by")),
     ("merged_openly", Doer::Of("by")),
     ("merged_back", Doer::Of("by")),

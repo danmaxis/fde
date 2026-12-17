@@ -34,6 +34,7 @@ const ACTS: Record<OffenceView['act'], string> = { taking: 'Taking', injury: 'In
 
 const COURT_ACTS: Record<string, string> = {
   opened: 'Case opened', hearing: 'Hearing', convicted: 'Found guilty', acquitted: 'Found innocent',
+  investigating: 'The investigation was taken up', investigated: 'The investigation was finished',
   trusted_again: 'Found innocent: trusted again by those who know of it',
   detained: 'Taken into custody', released: 'Released: term served', closed: 'Case closed',
   unexecuted: 'Sentence stands: nobody will carry it out',
@@ -105,6 +106,10 @@ function courtAct(row: CourtRow): string {
       : typeof row.until === 'number' ? `Put in solitary until tick ${row.until}` : 'Put in solitary'
     return `${start} for approaching ${whom} of a rival organization`
   }
+  if (row.act === 'investigating' && typeof row.by === 'number') {
+    return `Person ${row.by} took up the investigation${typeof row.until === 'number' ? `, until tick ${row.until}` : ''}`
+  }
+  if (row.act === 'investigated' && typeof row.by === 'number') return `Person ${row.by} finished the investigation`
   if (row.act === 'worked') {
     return row.wage === null ? 'Worked inside'
       : `Worked inside: ${amount(row.wage)} earned, ${amount(row.paid ?? 0)} to the debt`

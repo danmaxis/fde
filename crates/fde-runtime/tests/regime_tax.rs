@@ -87,6 +87,7 @@ fn regime(employers: Vec<Employer>) -> RegimeConfig {
         offences: None,
         disregard: Vec::new(),
         allegiance: None,
+        investigators: vec![],
     }
 }
 

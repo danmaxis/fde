@@ -121,10 +121,14 @@ describe('RecoveryPanel', () => {
         row('riot_looted', { resource: 4, amount: 2000, by: 5 }), row('loot_found', { resource: 4, amount: 2000 }),
         row('recruiter_beaten', { by: 4, against: 9 }), row('recruiter_isolated', { against: 9, until: 60 }), row('work_unpaid'),
         row('trusted_again', { people: [4, 6] }),
+        row('investigating', { by: 5, until: 28 }), row('investigated', { by: 5 }),
+        row('investigating'), row('investigated'),
       ] } }],
     })
     for (const text of [
       'Found innocent: trusted again by those who know of it',
+      'Person 5 took up the investigation, until tick 28', 'Person 5 finished the investigation',
+      'The investigation was taken up', 'The investigation was finished',
       'Got hold of a weapon', 'Killed Person 4 in a fight', 'A search found their weapon',
       'Took the weapon of Person 9, whom they beat', 'Handed their weapon to Person 6',
       'The riot destroyed goods of the jail', 'Carried off 2.000 of the jail in the riot',

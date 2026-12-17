@@ -1904,55 +1904,69 @@ impl World {
         to: CaseStage,
         authority: OrganizationId,
     ) -> Result<(), WorldError> {
-        self.transaction(|candidate| {
-            let case = candidate
-                .justice
-                .cases
-                .get(case_id)
-                .ok_or(WorldError::InvalidCase)?;
-            if case.opened > candidate.tick {
-                return Err(WorldError::InvalidCase);
-            }
-            let from = case.stage;
-            let jurisdiction = case.jurisdiction.clone();
-            let competency = competency_for_transition(from, to)?;
-            let lifecycle_sequence = candidate.current_authority_sequence();
-            if !candidate.has_current_operational_authority(authority, competency, &jurisdiction) {
-                return Err(WorldError::InvalidCase);
-            }
-            if to == CaseStage::Investigating || to == CaseStage::Hearing {
-                candidate.require_legal_staff(authority, to, case_id)?;
-            }
-            candidate
-                .justice
-                .transition(case_id, to, authority, candidate.tick)
-                .map_err(|_| WorldError::InvalidCase)?;
-            let filing_index = candidate.justice.cases[case_id]
-                .filings
-                .len()
-                .checked_sub(1)
-                .ok_or(WorldError::InvalidCase)?;
-            let authority_use = CaseAuthorityUse {
-                key: CaseAuthorityUseKey::Filing {
-                    case_id: case_id.to_owned(),
-                    index: filing_index,
-                },
-                authority,
-                competency,
-                jurisdiction,
-                lifecycle_sequence,
-            };
-            candidate.justice.history.push(encode_world_event(
-                "world_case_authority_use",
-                &authority_use,
-            )?);
-            candidate.cases.case_authority_uses.push(authority_use);
-            candidate
-                .cases
-                .case_authority_uses
-                .sort_by(|a, b| a.key.cmp(&b.key));
-            candidate.apply_case_effects()
-        })
+        self.transaction(|candidate| candidate.advance_case(case_id, to, authority, None))
+    }
+
+    /// The transition itself, inside the caller's transaction.
+    pub(super) fn advance_case(
+        &mut self,
+        case_id: &str,
+        to: CaseStage,
+        authority: OrganizationId,
+        named: Option<PersonId>,
+    ) -> Result<(), WorldError> {
+        let case = self
+            .justice
+            .cases
+            .get(case_id)
+            .ok_or(WorldError::InvalidCase)?;
+        if case.opened > self.tick {
+            return Err(WorldError::InvalidCase);
+        }
+        let from = case.stage;
+        let jurisdiction = case.jurisdiction.clone();
+        let competency = competency_for_transition(from, to)?;
+        let lifecycle_sequence = self.current_authority_sequence();
+        if !self.has_current_operational_authority(authority, competency, &jurisdiction) {
+            return Err(WorldError::InvalidCase);
+        }
+        if to == CaseStage::Investigating || to == CaseStage::Hearing {
+            self.require_legal_staff(authority, to, case_id, named)?;
+        }
+        // Whoever worked on it brings it: lost, somebody else must.
+        if to == CaseStage::Accused
+            && self.justice.investigator_of(case_id).is_some()
+            && !self.investigator_able(case_id)
+        {
+            return Err(WorldError::InvalidCase);
+        }
+        self.justice
+            .transition(case_id, to, authority, self.tick)
+            .map_err(|_| WorldError::InvalidCase)?;
+        let filing_index = self.justice.cases[case_id]
+            .filings
+            .len()
+            .checked_sub(1)
+            .ok_or(WorldError::InvalidCase)?;
+        let authority_use = CaseAuthorityUse {
+            key: CaseAuthorityUseKey::Filing {
+                case_id: case_id.to_owned(),
+                index: filing_index,
+            },
+            authority,
+            competency,
+            jurisdiction,
+            lifecycle_sequence,
+        };
+        self.justice.history.push(encode_world_event(
+            "world_case_authority_use",
+            &authority_use,
+        )?);
+        self.cases.case_authority_uses.push(authority_use);
+        self.cases
+            .case_authority_uses
+            .sort_by(|a, b| a.key.cmp(&b.key));
+        self.apply_case_effects()
     }
 
     pub fn record_case_finding(
@@ -1962,7 +1976,7 @@ impl World {
         finding: Finding,
     ) -> Result<(), WorldError> {
         self.transaction(|candidate| {
-            candidate.require_legal_staff(authority, CaseStage::Hearing, case_id)?;
+            candidate.require_legal_staff(authority, CaseStage::Hearing, case_id, None)?;
             let case = candidate
                 .justice
                 .cases
@@ -2159,6 +2173,8 @@ impl World {
         authority: OrganizationId,
         stage: CaseStage,
         case_id: &str,
+        // Who takes the case, where somebody is named.
+        named: Option<PersonId>,
     ) -> Result<(), WorldError> {
         let organization = self
             .institutions
@@ -2171,17 +2187,24 @@ impl World {
             .find(|(name, _)| name == "legal_staff")
             .map_or(0, |(_, capacity)| *capacity);
         // Stage caps remain separate; all stages draw on the same people.
-        let raw_idle = self.idle_personnel(authority);
         let same_stage = self.legal_slots(authority, Some(stage), Some(case_id));
-        let other_held = self.legal_slots(authority, None, Some(case_id));
-        if declared == 0 || same_stage >= declared || other_held >= raw_idle {
+        let covered = match named {
+            Some(person) => self.can_spare(authority, person),
+            None => {
+                self.legal_slots(authority, None, Some(case_id)) < self.idle_personnel(authority)
+            }
+        };
+        if declared == 0 || same_stage >= declared || !covered {
             return Err(WorldError::InvalidCase);
         }
         Ok(())
     }
 
-    /// One anonymous slot per ongoing Investigating/Hearing case. Other stages
-    /// reserve nothing; excluding the advancing case prevents double counting.
+    /// One slot per ongoing Investigating/Hearing case. Other stages reserve
+    /// nothing; excluding the advancing case prevents double counting. Of one
+    /// stage, every case of it, against its declared cap; of all stages, only
+    /// those unnamed staff hold: a named investigator is their own case's.
+    /// One whose named investigator is done with it holds no place.
     pub(super) fn legal_slots(
         &self,
         authority: OrganizationId,
@@ -2192,6 +2215,11 @@ impl World {
             .cases
             .values()
             .filter(|case| except.is_none_or(|id| case.id != id))
+            .filter(|case| {
+                self.justice
+                    .investigator_of(&case.id)
+                    .is_none_or(|row| stage.is_some() && self.tick < row.until)
+            })
             .filter(|case| {
                 matches!(case.stage, CaseStage::Investigating | CaseStage::Hearing)
                     && stage.is_none_or(|wanted| case.stage == wanted)
@@ -3021,6 +3049,7 @@ impl World {
     }
 
     pub(super) fn validate_cases(&self) -> Result<(), WorldError> {
+        self.validate_investigations()?;
         if self.cases.effect_cursor != self.justice.effects.len()
             || self
                 .cases
