@@ -204,8 +204,8 @@ From section A14 of the
 - A world about a leader who runs his crew for gain is built and verified.
 - **Step 5** (suspicion that recovers, protected people, thresholds by
   organization) is built and verified.
-- **Step 6** (a court limited by its staff able to investigate) is built; its
-  full verification is pending. Step 7 comes next.
+- **Step 6** (a court limited by its staff able to investigate) is built and
+  verified. Step 7 comes next.
 
 ### Planned
 

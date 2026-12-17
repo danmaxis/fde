@@ -6138,3 +6138,5 @@ case held back lets others proceed.
   `regime_scenarios` (19) and `stories` (13) among them: 1531 passed, 0
   failed, 15 ignored; the recordings are unchanged. Viewer 964 passed, 2
   skipped; type check, Clippy and formatting clean. Full verification follows.
+- **Verified (2026-12-17):** `bash scripts/verify.sh` on `54c38a3` ended with
+  `verify exit 0`: 3245 passed, 0 failed, 27 ignored.
