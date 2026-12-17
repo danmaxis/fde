@@ -5799,3 +5799,35 @@ hold" (trust in the leader and loyalty to the organization); the scope is
   death mark, a retaliation or a silencing.
 - **Process:** wired in by script, not the patch tool; the first run of the
   script stopped halfway and the rest was applied all or nothing.
+
+### A14, step 3f: two voices (2026-12-16)
+
+- **Asked** (user): a scenario "inspired by red dead 2, inner gang factions
+  convincing a leader to take bid their actions". Only the dynamic is
+  borrowed; the people, places and events are this world's own.
+- **World** (`daily_life_two_voices`, `scenario/stories.rs`): the flexible
+  circulation economy with the Ashway Band (leader Person 5, lieutenants 6,
+  for striking, and 7, for gain, members 8 to 10) and the Fenmoor Riders who
+  hunt it (11 to 13). It declares seats, clique, credit, extract, gain and
+  ear, the first world to do so; every number is in its assumptions. Who
+  trusts whom how much as it opens comes from the seed. It needs 16 people
+  and is refused with fewer.
+- **How it ends**, seeds 1 to 32, 20 people, 160 ticks, in the runtime: in 24
+  the band still follows him, in 8 he is put out: by both lieutenants
+  together (5, 8, 9, 21, 27) or by one with members behind him (1, 3, 22).
+  In seed 9 his successor is put out too.
+- **Tuning:** the first numbers let nobody ever be put out, since protection
+  money always paid. Now it takes more from each, leaves them more and asks
+  more of a period, and the members begin less sure of him.
+- **Recorded:** `replay-two-voices.json`, seed 22, frames 0, 48 and 96, about
+  3.2 MB, `?replay=two-voices`. The kind is in the viewer's list, the
+  server's and the command line's.
+- **Standing check** on who does what moved to `tests/doers/mod.rs`, so that
+  these worlds are held to it as well.
+- **Mine, open to correction:** the names, the numbers, and that the court
+  tries beatings here but not protection money.
+- **Left open:** where the bold one is heard and nobody is left to send, the
+  band does nothing more; it neither strikes nor takes money.
+- **Tests:** runtime `stories.rs` (seen failing: no such kind), server export
+  and reset, viewer list, source and wording (seen failing).
+- **Process:** several edits were made by script, not the patch tool.

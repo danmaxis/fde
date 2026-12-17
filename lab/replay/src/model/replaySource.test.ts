@@ -25,6 +25,12 @@ describe('resolveReplaySource', () => {
     expect(other.error).toContain('?replay=servitude')
   })
 
+  it('loads the recorded band for ?replay=two-voices', () => {
+    expect(resolveReplaySource('?replay=two-voices')).toEqual({ ok: true, file: 'replay-two-voices.json' })
+    const other = resolveReplaySource('?replay=staging')
+    expect(!other.ok && other.error).toContain('?replay=two-voices')
+  })
+
   it('refuses any other replay value and names the parameter', () => {
     const other = resolveReplaySource('?replay=staging')
     expect(other.ok).toBe(false)

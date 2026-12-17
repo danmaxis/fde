@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 
+mod stories;
+
 use fde_core::{
     assets::{AssetDescription, AssetId, AssetRegistry},
     economy::{
@@ -193,6 +195,10 @@ pub enum LaboratoryKind {
     /// the court orders it, the Generator Directorate carries it out as
     /// police, and debtors may enter it on their own.
     DailyLifeLendingServitude,
+    /// The flexible circulation world with a band on the run whose leader
+    /// hears two lieutenants, one for striking and one for gain, and the
+    /// riders who hunt it.
+    DailyLifeTwoVoices,
 }
 
 impl LaboratoryKind {
@@ -216,6 +222,7 @@ impl LaboratoryKind {
             | Self::DailyLifeLendingBank
             | Self::DailyLifeLendingShark => 3,
             Self::DailyLifeLendingServitude => 4,
+            Self::DailyLifeTwoVoices => 5,
         }
     }
 
@@ -237,13 +244,16 @@ impl LaboratoryKind {
                 | Self::DailyLifeLendingBank
                 | Self::DailyLifeLendingShark
                 | Self::DailyLifeLendingServitude
+                | Self::DailyLifeTwoVoices
         )
     }
 
     /// The regime table of the kind: `Some(true)` rescues through an issuer.
     fn regime_rescues(self) -> Option<bool> {
         match self {
-            Self::DailyLifeRegionalFlexible | Self::DailyLifeCirculationFlexible => Some(false),
+            Self::DailyLifeRegionalFlexible
+            | Self::DailyLifeCirculationFlexible
+            | Self::DailyLifeTwoVoices => Some(false),
             Self::DailyLifeRegionalResolute
             | Self::DailyLifeCirculationResolute
             | Self::DailyLifeLendingBank
@@ -262,6 +272,7 @@ impl LaboratoryKind {
                 | Self::DailyLifeLendingBank
                 | Self::DailyLifeLendingShark
                 | Self::DailyLifeLendingServitude
+                | Self::DailyLifeTwoVoices
         )
     }
 
@@ -427,7 +438,7 @@ impl Scenario {
             || organizations.len() != kind.organizations()
             || (self.laboratory_space.is_some() && !kind.supports_space())
             || (kind.is_fde15_family()
-                && (self.world.people().len() < FDE15_MIN_POPULATION
+                && (self.world.people().len() < kind.least_population()
                     || ![FDE15_GENERATOR, FDE15_MARKET, FDE15_COURT]
                         .iter()
                         .all(|id| organizations.contains_key(id))))
@@ -462,7 +473,8 @@ impl Scenario {
             | LaboratoryKind::DailyLifeCirculationResolute
             | LaboratoryKind::DailyLifeLendingBank
             | LaboratoryKind::DailyLifeLendingShark
-            | LaboratoryKind::DailyLifeLendingServitude => {
+            | LaboratoryKind::DailyLifeLendingServitude
+            | LaboratoryKind::DailyLifeTwoVoices => {
                 Self::build_daily_life_laboratory(seed, options, space, kind)
             }
         }?;
@@ -1266,6 +1278,7 @@ impl Scenario {
                     person.traits.discipline = -60;
                 }
             }
+            stories::character(kind, &mut person);
             person.relations.membership = match actor {
                 FDE15_COMMANDER | FDE15_DEPUTY => Some(FDE15_GENERATOR),
                 FDE15_STEWARD => Some(FDE15_MARKET),
@@ -2259,6 +2272,8 @@ impl Scenario {
             }
             None => config,
         };
+        let mut config = config;
+        let story = stories::tell(kind, seed, &mut world, config.regime.as_mut())?;
         let mut assumptions = vec![
             if space.is_some() {
                 format!(
@@ -2363,6 +2378,7 @@ impl Scenario {
                 "The circulation variant charges 0.25 credit for each use of a facility service (shelter, comfort, recreation), paid to the cooperative account of the person's home site, the account that sells food and pays wages there; resting and socializing stay free".into(),
             );
         }
+        assumptions.extend(story);
         let scenario = Self {
             schema_version: SCHEMA_VERSION,
             seed,
@@ -2388,7 +2404,7 @@ impl Scenario {
         space: Option<LaboratorySpace>,
         kind: LaboratoryKind,
     ) -> Result<Self, RuntimeError> {
-        if options.population < FDE15_MIN_POPULATION {
+        if options.population < kind.least_population() {
             return Err(RuntimeError::InvalidScenario);
         }
         let space = match space {

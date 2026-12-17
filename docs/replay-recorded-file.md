@@ -176,3 +176,13 @@ This replaces what the sections above say on these points.
   (`recruited` / `approach_reported`).
 - Rows carry who did it: `officer` on what a jail or an executor does,
   `by` on what an organization does, `nobody_at` on an order passed over.
+
+## Addition (2026-12-16, A14 step 3f): worlds told around one dynamic
+
+- `lab/replay/public/replay-two-voices.json`, about 3.2 MB, loaded with
+  `?replay=two-voices`: the kind `daily_life_two_voices`, seed 22, 20 people,
+  no households, frames at ticks 0, 48 and 96. Its leader hears both his
+  lieutenants and is put out at tick 80 by one of them with two members
+  behind them.
+- Written by the ignored test `export_two_voices_replay` and compared byte
+  for byte by `shipped_two_voices_replay_matches_the_server_export`.

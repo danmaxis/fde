@@ -1669,6 +1669,28 @@ async fn a_court_losing_its_records_applies_over_http() {
     assert_eq!(client.events("command_rejected").len(), 3);
 }
 
+/// A world told around one dynamic of the trust rules is a kind like any
+/// other.
+#[tokio::test]
+async fn the_two_voices_world_is_a_kind_a_host_can_reset_to() {
+    let mut client = Client::spatial_fde15(8).await;
+    client
+        .post(
+            "reset",
+            "two-voices",
+            json!({"seed": 22, "population": 20, "kind": "daily_life_two_voices"}),
+        )
+        .await;
+    assert_eq!(
+        client.snapshot["scenario"]["id"],
+        "laboratory-daily-life-two-voices"
+    );
+    let rule = &client.snapshot["scenario"]["configuration"]["regime"]["config"]["allegiance"];
+    for declared in ["seats", "clique", "credit", "extract", "gain", "ear"] {
+        assert!(rule[declared].is_object(), "{declared}");
+    }
+}
+
 /// The world where servitude for a debt is lawful is one more laboratory
 /// kind a host can reset to.
 #[tokio::test]

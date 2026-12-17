@@ -78,6 +78,19 @@ const SERVITUDE: Recording = Recording {
     file: "replay-servitude.json",
 };
 
+/// The band on the run whose leader hears two lieutenants, until a faction
+/// puts him out.
+const TWO_VOICES: Recording = Recording {
+    kind: LaboratoryKind::DailyLifeTwoVoices,
+    seed: 22,
+    population: 20,
+    household_size: 0,
+    scenario: "laboratory-daily-life-two-voices",
+    frames: &[0, 48, 96],
+    stride: 4,
+    file: "replay-two-voices.json",
+};
+
 fn app_of(recording: Recording) -> axum::Router {
     // The daily-life laboratory is the connected FDE-15 fixture: the same map
     // and logical space the server binary builds for `--laboratory-kind
@@ -724,5 +737,79 @@ async fn shipped_servitude_replay_matches_the_server_export() {
         "lab/replay/public/{} drifted from the server export; regenerate it with the \
          ignored `export_servitude_replay` test",
         SERVITUDE.file
+    );
+}
+
+/// Not a check: how a world told around one dynamic goes through the server
+/// for each seed of `FDE_TUNE_SEEDS`, and the file of the last one, written
+/// where `FDE_REPLAY_OUTPUT` says.
+async fn tell(recording: Recording) {
+    let seeds = std::env::var("FDE_TUNE_SEEDS").unwrap_or_else(|_| recording.seed.to_string());
+    for seed in seeds.split(',').map(|seed| seed.parse::<u64>().unwrap()) {
+        let document = replay_document(Recording { seed, ..recording }).await;
+        println!("SEED {seed}: {:?}", acts_of(&document));
+        for row in rows_of(&document, "leader_deposed") {
+            println!("  {row}");
+        }
+        if let Some(output) = std::env::var_os("FDE_REPLAY_OUTPUT") {
+            let encoded = serde_json::to_vec(&document).expect("the replay document encodes");
+            println!("{} bytes", encoded.len());
+            std::fs::write(output, encoded).expect("write the replay export");
+        }
+    }
+}
+
+/// Every row of one act of the trust rules in a recorded document.
+fn rows_of(document: &Value, act: &str) -> Vec<Value> {
+    document["frames"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|frame| frame["events"].as_array().into_iter().flatten())
+        .flat_map(|event| event["inputs"]["acts"].as_array().into_iter().flatten())
+        .filter(|row| row["act"] == act)
+        .cloned()
+        .collect()
+}
+
+/// The shipped file of `recording` is what the server exports.
+async fn shipped(recording: Recording) -> Value {
+    let document = replay_document(recording).await;
+    let encoded = serde_json::to_vec(&document).expect("the replay document encodes");
+    assert!(encoded.len() < MAX_SERVITUDE_BYTES, "{}", encoded.len());
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../lab/replay/public")
+        .join(recording.file);
+    let shipped = std::fs::read(&path)
+        .unwrap_or_else(|error| panic!("read {}: {error}; export it first", path.display()));
+    assert!(
+        shipped == encoded,
+        "{} drifted from the server export; regenerate it with its ignored `export_` test",
+        recording.file
+    );
+    document
+}
+
+#[tokio::test]
+#[ignore = "writes the recorded run where FDE_REPLAY_OUTPUT says"]
+async fn export_two_voices_replay() {
+    tell(TWO_VOICES).await;
+}
+
+/// The recorded band: its leader hears both lieutenants and is put out in
+/// the end.
+#[tokio::test]
+async fn shipped_two_voices_replay_matches_the_server_export() {
+    let document = shipped(TWO_VOICES).await;
+    let heard: BTreeSet<u64> = ["planted", "protection_taken"]
+        .iter()
+        .flat_map(|act| rows_of(&document, act))
+        .filter_map(|row| row["swayed_by"].as_u64())
+        .collect();
+    assert_eq!(heard, BTreeSet::from([6, 7]));
+    assert!(
+        rows_of(&document, "leader_deposed")
+            .iter()
+            .any(|row| row["person"] == 5 && row["backed_by"].is_array())
     );
 }

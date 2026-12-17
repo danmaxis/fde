@@ -322,6 +322,7 @@ fn parse_args() -> Result<Option<Args>, BackendError> {
                     "daily_life_lending_bank" => LaboratoryKind::DailyLifeLendingBank,
                     "daily_life_lending_shark" => LaboratoryKind::DailyLifeLendingShark,
                     "daily_life_lending_servitude" => LaboratoryKind::DailyLifeLendingServitude,
+                    "daily_life_two_voices" => LaboratoryKind::DailyLifeTwoVoices,
                     _ => {
                         return Err(failure(
                             "INVALID_ARGUMENT",
@@ -329,8 +330,8 @@ fn parse_args() -> Result<Option<Args>, BackendError> {
                              daily_life_planner, daily_life_regional, \
                              daily_life_regional_flexible, daily_life_regional_resolute, \
                              daily_life_circulation_flexible, daily_life_circulation_resolute, \
-                             daily_life_lending_bank, daily_life_lending_shark or \
-                             daily_life_lending_servitude",
+                             daily_life_lending_bank, daily_life_lending_shark, \
+                             daily_life_lending_servitude or daily_life_two_voices",
                         ));
                     }
                 }
