@@ -201,8 +201,8 @@ need at least 5. The default is 30.
 From section A14 of the
 [plan](docs/plans/2026-12-02-arrears-and-debt-recovery.md):
 
-- A world about a leader who runs his crew for gain is built; its full
-  verification is pending. Step 5 comes next.
+- A world about a leader who runs his crew for gain is built and verified.
+  Step 5 comes next.
 
 ### Planned
 

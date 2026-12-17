@@ -6005,3 +6005,16 @@ passes". The rule was built in 3e; this is its world.
   `host_controls` 28 and `lab_replay_export` 5; viewer 963 passed, 2 skipped;
   type check, build, Clippy and formatting clean. Full verification follows.
 - **Process:** many edits were made by script, not the patch tool.
+
+### A14: the world run for gain, verified (2026-12-17)
+
+- **Full verification** of `d9cb6c1` (which contains `705b498`): exit 0, 3219
+  tests passed, 0 failed, 27 ignored.
+- **README commands run by hand:** release build; `run` of 48 ticks with
+  `--save`, then `resume` of 24; both Python test files (13 passed); viewer
+  build; `fde-server` with the viewer and `serve_replay.py`, each started,
+  asked for its page and stopped. All six recordings were served. The pages
+  were requested, not looked at in a browser.
+- **Found on the way:** `lab/replay/dist` was built before the new recording
+  existed, so `/?replay=for-gain` had no file until the viewer was rebuilt.
+  `dist` is not committed; rebuild it after a recording changes.
