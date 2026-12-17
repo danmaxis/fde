@@ -3,6 +3,14 @@
 Source: all 17 v0.2 documents and the user's clarifications in this session.
 Model: `openai/gpt-6-luna`. Coordinator: GPT-6.1 Sol.
 
+> **Status note, 2026-12-17.** This file holds the gate table and the evidence of
+> October 2026. Text below the table describes its own time. Later work is in
+> [the Stage 2 ledger](docs/progress/stage2-ledger.md), and the current plan is
+> [the debt and loyalty plan](docs/plans/2026-12-02-arrears-and-debt-recovery.md).
+> Since this was written: the repository has commits, the profiler
+> (`crates/fde-profiler`) and the browser viewer (`lab/replay`) exist, and pipeline
+> version 2 was used for Stage 2, so simul-tick needs another number.
+
 ## Acceptance contract
 
 Full documented domain: individual needs/activities/beliefs/reputation, economy/production/contracts/logistics, governance/offices/succession, organizational transformations, and justice/custody. Implement behavior and persistence, not interface stubs. Domain rules are configurable, capability-aware and explainable. Complex future research listed outside the source specification is not silently promised.
@@ -17,8 +25,8 @@ Core and environment addon remain separate. External authority and world-specifi
 | 12 | ACCEPTED | Coordinator verification: 33 workspace tests, fmt, clippy, core-only tests and boundary audit passed |
 | 13 | ACCEPTED | Coordinator: 48 workspace tests, fmt/clippy/core-only/boundary audit passed; 12 semantic addon tests |
 | 08 | ACCEPTED | Coordinator: final workspace/core-only debug checks, strict Clippy/formatting and dependency audit; 877 release core tests; bounded departure/social reviews and requirement/evidence reconciliation. See `docs/progress/g08-ledger.md`. |
-| 07 | RUNNING | Ordered tick pipeline; causal trace; idempotent commands/observations; snapshots/replay; CLI/config controls; optional profiler. See `docs/progress/g07-ledger.md`. |
-| 17 | BLOCKED | Fake adapter recovery; portability; adversarial tests; independent review; coordinator test run |
+| 07 | EVIDENCE COMPLETE, ACCEPTANCE NOT RECORDED | Ordered tick pipeline; causal trace; idempotent commands/observations; snapshots/replay; CLI/config controls; optional profiler. See `docs/progress/g07-ledger.md`. On 2026-10-31 that ledger called the acceptance evidence complete; no entry records the acceptance itself. |
+| 17 | ACCEPTED (2026-11-03) | Fake adapter recovery; portability; adversarial tests; independent review; coordinator test run. Accepted by the user; the known gap PT-10 was closed the same day. See `docs/progress/g17-ledger.md`. |
 | simul-tick | PLANNED (after 17) | Versioned pipeline-v2, simultaneous moves with deterministic arbitration; v1 replay unchanged; thread-count and evaluation-order invariance. See `docs/decisions/0003-simul-tick.md`. |
 | unsealed-mode | PLANNED (after roadmap end, FDE-17 §4 M8) | Non-canonical exploratory runner outside core; provenance-labeled, refused by canonical loaders/replay/adapters. See `docs/decisions/0004-unsealed-mode.md`. |
 
@@ -26,7 +34,7 @@ Core and environment addon remain separate. External authority and world-specifi
 
 The simulation/viewer adaptation includes an optional profiler, disabled by
 default and switchable on/off through runtime configuration and the simulation
-UI. This is planned G07 work, not implemented functionality.
+UI. This was the scope when planned; the profiler has since been built.
 
 - Measure whole-tick and per-phase/subsystem elapsed time, call counts and
   processed work (NPC decisions, commands, events, production, logistics,
@@ -174,7 +182,7 @@ flowchart TD
 
 ## UI boundary
 
-Configuration metadata, validated ranges, presets and control commands are part of this implementation. Actual browser sliders/buttons, map rendering and browser reconnection require the separate Lab frontend and must not be reported as tested before that surface exists.
+Configuration metadata, validated ranges, presets and control commands are part of this implementation. Actual browser sliders/buttons, map rendering and browser reconnection require the separate Lab frontend and must not be reported as tested before that surface exists. (2026-12-17: that frontend now exists in `lab/replay`.)
 
 ## Recovery — 2026-10-23
 

@@ -1,6 +1,8 @@
 # G07 live laboratory protocol — implementation contract v1
 
-Status: implementation target, not verified functionality. The existing scripted
+Status (2026-12-17): written as an implementation target; the server in
+`crates/fde-server` now implements this API. Dated notes below add to or correct
+earlier text. This document is not evidence of gate acceptance. The existing scripted
 replay remains a distinct read-only mode. All URLs below are under `/api/v1`.
 
 ## Snapshot
@@ -533,6 +535,15 @@ remote supply. Autonomous procurement, travel purses and new construction belong
 to the separately gated post-G17 expansion. Profile implementation and acceptance
 status are tracked in `docs/progress/daily-life-ledger.md`; documentation alone
 does not establish a passing scenario.
+
+> Addition (2026-12-17): `kind` accepts every `LaboratoryKind`, not only the four
+> named above. The others are `daily_life_planner`, `daily_life_regional`,
+> `daily_life_regional_flexible`, `daily_life_regional_resolute`,
+> `daily_life_circulation_flexible`, `daily_life_circulation_resolute`,
+> `daily_life_lending_bank`, `daily_life_lending_shark`,
+> `daily_life_lending_servitude`, `daily_life_two_voices` and
+> `daily_life_one_at_the_table`. The last two need at least 16 people. Each has
+> its own `scenario.id`: `laboratory-` and the kind, with hyphens.
 
 ### Host commands: `POST /simulation/command`
 

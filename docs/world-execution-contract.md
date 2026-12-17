@@ -1,8 +1,16 @@
 # World execution integration contract
 
-Status: implementation target for gates 08/07, not evidence that the composed runtime exists.
+Status: written as the implementation target for gates 08/07. The composed World
+and the runtime now exist (see the notes below); this document is not evidence
+of gate acceptance.
 
 > Note (2026-12-14): a composed `World` (`crates/fde-core/src/world.rs`) and a runtime crate (`crates/fde-runtime`) are in the tree at this revision. This note records only that the code exists; gate acceptance is tracked in the ledgers, not here. The operations added in December 2026 are described under "World operations added in December 2026" below.
+
+> Note (2026-12-17): the phase order below is the original target. The runtime
+> adds phases and selects a pipeline version by configuration: 1 is the base; 2
+> is used when travel, planner, prices, regime or retention is declared; 3 when
+> the regime declares `allegiance`. `Runtime::step` in
+> `crates/fde-runtime/src/lib.rs` is the authority on the actual order.
 
 ## Ownership
 
@@ -134,3 +142,30 @@ Left to the host: who may join what, what moves loyalty or an observer's view, a
 | Does | Creates an organization with the next id after the highest existing one (1 where there is none), governed as `Council { quorum: 1, majority: 1 }`, adds each founder as a member from this tick and sets each founder's main membership to it. |
 | Records | `FoundReceipt { sequence, input, organization }` appended to the founding journal; `foundings()` returns them in order. Validation requires sequential receipts with unique input ids, non-decreasing `observed_at`, and a known organization for each. |
 | Left to the host | Who may found an organization and why; core assumes this is already resolved. |
+
+### Additions from 2026-12-14 to 2026-12-17
+
+These add to the tables above and replace them where they differ. The source is
+`crates/fde-core/src/world/{founding,appointment,deposition,allegiance}.rs`.
+
+- **Founding:** `FoundInput` also takes `rivals` (existing organizations, each
+  with a hostility of 1 to 100) and `offices` (seats held by founders).
+- **`open_office`** adds a seat to an organization that was founded. It is a
+  receipted input. A seat may be marked `held_in_custody`: its holder keeps it
+  while in custody. Only seats made by a founding or by `open_office` can carry
+  that mark.
+- **`open_account`** opens one empty account at a place for a founded
+  organization that still stands. It takes no input id, so it is not
+  deduplicated; a second account at the same place is refused.
+- **`record_appointment`** and **`record_deposition`** are receipted inputs that
+  fill a vacant office and remove a holder, with or without a successor.
+- **Office chain:** `Office.answers_to` may name another office of the same
+  organization. Circles are refused.
+- **Loyalty belongs to a membership:** when a departure ends a membership, the
+  row keeps what the person felt as `felt`. A joining may state the loyalty it
+  starts from; absent means full.
+- **`controller_of`** now counts whoever exercises an office: holders who are not
+  suspended, and those covering for one who is. Where several organizations
+  qualify, the one with the greater total loyalty controls; a tie means none.
+- **`shift_hostility`** and **`forget_seen_loyalty`** are plain state operations
+  with no receipt.
