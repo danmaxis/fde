@@ -132,8 +132,9 @@ another kind.
 | `daily_life_two_voices` | The "two voices" story world |
 | `daily_life_one_at_the_table` | The "one at the table" story world |
 | `daily_life_for_gain` | The "for gain" story world |
+| `daily_life_factions` | Every way an organization is lost and won back: a rival with somebody inside an employer, the court and a small firm |
 
-The two before the last need at least 16 people and the last 17; `fde15` and the other `daily_life` kinds
+The first two story worlds need at least 16 people, `daily_life_for_gain` 17 and `daily_life_factions` 24; `fde15` and the other `daily_life` kinds
 need at least 5. The default is 30.
 
 ## Layout
@@ -208,15 +209,16 @@ From section A14 of the
   verified.
 - **Step 7, first part** (a meeting and a delivery count as word from one's
   organization) is built; its full verification is pending.
+- **Step 8, first version** (a world that shows how organizations are lost and
+  won back) is built; its full verification is pending.
 
 ### Planned
 
 The remaining A14 steps, in order:
 
-1. **Step 8, first version:** a world that shows the whole chain.
-2. **Rest of step 7:** favoured contracts and hires, police that relieve or
+1. **Rest of step 7:** favoured contracts and hires, police that relieve or
    hide, an inner group with a bridge to another organization.
-3. **Step 8, completed:** its recording and the complete seed search.
+2. **Step 8, completed:** its recording and the complete seed search.
 
 Further out:
 

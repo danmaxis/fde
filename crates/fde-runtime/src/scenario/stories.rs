@@ -2,6 +2,7 @@
 //! what they are like and what they make of each other, over the same
 //! economy as the circulation world.
 use super::*;
+use fde_core::institutions::LifecycleMode;
 use fde_core::world::{FoundInput, FoundOffice};
 
 /// The band, its leader and the two he listens to.
@@ -34,6 +35,149 @@ const LOT_LEADER: PersonId = PersonId(10);
 const LOT_LAST: u64 = 14;
 const FOR_GAIN_MIN_POPULATION: usize = 17;
 
+/// The employer that pays late: who keeps its books beside its steward,
+/// those who work for it at the court's site, far from both, and two at the
+/// market, of whom the first is the ring's.
+const CHAIN_QUARTERMASTER: PersonId = PersonId(5);
+const CHAIN_OUTPOST: std::ops::RangeInclusive<u64> = 6..=8;
+/// The ring that has somebody in each, and a firm of three. Persons 11 to
+/// 14 are the court's: two who investigate, one of them quicker, and two
+/// clerks, of whom the first is the ring's.
+const CHAIN_RING_LEADER: PersonId = PersonId(15);
+const CHAIN_RING_LAST: u64 = 18;
+const CHAIN_FIRM: OrganizationId = OrganizationId(4);
+const CHAIN_FIRM_LEADER: PersonId = PersonId(19);
+const CHAIN_FIRM_LAST: u64 = 21;
+const CHAIN_INSIDERS: [PersonId; 3] = [PersonId(9), PersonId(13), PersonId(20)];
+const FACTIONS_MIN_POPULATION: usize = 24;
+const STEWARD_OFFICE: OfficeId = OfficeId(4);
+const QUARTERMASTER_OFFICE: OfficeId = OfficeId(5);
+const OVERSEER_OFFICE: OfficeId = OfficeId(6);
+const INVESTIGATOR_OFFICE: OfficeId = OfficeId(7);
+const REGISTRAR_OFFICE: OfficeId = OfficeId(8);
+const INQUIRY: &str = "inquiry";
+
+/// Who of the cast belongs to an organization of the base economy.
+pub(super) fn employed(kind: LaboratoryKind, person: PersonId) -> Option<OrganizationId> {
+    if kind != LaboratoryKind::DailyLifeFactions {
+        return None;
+    }
+    match person.0 {
+        5..=10 => Some(FDE15_MARKET),
+        11..=14 => Some(FDE15_COURT),
+        19..=21 => Some(CHAIN_FIRM),
+        _ => None,
+    }
+}
+
+/// Who of the cast lives at the court's site rather than the market's.
+pub(super) fn away(kind: LaboratoryKind, person: PersonId) -> bool {
+    kind == LaboratoryKind::DailyLifeFactions
+        && (CHAIN_OUTPOST.contains(&person.0) || employed(kind, person) == Some(FDE15_COURT))
+}
+
+pub(super) fn skills(kind: LaboratoryKind, person: PersonId) -> BTreeMap<String, u16> {
+    let level = match (kind, person.0) {
+        (LaboratoryKind::DailyLifeFactions, 11) => 40,
+        (LaboratoryKind::DailyLifeFactions, 12) => 20,
+        (LaboratoryKind::DailyLifeFactions, 13 | 14) => 10,
+        _ => return BTreeMap::new(),
+    };
+    BTreeMap::from([(INQUIRY.to_string(), level)])
+}
+
+/// The organizations the kind opens with besides the base economy's.
+pub(super) fn besides(kind: LaboratoryKind) -> Result<Vec<Organization>, RuntimeError> {
+    if kind != LaboratoryKind::DailyLifeFactions {
+        return Ok(vec![]);
+    }
+    let mut firm = Organization::new(
+        CHAIN_FIRM,
+        "Pollard Carriers",
+        GovernancePolicy::Council {
+            quorum: 2,
+            majority: 2,
+        },
+    )
+    .map_err(|_| RuntimeError::InvalidScenario)?;
+    // What it takes to run it: without, it cannot be merged.
+    firm.capacities = vec![("operating".into(), 1)];
+    staff(kind, &mut firm)?;
+    Ok(vec![firm])
+}
+
+/// The members and offices the kind gives an organization of the base
+/// economy besides those it always has.
+pub(super) fn staff(
+    kind: LaboratoryKind,
+    organization: &mut Organization,
+) -> Result<(), RuntimeError> {
+    if kind != LaboratoryKind::DailyLifeFactions {
+        return Ok(());
+    }
+    let refused = |_| RuntimeError::InvalidScenario;
+    let of = organization.id;
+    if of != FDE15_COURT {
+        // The employer's members may found one of their own, and the firm
+        // may be merged.
+        organization.set_lifecycle_mode(LifecycleMode::Dynamic);
+    }
+    for person in (5..=CHAIN_FIRM_LAST).map(PersonId) {
+        if employed(kind, person) == Some(of) {
+            organization
+                .add_member(person, Tick::ZERO)
+                .map_err(refused)?;
+        }
+    }
+    let offices: &[(OfficeId, &str, u32, &[PersonId])] = if of == FDE15_MARKET {
+        &[
+            (STEWARD_OFFICE, "Steward", 1, &[FDE15_STEWARD]),
+            (
+                QUARTERMASTER_OFFICE,
+                "Quartermaster",
+                1,
+                &[CHAIN_QUARTERMASTER],
+            ),
+            (OVERSEER_OFFICE, "Overseer", 1, &[]),
+        ]
+    } else if of == CHAIN_FIRM {
+        &[
+            (OfficeId(9), "Manager", 1, &[CHAIN_FIRM_LEADER]),
+            (OfficeId(10), "Dispatcher", 1, &[PersonId(CHAIN_FIRM_LAST)]),
+            (OfficeId(11), "Bookkeeper", 1, &[]),
+        ]
+    } else {
+        &[
+            (
+                INVESTIGATOR_OFFICE,
+                "Investigator",
+                2,
+                &[PersonId(11), PersonId(12)],
+            ),
+            (REGISTRAR_OFFICE, "Registrar", 1, &[]),
+        ]
+    };
+    for (id, name, seats, holders) in offices {
+        organization
+            .define_office(Office::new(*id, *name, *seats, vec![]))
+            .map_err(refused)?;
+        for person in *holders {
+            let eligible = Eligibility {
+                person: *person,
+                alive: true,
+                in_custody: false,
+                skills: vec![],
+                support: 50,
+                member_of: vec![of],
+            };
+            organization
+                .assign(*id, &eligible, Tick::ZERO, false)
+                .map_err(refused)?;
+        }
+    }
+    Ok(())
+}
+
 impl LaboratoryKind {
     /// Fewer people than its cast is refused.
     pub(super) fn least_population(self) -> usize {
@@ -41,6 +185,7 @@ impl LaboratoryKind {
             Self::DailyLifeTwoVoices => TWO_VOICES_MIN_POPULATION,
             Self::DailyLifeOneAtTheTable => ONE_AT_THE_TABLE_MIN_POPULATION,
             Self::DailyLifeForGain => FOR_GAIN_MIN_POPULATION,
+            Self::DailyLifeFactions => FACTIONS_MIN_POPULATION,
             _ => FDE15_MIN_POPULATION,
         }
     }
@@ -56,6 +201,20 @@ pub(super) fn character(kind: LaboratoryKind, person: &mut Individual) {
         // He is for gain and careful; the lot waits for whoever comes.
         (LaboratoryKind::DailyLifeForGain, CREW_LEADER) => (60, 80),
         (LaboratoryKind::DailyLifeForGain, LOT_LEADER) => (60, 0),
+        (LaboratoryKind::DailyLifeFactions, id) => match id {
+            // He takes what he can and sends nobody new.
+            CHAIN_RING_LEADER => (60, 80),
+            // Bold enough to take an organization, and not for gain.
+            _ if CHAIN_INSIDERS.contains(&id) => (-40, -20),
+            // Whoever may be won over.
+            PersonId(10 | 14 | 21) => (0, 40),
+            // Those who may bring the ones who left back.
+            FDE15_STEWARD | CHAIN_QUARTERMASTER => {
+                person.traits.altruism = 60;
+                return;
+            }
+            _ => return,
+        },
         (LaboratoryKind::DailyLifeTwoVoices, id) => match id {
             // He would strike rather than not, but mostly he listens.
             BAND_LEADER => (0, 0),
@@ -91,6 +250,7 @@ fn founded(
     people: std::ops::RangeInclusive<u64>,
     rivals: Vec<(OrganizationId, u8)>,
     seats: &[(&str, PersonId)],
+    dynamic: bool,
 ) -> Result<OrganizationId, RuntimeError> {
     let receipt = world.found_organization(FoundInput {
         input_id: format!("scenario:founded:{name}"),
@@ -108,6 +268,7 @@ fn founded(
                 held_in_custody: true,
             })
             .collect(),
+        dynamic,
     })?;
     Ok(receipt.organization)
 }
@@ -128,6 +289,9 @@ pub(super) fn tell(
             one_at_the_table(seed, world, regime).map(Some)
         }
         (LaboratoryKind::DailyLifeForGain, Some(regime)) => for_gain(seed, world, regime).map(Some),
+        (LaboratoryKind::DailyLifeFactions, Some(regime)) => {
+            factions(seed, world, regime).map(Some)
+        }
         _ => Ok(None),
     }
 }
@@ -163,6 +327,7 @@ fn two_voices(
             ("lieutenant 1", BAND_BOLD),
             ("lieutenant 2", BAND_GREEDY),
         ],
+        false,
     )?;
     let riders = founded(
         world,
@@ -170,6 +335,7 @@ fn two_voices(
         RIDERS_LEADER.0..=RIDERS_LAST,
         vec![(band, 60)],
         &[("leader", RIDERS_LEADER)],
+        false,
     )?;
     world.shift_hostility(band, riders, 60)?;
     for lieutenant in [BAND_BOLD, BAND_GREEDY] {
@@ -296,6 +462,7 @@ fn one_at_the_table(
             ("lieutenant 2", FAMILY_TABLE[1]),
             ("lieutenant 3", FAMILY_TABLE[2]),
         ],
+        false,
     )?;
     let ring = founded(
         world,
@@ -303,6 +470,7 @@ fn one_at_the_table(
         RING_LEADER.0..=RING_LAST,
         vec![(family, 60)],
         &[("leader", RING_LEADER)],
+        false,
     )?;
     world.shift_hostility(family, ring, 60)?;
     for person in (FAMILY_TABLE[0].0..=FAMILY_LAST).map(PersonId) {
@@ -409,6 +577,7 @@ fn for_gain(
             ("lieutenant 1", CREW_TABLE[0]),
             ("lieutenant 2", CREW_TABLE[1]),
         ],
+        false,
     )?;
     let lot = founded(
         world,
@@ -416,6 +585,7 @@ fn for_gain(
         LOT_LEADER.0..=LOT_LAST,
         vec![(crew, 60)],
         &[("leader", LOT_LEADER)],
+        false,
     )?;
     world.shift_hostility(crew, lot, 60)?;
     for person in (CREW_LEADER.0 + 1..=CREW_LAST).map(PersonId) {
@@ -491,4 +661,217 @@ fn for_gain(
         "For gain: Persons {} to {CREW_LAST} are the Copperlane Crew, led by Person {} who is for gain, and Persons {} to {LOT_LAST} the Millrace Lot, as many, 60 hostile each to the other; the crew sends nobody into the lot and strikes nobody, but takes protection money, at most 2 credits a period from each who belongs nowhere, leaving them 9, half of it shared; each of those who paid tells the court one time in five, until one has, and whoever asked is held for 8 ticks while another asks in their place; the crew trusts its leader 4 more for a period that brought 3 credits, 2 more for one in which it is stronger than the lot, which is as many people and more money, 8 less for one that brought nothing and 15 less for one of its own found guilty; his two lieutenants put him out together where both trust him less than 35; what the crew makes of him as it opens, 45 to 65, comes from the seed",
         CREW_LEADER.0, CREW_LEADER.0, LOT_LEADER.0
     ))
+}
+
+/// Every way an organization is lost and won back: those who leave an
+/// employer that pays late, and three organizations with somebody inside
+/// who is the ring's.
+fn factions(
+    seed: u64,
+    world: &mut World,
+    regime: &mut RegimeConfig,
+) -> Result<String, RuntimeError> {
+    let quantity = |n: i64| Quantity::from_scaled(n).ok_or(RuntimeError::InvalidScenario);
+    // At the market it pays for work only from what it holds above this;
+    // below its opening money, so that it falls behind only later.
+    for row in regime.employers.iter_mut().filter(|row| row.id == "market") {
+        row.payroll_per_period = quantity(660_000)?;
+    }
+    // What the employer owes for work is due in 4 ticks, not 24.
+    for bound in regime
+        .employers
+        .iter_mut()
+        .filter_map(|row| row.work_bound.as_mut())
+    {
+        if let OverLimit::Defer {
+            due_after_ticks, ..
+        } = &mut bound.over_limit
+        {
+            *due_after_ticks = 4;
+        }
+    }
+    let ring = founded(
+        world,
+        "Nettle Street Ring",
+        CHAIN_RING_LEADER.0..=CHAIN_RING_LAST,
+        vec![(FDE15_MARKET, 60), (FDE15_COURT, 60)],
+        &[("leader", CHAIN_RING_LEADER)],
+        true,
+    )?;
+    world.open_account(ring, StockLocation(FDE15_MARKET_SITE.0))?;
+    for person in (CHAIN_RING_LEADER.0 + 1..=CHAIN_RING_LAST).map(PersonId) {
+        world.shift_regard(person, CHAIN_RING_LEADER, 60, 0)?;
+    }
+    // One in each is the ring's and nothing of it shows.
+    for insider in CHAIN_INSIDERS {
+        world.shift_loyalty(insider, None, -80)?;
+        world.affiliate(fde_core::world::AffiliateInput {
+            subject: insider,
+            organization: ring,
+            secret: true,
+            loyalty: 80,
+        })?;
+    }
+    // Beside each works somebody who does not feel much for their own.
+    for person in [PersonId(10), PersonId(14), PersonId(21)] {
+        let felt = drawn(seed, person, ring_drawn(person), 30, 40);
+        world.shift_loyalty(person, None, felt - 100)?;
+    }
+    for person in CHAIN_OUTPOST.map(PersonId) {
+        let felt = drawn(seed, person, FDE15_STEWARD, 50, 40);
+        world.shift_loyalty(person, None, felt - 100)?;
+    }
+    let hurt = crate::Hurt {
+        severity: 20,
+        heal_ticks: 4,
+    };
+    let away = crate::Away {
+        after_ticks: 12,
+        by: 5,
+        same_place: true,
+        paid: false,
+        visit: true,
+        delivery: true,
+    };
+    let anybody = gate(LeaderTrait::RiskAversion, None, Some(100));
+    let takeover = crate::Takeover {
+        recruit: Some(crate::Enlist {
+            who: gate(LeaderTrait::RiskAversion, None, Some(20)),
+            below: 40,
+            accepts: gate(LeaderTrait::Opportunism, Some(0), None),
+            loyalty: 80,
+        }),
+        capture: Some(crate::Capture { who: anybody }),
+        coup: Some(crate::Coup {
+            who: gate(LeaderTrait::RiskAversion, None, Some(0)),
+            at_least: 2,
+            support: 25,
+            tried: Some(12),
+            tries_deposed: Some(8),
+            amnesty: false,
+        }),
+        merger: None,
+    };
+    regime.offences = Some(beatings_tried());
+    regime.investigators = vec![crate::Investigators {
+        court: FDE15_COURT,
+        office: INVESTIGATOR_OFFICE,
+        skill: INQUIRY.into(),
+        base_level: 20,
+        base_ticks: 4,
+    }];
+    regime.allegiance = Some(crate::Allegiance {
+        suspicion: 10,
+        scrutiny_at: 40,
+        find_chance: 10,
+        report_ticks: 8,
+        expels: true,
+        recovers: Some(crate::Recovers {
+            every: 8,
+            by: 10,
+            cleared: true,
+        }),
+        kinds: Some(crate::Kinds {
+            crime: vec![],
+            of_crime: crate::Allowed::default(),
+            of_others: crate::Allowed {
+                answers: vec![crate::Answer {
+                    who: anybody,
+                    does: crate::Operative::Drop,
+                }],
+                punish: Some(crate::Punish {
+                    beating: Some(crate::Beating { chance: 50, hurt }),
+                    ..crate::Punish::default()
+                }),
+                punishes: None,
+                numbers: None,
+            },
+        }),
+        moves: Some(crate::Moves {
+            unpaid: 5,
+            punished: 5,
+            purged: 10,
+            promoted: 10,
+            passed_over: 5,
+            away: Some(away),
+        }),
+        breakaway: Some(crate::Breakaway {
+            at_least: 2,
+            low: Some(20),
+            rival: 40,
+            founds: true,
+            remerge: Some(crate::Remerge {
+                who: gate(LeaderTrait::Altruism, Some(20), None),
+                after_ticks: 24,
+                purged_bars: true,
+            }),
+            away: None,
+            grievance: false,
+            suspected: None,
+            purged: Some(24),
+            figure: None,
+            defects: None,
+        }),
+        takeover: Some(takeover),
+        own: vec![(
+            CHAIN_FIRM,
+            crate::Thresholds {
+                takeover: Some(crate::Takeover {
+                    merger: Some(crate::Merger {
+                        after_ticks: 24,
+                        rest_loyalty: 40,
+                    }),
+                    ..takeover
+                }),
+                ..crate::Thresholds::default()
+            },
+        )],
+        controlled: Some(crate::Controlled {
+            leak: Some(crate::Leak {
+                resource: ResourceId(1),
+                share_ppm: 2_000,
+            }),
+            justice: Some(crate::BentJustice {
+                minor: vec!["extortion".into()],
+                relief_ppm: 500_000,
+                holds: Some(8),
+                destroys: vec![],
+            }),
+            relations: Some(crate::Follows { step: 5 }),
+        }),
+        gain: Some(crate::Gain {
+            who: gate(LeaderTrait::Opportunism, Some(50), None),
+            resource: ResourceId(1),
+            take: quantity(1_000)?,
+            leave: quantity(9_000)?,
+            share: 50,
+            enough: quantity(1_000)?,
+            earned: 4,
+            nothing: 0,
+            dominant: 0,
+            told: 20,
+            convicted: 0,
+        }),
+        protected: vec![crate::Protected {
+            person: FDE15_JUDGE,
+            barred: vec![crate::Bar::Kill],
+        }],
+        ..crate::Allegiance::default()
+    });
+    Ok(format!(
+        "Factions: Persons {} to {CHAIN_RING_LAST} are the Nettle Street Ring, led by Person {}, and 60 hostile to the market and to the court; one in each of three organizations is secretly the ring's and feels little for their own: Person {} at the market, Person {} at the court and Person {} at the Pollard Carriers, a firm of three (Persons {} to {CHAIN_FIRM_LAST}); each of the three has an office with nobody in it as the world opens; beside each insider works somebody who may be won over, and a holder put out by force is put out by two or more; what the ring controls leaks to it 0.2 percent of its credits a period, comes to feel about others as the ring does and, where it is the court, holds back the record of protection money for 8 ticks and halves the term; the firm is merged into the ring in the open after 24 ticks under it; Persons {} to {} work for the market at the court's site, away from everybody who holds an office of it, and whoever has had no word from it for 12 ticks, by a meeting or a delivery, feels 5 less for it each period; two or more who feel 20 or less leave and found their own, and come back after 24 ticks where it owes them no wage past due; the market pays for work only from what it holds above 660 credits and owes the rest, due in 4 ticks; the ring takes protection money, at most 1 credit a period from each who belongs nowhere, leaving them 9, and each who paid tells the court one time in five, until one has; the court has two who investigate, one twice as quick; nobody kills its judge; what the outpost (50 to 90) and those who may be won over (30 to 70) feel as the world opens comes from the seed",
+        CHAIN_RING_LEADER.0,
+        CHAIN_RING_LEADER.0,
+        CHAIN_INSIDERS[0].0,
+        CHAIN_INSIDERS[1].0,
+        CHAIN_INSIDERS[2].0,
+        CHAIN_FIRM_LEADER.0,
+        CHAIN_OUTPOST.start(),
+        CHAIN_OUTPOST.end(),
+    ))
+}
+
+/// A second number for the draw, so that no two are drawn alike.
+fn ring_drawn(person: PersonId) -> PersonId {
+    PersonId(person.0 + 1_000)
 }

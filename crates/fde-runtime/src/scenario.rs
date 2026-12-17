@@ -206,6 +206,10 @@ pub enum LaboratoryKind {
     /// protection money, those who pay may tell the court, and a lot as
     /// large as it stands against it.
     DailyLifeForGain,
+    /// The flexible circulation world where an employer that pays late, the
+    /// court and a small firm each have somebody inside who is a rival's:
+    /// every way an organization is lost and won back.
+    DailyLifeFactions,
 }
 
 impl LaboratoryKind {
@@ -229,7 +233,10 @@ impl LaboratoryKind {
             | Self::DailyLifeLendingBank
             | Self::DailyLifeLendingShark => 3,
             Self::DailyLifeLendingServitude => 4,
-            Self::DailyLifeTwoVoices | Self::DailyLifeOneAtTheTable | Self::DailyLifeForGain => 5,
+            Self::DailyLifeTwoVoices
+            | Self::DailyLifeOneAtTheTable
+            | Self::DailyLifeForGain
+            | Self::DailyLifeFactions => 5,
         }
     }
 
@@ -254,6 +261,7 @@ impl LaboratoryKind {
                 | Self::DailyLifeTwoVoices
                 | Self::DailyLifeOneAtTheTable
                 | Self::DailyLifeForGain
+                | Self::DailyLifeFactions
         )
     }
 
@@ -264,7 +272,8 @@ impl LaboratoryKind {
             | Self::DailyLifeCirculationFlexible
             | Self::DailyLifeTwoVoices
             | Self::DailyLifeOneAtTheTable
-            | Self::DailyLifeForGain => Some(false),
+            | Self::DailyLifeForGain
+            | Self::DailyLifeFactions => Some(false),
             Self::DailyLifeRegionalResolute
             | Self::DailyLifeCirculationResolute
             | Self::DailyLifeLendingBank
@@ -286,6 +295,7 @@ impl LaboratoryKind {
                 | Self::DailyLifeTwoVoices
                 | Self::DailyLifeOneAtTheTable
                 | Self::DailyLifeForGain
+                | Self::DailyLifeFactions
         )
     }
 
@@ -489,7 +499,8 @@ impl Scenario {
             | LaboratoryKind::DailyLifeLendingServitude
             | LaboratoryKind::DailyLifeTwoVoices
             | LaboratoryKind::DailyLifeOneAtTheTable
-            | LaboratoryKind::DailyLifeForGain => {
+            | LaboratoryKind::DailyLifeForGain
+            | LaboratoryKind::DailyLifeFactions => {
                 Self::build_daily_life_laboratory(seed, options, space, kind)
             }
         }?;
@@ -1306,7 +1317,7 @@ impl Scenario {
                 {
                     Some(FDE15_SUPPLIER)
                 }
-                _ => None,
+                _ => stories::employed(kind, actor),
             };
             openings.push(OpeningAccount {
                 owner: AccountOwner::Person(actor),
@@ -1594,6 +1605,7 @@ impl Scenario {
         market_org
             .add_member(FDE15_STEWARD, Tick::ZERO)
             .map_err(|_| RuntimeError::InvalidScenario)?;
+        stories::staff(kind, &mut market_org)?;
         market_org.capacities = vec![("food_supply".into(), 1)];
         let mut court = Organization::new(
             FDE15_COURT,
@@ -1618,6 +1630,7 @@ impl Scenario {
                 false,
             )
             .map_err(|_| RuntimeError::InvalidScenario)?;
+        stories::staff(kind, &mut court)?;
         // The court is the only legal authority this world declares: it may
         // investigate, prosecute, judge, hear appeals, and issue and execute
         // orders inside its own jurisdiction. The host still resolves every
@@ -1867,6 +1880,7 @@ impl Scenario {
             }
             organizations.push(firm);
         }
+        organizations.extend(stories::besides(kind)?);
         let institutions =
             Institutions::new(organizations).map_err(|_| RuntimeError::InvalidScenario)?;
         let action_config = ActionTemplateConfig {
@@ -1953,7 +1967,7 @@ impl Scenario {
                     ActionCapability::Employer,
                     ActionCapability::SocialContact,
                 ],
-                skills: BTreeMap::new(),
+                skills: stories::skills(kind, actor),
                 location: None,
             });
             let home_site = space
@@ -2438,6 +2452,7 @@ impl Scenario {
                                 // site's store has people of its own.
                                 6 | 7 if kind.servitude() => FDE15_GENERATOR_SITE,
                                 4 => FDE15_COURT_SITE,
+                                _ if stories::away(kind, PersonId(id)) => FDE15_COURT_SITE,
                                 _ => FDE15_MARKET_SITE,
                             };
                             (PersonId(id), site)

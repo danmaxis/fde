@@ -662,6 +662,7 @@ fn people_who_belong_nowhere_found_an_organization() {
         .retain(|row| row["person"] == 1);
     let mut world: World = serde_json::from_value(raw).expect("two people who belong nowhere");
     let input = FoundInput {
+        dynamic: false,
         input_id: "found:ring".into(),
         observed_at: world.tick(),
         source: "host".into(),
@@ -696,6 +697,7 @@ fn people_who_belong_nowhere_found_an_organization() {
     assert!(
         world
             .found_organization(FoundInput {
+                dynamic: false,
                 name: "Other".into(),
                 ..input.clone()
             })
@@ -705,6 +707,7 @@ fn people_who_belong_nowhere_found_an_organization() {
     // unknown or twice the same, or with no name.
     let before = world.clone();
     let other = |founders: Vec<PersonId>, name: &str| FoundInput {
+        dynamic: false,
         input_id: "found:other".into(),
         founders,
         name: name.into(),
@@ -739,6 +742,7 @@ fn a_founded_organization_may_be_hostile_to_others_from_the_start() {
         .retain(|row| row["person"] == 1);
     let world: World = serde_json::from_value(raw).expect("two people who belong nowhere");
     let input = |rivals: Vec<(OrganizationId, u8)>| FoundInput {
+        dynamic: false,
         input_id: "found:ring".into(),
         observed_at: world.tick(),
         source: "host".into(),
@@ -819,6 +823,7 @@ fn hostility_between_organizations_moves_one_way_within_bounds() {
     let mut world: World = serde_json::from_value(raw).expect("two people who belong nowhere");
     let ring = world
         .found_organization(FoundInput {
+            dynamic: false,
             input_id: "found:ring".into(),
             observed_at: world.tick(),
             source: "host".into(),
@@ -872,6 +877,7 @@ fn a_saved_founding_is_held_to_what_a_founding_must_be() {
     let mut world: World = serde_json::from_value(raw).expect("two people who belong nowhere");
     world
         .found_organization(FoundInput {
+            dynamic: false,
             input_id: "found:ring".into(),
             observed_at: world.tick(),
             source: "host".into(),
@@ -974,6 +980,7 @@ fn a_founder_s_membership_is_on_record_like_any_other() {
     world.set_tick(Tick::new(3)).unwrap();
     let ring = world
         .found_organization(FoundInput {
+            dynamic: false,
             input_id: "found:ring".into(),
             observed_at: world.tick(),
             source: "host".into(),
@@ -1141,6 +1148,7 @@ fn loyalty_belongs_to_a_membership() {
     world.set_tick(Tick::new(2)).unwrap();
     let ring = world
         .found_organization(FoundInput {
+            dynamic: false,
             input_id: "found:ring".into(),
             observed_at: world.tick(),
             source: "host".into(),
@@ -1202,6 +1210,7 @@ fn a_founded_organization_opens_an_account_of_its_own() {
     }
     let ring = world
         .found_organization(FoundInput {
+            dynamic: false,
             input_id: "found:ring".into(),
             observed_at: world.tick(),
             source: "host".into(),
@@ -1265,6 +1274,7 @@ fn a_founded_organization_has_seats_held_even_in_custody() {
     }
     world.set_tick(Tick::new(2)).unwrap();
     let founding = |holder: PersonId, held_in_custody: bool| FoundInput {
+        dynamic: false,
         input_id: "found:ring".into(),
         observed_at: Tick::new(2),
         source: "host".into(),

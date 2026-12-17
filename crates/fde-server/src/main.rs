@@ -325,6 +325,7 @@ fn parse_args() -> Result<Option<Args>, BackendError> {
                     "daily_life_two_voices" => LaboratoryKind::DailyLifeTwoVoices,
                     "daily_life_one_at_the_table" => LaboratoryKind::DailyLifeOneAtTheTable,
                     "daily_life_for_gain" => LaboratoryKind::DailyLifeForGain,
+                    "daily_life_factions" => LaboratoryKind::DailyLifeFactions,
                     _ => {
                         return Err(failure(
                             "INVALID_ARGUMENT",
@@ -334,7 +335,8 @@ fn parse_args() -> Result<Option<Args>, BackendError> {
                              daily_life_circulation_flexible, daily_life_circulation_resolute, \
                              daily_life_lending_bank, daily_life_lending_shark, \
                              daily_life_lending_servitude, daily_life_two_voices, \
-                             daily_life_one_at_the_table or daily_life_for_gain",
+                             daily_life_one_at_the_table, daily_life_for_gain or \
+                             daily_life_factions",
                         ));
                     }
                 }

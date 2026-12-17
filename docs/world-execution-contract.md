@@ -150,6 +150,9 @@ These add to the tables above and replace them where they differ. The source is
 
 - **Founding:** `FoundInput` also takes `rivals` (existing organizations, each
   with a hostility of 1 to 100) and `offices` (seats held by founders).
+  It takes `dynamic` too: whether what is founded may be merged, split or
+  dissolved by its own decision. Absent it is false and not written, so every
+  earlier founding reads as it did.
 - **`open_office`** adds a seat to an organization that was founded. It is a
   receipted input. A seat may be marked `held_in_custody`: its holder keeps it
   while in custody. Only seats made by a founding or by `open_office` can carry

@@ -1691,13 +1691,18 @@ async fn the_worlds_of_one_dynamic_are_kinds_a_host_can_reset_to() {
             "laboratory-daily-life-for-gain",
             &["seats", "credit", "gain"][..],
         ),
+        (
+            "daily_life_factions",
+            "laboratory-daily-life-factions",
+            &["breakaway", "takeover", "controlled", "gain"][..],
+        ),
     ] {
         let mut client = Client::spatial_fde15(8).await;
         client
             .post(
                 "reset",
                 kind,
-                json!({"seed": 22, "population": 20, "kind": kind}),
+                json!({"seed": 22, "population": 24, "kind": kind}),
             )
             .await;
         assert_eq!(client.snapshot["scenario"]["id"], id);

@@ -13,7 +13,7 @@ export const LAB_KINDS = [
   'daily_life_circulation_flexible', 'daily_life_circulation_resolute',
   'daily_life_lending_bank', 'daily_life_lending_shark', 'daily_life_lending_servitude',
   'daily_life_two_voices', 'daily_life_one_at_the_table',
-  'daily_life_for_gain',
+  'daily_life_for_gain', 'daily_life_factions',
 ] as const
 export type LabKind = typeof LAB_KINDS[number]
 export const isLabKind = (value: unknown): value is LabKind =>

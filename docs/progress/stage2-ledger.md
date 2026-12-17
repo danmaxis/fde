@@ -6179,3 +6179,50 @@ case held back lets others proceed.
   ignored; the recordings are unchanged. Clippy first refused three needless
   copies in the unit test; they were removed, and lint, formatting and the unit
   tests are clean. The viewer is untouched. Full verification follows.
+
+### A14, step 8, first version: a world that shows the whole chain (2026-12-17)
+
+- **What it is:** a new laboratory kind, `daily_life_factions`, at least 24
+  people. A ring has somebody secretly its own in an employer, in the court
+  and in a small firm. In one run an empty seat of each is taken quietly,
+  somebody else is won over, the employer and the court are taken by force,
+  what is taken leaks and bends to the ring, and the firm is merged into it in
+  the open. Members of the employer who live far from it lose touch, leave,
+  found their own and come back. It declares the rules of steps 5, 6 and 7.1,
+  which no world declared before. Its assumptions say all of this in words.
+- **Core contract, one addition:** `FoundInput.dynamic`. An organization
+  founded in a run could never take part in a merger, not even as the one that
+  takes the other in, so nothing a ring controlled could be merged into it.
+  Now its founding may say that it can. Absent it is false and not written:
+  earlier foundings and saved files read as before.
+- **A rule corrected:** quiet capture was blocked by any holder of an office
+  who knew what the insider was, even one who is the same other
+  organization's. Such an accomplice no longer blocks it.
+- **Test table:** the list of who does what lacked `broke_away`, and did not
+  find the person of a case tried outside custody. Both are in it now.
+- **Mine, open to correction:**
+  - The employer pays for work only from what it holds above 660 credits.
+    With a higher floor it fell behind before anybody had left, never caught
+    up, and who it owes does not come back.
+  - 0.2 percent of the credits leak each period. With 2 percent the leak
+    alone emptied the employer.
+  - Breakaways still cannot be merged by the open merger; only this world's
+    ring says it can.
+- **Not there yet:** favoured contracts and hires, police that relieve or
+  hide, and the inner group (7.2 to 7.4) are not in it. Its recording and the
+  final seeds come after them.
+- **Seeds:** 9, 11 and 12 each show the whole chain within 120 ticks. Of seeds
+  1 to 12 they are the only ones. In the others the court is not taken, or
+  nobody comes back, or the firm is not merged.
+- **Tests, seen failing first:** the merger with a founded organization
+  (`crates/fde-core/tests/world_lifecycle_merge.rs`), the accomplice (in
+  `an_insider_is_put_into_a_vacant_office`) and the viewer's list of kinds.
+  Never seen failing: the four tests of the world itself (`factions` in
+  `crates/fde-runtime/tests/stories.rs`), written once the world was tuned,
+  and the server's reset to the kind.
+- **Process:** edits were made by script, not the patch tool, in a separate
+  worktree.
+- **Checked before commit** (optimized build): all of `fde-core`,
+  `fde-runtime`, `fde-cli` and `fde-server`: 1909 passed, 0 failed, 26
+  ignored; the recordings are unchanged. Viewer, Clippy and formatting clean.
+  Full verification follows.

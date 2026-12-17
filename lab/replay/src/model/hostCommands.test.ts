@@ -319,6 +319,7 @@ describe('audited configuration revisions', () => {
     expect(isLabKind('daily_life_two_voices')).toBe(true)
     expect(isLabKind('daily_life_one_at_the_table')).toBe(true)
     expect(isLabKind('daily_life_for_gain')).toBe(true)
+    expect(isLabKind('daily_life_factions')).toBe(true)
   })
 
   it('recognizes only the four configuration commands for the configuration view', () => {

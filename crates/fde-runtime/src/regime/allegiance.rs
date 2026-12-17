@@ -438,8 +438,9 @@ pub type Coups = BTreeMap<OrganizationId, Plot>;
 /// nobody holds, one of its members is put into it: free, within `who`,
 /// holding no office of it, secretly of another organization and more
 /// loyal to that one than to this, and not known for it by anybody who
-/// exercises an office here. Of several, the one who feels most for the
-/// other organization, then the lower id; one seat a period for each
+/// exercises an office here, unless that one is the same other's and more
+/// loyal to it as well. Of several, the one who feels most for the other
+/// organization, then the lower id; one seat a period for each
 /// organization, the office of lower id first. The rule fills no seat with
 /// the organization's own; core's succession does that when a holder dies
 /// or leaves.
@@ -2653,6 +2654,13 @@ fn capture_turn(
         }) else {
             continue;
         };
+        // Whoever holds an office and is the same other's does not stand in
+        // their way for knowing it.
+        let theirs = |holder: PersonId, other: OrganizationId| {
+            c.world.affiliation(holder, other).is_some_and(|side| {
+                side.ended.is_none() && side.loyalty > c.world.loyalty(holder, None)
+            })
+        };
         // The one inside who feels most for another organization, and for
         // which.
         let chosen = members(&c.world, main, PersonId(0))
@@ -2675,9 +2683,10 @@ fn capture_turn(
                     .map(|row| (row.loyalty, std::cmp::Reverse(row.organization)))
                     .max()?;
                 (loyalty > person.relations.loyalty
-                    && !holders
-                        .iter()
-                        .any(|holder| c.world.knows_affiliation(*holder, subject, other.0)))
+                    && !holders.iter().any(|holder| {
+                        c.world.knows_affiliation(*holder, subject, other.0)
+                            && !theirs(*holder, other.0)
+                    }))
                 .then_some((
                     std::cmp::Reverse(standing(&c.world, subject, other.0)),
                     other.0,
@@ -3318,6 +3327,7 @@ fn found_breakaway(
             .get(&origin)
             .map_or_else(String::new, |organization| organization.name.clone());
         let founded = trial.found_organization(fde_core::world::FoundInput {
+            dynamic: false,
             input_id: format!(
                 "regime:allegiance:breakaway:{}:{}:{}",
                 origin.0,

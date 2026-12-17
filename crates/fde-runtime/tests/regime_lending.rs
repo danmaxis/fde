@@ -13994,6 +13994,19 @@ fn an_insider_is_put_into_a_vacant_office() {
         .learn_affiliation(PersonId(1), PersonId(free[1]), ring)
         .unwrap();
     assert!(said(&run(&known, Some(rule), Some(felt)), "office_captured").is_empty());
+    // Unless the commander is the ring's as well, and feels more for it than
+    // for the firm: what they know they keep.
+    let accomplice = with(&known, 1);
+    let rows = said(&run(&accomplice, Some(rule), Some(felt)), "office_captured");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["person"], json!(free[1]));
+    // One who is the ring's but feels no less for the firm does not keep it.
+    let mut torn = with(&known, 1);
+    torn.scenario
+        .world
+        .shift_loyalty(PersonId(1), None, 60)
+        .unwrap();
+    assert!(said(&run(&torn, Some(rule), Some(felt)), "office_captured").is_empty());
     // Of two inside, the one who feels more for the other organization.
     let mut two = with(&with(&f, free[1]), free[0]);
     two.scenario
@@ -15264,6 +15277,7 @@ fn lieutenants_keep_their_leader_or_put_him_out() {
         let world = &mut f.scenario.world;
         let ring = world
             .found_organization(FoundInput {
+                dynamic: false,
                 input_id: "found:ring".into(),
                 observed_at: world.tick(),
                 source: "host".into(),
@@ -15626,6 +15640,7 @@ fn ringed() -> (Fixture, OrganizationId, Vec<PersonId>) {
     };
     let ring = world
         .found_organization(FoundInput {
+            dynamic: false,
             input_id: "found:ring".into(),
             observed_at: world.tick(),
             source: "host".into(),
@@ -15951,6 +15966,7 @@ fn a_leader_for_gain_is_kept_for_what_he_brings_in() {
     let world = &mut f.scenario.world;
     let ring = world
         .found_organization(FoundInput {
+            dynamic: false,
             input_id: "found:ring".into(),
             observed_at: world.tick(),
             source: "host".into(),
@@ -16215,6 +16231,7 @@ fn a_leader_has_his_agent_got_out() {
     let world = &mut f.scenario.world;
     let ring = world
         .found_organization(FoundInput {
+            dynamic: false,
             input_id: "found:ring".into(),
             observed_at: world.tick(),
             source: "host".into(),
@@ -16455,6 +16472,7 @@ fn a_leader_answers_for_what_he_orders() {
     // Five are a ring against the market, where Person 3 works.
     let ring = world
         .found_organization(FoundInput {
+            dynamic: false,
             input_id: "found:ring".into(),
             observed_at: world.tick(),
             source: "host".into(),

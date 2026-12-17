@@ -388,6 +388,248 @@ mod one_at_the_table {
     }
 }
 
+mod factions {
+    use super::*;
+
+    const KIND: LaboratoryKind = LaboratoryKind::DailyLifeFactions;
+    const MARKET: OrganizationId = OrganizationId(2);
+    const COURT: OrganizationId = OrganizationId(3);
+    const FIRM: OrganizationId = OrganizationId(4);
+    const RING: OrganizationId = OrganizationId(5);
+    const INSIDERS: [(OrganizationId, PersonId); 3] = [
+        (MARKET, PersonId(9)),
+        (COURT, PersonId(13)),
+        (FIRM, PersonId(20)),
+    ];
+    /// By then each of the seeds below has shown the whole chain.
+    const CHAIN_TICKS: u32 = 120;
+
+    #[test]
+    fn the_world_declares_its_people_and_says_so() {
+        let scenario = build(KIND, 9, 24).unwrap();
+        let organizations = &scenario.world.institutions().organizations;
+        assert_eq!(organizations.len(), 5);
+        for (organization, insider) in INSIDERS {
+            let inside = scenario.world.affiliation(insider, RING).unwrap();
+            assert!(inside.secret && inside.loyalty > scenario.world.loyalty(insider, None));
+            assert_eq!(
+                scenario.world.people()[&insider].relations.membership,
+                Some(organization)
+            );
+            // Somebody else decides there, and a seat stands empty.
+            let offices = &organizations[&organization].offices;
+            assert!(offices.iter().any(|office| office.titular.is_empty()));
+            assert!(
+                offices
+                    .iter()
+                    .flat_map(|office| &office.titular)
+                    .all(|seat| seat.person != insider)
+            );
+        }
+        let rule = scenario.config.regime.as_ref().unwrap();
+        assert_eq!(rule.investigators.len(), 1);
+        let rule = rule.allegiance.as_ref().unwrap();
+        assert!(
+            rule.breakaway.is_some_and(|rule| rule.remerge.is_some())
+                && rule.takeover.is_some()
+                && rule.controlled.is_some()
+                && rule.gain.is_some()
+        );
+        for word in ["ring", "secretly", "outpost", "owes", "investigate"] {
+            assert!(
+                scenario.assumptions.iter().any(|line| line.contains(word)),
+                "the assumptions do not say {word}"
+            );
+        }
+        assert_eq!(build(KIND, 9, 23), Err(RuntimeError::InvalidScenario));
+        let mut runtime = Runtime::new(scenario).unwrap();
+        runtime.reset_laboratory(9, 24).unwrap();
+        assert_eq!(runtime.scenario().laboratory_kind, KIND);
+    }
+
+    /// Each seed shows every step by which an organization is lost and won
+    /// back. Each runs by itself, so that they run beside each other.
+    #[test]
+    fn the_whole_chain_shows_in_one_run() {
+        chain(9);
+    }
+
+    #[test]
+    fn the_whole_chain_shows_in_a_second_run() {
+        chain(11);
+    }
+
+    #[test]
+    fn the_whole_chain_shows_in_a_third_run() {
+        chain(12);
+    }
+
+    fn chain(seed: u64) {
+        let mut runtime = Runtime::new(build(KIND, seed, 24).unwrap()).unwrap();
+        runtime.step_n(CHAIN_TICKS).unwrap();
+        let acts = acts(&runtime);
+        let first = |act: &str, organization: OrganizationId| -> Value {
+            let rows = of(&acts, act, organization);
+            assert!(
+                !rows.is_empty(),
+                "seed {seed}: no {act} in {organization:?}"
+            );
+            rows[0].clone()
+        };
+        let at = |row: &Value| row["tick"].as_u64().unwrap();
+        // Somebody of the ring's is put into an empty seat of each.
+        for (organization, insider) in INSIDERS {
+            let seat = first("office_captured", organization);
+            assert_eq!(
+                (&seat["person"], &seat["for"]),
+                (&json!(insider), &json!(RING))
+            );
+        }
+        // Another is won over, and the rest of the seats are taken by force.
+        assert!(acts.iter().any(|row| row["act"] == "recruited"));
+        for organization in [MARKET, COURT] {
+            let coup = first("coup_succeeded", organization);
+            assert!(coup["seated"].as_array().unwrap().len() >= 2);
+            // What is the ring's works for it.
+            assert!(at(&first("relation_bent", organization)) >= at(&coup));
+        }
+        assert!(at(&first("leaked", MARKET)) >= at(&first("coup_succeeded", MARKET)));
+        // The firm ends inside the ring in the open.
+        assert_eq!(first("merged_openly", FIRM)["into"], json!(RING));
+        assert!(runtime.world().institutions().organizations[&FIRM].dissolved);
+        // Those far from the market leave it for want of word, and it wins
+        // them back.
+        let left = acts
+            .iter()
+            .find(|row| row["act"] == "broke_away" && row["origin"] == json!(MARKET))
+            .expect("nobody left the market");
+        let back = first(
+            "merged_back",
+            serde_json::from_value(left["organization"].clone()).unwrap(),
+        );
+        assert_eq!(back["origin"], json!(MARKET));
+        assert!(at(&back) >= at(left) + 24);
+        // Loyalty moves for every reason the world has.
+        for cause in ["away", "unpaid", "promoted", "passed_over"] {
+            assert!(
+                acts.iter()
+                    .any(|row| row["act"] == "loyalty_moved" && row["cause"] == cause),
+                "seed {seed}: nobody is moved by {cause}"
+            );
+        }
+        // The ring's court is slow and lenient with the ring's own.
+        for act in ["record_held", "sentence_bent", "convicted"] {
+            assert!(
+                runtime
+                    .events()
+                    .iter()
+                    .filter(|event| event.kind == "regime_offences")
+                    .flat_map(|event| event.inputs["prosecuted"].as_array().into_iter().flatten())
+                    .any(|row| row["kind"] == "extortion" && row["act"] == act),
+                "seed {seed}: no {act}"
+            );
+        }
+        assert!(!of(&acts, "suspicion_faded", MARKET).is_empty());
+        let wrong = unaccounted(&runtime);
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+        assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+    }
+
+    /// Not a check: what each seed shows, for tuning.
+    #[test]
+    #[ignore = "prints what each seed shows; for tuning"]
+    fn tune_factions() {
+        let seeds = std::env::var("FDE_TUNE_SEEDS").unwrap_or_else(|_| "1,2,3,4,5,6,7,8".into());
+        for seed in seeds.split(',').map(|seed| seed.parse::<u64>().unwrap()) {
+            let mut runtime = Runtime::new(build(KIND, seed, 24).unwrap()).unwrap();
+            runtime.step_n(160).unwrap();
+            let mut seen = std::collections::BTreeMap::<String, Vec<u64>>::new();
+            for row in acts(&runtime) {
+                let cause = row["cause"].as_str().unwrap_or_default();
+                let name = format!(
+                    "{} {cause} {}",
+                    row["act"].as_str().unwrap(),
+                    row["organization"]
+                );
+                seen.entry(name)
+                    .or_default()
+                    .push(row["tick"].as_u64().unwrap());
+            }
+            println!("SEED {seed}");
+            for (name, ticks) in seen {
+                println!(
+                    "  {name}: {} {:?}",
+                    ticks.len(),
+                    &ticks[..ticks.len().min(6)]
+                );
+            }
+            for line in unaccounted(&runtime) {
+                println!("  WRONG {line}");
+            }
+            let mut other = std::collections::BTreeMap::<String, Vec<u64>>::new();
+            for event in runtime.events() {
+                for key in ["prosecuted", "acts", "steps"] {
+                    if event.kind == "regime_allegiance" {
+                        continue;
+                    }
+                    for row in event.inputs[key].as_array().into_iter().flatten() {
+                        let name = format!(
+                            "{} {} {} {}",
+                            event.kind, row["kind"], row["act"], row["reason"]
+                        );
+                        other
+                            .entry(name)
+                            .or_default()
+                            .push(row["tick"].as_u64().unwrap_or(0));
+                    }
+                }
+            }
+            let late = runtime
+                .world()
+                .obligations()
+                .iter()
+                .filter(|o| {
+                    o.terms.due_at.get() + 1 < 160 && format!("{:?}", o.status) != "Settled"
+                })
+                .count();
+            let held: Vec<String> = runtime
+                .events()
+                .iter()
+                .filter(|e| e.inputs["employer"] == "market" && e.kind == "regime_allowance")
+                .map(|e| format!("{}/{}", e.inputs["available"], e.inputs["owed"]))
+                .collect();
+            println!("  court holds/owes {held:?}");
+            println!(
+                "  owed {} open past due {late}",
+                runtime.world().obligations().len()
+            );
+            for (name, ticks) in other {
+                println!(
+                    "  ~ {name}: {} {:?}",
+                    ticks.len(),
+                    &ticks[..ticks.len().min(6)]
+                );
+            }
+            if std::env::var_os("FDE_TUNE_ALL").is_some() {
+                for row in acts(&runtime) {
+                    println!("  {row}");
+                }
+                for event in runtime
+                    .events()
+                    .iter()
+                    .filter(|e| e.kind == "regime_offences")
+                {
+                    println!("  EV {}", event.inputs);
+                }
+                for case in runtime.world().justice().cases.values().take(3) {
+                    println!("  CASE {case:?}");
+                }
+            }
+        }
+    }
+}
+
 mod for_gain {
     use super::*;
 

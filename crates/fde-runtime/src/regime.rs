@@ -8836,6 +8836,7 @@ fn pursue(
                                     .collect()
                             };
                             let done = c.world.found_organization(fde_core::world::FoundInput {
+                                dynamic: false,
                                 input_id: format!("{GANG_FOUNDED}{case_id}:{}", tick.get()),
                                 observed_at: tick,
                                 source: SOURCE.into(),

@@ -745,6 +745,7 @@ fn a_finding_leaves_a_seat_held_even_in_custody_as_it_is() {
             }
             let ring = world
                 .found_organization(FoundInput {
+                    dynamic: false,
                     input_id: "found:ring".into(),
                     observed_at: world.tick(),
                     source: "host".into(),

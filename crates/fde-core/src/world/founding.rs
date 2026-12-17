@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use super::logistics::ensure;
 use super::{World, WorldError};
 use crate::economy::{AccountId, AccountOwner, StockLocation};
-use crate::institutions::{Assignment, GovernancePolicy, Office, Organization, Relation};
+use crate::institutions::{
+    Assignment, GovernancePolicy, LifecycleMode, Office, Organization, Relation,
+};
 use crate::people::LifeState;
 
 /// The next office id: one past the highest of every organization, and of
@@ -43,6 +45,10 @@ pub struct FoundInput {
     /// The seats it starts with, each held by a founder; names unique.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub offices: Vec<FoundOffice>,
+    /// Whether it may be merged, split or dissolved by its own decision.
+    /// Absent it may not, and no input recorded before says it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dynamic: bool,
 }
 
 /// A seat a founded organization starts with, of one holder and asking no
@@ -390,6 +396,9 @@ impl World {
                 },
             )
             .map_err(|_| WorldError::InvalidReference)?;
+            if input.dynamic {
+                organization.set_lifecycle_mode(LifecycleMode::Dynamic);
+            }
             for founder in &input.founders {
                 organization
                     .add_member(*founder, world.tick)

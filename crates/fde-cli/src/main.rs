@@ -38,7 +38,7 @@ Options:
                             daily_life_circulation_resolute|daily_life_lending_bank|
                             daily_life_lending_shark|daily_life_lending_servitude|
                             daily_life_two_voices|daily_life_one_at_the_table|
-                            daily_life_for_gain
+                            daily_life_for_gain|daily_life_factions
                             (run only; default standard; supports --spatial; the
                             daily-life kinds imply it)
   --max-people <N>          Optional host population ceiling; no default ceiling
@@ -288,6 +288,7 @@ fn parse(args: Vec<OsString>) -> Result<Option<Options>, CliError> {
         Some("daily_life_two_voices") => LaboratoryKind::DailyLifeTwoVoices,
         Some("daily_life_one_at_the_table") => LaboratoryKind::DailyLifeOneAtTheTable,
         Some("daily_life_for_gain") => LaboratoryKind::DailyLifeForGain,
+        Some("daily_life_factions") => LaboratoryKind::DailyLifeFactions,
         _ => {
             return Err(usage(
                 "--laboratory-kind must be standard, fuel_shortage, fde15, daily_life, \
@@ -295,8 +296,8 @@ fn parse(args: Vec<OsString>) -> Result<Option<Options>, CliError> {
                  daily_life_regional_resolute, daily_life_circulation_flexible, \
                  daily_life_circulation_resolute, daily_life_lending_bank, \
                  daily_life_lending_shark, daily_life_lending_servitude, \
-                 daily_life_two_voices, daily_life_one_at_the_table or \
-                 daily_life_for_gain",
+                 daily_life_two_voices, daily_life_one_at_the_table, \
+                 daily_life_for_gain or daily_life_factions",
             ));
         }
     };

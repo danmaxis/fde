@@ -76,6 +76,7 @@ const DOERS: &[(&str, Doer)] = &[
     ("leaked", Doer::Of("by")),
     ("merged_openly", Doer::Of("by")),
     ("merged_back", Doer::Of("by")),
+    ("broke_away", Doer::Of("leader")),
     // A seat is filled by whoever leads; the leader's own by standing.
     ("leader_deposed", Doer::Named("by", "person")),
     ("seated", Doer::NamedIfAny("by", "person")),
@@ -203,9 +204,12 @@ pub fn unaccounted(runtime: &Runtime) -> Vec<String> {
                     continue;
                 };
                 // The court that tries offences calls whoever it tries the
-                // offender; every other turn calls them the debtor.
+                // offender; every other turn calls them the debtor, and
+                // outside custody it is simply a person.
                 let tried = if row["debtor"].is_null() && !row["offender"].is_null() {
                     "offender"
+                } else if row["debtor"].is_null() && !row["person"].is_null() {
+                    "person"
                 } else {
                     "debtor"
                 };

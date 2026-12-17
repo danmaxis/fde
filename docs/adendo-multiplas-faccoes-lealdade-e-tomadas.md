@@ -584,6 +584,10 @@ quadrilha). `controller_of` (§ 10) é a medida de quando a captura está feita.
 - **Invariante:** a captura não cria cargo nem remove titular; elegibilidade,
   suspensão e sucessão do FDE-04 § 3 continuam valendo.
 
+> Adição (2026-12-17, A14 passo 8): um ocupante de cargo que é da mesma
+> organização de fora, e mais leal a ela, não impede a captura por saber quem
+> o candidato é. Guarda o segredo, porque é também o seu.
+
 ### 15.3 Golpe
 
 - **Fatos lidos:** `controller_of` ainda não aponta o grupo; a captura parou

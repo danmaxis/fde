@@ -327,3 +327,75 @@ fn lifecycle_ingress_rejects_erased_journal_with_transferred_offices() {
     snapshot["lifecycle_journal"] = serde_json::json!([]);
     assert!(serde_json::from_value::<World>(snapshot).is_err());
 }
+
+/// Who founds an organization says whether it may take part in a merger.
+/// One that says nothing may not, which is how every founding before was.
+#[test]
+fn a_founded_organization_takes_part_in_a_merger_only_where_its_founding_says_so() {
+    use fde_core::world::{FoundInput, FoundOffice};
+    let (base, source, _, account) = fixture();
+    let mut people = base.people().clone();
+    for id in [3, 4].map(PersonId) {
+        people.insert(id, Individual::new(id, "Founder"));
+    }
+    let world = World::new(
+        Tick::ZERO,
+        people,
+        base.economy().clone(),
+        base.institutions().clone(),
+        Justice::new(LegalProfile::default()).unwrap(),
+        ActionTemplateConfig {
+            version: 1,
+            templates: vec![],
+        },
+        DecisionConfig::default(),
+    )
+    .unwrap();
+    let merged = |dynamic: bool| {
+        let mut world = world.clone();
+        let input = FoundInput {
+            dynamic,
+            input_id: "found:ring".into(),
+            observed_at: Tick::ZERO,
+            source: "host".into(),
+            proof: "rule".into(),
+            name: "Ring".into(),
+            founders: vec![PersonId(3), PersonId(4)],
+            rivals: vec![],
+            offices: vec![FoundOffice {
+                name: "leader".into(),
+                holder: PersonId(3),
+                held_in_custody: true,
+            }],
+        };
+        // Only a founding that says so has it on its receipt.
+        assert_eq!(
+            serde_json::to_value(&input)
+                .unwrap()
+                .get("dynamic")
+                .is_some(),
+            dynamic
+        );
+        let ring = world.found_organization(input).unwrap().organization;
+        let mut request = LifecycleRequest::merge(source, ring, PersonId(3), Tick::ZERO);
+        request.source_authorization.actor = PersonId(1);
+        request.successor_authorization.votes = vec![(PersonId(3), true, 1)];
+        let done = world.merge_organizations(request);
+        (world, ring, done)
+    };
+    let (_, _, refused) = merged(false);
+    assert!(refused.is_err());
+    let (world, ring, done) = merged(true);
+    done.unwrap();
+    assert_eq!(
+        world.people()[&PersonId(1)].relations.membership,
+        Some(ring)
+    );
+    assert_eq!(
+        world.economy().account(account).unwrap().owner,
+        AccountOwner::Organization(ring)
+    );
+    world.validate().unwrap();
+    let saved = serde_json::to_string(&world).unwrap();
+    assert_eq!(serde_json::from_str::<World>(&saved).unwrap(), world);
+}
