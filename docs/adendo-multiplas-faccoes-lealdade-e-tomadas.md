@@ -1044,6 +1044,13 @@ histórias é um único registro.
 > notícia; grupo interno com a ponte, que pede mudança de contrato no
 > núcleo (fundar organização de quem continua membro de outra). Nenhum
 > mundo declara estas regras ainda.
+>
+> **Construído depois (2026-12-17, A14, passo 7.1):** visita e remessa como
+> notícia. Visita (`away.visit`): ter estado no mesmo lugar que alguém que
+> exerce um cargo da organização dentro do prazo, não importa quem foi até
+> quem. Remessa (`away.delivery`): uma remessa de uma conta da organização
+> que chegou à conta da pessoa ou a um depósito da organização no lugar onde
+> ela mora. Carta ou mensagem continua sem existir no núcleo.
 
 - A Parte A descreve o código do commit `7144950` do ramo `g07-integration`,
   lido e não executado: nenhum teste foi rodado para escrever este arquivo.

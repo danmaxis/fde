@@ -205,17 +205,18 @@ From section A14 of the
 - **Step 5** (suspicion that recovers, protected people, thresholds by
   organization) is built and verified.
 - **Step 6** (a court limited by its staff able to investigate) is built and
-  verified. Step 7 comes next.
+  verified.
+- **Step 7, first part** (a meeting and a delivery count as word from one's
+  organization) is built; its full verification is pending.
 
 ### Planned
 
 The remaining A14 steps, in order:
 
-1. **Step 7:** visits and shipments as contact, favoured contracts and hires,
-   police that relieve or hide, an inner group with a bridge to another
-   organization.
-2. **Step 8:** a world that shows the whole chain, its recording, and the
-   complete seed search.
+1. **Step 8, first version:** a world that shows the whole chain.
+2. **Rest of step 7:** favoured contracts and hires, police that relieve or
+   hide, an inner group with a bridge to another organization.
+3. **Step 8, completed:** its recording and the complete seed search.
 
 Further out:
 

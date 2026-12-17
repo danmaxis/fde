@@ -7,6 +7,7 @@ use fde_core::institutions::GovernancePolicy;
 use fde_core::world::{DepartureInput, JoinInput, LifecycleRequest};
 
 mod bars;
+mod contact;
 mod credit;
 mod ear;
 mod extract;
@@ -15,6 +16,7 @@ mod inquiry;
 pub(super) mod seats;
 pub use bars::{Bar, Barred, Bars, Protected};
 pub(crate) use bars::{affiliate, assault, join, obligation, stops, stops_order, tell};
+use contact::{delivered, met};
 pub use credit::Credit;
 pub use ear::Ear;
 use ear::{Voice, swayed};
@@ -579,8 +581,10 @@ pub struct Moves {
 /// `by` less for it each period. Only an organization with an office
 /// exercised has anybody to be away from, and whoever exercises one is
 /// not away. Word from it is, where declared: living where one who
-/// exercises an office of it lives (`same_place`), and something moved to
-/// them from an account of it (`paid`). Joining it is word from it.
+/// exercises an office of it lives (`same_place`), something moved to them
+/// from an account of it (`paid`), having been in one place with one who
+/// exercises an office of it (`visit`), and a shipment of its that came
+/// (`delivery`). Joining it is word from it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Away {
@@ -590,6 +594,14 @@ pub struct Away {
     pub same_place: bool,
     #[serde(default)]
     pub paid: bool,
+    /// Having been in one place with somebody who exercises an office of
+    /// it, whoever came to whom, as the record of positions has it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub visit: bool,
+    /// A shipment from an account of it that arrived: to them, or to a
+    /// store of its own where they live.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub delivery: bool,
 }
 
 /// Where one organization retaliates for an agent of its own found out, or
@@ -3503,6 +3515,12 @@ fn no_word(
     if rule.same_place
         && home(subject)
             .is_some_and(|place| holders.iter().any(|holder| home(*holder) == Some(place)))
+    {
+        return false;
+    }
+    let window = (since, tick.get());
+    if rule.visit && met(world, subject, &holders, window)
+        || rule.delivery && delivered(world, (subject, main), home(subject), window)
     {
         return false;
     }

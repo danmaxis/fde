@@ -11746,6 +11746,8 @@ fn what_happens_to_a_member_moves_their_loyalty() {
         by: 5,
         same_place: true,
         paid: true,
+        visit: false,
+        delivery: false,
     };
     let table = |moves: Moves| Allegiance {
         moves: Some(moves),
@@ -12141,6 +12143,8 @@ fn those_who_share_a_cause_break_away_and_found_their_own() {
             by: 5,
             same_place: true,
             paid: true,
+            visit: false,
+            delivery: false,
         }),
         ..Moves::default()
     };
@@ -12248,6 +12252,8 @@ fn those_who_share_a_cause_break_away_and_found_their_own() {
             by: 1,
             same_place: true,
             paid: true,
+            visit: false,
+            delivery: false,
         }),
         ..low
     };
@@ -15492,6 +15498,8 @@ fn what_is_founded_has_a_leader_from_the_start() {
                 by: 1,
                 same_place: true,
                 paid: true,
+                visit: false,
+                delivery: false,
             }),
             grievance: false,
             suspected: None,
@@ -17547,6 +17555,8 @@ fn an_organization_goes_by_its_own_numbers_then_its_kinds_then_the_worlds() {
             by,
             same_place: false,
             paid: false,
+            visit: false,
+            delivery: false,
         }),
         ..Moves::default()
     };

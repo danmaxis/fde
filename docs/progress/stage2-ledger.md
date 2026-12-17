@@ -6140,3 +6140,42 @@ case held back lets others proceed.
   skipped; type check, Clippy and formatting clean. Full verification follows.
 - **Verified (2026-12-17):** `bash scripts/verify.sh` on `54c38a3` ended with
   `verify exit 0`: 3245 passed, 0 failed, 27 ignored.
+
+### A14, step 7.1: a meeting and a delivery are word from one's organization (2026-12-17)
+
+- **Answer of the user this builds:** contact that stops the drift of those
+  away is "Living at the same place, A visit, Being paid, A shipment or
+  message". The first and third were built; `Away` gains the other two.
+- **The plan was wrong on one point:** it spoke of "a visit recorded by the
+  regime's visiting rule". There is no such rule. Both are read from what core
+  records already; nothing new is saved in the state.
+- **`visit`:** they were in one place with somebody who exercises an office of
+  their organization at some tick of the last `after_ticks`, by the record of
+  positions. On the road or of unknown whereabouts, nobody meets anybody.
+- **`delivery`:** a shipment from an account of the organization arrived in
+  that time, to their own account or to a store of the organization where they
+  live.
+- Both hold for `moves.away` and for `breakaway.away`, which ask the same
+  question. Left out they are false and not written, so saved tables and runs
+  are as before. No laboratory kind declares them yet; step 8's world will.
+- **Mine, open to correction:**
+  - It does not matter who travelled to whom.
+  - Being in one place is enough; a place is as large as the world's map
+    makes it.
+  - A delivery to a store reaches every member who lives there.
+- **Not built: a message.** Core has no letters or messages to read.
+- **Known limit:** the runtime lands shipments of supply lanes and contracts
+  only, so no laboratory sends one to a person yet. That case is tested on a
+  core world.
+- **Tests, seen failing first:** the meeting and the delivery to a store, in
+  `crates/fde-runtime/tests/regime_contact.rs`. One list of expected ticks was
+  wrong by a period and was corrected; the same test now also compares that
+  trip with a separate count made tick by tick. Never seen failing: that a table
+  without the fields is written as before, and the delivery to a person (unit
+  test in `regime/allegiance/contact.rs`), which was written after the rule.
+- **Process:** edits were made by script, not the patch tool.
+- **Checked before commit** (optimized build): the unit tests and eight test
+  files of `fde-runtime` and all of `fde-server`: 377 passed, 0 failed, 14
+  ignored; the recordings are unchanged. Clippy first refused three needless
+  copies in the unit test; they were removed, and lint, formatting and the unit
+  tests are clean. The viewer is untouched. Full verification follows.

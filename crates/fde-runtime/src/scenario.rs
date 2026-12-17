@@ -3190,6 +3190,8 @@ fn daily_life_lending(
             by: 5,
             same_place: true,
             paid: true,
+            visit: false,
+            delivery: false,
         };
         regime.allegiance = Some(crate::Allegiance {
             forbidden: vec![],
