@@ -839,6 +839,7 @@ fn factions(
             }),
             relations: Some(crate::Follows { step: 5 }),
             favours: None,
+            police: None,
         }),
         gain: Some(crate::Gain {
             who: gate(LeaderTrait::Opportunism, Some(50), None),

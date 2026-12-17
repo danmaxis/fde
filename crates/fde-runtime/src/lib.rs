@@ -75,11 +75,11 @@ pub use prison::{
 };
 pub use regime::allegiance::{
     Allegiance, Allowed, Answer, Away, Bar, Barred, Bars, Beating, Bent, BentCases, BentJustice,
-    Breakaway, Breakaways, Broke, Capture, Clique, Controlled, Cooling, Coup, Coups, Credit,
-    Divided, Doubts, Ear, Enlist, Extract, Favours, Feud, Feuds, Figure, Follows, Gain, Heat, Held,
-    Holds, Inquiry, Kinds, Leak, LoyaltyTest, LoyaltyTests, Mark, Marked, Marks, Merger, Moves,
-    Operative, Plant, Plot, Price, Protected, Punish, Recovers, Remerge, Seats, Silence, Takeover,
-    Thresholds,
+    BentPolice, Breakaway, Breakaways, Broke, Capture, Clique, Controlled, Cooling, Coup, Coups,
+    Credit, Divided, Doubts, Ear, Enlist, Extract, Favours, Feud, Feuds, Figure, Follows, Gain,
+    Heat, Held, Holds, Inquiry, Kinds, Leak, LoyaltyTest, LoyaltyTests, Mark, Marked, Marks,
+    Merger, Moves, Operative, Plant, Plot, Price, Protected, Punish, Recovers, Remerge, Seats,
+    Shield, Shields, Silence, Takeover, Thresholds,
 };
 pub use regime::court::{Investigators, MAX_REGIME_INVESTIGATORS};
 pub use regime::{
@@ -894,6 +894,10 @@ struct Canonical {
     /// The cases a court's controller bent, and how.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     bent: regime::allegiance::BentCases,
+    /// The cases a controlled police kept from the court or did not carry
+    /// out, and for whom.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    shields: regime::allegiance::Shields,
     /// Who was expelled for another allegiance and awaits trial.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     expelled: prison::Expulsions,
@@ -1070,6 +1074,7 @@ impl Runtime {
                 coups: regime::allegiance::Coups::new(),
                 holds: regime::allegiance::Holds::new(),
                 bent: regime::allegiance::BentCases::new(),
+                shields: regime::allegiance::Shields::new(),
                 expelled: prison::Expulsions::new(),
                 squeezes: prison::Squeezes::new(),
                 paroles: prison::Paroles::new(),
@@ -1162,6 +1167,12 @@ impl Runtime {
     /// The cases a court's controller bent, and how.
     pub fn bent(&self) -> &regime::allegiance::BentCases {
         &self.canonical.bent
+    }
+
+    /// The cases a controlled police kept from the court or did not carry
+    /// out, and for whom.
+    pub fn shields(&self) -> &regime::allegiance::Shields {
+        &self.canonical.shields
     }
 
     /// Who was expelled for another allegiance and awaits trial.
@@ -3850,6 +3861,9 @@ fn hash(
     }
     if !canonical.bent.is_empty() {
         field!("bent", &canonical.bent);
+    }
+    if !canonical.shields.is_empty() {
+        field!("shields", &canonical.shields);
     }
     if !canonical.captives.is_empty() {
         field!("captives", &canonical.captives);

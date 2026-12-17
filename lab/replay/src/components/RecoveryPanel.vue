@@ -43,6 +43,8 @@ const COURT_ACTS: Record<string, string> = {
   sentence_bent: 'A shorter term was given: somebody in the court serves their organization',
   record_held: 'The evidence was held back by somebody in the court who serves their organization',
   record_destroyed: 'The evidence was destroyed by somebody in the court who serves their organization',
+  relieved: 'Not brought to the court: somebody in the police serves their organization',
+  hidden: 'Not taken: somebody in the police serves their organization',
   resisted: 'Resisted being taken', misconduct: 'Misconduct in custody', escaped: 'Escaped from custody',
   recaptured: 'Brought back to custody', walked_free: 'Walked free: nobody is left to hold them',
   escape_failed: 'Tried to escape and failed',

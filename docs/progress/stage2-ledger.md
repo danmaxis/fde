@@ -6273,3 +6273,43 @@ case held back lets others proceed.
   `fde-runtime`, `fde-cli` and `fde-server`: 1913 passed, 0 failed, 26
   ignored; the recordings are unchanged. Viewer tests of the changed file,
   type check, Clippy and formatting clean. Full verification follows.
+
+### A14, step 7.3: a controlled police relieves and hides its controller's (2026-12-17)
+
+The plan's item: "a controlled executor does not report declared minor
+offences of the controller's own (`relieved`) and does not pursue them
+(`hidden`); both on record as acts".
+
+- **Declared** as `controlled.police`: `relieves`, a list of faults, and
+  `hides`. A table that names no fault and does not hide is refused, and so is
+  an unknown fault.
+- **Who:** the organization that carries out a court's orders, where it is
+  controlled, for somebody who is the controller's (a member, or of it
+  besides) and is not held. Somebody who decides for it and is the
+  controller's does it; with no such person nothing happens.
+- **Relieves:** a fault on the list is not brought to the court. No case is
+  opened while that lasts, and it takes nobody else's turn before the court.
+- **Hides:** the case is tried, but nobody takes whoever is found guilty and
+  nobody goes after whoever got out. The sentence waits, as it does where
+  nobody will carry it out.
+- **The acts** are `relieved` and `hidden`, once for a case each, among the
+  acts of the case. Each shows to those beside whoever did it. What was done
+  is saved by case (`shields`), left out of the saved state when empty.
+- **Mine, open to correction:**
+  - A case already before the court is not withdrawn; only faults not yet
+    brought are kept back.
+  - Nobody already held is let go.
+  - A debt case can be listed too, though the creditor is the one wronged.
+  - Once control ends, the fault is brought and the sentence carried out.
+- **Known limits:** `shields` is not in `regime_state`, so the recordings need
+  no regeneration; the viewer shows the acts but not what stands. The flight
+  from servitude is brought back by its own rule, which this does not touch.
+  No laboratory kind declares it yet; the world of step 8 will.
+- **Tests, seen failing first:** `crates/fde-runtime/tests/regime_police.rs`
+  (a fault kept from the court; a convict not taken) and the viewer's wording.
+  The honest police and the refused table passed before the rule was on.
+- **Process:** edits were made by script, not the patch tool.
+- **Checked before commit** (optimized build): all of `fde-core`,
+  `fde-runtime`, `fde-cli` and `fde-server`: 1917 passed, 0 failed, 26
+  ignored; the recordings are unchanged. Viewer: 964 passed, 2 skipped; type
+  check, Clippy and formatting clean. Full verification follows.

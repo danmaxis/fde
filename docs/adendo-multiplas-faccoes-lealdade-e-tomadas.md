@@ -1063,6 +1063,12 @@ histórias é um único registro.
 > controlador é escolhida antes das outras para a mesma mercadoria no mesmo
 > lugar, mesmo mais cara. O ato nomeia quem foi preterido, e conta como
 > suspeito sobre quem decidiu.
+>
+> **Construído depois (2026-12-17, A14, passo 7.3):** polícia que alivia ou
+> ajuda a esconder (`controlled.police`, atos `relieved` e `hidden`). Onde
+> quem executa as ordens do tribunal é controlado, uma falta menor declarada
+> de alguém do controlador não chega ao tribunal, e um condenado do
+> controlador não é levado nem procurado. Quem já está preso não é solto.
 
 - A Parte A descreve o código do commit `7144950` do ramo `g07-integration`,
   lido e não executado: nenhum teste foi rodado para escrever este arquivo.

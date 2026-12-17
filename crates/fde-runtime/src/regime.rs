@@ -7204,17 +7204,27 @@ fn run_offences(c: &mut Canonical, tick: Tick, rule: &OffenceRule) -> Result<(),
                 })
     };
     waiting.sort_by_key(|(prefix, _, sequence, _)| !urgent(prefix, *sequence));
+    // What the police keeps from the court takes nobody's turn before it.
+    let mut acts = Vec::new();
+    let mut kept_back = BTreeSet::new();
+    for (prefix, allegation, sequence, hand) in &waiting {
+        let entry = json!({"offence": sequence, "offender": hand, "kind": prefix});
+        let case = format!("{prefix}:{sequence}");
+        let of = (case.as_str(), *hand, rule.court, rule.executor);
+        if allegiance::police::relieves(c, tick, of, allegation, &entry, &mut acts) {
+            kept_back.insert((*prefix, *sequence));
+        }
+    }
     for (prefix, allegation, sequence, hand) in waiting {
         let alive = c
             .world
             .people()
             .get(&hand)
             .is_some_and(|person| person.life == LifeState::Alive);
-        if alive && busy.insert(hand) {
+        if alive && !kept_back.contains(&(prefix, sequence)) && busy.insert(hand) {
             work.push((prefix, allegation, sequence, hand));
         }
     }
-    let mut acts = Vec::new();
     let mut blocked = 0u64;
     for (prefix, allegation, sequence, person) in work.into_iter().take(MAX_REGIME_LOANS) {
         let victim = victim_of(c, prefix, sequence);
@@ -7561,10 +7571,48 @@ fn can_tell(world: &World, owner: AccountOwner) -> bool {
     }
 }
 
+/// Advance one case as far as it goes this turn, unless a controlled police
+/// keeps it from the court; where that police takes nobody of its
+/// controller's, the case goes on with nobody to carry its orders out.
+fn pursue(
+    c: &mut Canonical,
+    tick: Tick,
+    charge: &Charge,
+    guilty: &dyn Fn(&Canonical) -> Result<bool, RuntimeError>,
+    acts: &mut Vec<Value>,
+    blocked: &mut u64,
+) -> Result<(), RuntimeError> {
+    let at_large = c
+        .world
+        .people()
+        .get(&charge.person)
+        .is_some_and(|person| !matches!(person.legal_status, LegalStatus::Detained { .. }));
+    let Some(police) = charge.executor.filter(|_| at_large) else {
+        return pursue_openly(c, tick, charge, guilty, acts, blocked);
+    };
+    let of = (charge.case_id.as_str(), charge.person, charge.court, police);
+    if allegiance::police::relieves(c, tick, of, charge.allegation, &charge.entry, acts) {
+        return Ok(());
+    }
+    if !allegiance::police::hides(c, of) {
+        return pursue_openly(c, tick, charge, guilty, acts, blocked);
+    }
+    let unserved = Charge {
+        executor: None,
+        case_id: charge.case_id.clone(),
+        evidence: charge.evidence.clone(),
+        entry: charge.entry.clone(),
+        ..*charge
+    };
+    pursue_openly(c, tick, &unserved, guilty, acts, blocked)?;
+    allegiance::police::hid(c, tick, of, &charge.entry, acts);
+    Ok(())
+}
+
 /// Advance one case as far as it goes this turn: opened, investigated on its
 /// evidence, heard, found guilty or innocent as `guilty` says at the hearing,
 /// custody for the term, release and closure.
-fn pursue(
+fn pursue_openly(
     c: &mut Canonical,
     tick: Tick,
     charge: &Charge,

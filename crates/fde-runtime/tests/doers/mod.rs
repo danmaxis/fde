@@ -70,6 +70,9 @@ const DOERS: &[(&str, Doer)] = &[
     ("record_held", Doer::Named("by", "debtor")),
     ("record_destroyed", Doer::Named("by", "debtor")),
     ("sentence_bent", Doer::Named("by", "debtor")),
+    // Somebody of the police keeps a fault from the court, or takes nobody.
+    ("relieved", Doer::Named("by", "debtor")),
+    ("hidden", Doer::Named("by", "debtor")),
     // Somebody of a court works on a case, in its name.
     ("investigating", Doer::Of("by")),
     ("investigated", Doer::Of("by")),

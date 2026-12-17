@@ -14,6 +14,7 @@ mod extract;
 pub(crate) mod favours;
 mod gain;
 mod inquiry;
+pub(crate) mod police;
 pub(super) mod seats;
 pub use bars::{Bar, Barred, Bars, Protected};
 pub(crate) use bars::{affiliate, assault, join, obligation, stops, stops_order, tell};
@@ -25,6 +26,7 @@ pub use extract::Extract;
 pub use favours::Favours;
 pub use gain::Gain;
 pub use inquiry::{Inquiry, LoyaltyTest, LoyaltyTests};
+pub use police::{BentPolice, Shield, Shields};
 pub use seats::{Clique, Seats};
 
 /// What follows in that entry where somebody swayed the leader to it.
@@ -181,6 +183,8 @@ pub struct Controlled {
     pub relations: Option<Follows>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub favours: Option<Favours>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub police: Option<BentPolice>,
 }
 
 /// Its justice is bent. Where a court is controlled and tries somebody who
@@ -931,6 +935,9 @@ impl Thresholds {
                     .relations
                     .is_none_or(|rule| (1..=100).contains(&rule.step))
                 && rule.favours.is_none_or(|rule| rule.hires || rule.contracts)
+                && rule.police.as_ref().is_none_or(|rule| {
+                    known(&rule.relieves) && (rule.hides || !rule.relieves.is_empty())
+                })
         }) && self.breakaway.is_none_or(|rule| {
             rule.at_least >= 2
                 && rule.low.is_none_or(|low| low <= 100)
