@@ -1181,7 +1181,9 @@ Order of building: (0) commit the servitude declaration, the two fixes
 found with it and a committed sweep tool; (1) the audit of who does each act
 and a standing check; (2) loyalty belongs to a membership; (3) gangs get
 seats, then 3b, 3h, 3e, 3c, 3d, 3f and 3g above; (4) who is beside whom, order and ties,
-secret peers; (5) suspicion
+secret peers; then a world for 3e (user, 2026-12-17: "continue with the
+leader for gain once verification passes"), where those who pay may tell the
+court; (5) suspicion
 recovers, protected people, thresholds by scope; (6) the court's staff
 investigate; (7) visit and shipment as contact, favoured contracts and
 hires, police that relieve or hide, the inner group with its bridge; (8) the

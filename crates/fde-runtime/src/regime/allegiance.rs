@@ -934,8 +934,17 @@ impl Allegiance {
             && self.controlled.as_ref().is_none_or(|rule| {
                 let known = |names: &[String]| {
                     names.iter().all(|name| {
-                        [FLIGHT, ESCAPE, UNPAID_DEBT, ASSAULT, PAROLE, TREASON]
-                            .contains(&name.as_str())
+                        [
+                            FLIGHT,
+                            ESCAPE,
+                            UNPAID_DEBT,
+                            ASSAULT,
+                            PAROLE,
+                            TREASON,
+                            BEATING,
+                            EXTORTION,
+                        ]
+                        .contains(&name.as_str())
                     }) && names.windows(2).all(|pair| pair[0] < pair[1])
                 };
                 rule.leak

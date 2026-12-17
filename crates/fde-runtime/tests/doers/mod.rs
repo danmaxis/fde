@@ -87,6 +87,8 @@ const DOERS: &[(&str, Doer)] = &[
     // gang's to give.
     ("protection_taken", Doer::Of("by")),
     ("gain_shared", Doer::Of("leader")),
+    // One of those squeezed tells the court who asked.
+    ("protection_reported", Doer::Named("by", "person")),
     // What came of an order: the row names who answers for it.
     ("leader_answers", Doer::Body),
     ("adviser_answers", Doer::Body),
@@ -188,9 +190,18 @@ pub fn unaccounted(runtime: &Runtime) -> Vec<String> {
                     wrong.insert(format!("{act}: nobody is declared as doing it"));
                     continue;
                 };
-                let subject = row["debtor"].as_u64().or_else(|| row["person"].as_u64());
+                // The court that tries offences calls whoever it tries the
+                // offender; every other turn calls them the debtor.
+                let tried = if row["debtor"].is_null() && !row["offender"].is_null() {
+                    "offender"
+                } else {
+                    "debtor"
+                };
+                let subject = row[tried].as_u64().or_else(|| row["person"].as_u64());
                 let field = match doer {
-                    Doer::Named(field, to) | Doer::NamedIfAny(field, to) => Some((*field, *to)),
+                    Doer::Named(field, to) | Doer::NamedIfAny(field, to) => {
+                        Some((*field, if *to == "debtor" { tried } else { *to }))
+                    }
                     Doer::Own | Doer::Body | Doer::Of(_) => None,
                 };
                 if let Doer::Of(field) = doer

@@ -889,6 +889,9 @@ struct Canonical {
     /// Who was expelled for another allegiance and awaits trial.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     expelled: prison::Expulsions,
+    /// The protection money somebody told the court of.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    squeezes: prison::Squeezes,
     /// Who is out on parole. Omitted when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     paroles: prison::Paroles,
@@ -1058,6 +1061,7 @@ impl Runtime {
                 holds: regime::allegiance::Holds::new(),
                 bent: regime::allegiance::BentCases::new(),
                 expelled: prison::Expulsions::new(),
+                squeezes: prison::Squeezes::new(),
                 paroles: prison::Paroles::new(),
                 razed: BTreeSet::new(),
                 sealed: None,
@@ -3939,6 +3943,9 @@ fn hash(
     field!("seed_strategy_version", canonical.seed_strategy_version);
     if !canonical.shipment_causes.is_empty() {
         field!("shipment_causes", &canonical.shipment_causes);
+    }
+    if !canonical.squeezes.is_empty() {
+        field!("squeezes", &canonical.squeezes);
     }
     field!("state_version", canonical.state_version);
     if !canonical.travel_causes.is_empty() {

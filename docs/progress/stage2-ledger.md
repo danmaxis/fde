@@ -5949,3 +5949,59 @@ hold" (trust in the leader and loyalty to the organization); the scope is
   seen failing. The pipeline version test first failed only for a missing
   import, so it was not seen failing on the rule.
 - **Process:** many edits were made by script, not the patch tool.
+- **Verified (2026-12-17):** full verification of `dfc4db2`: exit 0, 3211
+  passed, 0 failed. Pushed.
+
+### A14: a world run for gain, and a court that can convict a gang's leader (2026-12-17)
+
+User, 2026-12-17: "continue with the leader for gain once verification
+passes". The rule was built in 3e; this is its world.
+
+- **Found first, and fixed: nobody was ever tried for a beating.** Both story
+  worlds say "the court holds whoever did a beating". Two causes:
+  - the court of the `offences` table tried takings and robberies only. It
+    now tries attacks over loyalty too, where the table says so
+    (`OffenceRule.assaults`; both worlds do, no other world does);
+  - **core contract:** a seat `held_in_custody` is never suspended, but a
+    guilty finding still asked for a suspended seat and was refused. Whoever
+    led a founded organization could not be convicted, in any world, and
+    their case kept the court's one judge busy for good. A finding now leaves
+    such a seat as it is. Suspension, guilt and restoration are unchanged for
+    every other office.
+- **What it changes:** the two story worlds keep their endings on every seed
+  counted (5 of 32 and 8 of 48, the same seeds). Their recordings were
+  regenerated.
+- **Protection money is an offence now** (`Gain.told`, `Gain.convicted`).
+  Each of those who paid tells the court with a declared chance until one
+  has (`protection_reported`); whoever asked is tried (`extortion:<n>`) and
+  held, another asks meanwhile, and whoever led then and still leads answers
+  for each one found guilty. Both are 0 in "two voices", as before.
+- **The world** `daily_life_for_gain`: the Copperlane Crew, five people led
+  by somebody careful and for gain, and the Millrace Lot, five too, hostile
+  to it. As many people on each side, so money makes the crew the stronger.
+  Selectable in the server, the command line and the viewer; recorded as
+  `replay-for-gain.json` (seed 13).
+- **Endings**, seeds 1 to 48, 20 people, 96 ticks: he is kept in 26. He is
+  put out in 22: in 6 with nobody convicted, because too little came in (8,
+  15, 26, 27, 29, 43), and in 16 with at least one of his people convicted.
+- **Compared with one who attacks**, same openings, only the leader's
+  character changed: that one is put out in 42 of 48 (kept in 13, 14, 19, 22,
+  31, 40).
+- **Mine, open to correction:** names, people and numbers; those who pay tell
+  one time in five and nobody threatens them for it; only whoever asked is
+  tried, not the leader who sent them; nothing is paid back; the lot never
+  attacks, so its part is to be outgrown.
+- **Tests, seen failing first:** core
+  `a_finding_leaves_a_seat_held_even_in_custody_as_it_is`; the story worlds'
+  own endings, now checked with `the_court_answers`; viewer wording, kind and
+  recording name. The tests of the new world first failed because it did not
+  exist.
+- **The check on who does what** now reads `offender` as the person tried in
+  rows of `regime_offences`, which have no `debtor`.
+- **Recording:** the story worlds are exported two ticks at a time, not four:
+  with the court at work four ticks held up to 258 events and the server
+  shows 256 at once.
+- **Checked before commit:** every runtime test file passed; server
+  `host_controls` 28 and `lab_replay_export` 5; viewer 963 passed, 2 skipped;
+  type check, build, Clippy and formatting clean. Full verification follows.
+- **Process:** many edits were made by script, not the patch tool.

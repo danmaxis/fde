@@ -219,6 +219,7 @@ function describeAct(
     case 'leader_deposed': return `${together(row.people)}, ${row.people.length} of the ${row.of ?? 'several'} lieutenants of ${of}, put ${who} out as leader${row.held === true ? ', who was in custody' : ''}${row.backedBy.length === 0 ? '' : `, backed by ${together(row.backedBy)}`}; ${someone(row.by)} leads now`
     case 'protection_taken': return `${by.replace('somebody', 'Somebody')} took ${row.amount === null ? 'some' : amount(row.amount)} of protection money for ${of}`
       + `${row.leader === null ? '' : `, led by ${someone(row.leader)}`}, from ${together(row.people).replace('Some people', 'some people')}`
+    case 'protection_reported': return `${by.replace('somebody', 'Somebody')} told the court that ${who} took protection money for ${of}`
     case 'gain_shared': return `${of}${row.leader === null ? '' : `, led by ${someone(row.leader)},`} shared what came in: `
       + `${row.amount === null ? 'some' : amount(row.amount)} each to ${together(row.people).replace('Some people', 'some people')}`
     case 'extracted':
@@ -243,6 +244,7 @@ function describeAct(
         : row.cause === 'succeeded' ? `what they ordered over ${over.replace('Somebody', 'somebody')} was done`
         : row.cause === 'earned' ? 'they brought money in'
         : row.cause === 'nothing' ? 'nothing came in'
+        : row.cause === 'convicted' ? `${over}, whom they sent for money, was found guilty`
         : row.cause === 'dominant' ? 'it is stronger than those against it'
         : row.cause
       return `${of} trusts ${who}, who leads it, ${moved}${cause === null ? '' : `: ${cause}`}`

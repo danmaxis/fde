@@ -541,9 +541,9 @@ does not establish a passing scenario.
 > `daily_life_regional_flexible`, `daily_life_regional_resolute`,
 > `daily_life_circulation_flexible`, `daily_life_circulation_resolute`,
 > `daily_life_lending_bank`, `daily_life_lending_shark`,
-> `daily_life_lending_servitude`, `daily_life_two_voices` and
-> `daily_life_one_at_the_table`. The last two need at least 16 people. Each has
-> its own `scenario.id`: `laboratory-` and the kind, with hyphens.
+> `daily_life_lending_servitude`, `daily_life_two_voices`,
+> `daily_life_one_at_the_table` and `daily_life_for_gain`. The two before the
+> last need at least 16 people and the last 17. Each has its own `scenario.id`: `laboratory-` and the kind, with hyphens.
 
 ### Host commands: `POST /simulation/command`
 
@@ -1155,6 +1155,20 @@ main organization at the start of the row's turn, or null).
 > they are innocent). `order_betrayed` is what happened, not what the leader
 > knows. `extraction_failed` also follows where whoever went is secretly of
 > the organization the agent is in.
+>
+> Attacks over loyalty and protection money in court (2026-12-17). The
+> `offences` table may carry `assaults` (absent: false): whoever beat or
+> killed somebody over loyalty (expelled, hunted, avenged or silenced) is
+> tried too, as case `assault:<n>`, allegation and `kind` `assault`, `<n>`
+> the number of the attack on record. Attacks in custody are not among them.
+> `gain` may carry `told` and `convicted`, 0 to 100 (absent: 0). Each of
+> those who paid tells the court with a chance of `told` in a hundred, until
+> one has: new act `protection_reported` in `regime_allegiance` (`by` who
+> told, `person` who asked, `organization`). Whoever asked is tried as case
+> `extortion:<n>`, allegation and `kind` `extortion`, `<n>` counting what was
+> told from 1. `leader_answers` has one more cause, `convicted`, with `over`
+> whoever was found guilty. In both the rows of `regime_offences` name
+> `offence` `<n>` and `offender`.
 
 #### Not covered here
 

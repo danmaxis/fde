@@ -2,6 +2,9 @@
 use super::*;
 use fde_core::economy::StockLocation;
 
+/// What tells this draw of somebody apart from their others.
+const TELLS: u64 = 4_800;
+
 /// An organization that was founded, led by somebody within `who`, is run
 /// for gain. While they lead it sends nobody into another, strikes nobody
 /// back and has nobody marked or hunted. Each period one of its free
@@ -15,6 +18,11 @@ use fde_core::economy::StockLocation;
 /// `dominant` more for one in which it is stronger than every organization
 /// it and they are hostile to: more living members, or as many and more of
 /// `resource`.
+///
+/// Where the table has a court that tries offences, each of those who paid
+/// tells it with a chance of `told` in a hundred, until one has; whoever
+/// asked is tried for it and cannot ask while they are held. Found guilty,
+/// they cost the leader who sent them `convicted`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Gain {
@@ -31,6 +39,15 @@ pub struct Gain {
     pub nothing: u8,
     #[serde(default)]
     pub dominant: u8,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub told: u8,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub convicted: u8,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(value: &u8) -> bool {
+    *value == 0
 }
 
 impl Gain {
@@ -38,9 +55,16 @@ impl Gain {
         self.who.is_valid()
             && self.take > Quantity::ZERO
             && self.enough > Quantity::ZERO
-            && [self.share, self.earned, self.nothing, self.dominant]
-                .iter()
-                .all(|value| *value <= 100)
+            && [
+                self.share,
+                self.earned,
+                self.nothing,
+                self.dominant,
+                self.told,
+                self.convicted,
+            ]
+            .iter()
+            .all(|value| *value <= 100)
             && step_of(world, self.resource).is_ok_and(|step| {
                 [self.take, self.leave, self.enough]
                     .iter()
@@ -157,6 +181,7 @@ pub(super) fn turn(
             Some((row.id, leader(&c.world, row.id)?, adviser))
         })
         .collect();
+    answer_for_convicted(c, tick, rule, acts)?;
     for (organization, head, adviser) in run {
         let came = collect(c, tick, rule, (organization, head, adviser), acts)?;
         let change = if came >= rule.enough {
@@ -181,6 +206,39 @@ pub(super) fn turn(
                 ("dominant", change, None),
                 acts,
             )?;
+        }
+    }
+    Ok(())
+}
+
+/// Whoever led when it was asked for, and leads still, answers for each of
+/// his people found guilty of it this turn.
+fn answer_for_convicted(
+    c: &mut Canonical,
+    tick: Tick,
+    rule: Gain,
+    acts: &mut Vec<Value>,
+) -> Result<(), RuntimeError> {
+    let guilty: Vec<crate::prison::Squeeze> =
+        (1u64..)
+            .zip(&c.squeezes)
+            .filter(|(sequence, _)| {
+                let case = format!("extortion:{sequence}");
+                c.world.justice().cases.get(&case).is_some_and(|case| {
+                    case.stage == CaseStage::Convicted && case.stage_since == tick
+                })
+            })
+            .map(|(_, squeeze)| *squeeze)
+            .collect();
+    for squeeze in guilty {
+        let organization = squeeze.organization;
+        if let Some(head) = leader(&c.world, organization).filter(|head| {
+            credit::leads_since(&c.world, organization, *head)
+                .is_some_and(|since| since <= squeeze.tick)
+        }) {
+            let change = -i16::from(rule.convicted);
+            let cause = ("convicted", change, Some(squeeze.by));
+            credit::answer(c, tick, (organization, head), cause, acts)?;
         }
     }
     Ok(())
@@ -255,6 +313,28 @@ fn collect(
     });
     swayed(&mut row, adviser);
     acts.push(row);
+    let tried = c
+        .config
+        .regime
+        .as_ref()
+        .is_some_and(|regime| regime.offences.is_some());
+    if tried
+        && let Some(payer) = payers
+            .iter()
+            .copied()
+            .find(|payer| roll(c.seed, *payer, tick, TELLS) < u64::from(rule.told))
+    {
+        c.squeezes.push(crate::prison::Squeeze {
+            tick,
+            organization,
+            by,
+            payer,
+        });
+        acts.push(json!({
+            "act": "protection_reported", "tick": tick, "organization": organization,
+            "by": payer, "person": by,
+        }));
+    }
     let sharers: Vec<(PersonId, AccountId)> = members(&c.world, organization, head)
         .into_iter()
         .chain([head])

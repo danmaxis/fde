@@ -25,12 +25,22 @@ const RING_LEADER: PersonId = PersonId(13);
 const RING_LAST: u64 = 15;
 const ONE_AT_THE_TABLE_MIN_POPULATION: usize = 16;
 
+/// The crew run for gain, its leader and his two lieutenants, and the lot
+/// as large as it that stands against it.
+const CREW_LEADER: PersonId = PersonId(5);
+const CREW_TABLE: [PersonId; 2] = [PersonId(6), PersonId(7)];
+const CREW_LAST: u64 = 9;
+const LOT_LEADER: PersonId = PersonId(10);
+const LOT_LAST: u64 = 14;
+const FOR_GAIN_MIN_POPULATION: usize = 17;
+
 impl LaboratoryKind {
     /// Fewer people than its cast is refused.
     pub(super) fn least_population(self) -> usize {
         match self {
             Self::DailyLifeTwoVoices => TWO_VOICES_MIN_POPULATION,
             Self::DailyLifeOneAtTheTable => ONE_AT_THE_TABLE_MIN_POPULATION,
+            Self::DailyLifeForGain => FOR_GAIN_MIN_POPULATION,
             _ => FDE15_MIN_POPULATION,
         }
     }
@@ -43,6 +53,9 @@ pub(super) fn character(kind: LaboratoryKind, person: &mut Individual) {
         // He sends his own out and does not forgive; the ring waits.
         (LaboratoryKind::DailyLifeOneAtTheTable, FAMILY_LEADER) => (-20, 0),
         (LaboratoryKind::DailyLifeOneAtTheTable, RING_LEADER) => (60, 0),
+        // He is for gain and careful; the lot waits for whoever comes.
+        (LaboratoryKind::DailyLifeForGain, CREW_LEADER) => (60, 80),
+        (LaboratoryKind::DailyLifeForGain, LOT_LEADER) => (60, 0),
         (LaboratoryKind::DailyLifeTwoVoices, id) => match id {
             // He would strike rather than not, but mostly he listens.
             BAND_LEADER => (0, 0),
@@ -114,6 +127,7 @@ pub(super) fn tell(
         (LaboratoryKind::DailyLifeOneAtTheTable, Some(regime)) => {
             one_at_the_table(seed, world, regime).map(Some)
         }
+        (LaboratoryKind::DailyLifeForGain, Some(regime)) => for_gain(seed, world, regime).map(Some),
         _ => Ok(None),
     }
 }
@@ -121,6 +135,7 @@ pub(super) fn tell(
 /// The court tries whoever did a beating or a killing.
 fn beatings_tried() -> OffenceRule {
     OffenceRule {
+        assaults: true,
         court: FDE15_COURT,
         executor: FDE15_COURT,
         jurisdiction: FDE15_JURISDICTION.into(),
@@ -245,6 +260,8 @@ fn two_voices(
             earned: 4,
             nothing: 8,
             dominant: 0,
+            told: 0,
+            convicted: 0,
         }),
         ear: Some(crate::Ear {
             trust: 50,
@@ -370,5 +387,106 @@ fn one_at_the_table(
     Ok(format!(
         "One at the table: Persons {} to {FAMILY_LAST} are Saltmarsh House, a settled family all of whom trust their leader, Person {}, 70 or more, and Persons {} to {RING_LAST} the Quarry Ring it is at war with, 60 hostile each to the other, whose people trust its leader 70; of the three lieutenants at his table, Persons {} to {}, one is secretly of the ring, 80 loyal to it and 20 to the family, and the seed says which; he sends one member at a time into the ring, each once, and his table knows of it: the one who is the ring's tells its leader at 40 in a hundred a period, who makes it known after 8 ticks, puts the agent out and has them beaten six times in ten; the leader hears that an agent is in danger at 40 in a hundred a period and has them got out by whoever he shares the most trust with, which fails one time in ten and always where that is the traitor; he never sees who told, only that it was known: each time he takes everybody who knew of it to be 30 less loyal, and tries whoever he takes to be 60 loyal or less, the least loyal first, with an order only they know of; if it comes out within 12 ticks he accuses them and trusts them 20 less, and if not they are cleared; the traitor gives themself away at 40 in a hundred a period, is put out, beaten six times in ten and hunted, killed at 20 in a hundred a period; the order comes out by itself at 8 in a hundred a period, and then whoever is tried is accused with nothing to show for it, often an innocent, and trusts him 45 less; the family trusts him 8 less for an agent found out, 5 less for a beating and 5 more for one got out or a death he ordered; a lieutenant who trusts him less than 35 or is less than 30 loyal no longer keeps him, as the traitor never did, and six in ten of them put him out, and they begin with at least 50 trust in whoever leads after him; the court holds whoever did a beating or a killing for 8 ticks",
         FAMILY_LEADER.0, FAMILY_LEADER.0, RING_LEADER.0, FAMILY_TABLE[0].0, FAMILY_TABLE[2].0
+    ))
+}
+
+/// A crew run for gain. It takes protection money from whoever belongs
+/// nowhere; the court tries whoever asked, where one of them tells.
+fn for_gain(
+    seed: u64,
+    world: &mut World,
+    regime: &mut RegimeConfig,
+) -> Result<String, RuntimeError> {
+    let quantity = |n: i64| Quantity::from_scaled(n).ok_or(RuntimeError::InvalidScenario);
+    let crew = founded(
+        world,
+        "Copperlane Crew",
+        CREW_LEADER.0..=CREW_LAST,
+        vec![],
+        &[
+            ("leader", CREW_LEADER),
+            ("lieutenant 1", CREW_TABLE[0]),
+            ("lieutenant 2", CREW_TABLE[1]),
+        ],
+    )?;
+    let lot = founded(
+        world,
+        "Millrace Lot",
+        LOT_LEADER.0..=LOT_LAST,
+        vec![(crew, 60)],
+        &[("leader", LOT_LEADER)],
+    )?;
+    world.shift_hostility(crew, lot, 60)?;
+    for person in (CREW_LEADER.0 + 1..=CREW_LAST).map(PersonId) {
+        let trust = drawn(seed, person, CREW_LEADER, 45, 20);
+        world.shift_regard(person, CREW_LEADER, trust, 0)?;
+    }
+    for person in (LOT_LEADER.0 + 1..=LOT_LAST).map(PersonId) {
+        world.shift_regard(person, LOT_LEADER, 60, 0)?;
+    }
+    let hurt = crate::Hurt {
+        severity: 20,
+        heal_ticks: 4,
+    };
+    regime.offences = Some(beatings_tried());
+    regime.allegiance = Some(crate::Allegiance {
+        scrutiny_at: 100,
+        find_chance: 20,
+        report_ticks: 8,
+        expels: true,
+        plant: Some(crate::Plant {
+            who: gate(LeaderTrait::RiskAversion, None, Some(20)),
+            loyal_at_least: 50,
+            cover: 60,
+            once: true,
+        }),
+        kinds: Some(crate::Kinds {
+            crime: vec![],
+            of_crime: crate::Allowed::default(),
+            of_others: crate::Allowed {
+                answers: vec![crate::Answer {
+                    who: gate(LeaderTrait::RiskAversion, None, Some(20)),
+                    does: crate::Operative::Retaliate { hurt },
+                }],
+                punish: Some(crate::Punish {
+                    beating: Some(crate::Beating { chance: 70, hurt }),
+                    ..crate::Punish::default()
+                }),
+                punishes: None,
+            },
+        }),
+        seats: Some(crate::Seats {
+            every: 2,
+            begins: 40,
+            trust: 35,
+            loyalty: 30,
+            held_more: 10,
+            held_weight: 50,
+            support: 100,
+        }),
+        credit: Some(crate::Credit {
+            exposed: 10,
+            hurt: 8,
+            killed: 20,
+            succeeded: 8,
+        }),
+        gain: Some(crate::Gain {
+            who: gate(LeaderTrait::Opportunism, Some(50), None),
+            resource: ResourceId(1),
+            take: quantity(2_000)?,
+            leave: quantity(9_000)?,
+            share: 50,
+            enough: quantity(3_000)?,
+            earned: 4,
+            nothing: 8,
+            dominant: 2,
+            told: 20,
+            convicted: 15,
+        }),
+        ..crate::Allegiance::default()
+    });
+    Ok(format!(
+        "For gain: Persons {} to {CREW_LAST} are the Copperlane Crew, led by Person {} who is for gain, and Persons {} to {LOT_LAST} the Millrace Lot, as many, 60 hostile each to the other; the crew sends nobody into the lot and strikes nobody, but takes protection money, at most 2 credits a period from each who belongs nowhere, leaving them 9, half of it shared; each of those who paid tells the court one time in five, until one has, and whoever asked is held for 8 ticks while another asks in their place; the crew trusts its leader 4 more for a period that brought 3 credits, 2 more for one in which it is stronger than the lot, which is as many people and more money, 8 less for one that brought nothing and 15 less for one of its own found guilty; his two lieutenants put him out together where both trust him less than 35; what the crew makes of him as it opens, 45 to 65, comes from the seed",
+        CREW_LEADER.0, CREW_LEADER.0, LOT_LEADER.0
     ))
 }

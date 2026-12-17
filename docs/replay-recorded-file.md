@@ -212,3 +212,16 @@ This replaces what the sections above say on these points.
 - `replay-one-at-the-table.json` is still seed 35, with the same accusations
   at ticks 24 and 52.
 - The worlds recorded in these three files run under `pipeline_version` 3.
+
+## Addition (2026-12-17): the crew run for gain, and a court that works
+
+- **`lab/replay/public/replay-for-gain.json`**, loaded with
+  `?replay=for-gain`: the kind `daily_life_for_gain`, seed 13, 20 people, no
+  households, frames at ticks 0, 48 and 96. Money comes in, some of those who
+  paid tell, the court holds whoever asked, and the leader is put out at
+  tick 36.
+- `replay-two-voices.json` and `replay-one-at-the-table.json` keep their
+  seeds and were regenerated: whoever gives a beating there is now tried and
+  held, as their assumptions already said.
+- Written by `export_for_gain_replay` and compared byte for byte by
+  `shipped_for_gain_replay_matches_the_server_export`.

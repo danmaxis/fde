@@ -106,6 +106,7 @@ This serves `lab/replay/dist` on port 4173, the same default port as
 | `/?replay=servitude` | Servitude for a debt is lawful |
 | `/?replay=two-voices` | A leader hears two lieutenants of opposite character |
 | `/?replay=one-at-the-table` | A leader looks for the one who betrays him |
+| `/?replay=for-gain` | A leader runs his crew for money, and the court answers |
 
 The file format is described in
 [docs/replay-recorded-file.md](docs/replay-recorded-file.md).
@@ -130,8 +131,9 @@ another kind.
 | `daily_life_lending_servitude` | Lawful servitude for debt; also declares the jail and loyalty rules |
 | `daily_life_two_voices` | The "two voices" story world |
 | `daily_life_one_at_the_table` | The "one at the table" story world |
+| `daily_life_for_gain` | The "for gain" story world |
 
-The last two need at least 16 people; `fde15` and the other `daily_life` kinds
+The two before the last need at least 16 people and the last 17; `fde15` and the other `daily_life` kinds
 need at least 5. The default is 30.
 
 ## Layout
@@ -199,8 +201,8 @@ need at least 5. The default is 30.
 From section A14 of the
 [plan](docs/plans/2026-12-02-arrears-and-debt-recovery.md):
 
-- A world about a leader who runs his gang for gain. The rule exists; its world
-  does not yet.
+- A world about a leader who runs his crew for gain is built; its full
+  verification is pending. Step 5 comes next.
 
 ### Planned
 
@@ -230,8 +232,6 @@ Further out:
 - **The v1 freeze:** the gate 07 ledger says it was approved and carried out;
   [ADR-0006](docs/decisions/0006-v1-freeze-policy.md) and the Stage 2 ledger
   still call it proposed.
-- **Protection money** is not yet an offence: nobody reports it and no court
-  tries it.
 - **Faction creation** has [open design points](docs/plans/2026-12-03-faction-creation.md#open-points-for-the-design).
 
 ## Licence

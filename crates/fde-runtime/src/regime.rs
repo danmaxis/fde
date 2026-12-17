@@ -114,6 +114,10 @@ pub struct OffenceRule {
     /// character.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conduct: Option<Conduct>,
+    /// Whether beatings and killings over loyalty are tried too: those of
+    /// whoever is expelled, hunted, avenged or silenced.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub assaults: bool,
 }
 
 /// Restitution after a robbery: each offences turn the executor returns what
@@ -7045,14 +7049,36 @@ fn aftermath(
     Ok(())
 }
 
+/// The protection money told of as number `sequence`.
+fn squeeze(c: &Canonical, sequence: u64) -> Option<&crate::prison::Squeeze> {
+    let index = usize::try_from(sequence.checked_sub(1)?).ok()?;
+    c.squeezes.get(index)
+}
+
 /// Who the act on record `prefix:sequence` was done to.
-fn victim_of(world: &World, prefix: &str, sequence: u64) -> Option<AccountOwner> {
+fn victim_of(c: &Canonical, prefix: &str, sequence: u64) -> Option<AccountOwner> {
+    let world = &c.world;
     if prefix == "offence" {
         world
             .offences()
             .iter()
             .find(|offence| offence.sequence == sequence)
             .map(|offence| offence.victim)
+    } else if prefix == "extortion" {
+        squeeze(c, sequence).map(|squeeze| AccountOwner::Person(squeeze.payer))
+    } else if prefix == "assault" {
+        // Whoever was killed is spoken for by their organization.
+        let victim = world
+            .assaults()
+            .iter()
+            .find(|receipt| receipt.sequence == sequence)?
+            .input
+            .victim;
+        let main = world.people().get(&victim)?.relations.membership;
+        match main {
+            Some(main) if !living(world, victim) => Some(AccountOwner::Organization(main)),
+            _ => Some(AccountOwner::Person(victim)),
+        }
     } else {
         world
             .robberies()
@@ -7064,6 +7090,15 @@ fn victim_of(world: &World, prefix: &str, sequence: u64) -> Option<AccountOwner>
 
 const TAKING_BY_FORCE: &str = "taking_by_force";
 const ROBBERY: &str = "robbery";
+const BEATING: &str = "assault";
+const EXTORTION: &str = "extortion";
+
+/// Whether an attack on record was done over loyalty, outside any custody.
+fn over_loyalty(input_id: &str) -> bool {
+    ["regime:allegiance:", "regime:silence:"]
+        .iter()
+        .any(|prefix| input_id.starts_with(prefix))
+}
 
 /// The court's turn on takings by force: cases under way go on, and each
 /// offence without a case gets one against the person who did it. A person
@@ -7082,6 +7117,18 @@ fn run_offences(c: &mut Canonical, tick: Tick, rule: &OffenceRule) -> Result<(),
                 .robberies()
                 .iter()
                 .map(|robbery| ("robbery", ROBBERY, robbery.sequence, robbery.input.robber)),
+        )
+        .chain(
+            c.world
+                .assaults()
+                .iter()
+                .filter(|receipt| rule.assaults && over_loyalty(&receipt.input.input_id))
+                .map(|receipt| ("assault", BEATING, receipt.sequence, receipt.input.attacker)),
+        )
+        .chain(
+            (1..)
+                .zip(&c.squeezes)
+                .map(|(sequence, squeeze)| ("extortion", EXTORTION, sequence, squeeze.by)),
         )
         .collect();
     let mut busy = BTreeSet::new();
@@ -7129,7 +7176,7 @@ fn run_offences(c: &mut Canonical, tick: Tick, rule: &OffenceRule) -> Result<(),
     let mut acts = Vec::new();
     let mut blocked = 0u64;
     for (prefix, allegation, sequence, person) in work.into_iter().take(MAX_REGIME_LOANS) {
-        let victim = victim_of(&c.world, prefix, sequence);
+        let victim = victim_of(c, prefix, sequence);
         let charge = Charge {
             case_id: format!("{prefix}:{sequence}"),
             person,
@@ -7156,7 +7203,7 @@ fn run_offences(c: &mut Canonical, tick: Tick, rule: &OffenceRule) -> Result<(),
         // The act on record a sentence of this court was for.
         let act_of = |case_id: &str| -> Option<(&'static str, u64)> {
             let (prefix, sequence) = sentence_of(case_id).split_once(':')?;
-            let prefix = ["offence", "robbery"]
+            let prefix = ["offence", "robbery", "assault", "extortion"]
                 .into_iter()
                 .find(|known| *known == prefix)?;
             Some((prefix, sequence.parse().ok()?))
@@ -7191,7 +7238,7 @@ fn run_offences(c: &mut Canonical, tick: Tick, rule: &OffenceRule) -> Result<(),
             let Some((prefix, sequence)) = act_of(&case_id) else {
                 continue;
             };
-            let victim = victim_of(&c.world, prefix, sequence);
+            let victim = victim_of(c, prefix, sequence);
             let charge = Charge {
                 evidence: format!("custody:{case_id}"),
                 case_id,

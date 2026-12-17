@@ -109,12 +109,16 @@ describe('breakaways and takeovers in words', () => {
       { act: 'leader_answers', tick: 8, person: 4, organization: 7, cause: 'earned', change: 6, over: null, people: [5] },
       { act: 'leader_answers', tick: 8, person: 4, organization: 7, cause: 'nothing', change: -4, over: null, people: [5] },
       { act: 'leader_answers', tick: 8, person: 4, organization: 7, cause: 'dominant', change: 3, over: null, people: [5] },
+      { act: 'protection_reported', tick: 8, person: 5, organization: 7, by: 8 },
+      { act: 'leader_answers', tick: 8, person: 4, organization: 7, cause: 'convicted', change: -15, over: 5, people: [5] },
     ])).toEqual([
       `Person 5 took ${amount(300)} of protection money for Organization 7, led by Person 4, from Person 8 and Person 9`,
       `Organization 7, led by Person 4, shared what came in: ${amount(30)} each to Person 4 and Person 5`,
       'Organization 7 trusts Person 4, who leads it, 6 more: they brought money in',
       'Organization 7 trusts Person 4, who leads it, 4 less: nothing came in',
       'Organization 7 trusts Person 4, who leads it, 3 more: it is stronger than those against it',
+      'Person 8 told the court that Person 5 took protection money for Organization 7',
+      'Organization 7 trusts Person 4, who leads it, 15 less: Person 5, whom they sent for money, was found guilty',
     ])
   })
 

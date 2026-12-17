@@ -1542,6 +1542,7 @@ fn the_collector_is_prosecuted_for_a_taking_and_takes_nothing_from_custody() {
     let f = fixture();
     let civil = civil(&f);
     let rule = OffenceRule {
+        assaults: false,
         court: civil.issuer,
         executor: civil.executor,
         jurisdiction: civil.jurisdiction.clone(),
@@ -2215,6 +2216,7 @@ fn a_robber_of_the_lender_is_on_the_record_and_prosecuted() {
     let robber = PersonId(8);
     let civil = civil(&f);
     let rule = OffenceRule {
+        assaults: false,
         court: civil.issuer,
         executor: civil.executor,
         jurisdiction: civil.jurisdiction.clone(),
@@ -2374,6 +2376,7 @@ fn a_bank_recovers_through_the_court_and_a_loan_shark_by_force() {
         regime.lenders = vec![lender];
         regime.recovery = vec![profile];
         regime.offences = Some(OffenceRule {
+            assaults: false,
             court: court.issuer,
             executor: court.executor,
             jurisdiction: court.jurisdiction.clone(),
@@ -2542,6 +2545,7 @@ fn a_convicted_robber_returns_the_loot_where_the_rule_orders_restitution() {
         let probe = run_with(&f, vec![lender(&f, 1_000_000, 0)], vec![], 0).unwrap();
         let mut regime = probe.config().regime.clone().unwrap();
         regime.offences = Some(OffenceRule {
+            assaults: false,
             court: civil.issuer,
             executor: civil.executor,
             jurisdiction: civil.jurisdiction.clone(),
@@ -3436,6 +3440,7 @@ fn a_loan_shark_holds_a_relative_hostage_and_a_court_frees_them() {
     // Where the court tries offences it frees the hostage of a collector it
     // finds guilty, under a protection order naming the hostage.
     let rule = OffenceRule {
+        assaults: false,
         court,
         executor: court,
         jurisdiction: "district".into(),
@@ -5885,6 +5890,7 @@ fn an_escape_is_tried_good_conduct_shortens_a_term_and_offenders_behave_too() {
     // The court for takings by force: the collector resists being taken.
     let civil = civil(&f);
     let rule = OffenceRule {
+        assaults: false,
         court: civil.issuer,
         executor: civil.executor,
         jurisdiction: civil.jurisdiction.clone(),
@@ -6425,6 +6431,7 @@ fn the_offences_court_tries_an_escape_from_its_own_sentence() {
     let f = fixture();
     let civil = civil(&f);
     let rule = OffenceRule {
+        assaults: false,
         court: civil.issuer,
         executor: civil.executor,
         jurisdiction: civil.jurisdiction.clone(),
@@ -15575,6 +15582,8 @@ fn a_leader_listens_to_the_lieutenant_he_trusts_most() {
             earned: 6,
             nothing: 4,
             dominant: 3,
+            told: 0,
+            convicted: 0,
         }),
         ear,
         ..Allegiance::default()
@@ -15845,6 +15854,8 @@ fn a_leader_for_gain_is_kept_for_what_he_brings_in() {
         earned: 6,
         nothing: 4,
         dominant: 3,
+        told: 0,
+        convicted: 0,
     };
     let table = |gain: Option<Gain>| Allegiance {
         scrutiny_at: 100,

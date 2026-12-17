@@ -87,7 +87,8 @@ const TWO_VOICES: Recording = Recording {
     household_size: 0,
     scenario: "laboratory-daily-life-two-voices",
     frames: &[0, 48, 96],
-    stride: 4,
+    // Four ticks of this world can hold more events than one window shows.
+    stride: 2,
     file: "replay-two-voices.json",
 };
 
@@ -98,6 +99,15 @@ const ONE_AT_THE_TABLE: Recording = Recording {
     seed: 35,
     scenario: "laboratory-daily-life-one-at-the-table",
     file: "replay-one-at-the-table.json",
+    ..TWO_VOICES
+};
+
+/// The crew run for gain, whose leader is put out for those the court took.
+const FOR_GAIN: Recording = Recording {
+    kind: LaboratoryKind::DailyLifeForGain,
+    seed: 13,
+    scenario: "laboratory-daily-life-for-gain",
+    file: "replay-for-gain.json",
     ..TWO_VOICES
 };
 
@@ -848,5 +858,30 @@ async fn shipped_one_at_the_table_replay_matches_the_server_export() {
         rows_of(&document, "leader_deposed")
             .iter()
             .all(|row| row["person"] != 5)
+    );
+}
+
+#[tokio::test]
+#[ignore = "writes the recorded run where FDE_REPLAY_OUTPUT says"]
+async fn export_for_gain_replay() {
+    tell(FOR_GAIN).await;
+}
+
+/// The recorded crew: money comes in, those who paid tell, the court finds
+/// whoever asked guilty, and the leader is put out.
+#[tokio::test]
+async fn shipped_for_gain_replay_matches_the_server_export() {
+    let document = shipped(FOR_GAIN).await;
+    for act in ["protection_taken", "gain_shared", "protection_reported"] {
+        assert!(!rows_of(&document, act).is_empty(), "{act}");
+    }
+    let answered = rows_of(&document, "leader_answers");
+    for cause in ["earned", "dominant", "convicted"] {
+        assert!(answered.iter().any(|row| row["cause"] == cause), "{cause}");
+    }
+    assert!(
+        rows_of(&document, "leader_deposed")
+            .iter()
+            .any(|row| row["person"] == 5)
     );
 }

@@ -48,6 +48,39 @@ fn of(acts: &[Value], act: &str, organization: OrganizationId) -> Vec<Value> {
         .collect()
 }
 
+/// The court does what the world says of it: whoever beat or killed somebody
+/// is tried for it and held.
+fn the_court_answers(runtime: &Runtime, acts: &[Value]) {
+    let tried: Vec<Value> = runtime
+        .events()
+        .iter()
+        .filter(|event| event.kind == "regime_offences")
+        .flat_map(|event| {
+            let rows = event.inputs["prosecuted"].as_array().cloned();
+            rows.unwrap_or_default()
+        })
+        .collect();
+    for row in acts
+        .iter()
+        .filter(|row| {
+            ["beaten", "retaliated", "mark_killed"]
+                .iter()
+                .any(|act| row["act"] == *act)
+        })
+        // In time for the case to be heard before the end.
+        .filter(|row| row["tick"].as_u64().unwrap() + 32 <= u64::from(TICKS))
+    {
+        assert!(
+            tried.iter().any(|entry| {
+                entry["act"] == "detained"
+                    && entry["offender"] == row["by"]
+                    && entry["tick"].as_u64() > row["tick"].as_u64()
+            }),
+            "nobody is held for {row}: {tried:?}"
+        );
+    }
+}
+
 /// Whoever sits in the first office of an organization.
 fn leads(runtime: &Runtime, organization: OrganizationId) -> Option<PersonId> {
     runtime.world().institutions().organizations[&organization].offices[0]
@@ -158,6 +191,7 @@ mod two_voices {
             );
         }
         assert!(!of(&acts, "leader_answers", BAND).is_empty());
+        the_court_answers(&runtime, &acts);
         let wrong = unaccounted(&runtime);
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
         let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
@@ -302,6 +336,7 @@ mod one_at_the_table {
 
     fn told(seed: u64) -> (Runtime, Vec<Value>) {
         let runtime = played(KIND, seed);
+        the_court_answers(&runtime, &acts(&runtime));
         let wrong = unaccounted(&runtime);
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
         let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
@@ -350,5 +385,258 @@ mod one_at_the_table {
             }
             println!();
         }
+    }
+}
+
+mod for_gain {
+    use super::*;
+
+    const KIND: LaboratoryKind = LaboratoryKind::DailyLifeForGain;
+    const CREW: OrganizationId = OrganizationId(4);
+    const LOT: OrganizationId = OrganizationId(5);
+    const LEADER: PersonId = PersonId(5);
+    /// He is kept; put out with no money coming in; put out for those the
+    /// court took.
+    const KEPT: u64 = 1;
+    const DRY: u64 = 15;
+    const BROKEN: u64 = 13;
+
+    fn gain(scenario: &mut Scenario) -> &mut fde_runtime::Gain {
+        let regime = scenario.config.regime.as_mut().unwrap();
+        regime.allegiance.as_mut().unwrap().gain.as_mut().unwrap()
+    }
+
+    /// The world of `seed` after `change`, run to the end.
+    fn run(seed: u64, change: impl FnOnce(&mut Scenario)) -> (Runtime, Vec<Value>) {
+        let mut scenario = build(KIND, seed, 20).unwrap();
+        // Changed by hand, it is no longer the laboratory its seed makes.
+        scenario.laboratory = false;
+        scenario.laboratory_kind = LaboratoryKind::Standard;
+        scenario.laboratory_space = None;
+        change(&mut scenario);
+        let mut runtime = Runtime::new(scenario).unwrap();
+        runtime.step_n(TICKS).unwrap();
+        let acts = acts(&runtime);
+        (runtime, acts)
+    }
+
+    /// What the court did about protection money.
+    fn trials(runtime: &Runtime, act: &str) -> Vec<Value> {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_offences")
+            .flat_map(|event| {
+                let rows = event.inputs["prosecuted"].as_array().cloned();
+                rows.unwrap_or_default()
+            })
+            .filter(|row| row["kind"] == "extortion" && row["act"] == act)
+            .collect()
+    }
+
+    #[test]
+    fn the_world_declares_its_people_and_says_so() {
+        let scenario = build(KIND, 1, 20).unwrap();
+        let organizations = &scenario.world.institutions().organizations;
+        assert_eq!(organizations.len(), 5);
+        assert_eq!(organizations[&CREW].offices[0].titular[0].person, LEADER);
+        assert_eq!(organizations[&CREW].relations[0].target, LOT);
+        // As many on one side as on the other: money makes the difference.
+        let count = |id| organizations[&id].members.len();
+        assert_eq!(count(CREW), count(LOT));
+        assert!(scenario.world.people()[&LEADER].traits.opportunism > 0);
+        for word in ["crew", "protection", "court", "stronger"] {
+            assert!(
+                scenario.assumptions.iter().any(|line| line.contains(word)),
+                "the assumptions do not say {word}"
+            );
+        }
+        assert_eq!(build(KIND, 1, 16), Err(RuntimeError::InvalidScenario));
+        let mut runtime = Runtime::new(scenario).unwrap();
+        runtime.reset_laboratory(1, 17).unwrap();
+        assert_eq!(runtime.scenario().laboratory_kind, KIND);
+    }
+
+    /// Somebody who was squeezed tells, whoever asked is tried and held,
+    /// another asks in their place, and the crew holds it against him.
+    /// Where nobody tells, nobody is tried.
+    #[test]
+    fn whoever_is_squeezed_tells_and_whoever_asked_is_held() {
+        let (silent, quiet) = run(1, |scenario| {
+            gain(scenario).told = 0;
+        });
+        assert!(!of(&quiet, "protection_taken", CREW).is_empty());
+        assert!(of(&quiet, "protection_reported", CREW).is_empty());
+        assert!(trials(&silent, "opened").is_empty());
+
+        let (runtime, acts) = run(1, |scenario| {
+            gain(scenario).told = 100;
+            // So little that he still leads when another has to ask.
+            gain(scenario).convicted = 1;
+        });
+        let taken = of(&acts, "protection_taken", CREW);
+        let told = of(&acts, "protection_reported", CREW);
+        let first = &told[0];
+        assert_eq!(first["tick"], taken[0]["tick"]);
+        assert_eq!(first["person"], taken[0]["by"]);
+        assert!(
+            taken[0]["people"]
+                .as_array()
+                .unwrap()
+                .contains(&first["by"])
+        );
+        let held = trials(&runtime, "detained");
+        assert_eq!(held[0]["offender"], taken[0]["by"]);
+        // Nobody held asks for it; somebody else does in their place.
+        let freed = trials(&runtime, "released");
+        let mut in_place = 0;
+        for row in &taken {
+            let asked = row["tick"].as_u64();
+            for term in held.iter().filter(|term| term["tick"].as_u64() <= asked) {
+                let over = freed
+                    .iter()
+                    .find(|free| free["case"] == term["case"])
+                    .and_then(|free| free["tick"].as_u64());
+                if over.is_none_or(|over| asked < Some(over)) {
+                    assert_ne!(row["by"], term["offender"], "asked while held: {row}");
+                    in_place += 1;
+                }
+            }
+        }
+        assert!(in_place > 0);
+        let cost = of(&acts, "leader_answers", CREW)
+            .into_iter()
+            .find(|row| row["cause"] == "convicted")
+            .expect("he answers for whoever was held");
+        assert!(cost["change"].as_i64().unwrap() < 0);
+        assert_eq!(cost["over"], taken[0]["by"]);
+        let wrong = unaccounted(&runtime);
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+        assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+    }
+
+    /// He brings money in and is trusted more than at the start; nobody is
+    /// sent, struck or hurt for him. The same crew under somebody who
+    /// attacks puts them out.
+    #[test]
+    fn he_is_kept_for_what_he_brings_in_and_one_who_attacks_is_not() {
+        let (trade, acts) = ends(KEPT, None);
+        for act in ["planted", "retaliated", "marked"] {
+            assert!(of(&acts, act, CREW).is_empty(), "{act}");
+        }
+        // A beating is on record as of whoever gave it.
+        let beaten = |acts: &[Value]| {
+            acts.iter()
+                .filter(|row| row["act"] == "beaten")
+                .filter(|row| (5..=9).any(|id| row["person"] == json!(id)))
+                .count()
+        };
+        assert_eq!(beaten(&acts), 0);
+        let opening = build(KIND, KEPT, 20).unwrap();
+        let trust = |world: &fde_runtime::World| -> i16 {
+            let crew = [6, 7, 8, 9].map(PersonId);
+            crew.iter().map(|id| world.regard(*id, LEADER).trust).sum()
+        };
+        assert!(trust(trade.world()) > trust(&opening.world));
+        let causes: Vec<Value> = of(&acts, "leader_answers", CREW)
+            .into_iter()
+            .map(|row| row["cause"].clone())
+            .collect();
+        for cause in ["earned", "dominant"] {
+            assert!(causes.contains(&json!(cause)), "{cause}");
+        }
+        let (war, acts) = run(KEPT, strike);
+        assert!(of(&acts, "protection_taken", CREW).is_empty());
+        assert!(!of(&acts, "planted", CREW).is_empty());
+        assert!(beaten(&acts) > 0);
+        assert_eq!(
+            of(&acts, "leader_deposed", CREW)[0]["person"],
+            json!(LEADER)
+        );
+        assert_ne!(leads(&war, CREW), Some(LEADER));
+    }
+
+    /// Those who belong nowhere have too little to take.
+    #[test]
+    fn he_is_put_out_where_no_money_comes_in() {
+        let (_, acts) = ends(DRY, Some(0));
+        let nothing = of(&acts, "leader_answers", CREW)
+            .iter()
+            .filter(|row| row["cause"] == "nothing")
+            .count();
+        assert!(nothing >= 3, "{nothing}");
+    }
+
+    /// Money comes in, and the court takes whoever goes for it.
+    #[test]
+    fn he_is_put_out_where_the_court_takes_his_people() {
+        ends(BROKEN, Some(3));
+    }
+
+    /// Plays the world of `seed` to the end. He is kept, or put out with at
+    /// least so many of his people found guilty before; none at all for 0.
+    fn ends(seed: u64, put_out: Option<usize>) -> (Runtime, Vec<Value>) {
+        let runtime = played(KIND, seed);
+        let acts = acts(&runtime);
+        let fallen = of(&acts, "leader_deposed", CREW);
+        assert_eq!(leads(&runtime, CREW) == Some(LEADER), put_out.is_none());
+        if let Some(least) = put_out {
+            assert_eq!(fallen[0]["person"], json!(LEADER));
+            let fell = fallen[0]["tick"].as_u64().unwrap();
+            let guilty = of(&acts, "leader_answers", CREW)
+                .iter()
+                .filter(|row| row["cause"] == "convicted" && row["tick"].as_u64() <= Some(fell))
+                .count();
+            assert!(guilty >= least && (least > 0 || guilty == 0), "{guilty}");
+        }
+        the_court_answers(&runtime, &acts);
+        let wrong = unaccounted(&runtime);
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+        assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+        (runtime, acts)
+    }
+
+    /// Not a check: how each seed ends, for tuning.
+    #[test]
+    #[ignore = "prints how each seed ends; for tuning"]
+    fn tune_for_gain() {
+        let seeds = std::env::var("FDE_TUNE_SEEDS").unwrap_or_else(|_| "1,2,3,4,5,6,7,8".into());
+        for seed in seeds.split(',').map(|seed| seed.parse::<u64>().unwrap()) {
+            for striker in [false, true] {
+                let (runtime, acts) = run(seed, |scenario| {
+                    if striker {
+                        strike(scenario);
+                    }
+                });
+                let mut seen = std::collections::BTreeMap::<String, usize>::new();
+                for row in acts.iter().filter(|row| row["organization"] == json!(CREW)) {
+                    let cause = row["cause"].as_str().unwrap_or_default();
+                    let name = format!("{} {cause}", row["act"].as_str().unwrap());
+                    *seen.entry(name.trim().into()).or_default() += 1;
+                }
+                let fell: Vec<_> = of(&acts, "leader_deposed", CREW)
+                    .iter()
+                    .map(|row| format!("{}@{}", row["person"], row["tick"]))
+                    .collect();
+                println!(
+                    "SEED {seed} {}: leads {:?} fell {fell:?} held {} trust {:?} {seen:?}",
+                    if striker { "strikes" } else { "gain" },
+                    leads(&runtime, CREW),
+                    trials(&runtime, "detained").len(),
+                    [6, 7, 8, 9].map(|id| runtime.world().regard(PersonId(id), LEADER).trust),
+                );
+            }
+        }
+    }
+
+    /// The same opening under somebody who attacks.
+    fn strike(scenario: &mut Scenario) {
+        let mut raw = serde_json::to_value(&scenario.world).unwrap();
+        let traits = &mut raw["people"][LEADER.0.to_string()]["traits"];
+        traits["opportunism"] = json!(0);
+        traits["risk_aversion"] = json!(-40);
+        scenario.world = serde_json::from_value(raw).unwrap();
     }
 }

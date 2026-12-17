@@ -202,6 +202,10 @@ pub enum LaboratoryKind {
     /// The same economy with a settled family whose leader all trust, one
     /// of his lieutenants secretly its rival's, and his search for them.
     DailyLifeOneAtTheTable,
+    /// The flexible circulation world with a crew run for gain: it takes
+    /// protection money, those who pay may tell the court, and a lot as
+    /// large as it stands against it.
+    DailyLifeForGain,
 }
 
 impl LaboratoryKind {
@@ -225,7 +229,7 @@ impl LaboratoryKind {
             | Self::DailyLifeLendingBank
             | Self::DailyLifeLendingShark => 3,
             Self::DailyLifeLendingServitude => 4,
-            Self::DailyLifeTwoVoices | Self::DailyLifeOneAtTheTable => 5,
+            Self::DailyLifeTwoVoices | Self::DailyLifeOneAtTheTable | Self::DailyLifeForGain => 5,
         }
     }
 
@@ -249,6 +253,7 @@ impl LaboratoryKind {
                 | Self::DailyLifeLendingServitude
                 | Self::DailyLifeTwoVoices
                 | Self::DailyLifeOneAtTheTable
+                | Self::DailyLifeForGain
         )
     }
 
@@ -258,7 +263,8 @@ impl LaboratoryKind {
             Self::DailyLifeRegionalFlexible
             | Self::DailyLifeCirculationFlexible
             | Self::DailyLifeTwoVoices
-            | Self::DailyLifeOneAtTheTable => Some(false),
+            | Self::DailyLifeOneAtTheTable
+            | Self::DailyLifeForGain => Some(false),
             Self::DailyLifeRegionalResolute
             | Self::DailyLifeCirculationResolute
             | Self::DailyLifeLendingBank
@@ -279,6 +285,7 @@ impl LaboratoryKind {
                 | Self::DailyLifeLendingServitude
                 | Self::DailyLifeTwoVoices
                 | Self::DailyLifeOneAtTheTable
+                | Self::DailyLifeForGain
         )
     }
 
@@ -481,7 +488,8 @@ impl Scenario {
             | LaboratoryKind::DailyLifeLendingShark
             | LaboratoryKind::DailyLifeLendingServitude
             | LaboratoryKind::DailyLifeTwoVoices
-            | LaboratoryKind::DailyLifeOneAtTheTable => {
+            | LaboratoryKind::DailyLifeOneAtTheTable
+            | LaboratoryKind::DailyLifeForGain => {
                 Self::build_daily_life_laboratory(seed, options, space, kind)
             }
         }?;
@@ -3143,6 +3151,7 @@ fn daily_life_lending(
         },
     }];
     regime.offences = Some(OffenceRule {
+        assaults: false,
         court: FDE15_COURT,
         executor: FDE15_COURT,
         jurisdiction: FDE15_JURISDICTION.into(),

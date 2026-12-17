@@ -1686,6 +1686,11 @@ async fn the_worlds_of_one_dynamic_are_kinds_a_host_can_reset_to() {
             "laboratory-daily-life-one-at-the-table",
             &["seats", "credit", "extract", "inquiry"][..],
         ),
+        (
+            "daily_life_for_gain",
+            "laboratory-daily-life-for-gain",
+            &["seats", "credit", "gain"][..],
+        ),
     ] {
         let mut client = Client::spatial_fde15(8).await;
         client

@@ -31,6 +31,10 @@ describe('resolveReplaySource', () => {
     expect(!other.ok && other.error).toContain('?replay=two-voices')
   })
 
+  it('loads the recorded crew for ?replay=for-gain', () => {
+    expect(resolveReplaySource('?replay=for-gain')).toEqual({ ok: true, file: 'replay-for-gain.json' })
+  })
+
   it('loads the recorded family for ?replay=one-at-the-table', () => {
     expect(resolveReplaySource('?replay=one-at-the-table')).toEqual({ ok: true, file: 'replay-one-at-the-table.json' })
   })

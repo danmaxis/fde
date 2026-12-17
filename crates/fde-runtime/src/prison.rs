@@ -940,6 +940,21 @@ pub struct Expulsion {
     pub cause: Option<String>,
 }
 
+/// Somebody told the court who took protection money from them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Squeeze {
+    pub tick: Tick,
+    /// The organization it was taken for, and who asked for it.
+    pub organization: OrganizationId,
+    pub by: PersonId,
+    /// Whoever paid and told of it.
+    pub payer: PersonId,
+}
+
+/// In the order they were told; the first is number 1.
+pub type Squeezes = Vec<Squeeze>;
+
 /// Per person expelled.
 pub type Expulsions = BTreeMap<PersonId, Expulsion>;
 
