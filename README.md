@@ -190,17 +190,17 @@ need at least 5. The default is 30.
   2026-12-02 ([ledger](docs/progress/stage2-ledger.md)).
 - **Debt recovery, custody and the first loyalty rules** are built and tested
   ([plan](docs/plans/2026-12-02-arrears-and-debt-recovery.md)).
-- **A14, steps 0 to 3**, with the additions 3b to 3h and both story worlds.
+- **A14, steps 0 to 4**, with the additions 3b to 3h and both story worlds, are
+  built and verified. Step 4 settles who is beside whom, who goes first, and
+  which secret members know each other.
 
 ### Under way
 
 From section A14 of the
 [plan](docs/plans/2026-12-02-arrears-and-debt-recovery.md):
 
-- **Step 4:** who is beside whom, who goes first, and which secret members know
-  each other. Committed; full verification pending.
-- **Next:** a world about a leader who runs his gang for gain. The rule exists;
-  its world does not.
+- A world about a leader who runs his gang for gain. The rule exists; its world
+  does not yet.
 
 ### Planned
 
