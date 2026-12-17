@@ -150,24 +150,6 @@ fn in_custody(world: &World, person: PersonId) -> bool {
         .is_some_and(|person| matches!(person.legal_status, LegalStatus::Detained { .. }))
 }
 
-/// Its living members, the one with most standing first.
-fn by_standing(world: &World, organization: OrganizationId) -> Vec<PersonId> {
-    let mut people: Vec<_> = row(world, organization)
-        .into_iter()
-        .flat_map(|row| &row.members)
-        .filter(|member| member.left.is_none() && living(world, member.person))
-        .map(|member| {
-            (
-                std::cmp::Reverse(world.loyalty(member.person, None)),
-                member.joined,
-                member.person,
-            )
-        })
-        .collect();
-    people.sort();
-    people.into_iter().map(|(_, _, person)| person).collect()
-}
-
 /// `subject` leaves `office`, and `successor` takes it where one is named.
 fn vacate(
     c: &mut Canonical,

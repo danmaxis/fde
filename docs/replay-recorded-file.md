@@ -197,3 +197,18 @@ This replaces what the sections above say on these points.
 - **`regime_state` has sixteen keys:** `loyalty_tests` was added. The other
   recorded files were regenerated; compared with the files before, the only
   difference is that key, empty, in each frame.
+
+## Addition (2026-12-17, A14 step 4): new seeds, pipeline version 3
+
+This replaces what the sections above say on these points.
+
+- **`replay-servitude.json` is seed 397 now**, about 6.0 MB. It does not show
+  two lines of the coverage list: `dropped` / `retaliated` /
+  `silenced_by_own`, and `loyalty_moved`. It was the best of 16 seeds tried
+  through the server. The runtime tests use 328, 164 and 352, each held to
+  the two lines it misses; between them they show every line.
+- **`replay-two-voices.json` is seed 3 now.** The leader is put out at tick
+  16 by the lieutenant for gain, with two members behind him.
+- `replay-one-at-the-table.json` is still seed 35, with the same accusations
+  at ticks 24 and 52.
+- The worlds recorded in these three files run under `pipeline_version` 3.

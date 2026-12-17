@@ -131,6 +131,43 @@ pub struct Office {
     /// an organization that was founded carries it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held_in_custody: bool,
+    /// The office of the same organization it answers to; absent, whichever
+    /// governs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers_to: Option<OfficeId>,
+}
+
+/// Whether every office that says whom it answers to names another one of
+/// `offices`, and following them never comes back to where it began.
+fn chain_holds(offices: &[Office]) -> bool {
+    let above = |id: OfficeId| {
+        offices
+            .iter()
+            .find(|office| office.id == id)
+            .map(|office| office.answers_to)
+    };
+    offices.iter().all(|office| {
+        let mut next = office.answers_to;
+        for _ in 0..offices.len() {
+            let Some(id) = next else {
+                return true;
+            };
+            let Some(further) = above(id) else {
+                return false;
+            };
+            next = further;
+        }
+        next.is_none()
+    })
+}
+
+/// After offices went elsewhere, those that answered to one no longer
+/// among `offices` answer to whichever governs them.
+fn cut_chain(offices: &mut [Office]) {
+    let here: Vec<OfficeId> = offices.iter().map(|office| office.id).collect();
+    for office in offices {
+        office.answers_to = office.answers_to.filter(|id| here.contains(id));
+    }
 }
 impl Office {
     /// Whether `e` may sit in it as one of `org`: alive, a member, with the
@@ -159,6 +196,7 @@ impl Office {
             acting: vec![],
             history: vec![],
             held_in_custody: false,
+            answers_to: None,
         }
     }
 }
@@ -386,6 +424,9 @@ impl Organization {
             {
                 return Err("membership history overlaps or has duplicate open row".into());
             }
+        }
+        if !chain_holds(&self.offices) {
+            return Err("office answers to none of its organization".into());
         }
         for o in &self.offices {
             if o.cardinality == 0
@@ -1886,6 +1927,8 @@ impl Institutions {
                     .remove(i),
             );
         }
+        cut_chain(&mut dst.offices);
+        cut_chain(&mut next.organizations.get_mut(&source).unwrap().offices);
         for (resource, amount) in &selection.resources {
             let srcstock = next
                 .organizations
@@ -1989,6 +2032,7 @@ impl Institutions {
                 return Err("split leader is ineligible for target governing office".into());
             }
             clone.id = requested;
+            clone.answers_to = None;
             clone.titular.clear();
             clone.acting.clear();
             clone.titular.push(Assignment {
@@ -2086,6 +2130,14 @@ impl Institutions {
             remapped.id = new_id;
             office_remaps.push((office.id, new_id));
             transferred_offices.push(remapped);
+        }
+        for office in &mut transferred_offices {
+            office.answers_to = office.answers_to.and_then(|above| {
+                office_remaps
+                    .iter()
+                    .find(|(old, _)| *old == above)
+                    .map(|(_, new)| *new)
+            });
         }
         let target_org = next.organizations.get_mut(&target).unwrap();
         for m in &selection.people {

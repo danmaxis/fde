@@ -5881,3 +5881,71 @@ hold" (trust in the leader and loyalty to the organization); the scope is
   export and reset were written with the code, not seen failing first. Tests
   that list every key of the regime state were given the new one.
 - **Process:** several edits were made by script, not the patch tool.
+
+### A14, step 4: who is beside whom, who goes first, secret peers (2026-12-17)
+
+- **Asked** (user, 2026-12-16): P4 "Chain of command too", P8 "Fixed order,
+  then standing, then id", P13 "Only through whoever brought them in".
+- **Core contract:** an office may name the one it answers to
+  (`Office.answers_to`, absent where it answers to whichever governs). It
+  must be one of the same organization, with no circle. A split leaves
+  nobody answering to an office of the other side; a merger gives the chain
+  the new ids. Every world without it keeps its saved form.
+- **Beside somebody** (`fellows`): the living members of their organization
+  at the same place (home, or the jail's block) and whoever holds the office
+  they answer to, wherever that is. Until now it was everybody with no
+  office, wherever they lived.
+- **Who goes first** (`standing`): most loyal to the side in question, then
+  longest of it, then the lower id. It replaces the lower id for who leads
+  with no office, beats, hunts, retaliates, drops, tells, plots, is sent, is
+  asked, is won over and collects. Between organizations the lower id stays.
+- **Who strikes is there:** a beating, a death mark, a retaliation and a
+  silencing need somebody at the same place as the victim. This closes what
+  step 1 left open.
+- **Secret peers:** recruiter and recruited, sender and sent know each other.
+  One who is of the other organization too never tells, and is no danger to
+  an agent. A recruiter no longer passes over somebody who is secretly of it
+  already: he does not know it, tries them, and the two find each other out
+  (`recognized`). A coup already makes its plotters open.
+- **Version:** a world that declares `allegiance` runs under pipeline 3.
+  Others keep version 2 and their exact runs. A save made by an allegiance
+  world under version 2 is refused.
+- **Mine, open to correction:** with no office the most loyal member leads,
+  so who leads may change as loyalty moves; only the office directly above
+  watches, not the ones above that; whoever puts somebody out does not think
+  less of the organization for it; home stands for the place of work, since
+  core has no workplace.
+- **Older tests changed**, all in `regime_lending.rs`, each because an answer
+  above changes what it specified or who is at hand in its fixture:
+  - P4, expected result: `a_suspension_and_a_purge_move_loyalty` (Person 2
+    lives elsewhere and no longer minds), and
+    `nothing_is_done_where_there_is_nobody_to_do_it` (the office holder is
+    beside them now, so somebody does trust them less);
+  - P4, fixture only: `a_breakaway_merges_back_on_terms` and
+    `where_none_is_founded_they_defect_together` (whoever doubts them lives
+    where they do), `a_hostage_gets_away_fights_back_resents_leaves_or_is_turned`
+    (the office holder lives there too and cannot be turned);
+  - P13, expected result: `an_insider_recruits_those_beside_them` and
+    `a_leader_sends_a_loyal_member_into_a_hostile_organization` (known to
+    whoever brought or sent them, instead of to nobody).
+- **No longer covered:** somebody found out with nobody beside them at all.
+- **Seeds:** exposure is rarer now, since it takes somebody near. Of seeds 1
+  to 400 of the servitude world none shows every line; 328, 164 and 352 miss
+  two each and between them show all. The owed lists grew from one line on
+  one seed to two on each of three. The last step searches again, and may
+  have to settle that world's people closer together.
+- **Endings again**, same seeds and ticks as before: the band's leader is put
+  out in 5 of 32 (3, 21, 26, 27, 32); in the family the traitor is found and
+  he stays in 34 of 48, he is put out in 8 (7, 12, 22, 24, 27, 36, 37, 42),
+  and the traitor is never found in 6 (1, 8, 34, 41, 44, 46). These replace
+  the counts under 3f and 3g.
+- **Found while testing:** somebody given a block was taken to be in block 0
+  for the rest of that tick; and the new rule first reached worlds without
+  `allegiance` too. Both fixed before commit.
+- **Tests:** core `an_office_answers_to_another_of_its_organization`; runtime
+  `beside_somebody_are_those_at_the_same_place_and_whom_they_answer_to`,
+  `the_one_with_most_standing_goes_first_and_strikes_only_who_is_there`,
+  `secret_members_know_only_whoever_brought_them_in`; viewer wording: all
+  seen failing. The pipeline version test first failed only for a missing
+  import, so it was not seen failing on the rule.
+- **Process:** many edits were made by script, not the patch tool.

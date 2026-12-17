@@ -1358,28 +1358,43 @@ fn not_shown(seen: &std::collections::BTreeMap<String, usize>) -> Vec<&'static [
 /// of it; most others show less.
 #[test]
 fn one_run_of_the_servitude_kind_shows_each_rule_first_seed() {
-    one_run_shows_each_rule(SERVITUDE_SEEDS[0], &[]);
+    one_run_shows_each_rule(SERVITUDE_SEEDS[0], SERVITUDE_OWED[0]);
 }
 
 #[test]
 fn one_run_of_the_servitude_kind_shows_each_rule_second_seed() {
-    one_run_shows_each_rule(SERVITUDE_SEEDS[1], &[]);
+    one_run_shows_each_rule(SERVITUDE_SEEDS[1], SERVITUDE_OWED[1]);
 }
 
-/// Owed: seeds 1 to 1400 gave two runs that show every line once nothing
-/// is done by nobody (A14, step 1). Until the last step of A14 chooses
-/// seeds again, the third run is held to exactly what it is known not to
-/// show, which the other two show (user, 2026-12-16: "proceed with partial
-/// seeds and leave the complete seed search to the final step").
 #[test]
 fn one_run_of_the_servitude_kind_shows_each_rule_third_seed() {
-    one_run_shows_each_rule(SERVITUDE_SEEDS[2], SERVITUDE_OWED);
+    one_run_shows_each_rule(SERVITUDE_SEEDS[2], SERVITUDE_OWED[2]);
 }
 
-const SERVITUDE_SEEDS: [u64; 3] = [1149, 1184, 1017];
+/// Between them the three show every line.
+#[test]
+fn no_rule_is_owed_by_every_seed() {
+    for rule in SERVITUDE_OWED[0] {
+        assert!(
+            SERVITUDE_OWED[1..].iter().any(|owed| !owed.contains(rule)),
+            "{rule:?} is shown by none"
+        );
+    }
+}
 
-/// What the third seed does not show yet. Empty when the search is done.
-const SERVITUDE_OWED: &[&[&str]] = &[&["recruited", "approach_reported"]];
+const SERVITUDE_SEEDS: [u64; 3] = [328, 164, 352];
+
+/// What each seed does not show yet. Owed: of seeds 1 to 400, tried once
+/// those beside somebody are the ones at the same place (A14, step 4), none
+/// shows every line. Until the last step of A14 chooses seeds again each
+/// run is held to exactly what it is known not to show (user, 2026-12-16:
+/// "proceed with partial seeds and leave the complete seed search to the
+/// final step"). Empty when the search is done.
+const SERVITUDE_OWED: [&[&[&str]]; 3] = [
+    &[&["worked"], &["loyalty_moved"]],
+    &[&["worked"], &["dropped", "retaliated", "silenced_by_own"]],
+    &[&["dropped", "retaliated", "silenced_by_own"], &["planted"]],
+];
 
 fn one_run_shows_each_rule(seed: u64, owed: &[&'static [&'static str]]) {
     // With households of three: somebody's kin are their visitors.

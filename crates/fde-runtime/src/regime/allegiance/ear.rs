@@ -68,7 +68,12 @@ pub(super) fn voice(
             .filter(|person| living(world, *person))
             .map(|person| (world.regard(head, person).trust, person))
             .filter(|(trust, _)| *trust >= i16::from(rule.trust))
-            .max_by_key(|(trust, person)| (*trust, std::cmp::Reverse(*person)))
+            .max_by_key(|(trust, person)| {
+                (
+                    *trust,
+                    std::cmp::Reverse(standing(world, *person, organization)),
+                )
+            })
             .map(|(_, person)| person)
     });
     Some(Voice {

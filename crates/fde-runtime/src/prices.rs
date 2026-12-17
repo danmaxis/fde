@@ -273,7 +273,7 @@ pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
     let Some(config) = c.config.prices.clone() else {
         return Ok(0);
     };
-    if c.pipeline_version != TRAVEL_PIPELINE_VERSION {
+    if c.pipeline_version < TRAVEL_PIPELINE_VERSION {
         return Err(RuntimeError::InvalidSnapshot);
     }
     if tick.get() == 0 || !tick.get().is_multiple_of(config.period_ticks) {

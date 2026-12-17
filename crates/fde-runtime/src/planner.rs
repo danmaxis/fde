@@ -492,7 +492,7 @@ pub(crate) fn observation(
         .config
         .planner
         .as_ref()
-        .filter(|_| c.pipeline_version == TRAVEL_PIPELINE_VERSION)
+        .filter(|_| c.pipeline_version >= TRAVEL_PIPELINE_VERSION)
         .is_some_and(|planner| planner.fits(world, lane_id, evidence))
     {
         return Err(RuntimeError::InvalidCommand);
@@ -931,7 +931,7 @@ pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
     let Some(config) = c.config.planner.clone() else {
         return Ok(0);
     };
-    if c.pipeline_version != TRAVEL_PIPELINE_VERSION {
+    if c.pipeline_version < TRAVEL_PIPELINE_VERSION {
         return Err(RuntimeError::InvalidSnapshot);
     }
     // A lane with an end at a destroyed place is closed.

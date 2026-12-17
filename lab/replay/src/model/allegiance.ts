@@ -281,6 +281,7 @@ function describeAct(
       + `${row.by === null ? '' : `, convinced by ${someone(row.by)}`}`
     case 'recruited': return `${who} of ${name(row.main)} was won over by ${by} and is secretly of ${of}`
     case 'approach_refused': return `${who} of ${name(row.main)} refused ${by}, and knows now that they are of ${of}`
+    case 'recognized': return `${by} tried to win over ${who} of ${name(row.main)}: both were secretly of ${of} already, and know it of each other now`
     default: {
       const parts = [row.person === null ? null : who, row.organization === null ? null : of].filter((part) => part !== null)
       return parts.length === 0 ? row.act : `${row.act}: ${parts.join(', ')}`

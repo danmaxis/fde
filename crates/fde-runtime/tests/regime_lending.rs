@@ -8740,9 +8740,21 @@ fn a_hostage_gets_away_fights_back_resents_leaves_or_is_turned() {
     let (ringed, recruits) = free.split_at(free.len() - 2);
     let ring = OrganizationId(2);
     let f = joining(&enlisting(&f, ringed, ring.0, 1), recruits, court.0);
+    // Whoever holds the office lives where the two guards do and is nobody
+    // to turn, so that somebody beside them is left to tell of them.
+    let f = edited(&f, |raw| {
+        raw["people"]["4"]["relations"]["residence"] =
+            raw["people"][recruits[0].to_string()]["relations"]["residence"].clone();
+        for (person, discipline) in [(4, 50), (recruits[0], -50), (recruits[1], -50)] {
+            raw["people"][person.to_string()]["traits"]["discipline"] = json!(discipline);
+        }
+    });
     let turning = HostageOwn {
         turned: Some(Turned {
-            who: EVERYBODY,
+            who: LeaderGate {
+                at_most: Some(-1),
+                ..EVERYBODY
+            },
             after_ticks: 4,
             loyalty: 80,
             main_cut: 50,
@@ -10868,7 +10880,12 @@ fn a_leader_sends_a_loyal_member_into_a_hostile_organization() {
         .world()
         .affiliation(PersonId(agent), firm)
         .expect("still the firm's in secret");
-    assert!(row.secret && row.loyalty == 100 && row.known_to.is_empty());
+    assert!(row.secret && row.loyalty == 100);
+    // Known to whoever sent them, and to nobody else.
+    assert_eq!(
+        row.known_to.keys().copied().collect::<Vec<_>>(),
+        [PersonId(1)]
+    );
     assert_eq!(sent.world().loyalty(PersonId(agent), None), 60);
     // What was made of their loyalty to the firm says nothing of their
     // loyalty to the ring: it is forgotten as they change sides.
@@ -11920,8 +11937,8 @@ fn a_suspension_and_a_purge_move_loyalty() {
     assert_eq!(out.len(), 1, "{out:?}");
     assert_eq!(out[0]["person"], agent);
     let moved = said(&runtime, "loyalty_moved");
-    // Person 2 was the firm's from the start and holds no office.
-    let beside = [2, free[2], free[3]];
+    // Beside them are the two who live where they do and did not know.
+    let beside = [free[2], free[3]];
     assert_eq!(
         moved
             .iter()
@@ -11952,7 +11969,9 @@ fn a_suspension_and_a_purge_move_loyalty() {
     for id in beside {
         assert_eq!(runtime.world().loyalty(PersonId(id), None), 90);
     }
-    // Whoever knew and the commander think no less of the firm for it.
+    // Whoever knew, the commander who put them out and Person 2, who lives
+    // elsewhere, think no less of the firm for it.
+    assert_eq!(runtime.world().loyalty(PersonId(2), None), 100);
     assert_eq!(runtime.world().loyalty(PersonId(knower), None), 100);
     assert_eq!(runtime.world().loyalty(PersonId(1), None), 100);
     // Not declared, an expulsion moves nothing.
@@ -12505,9 +12524,11 @@ fn nothing_is_done_where_there_is_nobody_to_do_it() {
         terms,
         ..Allegiance::default()
     };
+    // Whose office they answer to is beside them, and trusts them less.
     let kept = run(&burned(&f), telling(vec![]), 16);
     assert_eq!(said(&kept, "reported").len(), 1);
-    assert!(said(&kept, "distrusted").is_empty());
+    assert_eq!(said(&kept, "distrusted").len(), 1);
+    assert_eq!(kept.world().seen_loyalty(PersonId(1), PersonId(2)), 70);
     // The ring drops whoever is found out; with nobody in it, nobody does.
     let dropping = telling(vec![(ring, Operative::Drop)]);
     let dropped = run(&burned(&f), dropping.clone(), 16);
@@ -13173,11 +13194,11 @@ fn where_none_is_founded_they_defect_together() {
         .collect();
     // Three join the firm; the market is against the firm (80).
     let mut f = enlisting(&joining(&f, &free[..3], firm.0), &[], market.0, firm.0);
-    // Person 2 of the firm takes two of them for disloyal.
+    // The third, who lives where they do, takes two of them for disloyal.
     for id in &free[..2] {
         f.scenario
             .world
-            .shift_seen_loyalty(PersonId(2), PersonId(*id), -60)
+            .shift_seen_loyalty(PersonId(free[2]), PersonId(*id), -60)
             .unwrap();
     }
     let rule = Breakaway {
@@ -13386,8 +13407,8 @@ fn a_breakaway_merges_back_on_terms() {
         breakaway: Some(breakaway),
         ..Allegiance::default()
     };
-    // Person 2 of the firm takes two of the three for disloyal: they
-    // break away at tick 4.
+    // The third, who lives where they do, takes the two others for
+    // disloyal: they break away at tick 4.
     let mut doubted = Fixture {
         scenario: f.scenario.clone(),
         market: f.market,
@@ -13397,7 +13418,7 @@ fn a_breakaway_merges_back_on_terms() {
         doubted
             .scenario
             .world
-            .shift_seen_loyalty(PersonId(2), PersonId(*id), -60)
+            .shift_seen_loyalty(PersonId(free[2]), PersonId(*id), -60)
             .unwrap();
     }
     let suspected = Breakaway {
@@ -13631,7 +13652,12 @@ fn an_insider_recruits_those_beside_them() {
         .world()
         .affiliation(PersonId(free[1]), ring)
         .expect("the ring's in secret");
-    assert!(row.secret && row.loyalty == 60 && row.known_to.is_empty());
+    assert!(row.secret && row.loyalty == 60);
+    // Known to whoever brought them in, and to nobody else.
+    assert_eq!(
+        row.known_to.keys().copied().collect::<Vec<_>>(),
+        [PersonId(free[0])]
+    );
     // Whoever feels enough for the firm is not approached, nor whoever
     // lives elsewhere.
     assert!(
@@ -16672,4 +16698,511 @@ fn a_leader_looks_for_the_one_who_betrays_him() {
     ] {
         assert!(run_table(&f, vec![], vec![], (vec![], Some(table(Some(wrong)))), 0).is_err());
     }
+}
+
+/// Beside somebody are those of their organization at the same place, the
+/// same block in a jail; and whoever holds the office they answer to,
+/// wherever that one is.
+#[test]
+fn beside_somebody_are_those_at_the_same_place_and_whom_they_answer_to() {
+    use fde_core::world::AffiliateInput;
+    use fde_runtime::Second;
+    use inside::*;
+    use yard::*;
+    let (firm, ring) = (OrganizationId(1), OrganizationId(2));
+    let f = fixture_of(12);
+    let free: Vec<u64> = f
+        .scenario
+        .world
+        .people()
+        .values()
+        .filter(|person| person.relations.membership.is_none())
+        .map(|person| person.id.0)
+        .collect();
+    let mut places: Vec<u64> = f
+        .scenario
+        .world
+        .people()
+        .values()
+        .filter_map(|person| person.relations.residence)
+        .map(|place| place.0)
+        .collect();
+    places.sort_unstable();
+    places.dedup();
+    let (here, there) = (places[0], places[1]);
+    let (agent, knower, near, far) = (free[0], free[1], free[2], free[3]);
+    // The firm's commander (Person 1) and one member live elsewhere.
+    let exposed = |chain: bool| {
+        let f = joining(&f, &free[..4], firm.0);
+        let mut f = edited(&f, |raw| {
+            for (person, place) in [
+                (1, there),
+                (2, here),
+                (agent, here),
+                (knower, here),
+                (near, here),
+                (far, there),
+            ] {
+                raw["people"][person.to_string()]["relations"]["residence"] = json!(place);
+            }
+            if chain {
+                // The far one holds a seat under the commander's, and the
+                // agent one under the far one's.
+                let seat = |id: u64, name: &str, person: u64, above: Option<u64>| {
+                    let mut row = json!({
+                        "id": id, "name": name, "cardinality": 1, "required_skills": [],
+                        "titular": [{"person": person, "start": 0, "end": null,
+                            "temporary": false, "suspended": false}],
+                        "acting": [], "history": [],
+                    });
+                    if let Some(above) = above {
+                        row["answers_to"] = json!(above);
+                    }
+                    row
+                };
+                let offices = raw["institutions"]["organizations"]["1"]["offices"]
+                    .as_array_mut()
+                    .unwrap();
+                offices.push(seat(901, "second", far, None));
+                offices.push(seat(902, "third", agent, Some(901)));
+            }
+        });
+        let world = &mut f.scenario.world;
+        world
+            .affiliate(AffiliateInput {
+                subject: PersonId(agent),
+                organization: ring,
+                secret: true,
+                loyalty: 80,
+            })
+            .unwrap();
+        world
+            .learn_affiliation(PersonId(knower), PersonId(agent), ring)
+            .unwrap();
+        let table = Allegiance {
+            report_ticks: 4,
+            distrust: 30,
+            ..Allegiance::default()
+        };
+        let runtime = run_table(&f, vec![], vec![], (vec![], Some(table)), 8).unwrap();
+        [1, 2, knower, near, far].map(|person| {
+            runtime
+                .world()
+                .seen_loyalty(PersonId(person), PersonId(agent))
+        })
+    };
+    // With no office they answer to whoever governs: the commander, who is
+    // not there, as the one other member who is not there is not.
+    assert_eq!(exposed(false), [70, 70, 70, 70, 100]);
+    // Their seat answers to the far one's, and not to the commander's.
+    assert_eq!(exposed(true), [100, 70, 70, 70, 70]);
+
+    // Inside, a block is a place.
+    let f = fixture_of(12);
+    let plain = run_for(&f, QUIET, 24, 80);
+    let held = debtors(&acts(&plain, "detained"));
+    let others: Vec<u64> = held.iter().copied().filter(|id| *id != 3).collect();
+    // One in each block is the ring's, and the rest are the firm's.
+    let ours = &others[2..];
+    let f = enlisting(
+        &enlisting(&f, &others[..2], ring.0, firm.0),
+        ours,
+        firm.0,
+        ring.0,
+    );
+    let mut profile = prosecuting(&f, 24);
+    profile.conduct = Some(Conduct {
+        inside: Some(Inside {
+            gangs: Some(Gangs {
+                chance_per_member: 0,
+                max_bonus: 0,
+                fight_every: None,
+                fight: None,
+                added_ticks: 0,
+                joins: None,
+                forms: None,
+                second: Some(Second {
+                    who: EVERYBODY,
+                    at_least: 1,
+                    secret: None,
+                    open_chance: 100,
+                    open_cost: 30,
+                    loyalty: 60,
+                    recruit: None,
+                }),
+            }),
+            places: Some(Places {
+                blocks: 2,
+                block_places: 8,
+                solitary_places: 1,
+                routine: None,
+            }),
+            ..Inside::default()
+        }),
+        ..QUIET
+    });
+    let mut lender = lender(&f, 1_000_000, 0);
+    lender.loan = q(12_000);
+    lender.recovery = Some(profile.id.clone());
+    let runtime = run_table(
+        &f,
+        vec![lender],
+        vec![profile],
+        (vec![], Some(Allegiance::default())),
+        120,
+    )
+    .unwrap();
+    let rows = acts(&runtime, "joined_gang");
+    let block = |person: u64| {
+        acts(&runtime, "housed")
+            .iter()
+            .find(|entry| entry["debtor"] == person)
+            .map(|entry| (entry["tick"].as_u64().unwrap(), entry["block"].clone()))
+    };
+    let (mut same, mut apart) = (0, 0);
+    for row in &rows {
+        let (person, tick) = (
+            row["debtor"].as_u64().unwrap(),
+            row["tick"].as_u64().unwrap(),
+        );
+        if row["second"] != json!(true) || !ours.contains(&person) {
+            continue;
+        }
+        let own = block(person).expect("they are housed").1;
+        for fellow in ours.iter().filter(|other| **other != person) {
+            let Some((since, theirs)) = block(*fellow) else {
+                continue;
+            };
+            // In the jail when it happened.
+            let left = acts(&runtime, "released")
+                .iter()
+                .find(|entry| entry["debtor"] == *fellow)
+                .is_some_and(|entry| entry["tick"].as_u64().unwrap() <= tick);
+            if since >= tick || left {
+                continue;
+            }
+            let seen = runtime
+                .world()
+                .seen_loyalty(PersonId(*fellow), PersonId(person));
+            if theirs == own {
+                same += 1;
+                assert_eq!(seen, 70, "{fellow} is in the block of {person}");
+            } else {
+                apart += 1;
+                assert_eq!(seen, 100, "{fellow} is not in the block of {person}");
+            }
+        }
+        assert_eq!(
+            runtime.world().seen_loyalty(PersonId(1), PersonId(person)),
+            70,
+            "the commander, outside"
+        );
+    }
+    assert!(same > 0 && apart > 0, "{same} {apart} {rows:?}");
+}
+
+/// Among people, the one with most standing goes first: whoever feels most
+/// for their side, then whoever has been of it longest, the lower id only
+/// last. And whoever strikes somebody is where that one is.
+#[test]
+fn the_one_with_most_standing_goes_first_and_strikes_only_who_is_there() {
+    use fde_core::world::AffiliateInput;
+    use fde_runtime::{Beating, Operative, Plant, Punish, Silence};
+    use inside::*;
+    use yard::*;
+    let (firm, ring) = (OrganizationId(1), OrganizationId(2));
+    let f = fixture_of(12);
+    let free: Vec<u64> = f
+        .scenario
+        .world
+        .people()
+        .values()
+        .filter(|person| person.relations.membership.is_none())
+        .map(|person| person.id.0)
+        .collect();
+    let mut places: Vec<u64> = f
+        .scenario
+        .world
+        .people()
+        .values()
+        .filter_map(|person| person.relations.residence)
+        .map(|place| place.0)
+        .collect();
+    places.sort_unstable();
+    places.dedup();
+    let (here, there) = (places[0], places[1]);
+    let (agent, knower, second) = (free[0], free[1], free[2]);
+    let all = [1, 2, agent, knower, second];
+    // `less` is who feels less for the firm; `away` who lives elsewhere.
+    let world = |less: &[u64], away: &[u64], knowers: &[u64]| {
+        let f = joining(&f, &free[..3], firm.0);
+        let mut f = edited(&f, |raw| {
+            for person in all {
+                let place = if away.contains(&person) { there } else { here };
+                raw["people"][person.to_string()]["relations"]["residence"] = json!(place);
+            }
+        });
+        let world = &mut f.scenario.world;
+        for person in less {
+            world.shift_loyalty(PersonId(*person), None, -40).unwrap();
+        }
+        world
+            .affiliate(AffiliateInput {
+                subject: PersonId(agent),
+                organization: ring,
+                secret: true,
+                loyalty: 80,
+            })
+            .unwrap();
+        for knower in knowers {
+            world
+                .learn_affiliation(PersonId(*knower), PersonId(agent), ring)
+                .unwrap();
+        }
+        f
+    };
+    let said = |runtime: &Runtime, act: &str| -> Vec<serde_json::Value> {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_allegiance")
+            .flat_map(|event| event.inputs["acts"].as_array().cloned().unwrap_or_default())
+            .filter(|entry| entry["act"] == act)
+            .collect()
+    };
+    let run = |f: &Fixture, table: Allegiance| {
+        run_table(f, vec![], vec![], (vec![], Some(table)), 8).unwrap()
+    };
+    let beating = Allegiance {
+        forbidden: vec![(firm, ring)],
+        report_ticks: 4,
+        expels: true,
+        punish: Some(Punish {
+            beating: Some(Beating {
+                chance: 100,
+                hurt: Hurt {
+                    severity: 20,
+                    heal_ticks: 4,
+                },
+            }),
+            ..Punish::default()
+        }),
+        terms: vec![(ring, Operative::Drop)],
+        ..Allegiance::default()
+    };
+    // Person 1 and the first who knows feel less for the firm: the other
+    // one who knows tells, and Person 2 does the beating.
+    let runtime = run(
+        &world(&[1, knower], &[], &[knower, second]),
+        beating.clone(),
+    );
+    assert_eq!(said(&runtime, "reported")[0]["by"], second);
+    assert_eq!(said(&runtime, "beaten")[0]["by"], 2);
+    // Only the one who knows is where they are: that one beats them.
+    let runtime = run(
+        &world(&[knower], &[1, 2, second], &[knower]),
+        beating.clone(),
+    );
+    assert_eq!(said(&runtime, "beaten")[0]["by"], knower);
+    // Nobody is: they are put out, and nobody beats them.
+    let runtime = run(&world(&[], &[1, 2, knower, second], &[knower]), beating);
+    assert_eq!(said(&runtime, "expelled").len(), 1);
+    assert!(said(&runtime, "beaten").is_empty());
+
+    // Who knows is killed before they tell only where the agent is.
+    let silencing = Allegiance {
+        report_ticks: 4,
+        silence: Some(Silence {
+            who: EVERYBODY,
+            chance: 100,
+        }),
+        ..Allegiance::default()
+    };
+    let near = run(&world(&[], &[], &[knower]), silencing.clone());
+    assert_eq!(said(&near, "silenced")[0]["victim"], knower);
+    let far = run(&world(&[], &[knower], &[knower]), silencing);
+    assert!(said(&far, "silenced").is_empty());
+    assert_eq!(said(&far, "reported").len(), 1);
+
+    // With no office the one with most standing leads, and sends the next.
+    let gang = &free[3..6];
+    let f = enlisting(&fixture_of(12), gang, ring.0, firm.0);
+    let mut f = edited(&f, |raw| {
+        raw["institutions"]["organizations"][ring.0.to_string()]["offices"] = json!([]);
+    });
+    // Person 3 is the ring's from the start.
+    for person in [3, gang[0]] {
+        f.scenario
+            .world
+            .shift_loyalty(PersonId(person), None, -40)
+            .unwrap();
+    }
+    let runtime = run(
+        &f,
+        Allegiance {
+            plant: Some(Plant {
+                who: EVERYBODY,
+                loyal_at_least: 50,
+                cover: 60,
+                once: false,
+            }),
+            ..Allegiance::default()
+        },
+    );
+    let sent = said(&runtime, "planted");
+    let row = sent
+        .iter()
+        .find(|row| row["main"] == ring.0)
+        .unwrap_or_else(|| panic!("the ring sends nobody: {sent:?}"));
+    assert_eq!(
+        (&row["by"], &row["person"]),
+        (&json!(gang[1]), &json!(gang[2]))
+    );
+}
+
+/// Two who are secretly of the same organization know it of each other
+/// only where one brought the other in, or where one tried to; and neither
+/// tells of the other.
+#[test]
+fn secret_members_know_only_whoever_brought_them_in() {
+    use fde_core::world::AffiliateInput;
+    use fde_runtime::{Enlist, Plant, Takeover};
+    use inside::*;
+    use yard::*;
+    let (firm, ring) = (OrganizationId(1), OrganizationId(2));
+    let f = fixture_of(12);
+    let free: Vec<u64> = f
+        .scenario
+        .world
+        .people()
+        .values()
+        .filter(|person| person.relations.membership.is_none())
+        .map(|person| person.id.0)
+        .collect();
+    let f = joining(&f, &free[..3], firm.0);
+    let (agent, weak, other) = (free[0], free[1], free[2]);
+    let secretly = |people: &[u64]| {
+        let mut f = edited(&f, |_| {});
+        let world = &mut f.scenario.world;
+        for person in people {
+            world
+                .affiliate(AffiliateInput {
+                    subject: PersonId(*person),
+                    organization: ring,
+                    secret: true,
+                    loyalty: 90,
+                })
+                .unwrap();
+        }
+        world.shift_loyalty(PersonId(agent), None, -60).unwrap();
+        world.shift_loyalty(PersonId(weak), None, -70).unwrap();
+        f
+    };
+    let said = |runtime: &Runtime, act: &str| -> Vec<serde_json::Value> {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_allegiance")
+            .flat_map(|event| event.inputs["acts"].as_array().cloned().unwrap_or_default())
+            .filter(|entry| entry["act"] == act)
+            .collect()
+    };
+    let table = Allegiance {
+        report_ticks: 4,
+        takeover: Some(Takeover {
+            recruit: Some(Enlist {
+                who: EVERYBODY,
+                below: 50,
+                accepts: EVERYBODY,
+                loyalty: 60,
+            }),
+            ..Takeover::default()
+        }),
+        ..Allegiance::default()
+    };
+    let run = |f: &Fixture, table: &Allegiance| {
+        run_table(f, vec![], vec![], (vec![], Some(table.clone())), 24).unwrap()
+    };
+    let knows = |runtime: &Runtime, observer: u64, subject: u64| {
+        runtime
+            .world()
+            .knows_affiliation(PersonId(observer), PersonId(subject), ring)
+    };
+    // Brought in, they know of each other; neither tells, ever.
+    let runtime = run(&secretly(&[agent]), &table);
+    assert_eq!(said(&runtime, "recruited").len(), 1);
+    assert!(knows(&runtime, agent, weak) && knows(&runtime, weak, agent));
+    assert!(!knows(&runtime, other, agent) && !knows(&runtime, other, weak));
+    assert!(said(&runtime, "reported").is_empty());
+    // Both of it already and neither knowing: one tries the other, and they
+    // find each other out, once.
+    let runtime = run(&secretly(&[agent, weak]), &table);
+    let rows = said(&runtime, "recognized");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let pair = [&rows[0]["person"], &rows[0]["by"]].map(|id| id.as_u64().unwrap());
+    assert!(pair.contains(&agent) && pair.contains(&weak), "{pair:?}");
+    assert_eq!(
+        (&rows[0]["organization"], &rows[0]["main"]),
+        (&json!(2), &json!(1))
+    );
+    assert!(said(&runtime, "recruited").is_empty());
+    assert!(knows(&runtime, agent, weak) && knows(&runtime, weak, agent));
+    assert!(said(&runtime, "reported").is_empty());
+    // Whom nobody brought in nobody knows of.
+    let runtime = run(
+        &secretly(&[agent, weak]),
+        &Allegiance {
+            report_ticks: 4,
+            ..Allegiance::default()
+        },
+    );
+    assert!(!knows(&runtime, agent, weak) && !knows(&runtime, weak, agent));
+
+    // Whoever sends somebody in knows whose they are; those there do not.
+    let gang = &free[3..6];
+    let f = enlisting(&fixture_of(12), gang, ring.0, firm.0);
+    let runtime = run(
+        &f,
+        &Allegiance {
+            report_ticks: 4,
+            plant: Some(Plant {
+                who: EVERYBODY,
+                loyal_at_least: 50,
+                cover: 60,
+                once: false,
+            }),
+            ..Allegiance::default()
+        },
+    );
+    let sent = said(&runtime, "planted");
+    let row = sent
+        .iter()
+        .find(|row| row["main"] == ring.0)
+        .unwrap_or_else(|| panic!("the ring sends nobody: {sent:?}"));
+    let (by, agent) = (row["by"].as_u64().unwrap(), row["person"].as_u64().unwrap());
+    assert!(knows(&runtime, by, agent));
+    assert!(!knows(&runtime, 1, agent) && !knows(&runtime, 2, agent));
+}
+
+/// The order of the rules about loyalty, and who goes first in them, is a
+/// version of the pipeline: a save made under another is not continued.
+#[test]
+fn a_world_that_declares_allegiance_runs_under_its_own_pipeline_version() {
+    use fde_runtime::Allegiance;
+    let f = fixture_of(12);
+    let of = |table: Option<Allegiance>| {
+        run_table(&f, vec![], vec![], (vec![], table), 4)
+            .unwrap()
+            .pipeline_version()
+    };
+    assert_eq!(of(None), 2);
+    assert_eq!(of(Some(Allegiance::default())), 3);
+    let runtime = run_table(&f, vec![], vec![], (vec![], Some(Allegiance::default())), 4).unwrap();
+    let mut save: serde_json::Value = serde_json::from_str(&runtime.save_json().unwrap()).unwrap();
+    assert!(Runtime::load_json(&save.to_string()).is_ok());
+    save["canonical"]["pipeline_version"] = json!(2);
+    assert_eq!(
+        Runtime::load_json(&save.to_string()).err(),
+        Some(RuntimeError::InvalidSnapshot)
+    );
 }

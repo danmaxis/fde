@@ -69,7 +69,12 @@ fn sent_for(
             (both, person)
         })
         .filter(|(both, _)| *both >= i16::from(trust))
-        .max_by_key(|(both, person)| (*both, std::cmp::Reverse(*person)))
+        .max_by_key(|(both, person)| {
+            (
+                *both,
+                std::cmp::Reverse(standing(world, *person, organization)),
+            )
+        })
         .map(|(_, person)| person)
         .or_else(|| free(world, head).then_some(head))
 }
@@ -98,7 +103,10 @@ pub(super) fn turn(
             let inside = members(&c.world, main, person.id);
             row.known_to
                 .keys()
-                .any(|knower| inside.contains(knower))
+                .any(|knower| {
+                    // One of the sender's own is no danger to them.
+                    inside.contains(knower) && c.world.affiliation(*knower, sender).is_none()
+                })
                 .then_some((person.id, main, sender, row.loyalty))
         })
         .collect();

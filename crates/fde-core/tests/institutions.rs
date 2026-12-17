@@ -1310,3 +1310,118 @@ fn merge_conserves_stock_remaps_members_and_retains_dissolved_identity() {
     );
     assert!(store.validate().is_ok());
 }
+
+/// An office may say which other office of its organization it answers to:
+/// one that is there, and no office above itself.
+#[test]
+fn an_office_answers_to_another_of_its_organization() {
+    let seat = |id: u64, above: Option<u64>| {
+        let mut office = Office::new(OfficeId(id), format!("seat {id}"), 1, vec![]);
+        office.answers_to = above.map(OfficeId);
+        office
+    };
+    let with = |seats: &[(u64, Option<u64>)]| {
+        let mut organization = org(GovernancePolicy::Hierarchical {
+            office: OfficeId(1),
+        });
+        organization.set_lifecycle_mode(LifecycleMode::Dynamic);
+        for (id, above) in seats {
+            organization.define_office(seat(*id, *above)).unwrap();
+        }
+        organization
+    };
+    let chain = with(&[(1, None), (2, Some(1)), (3, Some(2))]);
+    assert!(chain.validate().is_ok());
+    // Nothing said, nothing written.
+    let raw = serde_json::to_value(&chain).unwrap();
+    assert!(raw["offices"][0].get("answers_to").is_none());
+    assert_eq!(raw["offices"][1]["answers_to"], 1);
+    assert_eq!(serde_json::from_value::<Organization>(raw).unwrap(), chain);
+
+    assert!(with(&[(1, None), (2, Some(9))]).validate().is_err());
+    assert!(with(&[(1, None), (2, Some(2))]).validate().is_err());
+    assert!(
+        with(&[(1, None), (2, Some(3)), (3, Some(2))])
+            .validate()
+            .is_err()
+    );
+
+    // A split leaves nobody answering to an office of the other side.
+    let mut source = with(&[(1, None), (2, Some(1)), (3, Some(2)), (4, Some(2))]);
+    source
+        .assign(OfficeId(1), &eligible(1), Tick::ZERO, false)
+        .unwrap();
+    source.resources = vec![(
+        fde_types::ResourceId(4),
+        fde_types::Quantity::from_scaled(20).unwrap(),
+    )];
+    let mut store = Institutions::new([source]).unwrap();
+    store
+        .split(SplitRequest {
+            source: OrganizationId(1),
+            target: OrganizationId(2),
+            name: "branch".into(),
+            target_governance: GovernancePolicy::Hierarchical {
+                office: OfficeId(99),
+            },
+            target_office_id: Some(OfficeId(99)),
+            selection: Selection {
+                people: vec![PersonId(2), PersonId(3)],
+                assets: vec![],
+                contracts: vec![],
+                offices: vec![OfficeId(2), OfficeId(3)],
+                resources: vec![(
+                    fde_types::ResourceId(4),
+                    fde_types::Quantity::from_scaled(5).unwrap(),
+                )],
+            },
+            leader: eligible(2),
+            support: 60,
+            minimum_support: 50,
+            capacity: 3,
+            minimum_capacity: 2,
+            tick: Tick::new(2),
+        })
+        .unwrap();
+    let above = |store: &Institutions, organization: u64| -> Vec<(u64, Option<u64>)> {
+        store.organizations[&OrganizationId(organization)]
+            .offices
+            .iter()
+            .map(|office| (office.id.0, office.answers_to.map(|id| id.0)))
+            .collect()
+    };
+    assert_eq!(above(&store, 1), [(1, None), (4, None)]);
+    assert_eq!(above(&store, 2), [(2, None), (3, Some(2)), (99, None)]);
+
+    // Merged, they answer to the same offices under the ids these now have.
+    let mut host = Organization::new(
+        OrganizationId(5),
+        "host",
+        GovernancePolicy::Decentralized { local_limit: 10 },
+    )
+    .unwrap();
+    host.set_lifecycle_mode(LifecycleMode::Dynamic);
+    host.add_member(PersonId(4), Tick::ZERO).unwrap();
+    let mut store = Institutions::new([chain, host]).unwrap();
+    store
+        .merge(
+            OrganizationId(1),
+            OrganizationId(5),
+            &FormationConditions {
+                leader: Eligibility {
+                    person: PersonId(4),
+                    member_of: vec![OrganizationId(5)],
+                    ..eligible(4)
+                },
+                support: 60,
+                minimum_support: 50,
+                operating_capacity: 5,
+                minimum_capacity: 2,
+                resource_support: 3,
+                minimum_resource_support: 1,
+            },
+            Tick::new(5),
+        )
+        .unwrap();
+    assert_eq!(above(&store, 5), [(4, None), (5, Some(4)), (6, Some(5))]);
+}

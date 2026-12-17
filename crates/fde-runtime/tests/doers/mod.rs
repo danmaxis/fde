@@ -48,6 +48,8 @@ const DOERS: &[(&str, Doer)] = &[
     ("silenced_by_own", Doer::Named("by", "person")),
     ("dropped", Doer::Named("by", "person")),
     ("planted", Doer::Named("by", "person")),
+    ("approach_refused", Doer::Named("by", "person")),
+    ("recognized", Doer::Named("by", "person")),
     ("office_captured", Doer::Named("by", "person")),
     ("mark_killed", Doer::Named("by", "person")),
     // Somebody held does it to a guard, or a rioter to somebody held.

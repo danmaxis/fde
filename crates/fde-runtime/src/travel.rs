@@ -309,7 +309,7 @@ pub(crate) fn run_policy(
     let Some(policy) = c.config.travel else {
         return Ok(0);
     };
-    if c.pipeline_version != TRAVEL_PIPELINE_VERSION {
+    if c.pipeline_version < TRAVEL_PIPELINE_VERSION {
         return Err(RuntimeError::InvalidSnapshot);
     }
     let tick = c.world.tick();

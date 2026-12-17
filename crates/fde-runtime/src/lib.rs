@@ -129,6 +129,10 @@ pub const PIPELINE_VERSION: u32 = 1;
 /// Pipeline v1 plus the Stage 2 travel phases. A run uses it exactly when its
 /// scenario declares a [`TravelPolicy`]; v1 runs keep their exact bytes.
 pub const TRAVEL_PIPELINE_VERSION: u32 = 2;
+/// Pipeline v2 with the rules of loyalty in their fixed order: who is beside
+/// whom, and who goes first among people. A run uses it exactly when its
+/// regime declares an [`Allegiance`]; the others keep their exact bytes.
+pub const ALLEGIANCE_PIPELINE_VERSION: u32 = 3;
 pub const SEED_STRATEGY_VERSION: u32 = 1;
 
 /// Optional host execution ceilings. These are not domain rules and never enter
@@ -369,6 +373,13 @@ impl ProductionSchedule {
 impl RuntimeConfig {
     /// The pipeline this configuration runs under, fixed for the whole run.
     fn pipeline_version(&self) -> u32 {
+        if self
+            .regime
+            .as_ref()
+            .is_some_and(|regime| regime.allegiance.is_some())
+        {
+            return ALLEGIANCE_PIPELINE_VERSION;
+        }
         // Pipeline v2 is the Stage 2 phases; each runs only when declared.
         if self.travel.is_some()
             || self.planner.is_some()
@@ -1648,21 +1659,21 @@ impl Runtime {
                 + operations::due_count(&candidate, next)
                 + institutions::due_count(&candidate, next),
         );
-        if candidate.pipeline_version == TRAVEL_PIPELINE_VERSION
+        if candidate.pipeline_version >= TRAVEL_PIPELINE_VERSION
             && candidate.config.planner.is_some()
         {
             let start = self.profiler.start();
             let examined = planner::run(&mut candidate, next)?;
             self.profiler.finish("planner", next.get(), start, examined);
         }
-        if candidate.pipeline_version == TRAVEL_PIPELINE_VERSION
+        if candidate.pipeline_version >= TRAVEL_PIPELINE_VERSION
             && candidate.config.prices.is_some()
         {
             let start = self.profiler.start();
             let examined = prices::run(&mut candidate, next)?;
             self.profiler.finish("prices", next.get(), start, examined);
         }
-        if candidate.pipeline_version == TRAVEL_PIPELINE_VERSION
+        if candidate.pipeline_version >= TRAVEL_PIPELINE_VERSION
             && candidate.config.regime.is_some()
         {
             let start = self.profiler.start();
@@ -1880,7 +1891,7 @@ impl Runtime {
             start,
             decisions_processed,
         );
-        if candidate.pipeline_version == TRAVEL_PIPELINE_VERSION
+        if candidate.pipeline_version >= TRAVEL_PIPELINE_VERSION
             && candidate.config.travel.is_some()
         {
             let start = self.profiler.start();
@@ -2009,7 +2020,7 @@ impl Runtime {
             )?;
             if arrived {
                 candidate.travel_causes.remove(&actor);
-                if candidate.pipeline_version == TRAVEL_PIPELINE_VERSION
+                if candidate.pipeline_version >= TRAVEL_PIPELINE_VERSION
                     && let TravelOutcome::Arrived { location, .. } = outcome
                 {
                     travel::after_arrival(&mut candidate, actor, location, id)?;
@@ -3321,7 +3332,7 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
                 serde_json::json!({"revision":revision,"before":c.config.needs,"after":needs})
             }
             CommandPayload::SetTravelPolicy { revision, policy } => {
-                if c.pipeline_version != TRAVEL_PIPELINE_VERSION
+                if c.pipeline_version < TRAVEL_PIPELINE_VERSION
                     || config.travel.is_none()
                     || *revision
                         != travel_revision

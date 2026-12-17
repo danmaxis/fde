@@ -78,7 +78,7 @@ pub(super) fn sent_by(
 
 /// Since when `person` leads `organization`: in the first office they hold,
 /// which is the one they lead by, or, where nobody holds one, as its
-/// longest-standing member.
+/// member with most standing.
 pub(super) fn leads_since(
     world: &World,
     organization: OrganizationId,

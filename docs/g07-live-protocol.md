@@ -1000,6 +1000,18 @@ main organization at the start of the row's turn, or null).
 > | `takeover` | `{recruit?: {who, below, accepts, loyalty}, capture?: {who}, coup?: {who, at_least, support, tried?, tries_deposed?, amnesty}, merger?: {after_ticks, rest_loyalty}}` | `recruit`: an insider more loyal to another organization wins over those beside them who feel `below` or less for their own. `capture` (2026-12-15): each period one seat nobody holds goes to an insider within `who` whom no office holder knows for what they are; the one most loyal to the other organization first. `moves` may also carry `promoted` and `passed_over` (0 to 100): what the one seated gains, and what each member with no office who was there as long loses. |
 > | `controlled` | `{leak?: {resource, share_ppm}, justice?: {minor: [allegation], relief_ppm, holds?, destroys: [allegation]}, relations?: {step}}` | What an organization controlled from inside does for its controller (2026-12-15). Each act is that of one person: under a hierarchy whoever exercises the governing office, otherwise the first who exercises any office; free, and more loyal to the controller. With no such person nothing happens. Each act lowers how loyal those beside that person take them to be, by `suspicion`. `leak`: each period `share_ppm` (1 to 1 000 000) of what each of its accounts has available of `resource` goes to an account of the controller at the same place. `justice`: in a controlled court trying somebody who is the controller's, decided once as the case opens and kept in `bent`: for an allegation in `destroys` the evidence is entered as one that cannot be used and the case lapses; otherwise the evidence is held back `holds` ticks, and for an allegation in `minor` the term is shorter by `relief_ppm`. Allegations: `unpaid_debt`, `flight_from_servitude`, `escape_from_custody`, `assault_on_a_guard`, `parole_broken`, `served_another_organization`, each list ascending. `relations`: each period its hostility toward every other organization moves up to `step` (1 to 100) toward the controller's. |
 >
+> **Who is beside whom, and who goes first (2026-12-16).** Beside somebody
+> are the living members of their organization who live at the same place, or
+> in a jail are kept in the same block, and whoever holds the office they
+> answer to, wherever that one is. An office may name the one it answers to
+> (`offices[].answers_to`, absent where it answers to whichever governs).
+> Among people the one with most standing goes first: how much they feel for
+> the side in question, then how long they have been of it, the lower id last.
+> Who beats, hunts, retaliates or silences is somebody at the same place as
+> the victim; with nobody there it does not happen. A world that declares
+> `allegiance` runs under `pipeline_version` 3, and a save made by one under
+> version 2 is refused.
+>
 > | `act` | Meaning | Fields |
 > |---|---|---|
 > | `loyalty_moved` | What `person` feels for `organization` (their main) moved | `cause` (`unpaid`, `punished`, `purged`, `away`), `by` (signed), `loyalty` (after), `over` (who was expelled, for `purged`) |
@@ -1009,6 +1021,7 @@ main organization at the start of the row's turn, or null).
 > | `merged_back` | `people` of `organization` are of `origin` again | `by` (who convinced) |
 > | `recruited` | `person` of `main` joined `organization` in secret | `by` |
 > | `approach_refused` | `person` refused and knows what `by` is | `by`, `main` |
+> | `recognized` | `by` tried to win over `person`, who was of `organization` in secret already: each knows it of the other from then on (2026-12-16) | `by`, `main` |
 > | `coup_attempted` | Those of `organization` who are `for`'s tried to take it. `coup` (2026-12-15): once for each organization, where no seat is free (or no capture is declared), `at_least` free members more loyal to another organization, with one within `who` to lead. They win where they are `support` percent or more of its free members. The saved runtime keeps `coups` (organization → `organization` it was for, `tick`, `leader`, `people`, `won`). | `for`, `leader`, `people`, `of` (free members), `support` |
 > | `coup_succeeded` | Every holder not theirs was deposed and one of them seated; what they are is no secret any more. Core keeps each deposition (`deposition_journal`). | `for`, `deposed`, `seated` |
 > | `coup_failed` | `people` were put out of `organization` | `for` |

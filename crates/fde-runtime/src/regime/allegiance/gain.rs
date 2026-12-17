@@ -202,8 +202,9 @@ fn collect(
             )
     };
     // Somebody has to go and ask for it: another before the leader.
-    let Some(by) = members(&c.world, organization, head)
+    let Some(by) = by_standing(&c.world, organization)
         .into_iter()
+        .filter(|person| *person != head)
         .chain([head])
         .find(|person| free(c, *person))
     else {

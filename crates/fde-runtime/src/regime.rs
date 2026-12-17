@@ -35,8 +35,8 @@ use serde_json::{Value, json};
 
 use crate::justice::JusticeCommand;
 use crate::{
-    Canonical, EventSpec, ReasonCode, RuntimeError, TRAVEL_PIPELINE_VERSION, emit,
-    is_fatal_scheduled,
+    ALLEGIANCE_PIPELINE_VERSION, Canonical, EventSpec, ReasonCode, RuntimeError,
+    TRAVEL_PIPELINE_VERSION, emit, is_fatal_scheduled,
 };
 
 pub const REGIME_VERSION: u32 = 1;
@@ -3173,7 +3173,7 @@ pub(crate) fn run(c: &mut Canonical, tick: Tick) -> Result<u64, RuntimeError> {
     let Some(config) = c.config.regime.clone() else {
         return Ok(0);
     };
-    if c.pipeline_version != TRAVEL_PIPELINE_VERSION {
+    if c.pipeline_version < TRAVEL_PIPELINE_VERSION {
         return Err(RuntimeError::InvalidSnapshot);
     }
     if tick.get() == 0 || !tick.get().is_multiple_of(config.period_ticks) {
@@ -8011,6 +8011,10 @@ fn pursue(
                             .unwrap_or(0);
                         record.block = Some(block);
                         changed = true;
+                        // Who is in which block counts from this tick on.
+                        if c.pipeline_version >= ALLEGIANCE_PIPELINE_VERSION {
+                            c.custody.entry(case_id.clone()).or_default().block = Some(block);
+                        }
                         let mut row = entry.clone();
                         row["case"] = json!(case_id);
                         row["tick"] = json!(tick);
@@ -8763,6 +8767,9 @@ fn pursue(
                             if within(c, &recruit.accepts) {
                                 match affiliate(c, theirs, true) {
                                     Ok(()) => {
+                                        if c.pipeline_version >= ALLEGIANCE_PIPELINE_VERSION {
+                                            allegiance::acquaint(c, (by, person), theirs)?;
+                                        }
                                         row["act"] = json!("recruited");
                                         harmed.push(row);
                                     }
@@ -8775,7 +8782,7 @@ fn pursue(
                                 row["act"] = json!("approach_reported");
                                 harmed.push(row.clone());
                                 if let Some(after) = recruit.reported {
-                                    for fellow in allegiance::fellows(&c.world, own, person) {
+                                    for fellow in allegiance::fellows(c, own, person) {
                                         let _ = c.world.shift_seen_loyalty(
                                             fellow,
                                             person,
@@ -8878,8 +8885,7 @@ fn pursue(
                                 match affiliate(c, organization, secret) {
                                     Ok(()) => {
                                         if !secret && rule.open_cost > 0 {
-                                            for fellow in allegiance::fellows(&c.world, own, person)
-                                            {
+                                            for fellow in allegiance::fellows(c, own, person) {
                                                 let _ = c.world.shift_seen_loyalty(
                                                     fellow,
                                                     person,

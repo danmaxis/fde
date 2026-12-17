@@ -791,6 +791,19 @@ tribunal depende de quem investiga (por cargo, com rapidez pela perícia), e
 um caso retido deixa os outros andarem; e a cadeia completa será mostrada
 num mundo novo, feito para isso.
 
+> **Construído em 2026-12-16 (passo 4 da A14):** P4, P8 e P13. P4: ao lado
+> está quem é da mesma organização e mora no mesmo lugar (na prisão, quem está
+> no mesmo bloco), mais quem ocupa o cargo a que a pessoa responde, onde quer
+> que esteja; um cargo pode dizer a qual outro responde (`answers_to`), e sem
+> isso responde ao que governa. P8: entre pessoas decide o prestígio (lealdade
+> ao lado em questão, depois tempo de filiação, e o id só por último); entre
+> organizações continua o menor id. Quem bate ou mata por lealdade tem de estar
+> onde a vítima está. P13: recrutador e recrutado, e quem enviou e o
+> infiltrado, sabem um do outro; dois membros secretos que não se conheciam
+> descobrem-se quando um tenta recrutar o outro (`recognized`); quem é da
+> outra organização também não denuncia. Vale a partir da versão 3 do
+> pipeline, usada por todo mundo que declara `allegiance`.
+
 ## 19. Cadeias emergentes
 
 Três exemplos em prosa. Não fixam números. Cada trecho indica se usa regra

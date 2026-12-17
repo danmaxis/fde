@@ -69,7 +69,7 @@ const LAB: Recording = Recording {
 /// three, for 240 ticks: the run that shows each rule of its jail.
 const SERVITUDE: Recording = Recording {
     kind: LaboratoryKind::DailyLifeLendingServitude,
-    seed: 928,
+    seed: 397,
     population: 16,
     household_size: 3,
     scenario: "laboratory-daily-life-lending-servitude",
@@ -82,7 +82,7 @@ const SERVITUDE: Recording = Recording {
 /// puts him out.
 const TWO_VOICES: Recording = Recording {
     kind: LaboratoryKind::DailyLifeTwoVoices,
-    seed: 22,
+    seed: 3,
     population: 20,
     household_size: 0,
     scenario: "laboratory-daily-life-two-voices",
@@ -678,13 +678,16 @@ const SERVITUDE_RULES: &[&[&str]] = &[
     &["loyalty_moved"],
 ];
 
-/// Owed: of the 32 seeds tried through the server once nothing is done by
-/// nobody (A14, step 1), none shows every line. Until the last step of A14
-/// chooses the seed again, the recorded run is held to exactly what it is
-/// known not to show (user, 2026-12-16: "proceed with partial seeds and
-/// leave the complete seed search to the final step"). Empty when the
-/// search is done.
-const SERVITUDE_OWED: &[&[&str]] = &[&["tunnelled", "tunnel_found"]];
+/// Owed: of 16 seeds tried through the server once those beside somebody
+/// are the ones at the same place (A14, step 4), none shows every line.
+/// Until the last step of A14 chooses the seed again, the recorded run is
+/// held to exactly what it is known not to show (user, 2026-12-16: "proceed
+/// with partial seeds and leave the complete seed search to the final
+/// step"). Empty when the search is done.
+const SERVITUDE_OWED: &[&[&str]] = &[
+    &["dropped", "retaliated", "silenced_by_own"],
+    &["loyalty_moved"],
+];
 
 fn not_shown(seen: &std::collections::BTreeMap<String, usize>) -> Vec<&'static [&'static str]> {
     SERVITUDE_RULES

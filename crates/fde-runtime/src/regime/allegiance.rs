@@ -1128,16 +1128,92 @@ fn its_own(
     };
     leader(world, organization)
         .filter(fit)
-        .or_else(|| members(world, organization, subject).into_iter().find(fit))
+        .or_else(|| by_standing(world, organization).into_iter().find(fit))
 }
 
-/// The living members of `organization` who hold no office in it, but for
-/// `subject`: the people who work beside them.
-pub(super) fn fellows(
+/// A place somebody is at.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Whereabouts {
+    Home(fde_types::LocationId),
+    /// Held, in a block where the jail has any; one with none is one place.
+    Held(Option<u32>),
+}
+
+/// Where somebody is: the place they live at, or the jail's block they are
+/// kept in. Where that is not known they are beside nobody by it.
+fn whereabouts(c: &Canonical, person: PersonId) -> Option<Whereabouts> {
+    let row = c.world.people().get(&person)?;
+    if matches!(row.legal_status, LegalStatus::Detained { .. }) {
+        Some(Whereabouts::Held(super::block_of(c, person)))
+    } else {
+        row.relations.residence.map(Whereabouts::Home)
+    }
+}
+
+/// The office `subject` answers to in `organization`: the one their own
+/// seat names, otherwise the one that governs it, which under no hierarchy
+/// is the first. Whoever holds that one answers to nobody.
+fn answers_to(
     world: &World,
     organization: OrganizationId,
     subject: PersonId,
+) -> Option<fde_types::OfficeId> {
+    let row = world.institutions().organizations.get(&organization)?;
+    let governing = match row.governance {
+        GovernancePolicy::Hierarchical { office } => Some(office),
+        _ => row.offices.iter().map(|office| office.id).min(),
+    };
+    let own = row.offices.iter().find(|office| {
+        office
+            .titular
+            .iter()
+            .any(|seat| seat.person == subject && seat.end.is_none())
+    });
+    match own {
+        Some(own) => own
+            .answers_to
+            .or(governing)
+            .filter(|office| *office != own.id),
+        None => governing,
+    }
+}
+
+/// Those beside `subject` in `organization`: its living members at the same
+/// place, the same block in a jail, and whoever holds the office they
+/// answer to, wherever that one is. Before the pipeline version of these
+/// rules it was everybody in it who holds no office.
+pub(super) fn fellows(
+    c: &Canonical,
+    organization: OrganizationId,
+    subject: PersonId,
 ) -> Vec<PersonId> {
+    if c.pipeline_version < crate::ALLEGIANCE_PIPELINE_VERSION {
+        return unseated(&c.world, organization, subject);
+    }
+    let place = whereabouts(c, subject);
+    let above: Vec<PersonId> = answers_to(&c.world, organization, subject)
+        .and_then(|office| {
+            c.world.institutions().organizations[&organization]
+                .offices
+                .iter()
+                .find(|row| row.id == office)
+        })
+        .into_iter()
+        .flat_map(|office| office.titular.iter().chain(&office.acting))
+        .filter(|seat| seat.end.is_none() && !seat.suspended)
+        .map(|seat| seat.person)
+        .collect();
+    members(&c.world, organization, subject)
+        .into_iter()
+        .filter(|person| {
+            above.contains(person) || (place.is_some() && whereabouts(c, *person) == place)
+        })
+        .collect()
+}
+
+/// The living members of `organization` who hold no office in it, but for
+/// `subject`.
+fn unseated(world: &World, organization: OrganizationId, subject: PersonId) -> Vec<PersonId> {
     world
         .institutions()
         .organizations
@@ -1182,7 +1258,7 @@ pub(super) fn suspect(c: &mut Canonical, subject: PersonId) {
     else {
         return;
     };
-    for fellow in fellows(&c.world, main, subject) {
+    for fellow in fellows(c, main, subject) {
         let _ = c
             .world
             .shift_seen_loyalty(fellow, subject, -i16::from(amount));
@@ -1322,8 +1398,65 @@ fn members(world: &World, organization: OrganizationId, subject: PersonId) -> Ve
         })
 }
 
+/// What `person` is to `side`, least first for the one with most standing:
+/// how much they feel for it, then how long they have been of it, the lower
+/// id only last.
+type Standing = (std::cmp::Reverse<u8>, Tick, PersonId);
+
+fn standing(world: &World, person: PersonId, side: OrganizationId) -> Standing {
+    let main = world
+        .people()
+        .get(&person)
+        .is_some_and(|row| row.relations.membership == Some(side));
+    let (loyalty, since) = if main {
+        let joined = world
+            .institutions()
+            .organizations
+            .get(&side)
+            .and_then(|row| {
+                row.members
+                    .iter()
+                    .find(|member| member.person == person && member.left.is_none())
+            })
+            .map(|member| member.joined);
+        (world.loyalty(person, None), joined)
+    } else {
+        (
+            world.loyalty(person, Some(side)),
+            world.affiliation(person, side).map(|row| row.since),
+        )
+    };
+    (
+        std::cmp::Reverse(loyalty),
+        since.unwrap_or(Tick::new(u64::MAX)),
+        person,
+    )
+}
+
+/// The living members of `organization`, the one with most standing first.
+fn by_standing(world: &World, organization: OrganizationId) -> Vec<PersonId> {
+    let mut people = members(world, organization, PersonId(0));
+    people.sort_by_key(|person| standing(world, *person, organization));
+    people
+}
+
+/// Those of `organization` who are where `subject` is and so can lay hands
+/// on them, the one with most standing first.
+fn at_hand(c: &Canonical, organization: OrganizationId, subject: PersonId) -> Vec<PersonId> {
+    by_standing(&c.world, organization)
+        .into_iter()
+        .filter(|person| *person != subject && together(c, *person, subject))
+        .collect()
+}
+
+/// Whether two people are at the same place.
+fn together(c: &Canonical, one: PersonId, other: PersonId) -> bool {
+    let place = whereabouts(c, one);
+    place.is_some() && place == whereabouts(c, other)
+}
+
 /// Who leads `organization`: the first holder of an office in it, or else
-/// the living member who has been of it longest, the lower id first.
+/// the living member with most standing.
 fn leader(world: &World, organization: OrganizationId) -> Option<PersonId> {
     let row = world.institutions().organizations.get(&organization)?;
     let held = row
@@ -1333,14 +1466,7 @@ fn leader(world: &World, organization: OrganizationId) -> Option<PersonId> {
         .filter(|row| row.end.is_none())
         .map(|row| row.person)
         .find(|person| living(world, *person));
-    held.or_else(|| {
-        row.members
-            .iter()
-            .filter(|member| member.left.is_none() && living(world, member.person))
-            .map(|member| (member.joined, member.person))
-            .min()
-            .map(|(_, person)| person)
-    })
+    held.or_else(|| by_standing(world, organization).first().copied())
 }
 
 fn strike(
@@ -1432,7 +1558,7 @@ fn punish(
     let mut beater = None;
     if let Some(beating) = rule.beating
         && roll(c.seed, subject, tick, 41) < u64::from(beating.chance)
-        && let Some(attacker) = members(&c.world, by, subject).into_iter().next()
+        && let Some(attacker) = at_hand(c, by, subject).first().copied()
     {
         let harm = AssaultHarm::Injure {
             severity: u16::from(beating.hurt.severity),
@@ -1449,11 +1575,12 @@ fn punish(
             .then(|| c.world.household_of(subject))
             .flatten()
             .and_then(|household| {
-                household
-                    .members
-                    .iter()
-                    .copied()
-                    .find(|kin| *kin != subject && *kin != attacker && living(&c.world, *kin))
+                household.members.iter().copied().find(|kin| {
+                    *kin != subject
+                        && *kin != attacker
+                        && living(&c.world, *kin)
+                        && together(c, attacker, *kin)
+                })
             });
         if let Some(kin) = kin
             && strike(c, tick, "beaten", (attacker, kin), harm)?
@@ -1597,7 +1724,7 @@ fn hand(world: &World, organization: OrganizationId, other: OrganizationId) -> O
         .filter(|seat| seat.end.is_none() && !seat.suspended)
         .map(|seat| seat.person)
         .collect();
-    deciding.sort();
+    deciding.sort_by_key(|person| standing(world, *person, organization));
     deciding.dedup();
     deciding.into_iter().find(|subject| {
         world.people().get(subject).is_some_and(|person| {
@@ -1992,9 +2119,9 @@ fn coup_turn(
         else {
             continue;
         };
-        // The most loyal to it first, then the lower id; whoever may lead
-        // goes before them.
-        plotters.sort_by_key(|(loyalty, person)| (std::cmp::Reverse(*loyalty), *person));
+        // The one with most standing in it first; whoever may lead goes
+        // before them.
+        plotters.sort_by_key(|(_, person)| standing(&c.world, *person, other));
         let Some(leader) = plotters
             .iter()
             .map(|(_, person)| *person)
@@ -2228,10 +2355,13 @@ fn capture_turn(
                     && !holders
                         .iter()
                         .any(|holder| c.world.knows_affiliation(*holder, subject, other.0)))
-                .then_some((loyalty, std::cmp::Reverse(subject), other.0))
+                .then_some((
+                    std::cmp::Reverse(standing(&c.world, subject, other.0)),
+                    other.0,
+                ))
             })
             .max();
-        let Some((_, std::cmp::Reverse(subject), other)) = chosen else {
+        let Some((std::cmp::Reverse((_, _, subject)), other)) = chosen else {
             continue;
         };
         // Who was of it at least as long, with no office of it.
@@ -2243,7 +2373,7 @@ fn capture_turn(
                 .map(|row| row.joined)
         };
         let joined = since(&c.world, subject);
-        let passed: Vec<PersonId> = fellows(&c.world, main, subject)
+        let passed: Vec<PersonId> = unseated(&c.world, main, subject)
             .into_iter()
             .filter(|fellow| {
                 !seated.contains(fellow)
@@ -2298,6 +2428,24 @@ fn capture_turn(
     Ok(captured)
 }
 
+/// Two who are of `organization` know it of each other from now on, as far
+/// as either keeps it secret.
+pub(super) fn acquaint(
+    c: &mut Canonical,
+    (one, other): (PersonId, PersonId),
+    organization: OrganizationId,
+) -> Result<(), RuntimeError> {
+    for (observer, subject) in [(one, other), (other, one)] {
+        if c.world
+            .affiliation(subject, organization)
+            .is_some_and(|row| row.secret)
+        {
+            soft(c.world.learn_affiliation(observer, subject, organization))?;
+        }
+    }
+    Ok(())
+}
+
 /// Insiders win over those beside them.
 fn recruit_turn(
     c: &mut Canonical,
@@ -2347,10 +2495,14 @@ fn recruit_turn(
                     && home(&c.world, *person) == Some(place)
                     && c.world.people()[person].relations.membership == Some(main)
                     && c.world.loyalty(*person, None) <= enlist.below
-                    && c.world.affiliation(*person, other).is_none()
+                    // Whom they know to be of it already they do not try.
+                    && !c.world.knows_affiliation(recruiter, *person, other)
                     && !c.world.knows_affiliation(*person, recruiter, other)
             })
-            .min_by_key(|person| (c.world.loyalty(*person, None), *person));
+            .min_by_key(|person| {
+                let (std::cmp::Reverse(loyalty), since, _) = standing(&c.world, *person, main);
+                (loyalty, std::cmp::Reverse(since), *person)
+            });
         let Some(target) = target else {
             continue;
         };
@@ -2358,6 +2510,13 @@ fn recruit_turn(
             "tick": tick, "person": target, "by": recruiter, "organization": other,
             "main": main,
         });
+        // Of it already, and neither knew: they find each other out.
+        if c.world.affiliation(target, other).is_some() {
+            acquaint(c, (recruiter, target), other)?;
+            row["act"] = json!("recognized");
+            acts.push(row);
+            continue;
+        }
         let accepts = c.world.people()[&target].clone();
         if enlist.accepts.holds(enlist.accepts.value(&accepts)) {
             if soft(c.world.affiliate(fde_core::world::AffiliateInput {
@@ -2368,6 +2527,7 @@ fn recruit_turn(
             }))?
             .is_some()
             {
+                acquaint(c, (recruiter, target), other)?;
                 row["act"] = json!("recruited");
                 acts.push(row);
             }
@@ -2443,7 +2603,7 @@ fn breakaway_turn(
                 causes.push("grievance");
             }
             if rule.suspected.is_some_and(|at| {
-                fellows(&c.world, origin, subject)
+                fellows(c, origin, subject)
                     .into_iter()
                     .any(|fellow| c.world.seen_loyalty(fellow, subject) <= at)
             }) {
@@ -2513,7 +2673,10 @@ fn breakaway_turn(
                             .filter(|other| *other != candidate)
                             .map(|other| i64::from(c.world.regard(*other, *candidate).trust))
                             .sum();
-                        (trust, std::cmp::Reverse(*candidate))
+                        (
+                            trust,
+                            std::cmp::Reverse(standing(&c.world, *candidate, origin)),
+                        )
                     })
                     .unwrap_or(followers[0]);
                 let causes = followers
@@ -2935,7 +3098,7 @@ fn exercising(world: &World, organization: OrganizationId) -> Vec<PersonId> {
                 .filter(|person| living(world, *person))
                 .collect()
         });
-    holders.sort();
+    holders.sort_by_key(|person| standing(world, *person, organization));
     holders.dedup();
     holders
 }
@@ -3078,7 +3241,7 @@ fn plants_turn(
                             .all(|row| row.ended.is_some())
                 })
             };
-            let Some((loyalty, agent)) = fellows(&c.world, *sender, PersonId(0))
+            let Some((loyalty, agent)) = unseated(&c.world, *sender, PersonId(0))
                 .into_iter()
                 .filter(|person| *person != head)
                 .filter(free)
@@ -3087,7 +3250,7 @@ fn plants_turn(
                 .filter(|person| !rule.once || !put_out_of(&c.world, *person, *target))
                 .map(|person| (c.world.loyalty(person, None), person))
                 .filter(|(loyalty, _)| *loyalty >= rule.loyal_at_least)
-                .max_by_key(|(loyalty, person)| (*loyalty, std::cmp::Reverse(*person)))
+                .min_by_key(|(_, person)| standing(&c.world, *person, *sender))
             else {
                 continue;
             };
@@ -3123,6 +3286,7 @@ fn plants_turn(
                 loyalty,
             }))?;
             if kept.is_some() {
+                acquaint(c, (head, agent), *sender)?;
                 let mut row = json!({
                     "act": "planted", "tick": tick, "person": agent,
                     "organization": target, "main": sender, "by": head,
@@ -3216,7 +3380,7 @@ fn marks_turn(
         if mark.death
             && let Some(marked) = punishment.marked
             && roll(c.seed, subject, tick, 42) < u64::from(marked.chance)
-            && let Some(killer) = members(&c.world, mark.by, subject).into_iter().next()
+            && let Some(killer) = at_hand(c, mark.by, subject).first().copied()
             && strike(c, tick, "mark", (killer, subject), AssaultHarm::Kill)?
         {
             c.death_marks.remove(&subject);
@@ -3322,7 +3486,11 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
                 };
                 let mut know = Vec::new();
                 for (knower, since) in &row.known_to {
-                    if !living(&c.world, *knower) || !member(&c.world, *knower) {
+                    // One who is of the other too keeps it to themself.
+                    if !living(&c.world, *knower)
+                        || !member(&c.world, *knower)
+                        || c.world.affiliation(*knower, other).is_some()
+                    {
                         continue;
                     }
                     // Killed before they tell, the secret is kept.
@@ -3336,6 +3504,7 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
                                 < u64::from(silence.chance)
                     });
                     if silences.is_some()
+                        && together(c, subject, *knower)
                         && soft(c.world.assault(AssaultInput {
                             input_id: format!(
                                 "regime:silence:{}:{}:{}",
@@ -3361,7 +3530,10 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
                 }
                 let teller = know
                     .iter()
-                    .find(|(_, since)| tick.get() >= since.get().saturating_add(rule.report_ticks));
+                    .filter(|(_, since)| {
+                        tick.get() >= since.get().saturating_add(rule.report_ticks)
+                    })
+                    .min_by_key(|(knower, _)| standing(&c.world, *knower, main));
                 if let Some((by, _)) = teller {
                     if soft(c.world.disclose_affiliation(subject, other))?.is_some() {
                         let mut told = entry("reported");
@@ -3370,7 +3542,7 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
                         exposed = true;
                     }
                 } else {
-                    for fellow in fellows(&c.world, main, subject) {
+                    for fellow in fellows(c, main, subject) {
                         if !row.known_to.contains_key(&fellow)
                             && c.world.seen_loyalty(fellow, subject) <= rule.scrutiny_at
                             && roll(c.seed, fellow, tick, 21u64.wrapping_add(subject.0))
@@ -3406,14 +3578,16 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
                 && leave(c, tick, subject, main, "expelled")?
             {
                 out = true;
+                let expeller = by;
                 let mut put = entry("expelled");
                 put["by"] = json!(by);
                 acts.push(put);
                 // Those who worked beside them and did not know think
                 // less of the organization for it.
                 if let Some(by) = rule.moves.map(|rule| rule.purged).filter(|by| *by > 0) {
-                    for fellow in fellows(&c.world, main, subject) {
-                        if row.known_to.contains_key(&fellow) {
+                    for fellow in fellows(c, main, subject) {
+                        // Nor does whoever put them out.
+                        if row.known_to.contains_key(&fellow) || fellow == expeller {
                             continue;
                         }
                         let loyalty = c.world.shift_loyalty(fellow, None, -i16::from(by))?;
@@ -3476,7 +3650,7 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
                 && rule.distrust > 0
                 && let Some(main) = main
             {
-                let beside = fellows(&c.world, main, subject);
+                let beside = fellows(c, main, subject);
                 for fellow in &beside {
                     let _ = c
                         .world
@@ -3489,7 +3663,9 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
             }
             // The other organization's terms for one of its own found out.
             if exposed {
-                let own = members(&c.world, other, subject).into_iter().next();
+                let own = by_standing(&c.world, other)
+                    .into_iter()
+                    .find(|person| *person != subject);
                 let mut feuding = false;
                 let adviser = rule.swayed_terms(&c.world, other);
                 match rule.terms_of(&c.world, other) {
@@ -3506,7 +3682,10 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
                         }
                     }
                     Operative::Retaliate { hurt } => {
-                        if let Some((by, victim)) = own.zip(beater)
+                        if let Some(victim) = beater
+                            && let Some(by) = at_hand(c, other, victim)
+                                .into_iter()
+                                .find(|person| *person != subject)
                             && strike(
                                 c,
                                 tick,
@@ -3527,7 +3706,7 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
                         }
                     }
                     Operative::Silence { chance } => {
-                        if let Some(by) = own
+                        if let Some(by) = at_hand(c, other, subject).first().copied()
                             && roll(c.seed, subject, tick, 40) < u64::from(chance)
                             && strike(c, tick, "silenced", (by, subject), AssaultHarm::Kill)?
                         {

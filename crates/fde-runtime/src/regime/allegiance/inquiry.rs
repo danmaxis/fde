@@ -112,7 +112,11 @@ pub(super) fn tell(
         // It hears of them from its leader, or whoever is there.
         let Some(to) = leader(&c.world, main)
             .filter(|person| *person != agent)
-            .or_else(|| members(&c.world, main, agent).into_iter().next())
+            .or_else(|| {
+                by_standing(&c.world, main)
+                    .into_iter()
+                    .find(|person| *person != agent)
+            })
         else {
             continue;
         };
@@ -239,11 +243,15 @@ fn begin(
         .into_iter()
         .map(|person| {
             let seen = c.world.seen_loyalty(head, person);
-            (seen, c.world.regard(head, person).trust, person)
+            (
+                seen,
+                c.world.regard(head, person).trust,
+                standing(&c.world, person, organization),
+            )
         })
         .filter(|(seen, ..)| *seen <= rule.test_at)
         .min();
-    if let Some((seen, _, person)) = next {
+    if let Some((seen, _, (_, _, person))) = next {
         c.loyalty_tests.insert(
             organization,
             LoyaltyTest {

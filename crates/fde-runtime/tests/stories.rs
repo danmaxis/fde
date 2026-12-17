@@ -69,8 +69,8 @@ mod two_voices {
     /// The band still follows him; his two lieutenants put him out
     /// together; one of them does, with members of his own.
     const KEPT: u64 = 16;
-    const FALLEN: u64 = 8;
-    const BETRAYED: u64 = 22;
+    const FALLEN: u64 = 21;
+    const BETRAYED: u64 = 3;
 
     /// A band on the run whose leader hears two lieutenants of opposite
     /// character, and the riders who hunt it.
