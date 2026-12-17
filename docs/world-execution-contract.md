@@ -153,7 +153,10 @@ These add to the tables above and replace them where they differ. The source is
 - **`open_office`** adds a seat to an organization that was founded. It is a
   receipted input. A seat may be marked `held_in_custody`: its holder keeps it
   while in custody. Only seats made by a founding or by `open_office` can carry
-  that mark.
+  that mark. A court's finding leaves such a seat as it is, like custody
+  does: whoever holds it can be convicted, and only their own organization
+  takes it from them (2026-12-17; before, a guilty finding on them was
+  refused).
 - **`open_account`** opens one empty account at a place for a founded
   organization that still stands. It takes no input id, so it is not
   deduplicated; a second account at the same place is refused.

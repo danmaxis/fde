@@ -718,3 +718,63 @@ fn legacy_phase_absence_preserves_exact_shared_marker_and_present_phase_strictne
         );
     }
 }
+
+/// A seat held even in custody is outside what a court decides, like the
+/// suspension before it: whoever leads a gang can be convicted, and it is the
+/// gang that keeps them or not.
+#[test]
+fn a_finding_leaves_a_seat_held_even_in_custody_as_it_is() {
+    use fde_core::world::{FoundInput, FoundOffice};
+    for finding in [Finding::Guilty, Finding::Innocent] {
+        for free in [false, true] {
+            let mut world = hearing_with_other_office(true);
+            depart(&mut world);
+            let other = PersonId(3);
+            world
+                .record_departure(DepartureInput {
+                    input_id: "other-leaves".into(),
+                    subject: other,
+                    organization: COURT,
+                    observed_at: world.tick(),
+                    source: "host".into(),
+                    proof: "confirmed-departure".into(),
+                })
+                .unwrap();
+            if free {
+                status(&mut world, LifeChange::Released, "freed");
+            }
+            let ring = world
+                .found_organization(FoundInput {
+                    input_id: "found:ring".into(),
+                    observed_at: world.tick(),
+                    source: "host".into(),
+                    proof: "rule".into(),
+                    name: "Ring".into(),
+                    founders: vec![SUBJECT, other],
+                    rivals: vec![],
+                    offices: vec![FoundOffice {
+                        name: "leader".into(),
+                        holder: SUBJECT,
+                        held_in_custody: true,
+                    }],
+                })
+                .unwrap()
+                .organization;
+            let seats = |world: &World| world.institutions().organizations[&ring].offices.clone();
+            let before = seats(&world);
+            world
+                .record_case_finding(CASE, COURT, finding)
+                .expect("whoever leads a ring can be judged");
+            assert_eq!(
+                world.justice().cases[CASE].stage,
+                if finding == Finding::Guilty {
+                    CaseStage::Convicted
+                } else {
+                    CaseStage::Acquitted
+                }
+            );
+            assert_eq!(seats(&world), before);
+            readback(&world);
+        }
+    }
+}

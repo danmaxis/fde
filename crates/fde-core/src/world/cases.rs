@@ -2342,7 +2342,12 @@ impl World {
             // this exact finding effect. Pre-existing suspended service must
             // have been explicitly associated by associate_case_offices.
             for organization in self.institutions.organizations.values() {
-                for office in &organization.offices {
+                // A seat held even in custody is no court's to take.
+                for office in organization
+                    .offices
+                    .iter()
+                    .filter(|office| !office.held_in_custody)
+                {
                     if office
                         .titular
                         .iter()
