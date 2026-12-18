@@ -700,6 +700,16 @@ usuário não a decidiu.
   sabe". `controller_of` lê **organizações**, não grupos internos. Como ligar
   as duas coisas é a pergunta P3.
 
+> **Construído (2026-12-17, A14, passo 7.4), pela resposta "Both, with a
+> bridge":** o grupo interno do núcleo fica como registro visível e
+> `World::bridge_internal_group` o liga a uma organização oculta, sem membros
+> nem cargos, à qual os do grupo pertencem em segredo. Lealdade, recrutamento,
+> captura de cargos, golpe e controle leem essa organização, como leem qualquer
+> outra. No runtime é `breakaway.inner`: numa organização `internal_only`, quem
+> teria rompido forma o grupo, se quem decide por ela permitir
+> (`inner_group_formed`, `inner_group_denied`). O grupo é aberto; o que ele
+> pretende é que é secreto.
+
 ### 17.2 Deserção conjunta
 
 - **Fatos lidos:** o grupo candidato; organizações existentes cuja relação com

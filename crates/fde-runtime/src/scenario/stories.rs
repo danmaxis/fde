@@ -811,6 +811,7 @@ fn factions(
             purged: Some(24),
             figure: None,
             defects: None,
+            inner: None,
         }),
         takeover: Some(takeover),
         own: vec![(

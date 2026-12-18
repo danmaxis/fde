@@ -176,6 +176,7 @@ fn said_by_kind(table: &fde_runtime::Allegiance) -> Option<fde_runtime::Allegian
         breakaway: table.breakaway.map(|rule| Breakaway {
             founds: false,
             defects: None,
+            inner: None,
             remerge: None,
             ..rule
         }),
@@ -12159,6 +12160,7 @@ fn those_who_share_a_cause_break_away_and_found_their_own() {
         rival: 40,
         founds: true,
         defects: None,
+        inner: None,
         remerge: None,
     };
     let table = |moves: Option<Moves>, breakaway: Breakaway| Allegiance {
@@ -13062,6 +13064,7 @@ fn the_suspected_the_purged_and_followers_break_away() {
         rival: 60,
         founds: true,
         defects: None,
+        inner: None,
         remerge: None,
     };
     let said = |runtime: &Runtime, act: &str| -> Vec<serde_json::Value> {
@@ -13304,6 +13307,7 @@ fn where_none_is_founded_they_defect_together() {
         rival: 60,
         founds: false,
         defects: Some(50),
+        inner: None,
         remerge: None,
     };
     let said = |runtime: &Runtime, act: &str| -> Vec<serde_json::Value> {
@@ -13359,6 +13363,7 @@ fn where_none_is_founded_they_defect_together() {
     // Nobody against the firm enough to have them: they stay.
     let runtime = run(Breakaway {
         defects: Some(90),
+        inner: None,
         ..rule
     });
     assert!(said(&runtime, "defected_together").is_empty());
@@ -13366,6 +13371,7 @@ fn where_none_is_founded_they_defect_together() {
     // Neither declared: they stay.
     let runtime = run(Breakaway {
         defects: None,
+        inner: None,
         remerge: None,
         ..rule
     });
@@ -13399,6 +13405,7 @@ fn where_none_is_founded_they_defect_together() {
     let runtime = run(Breakaway {
         founds: true,
         defects: None,
+        inner: None,
         ..rule
     });
     assert_eq!(said(&runtime, "breakaway_denied").len(), 1);
@@ -13436,11 +13443,199 @@ fn where_none_is_founded_they_defect_together() {
     let wrong = Allegiance {
         breakaway: Some(Breakaway {
             defects: Some(0),
+            inner: None,
             ..rule
         }),
         ..Allegiance::default()
     };
     assert!(run_table(&f, vec![], vec![], (vec![], Some(wrong)), 0).is_err());
+}
+
+/// Out of an organization that may only group within, those with cause
+/// form a group in it, which whoever decides for it allows, and the group
+/// gets a hidden organization they are of besides.
+#[test]
+fn where_only_groups_are_allowed_they_form_one_with_a_hidden_side() {
+    use fde_runtime::{Breakaway, Inner};
+    use inside::*;
+    use yard::*;
+    let firm = OrganizationId(1);
+    let f = fixture_of(12);
+    let free: Vec<u64> = f
+        .scenario
+        .world
+        .people()
+        .values()
+        .filter(|person| person.relations.membership.is_none())
+        .map(|person| person.id.0)
+        .collect();
+    let mut f = mode(&joining(&f, &free[..3], firm.0), firm.0, "internal_only");
+    // The third, who lives where they do, takes two of them for disloyal.
+    for id in &free[..2] {
+        f.scenario
+            .world
+            .shift_seen_loyalty(PersonId(free[2]), PersonId(*id), -60)
+            .unwrap();
+    }
+    let rule = Breakaway {
+        at_least: 2,
+        low: None,
+        away: None,
+        grievance: false,
+        suspected: Some(50),
+        purged: None,
+        figure: None,
+        rival: 60,
+        founds: true,
+        defects: None,
+        inner: Some(Inner {
+            loyalty: 70,
+            unless_seen: Some(50),
+        }),
+        remerge: None,
+    };
+    let said = |runtime: &Runtime, act: &str| -> Vec<serde_json::Value> {
+        runtime
+            .events()
+            .iter()
+            .filter(|event| event.kind == "regime_allegiance")
+            .flat_map(|event| event.inputs["acts"].as_array().cloned().unwrap_or_default())
+            .filter(|entry| entry["act"] == act)
+            .collect()
+    };
+    let run = |f: &Fixture, rule: Breakaway| {
+        let table = Allegiance {
+            breakaway: Some(rule),
+            ..Allegiance::default()
+        };
+        let runtime = run_table(f, vec![], vec![], (vec![], Some(table)), 12).unwrap();
+        let loaded = Runtime::load_json(&runtime.save_json().unwrap()).unwrap();
+        assert_eq!(loaded.state_hash().unwrap(), runtime.state_hash().unwrap());
+        runtime
+    };
+    let runtime = run(&f, rule);
+    let world = runtime.world();
+    // Formed once: afterwards they are of it and form no other.
+    let rows = said(&runtime, "inner_group_formed");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(said(&runtime, "breakaway_denied").is_empty());
+    assert!(said(&runtime, "inner_group_denied").is_empty());
+    assert!(said(&runtime, "broke_away").is_empty());
+    let row = &rows[0];
+    assert_eq!(
+        (&row["tick"], &row["origin"], &row["people"]),
+        (&json!(4), &json!(firm.0), &json!(free[..2]))
+    );
+    assert_eq!(row["causes"][free[0].to_string()], json!(["suspected"]));
+    let group = row["group"].as_u64().unwrap();
+    let hidden = OrganizationId(row["organization"].as_u64().unwrap());
+    assert_eq!(world.institutions().internal_groups[&group].parent, firm);
+    assert_eq!(world.bridge_of(group), Some(hidden));
+    assert_eq!(world.bound_to(hidden), Some(firm));
+    // Somebody of the firm who is not of the group allowed it.
+    let by = row["allowed_by"].as_u64().unwrap();
+    assert!(members_of(&runtime, firm).contains(&by) && !free[..2].contains(&by));
+    // They stay of the firm and are of the hidden one in secret.
+    assert_eq!(members_of(&runtime, firm).len(), 5);
+    for id in &free[..2] {
+        let person = PersonId(*id);
+        assert_eq!(world.people()[&person].relations.membership, Some(firm));
+        let of_it = world.affiliation(person, hidden).unwrap();
+        assert!(of_it.secret && of_it.ended.is_none());
+        assert_eq!(of_it.loyalty, 70);
+    }
+    // Its hidden side takes the firm over as any other would: where they
+    // feel less for the firm than for it, one of them is put into a seat
+    // nobody holds.
+    let mut vacant = edited(&f, |raw| {
+        raw["institutions"]["organizations"]["1"]["offices"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "acting": [], "cardinality": 1, "history": [], "id": 9,
+                "name": "Quartermaster", "required_skills": [], "titular": [],
+            }));
+    });
+    for id in &free[..2] {
+        let world = &mut vacant.scenario.world;
+        world.shift_loyalty(PersonId(*id), None, -60).unwrap();
+    }
+    let taking = Allegiance {
+        breakaway: Some(rule),
+        takeover: Some(fde_runtime::Takeover {
+            capture: Some(fde_runtime::Capture { who: EVERYBODY }),
+            ..fde_runtime::Takeover::default()
+        }),
+        ..Allegiance::default()
+    };
+    let runtime = run_table(&vacant, vec![], vec![], (vec![], Some(taking)), 12).unwrap();
+    let formed = said(&runtime, "inner_group_formed");
+    assert_eq!(formed.len(), 1, "{formed:?}");
+    let captured = said(&runtime, "office_captured");
+    assert_eq!(captured.len(), 1, "{captured:?}");
+    assert_eq!(
+        (&captured[0]["organization"], &captured[0]["for"]),
+        (&json!(firm.0), &formed[0]["organization"])
+    );
+    assert!(captured[0]["tick"].as_u64() >= formed[0]["tick"].as_u64());
+    assert!(free[..2].contains(&captured[0]["person"].as_u64().unwrap()));
+    // Whoever decides takes its leader for disloyal: not allowed, said once.
+    let mut wary = mode(&f, firm.0, "internal_only");
+    let leader = PersonId(row["leader"].as_u64().unwrap());
+    for decider in [1, 2] {
+        wary.scenario
+            .world
+            .shift_seen_loyalty(PersonId(decider), leader, -60)
+            .unwrap();
+    }
+    let runtime = run(&wary, rule);
+    assert!(said(&runtime, "inner_group_formed").is_empty());
+    let denied = said(&runtime, "inner_group_denied");
+    assert_eq!(denied.len(), 1, "{denied:?}");
+    assert_eq!(
+        (&denied[0]["origin"], &denied[0]["leader"]),
+        (&json!(firm.0), &json!(leader))
+    );
+    assert!(runtime.world().institutions().internal_groups.is_empty());
+    assert!(runtime.world().bridges().is_empty());
+    // Not declared: founding is denied, as before.
+    let runtime = run(
+        &f,
+        Breakaway {
+            inner: None,
+            ..rule
+        },
+    );
+    assert!(said(&runtime, "inner_group_formed").is_empty());
+    assert_eq!(said(&runtime, "breakaway_denied").len(), 1);
+    // A fixed one allows no group either.
+    let runtime = run(&mode(&f, firm.0, "fixed"), rule);
+    assert!(said(&runtime, "inner_group_formed").is_empty());
+    assert_eq!(said(&runtime, "breakaway_denied").len(), 1);
+    // Out of a dynamic one they found one of their own instead.
+    let runtime = run(&mode(&f, firm.0, "dynamic"), rule);
+    assert!(said(&runtime, "inner_group_formed").is_empty());
+    assert_eq!(said(&runtime, "broke_away").len(), 1);
+    // Bounded.
+    for inner in [
+        Inner {
+            loyalty: 101,
+            unless_seen: None,
+        },
+        Inner {
+            loyalty: 70,
+            unless_seen: Some(101),
+        },
+    ] {
+        let wrong = Allegiance {
+            breakaway: Some(Breakaway {
+                inner: Some(inner),
+                ..rule
+            }),
+            ..Allegiance::default()
+        };
+        assert!(run_table(&f, vec![], vec![], (vec![], Some(wrong)), 0).is_err());
+    }
 }
 
 /// A breakaway comes back where somebody fit to convince holds office on
@@ -13478,6 +13673,7 @@ fn a_breakaway_merges_back_on_terms() {
         rival: 60,
         founds: true,
         defects: None,
+        inner: None,
         remerge: Some(coming_back),
     };
     let said = |runtime: &Runtime, act: &str| -> Vec<serde_json::Value> {
@@ -15522,6 +15718,7 @@ fn what_is_founded_has_a_leader_from_the_start() {
             rival: 40,
             founds: true,
             defects: None,
+            inner: None,
             remerge: None,
         }),
         seats: Some(rule),
@@ -18147,6 +18344,7 @@ fn what_is_done_over_loyalty_is_barred_about_a_protected_person() {
             rival: 0,
             founds: false,
             defects: Some(10),
+            inner: None,
             remerge: None,
         }),
         ..Allegiance::default()

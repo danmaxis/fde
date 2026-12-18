@@ -112,6 +112,8 @@ const DOERS: &[(&str, Doer)] = &[
     ("coup_trial_bent", Doer::Body),
     ("merger_denied", Doer::Body),
     ("breakaway_denied", Doer::Body),
+    ("inner_group_formed", Doer::Of("leader")),
+    ("inner_group_denied", Doer::Of("by")),
     ("riot_hurt", Doer::Named("by", "debtor")),
     ("riot_killed", Doer::Named("by", "debtor")),
     // They do it themselves.

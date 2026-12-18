@@ -216,14 +216,16 @@ From section A14 of the
 - **Step 7, third part** (a controlled police keeps its controller's faults
   from the court and does not take those found guilty) is built; its full
   verification is pending.
+- **Step 7, fourth part** (an inner group tied to a hidden organization, where
+  an organization may only group within) is built; its full verification is
+  pending.
 
 ### Planned
 
 The remaining A14 steps, in order:
 
-1. **Rest of step 7:** an inner group with a bridge to another
-   organization.
-2. **Step 8, completed:** its recording and the complete seed search.
+1. **Step 8, completed:** the world declares the rest of step 7; its
+   recording and the complete seed search.
 
 Further out:
 

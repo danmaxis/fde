@@ -77,7 +77,7 @@ pub use regime::allegiance::{
     Allegiance, Allowed, Answer, Away, Bar, Barred, Bars, Beating, Bent, BentCases, BentJustice,
     BentPolice, Breakaway, Breakaways, Broke, Capture, Clique, Controlled, Cooling, Coup, Coups,
     Credit, Divided, Doubts, Ear, Enlist, Extract, Favours, Feud, Feuds, Figure, Follows, Gain,
-    Heat, Held, Holds, Inquiry, Kinds, Leak, LoyaltyTest, LoyaltyTests, Mark, Marked, Marks,
+    Heat, Held, Holds, Inner, Inquiry, Kinds, Leak, LoyaltyTest, LoyaltyTests, Mark, Marked, Marks,
     Merger, Moves, Operative, Plant, Plot, Price, Protected, Punish, Recovers, Remerge, Seats,
     Shield, Shields, Silence, Takeover, Thresholds,
 };

@@ -3361,6 +3361,7 @@ fn daily_life_lending(
                 rival: 40,
                 founds: true,
                 defects: Some(30),
+                inner: None,
                 remerge: Some(crate::Remerge {
                     who: gate(LeaderTrait::Altruism, Some(20), None),
                     after_ticks: 40,

@@ -67,6 +67,9 @@ export interface AllegianceActView {
   readonly passedOver: readonly number[]
   readonly lane: string | null
   readonly insteadOf: string | null
+  /** A group within: its number, and who allowed it. */
+  readonly group: number | null
+  readonly allowedBy: number | null
 }
 
 export interface AllegianceActs {
@@ -126,6 +129,7 @@ export function readAllegianceActs(events: readonly unknown[] | null | undefined
         passedOver: list(row.passed_over).map(count).filter((id): id is number => id !== null),
         lane: typeof row.lane === 'string' ? row.lane : null,
         insteadOf: typeof row.instead_of === 'string' ? row.instead_of : null,
+        group: count(row.group), allowedBy: count(row.allowed_by),
       })
     }
   }
@@ -306,6 +310,10 @@ function describeAct(
       + `${row.figure === null ? '' : `, following ${someone(row.figure)}`}${why(row)}`
     case 'defected_together': return `${together(row.people)} left ${name(row.origin)} together for ${of}${why(row)}`
     case 'breakaway_denied': return `${together(row.people)} would have broken away from ${name(row.origin)}, which lets none be founded out of it${why(row)}`
+    case 'inner_group_formed': return `${together(row.people)} formed a group within ${name(row.origin)}`
+      + `${row.group === null ? '' : ` (group ${row.group})`}, led by ${someone(row.leader)}`
+      + `${row.allowedBy === null ? '' : ` and allowed by ${someone(row.allowedBy)}`}; in secret they are of ${of}, its hidden side${why(row)}`
+    case 'inner_group_denied': return `${together(row.people)} would have formed a group within ${name(row.origin)}, led by ${someone(row.leader)}: ${by} did not allow it${why(row)}`
     case 'merged_back': return `${together(row.people)} of ${of} came back to ${name(row.origin)}`
       + `${row.by === null ? '' : `, convinced by ${someone(row.by)}`}`
     case 'recruited': return `${who} of ${name(row.main)} was won over by ${by} and is secretly of ${of}`

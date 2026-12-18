@@ -6313,3 +6313,77 @@ offences of the controller's own (`relieved`) and does not pursue them
   `fde-runtime`, `fde-cli` and `fde-server`: 1917 passed, 0 failed, 26
   ignored; the recordings are unchanged. Viewer: 964 passed, 2 skipped; type
   check, Clippy and formatting clean. Full verification follows.
+
+### A14, step 7.4: an inner group with its bridge — the core contract, before code (2026-12-17)
+
+The user's answer (A11, 1): "Both, with a bridge": keep core's internal group
+as the visible record and tie it to a hidden organization used for loyalty and
+control.
+
+- **Core, one operation:** `World::bridge_internal_group`. It takes an
+  internal group that has no bridge yet and makes a new organization bound to
+  it. The organization has no members and no offices and its lifecycle is
+  fixed. Each living member of the group who is still of the parent belongs
+  to it besides, in secret, as loyal as the input says, and each knows of the
+  others. At least two such members, or it is refused.
+- **What stays true afterwards:** nobody joins a bound organization as their
+  main one; only belonging besides is possible. One group has at most one
+  bridge and one bound organization serves one group.
+- **Read back** with `World::bridges`, `World::bridge_of` (group to
+  organization) and `World::bound_to` (organization to the parent of its
+  group now). `controller_of` is unchanged: it already reads who belongs
+  besides.
+- **Mine, open to correction:** the plan spoke of a link on the group and a
+  flag on the organization. Both are kept as one receipt in a journal of the
+  world, as foundings are, so neither saved shape changes and no saved world
+  or recording changes. The group's own list of members stays as it was
+  formed; who is of the hidden organization now is read from who belongs to
+  it besides.
+- **The rule in the runtime comes next:** where an organization is
+  `internal_only` and its disloyal would found one of their own, they form an
+  open group, which whoever decides for the organization allows, and the
+  group gets its bridge.
+
+### A14, step 7.4: the rule that forms an inner group (2026-12-17)
+
+The core operation is as the entry above says; it was built first, with its
+tests seen failing.
+
+- **Declared** as `breakaway.inner`: `loyalty`, how loyal to the hidden side
+  each of them begins, and optionally `unless_seen`.
+- **When:** members of an organization that is `internal_only` have cause and
+  number to break away. They stay its members and form an internal group in
+  it. The group gets its bridge at once.
+- **Who allows it:** under a hierarchy, whoever exercises the governing
+  office. Otherwise the free members vote, and more must be for than against;
+  core then applies the organization's own rule of deciding. Those of the
+  group are for it. Anybody else is against who takes its leader to be
+  `unless_seen` loyal or less.
+- **The acts** are `inner_group_formed` (with the group, the hidden
+  organization, the leader and who allowed it) and `inner_group_denied`.
+- **Afterwards** the hidden organization is read like any other by
+  recruiting, capture of offices, a coup and control. The test shows one of
+  the group put into a vacant seat for it in the same period.
+- **Mine, open to correction:**
+  - The group is open and allowed; only what it is for is secret. Whoever
+    allows it learns nothing by that.
+  - Whoever is of such a group forms no other and does not leave with a
+    breakaway.
+  - A refusal is told once for an organization, in the same saved list as a
+    denied founding, so only the first of the two is told.
+  - With nobody free in the governing office, nothing is asked and it waits.
+  - Where `inner` is declared for an `internal_only` organization it comes
+    before going over together (`defects`).
+- **Known limits:** the hidden organization has no account, so a leak finds
+  nowhere to go, and it is fixed, so there is no open merger at the end. The
+  group's list of members stays as formed; those won over later are of the
+  hidden organization only. No laboratory kind declares it yet.
+- **Tests, seen failing first:** two in
+  `crates/fde-core/tests/world_internal_groups.rs`;
+  `where_only_groups_are_allowed_they_form_one_with_a_hidden_side` in
+  `crates/fde-runtime/tests/regime_lending.rs`; the viewer's wording.
+- **Process:** edits were made by script, not the patch tool.
+- **Checked before commit** (optimized build): all of `fde-core`,
+  `fde-runtime`, `fde-cli` and `fde-server`: 1920 passed, 0 failed, 26
+  ignored; the recordings are unchanged. Viewer: 964 passed, 2 skipped; type
+  check, Clippy and formatting clean. Full verification follows.

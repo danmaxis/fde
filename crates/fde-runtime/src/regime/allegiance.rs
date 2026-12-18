@@ -13,6 +13,7 @@ mod ear;
 mod extract;
 pub(crate) mod favours;
 mod gain;
+mod inner;
 mod inquiry;
 pub(crate) mod police;
 pub(super) mod seats;
@@ -510,9 +511,29 @@ pub struct Breakaway {
     /// most hostile to the one they leave, at least this hostile to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub defects: Option<u8>,
+    /// Where the one they would leave may only group within.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inner: Option<Inner>,
     /// Those who founded one of their own may come back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remerge: Option<Remerge>,
+}
+
+/// Out of an organization that may only group within (`internal_only`),
+/// those who would break away stay its members and form a group in it,
+/// which whoever decides for it allows: under a hierarchy whoever exercises
+/// the governing office, otherwise its members who are free, more of them
+/// for than against, and by its own rule of deciding. Those of the group
+/// are for it; anybody else is against it who takes its leader to be
+/// `unless_seen` loyal or less. A refusal is told once for an organization. The group is tied to a hidden
+/// organization, which they are of besides, in secret, `loyalty` loyal to
+/// it. They are in one group at a time.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Inner {
+    pub loyalty: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unless_seen: Option<u8>,
 }
 
 /// An organization founded by a breakaway merges back into the one it
@@ -947,6 +968,9 @@ impl Thresholds {
                 && rule.rival <= 100
                 && rule.suspected.is_none_or(|seen| seen <= 100)
                 && rule.defects.is_none_or(|least| (1..=100).contains(&least))
+                && rule.inner.is_none_or(|rule| {
+                    rule.loyalty <= 100 && rule.unless_seen.is_none_or(|seen| seen <= 100)
+                })
                 && rule.remerge.is_none_or(|rule| {
                     rule.who.is_valid() && (1..=MAX_REGIME_DUE_TICKS).contains(&rule.after_ticks)
                 })
@@ -3268,6 +3292,19 @@ fn found_breakaway(
             leader = *first;
         }
     }
+    // Whoever is of a group within it already is in no other and does not
+    // leave.
+    if rule.inner.is_some() {
+        people.retain(|person| {
+            !c.world.bridges().iter().any(|bridge| {
+                c.world.bound_to(bridge.organization) == Some(origin)
+                    && c.world
+                        .affiliation(*person, bridge.organization)
+                        .is_some_and(|row| row.ended.is_none())
+            })
+        });
+        causes.retain(|person, _| people.iter().any(|one| one.0.to_string() == *person));
+    }
     let of_it = |world: &World, person: &PersonId| {
         world
             .people()
@@ -3293,6 +3330,12 @@ fn found_breakaway(
         .organizations
         .get(&origin)
         .map(|organization| organization.lifecycle_mode);
+    if let Some(inner) = rule.inner
+        && going == people.len()
+        && mode == Some(fde_core::institutions::LifecycleMode::InternalOnly)
+    {
+        return inner::form(c, tick, inner, (origin, people, leader, causes), acts);
+    }
     let founds =
         rule.founds && (going == 0 || mode == Some(fde_core::institutions::LifecycleMode::Dynamic));
     if rule.founds && !founds {
