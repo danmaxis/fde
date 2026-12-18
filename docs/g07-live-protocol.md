@@ -544,7 +544,7 @@ does not establish a passing scenario.
 > `daily_life_lending_servitude`, `daily_life_two_voices`,
 > `daily_life_one_at_the_table`, `daily_life_for_gain` and `daily_life_factions`.
 > The first two of those last four need at least 16 people, `daily_life_for_gain`
-> 17 and `daily_life_factions` 24. Each has its own `scenario.id`: `laboratory-` and the kind, with hyphens.
+> 17 and `daily_life_factions` 27. Each has its own `scenario.id`: `laboratory-` and the kind, with hyphens.
 
 ### Host commands: `POST /simulation/command`
 

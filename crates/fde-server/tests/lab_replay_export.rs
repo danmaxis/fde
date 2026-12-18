@@ -111,6 +111,21 @@ const FOR_GAIN: Recording = Recording {
     ..TWO_VOICES
 };
 
+/// The ring that takes three organizations from inside, and the crew that
+/// groups within a fourth and takes it.
+const FACTIONS: Recording = Recording {
+    kind: LaboratoryKind::DailyLifeFactions,
+    seed: 11,
+    population: 27,
+    household_size: 0,
+    scenario: "laboratory-daily-life-factions",
+    frames: &[0, 62, 124],
+    // Four ticks of this world can hold more events than one window shows,
+    // and one instance may ask for 63 steps: two ticks a step, to tick 124.
+    stride: 2,
+    file: "replay-factions.json",
+};
+
 fn app_of(recording: Recording) -> axum::Router {
     // The daily-life laboratory is the connected FDE-15 fixture: the same map
     // and logical space the server binary builds for `--laboratory-kind
@@ -884,4 +899,51 @@ async fn shipped_for_gain_replay_matches_the_server_export() {
             .iter()
             .any(|row| row["person"] == 5)
     );
+}
+
+#[tokio::test]
+#[ignore = "writes the recorded run where FDE_REPLAY_OUTPUT says"]
+async fn export_factions_replay() {
+    tell(FACTIONS).await;
+}
+
+/// The recorded factions: the ring holds what it took, a firm ends inside
+/// it, an outpost leaves, and a crew that may found nothing groups within
+/// and takes its own organization. The outpost does not come back within
+/// the 124 ticks one instance can record: through the server it has word
+/// from the market for longer and leaves later than in the runtime's tests,
+/// which show the return.
+#[tokio::test]
+async fn shipped_factions_replay_matches_the_server_export() {
+    let document = shipped(FACTIONS).await;
+    for act in [
+        "office_captured",
+        "recruited",
+        "coup_succeeded",
+        "leaked",
+        "relation_bent",
+        "favoured",
+        "merged_openly",
+        "broke_away",
+        "inner_group_formed",
+    ] {
+        assert!(!rows_of(&document, act).is_empty(), "{act}");
+    }
+    // The group within the generator has its hidden side, which takes it.
+    let group = &rows_of(&document, "inner_group_formed")[0];
+    assert_eq!(group["origin"], 1);
+    assert!(
+        rows_of(&document, "coup_succeeded")
+            .iter()
+            .any(|row| row["organization"] == 1 && row["for"] == group["organization"])
+    );
+    // What stands at the end says who holds what.
+    let state = &document["frames"].as_array().unwrap().last().unwrap()["regime_state"];
+    for key in ["holds", "coups", "breakaways", "bent"] {
+        assert!(
+            state[key].as_object().is_some_and(|rows| !rows.is_empty()),
+            "{key}: {}",
+            state[key]
+        );
+    }
 }

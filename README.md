@@ -107,6 +107,7 @@ This serves `lab/replay/dist` on port 4173, the same default port as
 | `/?replay=two-voices` | A leader hears two lieutenants of opposite character |
 | `/?replay=one-at-the-table` | A leader looks for the one who betrays him |
 | `/?replay=for-gain` | A leader runs his crew for money, and the court answers |
+| `/?replay=factions` | A ring takes three organizations from inside, and a crew groups within a fourth |
 
 The file format is described in
 [docs/replay-recorded-file.md](docs/replay-recorded-file.md).
@@ -134,7 +135,7 @@ another kind.
 | `daily_life_for_gain` | The "for gain" story world |
 | `daily_life_factions` | Every way an organization is lost and won back: a rival with somebody inside an employer, the court and a small firm |
 
-The first two story worlds need at least 16 people, `daily_life_for_gain` 17 and `daily_life_factions` 24; `fde15` and the other `daily_life` kinds
+The first two story worlds need at least 16 people, `daily_life_for_gain` 17 and `daily_life_factions` 27; `fde15` and the other `daily_life` kinds
 need at least 5. The default is 30.
 
 ## Layout
@@ -219,13 +220,14 @@ From section A14 of the
 - **Step 7, fourth part** (an inner group tied to a hidden organization, where
   an organization may only group within) is built; its full verification is
   pending.
+- **Step 8, final world** (the factions world declares the rest of step 7 and
+  has its recording) is built; its full verification is pending.
 
 ### Planned
 
 The remaining A14 steps, in order:
 
-1. **Step 8, completed:** the world declares the rest of step 7; its
-   recording and the complete seed search.
+1. **Step 8, the rest:** the complete seed search for the servitude world.
 
 Further out:
 

@@ -49,7 +49,9 @@ const CHAIN_FIRM: OrganizationId = OrganizationId(4);
 const CHAIN_FIRM_LEADER: PersonId = PersonId(19);
 const CHAIN_FIRM_LAST: u64 = 21;
 const CHAIN_INSIDERS: [PersonId; 3] = [PersonId(9), PersonId(13), PersonId(20)];
-const FACTIONS_MIN_POPULATION: usize = 24;
+/// The generator's crew: they may found nothing and group within it.
+const CHAIN_CREW: std::ops::RangeInclusive<u64> = 25..=27;
+const FACTIONS_MIN_POPULATION: usize = 27;
 const STEWARD_OFFICE: OfficeId = OfficeId(4);
 const QUARTERMASTER_OFFICE: OfficeId = OfficeId(5);
 const OVERSEER_OFFICE: OfficeId = OfficeId(6);
@@ -66,6 +68,7 @@ pub(super) fn employed(kind: LaboratoryKind, person: PersonId) -> Option<Organiz
         5..=10 => Some(FDE15_MARKET),
         11..=14 => Some(FDE15_COURT),
         19..=21 => Some(CHAIN_FIRM),
+        25..=27 => Some(FDE15_GENERATOR),
         _ => None,
     }
 }
@@ -117,12 +120,15 @@ pub(super) fn staff(
     }
     let refused = |_| RuntimeError::InvalidScenario;
     let of = organization.id;
-    if of != FDE15_COURT {
+    if of == FDE15_GENERATOR {
+        // Its crew may found nothing out of it: they group within.
+        organization.set_lifecycle_mode(LifecycleMode::InternalOnly);
+    } else if of != FDE15_COURT {
         // The employer's members may found one of their own, and the firm
         // may be merged.
         organization.set_lifecycle_mode(LifecycleMode::Dynamic);
     }
-    for person in (5..=CHAIN_FIRM_LAST).map(PersonId) {
+    for person in (5..=*CHAIN_CREW.end()).map(PersonId) {
         if employed(kind, person) == Some(of) {
             organization
                 .add_member(person, Tick::ZERO)
@@ -140,6 +146,8 @@ pub(super) fn staff(
             ),
             (OVERSEER_OFFICE, "Overseer", 1, &[]),
         ]
+    } else if of == FDE15_GENERATOR {
+        &[]
     } else if of == CHAIN_FIRM {
         &[
             (OfficeId(9), "Manager", 1, &[CHAIN_FIRM_LEADER]),
@@ -721,6 +729,16 @@ fn factions(
         let felt = drawn(seed, person, FDE15_STEWARD, 50, 40);
         world.shift_loyalty(person, None, felt - 100)?;
     }
+    // The generator's crew work away from its commander. Two of them feel
+    // little for it already, and the third more.
+    for person in CHAIN_CREW.map(PersonId) {
+        let felt = if person.0 == *CHAIN_CREW.end() {
+            drawn(seed, person, FDE15_COMMANDER, 60, 15)
+        } else {
+            drawn(seed, person, FDE15_COMMANDER, 30, 10)
+        };
+        world.shift_loyalty(person, None, felt - 100)?;
+    }
     let hurt = crate::Hurt {
         severity: 20,
         heal_ticks: 4,
@@ -811,22 +829,44 @@ fn factions(
             purged: Some(24),
             figure: None,
             defects: None,
-            inner: None,
+            inner: Some(crate::Inner {
+                loyalty: 70,
+                unless_seen: Some(40),
+            }),
         }),
         takeover: Some(takeover),
-        own: vec![(
-            CHAIN_FIRM,
-            crate::Thresholds {
-                takeover: Some(crate::Takeover {
-                    merger: Some(crate::Merger {
-                        after_ticks: 24,
-                        rest_loyalty: 40,
+        own: vec![
+            // In the generator a seat is taken by force only by three,
+            // with half of it behind: the group has to win somebody over
+            // first.
+            (
+                FDE15_GENERATOR,
+                crate::Thresholds {
+                    takeover: Some(crate::Takeover {
+                        coup: takeover.coup.map(|rule| crate::Coup {
+                            at_least: 3,
+                            support: 50,
+                            ..rule
+                        }),
+                        ..takeover
                     }),
-                    ..takeover
-                }),
-                ..crate::Thresholds::default()
-            },
-        )],
+                    ..crate::Thresholds::default()
+                },
+            ),
+            (
+                CHAIN_FIRM,
+                crate::Thresholds {
+                    takeover: Some(crate::Takeover {
+                        merger: Some(crate::Merger {
+                            after_ticks: 24,
+                            rest_loyalty: 40,
+                        }),
+                        ..takeover
+                    }),
+                    ..crate::Thresholds::default()
+                },
+            ),
+        ],
         controlled: Some(crate::Controlled {
             leak: Some(crate::Leak {
                 resource: ResourceId(1),
@@ -839,8 +879,17 @@ fn factions(
                 destroys: vec![],
             }),
             relations: Some(crate::Follows { step: 5 }),
-            favours: None,
-            police: None,
+            favours: Some(crate::Favours {
+                hires: true,
+                // The market holds food for the whole run and orders none.
+                contracts: false,
+            }),
+            police: Some(crate::BentPolice {
+                // Its minor fault is protection money, which the court
+                // is seen to bend: none is kept from it.
+                relieves: vec![],
+                hides: true,
+            }),
         }),
         gain: Some(crate::Gain {
             who: gate(LeaderTrait::Opportunism, Some(50), None),
@@ -862,7 +911,7 @@ fn factions(
         ..crate::Allegiance::default()
     });
     Ok(format!(
-        "Factions: Persons {} to {CHAIN_RING_LAST} are the Nettle Street Ring, led by Person {}, and 60 hostile to the market and to the court; one in each of three organizations is secretly the ring's and feels little for their own: Person {} at the market, Person {} at the court and Person {} at the Pollard Carriers, a firm of three (Persons {} to {CHAIN_FIRM_LAST}); each of the three has an office with nobody in it as the world opens; beside each insider works somebody who may be won over, and a holder put out by force is put out by two or more; what the ring controls leaks to it 0.2 percent of its credits a period, comes to feel about others as the ring does and, where it is the court, holds back the record of protection money for 8 ticks and halves the term; the firm is merged into the ring in the open after 24 ticks under it; Persons {} to {} work for the market at the court's site, away from everybody who holds an office of it, and whoever has had no word from it for 12 ticks, by a meeting or a delivery, feels 5 less for it each period; two or more who feel 20 or less leave and found their own, and come back after 24 ticks where it owes them no wage past due; the market pays for work only from what it holds above 660 credits and owes the rest, due in 4 ticks; the ring takes protection money, at most 1 credit a period from each who belongs nowhere, leaving them 9, and each who paid tells the court one time in five, until one has; the court has two who investigate, one twice as quick; nobody kills its judge; what the outpost (50 to 90) and those who may be won over (30 to 70) feel as the world opens comes from the seed",
+        "Factions: Persons {} to {CHAIN_RING_LAST} are the Nettle Street Ring, led by Person {}, and 60 hostile to the market and to the court; one in each of three organizations is secretly the ring's and feels little for their own: Person {} at the market, Person {} at the court and Person {} at the Pollard Carriers, a firm of three (Persons {} to {CHAIN_FIRM_LAST}); each of the three has an office with nobody in it as the world opens; beside each insider works somebody who may be won over, and a holder put out by force is put out by two or more; what the ring controls leaks to it 0.2 percent of its credits a period, comes to feel about others as the ring does and, where it is the court, holds back the record of protection money for 8 ticks, halves the term and hides whoever of the ring's it finds guilty: nobody takes them; where it employs, it favours the ring's people for work; the firm is merged into the ring in the open after 24 ticks under it; Persons {} to {} work for the market at the court's site, away from everybody who holds an office of it, and whoever has had no word from it for 12 ticks, by a meeting or a delivery, feels 5 less for it each period; two or more who feel 20 or less leave and found their own, and come back after 24 ticks where it owes them no wage past due; the market pays for work only from what it holds above 660 credits and owes the rest, due in 4 ticks; the ring takes protection money, at most 1 credit a period from each who belongs nowhere, leaving them 9, and each who paid tells the court one time in five, until one has; the court has two who investigate, one twice as quick; nobody kills its judge; Persons {} to {} are the generator's crew: they work at the market's site, away from its commander, and feel less for it as the outpost does; out of it nothing may be founded, so two or more of them who feel 20 or less form a group within it where its commander does not take their leader to be 40 loyal or less, and the group has a hidden side they are 70 loyal to, for which a seat of the generator is taken by force only by three of them, with half of the generator behind; what the outpost (50 to 90), those who may be won over (30 to 70) and the crew (two 30 to 40, the third 60 to 75) feel as the world opens comes from the seed",
         CHAIN_RING_LEADER.0,
         CHAIN_RING_LEADER.0,
         CHAIN_INSIDERS[0].0,
@@ -871,6 +920,8 @@ fn factions(
         CHAIN_FIRM_LEADER.0,
         CHAIN_OUTPOST.start(),
         CHAIN_OUTPOST.end(),
+        CHAIN_CREW.start(),
+        CHAIN_CREW.end(),
     ))
 }
 

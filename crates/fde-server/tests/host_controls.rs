@@ -1702,7 +1702,7 @@ async fn the_worlds_of_one_dynamic_are_kinds_a_host_can_reset_to() {
             .post(
                 "reset",
                 kind,
-                json!({"seed": 22, "population": 24, "kind": kind}),
+                json!({"seed": 22, "population": 27, "kind": kind}),
             )
             .await;
         assert_eq!(client.snapshot["scenario"]["id"], id);

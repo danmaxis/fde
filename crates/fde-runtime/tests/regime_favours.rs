@@ -39,7 +39,7 @@ fn opening(favours: Option<Favours>, honest: bool) -> Scenario {
         LaboratoryKind::DailyLifeFactions,
         9,
         LaboratoryOptions {
-            population: 24,
+            population: 27,
             household_size: 0,
         },
         None,

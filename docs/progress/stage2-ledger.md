@@ -6389,3 +6389,53 @@ tests seen failing.
   `fde-runtime`, `fde-cli` and `fde-server`: 1920 passed, 0 failed, 26
   ignored; the recordings are unchanged. Viewer: 964 passed, 2 skipped; type
   check, Clippy and formatting clean. Full verification follows.
+
+### A14, step 7.4, a defect found by the world of step 8 (2026-12-17)
+
+- **What happened:** somebody more loyal to the hidden side of a group than
+  to their own organization left it to make the hidden side their own. Core
+  refused that joining only when it checked the whole world afterwards, as a
+  broken receipt, so the run stopped, with the person already out.
+- **Fixed, test first** (`c6c57f7`): core refuses the joining at once as an
+  invalid reference, and the rule of changing sides skips a hidden side.
+- The commit verified before it (`355a430`) has the defect. No world there
+  declares both rules, so its verification says nothing wrong; it is run
+  again on the commit that has the fix.
+
+### A14, step 8, the final world and its recording (2026-12-17)
+
+- **The world** now needs 27 people, not 24. Persons 25 to 27 are the
+  generator's crew. The three who belong nowhere stay as they were: they are
+  the ones who pay the ring.
+- **Declared now:** the ring's controlled organizations favour its people for
+  work, and the controlled court does not take the ring's convicts. The
+  generator may only group within: its crew work away from its commander, two
+  of them lose what little they feel, form a group, win over the third and
+  take the generator, three together with half of it behind.
+- **Not declared, and why** (mine, open to correction):
+  - A fault kept from the court (`relieved`). The minor fault of this world
+    is protection money, which the court must try for the bent sentence to
+    show. The two exclude each other here.
+  - Favoured contracts. The market holds food for the whole run and orders
+    none. Changing that would change the economy every other line rests on.
+  - Both stay proven by their own tests only.
+- **Seeds:** of 1 to 40, three show every line in 120 ticks in the runtime:
+  11, 14 and 39. The tests use them. Seeds 9 and 12, used before, show the
+  last line four ticks too late now.
+- **The recording** is seed 11 through the server, 124 ticks. It shows every
+  line but the outpost coming back; `docs/replay-recorded-file.md` says why.
+  None of seeds 1 to 40 shows the return through the server. The runtime's
+  tests run without a map and the server with one, so the outpost has word
+  from the market for longer there.
+- **Known limit, worth a decision later:** the story tests of the runtime run
+  without a map. With one, as through the server, timing differs.
+- **Tools:** `sweep_factions` (ignored) prints one line for each seed, in the
+  form of `scripts/sweep-seeds.sh`.
+- **Still owed:** the complete seed search of the servitude world
+  (`SERVITUDE_OWED`).
+- **Process:** edits were made by script, not the patch tool.
+
+- **Checked before commit** (optimized build): all of `fde-core`,
+  `fde-runtime`, `fde-cli` and `fde-server`: 1921 passed, 0 failed, 28
+  ignored; the other recordings are unchanged. Viewer: 966 passed, 2 skipped;
+  type check, Clippy and formatting clean. Full verification follows.

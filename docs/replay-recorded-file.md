@@ -225,3 +225,27 @@ This replaces what the sections above say on these points.
   held, as their assumptions already said.
 - Written by `export_for_gain_replay` and compared byte for byte by
   `shipped_for_gain_replay_matches_the_server_export`.
+
+## Addition (2026-12-17): the factions
+
+- **`lab/replay/public/replay-factions.json`**, loaded with
+  `?replay=factions`: the kind `daily_life_factions`, seed 11, 27 people, no
+  households, frames at ticks 0, 62 and 124, about 5.2 MB.
+- **What it shows:** the ring puts its own into an empty seat of the market,
+  the court and a firm, wins others over, and takes the rest of the seats by
+  force. What it holds leaks to it, follows its relations, gives its work to
+  the ring's first, bends a case and does not take the ring's convict. The
+  firm is merged into the ring. An outpost of the market breaks away. The
+  generator's crew, who may found nothing, form a group within it at tick 24,
+  win over the third and take the generator; later the deposed form a group
+  of their own.
+- **What it does not show:** the outpost coming back. Through the server it
+  has word from the market for longer, leaves at tick 76, and the wages the
+  market then owes keep it away. The runtime's tests show the return. Of
+  seeds 1 to 40 none shows it through the server by tick 120.
+- **Why 124 ticks, two a step:** four ticks of this world can hold more than
+  the 256 events one snapshot shows (three reach 258), and one instance may
+  ask for 63 steps.
+- In its last frame `holds`, `coups`, `breakaways` and `bent` are not empty.
+- Written by `export_factions_replay` and compared byte for byte by
+  `shipped_factions_replay_matches_the_server_export`.

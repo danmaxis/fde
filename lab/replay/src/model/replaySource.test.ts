@@ -35,6 +35,10 @@ describe('resolveReplaySource', () => {
     expect(resolveReplaySource('?replay=for-gain')).toEqual({ ok: true, file: 'replay-for-gain.json' })
   })
 
+  it('loads the recorded factions for ?replay=factions', () => {
+    expect(resolveReplaySource('?replay=factions')).toEqual({ ok: true, file: 'replay-factions.json' })
+  })
+
   it('loads the recorded family for ?replay=one-at-the-table', () => {
     expect(resolveReplaySource('?replay=one-at-the-table')).toEqual({ ok: true, file: 'replay-one-at-the-table.json' })
   })

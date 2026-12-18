@@ -1596,6 +1596,7 @@ impl Scenario {
                 false,
             )
             .map_err(|_| RuntimeError::InvalidScenario)?;
+        stories::staff(kind, &mut generator_org)?;
         let mut market_org = Organization::new(
             FDE15_MARKET,
             "Market Cooperative",

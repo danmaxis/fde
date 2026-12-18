@@ -19,6 +19,7 @@ export const STORY_REPLAY_FILES: Readonly<Record<string, string>> = {
   'two-voices': 'replay-two-voices.json',
   'one-at-the-table': 'replay-one-at-the-table.json',
   'for-gain': 'replay-for-gain.json',
+  factions: 'replay-factions.json',
 }
 
 export type ReplaySourceResolution =
