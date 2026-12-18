@@ -213,13 +213,11 @@ From section A14 of the
 - **Step 8, first version** (a world that shows how organizations are lost and
   won back) is built and verified.
 - **Step 7, second part** (a controlled organization hires and buys from its
-  controller first) is built; its full verification is pending.
+  controller first) is built and verified.
 - **Step 7, third part** (a controlled police keeps its controller's faults
-  from the court and does not take those found guilty) is built; its full
-  verification is pending.
+  from the court and does not take those found guilty) is built and verified.
 - **Step 7, fourth part** (an inner group tied to a hidden organization, where
-  an organization may only group within) is built; its full verification is
-  pending.
+  an organization may only group within) is built and verified.
 - **Step 8, final world** (the factions world declares the rest of step 7 and
   has its recording) is built; its full verification is pending.
 

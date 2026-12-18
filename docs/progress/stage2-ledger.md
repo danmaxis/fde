@@ -6439,3 +6439,11 @@ tests seen failing.
   `fde-runtime`, `fde-cli` and `fde-server`: 1921 passed, 0 failed, 28
   ignored; the other recordings are unchanged. Viewer: 966 passed, 2 skipped;
   type check, Clippy and formatting clean. Full verification follows.
+
+### A14, steps 7.2 to 7.4: verified (2026-12-17)
+
+- `bash scripts/verify.sh` on `355a430`, which holds the three steps: exit 0,
+  3268 passed, 0 failed, 28 ignored.
+- That commit still has the defect the entry above tells of, which no world
+  in it reaches. The fix and the final world of step 8 are verified next.
+
