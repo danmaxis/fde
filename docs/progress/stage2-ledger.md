@@ -6472,4 +6472,6 @@ tests seen failing.
   world so the lines show more often, or to accept the lists is the user's
   to decide.
 - **Process:** edits were made by script, not the patch tool.
+- **Verified:** `bash scripts/verify.sh` on `d6c9950`: exit 0, 3269 passed, 0
+  failed, 30 ignored.
 
