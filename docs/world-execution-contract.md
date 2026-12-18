@@ -153,6 +153,15 @@ These add to the tables above and replace them where they differ. The source is
   It takes `dynamic` too: whether what is founded may be merged, split or
   dissolved by its own decision. Absent it is false and not written, so every
   earlier founding reads as it did.
+- **`bridge_internal_group`** (2026-12-17) ties an internal group that has no
+  bridge to a new organization. That organization has no members and no
+  offices, and its lifecycle is fixed. Each living member of the group who is
+  still of its parent is of it besides from that tick, in secret, as loyal as
+  the input says, and knows of the others. At least two, or it is refused. It
+  is a receipted input (`bridges()`); `bridge_of` gives a group's organization
+  and `bound_to` gives the parent an organization is hidden in. Nobody can
+  have a bound organization as their own, and a saved world where somebody
+  does is not read. The journal is not written while empty.
 - **`open_office`** adds a seat to an organization that was founded. It is a
   receipted input. A seat may be marked `held_in_custody`: its holder keeps it
   while in custody. Only seats made by a founding or by `open_office` can carry

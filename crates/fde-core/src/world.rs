@@ -22,6 +22,7 @@ mod allegiance;
 mod appointment;
 mod assault;
 mod assets;
+mod bridge;
 mod capacity;
 mod cases;
 mod checkpoint;
@@ -65,6 +66,7 @@ pub use actions::{
 pub use allegiance::AffiliateInput;
 pub use appointment::{AppointInput, AppointReceipt};
 pub use assault::{AssaultHarm, AssaultInput, AssaultReceipt};
+pub use bridge::{BridgeInput, BridgeReceipt};
 use capacity::CapacityStore;
 pub use capacity::{CapacityPoolInput, CapacityReceipt};
 pub use cases::{
@@ -258,6 +260,8 @@ pub struct World {
     deposition_journal: deposition::DeposeStore,
     #[serde(default, skip_serializing_if = "founding::FoundStore::is_empty")]
     founding_journal: founding::FoundStore,
+    #[serde(default, skip_serializing_if = "bridge::BridgeStore::is_empty")]
+    bridge_journal: bridge::BridgeStore,
     #[serde(default, skip_serializing_if = "households::HouseholdStore::is_empty")]
     household_store: households::HouseholdStore,
     #[serde(default, skip_serializing_if = "robbery::RobberyStore::is_empty")]
@@ -368,6 +372,7 @@ impl World {
             appointment_journal: appointment::AppointStore::default(),
             deposition_journal: deposition::DeposeStore::default(),
             founding_journal: founding::FoundStore::default(),
+            bridge_journal: bridge::BridgeStore::default(),
             household_store: households::HouseholdStore::default(),
             robbery_journal: robbery::RobberyStore::default(),
             assault_journal: assault::AssaultStore::default(),
@@ -423,6 +428,7 @@ impl World {
         self.validate_appointments()?;
         self.validate_depositions()?;
         self.validate_foundings()?;
+        self.validate_bridges()?;
         self.validate_households()?;
         self.validate_robberies()?;
         self.validate_assaults()?;
