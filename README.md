@@ -225,7 +225,9 @@ From section A14 of the
 
 The remaining A14 steps, in order:
 
-1. **Step 8, the rest:** the complete seed search for the servitude world.
+1. **Step 8, the rest:** the seed search for the servitude world was made
+   over 1,600 seeds and found none that shows every line. What to do about
+   it is open.
 
 Further out:
 

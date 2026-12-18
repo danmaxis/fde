@@ -1382,17 +1382,20 @@ fn no_rule_is_owed_by_every_seed() {
     }
 }
 
-const SERVITUDE_SEEDS: [u64; 3] = [328, 164, 352];
+const SERVITUDE_SEEDS: [u64; 3] = [328, 679, 352];
 
 /// What each seed does not show yet. Owed: of seeds 1 to 400, tried once
 /// those beside somebody are the ones at the same place (A14, step 4), none
 /// shows every line. Until the last step of A14 chooses seeds again each
 /// run is held to exactly what it is known not to show (user, 2026-12-16:
 /// "proceed with partial seeds and leave the complete seed search to the
-/// final step"). Empty when the search is done.
+/// final step"). That search was made on 2026-12-18 over seeds 1 to 1600:
+/// none shows every line. One seed owes a single line (679), five owe two.
+/// The lists stay until a seed that shows all of it is found or the world
+/// is changed.
 const SERVITUDE_OWED: [&[&[&str]]; 3] = [
     &[&["worked"], &["loyalty_moved"]],
-    &[&["worked"], &["dropped", "retaliated", "silenced_by_own"]],
+    &[&["joined_gang:second"]],
     &[&["dropped", "retaliated", "silenced_by_own"], &["planted"]],
 ];
 

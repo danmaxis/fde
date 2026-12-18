@@ -708,7 +708,10 @@ const SERVITUDE_RULES: &[&[&str]] = &[
 /// Until the last step of A14 chooses the seed again, the recorded run is
 /// held to exactly what it is known not to show (user, 2026-12-16: "proceed
 /// with partial seeds and leave the complete seed search to the final
-/// step"). Empty when the search is done.
+/// step"). That search was made on 2026-12-18: none of seeds 1 to 1600
+/// shows every line in the runtime, and of the eight best there none does
+/// better through the server than this one. The list stays until a seed
+/// that shows all of it is found or the world is changed.
 const SERVITUDE_OWED: &[&[&str]] = &[
     &["dropped", "retaliated", "silenced_by_own"],
     &["loyalty_moved"],

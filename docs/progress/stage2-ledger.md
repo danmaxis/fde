@@ -6453,3 +6453,23 @@ tests seen failing.
   world with its recording: exit 0, 3269 passed, 0 failed, 30 ignored.
 - Still owed: the complete seed search of the servitude world.
 
+### A14, step 8: the complete seed search of the servitude world (2026-12-18)
+
+- **Searched:** seeds 1 to 1600 in the runtime, 240 ticks each, about six
+  hours beside the verifications.
+- **Found:** no seed shows every line. One owes a single line (679: a second
+  membership of a gang). Five owe two (164, 328, 352, 397, 735). 26 owe
+  three.
+- **Through the server** the eight best were tried. None does better than the
+  recorded seed 397, which owes two lines; 679 owes two there as well. The
+  recording is unchanged.
+- **Changed:** the second seed of the runtime tests is 679 in place of 164.
+  Each seed is still held to exactly what it does not show, and between the
+  three every line shows.
+- **Not done, and why:** the lists of what is owed are not empty, because no
+  seed found shows all of it. A search four times as long would take about
+  eleven hours and may find none. Whether to search further, to change the
+  world so the lines show more often, or to accept the lists is the user's
+  to decide.
+- **Process:** edits were made by script, not the patch tool.
+
