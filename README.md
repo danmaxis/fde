@@ -219,7 +219,7 @@ From section A14 of the
 - **Step 7, fourth part** (an inner group tied to a hidden organization, where
   an organization may only group within) is built and verified.
 - **Step 8, final world** (the factions world declares the rest of step 7 and
-  has its recording) is built; its full verification is pending.
+  has its recording) is built and verified.
 
 ### Planned
 

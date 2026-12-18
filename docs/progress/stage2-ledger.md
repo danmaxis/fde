@@ -6447,3 +6447,9 @@ tests seen failing.
 - That commit still has the defect the entry above tells of, which no world
   in it reaches. The fix and the final world of step 8 are verified next.
 
+### A14, step 8, the final world: verified (2026-12-18)
+
+- `bash scripts/verify.sh` on `3131503`, which holds the fix and the final
+  world with its recording: exit 0, 3269 passed, 0 failed, 30 ignored.
+- Still owed: the complete seed search of the servitude world.
+
