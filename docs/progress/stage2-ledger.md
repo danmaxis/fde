@@ -6230,6 +6230,8 @@ case held back lets others proceed.
   `fde-runtime`, `fde-cli` and `fde-server`: 1909 passed, 0 failed, 26
   ignored; the recordings are unchanged. Viewer, Clippy and formatting clean.
   Full verification follows.
+- **Verified:** `bash scripts/verify.sh` on `5c9db13`: exit 0, 3255 passed, 0
+  failed, 28 ignored.
 
 ### A14, step 7.2: a controlled organization favours its controller's (2026-12-17)
 

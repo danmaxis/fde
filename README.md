@@ -210,7 +210,7 @@ From section A14 of the
 - **Step 7, first part** (a meeting and a delivery count as word from one's
   organization) is built and verified.
 - **Step 8, first version** (a world that shows how organizations are lost and
-  won back) is built; its full verification is pending.
+  won back) is built and verified.
 - **Step 7, second part** (a controlled organization hires and buys from its
   controller first) is built; its full verification is pending.
 - **Step 7, third part** (a controlled police keeps its controller's faults
