@@ -13579,6 +13579,17 @@ fn where_only_groups_are_allowed_they_form_one_with_a_hidden_side() {
     );
     assert!(captured[0]["tick"].as_u64() >= formed[0]["tick"].as_u64());
     assert!(free[..2].contains(&captured[0]["person"].as_u64().unwrap()));
+    // Being more loyal to the hidden side is no reason to leave for it:
+    // nobody has it as their own.
+    let leaving = Allegiance {
+        breakaway: Some(rule),
+        defect_margin: Some(10),
+        ..Allegiance::default()
+    };
+    let runtime = run_table(&vacant, vec![], vec![], (vec![], Some(leaving)), 12).unwrap();
+    assert_eq!(said(&runtime, "inner_group_formed").len(), 1);
+    assert!(said(&runtime, "defected").is_empty());
+    assert_eq!(members_of(&runtime, firm).len(), 5);
     // Whoever decides takes its leader for disloyal: not allowed, said once.
     let mut wary = mode(&f, firm.0, "internal_only");
     let leader = PersonId(row["leader"].as_u64().unwrap());

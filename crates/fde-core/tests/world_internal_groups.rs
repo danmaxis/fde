@@ -802,7 +802,11 @@ fn a_bridge_is_refused_where_it_cannot_be_and_nobody_joins_one_openly() {
     open.record_joining(elsewhere).unwrap();
     let before = world.clone();
     let joined = world.record_joining(join(hidden));
-    assert!(joined.is_err());
+    // It is refused as what it is, not found out afterwards.
+    assert!(matches!(
+        joined,
+        Err(fde_core::world::WorldError::InvalidReference)
+    ));
     assert_eq!(world, before);
     // A saved world whose bound organization has a member is not read.
     let mut wire = serde_json::to_value(&world).unwrap();

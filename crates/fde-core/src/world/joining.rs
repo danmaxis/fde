@@ -76,7 +76,11 @@ impl World {
                 .people
                 .get(&input.subject)
                 .ok_or(WorldError::MissingPerson(input.subject))?;
-            if person.life != LifeState::Alive || person.relations.membership.is_some() {
+            // Nobody has the hidden side of a group as their own.
+            if person.life != LifeState::Alive
+                || person.relations.membership.is_some()
+                || world.bound_to(input.organization).is_some()
+            {
                 return Err(WorldError::InvalidReference);
             }
             world

@@ -4212,7 +4212,9 @@ pub(super) fn run(c: &mut Canonical, tick: Tick, rule: &Allegiance) -> Result<()
                         })
                 }
             };
+            // Nobody has the hidden side of a group as their own.
             if !goes
+                || c.world.bound_to(other).is_some()
                 || held(c, subject)
                 || bars::stops(
                     c,
