@@ -37,7 +37,7 @@ date it was written.
 | [0003 Simultaneous ticks](decisions/0003-simul-tick.md) | Proposed. Pipeline numbers 2 and 3 have since been used for Stage 2 and loyalty, so it needs another number |
 | [0004 Unsealed mode](decisions/0004-unsealed-mode.md) | Proposed |
 | [0005 Judicial phase](decisions/0005-v1-judicial-phase.md) | Accepted |
-| [0006 v1 freeze](decisions/0006-v1-freeze-policy.md) | Proposed. The gate 07 ledger says a freeze was approved and carried out; the two records were never reconciled |
+| [0006 v1 freeze](decisions/0006-v1-freeze-policy.md) | Proposed, not in force: the user decided on 2026-12-18 not to freeze. The gate 07 ledger's entry that says a freeze was carried out is superseded by its last entry |
 | [0007 Core history checkpoints](decisions/0007-core-history-checkpoints.md) | Approved |
 
 ## Plans not started or only partly built

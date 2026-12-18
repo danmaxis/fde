@@ -240,11 +240,12 @@ Further out:
 
 ### Open questions
 
-- **Gate 07** has its acceptance evidence recorded as complete, but no ledger
-  records the acceptance itself ([ledger](docs/progress/g07-ledger.md)).
-- **The v1 freeze:** the gate 07 ledger says it was approved and carried out;
-  [ADR-0006](docs/decisions/0006-v1-freeze-policy.md) and the Stage 2 ledger
-  still call it proposed.
+- **Gate 07** was accepted by the user on 2026-12-18
+  ([ledger](docs/progress/g07-ledger.md)).
+- **The v1 freeze:** there is none (user, 2026-12-18).
+  [ADR-0006](docs/decisions/0006-v1-freeze-policy.md) stays a proposal. The
+  pinned-output check still runs as a guard against unintended change; it
+  promises no compatibility.
 - **Faction creation** has [open design points](docs/plans/2026-12-03-faction-creation.md#open-points-for-the-design).
 
 ## Licence
