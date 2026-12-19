@@ -6518,4 +6518,7 @@ tests seen failing.
 - **Still different on purpose:** the runtime story tests pass no map at all;
   they read the world's declaration, which is now what the map says too.
 - **Process:** edits were made by script, not the patch tool.
+- **Verified:** `bash scripts/verify.sh` on `ee450ff`: exit 0, 3273 passed, 0
+  failed, 30 ignored. Viewer: 966 passed, 2 skipped; type check clean. The
+  Python script tests pass.
 
