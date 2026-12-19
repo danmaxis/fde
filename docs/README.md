@@ -10,6 +10,7 @@ describes was accepted.
 |---|---|
 | [simul-tick plan](plans/2026-12-19-simul-tick.md) | The plan in force, with the user's decisions word for word and the order of work as a graph |
 | [simul-tick ledger](progress/simul-tick-ledger.md) | What of that plan is built and verified |
+| [simul-tick contracts](simul-tick-contract.md) | Draft, not approved: the frame of the tick, claims, arbitration and the drawn order, with the decisions asked of the user |
 | [Research](research/README.md) | Background reports the plan uses |
 | [Debt recovery and loyalty plan](plans/2026-12-02-arrears-and-debt-recovery.md) | Built and verified (section A14). The user's decisions word for word |
 | [Stage 2 ledger](progress/stage2-ledger.md) | What was built, tested and left open. Very long: read from the end |

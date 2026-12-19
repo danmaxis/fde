@@ -1,4 +1,4 @@
-# simul-tick contracts (draft 3)
+# simul-tick contracts (draft 4)
 
 Status: **draft, not approved.** Nodes K1 to K4 of
 [the simul-tick plan](plans/2026-12-19-simul-tick.md). No code of the
@@ -12,8 +12,11 @@ replaced arbitration by rounds, shown to break its own guarantee, with one
 pass in one order; its review, also rework, is
 `docs/handoffs/2026-12-19-review-simul-tick-contract-round2.md`. It accepted
 the single pass and asked for a strict order, a defined group allocation, an
-explicit budget for authority, and the constraints of dispatch. This draft
-answers it.
+explicit budget for authority, and the constraints of dispatch. Draft 3
+answered it; its review,
+`docs/handoffs/2026-12-19-review-simul-tick-contract-round3.md`, found the
+guarantee and the arithmetic of shares sound and the document ready after
+listed changes. This draft makes them.
 
 Questions for the user are marked **Decision** and gathered at the end.
 
@@ -59,20 +62,27 @@ frame (ADR-0003: proposals use needs before their update).
 
 ### What can be spent in the tick
 
-The budget of the tick, for every account and resource, is what is available
-in the frame: its balance less its holds, each hold counted once
-(`actions.rs:699-706` already excludes reservations).
+The budget of the tick is kept beside the frame, for every account and
+resource. It is not the frame's balance read again.
 
-- **What the host injects is part of the frame** and can be spent in the tick:
-  the host declares the world the tick begins with. An input may spend what
-  an earlier input put there (`lib.rs:2873-2890`). This is as today, and it
-  is the one exception to the rule below. **Decision 9.** The plan of
-  2026-10-28 is stricter: there, commands too are claims on N alone.
-- A hold released by an input is not spendable in the tick; releases are
-  tracked apart from the budget.
-- After the frame, nothing adds to the budget: no credit, no release.
-- Commit replays the sum of all deductions and all invalidations against this
-  budget, atomically.
+- It starts as what is available in N: balance less existing holds, each
+  counted once (`actions.rs:699-706` already excludes reservations).
+- Authority is processed in order. The budget **rises only by an accepted
+  injection** by the host (**Decision 9**). `Inject` and `Transfer` are
+  distinct inputs (`lib.rs:2873-2890`): a transfer debits the giver's budget
+  and does not raise the receiver's.
+- Every accepted debit to somebody else, and every new hold, is deducted
+  once.
+- Settling against a hold its owner already had consumes that hold and does
+  not charge the budget again.
+- Every other credit and every release, of money, goods or capacity, is set
+  apart until publication. This holds between inputs too.
+- After the frame nothing raises the budget.
+- Commit replays the sum of all deductions and all invalidations against
+  this budget, atomically.
+
+The budget, the host's ranks and the host's limits are part of what a plan is
+bound to.
 
 ### What a tick may not do
 
@@ -199,10 +209,21 @@ same content are one; the same key with different content is refused as an
 error of the tick. When a follow-up falls due on a period tick, it and the
 regular turn of that rule are two units of the order, the follow-up first.
 
+Where the two would do the same thing, there is one. A delayed stage of an
+origin replaces that origin's ordinary stage. Each window of revenue is
+processed once. Declarations of an allowance for one payer and resource that
+fall on one tick are one record, for the next tick; what is used this tick is
+charged to the allowance of the frame only (today a new allowance counts the
+same tick's wages, `obligations.rs:2167-2227`, and the two declarations would
+carry one id, `regime.rs:3109-3111`, `10039-10055`). A production that missed
+its tick and is tried again, and one newly due on the same schedule, are two
+units told apart by their due tick.
+
 The chain of the tax, on a period tick P: levy and collection on P; subsidy
 paid on P+1; the employer's turn that counts it on P+2; the allowance that
-turn declares admits workers from P+3. **Decision 3** asks whether these
-delays are accepted.
+turn declares admits workers from P+3. Until a first allowance is declared
+there is no limit, as today. **Decision 3** asks whether these delays are
+accepted.
 
 ### Chains found, and what happens to each
 
@@ -213,7 +234,7 @@ delays are accepted.
 | Price and wage set, then used | Published together; used from T+1 |
 | Tax: levy, collection, subsidy, employer's cash, allowance, repayment | Levy and collection one transaction of the office; a levy stands when collection fails; ledger marks advance through N only. The rest by follow-ups |
 | Repay a lender, then borrow again | Borrow from T+1 |
-| A debt partly repaid, enforced, and later judged | One proposal of the lender about that obligation: the repayment and the one step reached. What stays unpaid stays owed. The verdict about the debt reads the frame: a debt paid in full this tick can still be judged this tick, and is found paid on the next (today the verdict sees the payment, `regime.rs:6465-6481`). **Decision 10** |
+| A debt partly repaid, enforced, and later judged | Repayment (6a) and enforcement (6b) are separate units about one obligation. A payment in full, admitted, makes the enforcement and any finding of an unpaid debt still pending false: they are skipped, and the hearing is held on T+1 on what is then owed. A part payment leaves only the enforcement that was declared beforehand for what remains. What stays unpaid stays owed. This is invalidation; it enables nothing. Today the verdict sees the payment (`regime.rs:6465-6481`), and a finding once made is not undone by a later payment (`regime.rs:8021-8059`, `cases.rs:2324-2382`). **Decision 10** |
 | Verdict, order, detention | One transaction of the court; execution may be a follow-up |
 | Detention, then no decision | Invalidation, this tick |
 | Release or escape, then acts | From T+1, also when the host releases |
@@ -239,13 +260,13 @@ delays are accepted.
 | A service's quota a tick | (provider, service, tick) | Whole uses | Uses admitted (`services.rs:640-665`) |
 | Anonymous legal staff of a court | (court): a count shared by its stages | Whole people | Cases in those stages (`cases.rs:2188-2206`) |
 | An asset in a role | (asset, role, interval) | No | Its present use (`operations.rs:247-320`) |
-| A seat of an office | (organization, office): its number of places | Whole places | Titular and acting holders; a suspended titular holder fills it |
+| A seat of an office | (organization, office): its number of places | Whole places | Titular holders; a suspended titular holder fills it |
 | A transition of a contract or a shipment | (contract or shipment, stage) | No | |
 | A person's main membership; one personal action a tick | (person) | No | |
 | A place in solitary; one way out | (jail), (opening) | Whole places | Occupants; each opening by itself |
 | A person as the object of one act | (person, kind of act) | No | One case an offender (`regime.rs:7224`) |
 | The planner's order caps | (run), (organization) | Whole orders | |
-| Load of a route for a resource | (route, sequence, resource) | By the unit | Shipments in transit, blocked or diverted (`economy.rs:1467-1511`) |
+| Load of a route for a resource | (the route's ordered places, resource) (`economy.rs:4165-4184`) | By the unit | Shipments in transit, blocked or diverted (`economy.rs:1467-1511`) |
 | Load of a transport pool | (pool, profile), in normalized units, until released | By the unit | The same shipments (`economy.rs:4180-4212`) |
 | The cap of one stage of a court | (court, stage) | Whole cases | Cases in that stage (`cases.rs:2183-2199`), beside the shared staff above |
 | Acting cover of a seat | (organization, office, acting) | Whole places | Apart from the titular places |
@@ -257,8 +278,10 @@ in the order of the tick. `capacity.rs:98-123` only registers pools.
 Two claims of one alternative on one thing are summed. A thing with an
 interval is claimed for the whole interval and refused whole if any tick of
 it is full. A floor on an account (the payroll floor, a borrower's floor, a
-protected amount) holds across all claims together: two lenders who may each
-take down to a floor of five from ten leave five between them, not each.
+protected amount) holds across all the debits it applies to, together: two
+lenders who may each take down to a floor of five from ten leave five
+between them, not each. A debit the floor does not apply to is not limited
+by it.
 
 ### The order of the tick
 
@@ -266,50 +289,68 @@ One strict total order of the **units** of the tick. A unit is a proposal or
 a share group. Units are compared by these parts, in turn:
 
 1. **Phase and subphase**, enumerated below.
-2. **The rule's own priority**, a typed value the rule declares; empty for
-   most rules.
-3. **The host's rank** for the phase where the host gives one; otherwise
+2. **Class:** a follow-up due before a regular unit.
+3. **The rule's own priority**, a typed value, the same type for every unit
+   of one subphase and class; empty for most rules.
+4. **The host's rank** for the phase where the host gives one; otherwise
    **the draw**: `fde_core::draw`, domain `ARBITRATION`, the tick, the
    subphase as the alternative, round 0, and as the entity a number derived
    from the unit's key.
-4. **The unit's key**, which is unique: (rule, origin, subjects, occurrence).
-   Two units with the same key are an error of the tick.
+5. **The unit's key**, which is unique and tagged by its kind: (rule, origin,
+   subjects, occurrence). The occurrence comes from the canonical records the
+   unit is made from, never from the order of computing. Two units with the
+   same key are an error of the tick.
 
 Nothing else decides. The order in which units were computed never does.
 
 Share groups are formed before ranking: the proposals of one rule, in one
-subphase, with equal priority, on one shared thing, of one cohort (below). A
-group's key is (rule, the shared thing, the cohort). A host's order ranks
-units and cannot split a group.
+subphase and class, with equal priority, on one shared thing, of one cohort
+(below). A group's key holds all of these and the sorted keys of its
+members, so a follow-up group and a regular one never collide. A host's order
+ranks units and cannot split a group.
 
-Phases and subphases follow the code of today, with one regrouping that is
-**new policy** and is marked. Today each lender repays, recovers and lends
-before the next lender starts (`regime.rs:3429-3432`, `9855-9875`); here all
-repayments come before all recoveries, and all lending after.
-**Decision 7.**
+Phases and subphases follow the code of today, with two regroupings that are
+**new policy** and are marked. **Decision 7.**
+
+- Today each lender repays, recovers and lends before the next lender starts
+  (`regime.rs:3429-3432`, `9855-9875`); here all repayments come before all
+  recoveries, and all lending after.
+- Today all maintenance runs, then all production (`maintenance.rs:145-160`);
+  here a maintenance job and the productions that depend on it are one
+  transaction.
+
+The rows were checked against the code by the reviewer where a line is
+given. Each family's rows are checked again, line by line, at its node (G1 to
+G4) before its code is written; a row found wrong there is corrected in this
+document, and a change of precedence comes back to the user.
 
 | Phase | Subphase and unit | Priority of the rule | Key's subjects |
 |---|---|---|---|
 | 1 Scheduled work | 1a contract arrival | | shipment |
-| | 1b maintenance with its productions | | place |
-| | 1c production without maintenance | | schedule |
+| | 1b a maintenance job with the productions it covers (new policy) | | maintenance schedule |
+| | 1c production with no job due, covered by an earlier job or needing none | | schedule, due tick |
 | | 1d local contract period due | | contract |
 | 2 Planner | 2a remittance landing; 2b goods landing | | lane, shipment |
-| | 2c remittance; 2d settlement; 2e making good | oldest obligation first | lane, obligation |
+| | 2c remittance (`planner.rs:1221-1254`) | | lane |
+| | 2d settlement; 2e making good | oldest obligation first | lane, obligation |
 | | 2f order with its funding | the agenda: tier, owner rotation of the frame, favoured | lane |
 | 3 Prices | 3 price and wage of a market (claims nothing) | | market |
-| 4 Tax | 4a levy and collection; 4b subsidy (follow-up) | | office, taxpayer; office |
+| 4 Tax | 4a levy and collection; 4b subsidy and transfers to residents (follow-up; `regime.rs:10496-10520`) | | office, taxpayer; office |
 | 5 Employers | 5a allowance; 5b repayment of wages owed; 5c measures | oldest debt first | employer, obligation |
 | 6 Lenders | 6a repayment of a loan due | oldest due first | lender, obligation |
 | | 6b recovery step on a debt | the step reached | lender, obligation |
 | | 6c a new loan (new policy: after all 6a and 6b) | | lender, borrower |
-| 7 Court | 7a a case's transaction | a hostage held first; then the case's age | case |
-| | 7b freeing hostages; 7c restitution | | case |
-| 8 Loyalty | 8a marks; 8b recovery of suspicion; 8c plant; 8d loyalty moves; 8e merge back; 8f breakaway; 8g recruit; 8h capture; 8i coup; 8j merger; 8k contest, fill, open seats; 8l leak, relations; 8m inquiry, extraction; 8n exposure and what follows; 8o gain; 8p credit | standing (loyalty, then longest membership) where the rule ranks people | organization and the people it is about |
+| 7 Court | 7a prosecution of a debt, its aftermath, exile (`regime.rs:4649-4666`) | | case |
+| | 7b the jail's reckoning (`regime.rs:8145`) | | jail |
+| | 7c a case already open | the case's age | case |
+| | 7d a case waiting to open | a hostage held first; then age | case |
+| | 7e trial of an escape | | case |
+| | 7f restitution; 7g freeing hostages (`regime.rs:7177-7206`, `7285-7315`) | | case |
+| 8 Loyalty | 8a marks; 8b cooling; 8c recovery of suspicion; 8d plant; 8e loyalty moves; 8f merge back; 8g breakaway; 8h recruit; 8i capture; 8j coup; 8k merger; 8l contest for a seat; 8m filling a seat; 8n opening a seat; 8o leak, relations; 8p disclosure by inquiry; 8q extraction; 8r testing; 8s exposure and what follows; 8t gain; 8u suspicion after gain; 8v credit (`allegiance.rs:3853-3885`, `4259-4268`) | standing (loyalty, then longest membership) where the rule ranks people | organization and the people it is about |
 | 9 Wage recovery | 9 enforcement step on a wage debt | oldest debt first | profile, employer, obligation |
 | 10 Actions | 10a the bound; 10b the favoured; 10c the queue's first part; 10d its second part | | person |
 | 11 Idle travel | 11 a journey | | person |
-| Any | a follow-up due, before the regular units of its subphase | its stage | its key |
+| Any | a follow-up due, before the regular units of its subphase (part 2) | that subphase's priority | its key |
 
 Within a case, choosing the investigator is not ranking units: the fastest
 free investigator is chosen for the case (`court.rs:52-85`); the person's
@@ -320,14 +361,20 @@ Under `simul` the hiring queue (10c, 10d) is split as under `shuffled` (K4),
 using the same permutation of the tick, and inside each part the units are
 ranked by part 3 above like any other.
 
-The modes of ADR-0003 choose part 3 for the whole tick: `SeededPriority` (the
-draw; the default), `StableIdOrder` (the key alone), `HostPriority` (the
-host's rank, required for every unit of the phases it names, complete and
-without repeats, recorded as an input and replayable; core validates and
-applies it and does not invent it). `ProRata` turns on the share groups
-below; without it their members are ordinary units. The default, "by kind of
-resource", is: the host's rank where given; share groups on; the draw
-elsewhere. Protection and rank that belong to a world stay inputs of the
+The modes of ADR-0003 choose part 4 for the whole tick:
+
+- `SeededPriority`: the draw everywhere; no share groups.
+- `StableIdOrder`: no draw; the key decides, its subjects' IDs compared
+  before its origin.
+- `HostPriority`: the host's rank, required for every unit of the phases it
+  names, complete and without repeats, recorded as an input and replayable;
+  core validates and applies it and does not invent it. The draw elsewhere.
+- `ProRata`: share groups on; a set of proposals that may not form a group
+  is ranked by the draw.
+- The default, "by kind of resource", is the mix the user chose: the host's
+  rank where given; share groups on; the draw elsewhere.
+
+Protection and rank that belong to a world stay inputs of the
 host even where they replace the draw.
 
 ### Shares
@@ -335,20 +382,23 @@ host even where they replace the draw.
 Some rules divide one divisible thing among claimants instead of ranking
 them. A share group is one unit of the order.
 
-**Who may form one.** Proposals of one rule and one subphase that each have a
-single alternative, ask for whole lots of one thing that declares one lot
-size, and whose other claims are on things no other unit of the tick claims.
-A member must need no contested cap or count, must not be a transaction over
-several accounts, and must not be able to invalidate another member.
+**Who may form one.** Proposals of one rule, subphase and class that each
+have a single alternative and ask for whole lots of one thing that declares
+one lot size. Each debits that one balance and credits its own destination.
+All have the same floor and the same priority, and their other requirements
+do not touch each other. No member may be able to invalidate another, and no
+other unit may hold a competing enforcement claim on a member's obligation.
 Whatever does not meet this is an ordinary unit of the order. A
 configuration that mixes lot sizes on one shared thing is refused when
 validated.
 
+**Caps.** Before ranking, each cap that applies must be shown to cover every
+unit that could draw on it in its scope, with equality counting as covered.
+If one does not, every unit of that scope is an ordinary unit; groups are
+never formed after looking at what is left.
+
 **Which groups exist.** One, proposed: creditors of one kind whose debts fell
-due on the same tick, on one debtor's balance (**Decision 4**). They are
-eligible only where the rule's cap on repayments a turn is not reached by the
-cohort; a cohort that would exceed the cap is ranked as ordinary units, so
-the cap is never a shared claim.
+due on the same tick, on one debtor's balance (**Decision 4**).
 
 Not groups: the subsidy among the employers of a site is one transaction of
 the office, which divides its own pool by payroll, rounds down and keeps the
@@ -360,7 +410,10 @@ bystanders collect over several wallets before they distribute
 
 1. Members whose requirement is false, or whose own private claims do not
    fit, are left out, with the reason.
-2. Demand is each member's lots asked. If there is none, nothing is granted.
+2. Demand is, for each member, the whole of what it is owed, in lots, not
+   clipped to what the debtor has. With debts of 100 and 10 and ten to give,
+   the grants are 9 and 1 (`regime.rs:9805-9814`). If there is no demand,
+   nothing is granted.
 3. Supply is the free lots of the thing, respecting its floor. The amount to
    grant is the lesser of supply and total demand.
 4. Each member gets the whole part of (amount to grant × its demand ÷ total
@@ -369,7 +422,9 @@ bystanders collect over several wallets before they distribute
    ties by the draw with the domain `REMAINDER`, then by the member's key.
    The grants sum to the amount to grant.
 6. The grants and the members' private claims are deducted together, once. A
-   member granted zero has no effect and no charge.
+   payment reduces what remains owed by the lots granted, never by the lots
+   asked. A member granted zero has no effect and no charge, and still
+   counts as one attempt.
 
 Weights other than the amount asked, and caps other than the amount asked,
 are not supported; a rule that needs them is not a group.
@@ -385,7 +440,10 @@ Unknown, unsupported, unavailable, stale and known zero stay distinct.
 "At most 64 cases a turn", "64 loans", "16 debts each" (`regime.rs:7229`,
 `7286`, `9798`, `9875`, `10145`, `10451`). Today they cut the later IDs.
 Under `simul` each is a claim on a count, taken in the order of the tick.
-Caps on attempts and caps on successes stay separate, as in the code.
+Caps on attempts and caps on successes stay separate, as in the code
+(`regime.rs:10145`, `10447-10451` count attempts; `9798`, `9833` successes):
+an attempt is counted when a unit is examined, admitted or not; a success
+only when it is admitted.
 **Decision 5.**
 
 ## K3. Arbitration
@@ -419,6 +477,8 @@ For each unit, in the order of the tick:
 - The result is a function of those inputs alone. The order in which
   proposals were computed, and the number of threads, do not enter.
 - It ends after one visit of each alternative.
+- An admission stands as admitted even when work it started is interrupted by
+  a later admission (K1, invalidation); the interruption is its own event.
 
 It does not promise that whoever holds a thing came earlier in every case
 where a proposal went without: a proposal may fail because one of its things
@@ -442,17 +502,17 @@ Kept apart, each recorded with its evidence:
   made it so, if one did.
 - **Zero share:** a group member whose share came to nothing.
 
-A tick with more units or alternatives than the host's limit is refused
-before publication, like today's limits; nothing is cut short.
+A tick with more proposals or alternatives than the host's limit is refused
+before publication, like today's limits; nothing is cut short. The limit
+counts proposals, so a group counts as its members.
 
 ### The ceiling
 
 With one pass there are no rounds, and a ceiling of rounds has nothing to
 bound. The user chose an exact resolver with a ceiling when the procedure had
 rounds. **Decision 6** asks to confirm the single pass, which is exact and
-needs none. A bound on the work of one tick remains as a limit of the host
-(proposals and alternatives a tick), reported like today's limits, not a
-change of result.
+needs none. A bound on the work of one tick remains as the host's limit
+above, which refuses the tick and never changes a result.
 
 ### Commit
 
@@ -500,15 +560,16 @@ Travel emits while it iterates, so its events follow the permutation.
 
 1. **Authority first.** Host operations, justice and institution inputs that
    are due apply before the frame, with the commands, where today they apply
-   after the decisions. Proposed: yes.
+   after the decisions. Somebody the host releases acts from the next tick,
+   like anybody released. Proposed: yes.
 2. **Two acts that each stop the other** (two attacks): the one earlier in
    the order happens (proposed). Both happening would need a rule of its own.
 3. **Follow-ups on the next tick.** Accept the delays (tax on P, subsidy on
-   P+1, employer on P+2, allowance used from P+3), or keep named chains in
-   one tick.
+   P+1, employer on P+2, allowance used from P+3; no limit on wages until a
+   first allowance exists, as today), or keep named chains in one tick.
 4. **Creditors of one kind and one due date on one debtor:** shares by amount
-   owed, where the turn's cap allows (proposed); or ranked by the draw like
-   any others. Older debts always come first.
+   owed, only where the conditions for a group hold (proposed); or ranked by
+   the draw like any others. Older debts always come first.
 5. **The caps** (64 cases, 64 loans, 16 debts a turn; attempts and successes
    counted apart): keep, taken in the order of the tick (proposed); raise; or
    remove under `simul`.
@@ -516,19 +577,21 @@ Travel emits while it iterates, so its events follow the permutation.
    answers of 2026-12-19: the exact resolver with a ceiling, and "nobody of
    higher priority loses to somebody of lower" read thing by thing. What is
    kept: nobody's result can be changed by a unit later in the order.
-7. **Order between kinds of rule.** The phases of today (proposed), with the
-   lenders regrouped as marked; or the lenders kept one after another as
-   today; or the order of the plan of 2026-10-28 with the regime's place
-   decided anew.
+7. **Order between kinds of rule.** The phases of today with two changes
+   (proposed): lenders regrouped (all repayments, then all recoveries, then
+   all lending) and maintenance joined to the productions it covers. Or
+   today's order kept in those two places as well. Or the order of the plan
+   of 2026-10-28, with the regime's place decided anew.
 8. **The seat:** as today, a vacancy with capture declared stops a coup,
    even when the capture fails. Proposed: keep. Asked only to confirm.
 9. **What the host injects can be spent in the same tick** (proposed, as
-   today), or only from the next, as the plan of 2026-10-28 has it.
-10. **A debt paid in full in the tick it is judged:** the court reads the
-    frame and may still convict, and the conviction is undone when the
-    payment is seen (proposed, the plain reading of the frame); or the
-    lender's repayment and the court's case about one debt are made one unit
-    so the payment is seen.
+   today; injection only, not transfers or other credits), or only from the
+   next, as the plan of 2026-10-28 has it.
+10. **A debt paid in full in the tick it would be judged:** the payment stops
+    the enforcement and the finding, and the hearing is held on the next tick
+    on what is then owed (proposed). Or the court judges on the frame and may
+    convict a debt just paid, which needs a rule for review, custody,
+    succession and history afterwards.
 
 ## Departures from earlier approved text
 

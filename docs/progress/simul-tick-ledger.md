@@ -55,3 +55,29 @@ entries go at the end.
     workshop's wage, a way out, a vacant seat, bystanders' stock.
 - **Not verified by the coordinator** beyond the points the contracts cite.
 
+
+### K1 to K4: the contracts, drafts 1 to 4 (2026-12-19)
+
+- **Document:** `docs/simul-tick-contract.md`, draft 4. **Not approved.** No
+  code of the simultaneous tick is written before the user approves it.
+- **Reviewed** three times by Codex (GPT-6.3-Astra), read-only. Reports,
+  unchanged: `docs/handoffs/2026-12-19-review-simul-tick-contract-round{1,2,3}.md`.
+  Verdicts: rework; rework; ready after listed changes.
+- **What the reviews changed:**
+  - Round 1: arbitration by rounds, each thing with its own priority, can end
+    with somebody having lost to a lower priority, and can deadlock. Replaced
+    by one pass in one order of the tick.
+  - Round 2: the order made strict by a unique key; shares given a closed
+    procedure and reduced to one case; a budget of the tick; the constraints
+    of dispatch.
+  - Round 3: the budget rises only by the host's injection; when a share
+    group may form, and how caps count; a debt paid in the tick it would be
+    judged; a follow-up and a regular turn doing the same thing; the phase
+    table corrected.
+- **Not checked after draft 4:** the reviewer has not read draft 4. The
+  coordinator verified two of the reviewer's code claims in round 1 (the
+  order of phases in `Runtime::step`; ascending IDs in `admit_bound_actions`)
+  and read the admission code for K4. The phase table's other line
+  references are the reviewer's and are checked again at nodes G1 to G4.
+- **Open:** ten decisions for the user, at the end of the document.
+- Edits were made by script, not the patch tool.
