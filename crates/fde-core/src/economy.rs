@@ -179,6 +179,24 @@ id!(RecipeId);
 id!(ShipmentEventId);
 id!(CapacityPoolId);
 
+// Test-only work counter: how many keys of `account_totals` the
+// reconciliation pass visits on this thread. Compiled out of non-test
+// builds, and thread-local so parallel tests cannot perturb one another.
+#[cfg(test)]
+thread_local! {
+    static ACCOUNT_TOTAL_KEYS_VISITED: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn note_account_total_key_visited() {
+    ACCOUNT_TOTAL_KEYS_VISITED.with(|visited| visited.set(visited.get() + 1));
+}
+
+#[cfg(not(test))]
+#[inline]
+fn note_account_total_key_visited() {}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "id", rename_all = "snake_case")]
 pub enum AccountOwner {
@@ -2044,14 +2062,23 @@ impl Economy {
             }
         }
         for (account, a) in &self.accounts {
-            for resource in a.balances.keys().chain(
-                account_totals
-                    .keys()
-                    .filter_map(|(x, r)| (x == account).then_some(r)),
-            ) {
+            // The map is ordered by (account, resource), so one account's
+            // totals are the contiguous range spanning the whole ResourceId
+            // domain (u64::MIN..=u64::MAX); no other account's keys are read.
+            let totals = account_totals
+                .range((*account, ResourceId(u64::MIN))..=(*account, ResourceId(u64::MAX)));
+            for resource in a
+                .balances
+                .keys()
+                .copied()
+                .chain(totals.map(|((_, resource), _)| {
+                    note_account_total_key_visited();
+                    *resource
+                }))
+            {
                 let actual_total = a
                     .balances
-                    .get(resource)
+                    .get(&resource)
                     .map(|b| {
                         i128::from(b.available.scaled())
                             + i128::from(b.reserved.scaled())
@@ -2061,7 +2088,7 @@ impl Economy {
                     .unwrap_or(0);
                 if actual_total
                     != account_totals
-                        .get(&(*account, *resource))
+                        .get(&(*account, resource))
                         .copied()
                         .unwrap_or(0)
                 {
@@ -4784,5 +4811,52 @@ impl Economy {
             .iter()
             .find(|x| x.provider == provider && x.customer == customer)
             .map(|x| x.score)
+    }
+}
+
+#[cfg(test)]
+mod ledger_reconcile_work_tests {
+    use super::*;
+
+    #[test]
+    fn reconciliation_visits_each_account_total_key_once() {
+        let mut catalogue = Catalogue::new(Catalogue::SCHEMA_VERSION);
+        for resource in 1..=4 {
+            let mut definition = crate::resources::ResourceDefinition::stock(
+                ResourceId(resource),
+                format!("r{resource}"),
+                "test",
+                "unit",
+            );
+            definition.transferable = true;
+            catalogue.insert(definition).unwrap();
+        }
+        let mut economy = Economy::new(catalogue);
+        let account_count = 8usize;
+        let resource_count = 4usize;
+        for n in 0..account_count {
+            let account = economy
+                .create_account(AccountOwner::Person(PersonId(n as u64 + 1)), None)
+                .unwrap();
+            for resource in 1..=resource_count as u64 {
+                economy
+                    .initialize(
+                        account,
+                        ResourceId(resource),
+                        Quantity::from_scaled(1_000).unwrap(),
+                        "seed",
+                    )
+                    .unwrap();
+            }
+        }
+        let total_keys = account_count * resource_count;
+        ACCOUNT_TOTAL_KEYS_VISITED.with(|visited| visited.set(0));
+        economy.validate().unwrap();
+        let visited = ACCOUNT_TOTAL_KEYS_VISITED.with(std::cell::Cell::get);
+        assert_eq!(
+            visited, total_keys,
+            "reconciling {account_count} accounts over {total_keys} total keys \
+             must visit each total key once, not once per account"
+        );
     }
 }
