@@ -210,6 +210,38 @@ pub struct RuntimeConfig {
     /// (`from`, `to`), at most 64. A route not named here loses nothing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub route_losses: Vec<RouteLoss>,
+    /// How a tick orders and applies what its rules decide. Apart from the
+    /// version of the rules. Omitted while sequential, so every configuration
+    /// written before the field existed keeps its exact wire form.
+    #[serde(default, skip_serializing_if = "Pipeline::is_sequential")]
+    pub pipeline: Pipeline,
+}
+
+/// How a tick orders and applies what its rules decide
+/// (`docs/simul-tick-contract.md`). An unknown word is an error, never
+/// sequential.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Pipeline {
+    /// Each rule reads what the one before wrote, in the fixed order.
+    #[default]
+    Sequential,
+    /// The sequential tick, with people taken in an order drawn each tick.
+    Shuffled,
+    /// Every rule decides on the tick's frame and one writer commits.
+    Simul,
+}
+
+impl Pipeline {
+    fn is_sequential(&self) -> bool {
+        *self == Self::Sequential
+    }
+
+    /// Whether this build can run the mode. A mode that cannot be run is
+    /// refused by name, never run as another.
+    fn is_built(self) -> bool {
+        self == Self::Sequential
+    }
 }
 
 pub const MAX_ROUTE_LOSSES: usize = 64;
@@ -490,6 +522,8 @@ pub enum RuntimeError {
     },
     Overflow,
     InvalidSnapshot,
+    /// The configuration asks for a tick mode this build cannot run.
+    UnsupportedPipeline(Pipeline),
     Serialization(String),
     World(WorldError),
 }
@@ -1029,6 +1063,9 @@ impl Runtime {
     }
 
     fn new_epoch(scenario: Scenario, epoch: u64) -> Result<Self, RuntimeError> {
+        if !scenario.config.pipeline.is_built() {
+            return Err(RuntimeError::UnsupportedPipeline(scenario.config.pipeline));
+        }
         scenario.validate()?;
         Ok(Self {
             canonical: Canonical {
@@ -1210,6 +1247,10 @@ impl Runtime {
     }
     pub fn pipeline_version(&self) -> u32 {
         self.canonical.pipeline_version
+    }
+    /// How this run's ticks order and apply what their rules decide.
+    pub fn pipeline(&self) -> Pipeline {
+        self.canonical.config.pipeline
     }
     pub fn travel_revision(&self) -> u64 {
         self.canonical.travel_revision

@@ -929,6 +929,10 @@ fn runtime_error(error: RuntimeError) -> BackendError {
         RuntimeError::InvalidSnapshot => {
             ("RUNTIME_INVALID_SNAPSHOT", "Runtime snapshot was rejected")
         }
+        RuntimeError::UnsupportedPipeline(_) => (
+            "RUNTIME_UNSUPPORTED_PIPELINE",
+            "The requested tick mode is not available in this build",
+        ),
         RuntimeError::Serialization(_) => return serialization_error(),
         RuntimeError::World(_) => (
             "RUNTIME_DOMAIN_REJECTED",
