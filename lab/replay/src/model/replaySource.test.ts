@@ -17,6 +17,32 @@ describe('resolveReplaySource', () => {
     })
   })
 
+  it('loads the recorded servitude run for ?replay=servitude', () => {
+    expect(resolveReplaySource('?replay=servitude')).toEqual({ ok: true, file: 'replay-servitude.json' })
+    const other = resolveReplaySource('?replay=staging')
+    expect(other.ok).toBe(false)
+    if (other.ok) return
+    expect(other.error).toContain('?replay=servitude')
+  })
+
+  it('loads the recorded band for ?replay=two-voices', () => {
+    expect(resolveReplaySource('?replay=two-voices')).toEqual({ ok: true, file: 'replay-two-voices.json' })
+    const other = resolveReplaySource('?replay=staging')
+    expect(!other.ok && other.error).toContain('?replay=two-voices')
+  })
+
+  it('loads the recorded crew for ?replay=for-gain', () => {
+    expect(resolveReplaySource('?replay=for-gain')).toEqual({ ok: true, file: 'replay-for-gain.json' })
+  })
+
+  it('loads the recorded factions for ?replay=factions', () => {
+    expect(resolveReplaySource('?replay=factions')).toEqual({ ok: true, file: 'replay-factions.json' })
+  })
+
+  it('loads the recorded family for ?replay=one-at-the-table', () => {
+    expect(resolveReplaySource('?replay=one-at-the-table')).toEqual({ ok: true, file: 'replay-one-at-the-table.json' })
+  })
+
   it('refuses any other replay value and names the parameter', () => {
     const other = resolveReplaySource('?replay=staging')
     expect(other.ok).toBe(false)

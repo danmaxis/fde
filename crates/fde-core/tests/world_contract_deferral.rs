@@ -124,6 +124,7 @@ fn create() -> ContractInput {
             wage_per_period: q(1),
             period_ticks: 10,
             evidence: evidence(),
+            late: None,
         },
     )
 }

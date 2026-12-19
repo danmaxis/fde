@@ -29,6 +29,11 @@ pub struct CostSnapshot {
     pub receipt_rows_scanned: u64,
     /// Derived indexes rebuilt from validated state.
     pub index_rebuilds: u64,
+    /// Ledger rows visited by a linear existence scan of a historical-owner
+    /// lookup. Zero while the ledger is in id order.
+    pub ledger_rows_scanned: u64,
+    /// Ledger rows read to re-derive a historical available balance.
+    pub availability_rows_scanned: u64,
 }
 
 impl CostSnapshot {
@@ -48,6 +53,12 @@ impl CostSnapshot {
                 .receipt_rows_scanned
                 .saturating_sub(earlier.receipt_rows_scanned),
             index_rebuilds: self.index_rebuilds.saturating_sub(earlier.index_rebuilds),
+            ledger_rows_scanned: self
+                .ledger_rows_scanned
+                .saturating_sub(earlier.ledger_rows_scanned),
+            availability_rows_scanned: self
+                .availability_rows_scanned
+                .saturating_sub(earlier.availability_rows_scanned),
         }
     }
 }
@@ -61,6 +72,8 @@ thread_local! {
         template_rows_examined: 0,
         receipt_rows_scanned: 0,
         index_rebuilds: 0,
+        ledger_rows_scanned: 0,
+        availability_rows_scanned: 0,
     }) };
 }
 
@@ -103,6 +116,18 @@ pub(crate) fn record_binding_rows(examined: u64) {
 pub(crate) fn record_template_rows(examined: u64) {
     update(|cost| {
         cost.template_rows_examined = cost.template_rows_examined.saturating_add(examined);
+    });
+}
+
+pub(crate) fn record_ledger_rows(scanned: u64) {
+    update(|cost| {
+        cost.ledger_rows_scanned = cost.ledger_rows_scanned.saturating_add(scanned);
+    });
+}
+
+pub(crate) fn record_availability_rows(scanned: u64) {
+    update(|cost| {
+        cost.availability_rows_scanned = cost.availability_rows_scanned.saturating_add(scanned);
     });
 }
 

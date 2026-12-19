@@ -102,6 +102,30 @@ impl World {
         })
     }
 
+    /// Non-idempotent destruction at the current tick: what is available
+    /// leaves the account through a sink ledger entry that names the cause.
+    /// Runtime wrappers must retain the canonical command journal and
+    /// causal event linkage.
+    pub fn destroy_stock(
+        &mut self,
+        account: AccountId,
+        resource: ResourceId,
+        amount: Quantity,
+        cause: &str,
+    ) -> Result<Vec<LedgerId>, WorldError> {
+        self.transaction(|candidate| {
+            let first = candidate.economy.ledger.len();
+            candidate
+                .economy
+                .execute_costs(account, &[(resource, amount)], candidate.tick, cause)
+                .map_err(WorldError::Economy)?;
+            Ok(candidate.economy.ledger[first..]
+                .iter()
+                .map(|entry| entry.id)
+                .collect())
+        })
+    }
+
     /// Non-idempotent composed transfer at the current tick. Runtime wrappers
     /// must retain the canonical command journal and causal event linkage.
     pub fn transfer_resource(

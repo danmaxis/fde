@@ -16,7 +16,7 @@
 //! path that is not already driven by a status observation.
 use fde_core::justice::OpenConflictRequest;
 use fde_core::world::{
-    DepartureInput, DowngradeGroup, InternalGroupFormationRequest, LifecycleRequest,
+    DepartureInput, DowngradeGroup, InternalGroupFormationRequest, JoinInput, LifecycleRequest,
     OrganizationSplitRequest, ResolveStrategicConflict, SplitHoldings, World, WorldError,
 };
 use fde_types::{OrganizationId, PersonId, Tick};
@@ -94,6 +94,13 @@ pub enum InstitutionCommand {
         subject: PersonId,
         organization: OrganizationId,
     },
+    /// A living person with no organization joins one. Who may join what is
+    /// resolved by the host. The joining input ID, tick, source and proof
+    /// come from the enclosing input.
+    Join {
+        subject: PersonId,
+        organization: OrganizationId,
+    },
 }
 
 impl InstitutionCommand {
@@ -108,6 +115,7 @@ impl InstitutionCommand {
             Self::OpenStrategicConflict { .. } => "open_strategic_conflict",
             Self::ResolveStrategicConflict { .. } => "resolve_strategic_conflict",
             Self::Depart { .. } => "depart",
+            Self::Join { .. } => "join",
         }
     }
 
@@ -136,7 +144,7 @@ impl InstitutionCommand {
                 }
                 ticks
             }
-            Self::Depart { .. } => vec![],
+            Self::Depart { .. } | Self::Join { .. } => vec![],
         }
     }
 
@@ -198,6 +206,18 @@ impl InstitutionCommand {
                 observed_at: tick,
                 source: source.into(),
                 proof: proof.into(),
+            })?)?,
+            Self::Join {
+                subject,
+                organization,
+            } => serde_json::to_value(world.record_joining(JoinInput {
+                input_id: input_id.into(),
+                subject: *subject,
+                organization: *organization,
+                observed_at: tick,
+                source: source.into(),
+                proof: proof.into(),
+                loyalty: None,
             })?)?,
         })
     }

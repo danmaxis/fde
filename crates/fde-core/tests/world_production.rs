@@ -2033,3 +2033,129 @@ fn nested_plan_and_recipe_reject_unknown_keys_everywhere() {
     // The genuine world still roundtrips after all of that.
     roundtrip(&w);
 }
+
+/// Validation re-derives the input stock every production receipt saw. The
+/// receipts are in ledger order, so that is one pass over the ledger, not one
+/// whole-ledger pass per receipt (which made validation quadratic in history).
+#[test]
+fn validation_reads_the_ledger_once_for_all_production_receipts() {
+    let mut w = fixture(false);
+    let recipe = mill(&mut w, "register", "mill");
+    for (index, id) in ["p1", "p2", "p3"].into_iter().enumerate() {
+        let r = w
+            .apply_production(produce(id, 0, owner(1), plan(A, recipe, 1000, 1000)))
+            .unwrap();
+        assert_eq!(r.outcome, ProductionOutcome::Completed, "produce {index}");
+    }
+    // A fourth attempt in the same tick is refused for capacity and still receipted.
+    let refused = w
+        .apply_production(produce("p4", 0, owner(1), plan(A, recipe, 1000, 1000)))
+        .unwrap();
+    assert!(!blocked(&refused).is_empty());
+    let rows = w.economy().ledger.len() as u64;
+    fde_core::cost::reset();
+    w.validate().unwrap();
+    let scanned = fde_core::cost::snapshot().availability_rows_scanned;
+    assert!(
+        scanned <= rows,
+        "four production receipts read {scanned} ledger rows of {rows}"
+    );
+}
+
+/// ADR-0007: a checkpoint folds the old production receipts; the recipes they
+/// registered and the place the replay resumes are carried by the summary.
+#[test]
+fn a_checkpoint_folds_production_receipts_and_carries_the_recipes() {
+    let mut w = fixture(false);
+    let recipe = mill(&mut w, "register", "mill");
+    w.apply_production(produce("p1", 0, owner(1), plan(A, recipe, 1000, 1000)))
+        .unwrap();
+    w.set_tick(Tick::new(3)).unwrap();
+    let kept = w
+        .apply_production(produce("p2", 3, owner(1), plan(A, recipe, 1000, 1000)))
+        .unwrap();
+    w.set_tick(Tick::new(5)).unwrap();
+    let plain = w.clone();
+
+    let segment = w.checkpoint(Tick::new(2)).unwrap();
+    assert_eq!(
+        segment.production_receipts,
+        plain.production_receipts()[..2]
+    );
+    assert_eq!(w.production_receipts(), &plain.production_receipts()[2..]);
+    roundtrip(&w);
+
+    // The folded World goes on exactly as the plain one.
+    let (mut a, mut b) = (w.clone(), plain.clone());
+    for input in [
+        produce("p3", 5, owner(1), plan(A, recipe, 1000, 1000)),
+        pin("register-2", 5, recipe_cmd("press", FLOUR, FDE)),
+    ] {
+        assert_eq!(
+            a.apply_production(input.clone()).unwrap(),
+            b.apply_production(input).unwrap()
+        );
+    }
+    assert_eq!(a.economy().accounts, b.economy().accounts);
+    assert_eq!(a.economy().recipes, b.economy().recipes);
+    roundtrip(&a);
+    // A kept receipt still answers its resend; a folded one no longer can.
+    let before = a.clone();
+    assert_eq!(
+        a.apply_production(produce("p2", 3, owner(1), plan(A, recipe, 1000, 1000))),
+        Ok(kept)
+    );
+    for input in [
+        pin("register", 0, recipe_cmd("mill", FLOUR, FDE)),
+        produce("p1", 0, owner(1), plan(A, recipe, 1000, 1000)),
+        produce("never-sent", 2, owner(1), plan(A, recipe, 1000, 1000)),
+    ] {
+        assert_eq!(a.apply_production(input), Err(WorldError::ConflictingInput));
+    }
+    assert_eq!(a, before);
+    // Folding every receipt keeps both recipes usable.
+    for world in [&mut a, &mut b] {
+        world.set_tick(Tick::new(9)).unwrap();
+    }
+    assert_eq!(
+        a.checkpoint(Tick::new(8))
+            .unwrap()
+            .production_receipts
+            .len(),
+        3
+    );
+    assert!(a.production_receipts().is_empty());
+    roundtrip(&a);
+    let next = produce("p4", 9, owner(1), plan(A, RecipeId(2), 1000, 1000));
+    let receipt = a.apply_production(next.clone()).unwrap();
+    assert_eq!(receipt.outcome, ProductionOutcome::Completed);
+    assert_eq!(receipt, b.apply_production(next).unwrap());
+    roundtrip(&a);
+
+    let original = snapshot(&w);
+    let forged = |edit: &dyn Fn(&mut Value)| {
+        let mut value = original.clone();
+        edit(&mut value);
+        value
+    };
+    reject(
+        &original,
+        forged(&|v| v["production_journal"]["opening"]["recipes"] = json!({})),
+        "the registered recipe forgotten",
+    );
+    reject(
+        &original,
+        forged(&|v| v["production_journal"]["opening"]["receipts"] = json!(1)),
+        "a sequence that repeats",
+    );
+    reject(
+        &original,
+        forged(&|v| v["checkpoint"]["through_tick"] = json!(3)),
+        "a boundary moved over a kept receipt",
+    );
+    reject(
+        &original,
+        forged(&|v| v["production_journal"]["opening"]["tick"] = json!(3)),
+        "a resume point after the boundary",
+    );
+}

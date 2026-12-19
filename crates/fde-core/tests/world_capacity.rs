@@ -161,6 +161,7 @@ fn create(claimed: bool) -> ContractInput {
             wage_per_period: q(1),
             period_ticks: 10,
             evidence: evidence(if claimed { vec![claim(2)] } else { vec![] }),
+            late: None,
         },
     )
 }
@@ -628,4 +629,63 @@ fn capacity_input_namespaces_are_independent_and_bootstrap_stays_immutable() {
     assert_eq!(w.logistics_receipts().len(), 1);
     assert_eq!(w.contract_receipts().len(), 1);
     roundtrip(&w);
+}
+
+/// ADR-0007: the capacity replay has no checkpoint summary yet, so a World
+/// holding its history refuses to checkpoint instead of folding rows that
+/// replay still needs.
+#[test]
+fn a_world_with_unsummarized_history_refuses_to_checkpoint() {
+    let mut w = fixture(false);
+    w.set_tick(Tick::new(4)).unwrap();
+    // Without such history the same World folds.
+    let mut folded = w.clone();
+    folded.checkpoint(Tick::new(2)).unwrap();
+    // The boundary is always behind the present.
+    let mut forged = serde_json::to_value(&folded).unwrap();
+    serde_json::from_value::<World>(forged.clone()).unwrap();
+    forged["checkpoint"]["through_tick"] = json!(4);
+    assert!(serde_json::from_value::<World>(forged).is_err());
+
+    // History that arrives after a fold is still proven, and ends the folding.
+    let mut later = folded.clone();
+    later
+        .register_capacity_pool(registration("register", 4, 7))
+        .unwrap();
+    later
+        .apply_logistics(dispatch("first", 4, vec![claim(2)]))
+        .unwrap();
+    later.validate().unwrap();
+    roundtrip(&later);
+    later.set_tick(Tick::new(6)).unwrap();
+    assert_eq!(
+        later.checkpoint(Tick::new(5)).unwrap_err(),
+        WorldError::ConfigurationLocked
+    );
+    roundtrip(&later);
+
+    let mut registered = w.clone();
+    registered
+        .register_capacity_pool(registration("register", 4, 7))
+        .unwrap();
+    let before = registered.clone();
+    assert_eq!(
+        registered.checkpoint(Tick::new(2)).unwrap_err(),
+        WorldError::ConfigurationLocked
+    );
+    assert_eq!(registered, before);
+
+    let mut shipped = fixture(true);
+    shipped.set_tick(Tick::new(4)).unwrap();
+    shipped
+        .apply_logistics(dispatch("first", 4, vec![claim(2)]))
+        .unwrap();
+    // Cargo history alone folds (slice 17d): the logistics baseline moves to
+    // the boundary with the shipment still holding its capacity claim.
+    shipped.set_tick(Tick::new(6)).unwrap();
+    let segment = shipped.checkpoint(Tick::new(5)).unwrap();
+    assert_eq!(segment.logistics_receipts.len(), 1);
+    assert!(shipped.logistics_receipts().is_empty());
+    shipped.validate().unwrap();
+    roundtrip(&shipped);
 }

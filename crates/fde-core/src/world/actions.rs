@@ -54,6 +54,24 @@ pub struct SettlementReceipt {
     pub rules_revision: u64,
     pub settled_at: Tick,
     pub ledger_ids: Vec<LedgerId>,
+    /// Payouts left unpaid under a declared wage deferral, each now owed as an
+    /// obligation. Absent when everything was paid in cash.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deferred: Vec<DeferredPayout>,
+}
+
+/// One payout of an action that the payer could not fund when the work
+/// started and that its declared wage deferral covers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeferredPayout {
+    /// Position in the action's payouts.
+    pub payout: usize,
+    /// Sequence of the wage-deferral record relied on.
+    pub policy: u64,
+    /// The debt created at settlement; `None` while the work is in progress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub obligation: Option<super::ObligationId>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -67,6 +85,8 @@ pub struct ActionOutcome {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ActionTransition {
     pub outcome: ActionOutcome,
+    /// What it pays is owed rather than paid, in whole or in part.
+    pub deferred: bool,
     pub person_before: Individual,
     pub person_after: Individual,
     pub accounts_before: BTreeMap<AccountId, Account>,
@@ -105,6 +125,8 @@ pub(super) struct PendingAction {
     pub(super) reservations: Vec<ReservationId>,
     #[serde(default)]
     pub(super) suspended: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) deferred: Vec<DeferredPayout>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -170,7 +192,7 @@ impl World {
                     let account = candidate.actor_binding(actor)?.account;
                     let mut touched = BTreeSet::from([account]);
                     for movement in
-                        candidate.movements(intent, account, candidate.rules_revision)?
+                        candidate.movements(intent, account, candidate.rules_revision, &[])?
                     {
                         touched.insert(movement.from);
                         touched.extend(movement.to);
@@ -200,8 +222,22 @@ impl World {
                                 .map_err(WorldError::Economy)
                         })
                         .collect::<Result<BTreeMap<_, _>, _>>()?;
+                    // Under way it is pending; done at once, it is the last
+                    // receipt.
+                    let deferred = if outcome.completed {
+                        candidate
+                            .receipts
+                            .last()
+                            .is_some_and(|receipt| !receipt.deferred.is_empty())
+                    } else {
+                        candidate
+                            .pending
+                            .get(&actor)
+                            .is_some_and(|pending| !pending.deferred.is_empty())
+                    };
                     Some(ActionTransition {
                         outcome,
+                        deferred,
                         person_before,
                         person_after: candidate.people[&actor].clone(),
                         accounts_before,
@@ -257,7 +293,8 @@ impl World {
     }
 
     fn configuration_open(&self) -> Result<(), WorldError> {
-        if !self.receipts.is_empty() || !self.pending.is_empty() {
+        // Folded receipts are history too.
+        if !self.receipts.is_empty() || !self.pending.is_empty() || self.checkpoint.is_some() {
             Err(WorldError::ConfigurationLocked)
         } else {
             Ok(())
@@ -279,6 +316,113 @@ impl World {
                 .ok_or(WorldError::Overflow)?;
             candidate.capture_rules_snapshot()?;
             Ok(())
+        })
+    }
+
+    /// Explicit post-travel wallet selection (Stage 2 travel slice 3). Unlike
+    /// `bind_actor` it is open after receipts exist, but only for a wallet the
+    /// actor owns at the site where the actor is known to be, while no action
+    /// is pending and no movement engages the actor. Only
+    /// `ActorBinding.account` changes: no stock moves and no wallet relocates.
+    /// The rebind is an audited rules revision, so the previous binding stays
+    /// in `rules_history` and earlier receipts keep validating against it.
+    /// Rebinding to the wallet already bound is a no-op.
+    pub fn rebind_actor_account(
+        &mut self,
+        actor: PersonId,
+        account: AccountId,
+    ) -> Result<ActorBinding, WorldError> {
+        let current = self.actor_binding(actor)?;
+        if current.account == account {
+            return Ok(current.clone());
+        }
+        let wallet = self
+            .economy
+            .account(account)
+            .map_err(|_| WorldError::InvalidBinding)?;
+        // Every bound wallet is owned by its own actor (`validate_actions`),
+        // so ownership alone keeps two actors from sharing a wallet.
+        if wallet.owner != AccountOwner::Person(actor) {
+            return Err(WorldError::InvalidBinding);
+        }
+        if self.pending.contains_key(&actor) {
+            return Err(WorldError::Busy);
+        }
+        let super::CurrentPosition::KnownAt(site) = self.movement_position(actor) else {
+            return Err(WorldError::InvalidMovement);
+        };
+        if self.movement_engages(actor)
+            || wallet.location != Some(crate::economy::StockLocation(site.0))
+        {
+            return Err(WorldError::InvalidMovement);
+        }
+        self.transaction(|candidate| {
+            let binding = candidate
+                .actors
+                .get_mut(&actor)
+                .ok_or(WorldError::InvalidBinding)?;
+            binding.account = account;
+            let binding = binding.clone();
+            candidate.rules_revision = candidate
+                .rules_revision
+                .checked_add(1)
+                .ok_or(WorldError::Overflow)?;
+            candidate.capture_rules_snapshot()?;
+            Ok(binding)
+        })
+    }
+
+    /// Audited repricing of one action template (Stage 2 slice 8a). Only the
+    /// cost and payout amounts change, positionally; resources, payers and
+    /// every binding stay as they are. Like `rebind_actor_account` it is open
+    /// after receipts exist, and also while actions are pending: the change
+    /// is a rules revision, so a pending action and every earlier receipt
+    /// keep validating against the snapshot they were agreed under. Why a
+    /// price moves is the caller's policy. Equal amounts are a no-op
+    /// returning `false`.
+    pub fn reprice_action(
+        &mut self,
+        action_id: u64,
+        costs: &[Quantity],
+        payouts: &[Quantity],
+    ) -> Result<bool, WorldError> {
+        let template = self
+            .template(action_id)
+            .map_err(|_| WorldError::InvalidBinding)?;
+        if template.costs.len() != costs.len()
+            || template.payouts.len() != payouts.len()
+            || costs.iter().chain(payouts).any(|q| *q == Quantity::ZERO)
+        {
+            return Err(WorldError::InvalidBinding);
+        }
+        if template.costs.iter().map(|cost| &cost.amount).eq(costs)
+            && template.payouts.iter().map(|pay| &pay.amount).eq(payouts)
+        {
+            return Ok(false);
+        }
+        self.transaction(|candidate| {
+            let template = candidate
+                .actions
+                .templates
+                .iter_mut()
+                .find(|template| template.action_id == action_id)
+                .ok_or(WorldError::InvalidBinding)?;
+            for (cost, amount) in template.costs.iter_mut().zip(costs) {
+                cost.amount = *amount;
+            }
+            for (payout, amount) in template.payouts.iter_mut().zip(payouts) {
+                payout.amount = *amount;
+            }
+            candidate
+                .actions
+                .validate()
+                .map_err(|_| WorldError::InvalidBinding)?;
+            candidate.rules_revision = candidate
+                .rules_revision
+                .checked_add(1)
+                .ok_or(WorldError::Overflow)?;
+            candidate.capture_rules_snapshot()?;
+            Ok(true)
         })
     }
 
@@ -483,11 +627,122 @@ impl World {
         Ok(())
     }
 
+    /// Which payouts of `intent` would be left unpaid if it started now: the
+    /// payer account has a declared wage deferral and cannot cover the payout
+    /// after the payouts before it.
+    /// Cash wages `account` committed to in `resource` for work started at
+    /// or after `since`, as `(amount, payouts)`. Derived from the pending
+    /// actions and the settlement receipts.
+    pub(super) fn cash_wages_since(
+        &self,
+        account: AccountId,
+        resource: ResourceId,
+        since: Tick,
+    ) -> Result<(Quantity, u32), WorldError> {
+        let mut used = (Quantity::ZERO, 0u32);
+        let started = self
+            .pending
+            .values()
+            .map(|pending| (&pending.intent, pending.rules_revision, &pending.deferred))
+            .chain(
+                self.receipts
+                    .iter()
+                    .rev()
+                    .take_while(|receipt| receipt.settled_at >= since)
+                    .map(|receipt| (&receipt.intent, receipt.rules_revision, &receipt.deferred)),
+            );
+        for (intent, revision, deferred) in started {
+            if intent.intent_id.tick < since || intent.payouts.is_empty() {
+                continue;
+            }
+            let snapshot = self.rule_snapshot(revision)?;
+            let binding = snapshot
+                .bindings
+                .iter()
+                .find(|binding| {
+                    binding.actor == intent.actor && binding.action_id == intent.action_id
+                })
+                .ok_or(WorldError::InvalidBinding)?;
+            for (index, (payout, payer)) in intent
+                .payouts
+                .iter()
+                .zip(&binding.payout_accounts)
+                .enumerate()
+            {
+                if *payer == account
+                    && payout.resource == resource
+                    && deferred.iter().all(|entry| entry.payout != index)
+                {
+                    used = (
+                        used.0
+                            .checked_add(payout.amount)
+                            .ok_or(WorldError::Overflow)?,
+                        used.1.checked_add(1).ok_or(WorldError::Overflow)?,
+                    );
+                }
+            }
+        }
+        Ok(used)
+    }
+
+    fn deferred_now(&self, intent: &CostedIntent) -> Result<Vec<DeferredPayout>, WorldError> {
+        let binding = self.binding(intent.actor, intent.action_id)?;
+        let mut left = BTreeMap::<(AccountId, ResourceId), Quantity>::new();
+        let mut room = BTreeMap::<(AccountId, ResourceId), Option<(Quantity, u32)>>::new();
+        let mut deferred = Vec::new();
+        for (index, (payout, payer)) in intent
+            .payouts
+            .iter()
+            .zip(&binding.payout_accounts)
+            .enumerate()
+        {
+            let available = match left.get(&(*payer, payout.resource)) {
+                Some(available) => *available,
+                None => self
+                    .economy
+                    .try_available(*payer, payout.resource)
+                    .map_err(WorldError::Economy)?,
+            };
+            // A declared wage allowance must also have room for the payout.
+            let allowance = room
+                .entry((*payer, payout.resource))
+                .or_insert_with(|| self.wage_allowance_room(*payer, payout.resource));
+            let allowed = match allowance {
+                None => true,
+                Some((amount, payouts)) => *payouts > 0 && *amount >= payout.amount,
+            };
+            match (
+                available.checked_sub(payout.amount),
+                self.active_wage_deferral(*payer),
+            ) {
+                (Some(rest), _) if rest >= Quantity::ZERO && allowed => {
+                    left.insert((*payer, payout.resource), rest);
+                    if let Some((amount, payouts)) = allowance {
+                        *amount = amount
+                            .checked_sub(payout.amount)
+                            .ok_or(WorldError::Overflow)?;
+                        *payouts -= 1;
+                    }
+                }
+                (_, Some((policy, _))) => deferred.push(DeferredPayout {
+                    payout: index,
+                    policy,
+                    obligation: None,
+                }),
+                // Beyond the allowance and nothing declared to defer under.
+                _ if !allowed => return Err(WorldError::InfeasibleAction),
+                _ => {}
+            }
+        }
+        Ok(deferred)
+    }
+
     fn holds(
         &self,
         intent: &CostedIntent,
         account: AccountId,
         revision: u64,
+        deferred: &[DeferredPayout],
     ) -> Result<Vec<Movement>, WorldError> {
         let snapshot = self.rule_snapshot(revision)?;
         let binding = snapshot
@@ -512,7 +767,15 @@ impl World {
                 amount: provision.amount,
             });
         }
-        for (payout, account) in intent.payouts.iter().zip(&binding.payout_accounts) {
+        for (index, (payout, account)) in intent
+            .payouts
+            .iter()
+            .zip(&binding.payout_accounts)
+            .enumerate()
+        {
+            if deferred.iter().any(|entry| entry.payout == index) {
+                continue;
+            }
             holds.push(Movement {
                 from: *account,
                 to: None,
@@ -528,6 +791,7 @@ impl World {
         intent: &CostedIntent,
         account: AccountId,
         revision: u64,
+        deferred: &[DeferredPayout],
     ) -> Result<Vec<Movement>, WorldError> {
         let snapshot = self.rule_snapshot(revision)?;
         let binding = snapshot
@@ -558,7 +822,15 @@ impl World {
                 amount: provision.amount,
             });
         }
-        for (payout, payer) in intent.payouts.iter().zip(&binding.payout_accounts) {
+        for (index, (payout, payer)) in intent
+            .payouts
+            .iter()
+            .zip(&binding.payout_accounts)
+            .enumerate()
+        {
+            if deferred.iter().any(|entry| entry.payout == index) {
+                continue;
+            }
             moves.push(Movement {
                 from: *payer,
                 to: Some(account),
@@ -567,6 +839,68 @@ impl World {
             });
         }
         Ok(moves)
+    }
+
+    /// The unpaid wage a deferred payout stands for, if the entry names a
+    /// payout of the intent and a deferral that was declared for its payer when
+    /// the work started.
+    fn deferred_wage(
+        &self,
+        intent: &CostedIntent,
+        wallet: AccountId,
+        revision: u64,
+        entry: &DeferredPayout,
+    ) -> Option<super::obligations::DeferredWage> {
+        let snapshot = self.rule_snapshot(revision).ok()?;
+        let binding = snapshot.bindings.iter().find(|binding| {
+            binding.actor == intent.actor && binding.action_id == intent.action_id
+        })?;
+        let payout = intent.payouts.get(entry.payout)?;
+        let payer = *binding.payout_accounts.get(entry.payout)?;
+        let deferral = self.wage_deferral_in_force(entry.policy, payer, intent.intent_id.tick)?;
+        Some(super::obligations::DeferredWage {
+            intent: intent.intent_id,
+            payout: entry.payout,
+            deferral,
+            payer,
+            wallet,
+            resource: payout.resource,
+            amount: payout.amount,
+        })
+    }
+
+    /// Deferred payouts are in payout order, each under a deferral in force,
+    /// and carry their debt exactly when the action has settled.
+    fn deferred_payouts_valid(
+        &self,
+        intent: &CostedIntent,
+        wallet: AccountId,
+        revision: u64,
+        deferred: &[DeferredPayout],
+        settled_at: Option<Tick>,
+    ) -> Result<(), WorldError> {
+        if deferred
+            .windows(2)
+            .any(|pair| pair[0].payout >= pair[1].payout)
+        {
+            return Err(WorldError::InvalidReceipt);
+        }
+        for entry in deferred {
+            let wage = self
+                .deferred_wage(intent, wallet, revision, entry)
+                .ok_or(WorldError::InvalidReceipt)?;
+            let linked = match (settled_at, entry.obligation) {
+                (None, None) => true,
+                (Some(tick), Some(obligation)) => {
+                    self.deferred_wage_matches(obligation, wage, tick)
+                }
+                _ => false,
+            };
+            if !linked {
+                return Err(WorldError::InvalidReceipt);
+            }
+        }
+        Ok(())
     }
 
     fn reservation_purpose(id: IntentId) -> String {
@@ -606,7 +940,19 @@ impl World {
                 .people
                 .get(actor)
                 .ok_or(WorldError::MissingPerson(*actor))?;
-            let expected = self.holds(&pending.intent, pending.account, pending.rules_revision)?;
+            self.deferred_payouts_valid(
+                &pending.intent,
+                pending.account,
+                pending.rules_revision,
+                &pending.deferred,
+                None,
+            )?;
+            let expected = self.holds(
+                &pending.intent,
+                pending.account,
+                pending.rules_revision,
+                &pending.deferred,
+            )?;
             let account = self
                 .economy
                 .account(pending.account)
@@ -677,10 +1023,23 @@ impl World {
             .map(|entry| (entry.id, entry))
             .collect();
         let mut committed = BTreeSet::new();
-        let mut last_settlement = BTreeMap::new();
-        let mut previous = 0;
+        let mut deferred_wages = BTreeSet::new();
+        // Folded receipts are answered by the checkpoint: the replay resumes
+        // at its last transaction, after its boundary tick.
+        let folded = self.checkpoint.as_ref().map(|record| {
+            (
+                record.through_tick,
+                record.actions.through_transaction,
+                &record.actions.last_settlement,
+            )
+        });
+        let mut last_settlement = folded.map_or_else(BTreeMap::new, |(_, _, last)| last.clone());
+        let mut previous = folded.map_or(0, |(_, transaction, _)| transaction);
         crate::cost::record_receipt_rows(self.receipts.len() as u64);
         for receipt in &self.receipts {
+            if folded.is_some_and(|(through, _, _)| receipt.settled_at <= through) {
+                return Err(WorldError::InvalidReceipt);
+            }
             last_settlement
                 .entry(receipt.intent.actor)
                 .and_modify(|tick: &mut fde_types::Tick| *tick = (*tick).max(receipt.settled_at))
@@ -706,8 +1065,24 @@ impl World {
                 return Err(WorldError::InvalidReceipt);
             }
             previous = receipt.transaction_id;
-            let expected =
-                self.movements(&receipt.intent, receipt.account, receipt.rules_revision)?;
+            self.deferred_payouts_valid(
+                &receipt.intent,
+                receipt.account,
+                receipt.rules_revision,
+                &receipt.deferred,
+                Some(receipt.settled_at),
+            )?;
+            for entry in &receipt.deferred {
+                if !deferred_wages.insert(entry.obligation) {
+                    return Err(WorldError::InvalidReceipt);
+                }
+            }
+            let expected = self.movements(
+                &receipt.intent,
+                receipt.account,
+                receipt.rules_revision,
+                &receipt.deferred,
+            )?;
             let snapshot = self.rule_snapshot(receipt.rules_revision)?;
             let account_owner = if let Some(id) = receipt.ledger_ids.first() {
                 self.economy
@@ -766,7 +1141,10 @@ impl World {
                 }
             }
         }
-        if self.next_transaction == 0 || last_settlement != self.last_action_settlement {
+        if self.next_transaction == 0
+            || last_settlement != self.last_action_settlement
+            || deferred_wages.len() != self.deferred_wage_count()
+        {
             return Err(WorldError::InvalidReceipt);
         }
         let mut actual = BTreeSet::new();
@@ -863,6 +1241,20 @@ impl World {
         let binding = self.binding(actor, action)?.clone();
         self.binding_available_at(&binding, account)?;
         let template = self.template(action)?.clone();
+        // The bound work for the employer they are bound to and nobody else.
+        // A hostage works for nobody.
+        if template.kind == crate::people::ActionKind::Work
+            && match self.bound_employer(actor) {
+                Some(employer) => binding
+                    .payout_accounts
+                    .iter()
+                    .any(|payer| *payer != employer),
+                // Unless the holder put them to work.
+                None => self.hostage_of(actor).is_some(),
+            }
+        {
+            return Err(WorldError::InfeasibleAction);
+        }
         let mut context = DecisionContext {
             capabilities: profile.capabilities.clone(),
             skills: profile.skills.clone(),
@@ -870,6 +1262,7 @@ impl World {
                 Some(super::CurrentPosition::KnownAt(location)) => Some(location),
                 _ => None,
             },
+            debt_late_ticks: self.debt_late_ticks(actor),
             ..DecisionContext::default()
         };
         for cost in &template.costs {
@@ -885,6 +1278,32 @@ impl World {
                 .economy
                 .try_available(*account, payout.resource)
                 .map_err(WorldError::Economy)?;
+            // A declared wage allowance bounds what the payer commits to.
+            let needed_here = template
+                .payouts
+                .iter()
+                .zip(&binding.payout_accounts)
+                .filter(|(other, payer)| *payer == account && other.resource == payout.resource)
+                .count();
+            let available = match self.wage_allowance_room(*account, payout.resource) {
+                Some((_, payouts)) if (payouts as usize) < needed_here => Quantity::ZERO,
+                Some((amount, _)) => available.min(amount),
+                None => available,
+            };
+            // A payer with a declared wage deferral can always take the work
+            // on: what it cannot fund it will owe.
+            let available = if self.active_wage_deferral(*account).is_some() {
+                template
+                    .payouts
+                    .iter()
+                    .filter(|other| {
+                        other.payer == payout.payer && other.resource == payout.resource
+                    })
+                    .try_fold(Quantity::ZERO, |sum, other| sum.checked_add(other.amount))
+                    .map_or(available, |needed| available.max(needed))
+            } else {
+                available
+            };
             let row = context.payout_available.entry(payout.payer).or_default();
             // Repeated claims against the same payer must not inflate its funds.
             row.entry(payout.resource)
@@ -919,13 +1338,14 @@ impl World {
             .tick
             .checked_add(u64::from(intent.duration - 1))
             .ok_or(WorldError::Overflow)?;
+        let deferred = self.deferred_now(intent)?;
         let holds: Vec<_> = self
-            .holds(intent, account, self.rules_revision)?
+            .holds(intent, account, self.rules_revision, &deferred)?
             .into_iter()
             .map(|hold| (hold.from, hold.resource, hold.amount))
             .collect();
         let movements: Vec<_> = if intent.duration == 1 {
-            self.movements(intent, account, self.rules_revision)?
+            self.movements(intent, account, self.rules_revision, &deferred)?
                 .into_iter()
                 .map(|movement| {
                     (
@@ -1123,8 +1543,9 @@ impl World {
             .tick
             .checked_add(u64::from(intent.duration - 1))
             .ok_or(WorldError::Overflow)?;
+        let deferred = self.deferred_now(&intent)?;
         let mut reservations = Vec::new();
-        for hold in self.holds(&intent, account, self.rules_revision)? {
+        for hold in self.holds(&intent, account, self.rules_revision, &deferred)? {
             reservations.push(
                 self.economy
                     .stage_reservation(
@@ -1138,6 +1559,12 @@ impl World {
             );
         }
         self.admit_service(actor, &intent, self.rules_revision)?;
+        let payers = self.binding(actor, action)?.payout_accounts.clone();
+        for (index, (payout, payer)) in intent.payouts.iter().zip(&payers).enumerate() {
+            if deferred.iter().all(|entry| entry.payout != index) {
+                self.use_wage_allowance(*payer, payout.resource, payout.amount)?;
+            }
+        }
         let mut pending = PendingAction {
             intent: intent.clone(),
             account,
@@ -1146,6 +1573,7 @@ impl World {
             progressed_at: self.tick,
             reservations,
             suspended: false,
+            deferred,
         };
         if intent.duration > 1 {
             let person = self
@@ -1329,6 +1757,24 @@ impl World {
                     .stage_release(*reservation, self.tick)
                     .map_err(WorldError::Economy)?;
             }
+            // The wages of this work are never paid: they go back to the
+            // allowance they were counted against when it started.
+            let snapshot = self.rule_snapshot(pending.rules_revision)?;
+            let payers = snapshot
+                .bindings
+                .iter()
+                .find(|binding| {
+                    binding.actor == actor && binding.action_id == pending.intent.action_id
+                })
+                .ok_or(WorldError::InvalidBinding)?
+                .payout_accounts
+                .clone();
+            let started = pending.intent.intent_id.tick;
+            for (index, (payout, payer)) in pending.intent.payouts.iter().zip(&payers).enumerate() {
+                if pending.deferred.iter().all(|entry| entry.payout != index) {
+                    self.return_wage_allowance(*payer, payout.resource, payout.amount, started)?;
+                }
+            }
             self.pending.remove(&actor);
             self.finish_service(actor, false)?;
             return Ok(());
@@ -1417,8 +1863,12 @@ impl World {
             {
                 return Err(WorldError::InvalidReservation);
             }
-            let holds =
-                candidate.holds(&pending.intent, pending.account, pending.rules_revision)?;
+            let holds = candidate.holds(
+                &pending.intent,
+                pending.account,
+                pending.rules_revision,
+                &pending.deferred,
+            )?;
             let mut reservations = Vec::with_capacity(holds.len());
             for hold in holds {
                 reservations.push(
@@ -1460,7 +1910,12 @@ impl World {
             .ok_or(WorldError::MissingPendingAction)?;
         self.finish_service(actor, true)?;
         let intent = &pending.intent;
-        let movements = self.movements(intent, pending.account, pending.rules_revision)?;
+        let movements = self.movements(
+            intent,
+            pending.account,
+            pending.rules_revision,
+            &pending.deferred,
+        )?;
         for reservation in pending.reservations {
             self.economy
                 .stage_release(reservation, self.tick)
@@ -1486,8 +1941,21 @@ impl World {
             }
             .map_err(WorldError::Economy)?;
         }
+        let ledger_ids: Vec<_> = self.economy.ledger[first..]
+            .iter()
+            .map(|entry| entry.id)
+            .collect();
+        // A deferred payout moves nothing: the payer now owes it.
+        let mut deferred = pending.deferred.clone();
+        for entry in &mut deferred {
+            let wage = self
+                .deferred_wage(intent, pending.account, pending.rules_revision, entry)
+                .ok_or(WorldError::InvalidReceipt)?;
+            entry.obligation = Some(self.create_deferred_wage(wage)?);
+        }
         let transaction_id = self.next_transaction;
         self.next_transaction = transaction_id.checked_add(1).ok_or(WorldError::Overflow)?;
+        // The proof records that the payout was settled, in cash or as a debt.
         let proof = PaymentProof::Paid {
             intent_id: intent.intent_id,
             transaction_id,
@@ -1505,10 +1973,8 @@ impl World {
             account: pending.account,
             rules_revision: pending.rules_revision,
             settled_at: self.tick,
-            ledger_ids: self.economy.ledger[first..]
-                .iter()
-                .map(|entry| entry.id)
-                .collect(),
+            ledger_ids,
+            deferred,
         });
         self.last_action_settlement.insert(actor, self.tick);
         Ok(ActionOutcome {

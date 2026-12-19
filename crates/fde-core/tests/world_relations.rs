@@ -80,6 +80,7 @@ fn build(relations: bool) -> (World, Ids) {
                 person: MEMBER,
                 joined: Tick::ZERO,
                 left: None,
+                felt: None,
             }];
         }
         if relations {

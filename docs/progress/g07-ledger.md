@@ -1441,3 +1441,19 @@ PASS. Dispositions:
 
 G07 acceptance evidence is complete: integral verification runs once after the
 G17 fix merge (single run, recorded there).
+
+### Gate 07 accepted; no v1 freeze (user, 2026-12-18)
+
+- **Acceptance.** Asked "do they accept gate 07", the user answered: "After
+  G07 complete? Then, yes." This ledger records the acceptance evidence as
+  complete and every finding of the closure review as resolved or accepted as
+  a follow-up, so the gate is accepted as of 2026-12-18.
+- **Freeze.** Asked whether the v1 freeze had been approved, the user
+  answered: "Dont freeze." The entry above headed "v1 freeze executed
+  (user-approved)" is superseded on that point: no byte-for-byte freeze is in
+  force and ADR-0006 stays a proposal.
+- **Mine, open to correction:** `scenarios/frozen_v1` and
+  `scripts/check-v1-freeze.py` are kept. They catch an unintended change of
+  the pinned output; they promise no compatibility, and a wanted change
+  updates the pins.
+

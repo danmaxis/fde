@@ -11,7 +11,10 @@
 use fde_core::{
     institutions::RestorationConflictPolicy,
     justice::{CaseStage, Evidence, Finding, LegalCase, OrderAction},
-    world::{CurrentPosition, OrderExecutionInput, World, WorldConfirmation, WorldError},
+    world::{
+        AssignInvestigator, CurrentPosition, OrderExecutionInput, World, WorldConfirmation,
+        WorldError,
+    },
 };
 use fde_types::{OfficeId, OrganizationId, PersonId, Tick};
 use serde::{Deserialize, Serialize};
@@ -65,6 +68,10 @@ pub enum JusticeCommand {
         to: CaseStage,
         authority: OrganizationId,
     },
+    /// Put one person of the authority on one case.
+    AssignInvestigator {
+        input: AssignInvestigator,
+    },
     RecordFinding {
         case_id: String,
         authority: OrganizationId,
@@ -98,6 +105,7 @@ impl JusticeCommand {
             Self::AddEvidence { .. } => "add_evidence",
             Self::AssociateOffices { .. } => "associate_offices",
             Self::Transition { .. } => "transition",
+            Self::AssignInvestigator { .. } => "assign_investigator",
             Self::RecordFinding { .. } => "record_finding",
             Self::RestoreAfterAppeal { .. } => "restore_after_appeal",
             Self::IssueOrder { .. } => "issue_order",
@@ -145,6 +153,10 @@ impl JusticeCommand {
                 authority,
             } => {
                 world.transition_case(case_id, *to, *authority)?;
+                Value::Bool(true)
+            }
+            Self::AssignInvestigator { input } => {
+                world.assign_investigator(input.clone())?;
                 Value::Bool(true)
             }
             Self::RecordFinding {
@@ -321,11 +333,115 @@ fn fire(
     pending: &PendingJustice,
     tick: Tick,
 ) -> Result<(), RuntimeError> {
-    let slug = pending.input.command.slug();
+    let command = &pending.input.command;
+    let (source, proof) = (&pending.input.source, &pending.input.proof);
+    apply_now(
+        c,
+        id,
+        command.slug(),
+        command.custody_target(),
+        &|world, input_id| command.apply(world, input_id, tick, source, proof),
+        (Some(pending.cause), pending.due),
+        tick,
+    )
+    .map(|_| ())
+}
+
+/// The regime's own justice act (a step of a prosecution it declared),
+/// applied now through the same audited path as a scheduled host input.
+/// Returns whether core accepted it.
+pub(crate) fn apply_for_regime(
+    c: &mut Canonical,
+    id: &str,
+    command: &JusticeCommand,
+    tick: Tick,
+) -> Result<bool, RuntimeError> {
+    // Where the world bars it about somebody, the order stands and nobody
+    // is taken to have carried it out.
+    if let JusticeCommand::ExecuteOrder { target, action, .. } = command
+        && crate::regime::allegiance::stops_order(c, *target, *action)
+    {
+        return Ok(false);
+    }
+    apply_now(
+        c,
+        id,
+        command.slug(),
+        command.custody_target(),
+        &|world, input_id| {
+            command.apply(world, input_id, tick, "runtime.regime", "runtime.regime.v1")
+        },
+        (None, tick),
+        tick,
+    )
+}
+
+/// The regime releases a person it had detained for a declared term.
+pub(crate) fn release_for_regime(
+    c: &mut Canonical,
+    id: &str,
+    person: PersonId,
+    tick: Tick,
+) -> Result<bool, RuntimeError> {
+    leave_custody(c, id, "release", person, tick)
+}
+
+/// A person the regime holds gets out on their own. Core knows only that
+/// they are no longer held; that it was an escape is the regime's record.
+pub(crate) fn escape_for_regime(
+    c: &mut Canonical,
+    id: &str,
+    person: PersonId,
+    tick: Tick,
+) -> Result<bool, RuntimeError> {
+    leave_custody(c, id, "escape", person, tick)
+}
+
+fn leave_custody(
+    c: &mut Canonical,
+    id: &str,
+    slug: &str,
+    person: PersonId,
+    tick: Tick,
+) -> Result<bool, RuntimeError> {
+    apply_now(
+        c,
+        id,
+        slug,
+        Some(person),
+        &|world, input_id| {
+            world
+                .apply_status(fde_core::world::StatusObservation {
+                    input_id: input_id.into(),
+                    subject: person,
+                    observed_at: tick,
+                    change: fde_core::world::LifeChange::Released,
+                    source: "runtime.regime".into(),
+                    proof: "runtime.regime.v1".into(),
+                })
+                .and_then(|receipt| {
+                    serde_json::to_value(receipt).map_err(|_| WorldError::InvalidObservation)
+                })
+        },
+        (None, tick),
+        tick,
+    )
+}
+
+/// Apply one justice act at `tick` and emit its audited event. `target` is
+/// the person whose custody state it may change.
+fn apply_now(
+    c: &mut Canonical,
+    id: &str,
+    slug: &str,
+    target: Option<PersonId>,
+    apply: &dyn Fn(&mut World, &str) -> Result<Value, WorldError>,
+    (cause, due): (Option<u64>, Tick),
+    tick: Tick,
+) -> Result<bool, RuntimeError> {
     let input_id = format!("{RESERVED_PREFIX}{slug}:{id}:{}", tick.get());
     // Like a host status, executed custody that changes an admitted activity
     // cites that activity's cause and becomes its new cause.
-    let target = pending.input.command.custody_target();
     let prior = target.and_then(|person| {
         Some((
             person,
@@ -343,16 +459,7 @@ fn fire(
     });
     let before = serde_json::to_value(&c.world)?;
     let mut world = c.world.clone();
-    let result = pending
-        .input
-        .command
-        .apply(
-            &mut world,
-            &input_id,
-            tick,
-            &pending.input.source,
-            &pending.input.proof,
-        )
+    let result = apply(&mut world, &input_id)
         .map_err(RuntimeError::World)
         .and_then(|value| {
             world.validate()?;
@@ -377,7 +484,7 @@ fn fire(
             .then_some(*cause)
     });
     let mut causes = same_tick_command_causes(c, tick);
-    causes.push(pending.cause);
+    causes.extend(cause);
     causes.extend(transition);
     if outcome == "applied"
         && let Some((position, cause)) = prior_travel
@@ -399,7 +506,7 @@ fn fire(
             inputs: serde_json::json!({
                 "schedule_id": id,
                 "input_id": input_id,
-                "due": pending.due,
+                "due": due,
                 "result": detail,
             }),
             effects,
@@ -429,7 +536,7 @@ fn fire(
             c.action_causes.insert(person, event);
         }
     }
-    Ok(())
+    Ok(outcome == "applied")
 }
 
 /// The custody-relevant state of one person, compared before and after a

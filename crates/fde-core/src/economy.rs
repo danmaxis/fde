@@ -261,6 +261,104 @@ pub struct OwnershipEvent {
     pub new_owner: AccountOwner,
     pub cause: String,
 }
+/// What one account held of one resource when the ledger was folded.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpeningBalance {
+    /// Everything held, in any bucket.
+    pub total: Quantity,
+    /// The spendable part, as the folded rows moved it.
+    pub available: Quantity,
+}
+
+/// ADR-0007: the checked summary that stands for the ledger rows folded out
+/// of the Economy. Later validation starts from it instead of from row one.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LedgerOpening {
+    /// Id of the last folded row.
+    pub through: LedgerId,
+    /// The tick the fold reached; no kept row is earlier.
+    pub tick: Tick,
+    /// Rows folded so far.
+    pub rows: u64,
+    /// Positions at the boundary; a holder of nothing has no entry.
+    pub balances: BTreeMap<AccountId, BTreeMap<ResourceId, OpeningBalance>>,
+}
+
+/// Whether a ledger operation debits its `from` and credits its `to` in the
+/// available bucket; `None` for an operation the ledger does not know.
+pub(crate) fn available_effect(operation: &str) -> Option<(bool, bool)> {
+    Some(match operation {
+        "initialization" | "production" | "import" | "reserved_transfer" | "arrival" => {
+            (false, true)
+        }
+        "consume" | "reserve" | "dispatch" | "access_block" | "cargo_depart" => (true, false),
+        "release" | "shipment_cancel" | "access_restore" => (false, true),
+        // A departed purse leaves `in_transit`; only the receiving
+        // account's `available` changes.
+        "cargo_arrival" | "cargo_recovery" | "cargo_reclaim" | "cargo_reclaim_local" => {
+            (false, true)
+        }
+        "transfer" => (true, true),
+        "settlement" | "loss" | "cargo_retain" => (false, false),
+        _ => return None,
+    })
+}
+
+/// One row's effect on `(total, available)` per holder and resource.
+fn apply_position(
+    positions: &mut BTreeMap<(AccountId, ResourceId), (i128, i128)>,
+    entry: &LedgerEntry,
+) -> Result<(), EconomyError> {
+    let amount = i128::from(entry.quantity.scaled());
+    let (leaves, arrives) = match entry.movement {
+        LedgerMovement::Source => (false, true),
+        LedgerMovement::Sink => (true, false),
+        LedgerMovement::Transfer => (true, true),
+        LedgerMovement::BucketMovement => (false, false),
+    };
+    let (debit, credit) = available_effect(&entry.operation).ok_or(EconomyError::InvalidLedger)?;
+    for (holder, total, available) in [
+        (entry.from, -i128::from(leaves), -i128::from(debit)),
+        (entry.to, i128::from(arrives), i128::from(credit)),
+    ] {
+        let Some(holder) = holder else { continue };
+        if total == 0 && available == 0 {
+            continue;
+        }
+        let position = positions.entry((holder, entry.resource)).or_default();
+        position.0 = position
+            .0
+            .checked_add(total * amount)
+            .ok_or(EconomyError::Overflow)?;
+        position.1 = position
+            .1
+            .checked_add(available * amount)
+            .ok_or(EconomyError::Overflow)?;
+    }
+    Ok(())
+}
+
+/// The opening summary as `(total, available)` per holder and resource.
+fn opening_positions(opening: &LedgerOpening) -> BTreeMap<(AccountId, ResourceId), (i128, i128)> {
+    opening
+        .balances
+        .iter()
+        .flat_map(|(account, held)| {
+            held.iter().map(|(resource, balance)| {
+                (
+                    (*account, *resource),
+                    (
+                        i128::from(balance.total.scaled()),
+                        i128::from(balance.available.scaled()),
+                    ),
+                )
+            })
+        })
+        .collect()
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct OwnershipRemap {
     pub account: AccountId,
@@ -409,6 +507,130 @@ pub struct TradeOffer {
     pub failure_cause: Option<String>,
     pub shipment: Option<ShipmentId>,
 }
+/// Which side of a supply contract fell short of a period.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShortSide {
+    Provider,
+    Customer,
+    Both,
+}
+/// Why periods of a supply contract went into arrears.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShortCause {
+    /// A side lacked the goods or the pay at settlement.
+    Shortage,
+    /// A side put the periods off.
+    Deferral,
+    /// The shipment carrying them was lost on the way.
+    LostShipment,
+}
+/// Periods in arrears with the side that fell short of them on record.
+/// Periods in the count with no such record have no known side.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Shortfall {
+    pub periods: u64,
+    pub side: ShortSide,
+    pub cause: ShortCause,
+}
+/// The terms the debts of a supply contract are born with when it ends.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LateTerms {
+    /// Ticks after the contract ends before its debts fall due.
+    pub due_after_ticks: u64,
+    /// Interest per `interest_period_ticks` late, in parts per million of
+    /// what is owed. Zero, with a zero period, for none.
+    pub rate_ppm: u32,
+    pub interest_period_ticks: u64,
+    /// Ticks after the due tick before the fee is charged.
+    pub grace_ticks: u64,
+    /// Added once when the grace ends, in the resource the debt is owed in.
+    pub late_fee: Quantity,
+    /// Interest on the interest and fee already owed, not the principal alone.
+    pub compound: bool,
+    /// Local contracts: how many periods in a row may be missed for want of
+    /// goods or pay before the contract fails. Until then a shortage puts
+    /// the contract in arrears. Zero: a shortage fails it at once.
+    #[serde(default, skip_serializing_if = "no_missed_limit")]
+    pub missed_limit: u64,
+    /// What the side at fault owes beside the goods or pay themselves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub penalties: Option<Penalties>,
+}
+/// A contract's declared penalties, in its pay. At the end of the contract
+/// the side on record as short of a period owes the other side the sum for
+/// the reason it was missed, for each such period; the side whose shortage
+/// failed the contract owes `failure` once. Zero for none.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Penalties {
+    /// Per period missed for want of goods or pay.
+    pub shortage: Quantity,
+    /// Per period a side put off.
+    pub deferral: Quantity,
+    /// Per period whose shipment was lost on the way.
+    pub lost_shipment: Quantity,
+    /// Once, when a shortage fails the contract.
+    pub failure: Quantity,
+    /// When the penalty for a period is owed.
+    #[serde(default, skip_serializing_if = "PenaltyDue::is_end")]
+    pub due: PenaltyDue,
+}
+/// When a contract's penalty for a missed period is owed.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PenaltyDue {
+    /// When the contract ends, for the periods never made good.
+    #[default]
+    AtEnd,
+    /// At once, when the period is missed; catching up does not undo it.
+    AtFault,
+}
+impl PenaltyDue {
+    fn is_end(&self) -> bool {
+        *self == Self::AtEnd
+    }
+}
+impl Penalties {
+    /// The penalty for one period missed for `cause`.
+    pub fn per_period(&self, cause: ShortCause) -> Quantity {
+        match cause {
+            ShortCause::Shortage => self.shortage,
+            ShortCause::Deferral => self.deferral,
+            ShortCause::LostShipment => self.lost_shipment,
+        }
+    }
+}
+fn no_missed_limit(limit: &u64) -> bool {
+    *limit == 0
+}
+impl LateTerms {
+    /// Terms a debt can be made with.
+    pub fn is_sound(&self) -> bool {
+        const MAX_TICKS: u64 = 1_000_000;
+        self.due_after_ticks <= MAX_TICKS
+            && self.grace_ticks <= MAX_TICKS
+            && self.interest_period_ticks <= MAX_TICKS
+            && self.rate_ppm <= 1_000_000
+            && (self.rate_ppm == 0) == (self.interest_period_ticks == 0)
+            && (!self.compound || self.rate_ppm > 0)
+            && self.late_fee >= Quantity::ZERO
+            && self.missed_limit <= 1_000
+            && self.penalties.is_none_or(|penalties| {
+                [
+                    penalties.shortage,
+                    penalties.deferral,
+                    penalties.lost_shipment,
+                    penalties.failure,
+                ]
+                .iter()
+                .all(|sum| *sum >= Quantity::ZERO)
+            })
+    }
+}
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SupplyContract {
     pub id: ContractId,
@@ -436,6 +658,12 @@ pub struct SupplyContract {
     pub pending_shipment: Option<ShipmentId>,
     #[serde(default)]
     pub capacity_claims: Vec<CapacityClaim>,
+    /// Who fell short of the periods in `arrears`, as far as it is known.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shortfalls: Vec<Shortfall>,
+    /// The terms its debts are born with; plain debts due at once without.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub late: Option<LateTerms>,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -456,6 +684,54 @@ pub struct ContractEvent {
     pub kind: ContractEventKind,
     pub cause: String,
 }
+/// One line of a personal travel purse.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CargoLine {
+    pub resource: ResourceId,
+    pub quantity: Quantity,
+}
+
+/// Where a departed travel purse physically is. Departed stock never returns
+/// to the origin's `available` bucket.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CargoStatus {
+    /// Carried on an active or paused journey: `in_transit` on the origin.
+    InTransit,
+    /// The journey was interrupted by a relocation: still `in_transit`.
+    Stranded,
+    /// The carrier was detained or died: `inaccessible` on the origin.
+    Inaccessible,
+    /// Confirmed arrival: `available` on the destination account.
+    Credited,
+    /// Recorded relocation evidence placed it at another actor-owned account.
+    Recovered {
+        account: AccountId,
+        evidence: String,
+    },
+    /// Retained by custody, then reclaimed after a recorded release and a
+    /// recorded relocation confirming the released carrier's site.
+    Reclaimed {
+        account: AccountId,
+        release: String,
+        relocation: String,
+    },
+}
+
+/// A travel purse carried by one person on one journey. The World validates
+/// every link to the journey; the Economy accounts for its buckets.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CarriedCargo {
+    pub id: u64,
+    pub actor: PersonId,
+    pub journey: u64,
+    pub origin: AccountId,
+    pub destination: AccountId,
+    pub lines: Vec<CargoLine>,
+    pub departed_at: Tick,
+    pub status: CargoStatus,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct Economy {
     pub schema_version: u32,
@@ -473,6 +749,14 @@ pub struct Economy {
     pub capacity_pools: BTreeMap<CapacityPoolId, CapacityPool>,
     pub ledger: Vec<LedgerEntry>,
     pub ownership_history: BTreeMap<AccountId, Vec<OwnershipEvent>>,
+    /// Personal travel purses. Omitted when empty so earlier saves keep their
+    /// exact bytes; mutated only through `world::travel_cargo`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub travel_cargo: BTreeMap<u64, CarriedCargo>,
+    /// Present once the ledger has been folded; omitted before, so an
+    /// economy that never folded keeps its exact bytes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    opening: Option<LedgerOpening>,
     next_account: u64,
     next_reservation: u64,
     next_shipment: u64,
@@ -529,6 +813,10 @@ struct EconomyWire {
     capacity_pools: BTreeMap<CapacityPoolId, CapacityPool>,
     ledger: Vec<LedgerEntry>,
     ownership_history: BTreeMap<AccountId, Vec<OwnershipEvent>>,
+    #[serde(default)]
+    travel_cargo: BTreeMap<u64, CarriedCargo>,
+    #[serde(default)]
+    opening: Option<LedgerOpening>,
     next_account: u64,
     next_reservation: u64,
     next_shipment: u64,
@@ -565,6 +853,8 @@ impl<'de> Deserialize<'de> for Economy {
             capacity_pools: w.capacity_pools,
             ledger: w.ledger,
             ownership_history: w.ownership_history,
+            travel_cargo: w.travel_cargo,
+            opening: w.opening,
             next_account: w.next_account,
             next_reservation: w.next_reservation,
             next_shipment: w.next_shipment,
@@ -647,6 +937,8 @@ impl Economy {
             capacity_pools: BTreeMap::new(),
             ledger: vec![],
             ownership_history: BTreeMap::new(),
+            travel_cargo: BTreeMap::new(),
+            opening: None,
             next_account: 1,
             next_reservation: 1,
             next_shipment: 1,
@@ -666,10 +958,101 @@ impl Economy {
             .unwrap_or(Tick::ZERO)
     }
     fn last_economy_tick(&self) -> Tick {
-        self.ledger
-            .last()
-            .map_or(Tick::ZERO, |entry| entry.tick)
-            .max(self.last_ownership_tick())
+        self.last_ledger_tick().max(self.last_ownership_tick())
+    }
+    /// The folded ledger's opening summary, once a fold has happened.
+    pub fn opening(&self) -> Option<&LedgerOpening> {
+        self.opening.as_ref()
+    }
+    /// Id of the newest row written, kept or folded; zero before the first.
+    pub fn last_ledger_id(&self) -> LedgerId {
+        self.ledger.last().map_or_else(
+            || self.opening.as_ref().map_or(LedgerId(0), |o| o.through),
+            |entry| entry.id,
+        )
+    }
+    /// The largest row id written, kept or folded; zero before the first.
+    pub fn max_ledger_id(&self) -> LedgerId {
+        let folded = self.opening.as_ref().map_or(0, |o| o.through.0);
+        LedgerId(
+            self.ledger
+                .iter()
+                .map(|e| e.id.0)
+                .max()
+                .unwrap_or(0)
+                .max(folded),
+        )
+    }
+    /// Tick of the newest row written, kept or folded.
+    fn last_ledger_tick(&self) -> Tick {
+        self.ledger.last().map_or_else(
+            || self.opening.as_ref().map_or(Tick::ZERO, |o| o.tick),
+            |entry| entry.tick,
+        )
+    }
+    /// ADR-0007: fold every row at or before `through` into the opening
+    /// summary and hand the rows back for the archive. Balances, reservations
+    /// and allocators are untouched. A fold that reaches no row changes
+    /// nothing; the boundary never moves back.
+    pub fn fold_ledger(&mut self, through: Tick) -> Result<Vec<LedgerEntry>, EconomyError> {
+        if self.opening.as_ref().is_some_and(|o| through < o.tick) {
+            return Err(EconomyError::InvalidState);
+        }
+        let count = self.ledger.partition_point(|entry| entry.tick <= through);
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        // A shipment proves each tariff by its ledger row for as long as the
+        // shipment is recorded, and a fold by tick must also be a fold by id.
+        if self
+            .shipments
+            .values()
+            .any(|s| s.tariffs.iter().any(|t| t.amount != Quantity::ZERO))
+            || self.ledger.windows(2).any(|pair| pair[0].id >= pair[1].id)
+        {
+            return Err(EconomyError::InvalidState);
+        }
+        let mut candidate = self.clone();
+        let rows: Vec<LedgerEntry> = candidate.ledger.drain(..count).collect();
+        let mut opening = candidate.opening.take().unwrap_or(LedgerOpening {
+            through: LedgerId(0),
+            tick: Tick::ZERO,
+            rows: 0,
+            balances: BTreeMap::new(),
+        });
+        let mut positions = opening_positions(&opening);
+        for entry in &rows {
+            apply_position(&mut positions, entry)?;
+        }
+        opening.balances.clear();
+        for ((account, resource), (total, available)) in positions {
+            if total == 0 && available == 0 {
+                continue;
+            }
+            let quantity = |value: i128| {
+                i64::try_from(value)
+                    .ok()
+                    .and_then(Quantity::from_scaled)
+                    .ok_or(EconomyError::InvalidLedger)
+            };
+            opening.balances.entry(account).or_default().insert(
+                resource,
+                OpeningBalance {
+                    total: quantity(total)?,
+                    available: quantity(available)?,
+                },
+            );
+        }
+        opening.through = rows.last().map_or(opening.through, |entry| entry.id);
+        opening.tick = through;
+        opening.rows = opening
+            .rows
+            .checked_add(count as u64)
+            .ok_or(EconomyError::Overflow)?;
+        candidate.opening = Some(opening);
+        candidate.validate()?;
+        *self = candidate;
+        Ok(rows)
     }
     pub fn ownership_history(&self, account: AccountId) -> Result<&[OwnershipEvent], EconomyError> {
         self.ownership_history
@@ -686,8 +1069,22 @@ impl Economy {
             .ownership_history
             .get(&account)
             .ok_or(EconomyError::UnknownAccount)?;
-        if !self.ledger.iter().any(|entry| entry.id == ledger) {
-            return Err(EconomyError::UnknownLedger);
+        // The ledger is appended in id order, so the row is found by search.
+        // A hit is a real row whatever the order; only a miss falls back to
+        // the scan, so an out-of-order ledger still answers as before.
+        if self
+            .ledger
+            .binary_search_by_key(&ledger, |entry| entry.id)
+            .is_err()
+        {
+            let in_order = self.ledger.windows(2).all(|pair| pair[0].id < pair[1].id);
+            if in_order {
+                return Err(EconomyError::UnknownLedger);
+            }
+            crate::cost::record_ledger_rows(self.ledger.len() as u64);
+            if !self.ledger.iter().any(|entry| entry.id == ledger) {
+                return Err(EconomyError::UnknownLedger);
+            }
         }
         let initial = history.first().ok_or(EconomyError::InvalidState)?;
         if ledger.0 <= initial.ledger_boundary.0 {
@@ -716,7 +1113,7 @@ impl Economy {
             return Err(EconomyError::InvalidState);
         }
         let mut candidate = self.clone();
-        let boundary = LedgerId(candidate.ledger.last().map_or(0, |entry| entry.id.0));
+        let boundary = candidate.last_ledger_id();
         let mut seen = std::collections::BTreeSet::new();
         for remap in remaps {
             if !seen.insert(remap.account) {
@@ -813,6 +1210,7 @@ impl Economy {
         let mut max_shipment_event = 0;
         let mut ownership_sequences = std::collections::BTreeSet::new();
         let mut ownership_order = BTreeMap::new();
+        let folded_through = self.opening.as_ref().map_or(LedgerId(0), |o| o.through);
         if self
             .ledger
             .windows(2)
@@ -853,7 +1251,9 @@ impl Economy {
                     || event.previous_owner != owner
                     || (index > 0
                         && (event.tick < prior_tick || event.ledger_boundary < prior_boundary))
-                    || (event.ledger_boundary != LedgerId(0) && boundary_tick.is_none())
+                    // A boundary row that was folded was proven when it left.
+                    || (event.ledger_boundary > folded_through && boundary_tick.is_none())
+                    || event.ledger_boundary.0 >= self.next_ledger
                     || boundary_tick.is_some_and(|ledger_tick| event.tick < ledger_tick)
                     || next_tick.is_some_and(|ledger_tick| event.tick > ledger_tick)
                 {
@@ -1174,6 +1574,12 @@ impl Economy {
                 || !self.accounts.contains_key(&c.provider)
                 || c.customer == c.provider
                 || c.period_ticks == 0
+                || c.late.is_some_and(|late| !late.is_sound())
+                || c.shortfalls.iter().any(|row| row.periods == 0)
+                || c.shortfalls
+                    .iter()
+                    .try_fold(0u64, |sum, row| sum.checked_add(row.periods))
+                    .is_none_or(|sum| sum > c.arrears)
                 || u8::from(c.active) + u8::from(c.suspended) + u8::from(c.failed) > 1
                 || c.failed != c.failure_cause.is_some()
             {
@@ -1289,9 +1695,46 @@ impl Economy {
         let mut ledger_totals = BTreeMap::<ResourceId, i128>::new();
         let mut account_totals = BTreeMap::<(AccountId, ResourceId), i128>::new();
         let mut previous_ledger_tick = Tick::ZERO;
-        for e in &self.ledger {
-            if seen.insert(e.id, true).is_some() {
+        // What the folded rows left: the replay below starts from it.
+        let mut positions = BTreeMap::<(AccountId, ResourceId), (i128, i128)>::new();
+        if let Some(opening) = &self.opening {
+            if opening.through.0 == 0
+                || opening.rows == 0
+                || opening.rows > opening.through.0
+                || opening.through.0 >= self.next_ledger
+                || opening.balances.values().any(BTreeMap::is_empty)
+            {
                 return Err(EconomyError::InvalidLedger);
+            }
+            for (account, held) in &opening.balances {
+                if !self.accounts.contains_key(account) {
+                    return Err(EconomyError::InvalidLedger);
+                }
+                for (resource, balance) in held {
+                    let def = self
+                        .catalogue
+                        .get(*resource)
+                        .ok_or(EconomyError::UnknownResource)?;
+                    validate_precision(balance.total, def.precision)?;
+                    validate_precision(balance.available, def.precision)?;
+                    if balance.available > balance.total || balance.total == Quantity::ZERO {
+                        return Err(EconomyError::InvalidLedger);
+                    }
+                    let total = i128::from(balance.total.scaled());
+                    account_totals.insert((*account, *resource), total);
+                    let sum = ledger_totals.entry(*resource).or_default();
+                    *sum = sum.checked_add(total).ok_or(EconomyError::Overflow)?;
+                }
+            }
+            positions = opening_positions(opening);
+            previous_ledger_tick = opening.tick;
+        }
+        for e in &self.ledger {
+            if seen.insert(e.id, true).is_some() || e.id <= folded_through {
+                return Err(EconomyError::InvalidLedger);
+            }
+            if self.opening.is_some() {
+                apply_position(&mut positions, e)?;
             }
             max_ledger = max_ledger.max(e.id.0);
             if e.tick < previous_ledger_tick {
@@ -1330,9 +1773,17 @@ impl Economy {
             let expected = match e.operation.as_str() {
                 "initialization" | "production" | "import" => LedgerMovement::Source,
                 "consume" | "settlement" | "loss" => LedgerMovement::Sink,
-                "reserve" | "release" | "dispatch" | "shipment_cancel" | "access_block"
-                | "access_restore" => LedgerMovement::BucketMovement,
-                "transfer" | "reserved_transfer" | "arrival" => LedgerMovement::Transfer,
+                "reserve"
+                | "release"
+                | "dispatch"
+                | "shipment_cancel"
+                | "access_block"
+                | "access_restore"
+                | "cargo_depart"
+                | "cargo_retain"
+                | "cargo_reclaim_local" => LedgerMovement::BucketMovement,
+                "transfer" | "reserved_transfer" | "arrival" | "cargo_arrival"
+                | "cargo_recovery" | "cargo_reclaim" => LedgerMovement::Transfer,
                 _ => return Err(EconomyError::InvalidLedger),
             };
             if expected != e.movement {
@@ -1384,6 +1835,61 @@ impl Economy {
                         .ok_or(EconomyError::Overflow)?
                 }
                 LedgerMovement::BucketMovement => {}
+            }
+        }
+        let mut retained = BTreeMap::<(AccountId, ResourceId), i64>::new();
+        for (id, carried) in &self.travel_cargo {
+            if *id != carried.id
+                || *id == 0
+                || carried.origin == carried.destination
+                || !self.accounts.contains_key(&carried.origin)
+                || !self.accounts.contains_key(&carried.destination)
+                || carried.lines.is_empty()
+                || carried
+                    .lines
+                    .windows(2)
+                    .any(|pair| pair[0].resource >= pair[1].resource)
+                || carried
+                    .lines
+                    .iter()
+                    .any(|line| line.quantity <= Quantity::ZERO)
+            {
+                return Err(EconomyError::InvalidState);
+            }
+            let bucket = match &carried.status {
+                CargoStatus::InTransit | CargoStatus::Stranded => &mut cargo,
+                CargoStatus::Inaccessible => &mut retained,
+                CargoStatus::Recovered { account, evidence } => {
+                    if !self.accounts.contains_key(account) || evidence.trim().is_empty() {
+                        return Err(EconomyError::InvalidState);
+                    }
+                    continue;
+                }
+                CargoStatus::Reclaimed {
+                    account,
+                    release,
+                    relocation,
+                } => {
+                    if !self.accounts.contains_key(account)
+                        || release.trim().is_empty()
+                        || relocation.trim().is_empty()
+                    {
+                        return Err(EconomyError::InvalidState);
+                    }
+                    continue;
+                }
+                CargoStatus::Credited => continue,
+            };
+            for line in &carried.lines {
+                let x = bucket.entry((carried.origin, line.resource)).or_default();
+                *x = x
+                    .checked_add(line.quantity.scaled())
+                    .ok_or(EconomyError::Overflow)?;
+            }
+        }
+        for ((a, r), q) in &retained {
+            if self.balance(*a, *r).inaccessible.scaled() < *q {
+                return Err(EconomyError::InvalidState);
             }
         }
         for ((a, r), q) in &held {
@@ -1563,6 +2069,154 @@ impl Economy {
                 }
             }
         }
+        // The opening's spendable part cannot be re-derived from rows that
+        // left, so it is held to the one fact that still can: carried through
+        // the kept rows it must arrive at today's spendable balance.
+        if self.opening.is_some() {
+            for ((account, resource), (_, available)) in &positions {
+                if i128::from(self.balance(*account, *resource).available.scaled()) != *available {
+                    return Err(EconomyError::InvalidLedger);
+                }
+            }
+            for (account, a) in &self.accounts {
+                for (resource, balance) in &a.balances {
+                    if balance.available != Quantity::ZERO
+                        && !positions.contains_key(&(*account, *resource))
+                    {
+                        return Err(EconomyError::InvalidLedger);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    /// Move a new purse from `available` into `in_transit` on its origin.
+    /// Staged: the caller's World transaction validates the candidate.
+    pub(crate) fn cargo_depart(
+        &mut self,
+        _witness: &crate::world::CargoWitness,
+        carried: CarriedCargo,
+        t: Tick,
+    ) -> Result<(), EconomyError> {
+        if carried.status != CargoStatus::InTransit || self.travel_cargo.contains_key(&carried.id) {
+            return Err(EconomyError::DuplicateId);
+        }
+        let cause = format!("travel_cargo:{}", carried.id);
+        for line in &carried.lines {
+            self.check_resource(line.resource, line.quantity)?;
+            let b = self.balance(carried.origin, line.resource);
+            let available = b
+                .available
+                .checked_sub(line.quantity)
+                .ok_or(EconomyError::InsufficientAvailable)?;
+            let in_transit = b
+                .in_transit
+                .checked_add(line.quantity)
+                .ok_or(EconomyError::Overflow)?;
+            let b = self.balance_mut(carried.origin, line.resource)?;
+            b.available = available;
+            b.in_transit = in_transit;
+            self.entry(
+                t,
+                line.resource,
+                line.quantity,
+                Some(carried.origin),
+                Some(carried.origin),
+                &cause,
+                "cargo_depart",
+            )?;
+        }
+        self.travel_cargo.insert(carried.id, carried);
+        Ok(())
+    }
+
+    /// Apply one physical transition to a departed purse. Only
+    /// `InTransit -> {Credited, Stranded, Inaccessible}` and
+    /// `Stranded -> Recovered` exist; nothing returns stock to the origin.
+    pub(crate) fn cargo_settle(
+        &mut self,
+        _witness: &crate::world::CargoWitness,
+        id: u64,
+        next: CargoStatus,
+        t: Tick,
+    ) -> Result<(), EconomyError> {
+        let carried = self
+            .travel_cargo
+            .get(&id)
+            .cloned()
+            .ok_or(EconomyError::InvalidState)?;
+        let cause = format!("travel_cargo:{id}");
+        // `retained`: the purse sits in `inaccessible` rather than `in_transit`.
+        let (retained, target, operation) = match (&carried.status, &next) {
+            (CargoStatus::InTransit, CargoStatus::Stranded) => (false, None, None),
+            (CargoStatus::InTransit, CargoStatus::Inaccessible) => {
+                (false, None, Some("cargo_retain"))
+            }
+            (CargoStatus::InTransit, CargoStatus::Credited) => {
+                (false, Some(carried.destination), Some("cargo_arrival"))
+            }
+            (CargoStatus::Stranded, CargoStatus::Recovered { account, .. }) => {
+                (false, Some(*account), Some("cargo_recovery"))
+            }
+            (CargoStatus::Inaccessible, CargoStatus::Reclaimed { account, .. }) => (
+                true,
+                Some(*account),
+                Some(if *account == carried.origin {
+                    "cargo_reclaim_local"
+                } else {
+                    "cargo_reclaim"
+                }),
+            ),
+            _ => return Err(EconomyError::InvalidState),
+        };
+        if let Some(operation) = operation {
+            for line in &carried.lines {
+                let origin = self.balance(carried.origin, line.resource);
+                let source = if retained {
+                    origin.inaccessible
+                } else {
+                    origin.in_transit
+                }
+                .checked_sub(line.quantity)
+                .ok_or(EconomyError::InvalidState)?;
+                let b = self.balance_mut(carried.origin, line.resource)?;
+                if retained {
+                    b.inaccessible = source;
+                } else {
+                    b.in_transit = source;
+                }
+                match target {
+                    None => {
+                        let b = self.balance_mut(carried.origin, line.resource)?;
+                        b.inaccessible = b
+                            .inaccessible
+                            .checked_add(line.quantity)
+                            .ok_or(EconomyError::Overflow)?;
+                    }
+                    Some(account) => {
+                        let available = self
+                            .balance(account, line.resource)
+                            .available
+                            .checked_add(line.quantity)
+                            .ok_or(EconomyError::Overflow)?;
+                        self.balance_mut(account, line.resource)?.available = available;
+                    }
+                }
+                self.entry(
+                    t,
+                    line.resource,
+                    line.quantity,
+                    Some(carried.origin),
+                    Some(target.unwrap_or(carried.origin)),
+                    &cause,
+                    operation,
+                )?;
+            }
+        }
+        self.travel_cargo
+            .get_mut(&id)
+            .ok_or(EconomyError::InvalidState)?
+            .status = next;
         Ok(())
     }
     pub fn create_account(
@@ -1596,6 +2250,7 @@ impl Economy {
     ) -> Result<(Self, Vec<AccountId>), EconomyError> {
         if !self.accounts.is_empty()
             || !self.ledger.is_empty()
+            || self.opening.is_some()
             || !self.ownership_history.is_empty()
         {
             return Err(EconomyError::InvalidState);
@@ -1657,7 +2312,7 @@ impl Economy {
             vec![OwnershipEvent {
                 sequence,
                 tick,
-                ledger_boundary: LedgerId(self.ledger.last().map_or(0, |entry| entry.id.0)),
+                ledger_boundary: self.last_ledger_id(),
                 previous_owner: None,
                 new_owner: owner,
                 cause: cause.into(),
@@ -1722,10 +2377,7 @@ impl Economy {
         self.next_ledger
             .checked_add(entries)
             .ok_or(EconomyError::Overflow)?;
-        if entries > 0
-            && (self.ledger.last().is_some_and(|last| tick < last.tick)
-                || tick < self.last_ownership_tick())
-        {
+        if entries > 0 && (tick < self.last_ledger_tick() || tick < self.last_ownership_tick()) {
             return Err(EconomyError::InvalidState);
         }
         let mut balances = BTreeMap::new();
@@ -1829,7 +2481,7 @@ impl Economy {
         if cause.trim().is_empty() {
             return Err(EconomyError::InvalidReason);
         }
-        if self.ledger.last().is_some_and(|last| t < last.tick) || t < self.last_ownership_tick() {
+        if t < self.last_ledger_tick() || t < self.last_ownership_tick() {
             return Err(EconomyError::InvalidState);
         }
         let id = LedgerId(self.next_ledger);
@@ -1849,8 +2501,15 @@ impl Economy {
             movement: match op {
                 "initialization" | "production" | "import" => LedgerMovement::Source,
                 "consume" | "loss" | "settlement" => LedgerMovement::Sink,
-                "reserve" | "release" | "dispatch" | "shipment_cancel" | "access_block"
-                | "access_restore" => LedgerMovement::BucketMovement,
+                "reserve"
+                | "release"
+                | "dispatch"
+                | "shipment_cancel"
+                | "access_block"
+                | "access_restore"
+                | "cargo_depart"
+                | "cargo_retain"
+                | "cargo_reclaim_local" => LedgerMovement::BucketMovement,
                 _ => LedgerMovement::Transfer,
             },
         });
@@ -2593,6 +3252,8 @@ impl Economy {
                 period_ticks,
                 last_paid_period: None,
                 arrears: 0,
+                shortfalls: vec![],
+                late: None,
                 goods_reservation,
                 payment_reservation,
                 next_period,
@@ -2794,6 +3455,8 @@ impl Economy {
                 period_ticks,
                 last_paid_period: None,
                 arrears: 0,
+                shortfalls: vec![],
+                late: None,
                 goods_reservation: goods,
                 payment_reservation: payment,
                 next_period,
@@ -3019,15 +3682,33 @@ impl Economy {
         } else {
             Quantity::ZERO
         };
-        if c.available(x.provider, x.resource) < required_goods
-            || c.available(x.customer, x.payment_resource) < required_pay
-        {
+        let provider_short = c.available(x.provider, x.resource) < required_goods;
+        let customer_short = c.available(x.customer, x.payment_resource) < required_pay;
+        if provider_short || customer_short {
             let k = c.contracts.get_mut(&id).unwrap();
+            k.shortfalls.push(Shortfall {
+                periods: elapsed,
+                side: match (provider_short, customer_short) {
+                    (true, true) => ShortSide::Both,
+                    (true, false) => ShortSide::Provider,
+                    _ => ShortSide::Customer,
+                },
+                cause: ShortCause::Shortage,
+            });
             k.arrears = k
                 .arrears
                 .checked_add(elapsed)
                 .ok_or(EconomyError::Overflow)?;
             k.next_period = period.checked_add(1).ok_or(EconomyError::Overflow)?;
+            let limit = x.late.map_or(0, |late| late.missed_limit);
+            let at_limit = limit > 0 && k.arrears >= limit;
+            if at_limit {
+                k.active = false;
+                k.failed = true;
+                k.failure_cause = Some("missed_periods_limit".into());
+                k.goods_reservation = None;
+                k.payment_reservation = None;
+            }
             c.contract_events.push(ContractEvent {
                 contract: id,
                 tick: t,
@@ -3035,6 +3716,22 @@ impl Economy {
                 kind: ContractEventKind::Arrears,
                 cause: "insufficient_resources".into(),
             });
+            if at_limit {
+                // As many periods missed in a row as the contract allows.
+                for r in [x.goods_reservation, x.payment_reservation]
+                    .into_iter()
+                    .flatten()
+                {
+                    c.release(r, t)?;
+                }
+                c.contract_events.push(ContractEvent {
+                    contract: id,
+                    tick: t,
+                    period,
+                    kind: ContractEventKind::Failed,
+                    cause: "missed_periods_limit".into(),
+                });
+            }
             c.validate()?;
             *self = c;
             return Ok(false);
@@ -3073,6 +3770,7 @@ impl Economy {
             k.last_paid_period = Some(period);
             k.next_period = period.checked_add(1).ok_or(EconomyError::Overflow)?;
             k.arrears = 0;
+            k.shortfalls.clear();
             k.goods_reservation = None;
             k.payment_reservation = None;
         }
@@ -3109,15 +3807,20 @@ impl Economy {
         } else {
             None
         };
-        let next_failed = (x.quantity_per_period != Quantity::ZERO && next_goods.is_none())
+        let next_short = (x.quantity_per_period != Quantity::ZERO && next_goods.is_none())
             || (x.wage_per_period != Quantity::ZERO && next_pay.is_none());
-        if next_failed {
+        // A contract that declares a limit of missed periods goes on
+        // without holds; the next period finds whoever is short.
+        let next_failed = next_short && x.late.is_none_or(|late| late.missed_limit == 0);
+        if next_short {
             if let Some(r) = next_goods.take() {
                 attempt.release(r, t)?;
             }
             if let Some(r) = next_pay.take() {
                 attempt.release(r, t)?;
             }
+        }
+        if next_failed {
             attempt.contract_events.push(ContractEvent {
                 contract: id,
                 tick: t,
@@ -3243,11 +3946,38 @@ impl Economy {
         *self = c;
         Ok(())
     }
+    /// Declare the terms the debts of contract `id` are born with.
+    pub fn set_contract_late_terms(
+        &mut self,
+        id: ContractId,
+        late: Option<LateTerms>,
+    ) -> Result<(), EconomyError> {
+        let contract = self
+            .contracts
+            .get_mut(&id)
+            .ok_or(EconomyError::InvalidState)?;
+        if !contract.active || late.is_some_and(|late| !late.is_sound()) {
+            return Err(EconomyError::InvalidState);
+        }
+        contract.late = late;
+        Ok(())
+    }
     pub fn defer_contract_period(
         &mut self,
         id: ContractId,
         t: Tick,
         cause: &str,
+    ) -> Result<(), EconomyError> {
+        self.defer_contract_period_by(id, t, cause, None)
+    }
+    /// As `defer_contract_period`, recording `side` as the one that put the
+    /// periods off. `None` where nobody did: the periods an ending sweeps up.
+    pub fn defer_contract_period_by(
+        &mut self,
+        id: ContractId,
+        t: Tick,
+        cause: &str,
+        side: Option<ShortSide>,
     ) -> Result<(), EconomyError> {
         if cause.trim().is_empty() {
             return Err(EconomyError::InvalidReason);
@@ -3283,6 +4013,13 @@ impl Economy {
         k.next_period = period.checked_add(1).ok_or(EconomyError::Overflow)?;
         k.goods_reservation = None;
         k.payment_reservation = None;
+        if let Some(side) = side {
+            k.shortfalls.push(Shortfall {
+                periods: elapsed,
+                side,
+                cause: ShortCause::Deferral,
+            });
+        }
         c.contract_events.push(ContractEvent {
             contract: id,
             tick: t,
@@ -3645,6 +4382,7 @@ impl Economy {
             contract.payment_reservation = None;
             contract.next_period = next;
             contract.arrears = 0;
+            contract.shortfalls.clear();
             contract.last_paid_period = Some(next - 1);
             c.contract_events.push(ContractEvent {
                 contract: contract_id,
@@ -3884,7 +4622,7 @@ impl Economy {
             "shipment_cancel",
         )?;
         c.record_shipment_event(id, t, ShipmentEventKind::Cancelled, cause)?;
-        c.record_remote_failure(&s, t, cause)?;
+        c.record_remote_failure(&s, t, cause, false)?;
         c.validate()?;
         *self = c;
         Ok(())
@@ -3922,7 +4660,7 @@ impl Economy {
         }
         c.entry(t, s.resource, s.quantity, Some(s.from), None, cause, "loss")?;
         c.record_shipment_event(id, t, ShipmentEventKind::Lost, cause)?;
-        c.record_remote_failure(&s, t, cause)?;
+        c.record_remote_failure(&s, t, cause, true)?;
         c.validate()?;
         *self = c;
         Ok(())
@@ -3998,6 +4736,7 @@ impl Economy {
         s: &Shipment,
         t: Tick,
         cause: &str,
+        lost: bool,
     ) -> Result<(), EconomyError> {
         let (Some(contract_id), Some(start), Some(count), Some(escrow)) = (
             s.contract,
@@ -4021,6 +4760,16 @@ impl Economy {
             .and_then(|period| period.checked_add(1))
             .ok_or(EconomyError::Overflow)?;
         contract.arrears = count;
+        // A lost shipment carried every period it covered: the provider
+        // failed to deliver them all. A recalled one leaves the record as
+        // it was.
+        if lost {
+            contract.shortfalls = vec![Shortfall {
+                periods: count,
+                side: ShortSide::Provider,
+                cause: ShortCause::LostShipment,
+            }];
+        }
         self.contract_events.push(ContractEvent {
             contract: contract_id,
             tick: t,

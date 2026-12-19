@@ -40,6 +40,10 @@ fn steady_state_tick_cost_is_bounded_per_tick() {
         runtime_cost.event_views_built, new_events,
         "only newly retained events are rendered, never re-rendered history"
     );
+    assert_eq!(
+        runtime_cost.history_events_copied, 0,
+        "a tick publishes its new events without copying the retained history"
+    );
     assert!(
         runtime_cost.progress_transactions <= ticks,
         "pending progress shares one core transaction per tick, got {}",

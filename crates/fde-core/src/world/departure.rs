@@ -109,6 +109,15 @@ struct OfficeLineage {
     history_start: usize,
     at: Tick,
     split_origin: Option<usize>,
+    /// Made by a founding or opened after one, by a receipt of its own.
+    founded: bool,
+}
+
+impl OfficeLineage {
+    /// Whether a receipt made the office, and so owns its whole service.
+    fn born(&self) -> bool {
+        self.split_origin.is_some() || self.founded
+    }
 }
 
 type GovernanceBootstrapWitness = (
@@ -548,7 +557,7 @@ impl World {
         self.transaction(|world| world.record_departure_in(input))
     }
 
-    fn record_departure_in(
+    pub(super) fn record_departure_in(
         &mut self,
         input: DepartureInput,
     ) -> Result<DepartureReceipt, WorldError> {
@@ -700,11 +709,25 @@ impl World {
         self.institutions
             .leave_member(input.organization, input.subject, self.tick)
             .map_err(WorldError::Institution)?;
-        self.people
-            .get_mut(&input.subject)
-            .expect("checked person")
-            .desert(self.tick)
-            .map_err(WorldError::People)?;
+        let person = self.people.get_mut(&input.subject).expect("checked person");
+        person.desert(self.tick).map_err(WorldError::People)?;
+        // What they felt for it stays on the membership that ended; nowhere,
+        // they are at the ordinary full and nothing is seen of them.
+        let felt = std::mem::replace(&mut person.relations.loyalty, crate::people::FULL_LOYALTY);
+        person.relations.seen.clear();
+        let tick = self.tick;
+        if let Some(row) = self
+            .institutions
+            .organizations
+            .get_mut(&input.organization)
+            .and_then(|organization| {
+                organization.members.iter_mut().rev().find(|row| {
+                    row.person == input.subject && row.left == Some(tick) && row.felt.is_none()
+                })
+            })
+        {
+            row.felt = Some(felt);
+        }
         let eligibility = self.eligibility();
         let org = self
             .institutions
@@ -1494,6 +1517,7 @@ impl World {
                 history_start,
                 at,
                 split_origin: None,
+                founded: false,
             })
             .collect();
         for lineage in &lineages {
@@ -1508,6 +1532,24 @@ impl World {
                 return Err(WorldError::InvalidReceipt);
             }
             self.validate_office_projection(lineage, &lineage.office, at)?;
+        }
+        // A seat made since begins where its own receipt says; one made
+        // before is among the anchors already.
+        for birth in self.seat_births()? {
+            if birth.phase < history_start {
+                continue;
+            }
+            let lineage = OfficeLineage {
+                organization: birth.organization,
+                office: birth.office,
+                after: self.office_coordinates(birth.phase)?,
+                history_start: birth.phase + 1,
+                at: birth.at,
+                split_origin: None,
+                founded: true,
+            };
+            self.validate_office_projection(&lineage, &lineage.office, lineage.at)?;
+            lineages.push(lineage);
         }
         let phases = self.validate_departure_phase_history()?;
         for (index, receipt) in self.split_receipts.iter().enumerate().skip(after.1) {
@@ -1580,6 +1622,7 @@ impl World {
                 history_start: phase + 1,
                 at: receipt.request.tick,
                 split_origin: Some(index),
+                founded: false,
             };
             self.validate_office_projection(&lineage, &lineage.office, lineage.at)?;
             lineages.push(lineage);
@@ -1612,8 +1655,9 @@ impl World {
         if actual.name != projected.name
             || actual.cardinality != projected.cardinality
             || actual.required_skills != projected.required_skills
+            || actual.held_in_custody != projected.held_in_custody
             || !actual.history.starts_with(&projected.history)
-            || (anchor.split_origin.is_some()
+            || (anchor.born()
                 && actual
                     .titular
                     .iter()
@@ -1706,7 +1750,7 @@ impl World {
             initial.offices.push(anchor.office.clone());
             initial.validate().map_err(|_| WorldError::InvalidReceipt)?;
             self.validate_office_projection(anchor, &anchor.office, anchor.at)?;
-            if anchor.split_origin.is_some() {
+            if anchor.born() {
                 // The creation receipt owns the entire newborn service state.
                 // Its copied prefix plus subsequent supported canonical causes
                 // must explain ALL rows, not merely a matching history prefix.
@@ -1834,6 +1878,18 @@ impl World {
             }
         }
         Ok(())
+    }
+
+    /// Where the office that was `office` of `organization` at `phase` of
+    /// the shared history is now, after every merger and split since.
+    pub(super) fn office_now(
+        &self,
+        organization: OrganizationId,
+        office: OfficeId,
+        phase: usize,
+    ) -> Result<(OrganizationId, OfficeId), WorldError> {
+        let after = self.office_coordinates(phase)?;
+        Ok(self.office_location_between(organization, office, after, (u64::MAX, usize::MAX)))
     }
 
     fn office_coordinates(&self, phase: usize) -> Result<(u64, usize), WorldError> {
@@ -1974,7 +2030,14 @@ impl World {
                 .iter()
                 .find(|r| r.phase_history_index == phase);
             let case_event = self.case_office_event_at(phase);
-            if status.is_none() && departure.is_none() && case_event.is_none() {
+            let appointment = self.appointment_at_phase(phase);
+            let deposition = self.deposition_at_phase(phase);
+            if status.is_none()
+                && departure.is_none()
+                && case_event.is_none()
+                && appointment.is_none()
+                && deposition.is_none()
+            {
                 continue;
             }
             let coordinates = self.office_coordinates(phase)?;
@@ -1989,6 +2052,8 @@ impl World {
                 .map(|r| r.input.observed_at)
                 .or_else(|| status.map(|s| s.at))
                 .or_else(|| case_event.map(|e| e.at))
+                .or_else(|| appointment.map(|r| r.input.observed_at))
+                .or_else(|| deposition.map(|r| r.input.observed_at))
                 .expect("office event");
             let revision = departure
                 .map(|r| r.rules_revision)
@@ -2014,6 +2079,35 @@ impl World {
                     .map_err(WorldError::Institution)?;
             }
             organization.offices.push(office);
+            if let Some(receipt) = appointment
+                && receipt.input.organization == owner
+                && receipt.input.office == id
+            {
+                let chosen = eligibility
+                    .iter()
+                    .find(|row| row.person == receipt.input.subject)
+                    .ok_or(WorldError::InvalidReceipt)?;
+                organization
+                    .assign(id, chosen, at, false)
+                    .map_err(|_| WorldError::InvalidReceipt)?;
+            }
+            if let Some(receipt) = deposition
+                && receipt.input.organization == owner
+                && receipt.input.office == id
+            {
+                let successor = match receipt.input.successor {
+                    Some(person) => Some(
+                        eligibility
+                            .iter()
+                            .find(|row| row.person == person)
+                            .ok_or(WorldError::InvalidReceipt)?,
+                    ),
+                    None => None,
+                };
+                organization
+                    .depose(id, receipt.input.subject, at, successor)
+                    .map_err(|_| WorldError::InvalidReceipt)?;
+            }
             if let Some(status) = status {
                 apply_projected_status(&mut organization, status, &eligibility)?;
             }

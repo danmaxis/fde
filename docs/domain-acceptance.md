@@ -3,6 +3,12 @@
 Source: FDE-03 through FDE-06, FDE-07/11/12/14/17, and current user overrides.
 This is a requirements checklist, not a claim that listed behavior is implemented.
 
+> Note (2026-12-17): later work went beyond some limits written here. Loans and
+> lenders (E06) and a browser viewer (`lab/replay`, under "Explicit nonclaims")
+> now exist. The gate 08 acceptance is recorded at the end of
+> [the G08 ledger](progress/g08-ledger.md); later work is recorded in
+> [the Stage 2 ledger](progress/stage2-ledger.md). The list itself is unchanged.
+
 ## People (P)
 
 - P01: optional membership is independent from employment, residence, supplies, protection and jurisdiction; preserve identity/history after death.

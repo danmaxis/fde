@@ -34,7 +34,14 @@ fn last_receipt_outcome(runtime: &Runtime) -> ProductionOutcome {
 #[test]
 fn fuel_shortage_laboratory_shows_the_whole_chain_and_recovers() {
     let mut runtime = Runtime::new(
-        Scenario::fuel_shortage_laboratory(19, LaboratoryOptions { population: 3 }).unwrap(),
+        Scenario::fuel_shortage_laboratory(
+            19,
+            LaboratoryOptions {
+                population: 3,
+                household_size: 0,
+            },
+        )
+        .unwrap(),
     )
     .unwrap();
     let shop = runtime.scenario().accounts[0];
@@ -168,7 +175,14 @@ fn fuel_shortage_laboratory_shows_the_whole_chain_and_recovers() {
 #[test]
 fn a_fuel_shortage_reset_rebuilds_the_same_kind_and_continues_equally() {
     let mut runtime = Runtime::new(
-        Scenario::fuel_shortage_laboratory(19, LaboratoryOptions { population: 3 }).unwrap(),
+        Scenario::fuel_shortage_laboratory(
+            19,
+            LaboratoryOptions {
+                population: 3,
+                household_size: 0,
+            },
+        )
+        .unwrap(),
     )
     .unwrap();
     let shop = runtime.scenario().accounts[0];
@@ -203,7 +217,14 @@ fn a_fuel_shortage_reset_rebuilds_the_same_kind_and_continues_equally() {
 #[test]
 fn the_default_laboratory_is_unchanged_and_has_no_fuel_shortage_domain() {
     let mut default = Runtime::new(
-        Scenario::laboratory_with_options(19, LaboratoryOptions { population: 3 }).unwrap(),
+        Scenario::laboratory_with_options(
+            19,
+            LaboratoryOptions {
+                population: 3,
+                household_size: 0,
+            },
+        )
+        .unwrap(),
     )
     .unwrap();
     let step = default.step().unwrap();

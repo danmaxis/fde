@@ -107,13 +107,7 @@ impl World {
             .ok()
             .and_then(|len| len.checked_add(1))
             .ok_or(WorldError::Overflow)?;
-        let ledger_before = self
-            .economy
-            .ledger
-            .iter()
-            .map(|e| e.id.0)
-            .max()
-            .unwrap_or(0);
+        let ledger_before = self.economy.max_ledger_id().0;
         self.economy
             .register_capacity_pool(input.pool, input.capacity, &input.unit_profile)
             .map_err(WorldError::Economy)?;

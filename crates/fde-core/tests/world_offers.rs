@@ -1551,6 +1551,7 @@ fn jumped_allocators_interleave_with_actions_contracts_and_budgets() {
                 quantity_per_period: q(1),
                 wage_per_period: q(1),
                 period_ticks: 10,
+                late: None,
             },
         })
         .unwrap();
@@ -2769,6 +2770,7 @@ fn imported_non_trade_purpose_hold_does_not_widen_the_offer_ledger_closure() {
                 quantity_per_period: q(1),
                 wage_per_period: q(1),
                 period_ticks: 10,
+                late: None,
             },
         })
         .expect("a real local contract inside the same World");
@@ -2841,6 +2843,7 @@ fn imported_contract_purpose_hold_does_not_get_claimed_by_the_offer_closure() {
                 quantity_per_period: q(1),
                 wage_per_period: q(1),
                 period_ticks: 10,
+                late: None,
             },
         })
         .expect("a real local contract");
@@ -3016,6 +3019,7 @@ fn local_contract(w: &mut World, quantity: i64, wage: i64) -> fde_core::world::C
             quantity_per_period: q(quantity),
             wage_per_period: q(wage),
             period_ticks: 10,
+            late: None,
         },
     })
     .expect("real local contract")

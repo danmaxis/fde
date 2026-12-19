@@ -624,3 +624,689 @@ fn existing_output_is_preserved_and_failed_batch_writes_nothing() {
     );
     assert!(!save.exists());
 }
+
+#[test]
+fn daily_life_planner_kind_runs_pipeline_v2_and_replays() {
+    let help = String::from_utf8(cli(&["--help"]).stdout).unwrap();
+    assert!(help.contains("daily_life_planner"), "{help}");
+    let snapshot = path("daily-planner-snapshot");
+    let log = path("daily-planner-log");
+    // The connected space is implied, as for daily_life.
+    let run = success(&[
+        "run",
+        "--laboratory-kind",
+        "daily_life_planner",
+        "--population",
+        "8",
+        "--ticks",
+        "4",
+        "--save",
+        snapshot.to_str().unwrap(),
+        "--export-input-log",
+        log.to_str().unwrap(),
+    ]);
+    let save: Value = serde_json::from_slice(&fs::read(&snapshot).unwrap()).unwrap();
+    assert_eq!(save["scenario"]["laboratory_kind"], "daily_life_planner");
+    assert_eq!(save["canonical"]["pipeline_version"], 2);
+    assert_eq!(
+        save["scenario"]["config"]["planner"]["lanes"][0]["id"],
+        "food-generator-market"
+    );
+    same(
+        &run,
+        &success(&["replay", "--input-log", log.to_str().unwrap()]),
+    );
+}
+
+#[test]
+fn the_regime_kinds_declare_their_table_and_replay() {
+    let help = String::from_utf8(cli(&["--help"]).stdout).unwrap();
+    for (kind, measures, issuer) in [
+        ("daily_life_regional_flexible", vec!["defer_wages"], false),
+        (
+            "daily_life_regional_resolute",
+            vec!["rescue", "defer_wages"],
+            true,
+        ),
+        (
+            "daily_life_circulation_flexible",
+            vec!["defer_wages"],
+            false,
+        ),
+        (
+            "daily_life_circulation_resolute",
+            vec!["rescue", "defer_wages"],
+            true,
+        ),
+    ] {
+        assert!(help.contains(kind), "{help}");
+        let snapshot = path(&format!("{kind}-snapshot"));
+        let log = path(&format!("{kind}-log"));
+        let run = success(&[
+            "run",
+            "--laboratory-kind",
+            kind,
+            "--population",
+            "8",
+            "--ticks",
+            "4",
+            "--save",
+            snapshot.to_str().unwrap(),
+            "--export-input-log",
+            log.to_str().unwrap(),
+        ]);
+        let save: Value = serde_json::from_slice(&fs::read(&snapshot).unwrap()).unwrap();
+        assert_eq!(save["scenario"]["laboratory_kind"], kind);
+        let employers = save["scenario"]["config"]["regime"]["employers"]
+            .as_array()
+            .unwrap();
+        let market = employers.iter().find(|e| e["id"] == "market").unwrap();
+        let kinds: Vec<_> = market["measures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["kind"].as_str().unwrap())
+            .collect();
+        // Slice 20: the circulation kinds bound the work an employer buys,
+        // and the flexible one defers through that bound, not a measure.
+        let over_limit = &market["work_bound"]["over_limit"]["kind"];
+        match kind {
+            "daily_life_circulation_flexible" => {
+                assert!(kinds.is_empty(), "{kinds:?}");
+                assert_eq!(over_limit, "defer");
+            }
+            "daily_life_circulation_resolute" => {
+                assert_eq!(kinds, measures);
+                assert_eq!(over_limit, "refuse");
+            }
+            _ => {
+                assert_eq!(kinds, measures);
+                assert!(market.get("work_bound").is_none());
+            }
+        }
+        assert_eq!(
+            save["scenario"]["world"].get("issuer_journal").is_some(),
+            issuer
+        );
+        same(
+            &run,
+            &success(&["replay", "--input-log", log.to_str().unwrap()]),
+        );
+    }
+}
+
+#[test]
+fn daily_life_regional_kind_declares_prices_and_replays() {
+    let help = String::from_utf8(cli(&["--help"]).stdout).unwrap();
+    assert!(help.contains("daily_life_regional"), "{help}");
+    let snapshot = path("daily-regional-snapshot");
+    let log = path("daily-regional-log");
+    // The connected space is implied, as for daily_life.
+    let run = success(&[
+        "run",
+        "--laboratory-kind",
+        "daily_life_regional",
+        "--population",
+        "8",
+        "--ticks",
+        "4",
+        "--save",
+        snapshot.to_str().unwrap(),
+        "--export-input-log",
+        log.to_str().unwrap(),
+    ]);
+    let save: Value = serde_json::from_slice(&fs::read(&snapshot).unwrap()).unwrap();
+    assert_eq!(save["scenario"]["laboratory_kind"], "daily_life_regional");
+    assert_eq!(save["canonical"]["pipeline_version"], 2);
+    let markets = save["scenario"]["config"]["prices"]["markets"]
+        .as_array()
+        .unwrap();
+    let ids: Vec<_> = markets.iter().map(|m| m["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["court", "generator", "market"]);
+    same(
+        &run,
+        &success(&["replay", "--input-log", log.to_str().unwrap()]),
+    );
+}
+
+#[test]
+fn retention_flags_validation_and_archive_requirements() {
+    let help = String::from_utf8(cli(&["--help"]).stdout).unwrap();
+    assert!(help.contains("--seal-every"), "{help}");
+    assert!(help.contains("--keep-ticks"), "{help}");
+    assert!(help.contains("--archive"), "{help}");
+    assert!(help.contains("verify-archive"), "{help}");
+
+    // Both or neither
+    failure(&["run", "--seal-every", "8"], "keep-ticks");
+    failure(&["run", "--keep-ticks", "4"], "seal-every");
+
+    // Range 1..=10000
+    failure(
+        &["run", "--seal-every", "0", "--keep-ticks", "4"],
+        "seal-every",
+    );
+    failure(
+        &["run", "--seal-every", "10001", "--keep-ticks", "4"],
+        "seal-every",
+    );
+    failure(
+        &["run", "--seal-every", "8", "--keep-ticks", "0"],
+        "keep-ticks",
+    );
+    failure(
+        &["run", "--seal-every", "8", "--keep-ticks", "10001"],
+        "keep-ticks",
+    );
+    failure(
+        &["run", "--seal-every", "abc", "--keep-ticks", "4"],
+        "seal-every",
+    );
+
+    // --archive without retention is a usage error
+    let archive = path("archive-usage-test");
+    failure(
+        &["run", "--archive", archive.to_str().unwrap()],
+        "--archive",
+    );
+
+    // Inapplicable commands
+    let snapshot = path("retention-inapplicable-snap");
+    let log = path("retention-inapplicable-log");
+    failure(
+        &[
+            "resume",
+            "--snapshot",
+            snapshot.to_str().unwrap(),
+            "--seal-every",
+            "8",
+        ],
+        "inapplicable",
+    );
+    failure(
+        &[
+            "replay",
+            "--input-log",
+            log.to_str().unwrap(),
+            "--archive",
+            archive.to_str().unwrap(),
+        ],
+        "inapplicable",
+    );
+}
+
+#[test]
+fn sealed_run_archives_segments_and_replays_identically() {
+    let snapshot = path("sealed-run-snapshot");
+    let log = path("sealed-run-log");
+    let archive = path("sealed-run-archive");
+
+    let run = success(&[
+        "run",
+        "--laboratory-kind",
+        "daily_life_regional",
+        "--population",
+        "8",
+        "--seal-every",
+        "8",
+        "--keep-ticks",
+        "4",
+        "--ticks",
+        "40",
+        "--save",
+        snapshot.to_str().unwrap(),
+        "--export-input-log",
+        log.to_str().unwrap(),
+        "--archive",
+        archive.to_str().unwrap(),
+    ]);
+
+    // Snapshot has canonical.sealed
+    let save: Value = serde_json::from_slice(&fs::read(&snapshot).unwrap()).unwrap();
+    let sealed = &save["canonical"]["sealed"];
+    assert!(
+        sealed.is_object(),
+        "canonical.sealed must be present: {save:?}"
+    );
+    let sealed_events = sealed["events"].as_u64().unwrap();
+    let sealed_digest = sealed["digest"].as_str().unwrap();
+    assert_eq!(sealed["through_tick"], 36);
+
+    // Archive has lines of JSON
+    let archive_content = fs::read_to_string(&archive).unwrap();
+    let lines: Vec<&str> = archive_content
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    assert_eq!(lines.len(), 5); // 8, 16, 24, 32, 40
+    let mut total_events = 0u64;
+    for line in &lines {
+        let seg: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(seg["first_event"], total_events);
+        let count = seg["events"].as_array().unwrap().len() as u64;
+        total_events += count;
+    }
+    assert_eq!(total_events, sealed_events);
+
+    // Replay produces the identical output
+    let replayed = success(&["replay", "--input-log", log.to_str().unwrap()]);
+    same(&run, &replayed);
+
+    // verify-archive succeeds alone
+    let verified_archive = success(&["verify-archive", "--archive", archive.to_str().unwrap()]);
+    assert_eq!(verified_archive["verified"], true);
+    assert_eq!(verified_archive["events"], total_events);
+    assert_eq!(verified_archive["digest"], sealed_digest);
+
+    // verify-archive succeeds with matching snapshot
+    let verified_snap = success(&[
+        "verify-archive",
+        "--archive",
+        archive.to_str().unwrap(),
+        "--snapshot",
+        snapshot.to_str().unwrap(),
+    ]);
+    assert_eq!(verified_snap["verified"], true);
+    assert_eq!(verified_snap["events"], total_events);
+    assert_eq!(verified_snap["digest"], sealed_digest);
+}
+
+#[test]
+fn verify_archive_detects_corrupted_digest_and_tampered_snapshots() {
+    let snapshot = path("verify-err-snapshot");
+    let log = path("verify-err-log");
+    let archive = path("verify-err-archive");
+
+    success(&[
+        "run",
+        "--seal-every",
+        "8",
+        "--keep-ticks",
+        "4",
+        "--ticks",
+        "16",
+        "--save",
+        snapshot.to_str().unwrap(),
+        "--export-input-log",
+        log.to_str().unwrap(),
+        "--archive",
+        archive.to_str().unwrap(),
+    ]);
+
+    // Corrupted archive line (altered digest)
+    let archive_content = fs::read_to_string(&archive).unwrap();
+    let mut lines: Vec<String> = archive_content.lines().map(String::from).collect();
+    let mut seg: Value = serde_json::from_str(&lines[0]).unwrap();
+    seg["digest"] = json!("0000000000000000000000000000000000000000000000000000000000000000");
+    lines[0] = serde_json::to_string(&seg).unwrap();
+    let bad_archive = path("bad-archive");
+    fs::write(&bad_archive, lines.join("\n") + "\n").unwrap();
+
+    failure(
+        &["verify-archive", "--archive", bad_archive.to_str().unwrap()],
+        "validation",
+    );
+
+    // Snapshot mismatch (tampered canonical.sealed in snapshot)
+    let save_content = fs::read_to_string(&snapshot).unwrap();
+    let mut save: Value = serde_json::from_str(&save_content).unwrap();
+    save["canonical"]["sealed"]["events"] = json!(99999);
+    let bad_snapshot = path("bad-snapshot");
+    fs::write(&bad_snapshot, serde_json::to_string(&save).unwrap()).unwrap();
+
+    failure(
+        &[
+            "verify-archive",
+            "--archive",
+            archive.to_str().unwrap(),
+            "--snapshot",
+            bad_snapshot.to_str().unwrap(),
+        ],
+        "validation",
+    );
+
+    // Missing --archive flag
+    failure(&["verify-archive"], "archive");
+}
+
+/// Coordinator review: an archive is a fresh chain from event 0, so an
+/// existing file is preserved like every other output, never appended to.
+#[test]
+fn an_existing_archive_is_never_appended_to() {
+    let archive = path("existing-archive");
+    fs::write(&archive, b"user data").unwrap();
+    failure(
+        &[
+            "run",
+            "--seal-every",
+            "2",
+            "--keep-ticks",
+            "1",
+            "--ticks",
+            "4",
+            "--archive",
+            archive.to_str().unwrap(),
+        ],
+        "output",
+    );
+    assert_eq!(fs::read(&archive).unwrap(), b"user data");
+}
+
+/// The server writes its archive as part files: the CLI's segment lines behind
+/// one header line that states the first event and the digest the part chains
+/// from. A first part verifies from event 0; a later part verifies from its
+/// stated anchor, and the answer says so.
+#[test]
+fn verify_archive_reads_server_part_files() {
+    let snapshot = path("parts-snapshot");
+    let archive = path("parts-archive");
+    success(&[
+        "run",
+        "--seal-every",
+        "8",
+        "--keep-ticks",
+        "4",
+        "--ticks",
+        "40",
+        "--save",
+        snapshot.to_str().unwrap(),
+        "--archive",
+        archive.to_str().unwrap(),
+    ]);
+    let content = fs::read_to_string(&archive).unwrap();
+    let lines: Vec<&str> = content.lines().collect();
+    assert_eq!(lines.len(), 5);
+    let segments: Vec<Value> = lines
+        .iter()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let header = |part: u64, first_event: &Value, previous: &Value| {
+        json!({"archive_part": {
+            "schema_version": 1, "epoch": 1, "part": part,
+            "first_event": first_event, "previous_digest": previous,
+        }})
+        .to_string()
+    };
+    let total: u64 = segments
+        .iter()
+        .map(|segment| segment["events"].as_array().unwrap().len() as u64)
+        .sum();
+    let last_digest = segments[4]["digest"].clone();
+
+    // First part: a header at event 0 with no previous digest.
+    let first = path("parts-first");
+    fs::write(
+        &first,
+        format!(
+            "{}\n{}\n{}\n",
+            header(1, &json!(0), &Value::Null),
+            lines[0],
+            lines[1]
+        ),
+    )
+    .unwrap();
+    let verified = success(&["verify-archive", "--archive", first.to_str().unwrap()]);
+    assert_eq!(verified["verified"], true);
+    assert_eq!(verified["segments"], 2);
+    assert_eq!(verified["first_event"], 0);
+    assert_eq!(verified["anchor"], Value::Null);
+    assert_eq!(verified["events"], segments[2]["first_event"]);
+
+    // A later part: verified from its stated anchor, up to the snapshot.
+    let second = path("parts-second");
+    let second_header = header(2, &segments[2]["first_event"], &segments[1]["digest"]);
+    fs::write(
+        &second,
+        format!(
+            "{second_header}\n{}\n{}\n{}\n",
+            lines[2], lines[3], lines[4]
+        ),
+    )
+    .unwrap();
+    let verified = success(&[
+        "verify-archive",
+        "--archive",
+        second.to_str().unwrap(),
+        "--snapshot",
+        snapshot.to_str().unwrap(),
+    ]);
+    assert_eq!(verified["segments"], 3);
+    assert_eq!(verified["first_event"], segments[2]["first_event"]);
+    assert_eq!(verified["anchor"], segments[1]["digest"]);
+    assert_eq!(verified["events"], total);
+    assert_eq!(verified["digest"], last_digest);
+
+    // Parts joined in order are the whole chain; inner headers must agree.
+    let joined = path("parts-joined");
+    fs::write(
+        &joined,
+        fs::read_to_string(&first).unwrap() + &fs::read_to_string(&second).unwrap(),
+    )
+    .unwrap();
+    let verified = success(&["verify-archive", "--archive", joined.to_str().unwrap()]);
+    assert_eq!(verified["segments"], 5);
+    assert_eq!(verified["first_event"], 0);
+    assert_eq!(verified["anchor"], Value::Null);
+    assert_eq!(verified["digest"], last_digest);
+
+    // The plain CLI archive still answers the same, now with its start stated.
+    let verified = success(&["verify-archive", "--archive", archive.to_str().unwrap()]);
+    assert_eq!(verified["first_event"], 0);
+    assert_eq!(verified["anchor"], Value::Null);
+
+    let refused = |name: &str, text: String| {
+        let file = path(name);
+        fs::write(&file, text).unwrap();
+        failure(
+            &["verify-archive", "--archive", file.to_str().unwrap()],
+            "validation",
+        );
+    };
+    // A wrong anchor does not reproduce the recorded digests.
+    refused(
+        "parts-wrong-anchor",
+        format!(
+            "{}\n{}\n",
+            header(2, &segments[2]["first_event"], &segments[0]["digest"]),
+            lines[2]
+        ),
+    );
+    // A header that disagrees with the segment after it.
+    refused(
+        "parts-wrong-start",
+        format!(
+            "{}\n{}\n",
+            header(2, &segments[3]["first_event"], &segments[1]["digest"]),
+            lines[2]
+        ),
+    );
+    // A later part without its header has no anchor to verify from.
+    refused("parts-no-header", format!("{}\n", lines[2]));
+    // An inner header that disagrees with the chain so far (a part skipped).
+    refused(
+        "parts-gap",
+        format!(
+            "{}\n{}\n{}\n{}\n",
+            header(1, &json!(0), &Value::Null),
+            lines[0],
+            header(3, &segments[3]["first_event"], &segments[2]["digest"]),
+            lines[3]
+        ),
+    );
+    // An inner header that states the right event but the wrong digest.
+    refused(
+        "parts-inner-digest",
+        format!(
+            "{}\n{}\n{}\n{}\n",
+            header(1, &json!(0), &Value::Null),
+            lines[0],
+            header(2, &segments[1]["first_event"], &segments[1]["digest"]),
+            lines[1]
+        ),
+    );
+    // A start past event 0 with no digest to chain from.
+    refused(
+        "parts-no-anchor",
+        format!(
+            "{}\n{}\n",
+            header(2, &segments[2]["first_event"], &Value::Null),
+            lines[2]
+        ),
+    );
+    // An unsupported header version.
+    refused(
+        "parts-version",
+        format!(
+            "{}\n{}\n",
+            json!({"archive_part": {
+                "schema_version": 2, "epoch": 1, "part": 1,
+                "first_event": 0, "previous_digest": null,
+            }}),
+            lines[0]
+        ),
+    );
+}
+
+/// Slice 17c: `--world-archive` declares World folding and exports the folded
+/// rows; the run's outcome is the one of a run that keeps every row.
+#[test]
+fn a_folding_run_archives_the_folded_rows_and_changes_no_outcome() {
+    let help = String::from_utf8(cli(&["--help"]).stdout).unwrap();
+    assert!(help.contains("--world-archive"), "{help}");
+    let world_archive = path("fold-world-archive");
+    // Folding needs the retention window it folds behind.
+    failure(
+        &["run", "--world-archive", world_archive.to_str().unwrap()],
+        "--world-archive",
+    );
+    assert!(!world_archive.exists());
+
+    let base = [
+        "run",
+        "--laboratory-kind",
+        "daily_life_regional",
+        "--population",
+        "8",
+        "--seal-every",
+        "8",
+        "--keep-ticks",
+        "4",
+        "--ticks",
+        "40",
+    ];
+    let plain = success(&base);
+    let (snapshot, log) = (path("fold-snapshot"), path("fold-log"));
+    let mut args = base.to_vec();
+    args.extend([
+        "--world-archive",
+        world_archive.to_str().unwrap(),
+        "--save",
+        snapshot.to_str().unwrap(),
+        "--export-input-log",
+        log.to_str().unwrap(),
+    ]);
+    let folding = success(&args);
+    for key in ["tick", "state_version", "events", "input_log"] {
+        assert_eq!(folding[key], plain[key], "{key}");
+    }
+    assert_ne!(folding["state_hash"], plain["state_hash"]);
+
+    let save: Value = serde_json::from_slice(&fs::read(&snapshot).unwrap()).unwrap();
+    let folded = &save["canonical"]["folded"];
+    assert_eq!(folded["segments"], 5);
+    assert_eq!(folded["through_tick"], 36);
+    assert_eq!(save["canonical"]["world"]["schema_version"], 13);
+    let text = fs::read_to_string(&world_archive).unwrap();
+    let lines: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 5);
+    for (index, line) in lines.iter().enumerate() {
+        assert_eq!(line["segment"]["sequence"], index as u64 + 1);
+        assert!(!line["segment"]["ledger"].as_array().unwrap().is_empty());
+    }
+    assert_eq!(lines[4]["digest"], folded["digest"]);
+
+    // The input log replays to the same folded state.
+    same(
+        &folding,
+        &success(&["replay", "--input-log", log.to_str().unwrap()]),
+    );
+
+    // The archive verifies alone and against the snapshot.
+    for with_snapshot in [false, true] {
+        let mut args = vec![
+            "verify-archive",
+            "--world-archive",
+            world_archive.to_str().unwrap(),
+        ];
+        if with_snapshot {
+            args.extend(["--snapshot", snapshot.to_str().unwrap()]);
+        }
+        let verified = success(&args);
+        assert_eq!(verified["verified"], true);
+        assert_eq!(verified["world"]["segments"], 5);
+        assert_eq!(verified["world"]["through_tick"], 36);
+        assert_eq!(verified["world"]["digest"], folded["digest"]);
+    }
+
+    // A changed row, a missing segment or another run's snapshot is refused.
+    let write = |label: &str, lines: &[Value]| {
+        let file = path(label);
+        let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        fs::write(&file, text).unwrap();
+        file
+    };
+    let mut changed = lines.clone();
+    changed[1]["segment"]["ledger"][0]["quantity"] = json!(1);
+    let changed = write("fold-changed", &changed);
+    failure(
+        &[
+            "verify-archive",
+            "--world-archive",
+            changed.to_str().unwrap(),
+        ],
+        "validation",
+    );
+    let gap = write("fold-gap", &[lines[0].clone(), lines[2].clone()]);
+    failure(
+        &["verify-archive", "--world-archive", gap.to_str().unwrap()],
+        "validation",
+    );
+    let short = write("fold-short", &lines[..4]);
+    success(&["verify-archive", "--world-archive", short.to_str().unwrap()]);
+    failure(
+        &[
+            "verify-archive",
+            "--world-archive",
+            short.to_str().unwrap(),
+            "--snapshot",
+            snapshot.to_str().unwrap(),
+        ],
+        "validation",
+    );
+    failure(&["verify-archive"], "archive");
+
+    // A resume has nowhere to put the rows it would fold.
+    failure(
+        &[
+            "resume",
+            "--snapshot",
+            snapshot.to_str().unwrap(),
+            "--ticks",
+            "8",
+        ],
+        "validation",
+    );
+    assert_eq!(
+        success(&[
+            "resume",
+            "--snapshot",
+            snapshot.to_str().unwrap(),
+            "--ticks",
+            "0"
+        ])["tick"],
+        40
+    );
+}

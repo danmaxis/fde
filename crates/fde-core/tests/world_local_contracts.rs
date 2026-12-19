@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 
 use fde_core::{
     economy::{
-        AccountId, AccountOwner, ContractEventKind, ContractId, Economy, LedgerEntry,
-        ReservationId, RouteSummary, StockLocation,
+        AccountId, AccountOwner, ContractEventKind, ContractId, Economy, LateTerms, LedgerEntry,
+        ReservationId, RouteSummary, ShortCause, ShortSide, Shortfall, StockLocation,
     },
     institutions::{GovernancePolicy, Institutions, Organization},
     justice::{Justice, LegalProfile},
@@ -156,6 +156,7 @@ fn local_by(
             quantity_per_period: q(qty),
             wage_per_period: q(wage),
             period_ticks,
+            late: None,
         },
     )
 }
@@ -579,6 +580,7 @@ fn remote_controls_still_reject_local_and_local_commands_reject_remote() {
         wage_per_period: q(1),
         period_ticks: 10,
         evidence: evidence(),
+        late: None,
     };
     let (far_id, _) = create(&mut w, input("remote", 0, remote));
     let (id, _) = create(&mut w, local("local", CUSTOMER, PROVIDER, 1, 1));
@@ -1873,5 +1875,642 @@ fn rephase(world: &mut serde_json::Value, index: usize, ids: serde_json::Value) 
     );
     if let Some(slot) = world.pointer_mut(&format!("/institutions/history/{index}")) {
         *slot = json!(format!("world_contract_phase:{body}"));
+    }
+}
+
+/// What `w` records as owed, as (debtor, creditor, resource, principal, due).
+fn debts(w: &World) -> Vec<(AccountId, AccountId, ResourceId, i64, u64)> {
+    w.obligations()
+        .iter()
+        .map(|debt| {
+            assert_eq!(debt.terms.kind, fde_core::world::ObligationKind::Supply);
+            assert_eq!(debt.terms.cause, "contract_arrears");
+            (
+                debt.terms.debtor,
+                debt.terms.creditor,
+                debt.terms.resource,
+                debt.terms.principal.scaled(),
+                debt.terms.due_at.get(),
+            )
+        })
+        .collect()
+}
+
+fn short(periods: u64, side: ShortSide) -> Shortfall {
+    Shortfall {
+        periods,
+        side,
+        cause: ShortCause::Shortage,
+    }
+}
+
+/// Missed periods name the side that lacked what they needed, and at the
+/// end of the contract that side owes them: goods by the provider, pay by
+/// the customer. Periods both sides missed, and the periods a cancellation
+/// sweeps up, are nobody's debt.
+#[test]
+fn a_cancelled_contract_turns_the_periods_a_side_missed_into_that_side_s_debt() {
+    type Funds = &'static [(AccountId, ResourceId, i64)];
+    let cases: [(Funds, ShortSide, Vec<_>); 3] = [
+        (
+            &[(PROVIDER, FOOD, 1), (CUSTOMER, MONEY, 10)],
+            ShortSide::Provider,
+            vec![(PROVIDER, CUSTOMER, FOOD, 2, 25)],
+        ),
+        (
+            &[(PROVIDER, FOOD, 10), (CUSTOMER, MONEY, 1)],
+            ShortSide::Customer,
+            vec![(CUSTOMER, PROVIDER, MONEY, 2, 25)],
+        ),
+        (
+            &[(PROVIDER, FOOD, 1), (CUSTOMER, MONEY, 1)],
+            ShortSide::Both,
+            vec![],
+        ),
+    ];
+    for (funds, side, owed) in cases {
+        let mut w = world(|economy| fund(economy, funds));
+        let (id, _) = create(&mut w, local("c", CUSTOMER, PROVIDER, 1, 1));
+        at(&mut w, 20);
+        w.apply_contract(settle("s1", 20, id)).unwrap();
+        assert_eq!(w.economy().contracts[&id].shortfalls, [short(2, side)]);
+        assert!(w.obligations().is_empty());
+        let (food, money) = (total(&w, FOOD), total(&w, MONEY));
+        at(&mut w, 25);
+        w.apply_contract(cancel("end", 25, ORG1, id)).unwrap();
+        assert_eq!(debts(&w), owed, "{side:?}");
+        // The count stays as history; nothing moved.
+        let c = &w.economy().contracts[&id];
+        assert_eq!((c.arrears, c.active), (2, false));
+        assert_eq!((total(&w, FOOD), total(&w, MONEY)), (food, money));
+        w.validate().unwrap();
+        assert_eq!(rt(&w), w);
+        // The same cancellation again is the same receipt, not a second debt.
+        w.apply_contract(cancel("end", 25, ORG1, id)).unwrap();
+        assert_eq!(debts(&w), owed);
+    }
+}
+
+/// The period a cancellation sweeps up is nobody's shortfall, and catching
+/// up clears what was recorded.
+#[test]
+fn swept_up_periods_make_no_debt_and_catching_up_clears_the_record() {
+    let mut w = world(lean);
+    let (id, _) = create(&mut w, local("c", CUSTOMER, PROVIDER, 1, 1));
+    at(&mut w, 20);
+    w.apply_contract(settle("s1", 20, id)).unwrap();
+    let mut late = w.clone();
+    at(&mut late, 35);
+    late.apply_contract(cancel("end", 35, ORG2, id)).unwrap();
+    let c = &late.economy().contracts[&id];
+    assert_eq!(c.arrears, 3);
+    assert_eq!(c.shortfalls, [short(2, ShortSide::Provider)]);
+    assert_eq!(debts(&late), [(PROVIDER, CUSTOMER, FOOD, 2, 35)]);
+    late.validate().unwrap();
+    // A forged debt for the contract is not accepted on load.
+    let mut forged = serde_json::to_value(&late).unwrap();
+    let principal = forged
+        .pointer_mut("/obligation_journal/receipts/0/input/command/terms/principal")
+        .unwrap();
+    *principal = json!(3);
+    assert!(serde_json::from_value::<World>(forged).is_err());
+    // Caught up, nothing is on record and a later end owes nothing.
+    let mut economy = w.economy().clone();
+    fund(&mut economy, &[(PROVIDER, FOOD, 5)]);
+    assert!(economy.settle_contract_period(id, Tick::new(30)).unwrap());
+    assert!(economy.contracts[&id].shortfalls.is_empty());
+    assert_eq!(economy.contracts[&id].arrears, 0);
+}
+
+/// Making good what was missed, after the end, revives the exchange: the
+/// provider who hands over the missed goods is owed their price, and the
+/// customer who pays the missed pay is owed the goods. The half that comes
+/// back is an ordinary debt and revives nothing further.
+#[test]
+fn making_good_a_missed_period_after_the_end_revives_the_exchange() {
+    use fde_core::world::{ObligationCommand, ObligationInput, ObligationKind, ObligationStatus};
+    type Funds = &'static [(AccountId, ResourceId, i64)];
+    // (funds, who fell short, what they owe, the other side, what comes back)
+    type Case = (
+        Funds,
+        AccountId,
+        (ResourceId, i64),
+        AccountId,
+        (ResourceId, i64),
+    );
+    let cases: [Case; 2] = [
+        (
+            &[(PROVIDER, FOOD, 1), (CUSTOMER, MONEY, 10)],
+            PROVIDER,
+            (FOOD, 2),
+            CUSTOMER,
+            (MONEY, 2),
+        ),
+        (
+            &[(PROVIDER, FOOD, 10), (CUSTOMER, MONEY, 1)],
+            CUSTOMER,
+            (MONEY, 2),
+            PROVIDER,
+            (FOOD, 2),
+        ),
+    ];
+    let pay = |w: &mut World, id: &str, by: AccountId, debt: usize, amount: i64| {
+        let input = ObligationInput {
+            input_id: id.into(),
+            observed_at: w.tick(),
+            source: "host".into(),
+            proof: format!("proof-{id}"),
+            command: ObligationCommand::Pay {
+                by: owner(by),
+                obligation: w.obligations()[debt].id,
+                amount: q(amount),
+            },
+        };
+        w.apply_obligation(input).unwrap()
+    };
+    for (funds, short_side, (owed, amount), other, (back, price)) in cases {
+        let mut w = world(|economy| fund(economy, funds));
+        // One unit of food for one of money, each period.
+        let (id, _) = create(&mut w, local("c", CUSTOMER, PROVIDER, 1, 1));
+        at(&mut w, 20);
+        w.apply_contract(settle("s1", 20, id)).unwrap();
+        at(&mut w, 25);
+        w.apply_contract(cancel("end", 25, ORG1, id)).unwrap();
+        assert_eq!(w.obligations().len(), 1);
+        at(&mut w, 30);
+        w.inject_resource(short_side, owed, q(amount), "windfall")
+            .unwrap();
+        // Part of it revives nothing yet.
+        pay(&mut w, "part", short_side, 0, 1);
+        assert_eq!(w.obligations().len(), 1);
+        at(&mut w, 32);
+        pay(&mut w, "rest", short_side, 0, amount - 1);
+        let debts = w.obligations();
+        assert_eq!(debts.len(), 2, "{short_side:?}");
+        assert_eq!(debts[0].status, ObligationStatus::Settled);
+        let terms = &debts[1].terms;
+        assert_eq!(
+            (terms.kind, terms.cause.as_str()),
+            (ObligationKind::Supply, "contract_catch_up")
+        );
+        assert_eq!(
+            (terms.debtor, terms.creditor, terms.resource),
+            (other, short_side, back)
+        );
+        assert_eq!((terms.principal, terms.due_at), (q(price), Tick::new(32)));
+        assert_eq!(debts[1].status, ObligationStatus::Open);
+        w.validate().unwrap();
+        assert_eq!(rt(&w), w);
+        // A changed amount for what comes back is not accepted on load.
+        let mut forged = serde_json::to_value(&w).unwrap();
+        let last = forged["obligation_journal"]["receipts"]
+            .as_array()
+            .unwrap()
+            .len()
+            - 1;
+        let principal = forged
+            .pointer_mut(&format!(
+                "/obligation_journal/receipts/{last}/input/command/terms/principal"
+            ))
+            .unwrap();
+        *principal = json!(1);
+        assert!(serde_json::from_value::<World>(forged).is_err());
+        // The other half is paid like any debt and brings nothing back.
+        w.inject_resource(other, back, q(price), "windfall")
+            .unwrap();
+        pay(&mut w, "back", other, 1, price);
+        assert_eq!(w.obligations().len(), 2);
+        assert_eq!(w.obligations()[1].status, ObligationStatus::Settled);
+        w.validate().unwrap();
+        assert_eq!(rt(&w), w);
+    }
+}
+
+fn local_late(id: &str, late: LateTerms) -> ContractInput {
+    let mut input = local(id, CUSTOMER, PROVIDER, 1, 1);
+    let ContractCommand::CreateLocal { late: declared, .. } = &mut input.command else {
+        unreachable!()
+    };
+    *declared = Some(late);
+    input
+}
+
+/// A contract that declares how many periods in a row it may miss does not
+/// fail on a shortage. Each missed period is recorded against the side that
+/// was short; supplied again in time the contract catches up and goes on;
+/// at the limit it fails and the missed periods become that side's debts.
+#[test]
+fn a_declared_limit_puts_a_short_contract_in_arrears_and_fails_it_at_the_limit() {
+    let late = LateTerms {
+        due_after_ticks: 0,
+        rate_ppm: 0,
+        interest_period_ticks: 0,
+        grace_ticks: 0,
+        late_fee: q(0),
+        compound: false,
+        missed_limit: 2,
+        penalties: None,
+    };
+    // The provider holds food for the first period only.
+    let mut w = world(lean);
+    let (id, _) = create(&mut w, local_late("c", late));
+    at(&mut w, 10);
+    let done = w.apply_contract(settle("s1", 10, id)).unwrap();
+    assert_eq!(
+        ops(&w, &done),
+        [
+            "reserved_transfer",
+            "reserved_transfer",
+            "reserve",
+            "release"
+        ]
+    );
+    assert_eq!(done.contract_event_count, 1);
+    let c = &w.economy().contracts[&id];
+    assert!(c.active && !c.failed && c.failure_cause.is_none());
+    assert!(c.goods_reservation.is_none() && c.payment_reservation.is_none());
+    assert_eq!((c.arrears, c.shortfalls.len()), (0, 0));
+    w.validate().unwrap();
+    assert_eq!(rt(&w), w);
+    // The next period finds the provider short: arrears, not failure.
+    at(&mut w, 20);
+    assert_eq!(w.due_local_contract_periods(), [id]);
+    let missed = w.apply_contract(settle("s2", 20, id)).unwrap();
+    assert!(ops(&w, &missed).is_empty());
+    let c = &w.economy().contracts[&id];
+    assert!(c.active && !c.failed);
+    assert_eq!(c.arrears, 1);
+    assert_eq!(c.shortfalls, [short(1, ShortSide::Provider)]);
+    assert!(w.obligations().is_empty());
+    w.validate().unwrap();
+    assert_eq!(rt(&w), w);
+    let mut supplied = w.clone();
+
+    // A second period missed in a row is the limit.
+    at(&mut w, 30);
+    let failed = w.apply_contract(settle("s3", 30, id)).unwrap();
+    assert_eq!(failed.contract_event_count, 2);
+    let c = &w.economy().contracts[&id];
+    assert!(!c.active && c.failed);
+    assert_eq!(c.failure_cause.as_deref(), Some("missed_periods_limit"));
+    assert_eq!(c.arrears, 2);
+    assert_eq!(
+        debts(&w),
+        [
+            (PROVIDER, CUSTOMER, FOOD, 1, 30),
+            (PROVIDER, CUSTOMER, FOOD, 1, 30)
+        ]
+    );
+    assert!(w.due_local_contract_periods().is_empty());
+    reject(&mut w, settle("again", 30, id));
+    w.validate().unwrap();
+    assert_eq!(rt(&w), w);
+    // A debt of the failure with a changed amount is not accepted on load.
+    let mut forged = serde_json::to_value(&w).unwrap();
+    let principal = forged
+        .pointer_mut("/obligation_journal/receipts/0/input/command/terms/principal")
+        .unwrap();
+    *principal = json!(3);
+    assert!(serde_json::from_value::<World>(forged).is_err());
+
+    // Supplied again before the limit, it catches up and goes on.
+    at(&mut supplied, 25);
+    supplied
+        .inject_resource(PROVIDER, FOOD, q(5), "harvest")
+        .unwrap();
+    at(&mut supplied, 30);
+    supplied.apply_contract(settle("s3", 30, id)).unwrap();
+    let c = &supplied.economy().contracts[&id];
+    assert!(c.active && !c.failed);
+    assert_eq!((c.arrears, c.shortfalls.len()), (0, 0));
+    assert!(c.goods_reservation.is_some() && c.payment_reservation.is_some());
+    assert_eq!(bal(&supplied, CUSTOMER, FOOD), (3, 0));
+    assert!(supplied.obligations().is_empty());
+    supplied.validate().unwrap();
+    assert_eq!(rt(&supplied), supplied);
+
+    // Without a declared limit a shortage still fails the contract at once
+    // (`funded_settlement_with_unfunded_next_period_fails_the_contract`),
+    // and a limit beyond a thousand periods is refused.
+    let mut w = world(lean);
+    let beyond = LateTerms {
+        missed_limit: 1_001,
+        ..late
+    };
+    reject(&mut w, local_late("far", beyond));
+}
+
+/// A contract may declare penalties. At its end the side at fault for a
+/// missed period owes the other the declared sum for each, by the reason
+/// the period was missed, beside the goods or pay themselves; and the side
+/// whose shortage failed the contract owes the failure penalty once. They
+/// are debts like the others, in the contract's pay, and paying one brings
+/// nothing back.
+#[test]
+fn a_contract_s_declared_penalties_fall_on_the_side_at_fault() {
+    use fde_core::economy::{Penalties, PenaltyDue};
+    use fde_core::world::{ObligationCommand, ObligationInput, ObligationStatus};
+    let penalties = Penalties {
+        shortage: q(2),
+        deferral: q(0),
+        lost_shipment: q(0),
+        failure: q(5),
+        due: PenaltyDue::AtEnd,
+    };
+    let late = LateTerms {
+        due_after_ticks: 3,
+        rate_ppm: 0,
+        interest_period_ticks: 0,
+        grace_ticks: 0,
+        late_fee: q(0),
+        compound: false,
+        missed_limit: 2,
+        penalties: Some(penalties),
+    };
+    let owed = |w: &World| -> Vec<(AccountId, AccountId, ResourceId, i64, u64, String)> {
+        w.obligations()
+            .iter()
+            .map(|debt| {
+                (
+                    debt.terms.debtor,
+                    debt.terms.creditor,
+                    debt.terms.resource,
+                    debt.terms.principal.scaled(),
+                    debt.terms.due_at.get(),
+                    debt.terms.cause.clone(),
+                )
+            })
+            .collect()
+    };
+    // The provider holds food for the first period only.
+    let mut w = world(lean);
+    let (id, _) = create(&mut w, local_late("c", late));
+    assert_eq!(w.economy().contracts[&id].late, Some(late));
+    for (name, tick) in [("s1", 10), ("s2", 20)] {
+        at(&mut w, tick);
+        w.apply_contract(settle(name, tick, id)).unwrap();
+    }
+    // Nothing is owed while the contract may still catch up.
+    assert!(w.obligations().is_empty());
+    at(&mut w, 30);
+    w.apply_contract(settle("s3", 30, id)).unwrap();
+    assert!(w.economy().contracts[&id].failed);
+    let arrears = |resource, amount: i64, cause: &str| {
+        (PROVIDER, CUSTOMER, resource, amount, 33, cause.to_string())
+    };
+    assert_eq!(
+        owed(&w),
+        [
+            arrears(FOOD, 1, "contract_arrears"),
+            arrears(MONEY, 2, "contract_penalty"),
+            arrears(FOOD, 1, "contract_arrears"),
+            arrears(MONEY, 2, "contract_penalty"),
+            arrears(MONEY, 5, "contract_failure_penalty"),
+        ]
+    );
+    w.validate().unwrap();
+    assert_eq!(rt(&w), w);
+    // A penalty with a changed amount is not accepted on load.
+    let mut forged = serde_json::to_value(&w).unwrap();
+    let principal = forged
+        .pointer_mut("/obligation_journal/receipts/1/input/command/terms/principal")
+        .unwrap();
+    assert_eq!(*principal, json!(2));
+    *principal = json!(1);
+    assert!(serde_json::from_value::<World>(forged).is_err());
+    // Paying a penalty settles it and brings nothing back.
+    at(&mut w, 31);
+    w.inject_resource(PROVIDER, MONEY, q(2), "windfall")
+        .unwrap();
+    let input = ObligationInput {
+        input_id: "fine".into(),
+        observed_at: w.tick(),
+        source: "host".into(),
+        proof: "proof-fine".into(),
+        command: ObligationCommand::Pay {
+            by: owner(PROVIDER),
+            obligation: w.obligations()[1].id,
+            amount: q(2),
+        },
+    };
+    w.apply_obligation(input).unwrap();
+    assert_eq!(w.obligations().len(), 5);
+    assert_eq!(w.obligations()[1].status, ObligationStatus::Settled);
+    w.validate().unwrap();
+    assert_eq!(rt(&w), w);
+
+    // A contract that declares none owes only the goods.
+    let mut plain = world(lean);
+    let none = LateTerms {
+        penalties: None,
+        ..late
+    };
+    let (id, _) = create(&mut plain, local_late("c", none));
+    for (name, tick) in [("s1", 10), ("s2", 20), ("s3", 30)] {
+        at(&mut plain, tick);
+        plain.apply_contract(settle(name, tick, id)).unwrap();
+    }
+    assert_eq!(
+        owed(&plain),
+        [
+            arrears(FOOD, 1, "contract_arrears"),
+            arrears(FOOD, 1, "contract_arrears"),
+        ]
+    );
+    // A negative penalty cannot be declared: it does not parse, or the
+    // contract is refused.
+    let mut wire = serde_json::to_value(penalties).unwrap();
+    wire["shortage"] = json!(-1);
+    if let Ok(negative) = serde_json::from_value::<Penalties>(wire) {
+        let mut w = world(lean);
+        let terms = LateTerms {
+            penalties: Some(negative),
+            ..late
+        };
+        reject(&mut w, local_late("neg", terms));
+    }
+}
+
+/// A contract may charge its penalties at the moment of the fault instead:
+/// the penalty for a missed period is owed at once, and catching up later
+/// does not undo it. Nothing is charged for it a second time at the end.
+#[test]
+fn a_contract_may_charge_its_penalties_at_the_moment_of_the_fault() {
+    use fde_core::economy::{Penalties, PenaltyDue};
+    let late = LateTerms {
+        due_after_ticks: 3,
+        rate_ppm: 0,
+        interest_period_ticks: 0,
+        grace_ticks: 0,
+        late_fee: q(0),
+        compound: false,
+        missed_limit: 2,
+        penalties: Some(Penalties {
+            shortage: q(2),
+            deferral: q(0),
+            lost_shipment: q(0),
+            failure: q(5),
+            due: PenaltyDue::AtFault,
+        }),
+    };
+    let owed = |w: &World| -> Vec<(AccountId, ResourceId, i64, u64, String)> {
+        w.obligations()
+            .iter()
+            .map(|debt| {
+                assert_eq!(debt.terms.creditor, CUSTOMER);
+                (
+                    debt.terms.debtor,
+                    debt.terms.resource,
+                    debt.terms.principal.scaled(),
+                    debt.terms.due_at.get(),
+                    debt.terms.cause.clone(),
+                )
+            })
+            .collect()
+    };
+    let row = |resource, amount: i64, due: u64, cause: &str| {
+        (PROVIDER, resource, amount, due, cause.to_string())
+    };
+    // The provider holds food for the first period only.
+    let mut w = world(lean);
+    let (id, _) = create(&mut w, local_late("c", late));
+    at(&mut w, 10);
+    w.apply_contract(settle("s1", 10, id)).unwrap();
+    assert!(w.obligations().is_empty());
+    at(&mut w, 20);
+    w.apply_contract(settle("s2", 20, id)).unwrap();
+    // Owed at once, though the contract may still catch up.
+    assert_eq!(owed(&w), [row(MONEY, 2, 23, "contract_penalty")]);
+    w.validate().unwrap();
+    assert_eq!(rt(&w), w);
+    // A changed amount is not accepted on load.
+    let mut forged = serde_json::to_value(&w).unwrap();
+    let principal = forged
+        .pointer_mut("/obligation_journal/receipts/0/input/command/terms/principal")
+        .unwrap();
+    *principal = json!(1);
+    assert!(serde_json::from_value::<World>(forged).is_err());
+    let mut supplied = w.clone();
+
+    // Missed again: the second penalty at once, then the goods and the
+    // failure penalty at the end, and no penalty for the periods twice.
+    at(&mut w, 30);
+    w.apply_contract(settle("s3", 30, id)).unwrap();
+    assert!(w.economy().contracts[&id].failed);
+    assert_eq!(
+        owed(&w),
+        [
+            row(MONEY, 2, 23, "contract_penalty"),
+            row(MONEY, 2, 33, "contract_penalty"),
+            row(FOOD, 1, 33, "contract_arrears"),
+            row(FOOD, 1, 33, "contract_arrears"),
+            row(MONEY, 5, 33, "contract_failure_penalty"),
+        ]
+    );
+    w.validate().unwrap();
+    assert_eq!(rt(&w), w);
+
+    // Supplied again in time, the contract catches up and the penalty
+    // already charged stays owed.
+    at(&mut supplied, 25);
+    supplied
+        .inject_resource(PROVIDER, FOOD, q(5), "harvest")
+        .unwrap();
+    at(&mut supplied, 30);
+    supplied.apply_contract(settle("s3", 30, id)).unwrap();
+    let c = &supplied.economy().contracts[&id];
+    assert!(c.active && !c.failed && c.shortfalls.is_empty());
+    assert_eq!(owed(&supplied), [row(MONEY, 2, 23, "contract_penalty")]);
+    supplied.validate().unwrap();
+    assert_eq!(rt(&supplied), supplied);
+}
+
+/// A contract declares the terms its debts are born with: when they fall
+/// due, the interest, the grace, the fee and whether interest compounds.
+#[test]
+fn a_contract_s_debts_are_born_with_the_late_terms_it_declared() {
+    use fde_core::world::{ArrearsTerms, InterestRule};
+    let late = LateTerms {
+        due_after_ticks: 5,
+        rate_ppm: 500_000,
+        interest_period_ticks: 4,
+        grace_ticks: 2,
+        late_fee: q(1),
+        compound: true,
+        missed_limit: 0,
+        penalties: None,
+    };
+    let mut w = world(lean);
+    let (id, _) = create(&mut w, local_late("c", late));
+    assert_eq!(w.economy().contracts[&id].late, Some(late));
+    at(&mut w, 20);
+    w.apply_contract(settle("s1", 20, id)).unwrap();
+    at(&mut w, 25);
+    w.apply_contract(cancel("end", 25, ORG1, id)).unwrap();
+    let terms = &w.obligations()[0].terms;
+    assert_eq!((terms.principal, terms.due_at), (q(2), Tick::new(30)));
+    assert_eq!(
+        terms.interest,
+        Some(InterestRule {
+            rate_ppm: 500_000,
+            period_ticks: 4,
+        })
+    );
+    assert_eq!(
+        terms.arrears,
+        Some(ArrearsTerms {
+            grace_ticks: 2,
+            late_fee: q(1),
+            compound: true,
+        })
+    );
+    // Two periods late: the fee once the grace ended, and interest on
+    // interest. 2, then 3 after one period, then fee and half again.
+    at(&mut w, 38);
+    let owed = w
+        .obligation_owed(w.obligations()[0].id, Tick::new(38))
+        .unwrap();
+    assert!(owed.interest > q(2), "{owed:?}");
+    w.validate().unwrap();
+    assert_eq!(rt(&w), w);
+    // No interest declared: none on the debt; no terms at all: a plain debt.
+    let plain = LateTerms {
+        rate_ppm: 0,
+        interest_period_ticks: 0,
+        compound: false,
+        late_fee: q(0),
+        grace_ticks: 0,
+        ..late
+    };
+    let mut w = world(lean);
+    let (id, _) = create(&mut w, local_late("c", plain));
+    at(&mut w, 20);
+    w.apply_contract(settle("s1", 20, id)).unwrap();
+    w.apply_contract(cancel("end", 20, ORG1, id)).unwrap();
+    let terms = &w.obligations()[0].terms;
+    assert_eq!((terms.interest, terms.arrears), (None, None));
+    assert_eq!(terms.due_at, Tick::new(25));
+    // Terms that could not make a debt are refused when the contract is made.
+    for bad in [
+        LateTerms {
+            rate_ppm: 1_000_001,
+            ..late
+        },
+        LateTerms {
+            interest_period_ticks: 0,
+            ..late
+        },
+        LateTerms {
+            rate_ppm: 0,
+            interest_period_ticks: 0,
+            ..late
+        },
+        LateTerms {
+            rate_ppm: 0,
+            ..late
+        },
+    ] {
+        let mut w = world(lean);
+        reject(&mut w, local_late("c", bad));
     }
 }

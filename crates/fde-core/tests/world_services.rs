@@ -1065,3 +1065,96 @@ fn dead_service_staff_suspends_claim_and_resume_selects_another_eligible_person(
     );
     world.validate().unwrap();
 }
+
+/// ADR-0007: a stay that began before the checkpoint boundary and ends after
+/// it is carried by the summary, so its later events still have an admission.
+#[test]
+fn a_checkpoint_carries_a_service_stay_in_progress() {
+    let mut world = fixture();
+    let started = world.start_action(PersonId(1), 10).unwrap();
+    world.set_tick(Tick::new(1)).unwrap();
+    let plain = serde_json::to_value(&world).unwrap();
+
+    let segment = world.checkpoint(Tick::ZERO).unwrap();
+    assert_eq!(segment.service_events.len(), 1);
+    let folded = serde_json::to_value(&world).unwrap();
+    assert_eq!(folded["service_store"]["events"], serde_json::json!([]));
+    assert_eq!(
+        folded["checkpoint"]["services"]["open"]["1"]["intent_id"],
+        serde_json::to_value(started.intent_id).unwrap()
+    );
+    // The running activity keeps its own start; the claim itself is untouched.
+    assert_eq!(
+        folded["people"]["1"]["activity_history"],
+        plain["people"]["1"]["activity_history"]
+    );
+    assert_eq!(
+        folded["service_store"]["claims"],
+        plain["service_store"]["claims"]
+    );
+    let loaded: World = serde_json::from_value(folded.clone()).unwrap();
+    assert_eq!(loaded, world);
+
+    for (name, forge) in [
+        (
+            "the carried stay dropped",
+            Box::new(|w: &mut serde_json::Value| {
+                w["checkpoint"]["services"]["open"] = serde_json::json!({})
+            }) as Box<dyn Fn(&mut serde_json::Value)>,
+        ),
+        (
+            "another member of staff",
+            Box::new(|w| {
+                w["checkpoint"]["services"]["open"]["1"]["staff"] = serde_json::json!([3])
+            }),
+        ),
+        (
+            "a suspended stay that is active",
+            Box::new(|w| {
+                w["checkpoint"]["services"]["open"]["1"]["active"] = serde_json::json!(false);
+                w["checkpoint"]["services"]["open"]["1"]["staff"] = serde_json::json!([]);
+            }),
+        ),
+        (
+            "a stay that began after the boundary",
+            Box::new(|w| {
+                w["checkpoint"]["services"]["open"]["1"]["started_at"] = serde_json::json!(1)
+            }),
+        ),
+        (
+            "a stay of somebody else",
+            Box::new(|w| {
+                let claim = w["checkpoint"]["services"]["open"]["1"].clone();
+                w["checkpoint"]["services"]["open"]["3"] = claim;
+            }),
+        ),
+        (
+            "fewer events than stays",
+            Box::new(|w| w["checkpoint"]["services"]["events"] = serde_json::json!(0)),
+        ),
+    ] {
+        let mut forged = folded.clone();
+        forge(&mut forged);
+        assert!(
+            serde_json::from_value::<World>(forged).is_err(),
+            "{name} was accepted"
+        );
+    }
+
+    // The stay ends after the boundary, and that World loads too.
+    assert!(world.progress_action(PersonId(1)).unwrap().completed);
+    world.validate().unwrap();
+    let done = serde_json::to_value(&world).unwrap();
+    assert_eq!(done["service_store"]["events"].as_array().unwrap().len(), 1);
+    assert_eq!(serde_json::from_value::<World>(done).unwrap(), world);
+    // A second checkpoint closes the carried stay.
+    world.set_tick(Tick::new(2)).unwrap();
+    world.checkpoint(Tick::new(1)).unwrap();
+    let closed = serde_json::to_value(&world).unwrap();
+    assert_eq!(
+        closed["checkpoint"]["services"]["open"],
+        serde_json::json!({})
+    );
+    assert_eq!(closed["checkpoint"]["services"]["events"], 2);
+    serde_json::from_value::<World>(closed).unwrap();
+}

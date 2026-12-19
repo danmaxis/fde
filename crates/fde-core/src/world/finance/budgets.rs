@@ -417,7 +417,7 @@ impl World {
             owner,
             consent,
             tick: self.tick,
-            ledger_boundary: self.economy.ledger.last().map_or(0, |entry| entry.id.0),
+            ledger_boundary: self.economy.last_ledger_id().0,
             ownership_sequence: max_ownership_sequence(&self.economy),
             rules_revision: self.rules_revision,
             phase_history_index: self.institutions.history.len(),
@@ -513,7 +513,7 @@ impl World {
             .map(BudgetCommitmentId)
             .ok_or(WorldError::Overflow)?;
         let purpose = reservation_purpose(line.id, id);
-        let ledger_before = self.economy.ledger.last().map_or(0, |entry| entry.id.0);
+        let ledger_before = self.economy.last_ledger_id().0;
         let ledger_len = self.economy.ledger.len();
         let reservation = self
             .economy
@@ -678,7 +678,7 @@ impl World {
             WorldError::InvalidBinding,
         )?;
         same_place(self, line.input.account, commitment.input.payee)?;
-        let ledger_before = self.economy.ledger.last().map_or(0, |entry| entry.id.0);
+        let ledger_before = self.economy.last_ledger_id().0;
         self.economy
             .release(commitment.reservation, request.tick)
             .map_err(WorldError::Economy)?;
@@ -808,7 +808,7 @@ impl World {
         let eligibility = self.eligibility();
         let consent =
             self.funding_consent(request.organization, &request.authorization, &eligibility)?;
-        let ledger_before = self.economy.ledger.last().map_or(0, |entry| entry.id.0);
+        let ledger_before = self.economy.last_ledger_id().0;
         self.economy
             .release(commitment.reservation, request.tick)
             .map_err(WorldError::Economy)?;
@@ -922,7 +922,7 @@ impl BudgetWalk {
         line_shape(&world.economy, &r.input)?;
         ensure(
             r.input.tick == r.tick
-                && r.ledger_boundary <= world.economy.ledger.last().map_or(0, |entry| entry.id.0)
+                && r.ledger_boundary <= world.economy.last_ledger_id().0
                 && r.owner == AccountOwner::Organization(r.input.organization)
                 && world.funding_request_references(&r.input.authorization)
                 && world.funding_consent_references(&r.consent)
@@ -982,7 +982,7 @@ impl BudgetWalk {
                     .input
                     .valid_until
                     .is_none_or(|until| r.tick <= until)
-                && r.ledger_before <= world.economy.ledger.last().map_or(0, |entry| entry.id.0)
+                && r.ledger_before <= world.economy.last_ledger_id().0
                 && !self.facts.contains_key(&r.id),
             WorldError::InvalidReceipt,
         )?;
@@ -1065,7 +1065,7 @@ impl BudgetWalk {
                 && r.payee_owner == facts.payee_owner
                 && r.owner == facts.owner
                 && r.reservation == facts.reservation
-                && r.ledger_before <= world.economy.ledger.last().map_or(0, |entry| entry.id.0)
+                && r.ledger_before <= world.economy.last_ledger_id().0
                 && well_formed(&r.input.input_id),
             WorldError::InvalidReceipt,
         )?;
@@ -1135,7 +1135,7 @@ impl BudgetWalk {
                 && r.amount == facts.amount
                 && r.reservation == facts.reservation
                 && r.commitment_owner == facts.owner
-                && r.ledger_before <= world.economy.ledger.last().map_or(0, |entry| entry.id.0)
+                && r.ledger_before <= world.economy.last_ledger_id().0
                 && well_formed(&r.input.input_id)
                 && well_formed(&r.input.cause)
                 && r.input.authorization.amount == 0

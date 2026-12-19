@@ -29,8 +29,14 @@ fn q(n: i64) -> Quantity {
 /// workshop parts) from the cooperative shop, so the two scheduled jobs never
 /// share a balance. The third account is an unrelated bystander.
 fn laboratory() -> (Scenario, AccountId, AccountId, AccountId, RecipeId) {
-    let mut scenario =
-        Scenario::laboratory_with_options(11, LaboratoryOptions { population: 2 }).unwrap();
+    let mut scenario = Scenario::laboratory_with_options(
+        11,
+        LaboratoryOptions {
+            population: 2,
+            household_size: 0,
+        },
+    )
+    .unwrap();
     // No automated actors: this fixture isolates scheduled work from actions.
     scenario.config.actors.clear();
     let shop = scenario.accounts[0];

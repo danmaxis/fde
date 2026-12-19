@@ -7,7 +7,14 @@
  */
 import { boundedInteger, isRecord } from './live'
 
-export const LAB_KINDS = ['standard', 'fuel_shortage', 'fde15', 'daily_life'] as const
+export const LAB_KINDS = [
+  'standard', 'fuel_shortage', 'fde15', 'daily_life', 'daily_life_planner', 'daily_life_regional',
+  'daily_life_regional_flexible', 'daily_life_regional_resolute',
+  'daily_life_circulation_flexible', 'daily_life_circulation_resolute',
+  'daily_life_lending_bank', 'daily_life_lending_shark', 'daily_life_lending_servitude',
+  'daily_life_two_voices', 'daily_life_one_at_the_table',
+  'daily_life_for_gain', 'daily_life_factions',
+] as const
 export type LabKind = typeof LAB_KINDS[number]
 export const isLabKind = (value: unknown): value is LabKind =>
   typeof value === 'string' && (LAB_KINDS as readonly string[]).includes(value)
@@ -114,7 +121,127 @@ export interface ContractInputRecord {
 export interface RoutePayload { readonly kind: 'route'; readonly observation: RouteObservationInput }
 export interface StartTravelPayload { readonly kind: 'start_travel'; readonly actor: number; readonly route_id: string }
 export interface ContractPayload { readonly kind: 'contract'; readonly input: ContractInputRecord }
-export type HostPayload = InjectPayload | StatusPayload | JusticePayload | RoutePayload | StartTravelPayload | ContractPayload
+
+/** The audited configuration revisions; the runtime applies or rejects them later. */
+export const CONFIGURATION_COMMAND_KINDS = ['set_travel_policy', 'set_planner', 'set_prices', 'set_regime'] as const
+export type ConfigurationCommandKind = typeof CONFIGURATION_COMMAND_KINDS[number]
+export const isConfigurationCommandKind = (value: unknown): value is ConfigurationCommandKind =>
+  typeof value === 'string' && (CONFIGURATION_COMMAND_KINDS as readonly string[]).includes(value)
+export interface SetTravelPolicyPayload {
+  readonly kind: 'set_travel_policy'
+  readonly revision: number
+  readonly policy: Readonly<Record<string, unknown>>
+}
+export interface SetPlannerPayload {
+  readonly kind: 'set_planner'
+  readonly revision: number
+  readonly config: Readonly<Record<string, unknown>>
+}
+export interface SetPricesPayload {
+  readonly kind: 'set_prices'
+  readonly revision: number
+  readonly config: Readonly<Record<string, unknown>>
+}
+export interface SetRegimePayload {
+  readonly kind: 'set_regime'
+  readonly revision: number
+  readonly config: Readonly<Record<string, unknown>>
+}
+export type ConfigurationRevisionPayload =
+  | SetTravelPolicyPayload | SetPlannerPayload | SetPricesPayload | SetRegimePayload
+
+/** A named person takes up to `amount` (scaled) from an account that is not theirs into one that is. */
+export interface RobPayload {
+  readonly kind: 'rob'
+  readonly robber: number
+  readonly from: number
+  readonly to: number
+  readonly resource: number
+  readonly amount: number
+}
+export const COLLECTOR_STANCES = ['carry_out', 'delay', 'refuse'] as const
+export type CollectorStanceName = typeof COLLECTOR_STANCES[number]
+export type CollectorStanceInput = 'carry_out' | 'refuse' | { readonly delay: { readonly until: number } }
+/** The person holding a private recovery profile's collector role carries out, delays or refuses its steps. */
+export interface CollectorStancePayload {
+  readonly kind: 'collector_stance'
+  readonly profile: string
+  readonly collector: number
+  readonly stance: CollectorStanceInput
+}
+
+/** A lender of the regime table loses its credit records; it then knows only what its keepers remember. */
+export interface LoseRecordsPayload {
+  readonly kind: 'lose_records'
+  readonly lender: string
+}
+
+/** A court of the regime table loses its records; a sentence that waited may be gone with them. */
+export interface LoseCourtRecordsPayload {
+  readonly kind: 'lose_court_records'
+  readonly court: number
+}
+
+/** Somebody belongs to another organization besides their own from now on, in secret or openly. */
+export interface PlantAgentPayload {
+  readonly kind: 'plant_agent'
+  readonly person: number
+  readonly organization: number
+  readonly secret: boolean
+  readonly loyalty: number
+}
+
+/** A place is destroyed: who is there dies, and courts and lenders seated there lose their records. */
+export interface DestroyLocationPayload {
+  readonly kind: 'destroy_location'
+  readonly location: number
+}
+
+/** A person leaves the servitude they entered on their own for a debt; the debt grows again. */
+export interface LeaveServitudePayload {
+  readonly kind: 'leave_servitude'
+  readonly person: number
+  readonly obligation: number
+}
+
+/** A person flees the servitude a court ordered them into; out of reach until brought back. */
+export interface FleeServitudePayload {
+  readonly kind: 'flee_servitude'
+  readonly person: number
+  readonly obligation: number
+}
+
+export type HostPayload =
+  | InjectPayload | StatusPayload | JusticePayload | RoutePayload | StartTravelPayload | ContractPayload
+  | RobPayload | CollectorStancePayload | LoseRecordsPayload | LoseCourtRecordsPayload | PlantAgentPayload | DestroyLocationPayload
+  | LeaveServitudePayload | FleeServitudePayload
+  | ConfigurationRevisionPayload
+
+export function robPayload(fields: { robber: number; from: number; to: number; resource: number; amount: number }): RobPayload {
+  return { kind: 'rob', robber: fields.robber, from: fields.from, to: fields.to, resource: fields.resource, amount: fields.amount }
+}
+export function fleeServitudePayload(fields: { person: number; obligation: number }): FleeServitudePayload {
+  return { kind: 'flee_servitude', person: fields.person, obligation: fields.obligation }
+}
+export function leaveServitudePayload(fields: { person: number; obligation: number }): LeaveServitudePayload {
+  return { kind: 'leave_servitude', person: fields.person, obligation: fields.obligation }
+}
+export function loseRecordsPayload(fields: { lender: string }): LoseRecordsPayload {
+  return { kind: 'lose_records', lender: fields.lender }
+}
+export function loseCourtRecordsPayload(fields: { court: number }): LoseCourtRecordsPayload {
+  return { kind: 'lose_court_records', court: fields.court }
+}
+export function plantAgentPayload(fields: { person: number; organization: number; secret: boolean; loyalty: number }): PlantAgentPayload {
+  return { kind: 'plant_agent', person: fields.person, organization: fields.organization, secret: fields.secret, loyalty: fields.loyalty }
+}
+export function destroyLocationPayload(fields: { location: number }): DestroyLocationPayload {
+  return { kind: 'destroy_location', location: fields.location }
+}
+export function collectorStancePayload(fields: { profile: string; collector: number; stance: CollectorStanceName; until?: number }): CollectorStancePayload {
+  const stance: CollectorStanceInput = fields.stance === 'delay' ? { delay: { until: fields.until ?? 0 } } : fields.stance
+  return { kind: 'collector_stance', profile: fields.profile, collector: fields.collector, stance }
+}
 
 export function injectPayload(fields: { account: number; resource: number; amount: number; cause: string }): InjectPayload {
   return { kind: 'inject', account: fields.account, resource: fields.resource, amount: fields.amount, cause: fields.cause }
@@ -146,6 +273,14 @@ const safeIntegers = (value: unknown): boolean => {
   if (typeof value === 'number') return Number.isSafeInteger(value)
   if (Array.isArray(value)) return value.every(safeIntegers)
   if (isRecord(value)) return Object.values(value).every(safeIntegers)
+  return true
+}
+
+/** Configuration numbers are canonical nonnegative counts and scaled integers. */
+const nonnegativeIntegers = (value: unknown): boolean => {
+  if (typeof value === 'number') return Number.isSafeInteger(value) && value >= 0
+  if (Array.isArray(value)) return value.every(nonnegativeIntegers)
+  if (isRecord(value)) return Object.values(value).every(nonnegativeIntegers)
   return true
 }
 
@@ -268,6 +403,37 @@ export function parseContractInput(text: string): ContractParse {
   return { ok: true, input: raw as unknown as ContractInputRecord }
 }
 
+const CONFIGURATION_MEMBERS: Record<ConfigurationCommandKind, string> = {
+  set_travel_policy: 'policy',
+  set_planner: 'config',
+  set_prices: 'config',
+  set_regime: 'config',
+}
+
+/**
+ * Shape only: a positive next revision and exactly the one configuration member
+ * that command carries. Bounds and relations stay the runtime's decision.
+ */
+export function configurationRevisionError(
+  kind: ConfigurationCommandKind,
+  payload: unknown,
+): string | null {
+  if (!isRecord(payload)) return 'Configuration revision payload must be an object'
+  if (!boundedInteger(payload.revision, 1, Number.MAX_SAFE_INTEGER)) {
+    return 'Configuration revision must be a positive integer'
+  }
+  const member = CONFIGURATION_MEMBERS[kind]
+  if (!isRecord(payload[member])) return `Configuration revision requires a ${member} object`
+  const members = Object.keys(payload).filter((key) => key !== 'kind' && key !== 'revision')
+  if (members.length !== 1 || members[0] !== member) {
+    return `Configuration revision ${kind} accepts only ${member} beside kind and revision`
+  }
+  if (!nonnegativeIntegers(payload[member])) {
+    return `Configuration revision ${SCALED_INTEGERS}; quantities and counts cannot be negative`
+  }
+  return null
+}
+
 /** Shape-only check before sending; the server and runtime stay authoritative. */
 export function validateHostPayload(payload: unknown): asserts payload is HostPayload {
   if (!isRecord(payload)) throw new Error('Host command payload must be an object')
@@ -290,12 +456,43 @@ export function validateHostPayload(payload: unknown): asserts payload is HostPa
   } else if (payload.kind === 'start_travel') {
     if (!boundedInteger(payload.actor, 0, Number.MAX_SAFE_INTEGER) || typeof payload.route_id !== 'string' || !payload.route_id.trim())
       throw new Error('Travel requires a nonnegative actor ID and route ID')
+  } else if (payload.kind === 'rob') {
+    const ids = [payload.robber, payload.from, payload.to, payload.resource]
+    if (!ids.every((id) => boundedInteger(id, 0, Number.MAX_SAFE_INTEGER)))
+      throw new Error('Robbery needs nonnegative integer robber, account and resource IDs')
+    if (payload.from === payload.to) throw new Error('Robbery needs two different accounts')
+    if (!boundedInteger(payload.amount, 1, Number.MAX_SAFE_INTEGER)) throw new Error('Robbery amount must be a positive scaled integer')
+  } else if (payload.kind === 'collector_stance') {
+    if (typeof payload.profile !== 'string' || !payload.profile.trim() || !boundedInteger(payload.collector, 0, Number.MAX_SAFE_INTEGER))
+      throw new Error('Collector stance needs a recovery profile ID and a nonnegative collector ID')
+    const stance = payload.stance
+    const delay = isRecord(stance) && isRecord(stance.delay) && Object.keys(stance).length === 1 &&
+      Object.keys(stance.delay).length === 1 && boundedInteger(stance.delay.until, 1, Number.MAX_SAFE_INTEGER)
+    if (stance !== 'carry_out' && stance !== 'refuse' && !delay)
+      throw new Error('Collector stance must be carry_out, refuse or a delay until a tick')
+  } else if (payload.kind === 'leave_servitude' || payload.kind === 'flee_servitude') {
+    if (!boundedInteger(payload.person, 0, Number.MAX_SAFE_INTEGER) || !boundedInteger(payload.obligation, 1, Number.MAX_SAFE_INTEGER))
+      throw new Error('Leaving servitude needs a nonnegative person ID and a debt ID')
+  } else if (payload.kind === 'lose_records') {
+    if (typeof payload.lender !== 'string' || !payload.lender.trim()) throw new Error('Losing records needs a lender ID')
+  } else if (payload.kind === 'lose_court_records') {
+    if (!boundedInteger(payload.court, 0, Number.MAX_SAFE_INTEGER)) throw new Error('A court losing its records needs a nonnegative organization ID')
+  } else if (payload.kind === 'plant_agent') {
+    if (!boundedInteger(payload.person, 0, Number.MAX_SAFE_INTEGER) || !boundedInteger(payload.organization, 0, Number.MAX_SAFE_INTEGER))
+      throw new Error('Planting an agent needs a nonnegative person ID and organization ID')
+    if (!boundedInteger(payload.loyalty, 0, 100)) throw new Error('Loyalty must be a whole number from 0 to 100')
+    if (typeof payload.secret !== 'boolean') throw new Error('Planting an agent needs to say whether it is secret')
+  } else if (payload.kind === 'destroy_location') {
+    if (!boundedInteger(payload.location, 0, Number.MAX_SAFE_INTEGER)) throw new Error('Destroying a place needs a nonnegative location ID')
   } else if (payload.kind === 'contract') {
     if (!isRecord(payload.input)) throw new Error('Contract input must be a JSON object')
     const parsed = parseContractInput(JSON.stringify(payload.input))
     if (!parsed.ok) throw new Error(parsed.error)
+  } else if (isConfigurationCommandKind(payload.kind)) {
+    const problem = configurationRevisionError(payload.kind, payload)
+    if (problem !== null) throw new Error(problem)
   } else {
-    throw new Error('Host command kind must be inject, status, justice, route, start_travel or supported contract')
+    throw new Error('Host command kind must be inject, status, justice, route, start_travel, rob, collector_stance, lose_records, lose_court_records, plant_agent, destroy_location, leave_servitude, flee_servitude, a supported contract or a configuration revision')
   }
 }
 
@@ -326,12 +523,29 @@ export function summarizeHostPayload(payload: HostPayload): string {
   if (payload.kind === 'status') return `${payload.observation.change} person ${payload.observation.subject} at tick ${payload.observation.observed_at}`
   if (payload.kind === 'route') return `route observation ${payload.observation.route_id} ${payload.observation.from}→${payload.observation.to} (${payload.observation.status})`
   if (payload.kind === 'start_travel') return `start travel person ${payload.actor} on route ${payload.route_id}`
+  if (payload.kind === 'rob')
+    return `robbery by person ${payload.robber}: up to ${payload.amount} scaled of resource ${payload.resource} from account ${payload.from} into account ${payload.to}`
+  if (payload.kind === 'collector_stance') {
+    const stance = typeof payload.stance === 'string' ? payload.stance.replace('_', ' ') : `delay until tick ${payload.stance.delay.until}`
+    return `collector ${payload.collector} of profile ${payload.profile}: ${stance}`
+  }
+  if (payload.kind === 'flee_servitude') return `person ${payload.person} flees the servitude ordered for debt ${payload.obligation}`
+  if (payload.kind === 'leave_servitude') return `person ${payload.person} leaves the servitude for debt ${payload.obligation}`
+  if (payload.kind === 'lose_records') return `lender ${payload.lender} loses its credit records`
+  if (payload.kind === 'lose_court_records') return `court ${payload.court} loses its records`
+  if (payload.kind === 'plant_agent')
+    return `person ${payload.person} ${payload.secret ? 'secretly' : 'openly'} joins organization ${payload.organization} besides their own, loyalty ${payload.loyalty}`
+  if (payload.kind === 'destroy_location') return `location ${payload.location} is destroyed`
   if (payload.kind === 'contract') {
     const command = payload.input.command
     if (command.kind === 'create_remote')
       return `contract create_remote (${payload.input.input_id}) customer ${command.customer} ← provider ${command.provider}`
     return `contract dispatch_period (${payload.input.input_id}) contract ${command.contract}`
   }
+  if (payload.kind === 'set_travel_policy') return `travel policy revision ${payload.revision}`
+  if (payload.kind === 'set_planner') return `planner revision ${payload.revision}`
+  if (payload.kind === 'set_prices') return `prices revision ${payload.revision}`
+  if (payload.kind === 'set_regime') return `regime revision ${payload.revision}`
   const command = isRecord(payload.input.command) ? String(payload.input.command.kind) : 'input'
   return `justice ${command} (${String(payload.input.input_id ?? 'unnamed')})`
 }

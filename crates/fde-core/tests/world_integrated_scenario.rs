@@ -290,6 +290,7 @@ fn headless_guard_supplier_court_chain_preserves_stock_history_and_real_costs() 
                 wage_per_period: q(10),
                 period_ticks: 10,
                 evidence: evidence(),
+                late: None,
             },
         ))
         .unwrap()

@@ -8,8 +8,14 @@ fn every_same_kind_reset_preserves_applied_tuning_as_the_new_epoch_baseline() {
     use fde_types::LocationId;
     use std::collections::BTreeMap;
 
-    let scenario =
-        Scenario::laboratory_with_options(42, LaboratoryOptions { population: 1 }).unwrap();
+    let scenario = Scenario::laboratory_with_options(
+        42,
+        LaboratoryOptions {
+            population: 1,
+            household_size: 0,
+        },
+    )
+    .unwrap();
     let mut runtime = Runtime::new(scenario).unwrap();
     let mut tuned = runtime.config().needs.clone();
     tuned.base_decay.insert(Need::Energy, 9);
@@ -56,8 +62,14 @@ fn every_same_kind_reset_preserves_applied_tuning_as_the_new_epoch_baseline() {
 
 #[test]
 fn configurable_population_crosses_the_former_limit_and_scales_finite_supply() {
-    let scenario =
-        Scenario::laboratory_with_options(42, LaboratoryOptions { population: 101 }).unwrap();
+    let scenario = Scenario::laboratory_with_options(
+        42,
+        LaboratoryOptions {
+            population: 101,
+            household_size: 0,
+        },
+    )
+    .unwrap();
     assert_eq!(scenario.world.people().len(), 101);
     assert_eq!(scenario.config.actors.len(), 101);
     assert_eq!(scenario.accounts.len(), 102);
@@ -72,8 +84,14 @@ fn default_population_preserves_the_existing_fixture_and_prefix_needs() {
     let default = Scenario::laboratory(42).unwrap();
     let explicit = Scenario::laboratory_with_options(42, LaboratoryOptions::default()).unwrap();
     assert_eq!(default, explicit);
-    let larger =
-        Scenario::laboratory_with_options(42, LaboratoryOptions { population: 31 }).unwrap();
+    let larger = Scenario::laboratory_with_options(
+        42,
+        LaboratoryOptions {
+            population: 31,
+            household_size: 0,
+        },
+    )
+    .unwrap();
     for id in 1..=30 {
         assert_eq!(
             default.world.people()[&PersonId(id)],
@@ -84,8 +102,14 @@ fn default_population_preserves_the_existing_fixture_and_prefix_needs() {
 
 #[test]
 fn reset_and_save_keep_population_and_original_tuning() {
-    let mut scenario =
-        Scenario::laboratory_with_options(42, LaboratoryOptions { population: 1 }).unwrap();
+    let mut scenario = Scenario::laboratory_with_options(
+        42,
+        LaboratoryOptions {
+            population: 1,
+            household_size: 0,
+        },
+    )
+    .unwrap();
     scenario.config.max_ticks = 7;
     let mut runtime = Runtime::new(scenario).unwrap();
     runtime.step().unwrap();
@@ -96,7 +120,10 @@ fn reset_and_save_keep_population_and_original_tuning() {
     assert_eq!(loaded.config().max_ticks, 7);
     assert_eq!(
         loaded.scenario().laboratory_options,
-        Some(LaboratoryOptions { population: 1 })
+        Some(LaboratoryOptions {
+            population: 1,
+            household_size: 0
+        })
     );
     loaded.world().validate().unwrap();
 }
@@ -105,7 +132,13 @@ fn reset_and_save_keep_population_and_original_tuning() {
 fn zero_and_overflowing_population_are_rejected_before_generation() {
     for population in [0, usize::MAX] {
         assert_eq!(
-            Scenario::laboratory_with_options(42, LaboratoryOptions { population }),
+            Scenario::laboratory_with_options(
+                42,
+                LaboratoryOptions {
+                    population,
+                    household_size: 0
+                }
+            ),
             Err(RuntimeError::InvalidScenario)
         );
     }
@@ -140,8 +173,14 @@ fn provisional_old_save_schema_is_rejected_before_population_fields_are_decoded(
 
 #[test]
 fn host_population_limits_are_optional_noncanonical_and_survive_reset() {
-    let scenario =
-        Scenario::laboratory_with_options(42, LaboratoryOptions { population: 1 }).unwrap();
+    let scenario = Scenario::laboratory_with_options(
+        42,
+        LaboratoryOptions {
+            population: 1,
+            household_size: 0,
+        },
+    )
+    .unwrap();
     let limits = ExecutionLimits {
         max_people: Some(1),
         max_automated_actors: Some(1),
@@ -164,7 +203,8 @@ fn host_population_limits_are_optional_noncanonical_and_survive_reset() {
         Runtime::laboratory(
             42,
             LaboratoryOptions {
-                population: usize::MAX
+                population: usize::MAX,
+                household_size: 0
             },
             limits
         ),
@@ -174,8 +214,14 @@ fn host_population_limits_are_optional_noncanonical_and_survive_reset() {
 
 #[test]
 fn reset_preserves_explicit_actor_selection_instead_of_enrolling_everyone() {
-    let mut scenario =
-        Scenario::laboratory_with_options(42, LaboratoryOptions { population: 3 }).unwrap();
+    let mut scenario = Scenario::laboratory_with_options(
+        42,
+        LaboratoryOptions {
+            population: 3,
+            household_size: 0,
+        },
+    )
+    .unwrap();
     scenario.config.actors = vec![PersonId(2)];
     let mut runtime = Runtime::new_with_limits(
         scenario,
@@ -201,8 +247,14 @@ fn reset_preserves_explicit_actor_selection_instead_of_enrolling_everyone() {
 
 #[test]
 fn explicit_selection_stays_explicit_after_shrinking_to_that_same_population() {
-    let mut scenario =
-        Scenario::laboratory_with_options(42, LaboratoryOptions { population: 3 }).unwrap();
+    let mut scenario = Scenario::laboratory_with_options(
+        42,
+        LaboratoryOptions {
+            population: 3,
+            household_size: 0,
+        },
+    )
+    .unwrap();
     scenario.config.actors = vec![PersonId(1)];
     let mut runtime = Runtime::new(scenario).unwrap();
     runtime.reset_laboratory(77, 1).unwrap();
@@ -215,7 +267,10 @@ fn explicit_selection_stays_explicit_after_shrinking_to_that_same_population() {
 fn construction_supports_three_thousand_people_without_a_replacement_ceiling() {
     let runtime = Runtime::laboratory(
         42,
-        LaboratoryOptions { population: 3_000 },
+        LaboratoryOptions {
+            population: 3_000,
+            household_size: 0,
+        },
         ExecutionLimits::default(),
     )
     .unwrap();

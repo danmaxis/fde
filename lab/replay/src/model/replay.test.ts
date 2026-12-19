@@ -84,6 +84,30 @@ describe('parseReplayDocument — accepted export shape', () => {
     expect(document.map).toBeUndefined()
   })
 
+  it('carries what the regime kept beside the world where a frame saved it', () => {
+    const raw = clone(createFixture()) as { frames: Record<string, unknown>[] }
+    const state = { custody: { 'debt:4': { taken_at: 9 } }, escapers: [7], razed: [] }
+    raw.frames[1]!.regime_state = state
+    const document = expectOk(raw)
+    expect(document.frames[1]!.regimeState).toEqual(state)
+    // An older file saved none: unknown, to be read from the events.
+    expect(document.frames[0]!.regimeState).toBeUndefined()
+    raw.frames[2]!.regime_state = null
+    expect(expectOk(raw).frames[2]!.regimeState).toBeUndefined()
+  })
+
+  it('carries the runtime events a frame saved', () => {
+    const raw = clone(createFixture()) as { frames: Record<string, unknown>[] }
+    const events = [{ id: 4, tick: 8, kind: 'regime_recovery', inputs: { prosecuted: [] } }]
+    raw.frames[1]!.events = events
+    const document = expectOk(raw)
+    expect(document.frames[1]!.events).toEqual(events)
+    // A frame that saved none: unknown, not an empty window.
+    expect(document.frames[0]!.events).toBeUndefined()
+    raw.frames[2]!.events = null
+    expect(expectOk(raw).frames[2]!.events).toBeUndefined()
+  })
+
   it('accepts an explicit null map as no recorded map', () => {
     const raw = clone(createFixture()) as Record<string, unknown>
     raw.map = null
@@ -154,6 +178,20 @@ describe('parseReplayDocument — rejected documents', () => {
     const fractionalFrames = fractionalRaw.frames as Array<Record<string, unknown>>
     fractionalFrames[3]!.tick = 12.5
     expect(expectErrors(fractionalRaw).join(' ')).toMatch(/tick/)
+  })
+
+  it('rejects a saved regime state that is not an object', () => {
+    const raw = clone(createFixture()) as { frames: Record<string, unknown>[] }
+    raw.frames[1]!.regime_state = [1, 2]
+    expect(expectErrors(raw).join(' ')).toContain('regime_state')
+    raw.frames[1]!.regime_state = 'held'
+    expect(expectErrors(raw).join(' ')).toContain('regime_state')
+  })
+
+  it('rejects saved events that are not a list', () => {
+    const raw = clone(createFixture()) as { frames: Record<string, unknown>[] }
+    raw.frames[1]!.events = { id: 4 }
+    expect(expectErrors(raw).join(' ')).toContain('events')
   })
 
   it('rejects a frame without a world snapshot', () => {

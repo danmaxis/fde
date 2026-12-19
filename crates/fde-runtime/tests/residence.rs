@@ -16,6 +16,7 @@ const SEED: u64 = 7;
 fn options() -> LaboratoryOptions {
     LaboratoryOptions {
         population: POPULATION,
+        household_size: 0,
     }
 }
 

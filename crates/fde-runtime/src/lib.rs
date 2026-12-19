@@ -30,24 +30,71 @@
 //! from the immutable scenario, then compare the entire typed canonical state
 //! and SHA256 hash. This is validation/continuation, not event-log playback.
 mod budget;
+mod configuration;
 pub mod cost;
 mod history;
 mod institutions;
 mod justice;
 mod maintenance;
 mod operations;
+mod planner;
+mod prices;
+mod prison;
+mod regime;
 mod scenario;
+mod travel;
 pub mod tuning;
 pub use budget::{
     BUDGET_ESTIMATOR_VERSION, BudgetError, BudgetInputs, PhaseBound, TickBudget,
     estimate_tick_budget,
+};
+pub use configuration::{
+    CONFIGURATION_METADATA_VERSION, ConfigurationKind, ConfigurationMetadata,
+    ConfigurationParameter, ConfigurationSection, describe_configuration,
 };
 use history::History;
 pub use institutions::{InstitutionCommand, InstitutionInput};
 pub use justice::{JusticeCommand, JusticeInput};
 pub use maintenance::MaintenanceSchedule;
 pub use operations::{OperationCommand, OperationInput};
+pub use planner::{
+    LaneFunding, LaneRemittance, LaneTier, MAX_PLANNER_COOLDOWN, MAX_PLANNER_COVER_PERIODS,
+    MAX_PLANNER_ORDERS, MAX_PLANNER_PERIOD, OpeningLane, PLANNER_VERSION, PlannerConfig,
+    SupplyLane,
+};
+pub use prices::{
+    BASE_MULTIPLIER, Band, MAX_BAND_PERIODS, MAX_PRICE_BANDS, MAX_PRICE_MARKETS,
+    MAX_PRICE_MULTIPLIER, MAX_PRICE_PERIOD, Market, PRICES_VERSION, PriceConfig,
+};
+pub use prison::{
+    Captive, Captives, Contraband, Expulsion, Expulsions, GangForm, GangJoin, Gangs, Good, Grudges,
+    GuardHostage, Harder, HostageOwn, Hurt, Inside, Insiders, Jail, Jails, Leaves, Opening,
+    OwnEscape, OwnFight, Parole, ParoleRecord, Paroles, Places, PrisonWork, Ransom, Recruit,
+    Repair, Reported, ResistDraw, RiotDamage, Routine, Second, Security, SecurityClass, Smuggling,
+    Solitary, Tunnel, Turned, Unrest, Weapon, Workshop,
+};
+pub use regime::allegiance::{
+    Allegiance, Allowed, Answer, Away, Bar, Barred, Bars, Beating, Bent, BentCases, BentJustice,
+    BentPolice, Breakaway, Breakaways, Broke, Capture, Clique, Controlled, Cooling, Coup, Coups,
+    Credit, Divided, Doubts, Ear, Enlist, Extract, Favours, Feud, Feuds, Figure, Follows, Gain,
+    Heat, Held, Holds, Inner, Inquiry, Kinds, Leak, LoyaltyTest, LoyaltyTests, Mark, Marked, Marks,
+    Merger, Moves, Operative, Plant, Plot, Price, Protected, Punish, Recovers, Remerge, Seats,
+    Shield, Shields, Silence, Takeover, Thresholds,
+};
+pub use regime::court::{Investigators, MAX_REGIME_INVESTIGATORS};
+pub use regime::{
+    CollectorStance, CollectorState, Conduct, CustodyRecord, Discipline, Disregard, Employer,
+    Escape, Flight, GoodConduct, GrudgeHarm, HostageTerms, HostageWork, HostageWorkBy, Indenture,
+    LeaderGate, LeaderTrait, Lender, MAX_REGIME_DUE_TICKS, MAX_REGIME_EMPLOYERS,
+    MAX_REGIME_LENDERS, MAX_REGIME_LOANS, MAX_REGIME_MEASURES, MAX_REGIME_PERIOD,
+    MAX_REGIME_POSITIONS, MAX_REGIME_RECOVERY_PROFILES, MAX_REGIME_RECOVERY_STEPS,
+    MAX_REGIME_REPAYMENTS, Measure, Memory, Misconduct, OffenceRule, OrderKind, OverLimit, Pursuit,
+    REGIME_VERSION, Reckoning, RecordLoss, RecoveryKind, RecoveryProfile, RecoveryStep, Refusal,
+    RegimeConfig, Relation, RelationTerms, Resistance, Restitution, Strain, TaxRule, TaxSpending,
+    Vacancies, Violence, WorkBound,
+};
 pub use scenario::{LaboratoryKind, LaboratoryOptions, LaboratorySpace, Scenario};
+pub use travel::{MAX_DESTINATION_COOLDOWN, TRAVEL_POLICY_VERSION, TravelPolicy, TravelWallet};
 pub use tuning::{TuningError, TuningMetadata, TuningParameter};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -66,10 +113,10 @@ use fde_core::{
     },
     people::{ActivityKind, LegalStatus, LifeState, NeedConfig, PeopleError},
     world::{
-        ContractCommand, ContractInput, CurrentPosition, ProductionAvailability,
+        ContractCommand, ContractInput, CurrentPosition, HistorySegment, ProductionAvailability,
         ProductionBottleneck, ProductionCommand, ProductionEvidence, ProductionInput,
-        ProductionOutcome, RelocationObservation, RouteObservation, StatusObservation,
-        TravelOutcome, WorldError,
+        ProductionOutcome, RelocationObservation, RouteEvidence, RouteObservation,
+        StatusObservation, TravelOutcome, WorldError,
     },
 };
 use fde_profiler::{ProfileSnapshot, Profiler, ProfilerConfig};
@@ -81,6 +128,13 @@ use sha2::{Digest, Sha256};
 /// Schema, phase order and seed derivation strategy are independently explicit.
 pub const SCHEMA_VERSION: u32 = 2;
 pub const PIPELINE_VERSION: u32 = 1;
+/// Pipeline v1 plus the Stage 2 travel phases. A run uses it exactly when its
+/// scenario declares a [`TravelPolicy`]; v1 runs keep their exact bytes.
+pub const TRAVEL_PIPELINE_VERSION: u32 = 2;
+/// Pipeline v2 with the rules of loyalty in their fixed order: who is beside
+/// whom, and who goes first among people. A run uses it exactly when its
+/// regime declares an [`Allegiance`]; the others keep their exact bytes.
+pub const ALLEGIANCE_PIPELINE_VERSION: u32 = 3;
 pub const SEED_STRATEGY_VERSION: u32 = 1;
 
 /// Optional host execution ceilings. These are not domain rules and never enter
@@ -131,6 +185,148 @@ pub struct RuntimeConfig {
     /// availability instead of its declared one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub maintenance: Vec<MaintenanceSchedule>,
+    /// Stage 2 travel policy. Declaring one selects pipeline v2 for the run;
+    /// omitted when absent so v1 configurations keep their exact wire form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub travel: Option<TravelPolicy>,
+    /// Pipeline v2: explicitly selected actor-owned wallets per site, used to
+    /// rebind on arrival. Sorted by `(actor, site)`; omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub travel_wallets: Vec<TravelWallet>,
+    /// Pipeline v2: the organization planner. Omitted when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planner: Option<PlannerConfig>,
+    /// Pipeline v2: regional prices. Omitted when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prices: Option<PriceConfig>,
+    /// Pipeline v2: the regime table. Omitted when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regime: Option<RegimeConfig>,
+    /// Pipeline v2: event retention. Omitted when `None` (every event is
+    /// retained).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention: Option<Retention>,
+    /// The routes that lose shipments, and how often. Sorted and unique by
+    /// (`from`, `to`), at most 64. A route not named here loses nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub route_losses: Vec<RouteLoss>,
+}
+
+pub const MAX_ROUTE_LOSSES: usize = 64;
+
+/// Shipments travelling from `from` to `to` are lost at this rate, in parts
+/// per million. Whether one is lost is drawn from the run's seed and the
+/// shipment's id when it is due to arrive, so a run replays exactly.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RouteLoss {
+    pub from: fde_core::economy::StockLocation,
+    pub to: fde_core::economy::StockLocation,
+    pub loss_ppm: u32,
+}
+
+/// A number in 0..1,000,000 fixed by the run's seed and the shipment
+/// (SplitMix64 over both).
+fn loss_draw(seed: u64, shipment: ShipmentId) -> u32 {
+    let mix = |value: u64| {
+        let mut z = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    };
+    // Below a million, so it fits.
+    (mix(mix(seed) ^ shipment.0) % 1_000_000) as u32
+}
+
+pub const MAX_RETENTION_TICKS: u64 = 10_000;
+
+/// Every `seal_every_ticks`, events older than `keep_ticks` leave the retained
+/// history as one sealed segment handed to the host. Nothing is discarded:
+/// the canonical state keeps a digest chained over every sealed segment.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Retention {
+    pub seal_every_ticks: u64,
+    pub keep_ticks: u64,
+    /// ADR-0007: at the same cadence, also checkpoint the World: its rows
+    /// older than `keep_ticks` leave as a folded segment handed to the host,
+    /// and an input older than that can no longer be resent. Omitted while
+    /// false; the World of such a run is never checkpointed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fold_world: bool,
+}
+
+impl Retention {
+    fn is_valid(&self) -> bool {
+        (1..=MAX_RETENTION_TICKS).contains(&self.seal_every_ticks)
+            && (1..=MAX_RETENTION_TICKS).contains(&self.keep_ticks)
+    }
+}
+
+/// What has left the retained history so far.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sealed {
+    /// Events sealed so far; also the id of the first retained event.
+    pub events: u64,
+    pub through_tick: Tick,
+    /// `seal_digest` chained over every segment, lowercase hex.
+    pub digest: String,
+}
+
+/// What has been folded out of the World so far.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Folded {
+    /// Segments folded so far; also the World's checkpoint sequence.
+    pub segments: u64,
+    pub through_tick: Tick,
+    /// `fold_digest` chained over every segment, lowercase hex.
+    pub digest: String,
+}
+
+/// The rows one checkpoint folded out of the World, for the host's archive.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct FoldedSegment {
+    pub segment: HistorySegment,
+    pub digest: String,
+}
+
+/// The digest of a folded segment: SHA-256 over the previous segment's digest
+/// (none for the first) and the segment in the value-ordered JSON the state
+/// hash uses.
+pub fn fold_digest(
+    previous: Option<&str>,
+    segment: &HistorySegment,
+) -> Result<String, RuntimeError> {
+    let mut out = HashWriter(Sha256::new());
+    out.put(previous.unwrap_or_default().as_bytes());
+    serde_json::to_writer(&mut out, &serde_json::to_value(segment)?)?;
+    Ok(format!("{:x}", out.0.finalize()))
+}
+
+/// One sealed run of events, in id order, for the host's archive.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SealedSegment {
+    pub first_event: u64,
+    pub events: Vec<CausalEvent>,
+    pub through_tick: Tick,
+    pub digest: String,
+}
+
+/// The digest of a segment: SHA-256 over the previous segment's digest (none
+/// for the first) and the segment's events in the value-ordered JSON the state
+/// hash uses, comma separated.
+pub fn seal_digest(previous: Option<&str>, events: &[CausalEvent]) -> Result<String, RuntimeError> {
+    let mut out = HashWriter(Sha256::new());
+    out.put(previous.unwrap_or_default().as_bytes());
+    for (index, event) in events.iter().enumerate() {
+        if index > 0 {
+            out.put(b",");
+        }
+        serde_json::to_writer(&mut out, &serde_json::to_value(event)?)?;
+    }
+    Ok(format!("{:x}", out.0.finalize()))
 }
 
 /// One recurring abstract-producer run, due at `first_tick + k * every`. Each
@@ -177,8 +373,56 @@ impl ProductionSchedule {
 }
 
 impl RuntimeConfig {
+    /// The pipeline this configuration runs under, fixed for the whole run.
+    fn pipeline_version(&self) -> u32 {
+        if self
+            .regime
+            .as_ref()
+            .is_some_and(|regime| regime.allegiance.is_some())
+        {
+            return ALLEGIANCE_PIPELINE_VERSION;
+        }
+        // Pipeline v2 is the Stage 2 phases; each runs only when declared.
+        if self.travel.is_some()
+            || self.planner.is_some()
+            || self.prices.is_some()
+            || self.regime.is_some()
+            || self.retention.is_some()
+        {
+            TRAVEL_PIPELINE_VERSION
+        } else {
+            PIPELINE_VERSION
+        }
+    }
+
     fn validate(&self, world: &World) -> Result<(), RuntimeError> {
         if self.version != 1
+            || self.travel.is_some_and(|policy| !policy.is_valid())
+            || !travel::wallets_are_valid(&self.travel_wallets, self.travel, &self.actors, world)
+            || self
+                .planner
+                .as_ref()
+                .is_some_and(|planner| !planner.is_valid(world))
+            || self
+                .prices
+                .as_ref()
+                .is_some_and(|prices| !prices.is_valid(world))
+            || self
+                .regime
+                .as_ref()
+                .is_some_and(|regime| !regime.is_valid(world))
+            || self
+                .retention
+                .is_some_and(|retention| !retention.is_valid())
+            || self.route_losses.len() > MAX_ROUTE_LOSSES
+            || self
+                .route_losses
+                .windows(2)
+                .any(|pair| (pair[0].from, pair[0].to) >= (pair[1].from, pair[1].to))
+            || self
+                .route_losses
+                .iter()
+                .any(|route| route.from == route.to || !(1..=1_000_000).contains(&route.loss_ppm))
             || self.actors.windows(2).any(|pair| pair[0] >= pair[1])
             || self
                 .actors
@@ -298,12 +542,110 @@ pub enum CommandPayload {
         resource: ResourceId,
         amount: Quantity,
     },
+    /// The acting collector of a private recovery profile carries out its
+    /// steps, delays them or refuses.
+    CollectorStance {
+        profile: String,
+        collector: PersonId,
+        stance: CollectorStance,
+    },
+    /// The lender `lender` of the regime table loses its credit records:
+    /// burnt books, a destroyed datacenter. It then knows only the loans its
+    /// declared keepers remember, and the ones it makes from here on.
+    LoseRecords {
+        lender: String,
+    },
+    /// The court `court` of the regime table loses its records: the archive
+    /// burns, the city it sat in is gone. A sentence of its that still
+    /// waited to be carried out then lives only in the creditor's books and
+    /// in the living members of the court; with neither it is gone too.
+    LoseCourtRecords {
+        court: fde_types::OrganizationId,
+    },
+    /// `person` belongs to `organization` besides their own from now on,
+    /// in secret or openly, this loyal to it: an agent planted by the host.
+    PlantAgent {
+        person: PersonId,
+        organization: fde_types::OrganizationId,
+        secret: bool,
+        loyalty: u8,
+    },
+    /// The place `location` is destroyed. Everybody known to be there dies,
+    /// and so does anybody of unknown whereabouts who lives there; people
+    /// elsewhere or on the road are spared. Every court and lender of the
+    /// regime table whose members all lived there loses its records.
+    DestroyLocation {
+        location: fde_types::LocationId,
+    },
+    /// `person` leaves the servitude they entered on their own for the debt
+    /// `obligation`. The debt grows again from here. Nobody leaves a
+    /// servitude a court ordered.
+    LeaveServitude {
+        person: PersonId,
+        obligation: u64,
+    },
+    /// `person` flees the servitude a court ordered them into for the debt
+    /// `obligation`. They are out of reach and the debt grows again until
+    /// they are brought back.
+    FleeServitude {
+        person: PersonId,
+        obligation: u64,
+    },
+    /// A person takes up to `amount` from an account that is not theirs into
+    /// one that is. Core records it as a robbery with a victim.
+    Rob {
+        robber: PersonId,
+        from: AccountId,
+        to: AccountId,
+        resource: ResourceId,
+        amount: Quantity,
+    },
     SetNeeds {
         revision: u64,
         config: NeedConfig,
     },
+    /// Audited travel-policy revision. Valid only in a pipeline v2 run, with
+    /// `revision` exactly one past the current travel revision.
+    SetTravelPolicy {
+        revision: u64,
+        policy: TravelPolicy,
+    },
+    /// Audited planner revision. Valid only in a pipeline v2 run that declared
+    /// a planner, with `revision` exactly one past the current planner
+    /// revision. Opening lanes are tick-zero history and may not change; a
+    /// lane with a live contract keeps its contract identity, and the period
+    /// is fixed while any contract is live.
+    SetPlanner {
+        revision: u64,
+        config: PlannerConfig,
+    },
+    /// Audited price revision. Valid only in a run that declared prices, with
+    /// `revision` exactly one past the current price revision. Markets keep
+    /// their identity; bases, burn, bands and the period are revisable, and
+    /// every market is repriced at once.
+    SetPrices {
+        revision: u64,
+        config: PriceConfig,
+    },
+    /// Audited regime revision. Valid only in a run that declared a regime,
+    /// with `revision` exactly one past the current regime revision.
+    /// Employers keep their identity (id, account, resource); the period,
+    /// payrolls, leaders, measures and work bounds are revisable and govern
+    /// from each employer's next turn.
+    SetRegime {
+        revision: u64,
+        /// Boxed: a whole table is far bigger than any other payload.
+        config: Box<RegimeConfig>,
+    },
     ResumeAction {
         actor: PersonId,
+    },
+    /// Host lane evidence for a declared planner supply lane (pipeline v2 with
+    /// a planner). The latest observation replaces the previous one; the
+    /// planner never synthesizes evidence.
+    ObserveLane {
+        lane_id: String,
+        evidence: RouteEvidence,
     },
     /// Host-resolved contract input (creation, lifecycle, dispatch with route
     /// evidence, interruption). `observed_at` must be the tick it applies at.
@@ -436,6 +778,12 @@ pub struct StepResult {
     pub events: Vec<CausalEvent>,
     pub changes: Vec<StateChange>,
     pub state_hash: String,
+    /// The events this tick sealed out of the retained history, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed: Option<SealedSegment>,
+    /// The rows this tick folded out of the World, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folded: Option<FoldedSegment>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -447,6 +795,18 @@ struct Canonical {
     epoch: u64,
     state_version: u64,
     needs_revision: u64,
+    /// Applied `SetTravelPolicy` revisions; omitted while zero.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    travel_revision: u64,
+    /// Applied `SetPlanner` revisions; omitted while zero.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    planner_revision: u64,
+    /// Applied `SetPrices` revisions; omitted while zero.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    prices_revision: u64,
+    /// Applied `SetRegime` revisions; omitted while zero.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    regime_revision: u64,
     world: World,
     config: RuntimeConfig,
     inputs: Vec<InputRecord>,
@@ -456,6 +816,107 @@ struct Canonical {
     action_causes: BTreeMap<PersonId, u64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     travel_causes: BTreeMap<PersonId, u64>,
+    /// Pipeline v2: tick of each actor's latest runtime destination decision,
+    /// the base of the voluntary cooldown. Omitted when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    travel_decided_at: BTreeMap<PersonId, Tick>,
+    /// Pipeline v2: open trips away from home. Omitted when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    travel_episodes: BTreeMap<PersonId, travel::TravelEpisode>,
+    /// Pipeline v2: the planner's lane observations and commitments.
+    #[serde(default, skip_serializing_if = "planner::PlannerState::is_empty")]
+    planner: planner::PlannerState,
+    /// Pipeline v2: each market's price multiplier while not the base.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    prices: prices::PriceState,
+    /// Pipeline v2: what each employer has been rescued with so far.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    regime: regime::RegimeState,
+    /// Pipeline v2: per bounded employer, the ledger row its revenue was
+    /// counted through.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    regime_marks: regime::RegimeMarks,
+    /// Pipeline v2: per employer with a declared queue, the worker hired last.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    regime_queue: regime::RegimeQueue,
+    /// Who holds each private recovery profile's collector role, where a
+    /// stance was taken. Omitted when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    collectors: regime::CollectorStates,
+    /// Lenders whose credit records were lost, and what is remembered.
+    /// Omitted when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    lost_records: regime::LostRecords,
+    /// Courts whose records were lost, and when. Omitted when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    court_records_lost: regime::CourtLosses,
+    /// What each custody under way has been through. Omitted when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    custody: regime::Custodies,
+    /// Who has escaped custody as often as a table allowed. Omitted when
+    /// empty.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    escapers: regime::Escapers,
+    /// What each jail has been through. Omitted when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    jails: prison::Jails,
+    /// Guards held by people who broke out. Omitted when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    captives: prison::Captives,
+    /// Who an organization has a score with: a price owed or a mark.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    death_marks: regime::allegiance::Marks,
+    /// Whom a leader is trying with an order only they know of.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    loyalty_tests: regime::allegiance::LoyaltyTests,
+    /// What the world bars about somebody and was tried.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    bars: regime::allegiance::Bars,
+    /// When something last showed of somebody taken for less loyal.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    doubts: regime::allegiance::Doubts,
+    /// What organizations hold against each other that may cool.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    feuds: regime::allegiance::Feuds,
+    /// The organizations founded by those who broke away, and from what.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    breakaways: regime::allegiance::Breakaways,
+    /// The organizations out of which none may be founded, and since when
+    /// that is on record.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    breakaway_denials: BTreeMap<fde_types::OrganizationId, Tick>,
+    /// The coups tried, by the organization they were tried in.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    coups: regime::allegiance::Coups,
+    /// The organizations controlled from inside, by whom and since when.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    holds: regime::allegiance::Holds,
+    /// The cases a court's controller bent, and how.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    bent: regime::allegiance::BentCases,
+    /// The cases a controlled police kept from the court or did not carry
+    /// out, and for whom.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    shields: regime::allegiance::Shields,
+    /// Who was expelled for another allegiance and awaits trial.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    expelled: prison::Expulsions,
+    /// The protection money somebody told the court of.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    squeezes: prison::Squeezes,
+    /// Who is out on parole. Omitted when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    paroles: prison::Paroles,
+    /// Places a host destroyed: whatever is seated there has stopped for
+    /// good. Omitted when empty.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    razed: BTreeSet<fde_types::LocationId>,
+    /// Pipeline v2: what retention has sealed out of `events`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sealed: Option<Sealed>,
+    /// Pipeline v2: what `fold_world` has folded out of `world`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folded: Option<Folded>,
     /// The runtime event that dispatched each pending contract shipment. Omitted
     /// when empty so scenarios without contracts keep their exact wire form.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -572,12 +1033,16 @@ impl Runtime {
         Ok(Self {
             canonical: Canonical {
                 schema_version: SCHEMA_VERSION,
-                pipeline_version: PIPELINE_VERSION,
+                pipeline_version: scenario.config.pipeline_version(),
                 seed_strategy_version: SEED_STRATEGY_VERSION,
                 seed: scenario.seed,
                 epoch,
                 state_version: 0,
                 needs_revision: 0,
+                travel_revision: 0,
+                planner_revision: 0,
+                prices_revision: 0,
+                regime_revision: 0,
                 world: scenario.world.clone(),
                 config: scenario.config.clone(),
                 inputs: vec![],
@@ -585,6 +1050,37 @@ impl Runtime {
                 events: History::default(),
                 action_causes: BTreeMap::new(),
                 travel_causes: BTreeMap::new(),
+                travel_decided_at: BTreeMap::new(),
+                travel_episodes: BTreeMap::new(),
+                planner: planner::PlannerState::opening(scenario.config.planner.as_ref()),
+                prices: prices::PriceState::new(),
+                regime: regime::RegimeState::new(),
+                regime_marks: regime::RegimeMarks::new(),
+                regime_queue: regime::RegimeQueue::new(),
+                collectors: regime::CollectorStates::new(),
+                lost_records: regime::LostRecords::new(),
+                court_records_lost: regime::CourtLosses::new(),
+                custody: regime::Custodies::new(),
+                escapers: regime::Escapers::new(),
+                jails: prison::Jails::new(),
+                captives: prison::Captives::new(),
+                death_marks: regime::allegiance::Marks::new(),
+                loyalty_tests: regime::allegiance::LoyaltyTests::new(),
+                bars: regime::allegiance::Bars::new(),
+                doubts: regime::allegiance::Doubts::new(),
+                feuds: regime::allegiance::Feuds::new(),
+                breakaways: regime::allegiance::Breakaways::new(),
+                breakaway_denials: BTreeMap::new(),
+                coups: regime::allegiance::Coups::new(),
+                holds: regime::allegiance::Holds::new(),
+                bent: regime::allegiance::BentCases::new(),
+                shields: regime::allegiance::Shields::new(),
+                expelled: prison::Expulsions::new(),
+                squeezes: prison::Squeezes::new(),
+                paroles: prison::Paroles::new(),
+                razed: BTreeSet::new(),
+                sealed: None,
+                folded: None,
                 shipment_causes: BTreeMap::new(),
                 justice_pending: BTreeMap::new(),
                 operation_pending: BTreeMap::new(),
@@ -607,6 +1103,97 @@ impl Runtime {
     pub fn world(&self) -> &World {
         &self.canonical.world
     }
+    /// Lenders whose credit records were lost, and what is remembered.
+    pub fn lost_records(&self) -> &regime::LostRecords {
+        &self.canonical.lost_records
+    }
+    /// What each custody under way has been through, by case id.
+    pub fn custody(&self) -> &regime::Custodies {
+        &self.canonical.custody
+    }
+    /// The places a host destroyed.
+    pub fn razed(&self) -> &BTreeSet<fde_types::LocationId> {
+        &self.canonical.razed
+    }
+    /// How closely `person` is held, by the record of their custodies.
+    pub fn security_class(&self, person: PersonId) -> prison::SecurityClass {
+        regime::class_of(&self.canonical, person)
+    }
+    /// What each jail has been through.
+    pub fn jails(&self) -> &prison::Jails {
+        &self.canonical.jails
+    }
+    /// Guards held by people who broke out.
+    /// Who an organization has a score with: a price owed or a mark.
+    pub fn death_marks(&self) -> &regime::allegiance::Marks {
+        &self.canonical.death_marks
+    }
+    /// Whom a leader is trying with an order only they know of, by the
+    /// organization he leads.
+    pub fn loyalty_tests(&self) -> &regime::allegiance::LoyaltyTests {
+        &self.canonical.loyalty_tests
+    }
+    /// What the world bars about somebody and was tried, by person.
+    pub fn bars(&self) -> &regime::allegiance::Bars {
+        &self.canonical.bars
+    }
+    /// When something last showed of somebody taken for less loyal, by who
+    /// is taken for it and by whom.
+    pub fn doubts(&self) -> &regime::allegiance::Doubts {
+        &self.canonical.doubts
+    }
+    /// What organizations hold against each other that may cool.
+    pub fn feuds(&self) -> &regime::allegiance::Feuds {
+        &self.canonical.feuds
+    }
+    /// The organizations founded by those who broke away, and from what.
+    pub fn breakaways(&self) -> &regime::allegiance::Breakaways {
+        &self.canonical.breakaways
+    }
+    /// The organizations that denied a founding out of them, and the tick
+    /// it was first recorded.
+    pub fn breakaway_denials(&self) -> &BTreeMap<fde_types::OrganizationId, Tick> {
+        &self.canonical.breakaway_denials
+    }
+
+    /// The coups tried, by the organization they were tried in.
+    pub fn coups(&self) -> &regime::allegiance::Coups {
+        &self.canonical.coups
+    }
+    /// The organizations controlled from inside, by whom and since when.
+    pub fn holds(&self) -> &regime::allegiance::Holds {
+        &self.canonical.holds
+    }
+    /// The cases a court's controller bent, and how.
+    pub fn bent(&self) -> &regime::allegiance::BentCases {
+        &self.canonical.bent
+    }
+
+    /// The cases a controlled police kept from the court or did not carry
+    /// out, and for whom.
+    pub fn shields(&self) -> &regime::allegiance::Shields {
+        &self.canonical.shields
+    }
+
+    /// Who was expelled for another allegiance and awaits trial.
+    pub fn expelled(&self) -> &prison::Expulsions {
+        &self.canonical.expelled
+    }
+    pub fn captives(&self) -> &prison::Captives {
+        &self.canonical.captives
+    }
+    /// Who is out on parole.
+    pub fn paroles(&self) -> &prison::Paroles {
+        &self.canonical.paroles
+    }
+    /// Who has escaped custody as often as a table allowed.
+    pub fn escapers(&self) -> &regime::Escapers {
+        &self.canonical.escapers
+    }
+    /// Courts whose records were lost, and the tick of the loss.
+    pub fn court_records_lost(&self) -> &regime::CourtLosses {
+        &self.canonical.court_records_lost
+    }
     pub fn scenario(&self) -> &Scenario {
         &self.original
     }
@@ -621,9 +1208,39 @@ impl Runtime {
     pub fn config(&self) -> &RuntimeConfig {
         &self.canonical.config
     }
+    pub fn pipeline_version(&self) -> u32 {
+        self.canonical.pipeline_version
+    }
+    pub fn travel_revision(&self) -> u64 {
+        self.canonical.travel_revision
+    }
+    pub fn planner_revision(&self) -> u64 {
+        self.canonical.planner_revision
+    }
+    pub fn prices_revision(&self) -> u64 {
+        self.canonical.prices_revision
+    }
+    pub fn regime_revision(&self) -> u64 {
+        self.canonical.regime_revision
+    }
+    /// Each market's current price multiplier in percent; a market at its
+    /// base price has no entry.
+    pub fn price_multipliers(&self) -> &BTreeMap<String, u32> {
+        &self.canonical.prices
+    }
     pub fn needs_revision(&self) -> u64 {
         self.canonical.needs_revision
     }
+    /// What retention has sealed so far; `None` before the first segment.
+    pub fn sealed(&self) -> Option<&Sealed> {
+        self.canonical.sealed.as_ref()
+    }
+    /// What `fold_world` has folded out of the World so far; `None` before
+    /// the first segment.
+    pub fn folded(&self) -> Option<&Folded> {
+        self.canonical.folded.as_ref()
+    }
+    /// The retained events: all of them, or the window after the sealed ones.
     pub fn events(&self) -> &[CausalEvent] {
         self.canonical.events.as_slice()
     }
@@ -734,7 +1351,23 @@ impl Runtime {
                 None => self.original.resize(seed, population)?,
             }
         } else {
-            Scenario::laboratory_of_kind(kind, seed, LaboratoryOptions { population }, space)?
+            // Event retention is a host setting, not part of a kind: it
+            // survives the swap as it survives a reseed or a resize.
+            let mut scenario = Scenario::laboratory_of_kind(
+                kind,
+                seed,
+                LaboratoryOptions {
+                    population,
+                    // The household rule belongs to the host, not the kind.
+                    household_size: self
+                        .original
+                        .laboratory_options
+                        .map_or(0, |options| options.household_size),
+                },
+                space,
+            )?;
+            scenario.config.retention = self.original.config.retention;
+            scenario
         };
         self.reset_scenario(scenario)
     }
@@ -839,7 +1472,11 @@ impl Runtime {
 
     /// Re-align the event JSON cache with the committed canonical history.
     fn refresh_event_json(&mut self) -> Result<(), RuntimeError> {
-        let missing = self.canonical.events.as_slice()[self.event_json_count..].to_vec();
+        let missing = self
+            .canonical
+            .events
+            .suffix(self.event_json_count)
+            .ok_or(RuntimeError::InvalidSnapshot)?;
         self.append_event_json(&missing)
     }
 
@@ -1022,6 +1659,7 @@ impl Runtime {
             .production
             .iter()
             .filter(|schedule| schedule.due_at(next.get()))
+            .filter(|schedule| !is_razed(&candidate, schedule.account))
             .cloned()
             .collect();
         let contracts = candidate.world.due_local_contract_periods();
@@ -1055,6 +1693,28 @@ impl Runtime {
                 + operations::due_count(&candidate, next)
                 + institutions::due_count(&candidate, next),
         );
+        if candidate.pipeline_version >= TRAVEL_PIPELINE_VERSION
+            && candidate.config.planner.is_some()
+        {
+            let start = self.profiler.start();
+            let examined = planner::run(&mut candidate, next)?;
+            self.profiler.finish("planner", next.get(), start, examined);
+        }
+        if candidate.pipeline_version >= TRAVEL_PIPELINE_VERSION
+            && candidate.config.prices.is_some()
+        {
+            let start = self.profiler.start();
+            let examined = prices::run(&mut candidate, next)?;
+            self.profiler.finish("prices", next.get(), start, examined);
+        }
+        if candidate.pipeline_version >= TRAVEL_PIPELINE_VERSION
+            && candidate.config.regime.is_some()
+        {
+            let start = self.profiler.start();
+            let examined = regime::run(&mut candidate, next)?;
+            regime::allegiance::tell(&mut candidate, next)?;
+            self.profiler.finish("regime", next.get(), start, examined);
+        }
 
         let actors = candidate.config.actors.clone();
         // Freeze the preexisting busy worklist; completed duration-one actions
@@ -1104,6 +1764,17 @@ impl Runtime {
         candidate
             .world
             .advance_needs_batch(&needs_work, &candidate.config.needs)?;
+        // This tick's events are the tail of the history, and the events this
+        // loop emits are not command applications, so one read serves everyone.
+        let mut command_causes: Vec<u64> = candidate
+            .events
+            .iter()
+            .rev()
+            .take_while(|e| e.tick == next)
+            .filter(|e| e.rule_id == "runtime.command.apply.v1")
+            .map(|e| e.id)
+            .collect();
+        command_causes.reverse();
         for (actor, activity) in needs_work {
             let before = &needs_before[&actor];
             let effects = changes(
@@ -1111,12 +1782,7 @@ impl Runtime {
                 before,
                 &serde_json::to_value(&candidate.world.people()[&actor])?,
             );
-            let mut causes: Vec<_> = candidate
-                .events
-                .iter()
-                .filter(|e| e.tick == next && e.rule_id == "runtime.command.apply.v1")
-                .map(|e| e.id)
-                .collect();
+            let mut causes = command_causes.clone();
             if activity == ActivityKind::Traveling {
                 causes.extend(candidate.travel_causes.get(&actor).copied());
                 causes.sort_unstable();
@@ -1152,12 +1818,37 @@ impl Runtime {
                     && !busy.contains(actor)
             })
             .collect();
-        let admissions: BTreeMap<_, _> = candidate
-            .world
-            .admit_bound_actions(&eligible)?
+        // A declared hiring queue asks the workers who waited longest first;
+        // each part is still admitted in ascending id against the earlier
+        // actors' actual writes.
+        // The bound are offered work before anyone else.
+        let (bonded, eligible): (Vec<_>, Vec<_>) = eligible
+            .into_iter()
+            .partition(|actor| candidate.world.bound_employer(*actor).is_some());
+        let mut admitted = if bonded.is_empty() {
+            Vec::new()
+        } else {
+            candidate.world.admit_bound_actions(&bonded)?
+        };
+        let (first, after) = regime::admission_order(&candidate, &eligible);
+        admitted.extend(regime::allegiance::favours::admit(
+            &mut candidate,
+            next,
+            [first, after],
+        )?);
+        let hired: Vec<_> = admitted
+            .iter()
+            .filter(|record| record.transition.is_some())
+            .filter_map(|record| record.decision.selected.as_ref())
+            .filter(|intent| intent.kind == fde_core::people::ActionKind::Work)
+            .map(|intent| (intent.actor, intent.action_id))
+            .collect();
+        regime::note_hired(&mut candidate, &hired);
+        let admissions: BTreeMap<_, _> = admitted
             .into_iter()
             .map(|record| (record.actor, record))
             .collect();
+        let mut idle = Vec::new();
         for &actor in &actors {
             let p = &candidate.world.people()[&actor];
             if p.life != LifeState::Alive
@@ -1206,6 +1897,9 @@ impl Runtime {
                     message: "Core scored all bound candidates".into(),
                 },
             )?;
+            if record.transition.is_none() {
+                idle.push(actor);
+            }
             if let Some(transition) = &record.transition {
                 let outcome = &transition.outcome;
                 let mut effects = changes(
@@ -1233,6 +1927,14 @@ impl Runtime {
             start,
             decisions_processed,
         );
+        if candidate.pipeline_version >= TRAVEL_PIPELINE_VERSION
+            && candidate.config.travel.is_some()
+        {
+            let start = self.profiler.start();
+            let considered = travel::run_policy(&mut candidate, &idle, &need_causes)?;
+            self.profiler
+                .finish("travel_policy", next.get(), start, considered);
+        }
 
         let start = self.profiler.start();
         let mut progressed = 0;
@@ -1354,6 +2056,11 @@ impl Runtime {
             )?;
             if arrived {
                 candidate.travel_causes.remove(&actor);
+                if candidate.pipeline_version >= TRAVEL_PIPELINE_VERSION
+                    && let TravelOutcome::Arrived { location, .. } = outcome
+                {
+                    travel::after_arrival(&mut candidate, actor, location, id)?;
+                }
             } else {
                 candidate.travel_causes.insert(actor, id);
             }
@@ -1381,28 +2088,43 @@ impl Runtime {
             .ok_or(RuntimeError::Overflow)?;
         // One World JSON view per tick serves both the delta and the hash.
         cost::record_world_view();
-        let after_world = serde_json::to_value(&candidate.world)?;
+        let mut after_world = serde_json::to_value(&candidate.world)?;
         let mut delta = changes("", &before, &after_world);
+        rebase(&mut delta, &candidate.world);
         delta.extend(changes(
             "/runtime/config",
             &config_before,
             &serde_json::to_value(&candidate.config)?,
         ));
+        let tick_events = candidate
+            .events
+            .suffix(event_start)
+            .ok_or(RuntimeError::InvalidSnapshot)?;
+        let sealed = seal(&mut candidate, next)?;
+        // The fold is no change of the tick: it happens after the delta, and
+        // the next tick's delta starts from the folded view.
+        let folded = fold(&mut candidate, next)?;
+        if folded.is_some() {
+            cost::record_world_view();
+            after_world = serde_json::to_value(&candidate.world)?;
+        }
         let state_hash = hash(
             &self.original,
             &candidate,
             &after_world,
-            Some((&self.event_json, self.event_json_count)),
+            // A sealing tick re-renders the shortened window.
+            sealed
+                .is_none()
+                .then_some((&self.event_json[..], self.event_json_count)),
         )?;
         let result = StepResult {
             tick: next,
             state_version: candidate.state_version,
-            events: candidate
-                .events
-                .suffix(event_start)
-                .ok_or(RuntimeError::InvalidSnapshot)?,
+            events: tick_events,
             changes: delta,
             state_hash,
+            sealed,
+            folded,
         };
         self.profiler.finish(
             "validation_hash_diff",
@@ -1413,7 +2135,14 @@ impl Runtime {
         // Commit: publish the validated candidate, then refresh the
         // noncanonical views from it. The previous canonical state becomes the
         // reusable spare buffer, so the next tick reuses these allocations.
-        self.append_event_json(&candidate.events.as_slice()[event_start..])?;
+        if result.sealed.is_some() {
+            self.event_json.clear();
+            self.event_json_count = 0;
+            let window: Vec<_> = candidate.events.iter().cloned().collect();
+            self.append_event_json(&window)?;
+        } else {
+            self.append_event_json(&result.events)?;
+        }
         let previous = std::mem::replace(&mut self.canonical, candidate);
         self.spare_canonical = Some(previous);
         self.world_view = Some(after_world);
@@ -1477,7 +2206,7 @@ impl Runtime {
         }
         let save: Save = serde_json::from_str(json)?;
         if save.canonical.schema_version != SCHEMA_VERSION
-            || save.canonical.pipeline_version != PIPELINE_VERSION
+            || save.canonical.pipeline_version != save.scenario.config.pipeline_version()
             || save.canonical.seed_strategy_version != SEED_STRATEGY_VERSION
         {
             return Err(RuntimeError::InvalidSnapshot);
@@ -1497,28 +2226,40 @@ impl Runtime {
     /// Transitive causal ancestry, in stable event-ID order. Roots legitimately
     /// have no causes; every non-root reference points strictly backward.
     pub fn causes(&self, id: u64) -> Result<Vec<&CausalEvent>, RuntimeError> {
+        // Sealed ancestors are the archive's to answer; the walk stops there.
+        let first = self.canonical.sealed.as_ref().map_or(0, |s| s.events);
+        let at = |id: u64| {
+            id.checked_sub(first)
+                .and_then(|index| usize::try_from(index).ok())
+                .and_then(|index| self.canonical.events.get(index))
+                .filter(|e| e.id == id)
+                .ok_or(RuntimeError::InvalidSnapshot)
+        };
         let mut stack = vec![id];
         let mut seen = BTreeSet::new();
         while let Some(current) = stack.pop() {
-            let e = self
-                .events()
-                .get(usize::try_from(current).map_err(|_| RuntimeError::InvalidSnapshot)?)
-                .filter(|e| e.id == current)
-                .ok_or(RuntimeError::InvalidSnapshot)?;
-            for &cause in &e.caused_by {
+            for &cause in &at(current)?.caused_by {
                 if cause >= current {
                     return Err(RuntimeError::InvalidSnapshot);
                 }
-                if seen.insert(cause) {
+                if cause >= first && seen.insert(cause) {
                     stack.push(cause);
                 }
             }
         }
-        Ok(seen
-            .into_iter()
-            .map(|i| &self.events()[i as usize])
-            .collect())
+        seen.into_iter().map(at).collect()
     }
+}
+
+/// Whether `account` is kept at a place a host destroyed.
+pub(crate) fn is_razed(c: &Canonical, account: fde_core::economy::AccountId) -> bool {
+    !c.razed.is_empty()
+        && c.world
+            .economy()
+            .accounts
+            .get(&account)
+            .and_then(|account| account.location)
+            .is_some_and(|at| c.razed.contains(&fde_types::LocationId(at.0)))
 }
 
 /// Issue one due schedule as a core production input and record its receipt.
@@ -1530,13 +2271,31 @@ fn run_production(
     maintenance_causes: Vec<u64>,
 ) -> Result<(), RuntimeError> {
     let input_id = format!("schedule:{}:{}", schedule.id, tick.get());
+    // A schedule follows its account: once the organization it names is
+    // dissolved, whoever the account passed to runs it.
+    let by = match schedule.by {
+        AccountOwner::Organization(id)
+            if c.world
+                .institutions()
+                .organizations
+                .get(&id)
+                .is_some_and(|organization| organization.dissolved) =>
+        {
+            c.world
+                .economy()
+                .accounts
+                .get(&schedule.account)
+                .map_or(schedule.by, |account| account.owner)
+        }
+        by => by,
+    };
     let input = ProductionInput {
         input_id: input_id.clone(),
         observed_at: tick,
         source: "runtime.schedule.v1".into(),
         proof: format!("config.v{}", c.config.version),
         command: ProductionCommand::Produce {
-            by: schedule.by,
+            by,
             plan: ProductionPlan {
                 account: schedule.account,
                 recipe: schedule.recipe,
@@ -1609,6 +2368,7 @@ fn same_tick_command_causes(c: &Canonical, tick: Tick) -> Vec<u64> {
 /// claim them and pre-empt the scheduled work.
 const SETTLE_INPUT_PREFIX: &str = "contract:settle:";
 const ARRIVE_INPUT_PREFIX: &str = "contract:arrive:";
+const LOSE_INPUT_PREFIX: &str = "contract:lose:";
 
 /// Settle one due local contract period through the core contract input. A
 /// domain refusal (for example a party that no longer controls its account)
@@ -1716,6 +2476,19 @@ fn settle_local_contract(
     Ok(())
 }
 
+/// On a route declared to lose shipments the seed decides this one's fate:
+/// the declared rate and the draw, when the draw loses it.
+pub(crate) fn route_loss(c: &Canonical, shipment: ShipmentId) -> Option<(u32, u32)> {
+    let ship = c.world.economy().shipments.get(&shipment)?;
+    let ends = (*ship.route.first()?, *ship.route.last()?);
+    c.config
+        .route_losses
+        .iter()
+        .find(|route| (route.from, route.to) == ends)
+        .map(|route| (route.loss_ppm, loss_draw(c.seed, shipment)))
+        .filter(|(loss_ppm, draw)| draw < loss_ppm)
+}
+
 /// Deliver one due contract shipment through the core `Arrive` input. The
 /// dispatch event recorded in the cause cursor, plus same-tick applied
 /// commands, explain the arrival. Core `Arrive` asserts no owner control, so
@@ -1726,24 +2499,38 @@ fn arrive_shipment(
     shipment: ShipmentId,
     tick: Tick,
 ) -> Result<(), RuntimeError> {
-    let input_id = format!("{ARRIVE_INPUT_PREFIX}{}:{}", shipment.0, tick.get());
-    let contract = c
-        .world
-        .economy()
-        .shipments
-        .get(&shipment)
-        .and_then(|ship| ship.contract);
+    let ship = c.world.economy().shipments.get(&shipment);
+    let contract = ship.and_then(|ship| ship.contract);
+    let lost = route_loss(c, shipment);
+    let (prefix, command, done, refused) = match lost {
+        Some(_) => (
+            LOSE_INPUT_PREFIX,
+            ContractCommand::Lose {
+                shipment,
+                cause: "lost_on_route".into(),
+            },
+            "contract_shipment_lost",
+            "contract_loss_rejected",
+        ),
+        None => (
+            ARRIVE_INPUT_PREFIX,
+            ContractCommand::Arrive { shipment },
+            "contract_shipment_arrived",
+            "contract_arrival_rejected",
+        ),
+    };
+    let input_id = format!("{prefix}{}:{}", shipment.0, tick.get());
     let input = ContractInput {
         input_id: input_id.clone(),
         observed_at: tick,
         source: "runtime.contracts.v1".into(),
         proof: format!("pipeline.v{PIPELINE_VERSION}"),
-        command: ContractCommand::Arrive { shipment },
+        command,
     };
     let before = serde_json::to_value(&c.world)?;
     let (kind, reason, effects, detail) = match c.world.apply_contract(input) {
         Ok(receipt) => (
-            "contract_shipment_arrived",
+            done,
             ReasonCode::Applied,
             changes("", &before, &serde_json::to_value(&c.world)?),
             serde_json::json!({"receipt_sequence": receipt.sequence}),
@@ -1752,7 +2539,7 @@ fn arrive_shipment(
         Err(error) => {
             let error = RuntimeError::World(error);
             (
-                "contract_arrival_rejected",
+                refused,
                 command_reason(&error),
                 vec![],
                 serde_json::json!({"error": format!("{error:?}")}),
@@ -1761,6 +2548,16 @@ fn arrive_shipment(
     };
     let mut causes = same_tick_command_causes(c, tick);
     causes.extend(c.shipment_causes.get(&shipment).copied());
+    let mut inputs = serde_json::json!({
+        "shipment": shipment.0,
+        "contract": contract.map(|id| id.0),
+        "input_id": input_id,
+        "result": detail,
+    });
+    if let Some((loss_ppm, draw)) = lost {
+        inputs["loss_ppm"] = loss_ppm.into();
+        inputs["draw"] = draw.into();
+    }
     emit(
         c,
         EventSpec {
@@ -1768,18 +2565,13 @@ fn arrive_shipment(
             actor: None,
             causes,
             rule: "world.contracts.v1",
-            inputs: serde_json::json!({
-                "shipment": shipment.0,
-                "contract": contract.map(|id| id.0),
-                "input_id": input_id,
-                "result": detail,
-            }),
+            inputs,
             effects,
             reason,
             message: format!("Scheduled contract shipment {} arrival", shipment.0),
         },
     )?;
-    if kind == "contract_shipment_arrived" {
+    if kind == done {
         c.shipment_causes.remove(&shipment);
     }
     Ok(())
@@ -1795,11 +2587,195 @@ struct EventSpec<'a> {
     reason: ReasonCode,
     message: String,
 }
+/// Seal the events older than the retention window, if this tick is due.
+fn seal(c: &mut Canonical, tick: Tick) -> Result<Option<SealedSegment>, RuntimeError> {
+    let Some(retention) = c.config.retention else {
+        return Ok(None);
+    };
+    let Some(through) = tick.get().checked_sub(retention.keep_ticks) else {
+        return Ok(None);
+    };
+    if !tick.get().is_multiple_of(retention.seal_every_ticks) {
+        return Ok(None);
+    }
+    let count = c
+        .events
+        .iter()
+        .take_while(|event| event.tick.get() <= through)
+        .count();
+    if count == 0 {
+        return Ok(None);
+    }
+    let events = c.events.drain_front(count);
+    let first_event = c.sealed.as_ref().map_or(0, |sealed| sealed.events);
+    let digest = seal_digest(
+        c.sealed.as_ref().map(|sealed| sealed.digest.as_str()),
+        &events,
+    )?;
+    let through_tick = Tick::new(through);
+    c.sealed = Some(Sealed {
+        events: u64::try_from(count)
+            .ok()
+            .and_then(|count| first_event.checked_add(count))
+            .ok_or(RuntimeError::Overflow)?,
+        through_tick,
+        digest: digest.clone(),
+    });
+    Ok(Some(SealedSegment {
+        first_event,
+        events,
+        through_tick,
+        digest,
+    }))
+}
+
+/// Checkpoint the World behind the retention window, if this tick is due and
+/// the run declared `fold_world`. A World that cannot fold yet is left whole.
+fn fold(c: &mut Canonical, tick: Tick) -> Result<Option<FoldedSegment>, RuntimeError> {
+    let Some(retention) = c.config.retention.filter(|retention| retention.fold_world) else {
+        return Ok(None);
+    };
+    let Some(mut through) = tick.get().checked_sub(retention.keep_ticks) else {
+        return Ok(None);
+    };
+    if !tick.get().is_multiple_of(retention.seal_every_ticks) {
+        return Ok(None);
+    }
+    // A bounded employer's revenue is counted from the ledger rows after its
+    // mark, so those rows stay until its next turn has read them.
+    if let Some(mark) = c.config.regime.as_ref().and_then(|regime| {
+        regime
+            .employers
+            .iter()
+            .filter(|employer| employer.work_bound.is_some())
+            .map(|employer| employer.id.as_str())
+            // The tax turn reads wages from the rows after its own mark.
+            .chain(regime.tax.as_ref().map(|_| regime::TAX_MARK))
+            .map(|id| c.regime_marks.get(id).copied().unwrap_or(0))
+            .min()
+    }) && let Some(row) = c.world.economy().ledger.iter().find(|row| row.id.0 > mark)
+    {
+        let Some(before) = row.tick.get().checked_sub(1) else {
+            return Ok(None);
+        };
+        through = through.min(before);
+    }
+    if c.world
+        .history_checkpoint()
+        .is_some_and(|taken| through <= taken.through_tick.get())
+    {
+        return Ok(None);
+    }
+    let segment = match c.world.checkpoint(Tick::new(through)) {
+        Ok(segment) => segment,
+        Err(WorldError::ConfigurationLocked) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let digest = fold_digest(
+        c.folded.as_ref().map(|folded| folded.digest.as_str()),
+        &segment,
+    )?;
+    c.folded = Some(Folded {
+        segments: segment.sequence,
+        through_tick: segment.through_tick,
+        digest: digest.clone(),
+    });
+    Ok(Some(FoldedSegment { segment, digest }))
+}
+
+/// Folded stores are arrays that lost their oldest rows, so an index into
+/// what is kept is not the row's position in the history. Published paths
+/// name that position: a run that folds publishes what one that does not.
+fn rebase(changes: &mut Vec<StateChange>, world: &World) {
+    let Some(bases) = world.history_bases() else {
+        return;
+    };
+    let people = &world
+        .history_checkpoint()
+        .expect("bases come from the checkpoint")
+        .people;
+    let base_of = |path: &str| -> Option<(usize, u64)> {
+        for (store, base) in [
+            ("/economy/ledger", bases.ledger),
+            ("/receipts", bases.receipts),
+            ("/service_store/events", bases.service_events),
+            ("/production_journal/receipts", bases.production_receipts),
+            ("/obligation_journal/receipts", bases.obligation_receipts),
+            ("/issuer_journal", bases.issuer_receipts),
+            ("/contract_journal/receipts", bases.contract_receipts),
+            ("/logistics/receipts", bases.logistics_receipts),
+        ] {
+            if path
+                .strip_prefix(store)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            {
+                return Some((store.len(), base));
+            }
+        }
+        let rest = path.strip_prefix("/people/")?;
+        let (person, rest) = rest.split_once('/')?;
+        let folded = people.get(&PersonId(person.parse().ok()?))?;
+        for (field, base) in [
+            ("committed_intents", folded.intents),
+            ("activity_history", folded.activity),
+        ] {
+            if rest
+                .strip_prefix(field)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            {
+                return Some(("/people/".len() + person.len() + 1 + field.len(), base));
+            }
+        }
+        None
+    };
+    let mut rebased = Vec::with_capacity(changes.len());
+    for mut change in changes.drain(..) {
+        let Some((store, base)) = base_of(&change.path).filter(|(_, base)| *base > 0) else {
+            rebased.push(change);
+            continue;
+        };
+        if change.path.len() == store {
+            // A store whose every row was folded serializes as absent, so
+            // its next rows arrive as one new array.
+            match (&change.before, change.after) {
+                (Value::Null, Value::Array(rows)) => {
+                    for (index, row) in rows.into_iter().enumerate() {
+                        rebased.push(StateChange {
+                            path: format!("{}/{}", change.path, base + index as u64),
+                            before: Value::Null,
+                            after: row,
+                        });
+                    }
+                }
+                (_, after) => {
+                    change.after = after;
+                    rebased.push(change);
+                }
+            }
+            continue;
+        }
+        let rest = &change.path[store + 1..];
+        let (index, tail) = rest.split_once('/').map_or((rest, ""), |(index, tail)| {
+            (index, &rest[index.len()..][..tail.len() + 1])
+        });
+        if let Ok(index) = index.parse::<u64>() {
+            change.path = format!("{}/{}{}", &change.path[..store], base + index, tail);
+        }
+        rebased.push(change);
+    }
+    *changes = rebased;
+}
+
 fn emit(c: &mut Canonical, mut e: EventSpec<'_>) -> Result<u64, RuntimeError> {
-    if c.events.len() >= c.config.max_events {
+    rebase(&mut e.effects, &c.world);
+    // Event ids are dense over the whole run, sealed events included.
+    let id = u64::try_from(c.events.len())
+        .ok()
+        .and_then(|live| live.checked_add(c.sealed.as_ref().map_or(0, |s| s.events)))
+        .ok_or(RuntimeError::Overflow)?;
+    if usize::try_from(id).map_or(true, |total| total >= c.config.max_events) {
         return Err(RuntimeError::LimitExceeded);
     }
-    let id = u64::try_from(c.events.len()).map_err(|_| RuntimeError::Overflow)?;
     e.causes.sort_unstable();
     e.causes.dedup();
     if e.causes.iter().any(|&cause| cause >= id) {
@@ -1851,7 +2827,23 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
     let mut world = c.world.clone();
     let mut config = c.config.clone();
     let mut needs_revision = c.needs_revision;
+    let mut travel_revision = c.travel_revision;
+    let mut planner_revision = c.planner_revision;
+    let mut prices_revision = c.prices_revision;
+    let mut regime_revision = c.regime_revision;
+    let mut collector = None;
+    let mut records = None;
+    let mut court_loss = None;
+    // A destroyed place: who died with the cause of what they were doing,
+    // and the records lost with it.
+    let mut razed: Vec<(PersonId, Option<u64>)> = Vec::new();
+    let mut razed_records = Vec::new();
+    let mut razed_courts = Vec::new();
+    let mut razed_place = None;
+    let mut journal = None;
+    let mut price_journal = None;
     let mut dispatched = None;
+    let mut lane = None;
     let mut justice_due = None;
     let mut operation_due = None;
     let mut institution_due = None;
@@ -1895,6 +2887,470 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
                 resource,
                 amount,
             } => serde_json::to_value(world.transfer_resource(*from, *to, *resource, *amount)?)?,
+            CommandPayload::CollectorStance {
+                profile,
+                collector: person,
+                stance,
+            } => {
+                let state = regime::set_stance(
+                    &c.collectors,
+                    config.regime.as_ref(),
+                    world.tick(),
+                    profile,
+                    *person,
+                    *stance,
+                )?;
+                let result = serde_json::to_value(&state)?;
+                collector = Some((profile.clone(), state));
+                result
+            }
+            CommandPayload::LoseRecords { lender } => {
+                let loss =
+                    regime::lose_records(&world, config.regime.as_ref(), &c.lost_records, lender)?;
+                let result = serde_json::to_value(&loss)?;
+                records = Some((lender.clone(), loss));
+                result
+            }
+            CommandPayload::LoseCourtRecords { court } => {
+                if !regime::is_court(config.regime.as_ref(), *court) {
+                    return Err(RuntimeError::InvalidCommand);
+                }
+                court_loss = Some((*court, world.tick()));
+                serde_json::json!({ "court": court, "at": world.tick() })
+            }
+            CommandPayload::PlantAgent {
+                person,
+                organization,
+                secret,
+                loyalty,
+            } => {
+                world
+                    .affiliate(fde_core::world::AffiliateInput {
+                        subject: *person,
+                        organization: *organization,
+                        secret: *secret,
+                        loyalty: *loyalty,
+                    })
+                    .map_err(|_| RuntimeError::InvalidCommand)?;
+                serde_json::json!({
+                    "person": person, "organization": organization, "secret": secret,
+                    "loyalty": loyalty, "at": world.tick(),
+                })
+            }
+            CommandPayload::DestroyLocation { location } => {
+                // A place is destroyed once.
+                if c.razed.contains(location) {
+                    return Err(RuntimeError::InvalidCommand);
+                }
+                let tick = world.tick();
+                let there = |world: &World, account: fde_core::economy::AccountId| {
+                    world
+                        .economy()
+                        .accounts
+                        .get(&account)
+                        .and_then(|account| account.location)
+                        .is_some_and(|at| at.0 == location.0)
+                };
+                let lives_there = |world: &World, person: PersonId| {
+                    world
+                        .people()
+                        .get(&person)
+                        .and_then(|person| person.relations.residence)
+                        == Some(*location)
+                };
+                // Known to be there, or of unknown whereabouts and living
+                // there. Somebody on the road is spared.
+                let victims: Vec<PersonId> = world
+                    .people()
+                    .values()
+                    .filter(|person| person.life == LifeState::Alive)
+                    .filter(|person| match world.current_position(person.id) {
+                        Some(CurrentPosition::KnownAt(at)) => at == *location,
+                        Some(CurrentPosition::InTransit { .. }) => false,
+                        Some(CurrentPosition::Unknown) | None => {
+                            person.relations.residence == Some(*location)
+                        }
+                    })
+                    .map(|person| person.id)
+                    .collect();
+                // Seated there: every current member lived there.
+                let seated = |world: &World, owner: fde_core::economy::AccountOwner| match owner {
+                    fde_core::economy::AccountOwner::Person(person) => lives_there(world, person),
+                    fde_core::economy::AccountOwner::Organization(id) => world
+                        .institutions()
+                        .organizations
+                        .get(&id)
+                        .is_some_and(|organization| {
+                            let mut current = organization
+                                .members
+                                .iter()
+                                .filter(|row| row.left.is_none())
+                                .peekable();
+                            current.peek().is_some()
+                                && current.all(|row| lives_there(world, row.person))
+                        }),
+                };
+                let courts: Vec<fde_types::OrganizationId> = world
+                    .institutions()
+                    .organizations
+                    .keys()
+                    .copied()
+                    .filter(|id| {
+                        regime::is_court(config.regime.as_ref(), *id)
+                            && seated(&world, fde_core::economy::AccountOwner::Organization(*id))
+                    })
+                    .collect();
+                let lenders: Vec<String> = config
+                    .regime
+                    .iter()
+                    .flat_map(|table| table.lenders.iter())
+                    .filter(|lender| {
+                        world
+                            .economy()
+                            .accounts
+                            .get(&lender.account)
+                            .is_some_and(|account| seated(&world, account.owner))
+                    })
+                    .map(|lender| lender.id.clone())
+                    .collect();
+                // What is stored there, and the roads through it still open.
+                let goods: Vec<(
+                    fde_core::economy::AccountId,
+                    fde_types::ResourceId,
+                    fde_types::Quantity,
+                )> = world
+                    .economy()
+                    .accounts
+                    .values()
+                    .filter(|account| account.location.map(|at| at.0) == Some(location.0))
+                    .flat_map(|account| {
+                        account
+                            .balances
+                            .iter()
+                            .filter(|(_, balance)| balance.available > fde_types::Quantity::ZERO)
+                            .map(|(resource, balance)| (account.id, *resource, balance.available))
+                    })
+                    .collect();
+                let roads: Vec<fde_core::world::RouteObservation> = world
+                    .route_observations()
+                    .filter(|route| {
+                        route.status != fde_core::world::RouteAvailability::Blocked
+                            && route.path.contains(location)
+                    })
+                    .cloned()
+                    .collect();
+                // The businesses kept there: they stop for good.
+                let mut closed = std::collections::BTreeMap::<&str, Vec<String>>::new();
+                closed.insert(
+                    "production",
+                    config
+                        .production
+                        .iter()
+                        .filter(|schedule| there(&world, schedule.account))
+                        .map(|schedule| schedule.id.clone())
+                        .collect(),
+                );
+                closed.insert(
+                    "maintenance",
+                    config
+                        .maintenance
+                        .iter()
+                        .filter(|schedule| there(&world, schedule.account))
+                        .map(|schedule| schedule.id.clone())
+                        .collect(),
+                );
+                closed.insert(
+                    "markets",
+                    config
+                        .prices
+                        .iter()
+                        .flat_map(|prices| prices.markets.iter())
+                        .filter(|market| there(&world, market.stock))
+                        .map(|market| market.id.clone())
+                        .collect(),
+                );
+                closed.insert(
+                    "lanes",
+                    config
+                        .planner
+                        .iter()
+                        .flat_map(|planner| planner.lanes.iter())
+                        .filter(|lane| lane.accounts().any(|account| there(&world, account)))
+                        .map(|lane| lane.id.clone())
+                        .collect(),
+                );
+                closed.insert(
+                    "employers",
+                    config
+                        .regime
+                        .iter()
+                        .flat_map(|table| table.employers.iter())
+                        .filter(|employer| there(&world, employer.account))
+                        .map(|employer| employer.id.clone())
+                        .collect(),
+                );
+                closed.insert(
+                    "lenders",
+                    config
+                        .regime
+                        .iter()
+                        .flat_map(|table| table.lenders.iter())
+                        .filter(|lender| there(&world, lender.account))
+                        .map(|lender| lender.id.clone())
+                        .collect(),
+                );
+                closed.retain(|_, ids| !ids.is_empty());
+                // What is on its way there never arrives.
+                let coming: Vec<(fde_core::economy::ShipmentId, bool)> = world
+                    .economy()
+                    .shipments
+                    .values()
+                    .filter(|shipment| {
+                        matches!(
+                            shipment.status,
+                            fde_core::economy::ShipmentStatus::InTransit
+                                | fde_core::economy::ShipmentStatus::Blocked
+                                | fde_core::economy::ShipmentStatus::Diverted
+                        ) && there(&world, shipment.to)
+                    })
+                    .map(|shipment| (shipment.id, shipment.contract.is_some()))
+                    .collect();
+                // The supply contracts with an end there, running or
+                // suspended, with the owners of both ends: the provider's
+                // owner ends a contract over a road, either side a local one.
+                let contracts: Vec<(
+                    fde_core::economy::ContractId,
+                    bool,
+                    [fde_core::economy::AccountOwner; 2],
+                )> = world
+                    .economy()
+                    .contracts
+                    .values()
+                    .filter(|contract| (contract.active || contract.suspended) && !contract.failed)
+                    .filter(|contract| {
+                        [contract.provider, contract.customer]
+                            .into_iter()
+                            .any(|account| there(&world, account))
+                    })
+                    .filter_map(|contract| {
+                        let owner =
+                            |account| world.economy().accounts.get(&account).map(|a| a.owner);
+                        Some((
+                            contract.id,
+                            contract.route.is_some(),
+                            [owner(contract.provider)?, owner(contract.customer)?],
+                        ))
+                    })
+                    .collect();
+                if victims.is_empty()
+                    && courts.is_empty()
+                    && lenders.is_empty()
+                    && goods.is_empty()
+                    && roads.is_empty()
+                    && closed.is_empty()
+                    && coming.is_empty()
+                {
+                    return Err(RuntimeError::InvalidCommand);
+                }
+                let command_id = &record.command.command_id;
+                let mut shipments_lost = Vec::new();
+                for (shipment, contracted) in &coming {
+                    let input_id = format!("command:{command_id}:shipment:{}", shipment.0);
+                    let cause = "location_destroyed".to_string();
+                    if *contracted {
+                        world.apply_contract(fde_core::world::ContractInput {
+                            input_id,
+                            observed_at: tick,
+                            source: "host".into(),
+                            proof: command_id.clone(),
+                            command: fde_core::world::ContractCommand::Lose {
+                                shipment: *shipment,
+                                cause,
+                            },
+                        })?;
+                    } else {
+                        world.apply_logistics(fde_core::world::LogisticsInput {
+                            input_id,
+                            observed_at: tick,
+                            source: "host".into(),
+                            proof: command_id.clone(),
+                            command: fde_core::world::LogisticsCommand::Lose {
+                                shipment: *shipment,
+                                cause,
+                            },
+                        })?;
+                    }
+                    shipments_lost.push(shipment.0);
+                }
+                // Each is ended by whoever core lets end it. One nobody is
+                // left to end stays as it is, named in the record.
+                let mut contracts_ended = Vec::new();
+                let mut contracts_left = Vec::new();
+                for (contract, remote, owners) in &contracts {
+                    let mut ended = false;
+                    for (index, by) in owners.iter().enumerate() {
+                        let command = if *remote {
+                            fde_core::world::ContractCommand::Fail {
+                                by: *by,
+                                contract: *contract,
+                                cause: "location_destroyed".into(),
+                            }
+                        } else {
+                            fde_core::world::ContractCommand::CancelLocal {
+                                by: *by,
+                                contract: *contract,
+                            }
+                        };
+                        let applied = world.apply_contract(fde_core::world::ContractInput {
+                            input_id: format!(
+                                "command:{command_id}:contract:{}:{index}",
+                                contract.0
+                            ),
+                            observed_at: tick,
+                            source: "host".into(),
+                            proof: command_id.clone(),
+                            command,
+                        });
+                        match applied {
+                            Ok(_) => {
+                                ended = true;
+                                break;
+                            }
+                            Err(error) if is_fatal_scheduled(&error) => {
+                                return Err(RuntimeError::World(error));
+                            }
+                            Err(_) => {}
+                        }
+                    }
+                    if ended {
+                        contracts_ended.push(contract.0);
+                    } else {
+                        contracts_left.push(contract.0);
+                    }
+                }
+                for road in &roads {
+                    world.apply_route_observation(fde_core::world::RouteObservation {
+                        input_id: format!(
+                            "command:{}:road:{}",
+                            record.command.command_id, road.route_id
+                        ),
+                        status: fde_core::world::RouteAvailability::Blocked,
+                        observed_at: tick,
+                        expires_at: road.expires_at.max(tick),
+                        source: "host".into(),
+                        proof: record.command.command_id.clone(),
+                        ..road.clone()
+                    })?;
+                }
+                for person in &victims {
+                    let busy = c.world.people().get(person).is_some_and(|person| {
+                        person.activity.is_some() || person.suspended_activity.is_some()
+                    });
+                    razed.push((
+                        *person,
+                        c.action_causes.get(person).copied().filter(|_| busy),
+                    ));
+                    world.apply_status(fde_core::world::StatusObservation {
+                        input_id: format!("command:{}:{}", record.command.command_id, person.0),
+                        subject: *person,
+                        observed_at: tick,
+                        change: fde_core::world::LifeChange::Dead,
+                        source: "host".into(),
+                        proof: record.command.command_id.clone(),
+                    })?;
+                }
+                // What is held there now, with what the dead and the ended
+                // contracts let go of.
+                let goods: Vec<(
+                    fde_core::economy::AccountId,
+                    fde_types::ResourceId,
+                    fde_types::Quantity,
+                )> = world
+                    .economy()
+                    .accounts
+                    .values()
+                    .filter(|account| account.location.map(|at| at.0) == Some(location.0))
+                    .flat_map(|account| {
+                        account
+                            .balances
+                            .iter()
+                            .filter(|(_, balance)| balance.available > fde_types::Quantity::ZERO)
+                            .map(|(resource, balance)| (account.id, *resource, balance.available))
+                    })
+                    .collect();
+                for (account, resource, amount) in &goods {
+                    world.destroy_stock(*account, *resource, *amount, "location_destroyed")?;
+                }
+                razed_place = Some(*location);
+                // What a keeper who just died remembered went with them.
+                for lender in &lenders {
+                    let loss = regime::lose_records(
+                        &world,
+                        config.regime.as_ref(),
+                        &c.lost_records,
+                        lender,
+                    )?;
+                    razed_records.push((lender.clone(), loss));
+                }
+                razed_courts.extend(courts.iter().map(|court| (*court, tick)));
+                serde_json::json!({
+                    "dead": victims,
+                    "courts": courts,
+                    "lenders": lenders,
+                    "destroyed": goods
+                        .iter()
+                        .map(|(account, resource, amount)| serde_json::json!({
+                            "account": account, "resource": resource, "amount": amount,
+                        }))
+                        .collect::<Vec<_>>(),
+                    "roads_closed": roads.iter().map(|road| &road.route_id).collect::<Vec<_>>(),
+                    "closed": closed,
+                    "shipments_lost": shipments_lost,
+                    "contracts_ended": contracts_ended,
+                    "contracts_left": contracts_left,
+                })
+            }
+            CommandPayload::LeaveServitude { person, obligation } => {
+                serde_json::to_value(world.apply_obligation(fde_core::world::ObligationInput {
+                    input_id: format!("command:{}", record.command.command_id),
+                    observed_at: world.tick(),
+                    source: "host".into(),
+                    proof: record.command.command_id.clone(),
+                    command: fde_core::world::ObligationCommand::Leave {
+                        by: fde_core::economy::AccountOwner::Person(*person),
+                        obligation: fde_core::world::ObligationId(*obligation),
+                    },
+                })?)?
+            }
+            CommandPayload::FleeServitude { person, obligation } => {
+                serde_json::to_value(world.apply_obligation(fde_core::world::ObligationInput {
+                    input_id: format!("command:{}", record.command.command_id),
+                    observed_at: world.tick(),
+                    source: "host".into(),
+                    proof: record.command.command_id.clone(),
+                    command: fde_core::world::ObligationCommand::Flee {
+                        by: fde_core::economy::AccountOwner::Person(*person),
+                        obligation: fde_core::world::ObligationId(*obligation),
+                    },
+                })?)?
+            }
+            CommandPayload::Rob {
+                robber,
+                from,
+                to,
+                resource,
+                amount,
+            } => serde_json::to_value(world.rob(fde_core::world::RobberyInput {
+                input_id: format!("command:{}", record.command.command_id),
+                observed_at: world.tick(),
+                source: "host".into(),
+                proof: record.command.command_id.clone(),
+                robber: *robber,
+                from: *from,
+                to: *to,
+                resource: *resource,
+                amount: *amount,
+            })?)?,
             CommandPayload::SetNeeds {
                 revision,
                 config: needs,
@@ -1911,13 +3367,85 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
                 needs_revision = *revision;
                 serde_json::json!({"revision":revision,"before":c.config.needs,"after":needs})
             }
+            CommandPayload::SetTravelPolicy { revision, policy } => {
+                if c.pipeline_version < TRAVEL_PIPELINE_VERSION
+                    || config.travel.is_none()
+                    || *revision
+                        != travel_revision
+                            .checked_add(1)
+                            .ok_or(RuntimeError::Overflow)?
+                    || !policy.is_valid()
+                {
+                    return Err(RuntimeError::InvalidCommand);
+                }
+                let before = config.travel.replace(*policy);
+                travel_revision = *revision;
+                serde_json::json!({"revision":revision,"before":before,"after":policy})
+            }
+            CommandPayload::SetPlanner {
+                revision,
+                config: planner,
+            } => {
+                if *revision
+                    != planner_revision
+                        .checked_add(1)
+                        .ok_or(RuntimeError::Overflow)?
+                {
+                    return Err(RuntimeError::InvalidCommand);
+                }
+                journal = Some(planner::revise(c, &world, planner)?);
+                let before = config.planner.replace(planner.clone());
+                planner_revision = *revision;
+                serde_json::json!({"revision":revision,"before":before,"after":planner})
+            }
+            CommandPayload::SetPrices {
+                revision,
+                config: prices,
+            } => {
+                if *revision
+                    != prices_revision
+                        .checked_add(1)
+                        .ok_or(RuntimeError::Overflow)?
+                {
+                    return Err(RuntimeError::InvalidCommand);
+                }
+                price_journal = Some(prices::revise(c, &mut world, prices)?);
+                let before = config.prices.replace(prices.clone());
+                prices_revision = *revision;
+                serde_json::json!({"revision":revision,"before":before,"after":prices})
+            }
+            CommandPayload::SetRegime {
+                revision,
+                config: table,
+            } => {
+                if *revision
+                    != regime_revision
+                        .checked_add(1)
+                        .ok_or(RuntimeError::Overflow)?
+                {
+                    return Err(RuntimeError::InvalidCommand);
+                }
+                regime::revise(c, &world, table)?;
+                let before = config.regime.replace((**table).clone());
+                regime_revision = *revision;
+                serde_json::json!({"revision":revision,"before":before,"after":table})
+            }
             CommandPayload::ResumeAction { actor } => {
                 serde_json::to_value(world.resume_action(*actor)?)?
             }
+            CommandPayload::ObserveLane { lane_id, evidence } => {
+                let observed =
+                    planner::observation(c, &world, &record.command.command_id, lane_id, evidence)?;
+                let result = serde_json::to_value(&observed)?;
+                lane = Some((lane_id.clone(), observed));
+                result
+            }
             CommandPayload::Contract { input } => {
                 if input.observed_at != world.tick()
+                    || input.input_id.starts_with(planner::PLANNER_INPUT_PREFIX)
                     || input.input_id.starts_with(SETTLE_INPUT_PREFIX)
                     || input.input_id.starts_with(ARRIVE_INPUT_PREFIX)
+                    || input.input_id.starts_with(LOSE_INPUT_PREFIX)
                     || matches!(
                         input.command,
                         ContractCommand::SettleLocalPeriod { .. } | ContractCommand::Arrive { .. }
@@ -1957,9 +3485,70 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
                 &serde_json::to_value(&c.config.needs)?,
                 &serde_json::to_value(&config.needs)?,
             ));
+            effects.extend(changes(
+                "/runtime/config/travel",
+                &serde_json::to_value(c.config.travel)?,
+                &serde_json::to_value(config.travel)?,
+            ));
+            effects.extend(changes(
+                "/runtime/config/planner",
+                &serde_json::to_value(&c.config.planner)?,
+                &serde_json::to_value(&config.planner)?,
+            ));
+            effects.extend(changes(
+                "/runtime/config/prices",
+                &serde_json::to_value(&c.config.prices)?,
+                &serde_json::to_value(&config.prices)?,
+            ));
+            effects.extend(changes(
+                "/runtime/config/regime",
+                &serde_json::to_value(&c.config.regime)?,
+                &serde_json::to_value(&config.regime)?,
+            ));
+            if let Some(journal) = price_journal {
+                effects.extend(changes(
+                    "/runtime/prices",
+                    &serde_json::to_value(&c.prices)?,
+                    &serde_json::to_value(&journal)?,
+                ));
+                c.prices = journal;
+            }
+            if let Some(journal) = journal {
+                effects.extend(changes(
+                    "/runtime/planner",
+                    &planner::journal_value(&c.planner)?,
+                    &planner::journal_value(&journal)?,
+                ));
+                c.planner = journal;
+            }
+            if let Some((id, observed)) = lane {
+                let before = serde_json::to_value(c.planner.lanes.get(&id))?;
+                effects.extend(changes(
+                    &format!("/runtime/planner/lanes/{id}"),
+                    &before,
+                    &serde_json::to_value(&observed)?,
+                ));
+                c.planner.lanes.insert(id, observed);
+            }
             c.world = world;
             c.config = config;
             c.needs_revision = needs_revision;
+            c.travel_revision = travel_revision;
+            c.planner_revision = planner_revision;
+            c.prices_revision = prices_revision;
+            c.regime_revision = regime_revision;
+            if let Some((profile, state)) = collector {
+                c.collectors.insert(profile, state);
+            }
+            if let Some((lender, loss)) = records {
+                c.lost_records.insert(lender, loss);
+            }
+            if let Some((court, at)) = court_loss {
+                c.court_records_lost.insert(court, at);
+            }
+            c.lost_records.extend(razed_records);
+            c.court_records_lost.extend(razed_courts);
+            c.razed.extend(razed_place);
             (
                 CommandStatus::Applied,
                 ReasonCode::Applied,
@@ -2044,6 +3633,12 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
     if activity_transition {
         causes.extend(prior_cause);
     }
+    // Each death in a destroyed place ends what that person was doing.
+    if status == CommandStatus::Applied && !razed.is_empty() {
+        causes.extend(razed.iter().filter_map(|(_, cause)| *cause));
+        causes.sort_unstable();
+        causes.dedup();
+    }
     let id = emit(
         c,
         EventSpec {
@@ -2114,6 +3709,19 @@ fn apply_command(c: &mut Canonical, index: usize) -> Result<(), RuntimeError> {
             c.action_causes.insert(actor, id);
         }
     }
+    if status == CommandStatus::Applied {
+        for (person, _) in razed {
+            c.travel_causes.remove(&person);
+            let idle = c
+                .world
+                .people()
+                .get(&person)
+                .is_none_or(|p| p.activity.is_none() && p.suspended_activity.is_none());
+            if idle {
+                c.action_causes.remove(&person);
+            }
+        }
+    }
     Ok(())
 }
 
@@ -2179,6 +3787,10 @@ fn command_reason(error: &RuntimeError) -> ReasonCode {
     }
 }
 
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
 /// In-memory sink that feeds every written byte to the SHA-256 hasher.
 struct HashWriter(Sha256);
 
@@ -2232,7 +3844,52 @@ fn hash(
     }
 
     field!("action_causes", &canonical.action_causes);
+    if !canonical.bars.is_empty() {
+        field!("bars", &canonical.bars);
+    }
+    if !canonical.breakaways.is_empty() {
+        field!("breakaways", &canonical.breakaways);
+    }
+    if !canonical.breakaway_denials.is_empty() {
+        field!("breakaway_denials", &canonical.breakaway_denials);
+    }
+    if !canonical.coups.is_empty() {
+        field!("coups", &canonical.coups);
+    }
+    if !canonical.holds.is_empty() {
+        field!("holds", &canonical.holds);
+    }
+    if !canonical.bent.is_empty() {
+        field!("bent", &canonical.bent);
+    }
+    if !canonical.shields.is_empty() {
+        field!("shields", &canonical.shields);
+    }
+    if !canonical.captives.is_empty() {
+        field!("captives", &canonical.captives);
+    }
+    if !canonical.collectors.is_empty() {
+        field!("collectors", &canonical.collectors);
+    }
     field!("config", &canonical.config);
+    if !canonical.court_records_lost.is_empty() {
+        field!("court_records_lost", &canonical.court_records_lost);
+    }
+    if !canonical.custody.is_empty() {
+        field!("custody", &canonical.custody);
+    }
+    if !canonical.death_marks.is_empty() {
+        field!("death_marks", &canonical.death_marks);
+    }
+    if !canonical.doubts.is_empty() {
+        field!("doubts", &canonical.doubts);
+    }
+    if !canonical.escapers.is_empty() {
+        field!("escapers", &canonical.escapers);
+    }
+    if !canonical.feuds.is_empty() {
+        field!("feuds", &canonical.feuds);
+    }
     // Events come from the value-ordered JSON cache. Only events appended since
     // the cache was filled are rendered here.
     if !empty {
@@ -2257,12 +3914,27 @@ fn hash(
         serde_json::to_writer(&mut out, &serde_json::to_value(event)?)?;
     }
     out.put(b"]");
+    if !canonical.expelled.is_empty() {
+        field!("expelled", &canonical.expelled);
+    }
+    if let Some(folded) = &canonical.folded {
+        field!("folded", folded);
+    }
     field!("inputs", &canonical.inputs);
     if !canonical.institution_pending.is_empty() {
         field!("institution_pending", &canonical.institution_pending);
     }
+    if !canonical.jails.is_empty() {
+        field!("jails", &canonical.jails);
+    }
     if !canonical.justice_pending.is_empty() {
         field!("justice_pending", &canonical.justice_pending);
+    }
+    if !canonical.lost_records.is_empty() {
+        field!("lost_records", &canonical.lost_records);
+    }
+    if !canonical.loyalty_tests.is_empty() {
+        field!("loyalty_tests", &canonical.loyalty_tests);
     }
     if !canonical.maintenance_jobs.is_empty() {
         field!("maintenance_jobs", &canonical.maintenance_jobs);
@@ -2271,18 +3943,63 @@ fn hash(
     if !canonical.operation_pending.is_empty() {
         field!("operation_pending", &canonical.operation_pending);
     }
+    if !canonical.paroles.is_empty() {
+        field!("paroles", &canonical.paroles);
+    }
     field!("pending", &canonical.pending);
     field!("pipeline_version", canonical.pipeline_version);
+    if !canonical.planner.is_empty() {
+        field!("planner", &canonical.planner);
+    }
+    if canonical.planner_revision != 0 {
+        field!("planner_revision", canonical.planner_revision);
+    }
+    if !canonical.prices.is_empty() {
+        field!("prices", &canonical.prices);
+    }
+    if canonical.prices_revision != 0 {
+        field!("prices_revision", canonical.prices_revision);
+    }
+    if !canonical.razed.is_empty() {
+        field!("razed", &canonical.razed);
+    }
+    if !canonical.regime.is_empty() {
+        field!("regime", &canonical.regime);
+    }
+    if !canonical.regime_marks.is_empty() {
+        field!("regime_marks", &canonical.regime_marks);
+    }
+    if !canonical.regime_queue.is_empty() {
+        field!("regime_queue", &canonical.regime_queue);
+    }
+    if canonical.regime_revision != 0 {
+        field!("regime_revision", canonical.regime_revision);
+    }
     field!("scenario", scenario);
     field!("schema_version", canonical.schema_version);
+    if let Some(sealed) = &canonical.sealed {
+        field!("sealed", sealed);
+    }
     field!("seed", canonical.seed);
     field!("seed_strategy_version", canonical.seed_strategy_version);
     if !canonical.shipment_causes.is_empty() {
         field!("shipment_causes", &canonical.shipment_causes);
     }
+    if !canonical.squeezes.is_empty() {
+        field!("squeezes", &canonical.squeezes);
+    }
     field!("state_version", canonical.state_version);
     if !canonical.travel_causes.is_empty() {
         field!("travel_causes", &canonical.travel_causes);
+    }
+    if !canonical.travel_decided_at.is_empty() {
+        field!("travel_decided_at", &canonical.travel_decided_at);
+    }
+    if !canonical.travel_episodes.is_empty() {
+        field!("travel_episodes", &canonical.travel_episodes);
+    }
+    if canonical.travel_revision != 0 {
+        field!("travel_revision", canonical.travel_revision);
     }
     field!("world", world);
     debug_assert!(!empty);
@@ -2321,5 +4038,125 @@ fn changes(path: &str, before: &Value, after: &Value) -> Vec<StateChange> {
             before: before.clone(),
             after: after.clone(),
         }]
+    }
+}
+
+#[cfg(test)]
+mod seal_tests {
+    use super::*;
+
+    /// Sealed events are no longer in the hashed window, so the hash must
+    /// cover their digest instead.
+    #[test]
+    fn the_state_hash_covers_the_sealed_digest() {
+        let mut scenario = Scenario::laboratory(7).unwrap();
+        scenario.config.retention = Some(Retention {
+            seal_every_ticks: 2,
+            keep_ticks: 1,
+            fold_world: false,
+        });
+        let mut runtime = Runtime::new(scenario).unwrap();
+        runtime.step_n(4).unwrap();
+        let before = runtime.state_hash().unwrap();
+        let sealed = runtime.canonical.sealed.as_mut().expect("sealed by tick 4");
+        sealed.digest = "0".repeat(64);
+        assert_ne!(runtime.state_hash().unwrap(), before);
+    }
+
+    /// Who holds a collector's role and what a lender has lost of its
+    /// records are canonical state, so the hash must cover them.
+    #[test]
+    fn the_state_hash_covers_collectors_and_lost_records() {
+        let mut runtime = Runtime::new(Scenario::laboratory(7).unwrap()).unwrap();
+        let before = runtime.state_hash().unwrap();
+        runtime.canonical.collectors.insert(
+            "shark".into(),
+            regime::CollectorState {
+                acting: fde_types::PersonId(1),
+                stance: regime::CollectorStance::Refuse,
+                withheld_turns: 0,
+                dismissed: vec![],
+            },
+        );
+        let held = runtime.state_hash().unwrap();
+        assert_ne!(held, before);
+        runtime.canonical.lost_records.insert(
+            "bank".into(),
+            regime::RecordLoss {
+                at: Tick::new(0),
+                remembered: BTreeMap::new(),
+            },
+        );
+        assert_ne!(runtime.state_hash().unwrap(), held);
+    }
+
+    fn folding(kind: LaboratoryKind) -> Runtime {
+        let mut scenario = Scenario::laboratory_of_kind(
+            kind,
+            7,
+            LaboratoryOptions {
+                population: 6,
+                household_size: 0,
+            },
+            None,
+        )
+        .unwrap();
+        scenario.config.retention = Some(Retention {
+            seal_every_ticks: 2,
+            keep_ticks: 1,
+            fold_world: true,
+        });
+        let mut runtime = Runtime::new(scenario).unwrap();
+        runtime.step_n(8).unwrap();
+        runtime
+    }
+
+    /// Folded rows are no longer in the hashed World, so the hash must cover
+    /// their digest instead.
+    #[test]
+    fn the_state_hash_covers_the_folded_digest() {
+        let mut runtime = folding(LaboratoryKind::DailyLifeRegional);
+        let before = runtime.state_hash().unwrap();
+        let folded = runtime.canonical.folded.as_mut().expect("folded by tick 8");
+        folded.digest = "0".repeat(64);
+        assert_ne!(runtime.state_hash().unwrap(), before);
+    }
+
+    /// A store whose every row was folded serializes as absent; its next
+    /// rows are published at their place in the whole history.
+    #[test]
+    fn rows_after_a_wholly_folded_store_keep_their_place() {
+        let runtime = folding(LaboratoryKind::DailyLifeCirculationResolute);
+        let world = runtime.world();
+        let bases = world.history_bases().expect("folded by tick 8");
+        assert!(bases.issuer_receipts > 0 && world.issuer_receipts().is_empty());
+        let change = |path: &str, after: Value| StateChange {
+            path: path.into(),
+            before: Value::Null,
+            after,
+        };
+        let mut changes = vec![
+            change("/issuer_journal", serde_json::json!(["a", "b"])),
+            change("/issuer_journal_other", serde_json::json!(["c"])),
+            change("/economy/ledger/3/tick", serde_json::json!(9)),
+            change("/economy/ledgers/3", serde_json::json!(9)),
+            change("/tick", serde_json::json!(9)),
+        ];
+        rebase(&mut changes, world);
+        let first = bases.issuer_receipts;
+        assert_eq!(
+            changes,
+            vec![
+                change(&format!("/issuer_journal/{first}"), "a".into()),
+                change(&format!("/issuer_journal/{}", first + 1), "b".into()),
+                change("/issuer_journal_other", serde_json::json!(["c"])),
+                change(
+                    &format!("/economy/ledger/{}/tick", bases.ledger + 3),
+                    serde_json::json!(9)
+                ),
+                change("/economy/ledgers/3", serde_json::json!(9)),
+                change("/tick", serde_json::json!(9)),
+            ]
+        );
     }
 }

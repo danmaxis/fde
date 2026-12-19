@@ -617,6 +617,18 @@ function followCausalParent(id: number): void {
               <dt>Arrears (periods)</dt>
               <dd class="mono">{{ contract.arrearsPeriods ?? 'not recorded' }}</dd>
             </div>
+            <div v-if="contract.shortfalls.length > 0">
+              <dt>Fell short</dt>
+              <dd>
+                {{ contract.shortfalls.map((row) => `${row.periods} ${row.periods === 1 ? 'period' : 'periods'}: ${row.side === 'both' ? 'both sides' : `the ${row.side}`} (${row.cause.replace('_', ' ')})`).join('; ') }}
+              </dd>
+            </div>
+            <div v-if="contract.late !== null">
+              <dt>Debts when it ends</dt>
+              <dd>
+                due {{ contract.late.dueAfterTicks }} ticks later<span v-if="contract.late.ratePpm > 0">, {{ contract.late.ratePpm / 10_000 }}% per {{ contract.late.interestPeriodTicks }} ticks late{{ contract.late.compound ? ', compound' : '' }}</span><span v-if="contract.late.lateFee > 0">, fee after {{ contract.late.graceTicks }} ticks of grace</span>
+              </dd>
+            </div>
             <div>
               <dt>Period length</dt>
               <dd class="mono">{{ contract.periodTicks ?? 'not recorded' }}</dd>

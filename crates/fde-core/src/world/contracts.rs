@@ -8,9 +8,9 @@ use serde::{Deserialize, Serialize};
 use super::logistics::{ensure, evidence_usable, max_ownership_sequence, well_formed};
 use super::{RouteEvidence, World, WorldError};
 use crate::economy::{
-    AccountId, AccountOwner, ContractEventKind, ContractId, Economy, EconomyError, LedgerEntry,
-    LedgerId, Reservation, ReservationId, ShipmentEventId, ShipmentId, ShipmentStatus,
-    SupplyContract,
+    AccountId, AccountOwner, ContractEventKind, ContractId, Economy, EconomyError, LateTerms,
+    LedgerEntry, LedgerId, Reservation, ReservationId, ShipmentEventId, ShipmentId, ShipmentStatus,
+    ShortSide, SupplyContract,
 };
 use std::collections::BTreeSet;
 
@@ -316,6 +316,9 @@ pub enum ContractCommand {
         wage_per_period: Quantity,
         period_ticks: u64,
         evidence: RouteEvidence,
+        /// The terms the contract's debts are born with when it ends.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        late: Option<LateTerms>,
     },
     /// Co-located recurring supply. No route, escrow or shipment participates:
     /// the provider's goods and the customer's funds are held locally each
@@ -330,6 +333,9 @@ pub enum ContractCommand {
         quantity_per_period: Quantity,
         wage_per_period: Quantity,
         period_ticks: u64,
+        /// The terms the contract's debts are born with when it ends.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        late: Option<LateTerms>,
     },
     /// Settle one due local period, or record the uncovered periods as arrears.
     /// No `by`: like `DispatchPeriod` this asserts that both owners are active.
@@ -408,6 +414,16 @@ pub struct ContractInput {
     pub command: ContractCommand,
 }
 
+/// The command ends a contract for good.
+fn ends(command: &ContractCommand) -> bool {
+    matches!(
+        command,
+        ContractCommand::CancelLocal { .. }
+            | ContractCommand::Cancel { .. }
+            | ContractCommand::Fail { .. }
+    )
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ContractReceipt {
     pub sequence: u64,
@@ -431,7 +447,7 @@ pub struct ContractReceipt {
 /// Imported baseline is trusted state, not authenticated historical evidence.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct ContractBootstrap {
+pub struct ContractBootstrap {
     pub(super) tick: Tick,
     pub(super) rules_revision: u64,
     pub(super) ledger_boundary: u64,
@@ -459,6 +475,9 @@ pub(super) struct ContractBootstrap {
 pub(super) struct ContractStore {
     pub(super) bootstrap: ContractBootstrap,
     pub(super) receipts: Vec<ContractReceipt>,
+    /// ADR-0007: receipts a checkpoint folded into the baseline.
+    #[serde(default, skip_serializing_if = "super::logistics::is_zero")]
+    pub(super) folded: u64,
 }
 
 impl ContractStore {
@@ -489,7 +508,7 @@ impl ContractStore {
             bootstrap: ContractBootstrap {
                 tick,
                 rules_revision,
-                ledger_boundary: economy.ledger.iter().map(|e| e.id.0).max().unwrap_or(0),
+                ledger_boundary: economy.max_ledger_id().0,
                 contract_event_boundary: economy.contract_events.len(),
                 ownership_sequence: max_ownership_sequence(economy),
                 contracts: economy.contracts.clone(),
@@ -497,6 +516,7 @@ impl ContractStore {
                 imported_local_holds,
             },
             receipts: Vec::new(),
+            folded: 0,
         }
     }
 }
@@ -600,6 +620,15 @@ impl World {
                 Err(WorldError::ConflictingInput)
             };
         }
+        // ADR-0007: a resend from before the checkpoint boundary can no
+        // longer be answered from its receipt, so it is refused, never redone.
+        if self
+            .checkpoint
+            .as_ref()
+            .is_some_and(|record| input.observed_at <= record.through_tick)
+        {
+            return Err(WorldError::ConflictingInput);
+        }
         self.transaction(|world| world.apply_contract_inner(input))
     }
 
@@ -614,20 +643,29 @@ impl World {
         let tick = self.tick;
         let sequence = u64::try_from(self.contract_journal.receipts.len())
             .ok()
+            .and_then(|len| len.checked_add(self.contract_journal.folded))
             .and_then(|len| len.checked_add(1))
             .ok_or(WorldError::Overflow)?;
-        let ledger_before = self
-            .economy
-            .ledger
-            .iter()
-            .map(|e| e.id.0)
-            .max()
-            .unwrap_or(0);
+        let ledger_before = self.economy.max_ledger_id().0;
         let (ledger_len, event_len, contract_event_len) = (
             self.economy.ledger.len(),
             self.economy.shipment_events.len(),
             self.economy.contract_events.len(),
         );
+        // Contracts that charge a penalty the moment a period is missed, with
+        // what was on record before this command.
+        let watched: BTreeMap<ContractId, Vec<crate::economy::Shortfall>> = self
+            .economy
+            .contracts
+            .iter()
+            .filter(|(_, bound)| {
+                bound
+                    .late
+                    .and_then(|late| late.penalties)
+                    .is_some_and(|sums| sums.due == crate::economy::PenaltyDue::AtFault)
+            })
+            .map(|(id, bound)| (*id, bound.shortfalls.clone()))
+            .collect();
         let (contract, shipment, accounts, reservation_ids) = match input.command.clone() {
             ContractCommand::CreateRemote {
                 customer_by,
@@ -641,8 +679,16 @@ impl World {
                 wage_per_period,
                 period_ticks,
                 evidence,
+                late,
             } => {
                 ensure(evidence_usable(&evidence, tick), WorldError::InvalidRoute)?;
+                self.late_terms_ok(
+                    late,
+                    [
+                        (resource, quantity_per_period),
+                        (payment_resource, wage_per_period),
+                    ],
+                )?;
                 self.ensure_controls(customer_by, &[customer, escrow])?;
                 self.ensure_controls(provider_by, &[provider])?;
                 let id = self
@@ -660,6 +706,9 @@ impl World {
                         evidence.claims,
                         tick,
                     )
+                    .map_err(WorldError::Economy)?;
+                self.economy
+                    .set_contract_late_terms(id, late)
                     .map_err(WorldError::Economy)?;
                 let created = self
                     .economy
@@ -682,7 +731,15 @@ impl World {
                 quantity_per_period,
                 wage_per_period,
                 period_ticks,
+                late,
             } => {
+                self.late_terms_ok(
+                    late,
+                    [
+                        (resource, quantity_per_period),
+                        (payment_resource, wage_per_period),
+                    ],
+                )?;
                 // Economy accepts a contract with no holds at all; that would be
                 // a receipted agreement with no real economic content.
                 ensure(
@@ -703,6 +760,9 @@ impl World {
                         period_ticks,
                         tick,
                     )
+                    .map_err(WorldError::Economy)?;
+                self.economy
+                    .set_contract_late_terms(id, late)
                     .map_err(WorldError::Economy)?;
                 let created = self
                     .economy
@@ -754,14 +814,23 @@ impl World {
                 // branch changes state, and it appends exactly one event; the
                 // already-paid and not-yet-due branches are no-ops and must not
                 // consume a receipt.
-                let arrears = self.economy.contract_events.len() == event_len + 1
-                    && self
-                        .economy
-                        .contract_events
-                        .get(event_len)
-                        .is_some_and(|event| {
-                            event.contract == contract && event.kind == ContractEventKind::Arrears
-                        });
+                // At a declared limit of missed periods the arrears event is
+                // followed by the failure.
+                let fresh = self
+                    .economy
+                    .contract_events
+                    .get(event_len..)
+                    .unwrap_or_default();
+                let arrears = fresh.first().is_some_and(|event| {
+                    event.contract == contract && event.kind == ContractEventKind::Arrears
+                }) && match fresh.get(1) {
+                    None => true,
+                    Some(event) => {
+                        fresh.len() == 2
+                            && event.contract == contract
+                            && event.kind == ContractEventKind::Failed
+                    }
+                };
                 ensure(
                     settled != arrears,
                     WorldError::Economy(EconomyError::InvalidState),
@@ -1063,8 +1132,9 @@ impl World {
                         .into_iter()
                         .flatten()
                         .collect();
+                // Only the provider defers.
                 self.economy
-                    .defer_contract_period(contract, tick, &cause)
+                    .defer_contract_period_by(contract, tick, &cause, Some(ShortSide::Provider))
                     .map_err(WorldError::Economy)?;
                 (Some(contract), None, accounts, holds)
             }
@@ -1077,6 +1147,23 @@ impl World {
                 cause,
             } => self.terminal_contract(by, contract, &cause, true)?,
         };
+        if let Some(id) = contract
+            && let Some(before) = watched.get(&id)
+        {
+            self.create_fault_penalty(id, before, sequence)?;
+        }
+        // What a side missed and never made up is owed from here on.
+        let fell = |contract: ContractId| {
+            matches!(input.command, ContractCommand::SettleLocalPeriod { .. })
+                && self
+                    .economy
+                    .contracts
+                    .get(&contract)
+                    .is_some_and(|bound| bound.failed)
+        };
+        if let Some(ended) = contract.filter(|id| ends(&input.command) || fell(*id)) {
+            self.create_contract_debts(ended)?;
+        }
         let mut parties = BTreeMap::new();
         for account in accounts {
             parties.insert(
@@ -1193,7 +1280,52 @@ impl World {
         ))
     }
 
+    /// Declared late terms can make a debt in each resource a side owes.
+    fn late_terms_ok(
+        &self,
+        late: Option<LateTerms>,
+        sides: [(ResourceId, Quantity); 2],
+    ) -> Result<(), WorldError> {
+        let Some(late) = late else { return Ok(()) };
+        let fee_ok = late.late_fee == Quantity::ZERO
+            || sides.iter().all(|(resource, each)| {
+                *each == Quantity::ZERO
+                    || self
+                        .economy
+                        .catalogue
+                        .validate_transfer(*resource, late.late_fee)
+                        .is_ok()
+            });
+        ensure(late.is_sound() && fee_ok, WorldError::InvalidBinding)
+    }
+
+    /// The tick at which a recorded command ended `contract`.
+    pub(super) fn contract_ended_at(&self, contract: ContractId) -> Option<Tick> {
+        let of = |receipt: &&ContractReceipt| receipt.contract == Some(contract);
+        let receipts = &self.contract_journal.receipts;
+        receipts
+            .iter()
+            .filter(of)
+            .find(|receipt| ends(&receipt.input.command))
+            // A local contract that failed at settlement ended with its
+            // last settlement: none can follow a failure.
+            .or_else(|| {
+                receipts.iter().filter(of).rfind(|receipt| {
+                    matches!(
+                        receipt.input.command,
+                        ContractCommand::SettleLocalPeriod { .. }
+                    ) && self
+                        .economy
+                        .contracts
+                        .get(&contract)
+                        .is_some_and(|bound| bound.failed)
+                })
+            })
+            .map(|receipt| receipt.tick)
+    }
+
     pub(super) fn validate_contracts(&self) -> Result<(), WorldError> {
+        self.validate_contract_debts()?;
         let boot = &self.contract_journal.bootstrap;
         let economy = &self.economy;
         let referenced = |id: ReservationId| {
@@ -1208,7 +1340,10 @@ impl World {
                     .rule_snapshot(boot.rules_revision)
                     .is_ok_and(|snapshot| snapshot.captured_at <= boot.tick)
                 && boot.ownership_sequence <= max_ownership_sequence(economy)
+                // ADR-0007: evidence at or before a folded import boundary
+                // was proven when its rows left the ledger.
                 && (boot.ledger_boundary == 0
+                    || self.ledger_folded_through(boot.ledger_boundary)
                     || economy
                         .ledger
                         .iter()
@@ -1247,14 +1382,15 @@ impl World {
                         && !referenced(*id)
                         && economy.reservations.get(id) == Some(hold)
                 })
-                && reservation_anchor(economy, boot.ledger_boundary).is_some_and(|anchor| {
-                    imported_allocations_consistent(
-                        economy,
-                        boot.ledger_boundary,
-                        anchor,
-                        &boot.imported_local_holds,
-                    )
-                }),
+                && (self.ledger_folded_through(boot.ledger_boundary)
+                    || reservation_anchor(economy, boot.ledger_boundary).is_some_and(|anchor| {
+                        imported_allocations_consistent(
+                            economy,
+                            boot.ledger_boundary,
+                            anchor,
+                            &boot.imported_local_holds,
+                        )
+                    })),
             WorldError::InvalidConfiguration,
         )
     }

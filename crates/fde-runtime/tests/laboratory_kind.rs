@@ -14,7 +14,10 @@ use fde_types::{LocationId, PersonId, Quantity, ResourceId, Tick};
 const POPULATION: usize = 6;
 
 fn options(population: usize) -> LaboratoryOptions {
-    LaboratoryOptions { population }
+    LaboratoryOptions {
+        population,
+        household_size: 0,
+    }
 }
 
 fn fuel_shortage(seed: u64, population: usize) -> Scenario {

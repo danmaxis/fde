@@ -15,7 +15,10 @@ import type { LocalPositionsFetcher } from '../model/localPositions'
 import ScheduledWorkPanel from './ScheduledWorkPanel.vue'
 import InstitutionsPanel from './InstitutionsPanel.vue'
 import HostControls from './HostControls.vue'
-import { LAB_KINDS, isLabKind, resolveHostCommands, type HostPayload } from '../model/hostCommands'
+import {
+  LAB_KINDS, isLabKind, resolveHostCommands,
+  type ConfigurationRevisionPayload, type HostPayload,
+} from '../model/hostCommands'
 import { CANONICAL_QUANTITY_SCALE } from '../model/quantity'
 import { personDisplayName } from '../model/personNames'
 import { focusSectionForEvent } from '../model/institutions'
@@ -30,6 +33,7 @@ import EconomyTab from './EconomyTab.vue'
 import EventsTab from './EventsTab.vue'
 import MapTab from './MapTab.vue'
 import TuningTab from './TuningTab.vue'
+import ConfigurationTab from './ConfigurationTab.vue'
 import { parseViewHash, resolveShortcut, viewHash, type LiveTab } from '../model/liveView'
 import {
   cursorCountText,
@@ -94,6 +98,7 @@ const resetMenuOpen = ref(false)
 const resetKind = ref('')
 const hostError = ref<string | null>(null)
 const tuningError = ref<string | null>(null)
+const configurationError = ref<string | null>(null)
 const localError = ref<string | null>(null)
 const eventFilter = ref('')
 const section = ref('people')
@@ -365,6 +370,17 @@ async function submitTuning(changes: Record<string, number>): Promise<void> {
   } catch (error) { tuningError.value = error instanceof Error ? error.message : String(error) }
 }
 
+/** Queue one audited configuration revision; the runtime decides its outcome. */
+async function submitConfiguration(payload: ConfigurationRevisionPayload): Promise<void> {
+  localError.value = null
+  configurationError.value = null
+  confirmReset.value = false
+  try {
+    await client.command(payload)
+    configurationError.value = client.error
+  } catch (error) { configurationError.value = error instanceof Error ? error.message : String(error) }
+}
+
 function resnapshot(): void {
   localError.value = null
   void client.refresh()
@@ -499,6 +515,7 @@ onUnmounted(() => {
           <EconomyTab
             :world="view.snapshot.world"
             :events="mergedEvents"
+            :regime-state="view.snapshot.scenario.regime_state"
             :quantity-scale="CANONICAL_QUANTITY_SCALE"
             :cursor-tick="cursorTick"
             :cursor-notice="cursorNotice"
@@ -584,6 +601,16 @@ onUnmounted(() => {
             </summary>
             <TuningTab :can-control="view.canControl" :tuning="view.snapshot.tuning"
               :commands="hostCommands" :error="tuningError" @submit="submitTuning" />
+          </details>
+
+          <details class="group">
+            <summary>
+              Scenario configuration · audited revisions
+              <span class="group__hint">Travel policy, planner and prices described by the runtime</span>
+            </summary>
+            <ConfigurationTab :can-control="view.canControl"
+              :configuration="view.snapshot.scenario.configuration"
+              :commands="hostCommands" :error="configurationError" @submit="submitConfiguration" />
           </details>
 
           <details class="group">

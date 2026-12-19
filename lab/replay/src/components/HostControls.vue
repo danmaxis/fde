@@ -2,9 +2,9 @@
 import { computed, ref } from 'vue'
 
 import {
-  contractPayload, hostCommandStateLabel as stateLabel, injectPayload, justicePayload, parseContractInput,
-  parseJusticeInput, parseRouteObservation, routePayload, startTravelPayload, statusPayload,
-  type HostCommandView, type HostPayload, type StatusChange,
+  collectorStancePayload, fleeServitudePayload, leaveServitudePayload, loseRecordsPayload, loseCourtRecordsPayload, plantAgentPayload, destroyLocationPayload, contractPayload, hostCommandStateLabel as stateLabel, injectPayload, justicePayload, parseContractInput,
+  parseJusticeInput, parseRouteObservation, robPayload, routePayload, startTravelPayload, statusPayload,
+  type CollectorStanceName, type HostCommandView, type HostPayload, type StatusChange,
 } from '../model/hostCommands'
 import { parseWholeUnits } from '../model/quantity'
 
@@ -34,6 +34,23 @@ const travelActor = ref('')
 const travelRouteId = ref('')
 const contract = ref('')
 const observedRouteId = ref<string | null>(null)
+const robber = ref('')
+const robFrom = ref('')
+const robTo = ref('')
+const robResource = ref('1')
+const robAmount = ref('')
+const stanceProfile = ref('')
+const lostLender = ref('')
+const lostCourt = ref('')
+const agent = ref('')
+const agentOrganization = ref('')
+const agentLoyalty = ref('80')
+const agentSecret = ref(true)
+const destroyed = ref('')
+const leavePerson = ref('')
+const leaveDebt = ref('')
+const stanceCollector = ref('')
+const stanceUntil = ref('')
 const localError = ref<string | null>(null)
 
 const integer = (value: string) => /^\d+$/.test(value) ? Number(value) : NaN
@@ -85,6 +102,69 @@ function startTravel(): void {
   if (!Number.isSafeInteger(actor)) { localError.value = 'Travel actor must be a nonnegative integer person ID'; return }
   if (travelRouteId.value.trim().length === 0) { localError.value = 'Travel needs an observed route ID'; return }
   emit('submit', startTravelPayload({ actor, routeId: travelRouteId.value.trim() }))
+}
+
+const robAmountScaled = computed(() => parseWholeUnits(robAmount.value.trim(), props.quantityScale))
+const robValid = computed(() => [robber, robFrom, robTo, robResource].every((field) => Number.isSafeInteger(integer(field.value))) &&
+  robFrom.value !== robTo.value && robAmountScaled.value !== null && robAmountScaled.value > 0)
+const stanceValid = computed(() => stanceProfile.value.trim().length > 0 && Number.isSafeInteger(integer(stanceCollector.value)))
+const delayValid = computed(() => stanceValid.value && integer(stanceUntil.value) > props.tick + 1)
+
+function rob(): void {
+  localError.value = null
+  if (!robValid.value || robAmountScaled.value === null) return
+  emit('submit', robPayload({ robber: integer(robber.value), from: integer(robFrom.value), to: integer(robTo.value),
+    resource: integer(robResource.value), amount: robAmountScaled.value }))
+}
+
+const leaveValid = computed(() => Number.isSafeInteger(integer(leavePerson.value)) && integer(leavePerson.value) >= 0 &&
+  Number.isSafeInteger(integer(leaveDebt.value)) && integer(leaveDebt.value) >= 1)
+function leaveServitude(): void {
+  localError.value = null
+  if (!leaveValid.value) { localError.value = 'Give the person ID and the debt ID'; return }
+  emit('submit', leaveServitudePayload({ person: integer(leavePerson.value), obligation: integer(leaveDebt.value) }))
+}
+
+function fleeServitude(): void {
+  localError.value = null
+  if (!leaveValid.value) { localError.value = 'Give the person ID and the debt ID'; return }
+  emit('submit', fleeServitudePayload({ person: integer(leavePerson.value), obligation: integer(leaveDebt.value) }))
+}
+
+function loseRecords(): void {
+  localError.value = null
+  if (!lostLender.value.trim()) { localError.value = 'Give the lender ID'; return }
+  emit('submit', loseRecordsPayload({ lender: lostLender.value.trim() }))
+}
+
+const isId = (text: string) => /^\d+$/.test(text.trim()) && Number.isSafeInteger(Number(text.trim()))
+function loseCourtRecords(): void {
+  localError.value = null
+  if (!isId(lostCourt.value)) { localError.value = 'Give the court organization ID'; return }
+  emit('submit', loseCourtRecordsPayload({ court: Number(lostCourt.value.trim()) }))
+}
+const isLoyalty = (text: string) => isId(text) && Number(text.trim()) <= 100
+function plantAgent(): void {
+  localError.value = null
+  if (!isId(agent.value) || !isId(agentOrganization.value)) { localError.value = 'Give the person ID and the organization ID'; return }
+  if (!isLoyalty(agentLoyalty.value)) { localError.value = 'Loyalty is a whole number from 0 to 100'; return }
+  emit('submit', plantAgentPayload({
+    person: Number(agent.value.trim()), organization: Number(agentOrganization.value.trim()),
+    secret: agentSecret.value, loyalty: Number(agentLoyalty.value.trim()),
+  }))
+}
+function destroyLocation(): void {
+  localError.value = null
+  if (!isId(destroyed.value)) { localError.value = 'Give the location ID'; return }
+  emit('submit', destroyLocationPayload({ location: Number(destroyed.value.trim()) }))
+}
+
+function stance(name: CollectorStanceName): void {
+  localError.value = null
+  if (!stanceValid.value) { localError.value = 'Give the recovery profile ID and the collector ID'; return }
+  if (name === 'delay' && !delayValid.value) { localError.value = `A delay must end after the apply tick (tick ${props.tick + 1})`; return }
+  emit('submit', collectorStancePayload({ profile: stanceProfile.value.trim(), collector: integer(stanceCollector.value),
+    stance: name, until: name === 'delay' ? integer(stanceUntil.value) : undefined }))
 }
 
 function submitContract(): void {
@@ -172,6 +252,94 @@ function submitContract(): void {
           placeholder='{"input_id":"…","observed_at":0,"source":"host","proof":"…","command":{"kind":"create_remote"}}' />
       </label>
       <button :disabled="!canControl || contract.trim() === ''" @click="submitContract">Queue remote contract input</button>
+    </fieldset>
+
+    <fieldset>
+      <legend>Robbery</legend>
+      <p class="host__hint">
+        A living, free person at the place takes up to the amount from an account that is not theirs into one
+        that is. The runtime records it with its victim; whether a court tries the robber and orders the money
+        returned depends on the scenario's rules.
+      </p>
+      <label>Robber (person ID) <input v-model="robber" type="text" inputmode="numeric" :disabled="!canControl"></label>
+      <label>Account robbed (ID) <input v-model="robFrom" type="text" inputmode="numeric" :disabled="!canControl"></label>
+      <label>Robber's account (ID) <input v-model="robTo" type="text" inputmode="numeric" :disabled="!canControl"></label>
+      <label>Robbery resource <input v-model="robResource" type="text" inputmode="numeric" :disabled="!canControl"></label>
+      <label>Robbery amount, at most <input v-model="robAmount" type="text" inputmode="decimal" :disabled="!canControl"></label>
+      <button :disabled="!canControl || !robValid" @click="rob">Queue robbery</button>
+    </fieldset>
+
+    <fieldset>
+      <legend>Collector of a private recovery profile</legend>
+      <p class="host__hint">
+        Only the person who holds the collector's role decides. Carrying out, delaying or refusing is recorded;
+        a lender whose profile declares it dismisses a collector who withholds for too long.
+      </p>
+      <label>Recovery profile ID <input v-model="stanceProfile" type="text" :disabled="!canControl"></label>
+      <label>Collector (person ID) <input v-model="stanceCollector" type="text" inputmode="numeric" :disabled="!canControl"></label>
+      <label>Delay until tick <input v-model="stanceUntil" type="text" inputmode="numeric" :disabled="!canControl"></label>
+      <button :disabled="!canControl || !stanceValid" @click="stance('carry_out')">Queue carry out</button>
+      <button :disabled="!canControl || !delayValid" @click="stance('delay')">Queue delay</button>
+      <button :disabled="!canControl || !stanceValid" @click="stance('refuse')">Queue refusal</button>
+    </fieldset>
+
+    <fieldset>
+      <legend>Lender loses its credit records</legend>
+      <p class="host__hint">
+        Burnt books or a destroyed datacenter. The lender then asks only for the loans its declared keepers
+        remember, and for those it makes afterwards; the rest are still owed but no longer asked for.
+      </p>
+      <label>Lender ID <input v-model="lostLender" type="text" :disabled="!canControl"></label>
+      <button :disabled="!canControl || lostLender.trim().length === 0" @click="loseRecords()">Queue the loss</button>
+    </fieldset>
+
+    <fieldset>
+      <legend>Court loses its records</legend>
+      <p class="host__hint">
+        A sentence still waiting, or a trial under way, stands only while the court's records exist or somebody
+        living there, or the creditor, still knows of it. Otherwise it lapses.
+      </p>
+      <label>Court (organization ID) <input v-model="lostCourt" type="text" inputmode="numeric" :disabled="!canControl"></label>
+      <button :disabled="!canControl || !isId(lostCourt)" @click="loseCourtRecords()">Queue the court's loss</button>
+    </fieldset>
+
+    <fieldset>
+      <legend>Plant an agent</legend>
+      <p class="host__hint">
+        The person belongs to the organization besides their own from the next tick. In secret, only those who find
+        out know of it. Refused for somebody dead or unknown, their own organization, or one they already belong to.
+      </p>
+      <label>Agent (person ID) <input v-model="agent" type="text" inputmode="numeric" :disabled="!canControl"></label>
+      <label>Organization joined besides (ID) <input v-model="agentOrganization" type="text" inputmode="numeric" :disabled="!canControl"></label>
+      <label>Loyalty to it, 0 to 100 <input v-model="agentLoyalty" type="text" inputmode="numeric" :disabled="!canControl"></label>
+      <label><input v-model="agentSecret" type="checkbox" :disabled="!canControl"> In secret</label>
+      <button :disabled="!canControl || !isId(agent) || !isId(agentOrganization) || !isLoyalty(agentLoyalty)" @click="plantAgent()">Queue the plant</button>
+    </fieldset>
+
+    <fieldset>
+      <legend>Destroy a place</legend>
+      <p class="host__hint">
+        Everybody there dies; people on the road are spared. A court or lender whose members all lived there loses
+        its records with them. This cannot be undone in the run.
+      </p>
+      <label>Location ID <input v-model="destroyed" type="text" inputmode="numeric" :disabled="!canControl"></label>
+      <button :disabled="!canControl || !isId(destroyed)" @click="destroyLocation()">Queue the destruction</button>
+    </fieldset>
+
+    <fieldset>
+      <legend>Leave voluntary servitude</legend>
+      <p class="host__hint">
+        Somebody who entered servitude for a debt on their own may leave it: the debt grows again from there and
+        they are not offered servitude for it again. Nobody leaves a servitude a court ordered.
+      </p>
+      <label>Person ID <input v-model="leavePerson" type="text" inputmode="numeric" :disabled="!canControl"></label>
+      <label>Debt ID <input v-model="leaveDebt" type="text" inputmode="numeric" :disabled="!canControl"></label>
+      <button :disabled="!canControl || !leaveValid" @click="leaveServitude()">Queue leaving</button>
+      <p class="host__hint">
+        A servitude a court ordered can only be fled: the person is out of reach and the debt grows again until
+        the table's executor brings them back, if it pursues.
+      </p>
+      <button :disabled="!canControl || !leaveValid" @click="fleeServitude()">Queue flight</button>
     </fieldset>
 
     <h3>Accepted commands</h3>

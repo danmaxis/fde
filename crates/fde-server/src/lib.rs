@@ -21,6 +21,7 @@
 //! confinement requires Linux `/proc/self/fd`. API-only mode is portable.
 
 mod calendar;
+mod event_archive;
 mod events_api;
 mod local_api;
 mod local_map_cache;
@@ -28,6 +29,10 @@ mod metrics;
 mod runtime_backend;
 mod security;
 mod static_files;
+mod world_archive;
+pub use event_archive::{
+    ArchiveConfig, ArchiveReader, DEFAULT_ARCHIVE_BYTES, Dropped, EventArchive, SegmentInfo,
+};
 pub use fde_runtime::{CommandPayload, LaboratoryKind};
 pub use local_api::{
     LocalPositionsExport, MAX_LOCAL_POSITION_TICKS, RegionPersonPosition, RegionPositions,
@@ -35,6 +40,9 @@ pub use local_api::{
 };
 pub use metrics::{MAX_METRIC_SAMPLES, MetricRing, MetricSample};
 pub use runtime_backend::{MAX_RECENT_EVENTS, RuntimeBackend};
+pub use world_archive::{
+    DEFAULT_WORLD_ARCHIVE_BYTES, FoldedMark, WorldArchive, WorldArchiveConfig,
+};
 
 use axum::{
     Json, Router,
@@ -145,13 +153,17 @@ pub enum Control {
     ProfilerReset,
 }
 
-/// Read-only view of the backend's retained causal log, oldest first. It is a
-/// transport-neutral export: the events are the runtime's own records, and the
-/// tick is the current simulation tick, never derived from the events.
+/// Read-only view of the backend's causal log, oldest first: the segments the
+/// host archive still holds, then the runtime's own window. It is a
+/// transport-neutral export, and the tick is the current simulation tick, never
+/// derived from the events. Archived segments may live on disk, so reading
+/// them can fail and is done through an [`ArchiveReader`].
 #[derive(Clone, Copy, Debug)]
 pub struct EventLog<'a> {
     pub tick: u64,
-    pub events: &'a [fde_runtime::CausalEvent],
+    /// `None` for a backend that seals nothing.
+    pub archive: Option<&'a EventArchive>,
+    pub window: &'a [fde_runtime::CausalEvent],
 }
 
 /// Read-only view of the backend's bounded per-tick metric ring, oldest first.
@@ -797,8 +809,12 @@ fn without_nulls(value: &Value) -> Value {
 }
 
 /// The small, explicit subset of runtime commands the laboratory host may issue
-/// over HTTP: resupply, status/justice, host route observations and trip starts,
-/// and remote supply contract creation/dispatch. Geometry and authority are
+/// over HTTP: resupply, status/justice, host route and planner-lane
+/// observations, trip starts, remote supply contract creation/dispatch, a
+/// robbery by a named person and the stance of a private profile's collector.
+/// Audited travel-policy and planner revisions are admitted; the runtime checks
+/// the revision and the configuration when it applies them. Needs revisions use
+/// the tuning route. Geometry and authority are
 /// resolved by the host before enqueue. Anything else, including scheduler-owned
 /// shipment arrival/local settlement, is refused before it reaches the runtime.
 fn host_payload(value: &Value) -> Option<CommandPayload> {
@@ -808,8 +824,21 @@ fn host_payload(value: &Value) -> Option<CommandPayload> {
         "status",
         "justice",
         "route",
+        "observe_lane",
+        "set_travel_policy",
+        "set_planner",
+        "set_prices",
+        "set_regime",
         "start_travel",
         "contract",
+        "rob",
+        "collector_stance",
+        "lose_records",
+        "lose_court_records",
+        "plant_agent",
+        "destroy_location",
+        "leave_servitude",
+        "flee_servitude",
     ]
     .contains(&kind)
     {
@@ -821,7 +850,20 @@ fn host_payload(value: &Value) -> Option<CommandPayload> {
         | CommandPayload::Status { .. }
         | CommandPayload::Justice { .. }
         | CommandPayload::Route { .. }
-        | CommandPayload::StartTravel { .. } => true,
+        | CommandPayload::ObserveLane { .. }
+        | CommandPayload::SetTravelPolicy { .. }
+        | CommandPayload::SetPlanner { .. }
+        | CommandPayload::SetPrices { .. }
+        | CommandPayload::SetRegime { .. }
+        | CommandPayload::StartTravel { .. }
+        | CommandPayload::Rob { .. }
+        | CommandPayload::CollectorStance { .. }
+        | CommandPayload::LoseRecords { .. }
+        | CommandPayload::LoseCourtRecords { .. }
+        | CommandPayload::PlantAgent { .. }
+        | CommandPayload::DestroyLocation { .. }
+        | CommandPayload::LeaveServitude { .. }
+        | CommandPayload::FleeServitude { .. } => true,
         CommandPayload::Contract { input } => serde_json::to_value(&input.command)
             .ok()
             .and_then(|command| {

@@ -1,8 +1,11 @@
 //! Opt-in local server executable. Nothing here is run by library construction.
 
 use fde_environment::laboratory::LabWorld;
-use fde_runtime::{ExecutionLimits, LaboratoryKind, LaboratoryOptions};
-use fde_server::{BackendError, RuntimeBackend, ServerConfig, build_app};
+use fde_runtime::{ExecutionLimits, LaboratoryKind, LaboratoryOptions, Retention};
+use fde_server::{
+    ArchiveConfig, BackendError, DEFAULT_ARCHIVE_BYTES, DEFAULT_WORLD_ARCHIVE_BYTES,
+    RuntimeBackend, ServerConfig, WorldArchiveConfig, build_app,
+};
 use std::{
     collections::BTreeSet,
     net::{Ipv4Addr, SocketAddrV4},
@@ -17,7 +20,13 @@ const HELP: &str = "FDE local simulation laboratory (real synchronous runtime)
 Usage: fde-server [--port PORT] [--seed SEED] [--population N] [--max-people N]
                   [--max-snapshot-bytes N] [--max-history-bytes N] [--tailnet IPV4]
                   [--static-root DIRECTORY] [--tiled-map FILE]
-                  [--laboratory-kind standard|fuel_shortage|fde15|daily_life]
+                  [--seal-every N] [--keep-ticks N]
+                  [--archive-dir DIRECTORY] [--max-archive-bytes N]
+                  [--laboratory-kind standard|fuel_shortage|fde15|daily_life|daily_life_planner|
+                                     daily_life_regional|daily_life_regional_flexible|
+                                     daily_life_regional_resolute|
+                                     daily_life_circulation_flexible|
+                                     daily_life_circulation_resolute]
   --port                  Unprivileged port 1024..65535 (default 4173)
   --seed                  Integer 0..4294967295 (default 42011)
   --population            Positive laboratory population (default 30)
@@ -27,8 +36,29 @@ Usage: fde-server [--port PORT] [--seed SEED] [--population N] [--max-people N]
   --tailnet               Optional exact 100.64.0.0/10 IPv4 listener; never a wildcard
   --static-root           Explicit built UI/replay asset directory (Linux only)
   --tiled-map             Optional authored map geometry (16 MiB input budget)
-  --laboratory-kind       standard|fuel_shortage|fde15|daily_life (default standard).
-                          fde15 and daily_life need population >= 5 and use three
+  --seal-every            Retention sealing interval in ticks (1..=10000; requires --keep-ticks)
+  --keep-ticks            Retention window in ticks (1..=10000; requires --seal-every)
+  --archive-dir           Keep sealed events in part files in this directory instead of
+                          memory (requires retention). Existing files are never written;
+                          a reset starts a new epoch in new files
+  --max-archive-bytes     Byte budget of the sealed-event archive, 1048576 or more
+                          (default 1073741824; requires retention). Over it the oldest
+                          are dropped first: earlier epochs, then the oldest parts
+  --world-archive-dir     Fold the World behind the retention window and keep the
+                          folded rows in this directory, one file per segment
+                          (requires retention). An input older than the window can
+                          then no longer be resent. Existing files are never written;
+                          a reset starts a new epoch in new files
+  --max-world-archive-bytes
+                          Byte budget of the folded rows of one epoch, 1048576 or more
+                          (default 1073741824; requires --world-archive-dir). Over it
+                          the oldest segments are dropped first
+  --laboratory-kind       standard|fuel_shortage|fde15|daily_life|daily_life_planner|
+                          daily_life_regional|daily_life_regional_flexible|
+                          daily_life_regional_resolute|daily_life_circulation_flexible|
+                          daily_life_circulation_resolute
+                          (default standard).
+                          fde15 and both daily-life kinds need population >= 5 and use three
                           connected faction sites; authored maps must match them
   --help                  Show this help without creating a runtime or opening a socket
 
@@ -38,12 +68,28 @@ is provided; enable it only on a trusted Tailnet. No CORS wildcard or repo-root
 static exposure. The runtime schedules needs, actions, maintenance/production,
 local contract periods, shipment arrivals, travel, operations and institutions.
 Remote dispatch stays a host input. POST /api/v1/simulation/command accepts
-inject, status, justice, route, start_travel and contract create_remote or
-dispatch_period: accepted inputs are applied or rejected with runtime audit at
-the next step. Revisioned needs tuning uses /api/v1/simulation/tuning.
+inject, status, justice, route, observe_lane, set_travel_policy, set_planner,
+set_prices, set_regime, start_travel, rob, collector_stance, lose_records, lose_court_records, plant_agent, destroy_location, leave_servitude, flee_servitude and contract
+create_remote or dispatch_period: accepted inputs are applied or rejected with runtime audit at
+the next step. Revisioned needs tuning uses /api/v1/simulation/tuning; travel
+policy, planner, price and regime revisions are commands built from the snapshot's
+scenario.configuration (current settings and revision counters).
 Daily life offers local needs services; fde15 keeps deliberate finite fuel/parts
-shortages. Neither kind autonomously dispatches or constructs buildings yet.
-Events in live snapshots are a recent window.
+shortages. Neither kind autonomously dispatches or constructs buildings yet;
+daily_life_planner adds the organization planner, which orders and dispatches
+its one declared supply lane from host-observed lane evidence;
+daily_life_regional adds per-site food prices and wages that step between
+declared scarcity bands computed from each site's shelf stock;
+daily_life_regional_flexible and daily_life_regional_resolute add a regime table
+for an employer that cannot meet its payroll: the first defers unpaid wages as
+debts with interest, the second first rescues the market through a court issuer;
+daily_life_circulation_flexible and daily_life_circulation_resolute add
+wealth-sensitive decisions to those two: paid work pulls less as a wallet fills.
+Events in live snapshots are a recent window. With retention, GET /api/v1/events
+also reads the sealed events the archive still holds; one it has dropped under
+its budget answers 410 EVENT_NO_LONGER_HELD (never 404), and each answer's
+`archive` member states what is held and what was dropped. Part files verify
+with `fde-cli verify-archive`.
 Ctrl-C / SIGTERM: graceful shutdown, then force-close after 5 seconds if SSE
 clients remain. Runtime cadence errors stop the server and exit unsuccessfully.
 ";
@@ -59,7 +105,14 @@ struct Args {
     static_root: Option<PathBuf>,
     tiled_map: Option<PathBuf>,
     laboratory_kind: LaboratoryKind,
+    retention: Option<Retention>,
+    archive_dir: Option<PathBuf>,
+    max_archive_bytes: Option<u64>,
+    world_archive_dir: Option<PathBuf>,
+    max_world_archive_bytes: Option<u64>,
 }
+/// The smallest archive budget the flag accepts.
+const MIN_ARCHIVE_BYTES: u64 = 1024 * 1024;
 fn failure(code: &str, message: &str) -> BackendError {
     BackendError::new(code, message)
 }
@@ -76,8 +129,15 @@ fn parse_args() -> Result<Option<Args>, BackendError> {
         static_root: None,
         tiled_map: None,
         laboratory_kind: LaboratoryKind::Standard,
+        retention: None,
+        archive_dir: None,
+        max_archive_bytes: None,
+        world_archive_dir: None,
+        max_world_archive_bytes: None,
     };
     let mut seen = BTreeSet::new();
+    let mut seal_every = None;
+    let mut keep_ticks = None;
     while let Some(name) = args.next() {
         let name = name
             .to_str()
@@ -99,6 +159,12 @@ fn parse_args() -> Result<Option<Args>, BackendError> {
             "--static-root",
             "--tiled-map",
             "--laboratory-kind",
+            "--seal-every",
+            "--keep-ticks",
+            "--archive-dir",
+            "--world-archive-dir",
+            "--max-world-archive-bytes",
+            "--max-archive-bytes",
         ]
         .contains(&name)
             || !seen.insert(name.to_owned())
@@ -111,6 +177,20 @@ fn parse_args() -> Result<Option<Args>, BackendError> {
         let value = args
             .next()
             .ok_or_else(|| failure("INVALID_ARGUMENT", "Option requires a value; see --help"))?;
+        if name == "--archive-dir" || name == "--world-archive-dir" {
+            if value.is_empty() {
+                return Err(failure(
+                    "INVALID_ARGUMENT",
+                    "--archive-dir and --world-archive-dir must name a directory",
+                ));
+            }
+            if name == "--archive-dir" {
+                parsed.archive_dir = Some(PathBuf::from(value));
+            } else {
+                parsed.world_archive_dir = Some(PathBuf::from(value));
+            }
+            continue;
+        }
         if name == "--static-root" || name == "--tiled-map" {
             if name == "--static-root" {
                 parsed.static_root = Some(PathBuf::from(value));
@@ -153,6 +233,60 @@ fn parse_args() -> Result<Option<Args>, BackendError> {
                             )
                         })?;
             }
+            "--max-world-archive-bytes" => {
+                parsed.max_world_archive_bytes = Some(
+                    value
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|bytes| *bytes >= MIN_ARCHIVE_BYTES)
+                        .ok_or_else(|| {
+                            failure(
+                                "INVALID_ARGUMENT",
+                                "--max-world-archive-bytes must be an integer of 1048576 or more",
+                            )
+                        })?,
+                );
+            }
+            "--max-archive-bytes" => {
+                parsed.max_archive_bytes = Some(
+                    value
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|bytes| *bytes >= MIN_ARCHIVE_BYTES)
+                        .ok_or_else(|| {
+                            failure(
+                                "INVALID_ARGUMENT",
+                                "--max-archive-bytes must be an integer of 1048576 or more",
+                            )
+                        })?,
+                );
+            }
+            "--seal-every" => {
+                let ticks = value
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|n| (1..=fde_runtime::MAX_RETENTION_TICKS).contains(n))
+                    .ok_or_else(|| {
+                        failure(
+                            "INVALID_ARGUMENT",
+                            "--seal-every must be an integer in 1..=10000",
+                        )
+                    })?;
+                seal_every = Some(ticks);
+            }
+            "--keep-ticks" => {
+                let ticks = value
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|n| (1..=fde_runtime::MAX_RETENTION_TICKS).contains(n))
+                    .ok_or_else(|| {
+                        failure(
+                            "INVALID_ARGUMENT",
+                            "--keep-ticks must be an integer in 1..=10000",
+                        )
+                    })?;
+                keep_ticks = Some(ticks);
+            }
             "--port" => {
                 parsed.port = value.parse().map_err(|_| {
                     failure("INVALID_ARGUMENT", "Port must be an integer in 1024..65535")
@@ -175,10 +309,34 @@ fn parse_args() -> Result<Option<Args>, BackendError> {
                     "fuel_shortage" => LaboratoryKind::FuelShortage,
                     "fde15" => LaboratoryKind::Fde15,
                     "daily_life" => LaboratoryKind::DailyLife,
+                    "daily_life_planner" => LaboratoryKind::DailyLifePlanner,
+                    "daily_life_regional" => LaboratoryKind::DailyLifeRegional,
+                    "daily_life_regional_flexible" => LaboratoryKind::DailyLifeRegionalFlexible,
+                    "daily_life_regional_resolute" => LaboratoryKind::DailyLifeRegionalResolute,
+                    "daily_life_circulation_flexible" => {
+                        LaboratoryKind::DailyLifeCirculationFlexible
+                    }
+                    "daily_life_circulation_resolute" => {
+                        LaboratoryKind::DailyLifeCirculationResolute
+                    }
+                    "daily_life_lending_bank" => LaboratoryKind::DailyLifeLendingBank,
+                    "daily_life_lending_shark" => LaboratoryKind::DailyLifeLendingShark,
+                    "daily_life_lending_servitude" => LaboratoryKind::DailyLifeLendingServitude,
+                    "daily_life_two_voices" => LaboratoryKind::DailyLifeTwoVoices,
+                    "daily_life_one_at_the_table" => LaboratoryKind::DailyLifeOneAtTheTable,
+                    "daily_life_for_gain" => LaboratoryKind::DailyLifeForGain,
+                    "daily_life_factions" => LaboratoryKind::DailyLifeFactions,
                     _ => {
                         return Err(failure(
                             "INVALID_ARGUMENT",
-                            "Laboratory kind must be standard, fuel_shortage, fde15 or daily_life",
+                            "Laboratory kind must be standard, fuel_shortage, fde15, daily_life, \
+                             daily_life_planner, daily_life_regional, \
+                             daily_life_regional_flexible, daily_life_regional_resolute, \
+                             daily_life_circulation_flexible, daily_life_circulation_resolute, \
+                             daily_life_lending_bank, daily_life_lending_shark, \
+                             daily_life_lending_servitude, daily_life_two_voices, \
+                             daily_life_one_at_the_table, daily_life_for_gain or \
+                             daily_life_factions",
                         ));
                     }
                 }
@@ -193,6 +351,41 @@ fn parse_args() -> Result<Option<Args>, BackendError> {
             }
             _ => return Err(failure("INVALID_ARGUMENT", "Unsupported option")),
         }
+    }
+    parsed.retention = match (seal_every, keep_ticks) {
+        (Some(seal_every), Some(keep_ticks)) => Some(Retention {
+            seal_every_ticks: seal_every,
+            keep_ticks,
+            // Folding is declared by naming where the folded rows go.
+            fold_world: parsed.world_archive_dir.is_some(),
+        }),
+        (None, None) => None,
+        (Some(_), None) | (None, Some(_)) => {
+            return Err(failure(
+                "INVALID_ARGUMENT",
+                "--seal-every and --keep-ticks must be provided together",
+            ));
+        }
+    };
+    if parsed.retention.is_none()
+        && (parsed.archive_dir.is_some() || parsed.max_archive_bytes.is_some())
+    {
+        return Err(failure(
+            "INVALID_ARGUMENT",
+            "--archive-dir and --max-archive-bytes require retention (--seal-every and --keep-ticks)",
+        ));
+    }
+    if parsed.world_archive_dir.is_some() && parsed.retention.is_none() {
+        return Err(failure(
+            "INVALID_ARGUMENT",
+            "--world-archive-dir requires retention (--seal-every and --keep-ticks)",
+        ));
+    }
+    if parsed.max_world_archive_bytes.is_some() && parsed.world_archive_dir.is_none() {
+        return Err(failure(
+            "INVALID_ARGUMENT",
+            "--max-world-archive-bytes requires --world-archive-dir",
+        ));
     }
     // Validate the exact address policy before runtime construction or binding.
     ServerConfig::new(parsed.port, "argument-validation", parsed.tailnet)?
@@ -265,26 +458,25 @@ async fn run(args: Args) -> Result<(), BackendError> {
             .transpose()?;
         let map = match tiled_map {
             Some(map) => map,
-            None if matches!(
+            None if args.laboratory_kind.is_fde15_family() => RuntimeBackend::map_for_kind(
                 args.laboratory_kind,
-                LaboratoryKind::Fde15 | LaboratoryKind::DailyLife
-            ) =>
-            {
-                LabWorld::generate_fde15(u64::from(args.seed), args.population).map_err(|_| {
-                    failure("LAB_MAP_ERROR", "Cannot generate connected FDE-15 geometry")
-                })?
-            }
+                u64::from(args.seed),
+                args.population,
+            )
+            .map_err(|_| failure("LAB_MAP_ERROR", "Cannot generate connected FDE-15 geometry"))?,
             None => LabWorld::generate(u64::from(args.seed), args.population)
                 .map_err(|_| failure("LAB_MAP_ERROR", "Cannot generate laboratory geometry"))?,
         };
-        let scenario = RuntimeBackend::scenario_for_kind(
+        let mut scenario = RuntimeBackend::scenario_for_kind(
             u64::from(args.seed),
             LaboratoryOptions {
                 population: args.population,
+                household_size: 0,
             },
             args.laboratory_kind,
             &map,
         )?;
+        scenario.config.retention = args.retention;
         let mut backend = RuntimeBackend::new_with_limits(
             scenario,
             ExecutionLimits {
@@ -293,6 +485,20 @@ async fn run(args: Args) -> Result<(), BackendError> {
             },
         )?;
         backend = backend.with_lab_world(map)?;
+        if args.retention.is_some() {
+            backend = backend.with_event_archive(ArchiveConfig {
+                directory: args.archive_dir,
+                max_bytes: args.max_archive_bytes.unwrap_or(DEFAULT_ARCHIVE_BYTES),
+            })?;
+        }
+        if args.world_archive_dir.is_some() {
+            backend = backend.with_world_archive(WorldArchiveConfig {
+                directory: args.world_archive_dir,
+                max_bytes: args
+                    .max_world_archive_bytes
+                    .unwrap_or(DEFAULT_WORLD_ARCHIVE_BYTES),
+            })?;
+        }
         build_app(backend, config)
     })
     .await

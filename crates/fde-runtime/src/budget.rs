@@ -54,6 +54,16 @@ pub struct BudgetInputs {
     pub maintenance: usize,
     pub max_pending: usize,
     pub max_commands: usize,
+    /// Automated actors the pipeline v2 travel phase may record (zero in v1).
+    pub travel_actors: usize,
+    /// Supply lanes the pipeline v2 planner examines (zero without a planner).
+    pub planner_lanes: usize,
+    /// Planner lanes that declare a remittance (zero without one).
+    pub planner_remittances: usize,
+    /// Markets the pipeline v2 price phase examines (zero without prices).
+    pub price_markets: usize,
+    /// Employers the pipeline v2 regime phase examines (zero without one).
+    pub regime_employers: usize,
 }
 
 impl BudgetInputs {
@@ -68,6 +78,17 @@ impl BudgetInputs {
             maintenance: config.maintenance.len(),
             max_pending: config.max_pending,
             max_commands: config.max_commands,
+            travel_actors: if config.travel.is_some() {
+                config.actors.len()
+            } else {
+                0
+            },
+            planner_lanes: config.planner.as_ref().map_or(0, |p| p.lanes.len()),
+            planner_remittances: config.planner.as_ref().map_or(0, |p| {
+                p.lanes.iter().filter(|l| l.remittance.is_some()).count()
+            }),
+            price_markets: config.prices.as_ref().map_or(0, |p| p.markets.len()),
+            regime_employers: config.regime.as_ref().map_or(0, |r| r.employers.len()),
         }
     }
 }
@@ -141,6 +162,35 @@ impl TickBudget {
             ),
             phase("validation_hash_diff", 0, people),
         ];
+        // Pipeline v2 only, in pipeline order: after decisions and admissions,
+        // before prior activities. A v1 budget keeps its exact phase list.
+        let mut phases = phases;
+        // Events: one destination record plus one arrival rebind per actor.
+        if i.travel_actors > 0 {
+            let travel = n(i.travel_actors)?;
+            phases.insert(4, phase("travel_policy", mul(2, travel)?, travel));
+        }
+        // Pipeline v2 planner, after scheduled work: one run plus one decision
+        // per lane. Inserted after travel so the travel index stays fixed.
+        if i.planner_lanes > 0 {
+            let lanes = n(i.planner_lanes)?;
+            // A remitting lane may also land one remittance and send the next.
+            let events = add(add(lanes, 1)?, mul(2, n(i.planner_remittances)?)?)?;
+            phases.insert(2, phase("planner", events, lanes));
+        }
+        // Pipeline v2 prices, after the planner: at most one event per market.
+        if i.price_markets > 0 {
+            let markets = n(i.price_markets)?;
+            let at = if i.planner_lanes > 0 { 3 } else { 2 };
+            phases.insert(at, phase("prices", markets, markets));
+        }
+        // Pipeline v2 regime, after prices: per employer at most one allowance,
+        // one deferral change and one of rescue, repayment or blocked.
+        if i.regime_employers > 0 {
+            let employers = n(i.regime_employers)?;
+            let at = 2 + usize::from(i.planner_lanes > 0) + usize::from(i.price_markets > 0);
+            phases.insert(at, phase("regime", mul(3, employers)?, employers));
+        }
         let sum = |pick: fn(&PhaseBound) -> u64| {
             phases.iter().try_fold(0_u64, |acc, p| add(acc, pick(p)))
         };

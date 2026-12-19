@@ -444,3 +444,178 @@ async fn a_backend_without_a_queryable_log_reports_history_unavailable() {
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
     assert_eq!(body["error"]["code"], "EVENT_HISTORY_UNAVAILABLE");
 }
+
+async fn app_with_retention(
+    retention: Option<fde_runtime::Retention>,
+    ticks: u64,
+) -> (axum::Router, fde_server::LabHandle) {
+    let mut scenario = Scenario::laboratory(42011).unwrap();
+    scenario.config.retention = retention;
+    let (app, handle) = build_app(
+        RuntimeBackend::new(scenario).unwrap(),
+        ServerConfig::new(8080, INSTANCE, None).unwrap(),
+    )
+    .unwrap();
+    let (_, snapshot) = get(&app, "/api/v1/simulation/state").await;
+    let (status, started) = post(
+        &app,
+        "/api/v1/simulation/start",
+        control("start", snapshot["state_version"].as_u64().unwrap()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let mut stepped = 0;
+    while stepped < ticks {
+        let batch = (ticks - stepped).min(100);
+        for _ in 0..batch {
+            assert!(handle.pump_once().await.unwrap());
+        }
+        stepped += batch;
+    }
+    let (status, paused) = post(
+        &app,
+        "/api/v1/simulation/pause",
+        control(
+            "pause",
+            snapshot["state_version"].as_u64().unwrap() + stepped,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{paused}");
+    (app, handle)
+}
+
+#[tokio::test]
+async fn event_endpoints_with_retention_return_identical_pages_and_cause_walks() {
+    let (plain_app, _) = app_with_retention(None, 40).await;
+    let (retained_app, _) = app_with_retention(
+        Some(fde_runtime::Retention {
+            seal_every_ticks: 8,
+            keep_ticks: 4,
+            fold_world: false,
+        }),
+        40,
+    )
+    .await;
+
+    // Both apps have same tick
+    let (_, plain_state) = get(&plain_app, "/api/v1/simulation/state").await;
+    let (_, retained_state) = get(&retained_app, "/api/v1/simulation/state").await;
+    assert_eq!(plain_state["tick"], 40);
+    assert_eq!(retained_state["tick"], 40);
+
+    // Snapshot event_window: plain total retains all events; retained total holds only the window
+    let plain_total = plain_state["scenario"]["event_window"]["total"]
+        .as_u64()
+        .unwrap();
+    let retained_total = retained_state["scenario"]["event_window"]["total"]
+        .as_u64()
+        .unwrap();
+    assert!(
+        retained_total < plain_total,
+        "retained total {retained_total} must be less than plain total {plain_total}"
+    );
+
+    // GET /api/v1/events: first page (limit=50) matches identically
+    let (s1, p1) = get(&plain_app, "/api/v1/events?limit=50").await;
+    let (s2, p2) = get(&retained_app, "/api/v1/events?limit=50").await;
+    assert_eq!(s1, StatusCode::OK);
+    assert_eq!(s2, StatusCode::OK);
+    assert_eq!(p1["total_matching"], p2["total_matching"]);
+    assert_eq!(p1["next_after"], p2["next_after"]);
+    assert_eq!(p1["events"], p2["events"]);
+
+    // An event sealed into the archive is queryable
+    let archived_id = 5u64;
+    let (s_arch, p_arch) = get(
+        &retained_app,
+        &format!("/api/v1/events?after={}&limit=1", archived_id - 1),
+    )
+    .await;
+    assert_eq!(s_arch, StatusCode::OK);
+    assert_eq!(ids(&p_arch["events"]), vec![archived_id]);
+
+    // Cause walk for an event in the window whose causes are in the archive
+    let (_, plain_causes) = get(&plain_app, "/api/v1/events/100/causes").await;
+    let (_, retained_causes) = get(&retained_app, "/api/v1/events/100/causes").await;
+    assert_eq!(plain_causes["causes"], retained_causes["causes"]);
+    assert_eq!(
+        plain_causes["consequences"],
+        retained_causes["consequences"]
+    );
+    assert_eq!(plain_causes["events"], retained_causes["events"]);
+}
+
+/// Consequences are bounded by distance from the focus: at depth 1 only the
+/// events that cite it directly, at depth 2 those and the events citing them.
+/// The walk is marked truncated exactly when a consequence at the bound is
+/// itself cited.
+#[tokio::test]
+async fn the_causes_route_bounds_consequences_by_distance() {
+    let (app, _handle) = app_after_ticks(6).await;
+    let mut events: Vec<Value> = Vec::new();
+    loop {
+        let after = events
+            .last()
+            .map(|event| format!("&after={}", event["id"]))
+            .unwrap_or_default();
+        let (_, page) = get(&app, &format!("/api/v1/events?limit=256{after}")).await;
+        let batch = page["events"].as_array().unwrap();
+        if batch.is_empty() {
+            break;
+        }
+        events.extend(batch.iter().cloned());
+    }
+    let numbers = |list: &Value| -> Vec<u64> {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|id| id.as_u64().unwrap())
+            .collect()
+    };
+    let citing = |ids: &[u64]| -> Vec<u64> {
+        events
+            .iter()
+            .filter(|event| {
+                event["caused_by"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|cause| ids.contains(&cause.as_u64().unwrap()))
+            })
+            .map(|event| event["id"].as_u64().unwrap())
+            .collect()
+    };
+    // A focus with consequences three links deep.
+    let (focus, first, second) = events
+        .iter()
+        .find_map(|event| {
+            let id = event["id"].as_u64().unwrap();
+            let first = citing(&[id]);
+            let second = citing(&first);
+            (!citing(&second).is_empty()).then_some((id, first, second))
+        })
+        .expect("the laboratory records a three-link chain");
+
+    let (status, chain) = get(&app, &format!("/api/v1/events/{focus}/causes?depth=1")).await;
+    assert_eq!(status, StatusCode::OK, "{chain}");
+    assert_eq!(numbers(&chain["consequences"]), first);
+    assert_eq!(chain["truncated"], true);
+
+    let mut within_two: Vec<u64> = first.iter().chain(second.iter()).copied().collect();
+    within_two.sort_unstable();
+    within_two.dedup();
+    let (_, chain) = get(&app, &format!("/api/v1/events/{focus}/causes?depth=2")).await;
+    assert_eq!(numbers(&chain["consequences"]), within_two);
+    assert_eq!(chain["truncated"], true);
+
+    // A leaf has no consequences and nothing was cut off below it.
+    let leaf = events
+        .iter()
+        .rev()
+        .map(|event| event["id"].as_u64().unwrap())
+        .find(|id| citing(&[*id]).is_empty())
+        .unwrap();
+    let (_, chain) = get(&app, &format!("/api/v1/events/{leaf}/causes?depth=1")).await;
+    assert_eq!(numbers(&chain["consequences"]), Vec::<u64>::new());
+}

@@ -126,8 +126,61 @@ pub struct Office {
     pub titular: Vec<Assignment>,
     pub acting: Vec<Assignment>,
     pub history: Vec<Assignment>,
+    /// Held even in custody: somebody held may be seated in it, and a
+    /// holder taken in is neither suspended nor covered. Only an office of
+    /// an organization that was founded carries it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held_in_custody: bool,
+    /// The office of the same organization it answers to; absent, whichever
+    /// governs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers_to: Option<OfficeId>,
+}
+
+/// Whether every office that says whom it answers to names another one of
+/// `offices`, and following them never comes back to where it began.
+fn chain_holds(offices: &[Office]) -> bool {
+    let above = |id: OfficeId| {
+        offices
+            .iter()
+            .find(|office| office.id == id)
+            .map(|office| office.answers_to)
+    };
+    offices.iter().all(|office| {
+        let mut next = office.answers_to;
+        for _ in 0..offices.len() {
+            let Some(id) = next else {
+                return true;
+            };
+            let Some(further) = above(id) else {
+                return false;
+            };
+            next = further;
+        }
+        next.is_none()
+    })
+}
+
+/// After offices went elsewhere, those that answered to one no longer
+/// among `offices` answer to whichever governs them.
+fn cut_chain(offices: &mut [Office]) {
+    let here: Vec<OfficeId> = offices.iter().map(|office| office.id).collect();
+    for office in offices {
+        office.answers_to = office.answers_to.filter(|id| here.contains(id));
+    }
 }
 impl Office {
+    /// Whether `e` may sit in it as one of `org`: alive, a member, with the
+    /// skills it asks, and free unless the office is held even in custody.
+    pub fn may_seat(&self, org: OrganizationId, e: &Eligibility) -> bool {
+        if self.held_in_custody {
+            e.alive
+                && e.member_of.contains(&org)
+                && self.required_skills.iter().all(|s| e.skills.contains(s))
+        } else {
+            e.can_hold(org, &self.required_skills)
+        }
+    }
     pub fn new(
         id: OfficeId,
         name: impl Into<String>,
@@ -142,6 +195,8 @@ impl Office {
             titular: vec![],
             acting: vec![],
             history: vec![],
+            held_in_custody: false,
+            answers_to: None,
         }
     }
 }
@@ -164,12 +219,18 @@ pub enum AssignmentEndReason {
     RestoredByAppeal,
     TemporaryServiceEnded,
     DisplacedForAppealRestoration,
+    /// Put out by force; the host records who did it and why.
+    Deposed,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Membership {
     pub person: PersonId,
     pub joined: Tick,
     pub left: Option<Tick>,
+    /// What the person felt for the organization when a main membership
+    /// ended, 0 to 100. Absent while it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub felt: Option<u8>,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Relation {
@@ -310,6 +371,11 @@ impl Organization {
             .members
             .iter()
             .any(|m| m.left.is_some_and(|left| left < m.joined))
+            // What was felt is of a membership that ended, within bounds.
+            || self.members.iter().any(|m| {
+                m.felt
+                    .is_some_and(|felt| m.left.is_none() || felt > crate::people::FULL_LOYALTY)
+            })
             || self
                 .members
                 .windows(2)
@@ -358,6 +424,9 @@ impl Organization {
             {
                 return Err("membership history overlaps or has duplicate open row".into());
             }
+        }
+        if !chain_holds(&self.offices) {
+            return Err("office answers to none of its organization".into());
         }
         for o in &self.offices {
             if o.cardinality == 0
@@ -427,6 +496,7 @@ impl Organization {
             person: p,
             joined: t,
             left: None,
+            felt: None,
         });
         self.members
             .sort_by_key(|m| (m.person, m.joined, m.left.is_none(), m.left));
@@ -517,7 +587,7 @@ impl Organization {
             .iter_mut()
             .find(|x| x.id == id)
             .ok_or("unknown office")?;
-        if !eligibility.can_hold(self.id, &o.required_skills) || self.dissolved || temporary {
+        if !o.may_seat(self.id, eligibility) || self.dissolved || temporary {
             return Err("ineligible office holder".into());
         }
         if o.titular.iter().any(|a| a.person == p && a.end.is_none()) {
@@ -535,6 +605,79 @@ impl Organization {
             end_reason: None,
         });
         o.titular.sort_by_key(|a| (a.person, a.start));
+        Ok(())
+    }
+    /// End `deposed`'s active titular seat in office `id` by force and, where
+    /// one is named, seat `successor` in it. Cover serving for the seat ends
+    /// with it. Membership is untouched. Nothing is changed on refusal.
+    pub fn depose(
+        &mut self,
+        id: OfficeId,
+        deposed: PersonId,
+        t: Tick,
+        successor: Option<&Eligibility>,
+    ) -> Result<(), String> {
+        if self.dissolved {
+            return Err("organization dissolved".into());
+        }
+        let org = self.id;
+        let members = &self.members;
+        let o = self
+            .offices
+            .iter_mut()
+            .find(|o| o.id == id)
+            .ok_or("unknown office")?;
+        if !o
+            .titular
+            .iter()
+            .any(|a| a.person == deposed && a.end.is_none() && a.start <= t)
+        {
+            return Err("person is not an active office holder".into());
+        }
+        if let Some(next) = successor
+            && (next.person == deposed
+                || !o.may_seat(org, next)
+                || !members
+                    .iter()
+                    .any(|m| m.person == next.person && m.left.is_none() && m.joined <= t)
+                || o.titular
+                    .iter()
+                    .chain(&o.acting)
+                    .any(|a| a.person == next.person && a.end.is_none()))
+        {
+            return Err("ineligible successor".into());
+        }
+        let covered = o
+            .titular
+            .iter()
+            .any(|a| a.person == deposed && a.end.is_none() && a.suspended);
+        if covered {
+            for a in &mut o.acting {
+                if a.end.is_none() {
+                    a.end = Some(t);
+                    a.end_reason = Some(AssignmentEndReason::TemporaryServiceEnded);
+                    o.history.push(a.clone());
+                }
+            }
+        }
+        for a in &mut o.titular {
+            if a.person == deposed && a.end.is_none() {
+                a.end = Some(t);
+                a.end_reason = Some(AssignmentEndReason::Deposed);
+                o.history.push(a.clone());
+            }
+        }
+        if let Some(next) = successor {
+            o.titular.push(Assignment {
+                person: next.person,
+                start: t,
+                end: None,
+                temporary: false,
+                suspended: false,
+                end_reason: None,
+            });
+            o.titular.sort_by_key(|a| (a.person, a.start));
+        }
         Ok(())
     }
     pub fn set_board_weight(&mut self, person: PersonId, weight: u64) -> Result<(), String> {
@@ -856,6 +999,17 @@ impl Organization {
         Ok(())
     }
     fn suspend_inner(&mut self, p: PersonId, t: Tick, e: &[Eligibility]) -> Result<(), String> {
+        // Seats held even in custody are left as they are.
+        let held = |o: &Office| {
+            o.titular
+                .iter()
+                .any(|a| a.person == p && a.end.is_none() && !a.suspended)
+        };
+        if self.offices.iter().any(|o| o.held_in_custody && held(o))
+            && !self.offices.iter().any(|o| !o.held_in_custody && held(o))
+        {
+            return Ok(());
+        }
         if !self.offices.iter().any(|o| {
             o.titular
                 .iter()
@@ -871,7 +1025,7 @@ impl Organization {
         {
             return Err("suspension predates titular assignment".into());
         }
-        for o in &mut self.offices {
+        for o in self.offices.iter_mut().filter(|o| !o.held_in_custody) {
             let Some(i) = o
                 .titular
                 .iter()
@@ -1734,6 +1888,7 @@ impl Institutions {
                 person: *p,
                 joined: tick,
                 left: None,
+                felt: None,
             });
         }
         next.organizations
@@ -1772,6 +1927,8 @@ impl Institutions {
                     .remove(i),
             );
         }
+        cut_chain(&mut dst.offices);
+        cut_chain(&mut next.organizations.get_mut(&source).unwrap().offices);
         for (resource, amount) in &selection.resources {
             let srcstock = next
                 .organizations
@@ -1875,6 +2032,7 @@ impl Institutions {
                 return Err("split leader is ineligible for target governing office".into());
             }
             clone.id = requested;
+            clone.answers_to = None;
             clone.titular.clear();
             clone.acting.clear();
             clone.titular.push(Assignment {
@@ -1973,6 +2131,14 @@ impl Institutions {
             office_remaps.push((office.id, new_id));
             transferred_offices.push(remapped);
         }
+        for office in &mut transferred_offices {
+            office.answers_to = office.answers_to.and_then(|above| {
+                office_remaps
+                    .iter()
+                    .find(|(old, _)| *old == above)
+                    .map(|(_, new)| *new)
+            });
+        }
         let target_org = next.organizations.get_mut(&target).unwrap();
         for m in &selection.people {
             if target_org
@@ -1986,6 +2152,7 @@ impl Institutions {
                 person: *m,
                 joined: tick,
                 left: None,
+                felt: None,
             });
         }
         target_org

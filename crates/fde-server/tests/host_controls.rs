@@ -6,7 +6,7 @@ use axum::{
     http::{Request, StatusCode},
 };
 use fde_environment::laboratory::LabWorld;
-use fde_runtime::{LaboratoryKind, LaboratoryOptions, Scenario};
+use fde_runtime::{LaboratoryKind, LaboratoryOptions, Scenario, TravelPolicy};
 use fde_server::{RuntimeBackend, ServerConfig, build_app};
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -45,6 +45,269 @@ async fn daily_life_reset_is_an_explicit_connected_kind_and_rotates_identity() {
     );
     client.step(1).await;
     assert_eq!(client.tick(), 1);
+}
+
+#[tokio::test]
+async fn the_planner_daily_life_kind_is_a_reset_choice() {
+    let mut client = Client::spatial_fde15(8).await;
+    client
+        .post(
+            "reset",
+            "daily-life-planner",
+            json!({"seed": 1517, "population": 8, "kind": "daily_life_planner"}),
+        )
+        .await;
+    assert_eq!(
+        client.snapshot["scenario"]["id"],
+        "laboratory-daily-life-planner"
+    );
+    assert_eq!(client.snapshot["tick"], 0);
+    client.step(4).await;
+    assert_eq!(client.tick(), 4);
+}
+
+#[tokio::test]
+async fn the_regional_daily_life_kind_is_a_reset_choice() {
+    let mut client = Client::spatial_fde15(8).await;
+    client
+        .post(
+            "reset",
+            "daily-life-regional",
+            json!({"seed": 1517, "population": 8, "kind": "daily_life_regional"}),
+        )
+        .await;
+    assert_eq!(
+        client.snapshot["scenario"]["id"],
+        "laboratory-daily-life-regional"
+    );
+    client.step(4).await;
+    assert_eq!(client.tick(), 4);
+}
+
+#[tokio::test]
+async fn a_host_lane_observation_reaches_the_planner_journal() {
+    let mut client = Client::spatial_fde15(8).await;
+    client
+        .post(
+            "reset",
+            "daily-life-planner",
+            json!({"seed": 1517, "population": 8, "kind": "daily_life_planner"}),
+        )
+        .await;
+    let observe = json!({"payload": {"kind": "observe_lane",
+    "lane_id": "food-generator-market",
+    "evidence": {
+        "route": {"locations": [1, 2], "duration": 2, "capacity": 1_000_000,
+            "risk": 0, "maximum_accepted_risk": 0},
+        "claims": [],
+        "availability": "open",
+        "expires_at": 1000
+    }}});
+    client.post("command", "host-lane", observe).await;
+    client.step(1).await;
+    let applied = client.events("command_applied");
+    assert_eq!(applied.len(), 1, "{applied:?}");
+    // An undeclared lane is typed input the runtime rejects with its audit.
+    let unknown = json!({"payload": {"kind": "observe_lane",
+    "lane_id": "no-such-lane",
+    "evidence": {
+        "route": {"locations": [1, 2], "duration": 2, "capacity": 1_000_000,
+            "risk": 0, "maximum_accepted_risk": 0},
+        "claims": [],
+        "availability": "open",
+        "expires_at": 1000
+    }}});
+    client.post("command", "host-lane-unknown", unknown).await;
+    client.step(1).await;
+    assert_eq!(client.events("command_applied").len(), 1);
+    assert_eq!(client.events("command_rejected").len(), 1);
+}
+
+#[tokio::test]
+async fn configuration_revisions_are_audited_host_commands() {
+    let mut client = Client::spatial_fde15(8).await;
+    client
+        .post(
+            "reset",
+            "daily-life-planner",
+            json!({"seed": 1517, "population": 8, "kind": "daily_life_planner"}),
+        )
+        .await;
+    // The snapshot shows what a client needs to build the next revision.
+    let configuration = client.snapshot["scenario"]["configuration"].clone();
+    assert_eq!(configuration["pipeline_version"], 2);
+    assert_eq!(configuration["travel"]["revision"], 0);
+    assert_eq!(configuration["travel"]["policy"], Value::Null);
+    assert_eq!(configuration["planner"]["revision"], 0);
+    let mut planner = configuration["planner"]["config"].clone();
+    assert_eq!(planner["lanes"][0]["id"], "food-generator-market");
+    let burn = planner["lanes"][0]["burn_per_period"].as_i64().unwrap();
+    planner["lanes"][0]["burn_per_period"] = json!(burn * 2);
+    let revise = json!({"payload": {"kind": "set_planner", "revision": 1, "config": planner}});
+    client.post("command", "planner-1", revise.clone()).await;
+    client.step(1).await;
+    assert_eq!(client.events("command_applied").len(), 1);
+    let configuration = &client.snapshot["scenario"]["configuration"];
+    assert_eq!(configuration["planner"]["revision"], 1);
+    assert_eq!(
+        configuration["planner"]["config"]["lanes"][0]["burn_per_period"],
+        json!(burn * 2)
+    );
+    // The runtime, not the transport, decides: a stale revision and a travel
+    // policy for a run that declared none are audited rejections.
+    client.post("command", "planner-1-again", revise).await;
+    let travel = json!({"payload": {"kind": "set_travel_policy", "revision": 1, "policy": {
+        "version": 1, "urgency_threshold": 30, "recovery_target": 60,
+        "destination_cooldown_ticks": 4, "emergency_threshold": 10,
+        "emergency_override": true
+    }}});
+    client.post("command", "travel-1", travel).await;
+    client.step(1).await;
+    assert_eq!(client.events("command_applied").len(), 1);
+    assert_eq!(client.events("command_rejected").len(), 2);
+    assert_eq!(
+        client.snapshot["scenario"]["configuration"]["travel"]["revision"],
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_price_revision_applies_over_http() {
+    let plain = Client::fde15(6).await;
+    let prices = &plain.snapshot["scenario"]["configuration"]["prices"];
+    assert_eq!(prices["config"], Value::Null, "not declared");
+    assert_eq!(prices["revision"], 0);
+    let mut client = Client::spatial_fde15(8).await;
+    client
+        .post(
+            "reset",
+            "daily-life-regional",
+            json!({"seed": 1517, "population": 8, "kind": "daily_life_regional"}),
+        )
+        .await;
+    let prices = client.snapshot["scenario"]["configuration"]["prices"].clone();
+    assert_eq!(prices["revision"], 0);
+    assert_eq!(prices["multipliers"], json!({}), "every market at its base");
+    let mut config = prices["config"].clone();
+    assert_eq!(config["markets"][2]["id"], "market");
+    // A band that the full market shelf is already below: 300 % at once.
+    config["markets"][2]["bands"] = json!([{"below_periods": 64, "multiplier_percent": 300}]);
+    config["markets"][2]["burn_per_period"] = json!(900_000);
+    let revise = json!({"payload": {"kind": "set_prices", "revision": 1, "config": config}});
+    client.post("command", "prices-1", revise.clone()).await;
+    client.step(1).await;
+    assert_eq!(client.events("command_applied").len(), 1);
+    assert_eq!(
+        client.snapshot["scenario"]["configuration"]["prices"]["revision"],
+        1
+    );
+    client.step(4).await;
+    assert_eq!(
+        client.snapshot["scenario"]["configuration"]["prices"]["multipliers"],
+        json!({"market": 300})
+    );
+    // A stale revision is an audited rejection decided by the runtime.
+    client.post("command", "prices-1-again", revise).await;
+    client.step(1).await;
+    assert_eq!(client.events("command_rejected").len(), 1);
+}
+
+#[tokio::test]
+async fn the_snapshot_describes_the_revisable_configuration() {
+    let plain = Client::fde15(6).await;
+    let metadata = &plain.snapshot["scenario"]["configuration"]["metadata"];
+    assert_eq!(metadata["schema_version"], 1);
+    for section in metadata["sections"].as_array().unwrap() {
+        assert_eq!(section["declared"], false);
+        assert_eq!(section["parameters"], json!([]));
+    }
+    let mut client = Client::spatial_fde15(8).await;
+    client
+        .post(
+            "reset",
+            "daily-life-regional",
+            json!({"seed": 1517, "population": 8, "kind": "daily_life_regional"}),
+        )
+        .await;
+    let configuration = client.snapshot["scenario"]["configuration"].clone();
+    let sections = configuration["metadata"]["sections"].as_array().unwrap();
+    let ids: Vec<_> = sections.iter().map(|s| s["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["travel", "planner", "prices", "regime"]);
+    assert_eq!(
+        sections[3]["declared"], false,
+        "this kind declares no regime"
+    );
+    assert_eq!(
+        configuration["regime"],
+        json!({"revision": 0, "config": null})
+    );
+    let prices = &sections[2];
+    assert_eq!(
+        (&prices["command"], &prices["body"], &prices["declared"]),
+        (&json!("set_prices"), &json!("config"), &json!(true))
+    );
+    // Every parameter points at the value the snapshot shows.
+    for parameter in prices["parameters"].as_array().unwrap() {
+        let pointer = parameter["pointer"].as_str().unwrap();
+        assert_eq!(
+            configuration["prices"]["config"].pointer(pointer),
+            Some(&parameter["value"]),
+            "{pointer}"
+        );
+    }
+    // A revision built only from the metadata: the period at its listed maximum.
+    let period = prices["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["pointer"] == "/period_ticks")
+        .unwrap();
+    let mut config = configuration["prices"]["config"].clone();
+    config["period_ticks"] = period["max"].clone();
+    let revise = json!({"payload": {
+        "kind": prices["command"],
+        "revision": prices["revision"].as_u64().unwrap() + 1,
+        prices["body"].as_str().unwrap(): config,
+    }});
+    client.post("command", "prices-1", revise).await;
+    client.step(1).await;
+    assert_eq!(client.events("command_applied").len(), 1);
+    let prices = &client.snapshot["scenario"]["configuration"]["metadata"]["sections"][2];
+    assert_eq!(prices["revision"], 1);
+    let period = &prices["parameters"][0];
+    assert_eq!(
+        (&period["value"], &period["default"]),
+        (&json!(64), &json!(4))
+    );
+}
+
+#[tokio::test]
+async fn a_travel_policy_revision_applies_over_http() {
+    let plain = Client::fde15(6).await;
+    let configuration = &plain.snapshot["scenario"]["configuration"];
+    assert_eq!(configuration["pipeline_version"], 1);
+    assert_eq!(configuration["planner"]["config"], Value::Null);
+    let mut scenario = Scenario::laboratory(SEED).unwrap();
+    scenario.config.travel = Some(TravelPolicy::default());
+    let mut client = Client::new(RuntimeBackend::new(scenario).unwrap()).await;
+    let configuration = client.snapshot["scenario"]["configuration"].clone();
+    assert_eq!(configuration["pipeline_version"], 2);
+    assert_eq!(configuration["travel"]["revision"], 0);
+    let mut policy = configuration["travel"]["policy"].clone();
+    assert_eq!(policy["destination_cooldown_ticks"], 4);
+    policy["destination_cooldown_ticks"] = json!(6);
+    client
+        .post(
+            "command",
+            "travel-1",
+            json!({"payload": {"kind": "set_travel_policy", "revision": 1, "policy": policy}}),
+        )
+        .await;
+    client.step(1).await;
+    assert_eq!(client.events("command_applied").len(), 1);
+    let travel = &client.snapshot["scenario"]["configuration"]["travel"];
+    assert_eq!(travel["revision"], 1);
+    assert_eq!(travel["policy"]["destination_cooldown_ticks"], 6);
 }
 
 async fn raw(app: &axum::Router, route: &str, body: Option<Vec<u8>>) -> (StatusCode, Vec<u8>) {
@@ -93,7 +356,14 @@ impl Client {
     async fn fde15(population: usize) -> Self {
         Self::new(
             RuntimeBackend::new(
-                Scenario::fde15_laboratory(SEED, LaboratoryOptions { population }).unwrap(),
+                Scenario::fde15_laboratory(
+                    SEED,
+                    LaboratoryOptions {
+                        population,
+                        household_size: 0,
+                    },
+                )
+                .unwrap(),
             )
             .unwrap(),
         )
@@ -105,7 +375,10 @@ impl Client {
         let map = LabWorld::generate_fde15(SEED, population).unwrap();
         let scenario = RuntimeBackend::scenario_for_kind(
             SEED,
-            LaboratoryOptions { population },
+            LaboratoryOptions {
+                population,
+                household_size: 0,
+            },
             LaboratoryKind::Fde15,
             &map,
         )
@@ -498,6 +771,7 @@ async fn only_the_small_explicit_payload_subset_is_accepted_without_mutation() {
     let disallowed = [
         json!({"kind": "transfer", "from": 1, "to": 2, "resource": 1, "amount": 1}),
         json!({"kind": "set_needs", "revision": 1, "config": {}}),
+        json!({"kind": "observe_lane", "lane_id": "x", "evidence": {}}),
         json!({"kind": "resume_action", "actor": 1}),
         json!({"kind": "contract", "input": {}}),
         json!({"kind": "route", "observation": {}}),
@@ -704,7 +978,10 @@ async fn served_spatial_fde15_dispatch_moves_conserved_power_and_payment_after_d
     let map = LabWorld::generate_fde15(SEED, 8).unwrap();
     let scenario = RuntimeBackend::scenario_for_kind(
         SEED,
-        LaboratoryOptions { population: 8 },
+        LaboratoryOptions {
+            population: 8,
+            household_size: 0,
+        },
         LaboratoryKind::Fde15,
         &map,
     )
@@ -860,7 +1137,14 @@ async fn startup_scenario_id_names_the_real_laboratory_kind() {
     assert_eq!(standard.snapshot["scenario"]["id"], "laboratory");
     let fuel = Client::new(
         RuntimeBackend::new(
-            Scenario::fuel_shortage_laboratory(SEED, LaboratoryOptions { population: 6 }).unwrap(),
+            Scenario::fuel_shortage_laboratory(
+                SEED,
+                LaboratoryOptions {
+                    population: 6,
+                    household_size: 0,
+                },
+            )
+            .unwrap(),
         )
         .unwrap(),
     )
@@ -869,8 +1153,15 @@ async fn startup_scenario_id_names_the_real_laboratory_kind() {
     let map = LabWorld::generate(SEED, 6).unwrap();
     let spatial = Client::new(
         RuntimeBackend::new(
-            RuntimeBackend::scenario_for_map(SEED, LaboratoryOptions { population: 6 }, &map)
-                .unwrap(),
+            RuntimeBackend::scenario_for_map(
+                SEED,
+                LaboratoryOptions {
+                    population: 6,
+                    household_size: 0,
+                },
+                &map,
+            )
+            .unwrap(),
         )
         .unwrap(),
     )
@@ -922,7 +1213,10 @@ async fn reset_with_kind_rebuilds_that_fixture_and_rotates_identity() {
         RuntimeBackend::new(
             Scenario::laboratory_with_space(
                 7,
-                LaboratoryOptions { population: 9 },
+                LaboratoryOptions {
+                    population: 9,
+                    household_size: 0,
+                },
                 RuntimeBackend::space_for_map(&fresh_map),
             )
             .unwrap(),
@@ -988,8 +1282,15 @@ async fn a_spatial_laboratory_switches_to_the_scarcity_fixture_in_the_same_space
     let map = LabWorld::generate(SEED, 6).unwrap();
     let mut client = Client::new(
         RuntimeBackend::new(
-            RuntimeBackend::scenario_for_map(SEED, LaboratoryOptions { population: 6 }, &map)
-                .unwrap(),
+            RuntimeBackend::scenario_for_map(
+                SEED,
+                LaboratoryOptions {
+                    population: 6,
+                    household_size: 0,
+                },
+                &map,
+            )
+            .unwrap(),
         )
         .unwrap()
         .with_lab_world(map)
@@ -1062,8 +1363,15 @@ async fn invalid_kind_resets_are_typed_rejections_without_mutation() {
     let map = LabWorld::generate(SEED, 8).unwrap();
     let mut spatial = Client::new(
         RuntimeBackend::new(
-            RuntimeBackend::scenario_for_map(SEED, LaboratoryOptions { population: 8 }, &map)
-                .unwrap(),
+            RuntimeBackend::scenario_for_map(
+                SEED,
+                LaboratoryOptions {
+                    population: 8,
+                    household_size: 0,
+                },
+                &map,
+            )
+            .unwrap(),
         )
         .unwrap()
         .with_lab_world(map)
@@ -1099,7 +1407,10 @@ async fn invalid_kind_resets_are_typed_rejections_without_mutation() {
         RuntimeBackend::new(
             Scenario::laboratory_with_space(
                 SEED,
-                LaboratoryOptions { population: 1 },
+                LaboratoryOptions {
+                    population: 1,
+                    household_size: 0,
+                },
                 RuntimeBackend::space_for_map(&tiled),
             )
             .unwrap(),
@@ -1120,4 +1431,307 @@ async fn invalid_kind_resets_are_typed_rejections_without_mutation() {
     assert_eq!(error["error"]["code"], "LAB_MAP_MISMATCH");
     imported.refresh().await;
     assert_eq!(imported.snapshot, before);
+}
+
+/// Slice 20: the regime table is shown in the snapshot and revised over HTTP
+/// with a body built from the metadata alone.
+#[tokio::test]
+async fn a_regime_revision_applies_over_http() {
+    let mut client = Client::spatial_fde15(8).await;
+    client
+        .post(
+            "reset",
+            "circulation",
+            json!({"seed": 1517, "population": 8, "kind": "daily_life_circulation_resolute"}),
+        )
+        .await;
+    let configuration = client.snapshot["scenario"]["configuration"].clone();
+    let regime = &configuration["metadata"]["sections"][3];
+    assert_eq!(
+        (
+            &regime["id"],
+            &regime["command"],
+            &regime["body"],
+            &regime["declared"]
+        ),
+        (
+            &json!("regime"),
+            &json!("set_regime"),
+            &json!("config"),
+            &json!(true)
+        )
+    );
+    assert_eq!(configuration["regime"]["revision"], 0);
+    for parameter in regime["parameters"].as_array().unwrap() {
+        let pointer = parameter["pointer"].as_str().unwrap();
+        assert_eq!(
+            configuration["regime"]["config"].pointer(pointer),
+            Some(&parameter["value"]),
+            "{pointer}"
+        );
+    }
+    let mut config = configuration["regime"]["config"].clone();
+    assert_eq!(config["employers"][2]["id"], "market");
+    config["employers"][2]["work_bound"]["positions"] = json!(3);
+    let revise = json!({"payload": {
+        "kind": regime["command"],
+        "revision": regime["revision"].as_u64().unwrap() + 1,
+        regime["body"].as_str().unwrap(): config,
+    }});
+    client.post("command", "regime-1", revise.clone()).await;
+    client.step(1).await;
+    assert_eq!(client.events("command_applied").len(), 1);
+    let regime = &client.snapshot["scenario"]["configuration"]["regime"];
+    assert_eq!(regime["revision"], 1);
+    assert_eq!(
+        regime["config"]["employers"][2]["work_bound"]["positions"],
+        3
+    );
+    assert_eq!(
+        client.snapshot["scenario"]["configuration"]["metadata"]["sections"][3]["revision"],
+        1
+    );
+    // A stale revision is an audited rejection decided by the runtime.
+    client.post("command", "regime-1-again", revise).await;
+    client.step(1).await;
+    assert_eq!(client.events("command_rejected").len(), 1);
+}
+
+/// The two outside-hand commands of the lending worlds are host commands: a
+/// robbery, and the collector's stance.
+#[tokio::test]
+async fn a_robbery_and_a_collector_stance_apply_over_http() {
+    let mut client = Client::spatial_fde15(8).await;
+    client
+        .post(
+            "reset",
+            "shark",
+            json!({"seed": 1517, "population": 8, "kind": "daily_life_lending_shark"}),
+        )
+        .await;
+    assert_eq!(
+        client.snapshot["scenario"]["id"],
+        "laboratory-daily-life-lending-shark"
+    );
+    let lender =
+        client.snapshot["scenario"]["configuration"]["regime"]["config"]["lenders"][0]["account"]
+            .as_u64()
+            .unwrap();
+    let accounts = client.snapshot["world"]["economy"]["accounts"]
+        .as_object()
+        .unwrap()
+        .clone();
+    let place = accounts[&lender.to_string()]["location"].clone();
+    let wallet = accounts
+        .values()
+        .find(|account| {
+            account["owner"] == json!({"kind": "person", "id": 8}) && account["location"] == place
+        })
+        .expect("resident 8 has an account at the market")["id"]
+        .as_u64()
+        .unwrap();
+    let rob = json!({"payload":{"kind":"rob","robber":8,"from":lender,"to":wallet,
+        "resource":1,"amount":1000}});
+    client.post("command", "rob-the-shark", rob).await;
+    let stance = json!({"payload":{"kind":"collector_stance","profile":"shark",
+        "collector":3,"stance":"refuse"}});
+    client.post("command", "steward-refuses", stance).await;
+    client.step(1).await;
+    assert_eq!(client.events("command_applied").len(), 2);
+    let robbery = &client.snapshot["world"]["robbery_journal"]["receipts"][0];
+    assert_eq!(robbery["input"]["robber"], 8);
+    assert_eq!(robbery["taken"], 1000);
+    // Somebody who does not hold the role is refused by the runtime, audited.
+    let impostor = json!({"payload":{"kind":"collector_stance","profile":"shark",
+        "collector":8,"stance":{"delay":{"until":40}}}});
+    client.post("command", "impostor", impostor).await;
+    client.step(1).await;
+    assert_eq!(client.events("command_rejected").len(), 1);
+    assert_eq!(client.events("command_applied").len(), 2);
+}
+
+/// A lender losing its credit records is a host command; a lender the table
+/// does not declare is refused by the runtime, audited.
+#[tokio::test]
+async fn a_lender_losing_its_records_applies_over_http() {
+    let mut client = Client::spatial_fde15(8).await;
+    client
+        .post(
+            "reset",
+            "shark",
+            json!({"seed": 1517, "population": 8, "kind": "daily_life_lending_shark"}),
+        )
+        .await;
+    let lose = |lender: &str| json!({"payload":{"kind":"lose_records","lender":lender}});
+    client
+        .post("command", "burn-the-books", lose("market-loans"))
+        .await;
+    client.step(1).await;
+    assert_eq!(client.events("command_applied").len(), 1);
+    client
+        .post("command", "no-such-lender", lose("nobody"))
+        .await;
+    client.step(1).await;
+    assert_eq!(client.events("command_rejected").len(), 1);
+    assert_eq!(client.events("command_applied").len(), 1);
+    // Leaving a servitude is a host command too; nobody serves here, so
+    // the runtime refuses it, audited.
+    let leave = json!({"payload":{"kind":"leave_servitude","person":5,"obligation":1}});
+    client.post("command", "nobody-serves", leave).await;
+    client.step(1).await;
+    assert_eq!(client.events("command_rejected").len(), 2);
+    // So is fleeing one a court ordered.
+    let flee = json!({"payload":{"kind":"flee_servitude","person":5,"obligation":1}});
+    client.post("command", "nobody-flees", flee).await;
+    client.step(1).await;
+    assert_eq!(client.events("command_rejected").len(), 3);
+}
+
+/// A court losing its records is a host command; an organization that is no
+/// court of the table is refused by the runtime, audited.
+#[tokio::test]
+async fn a_court_losing_its_records_applies_over_http() {
+    let mut client = Client::spatial_fde15(8).await;
+    client
+        .post(
+            "reset",
+            "servitude",
+            json!({"seed": 1517, "population": 8, "kind": "daily_life_lending_servitude"}),
+        )
+        .await;
+    let court =
+        client.snapshot["scenario"]["configuration"]["regime"]["config"]["recovery"][0]["issuer"]
+            .as_u64()
+            .expect("a court");
+    let lose = |court: u64| json!({"payload":{"kind":"lose_court_records","court":court}});
+    client
+        .post("command", "burn-the-archive", lose(court))
+        .await;
+    client.step(1).await;
+    assert_eq!(client.events("command_applied").len(), 1);
+    // The snapshot shows what the regime keeps beside the world: which
+    // courts lost their records, and each custody under way.
+    let state = &client.snapshot["scenario"]["regime_state"];
+    assert!(state["court_records_lost"][court.to_string()].is_u64());
+    assert!(state["custody"].is_object());
+    // And who used up their escapes and which places were destroyed.
+    assert_eq!(state["escapers"], json!([]));
+    assert_eq!(state["razed"], json!([]));
+    // And what each jail has been through, which guards are held hostage
+    // and who is out on parole.
+    // And what organizations hold against each other that may cool.
+    for kept in [
+        "jails",
+        "captives",
+        "paroles",
+        "expelled",
+        "death_marks",
+        "feuds",
+        // And what loyalty has done: who founded out of whom, which
+        // foundings were denied, the coups plotted, the organizations
+        // held from inside and the cases a controller bent.
+        "breakaways",
+        "breakaway_denials",
+        "coups",
+        "holds",
+        "bent",
+        // And whom a leader is trying.
+        "loyalty_tests",
+    ] {
+        assert_eq!(state[kept], json!({}), "{kept}");
+    }
+    client.post("command", "no-such-court", lose(9_999)).await;
+    client.step(1).await;
+    assert_eq!(client.events("command_rejected").len(), 1);
+    assert_eq!(client.events("command_applied").len(), 1);
+    // So is the destruction of a place; one with nobody and nothing in it is
+    // refused by the runtime.
+    let destroy =
+        |location: u64| json!({"payload":{"kind":"destroy_location","location":location}});
+    client.post("command", "raze", destroy(3)).await;
+    client.step(1).await;
+    assert_eq!(client.events("command_applied").len(), 2);
+    assert_eq!(
+        client.snapshot["scenario"]["regime_state"]["razed"],
+        json!([3])
+    );
+    client.post("command", "raze-nowhere", destroy(9_999)).await;
+    client.step(1).await;
+    assert_eq!(client.events("command_rejected").len(), 2);
+    // The host plants an agent: Person 2 is the market's besides, in
+    // secret; the same again is refused by the runtime.
+    let plant = json!({"payload":{
+        "kind":"plant_agent","person":2,"organization":2,"secret":true,"loyalty":70,
+    }});
+    client.post("command", "plant", plant.clone()).await;
+    client.step(1).await;
+    assert_eq!(client.events("command_applied").len(), 3);
+    client.post("command", "plant-again", plant).await;
+    client.step(1).await;
+    assert_eq!(client.events("command_rejected").len(), 3);
+}
+
+/// A world told around one dynamic of the trust rules is a kind like any
+/// other.
+#[tokio::test]
+async fn the_worlds_of_one_dynamic_are_kinds_a_host_can_reset_to() {
+    for (kind, id, rules) in [
+        (
+            "daily_life_two_voices",
+            "laboratory-daily-life-two-voices",
+            &["seats", "clique", "credit", "extract", "gain", "ear"][..],
+        ),
+        (
+            "daily_life_one_at_the_table",
+            "laboratory-daily-life-one-at-the-table",
+            &["seats", "credit", "extract", "inquiry"][..],
+        ),
+        (
+            "daily_life_for_gain",
+            "laboratory-daily-life-for-gain",
+            &["seats", "credit", "gain"][..],
+        ),
+        (
+            "daily_life_factions",
+            "laboratory-daily-life-factions",
+            &["breakaway", "takeover", "controlled", "gain"][..],
+        ),
+    ] {
+        let mut client = Client::spatial_fde15(8).await;
+        client
+            .post(
+                "reset",
+                kind,
+                json!({"seed": 22, "population": 27, "kind": kind}),
+            )
+            .await;
+        assert_eq!(client.snapshot["scenario"]["id"], id);
+        let rule = &client.snapshot["scenario"]["configuration"]["regime"]["config"]["allegiance"];
+        for declared in rules {
+            assert!(rule[*declared].is_object(), "{declared}");
+        }
+    }
+}
+
+/// The world where servitude for a debt is lawful is one more laboratory
+/// kind a host can reset to.
+#[tokio::test]
+async fn the_servitude_lending_world_is_a_kind_a_host_can_reset_to() {
+    let mut client = Client::spatial_fde15(8).await;
+    client
+        .post(
+            "reset",
+            "servitude",
+            json!({"seed": 1517, "population": 8, "kind": "daily_life_lending_servitude"}),
+        )
+        .await;
+    assert_eq!(
+        client.snapshot["scenario"]["id"],
+        "laboratory-daily-life-lending-servitude"
+    );
+    let profile = &client.snapshot["scenario"]["configuration"]["regime"]["config"]["recovery"][0];
+    assert_eq!(profile["id"], "servitude");
+    assert_ne!(profile["issuer"], profile["executor"]);
+    assert_eq!(profile["indenture"]["places"], 2);
+    assert_eq!(profile["steps"][1]["kind"]["kind"], "servitude");
 }

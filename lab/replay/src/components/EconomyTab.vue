@@ -8,6 +8,8 @@
 import { ref } from 'vue'
 
 import EconomyPanel from './EconomyPanel.vue'
+import AllegiancePanel from './AllegiancePanel.vue'
+import RecoveryPanel from './RecoveryPanel.vue'
 import ScheduledWorkPanel from './ScheduledWorkPanel.vue'
 import type { ScheduledWorkEventView } from '../model/projections'
 
@@ -15,6 +17,8 @@ defineProps<{
   world: Record<string, unknown>
   events: readonly unknown[]
   quantityScale: number
+  /** What the regime keeps beside the world, where the snapshot gives it. */
+  regimeState?: unknown
   cursorTick?: number | null
   /** "Only records at cursor", shared by both panels on this tab. */
   onlyAtCursor?: boolean
@@ -29,7 +33,7 @@ const emit = defineEmits<{
 // Both groups start collapsed: the tab's job is to offer the detail, not to
 // render 20 000 px of it before the operator asks. Opening is one click, and
 // nothing is hidden from the text alternative inside each panel.
-const open = ref({ economy: false, work: false })
+const open = ref({ economy: false, work: false, recovery: false })
 </script>
 
 <template>
@@ -66,6 +70,15 @@ const open = ref({ economy: false, work: false })
         @select-tick="emit('select-tick', $event)"
         @select-event="emit('select-event', $event)"
       />
+    </details>
+
+    <details class="group" :open="open.recovery" @toggle="open.recovery = ($event.target as HTMLDetailsElement).open">
+      <summary>
+        <span class="group__title">Debts and recovery</span>
+        <span class="group__hint">Debts, takings by force, injuries, bondage, robberies and the collector</span>
+      </summary>
+      <RecoveryPanel :world="world" :events="events" :quantity-scale="quantityScale" :regime-state="regimeState" />
+      <AllegiancePanel :world="world" :events="events" :quantity-scale="quantityScale" :regime-state="regimeState" />
     </details>
   </div>
 </template>

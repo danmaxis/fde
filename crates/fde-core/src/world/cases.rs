@@ -132,6 +132,9 @@ fn explicit_association_phase<'de, D: serde::Deserializer<'de>>(
 enum RestorationKind {
     InitialInnocence,
     AppealReversal,
+    /// The case lapsed: no innocence was found, and nothing holds the
+    /// office any longer.
+    Lapse,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -176,6 +179,10 @@ pub(super) struct CaseOfficeKey {
 pub(super) enum CaseOfficeChange {
     Guilty,
     Innocent {
+        release_input: Option<String>,
+    },
+    /// The case lapsed with no verdict; the office returns as for innocence.
+    Lapsed {
         release_input: Option<String>,
     },
     Appeal {
@@ -318,6 +325,20 @@ pub enum WorldConfirmation {
     Confirmed,
 }
 
+/// What executing an order of this kind does to its target's life or liberty.
+fn order_status_change(action: OrderAction) -> Option<LifeChange> {
+    match action {
+        OrderAction::Custody => Some(LifeChange::Detained),
+        OrderAction::Death => Some(LifeChange::Dead),
+        OrderAction::VirtualRestriction
+        | OrderAction::Seizure
+        | OrderAction::Protection
+        | OrderAction::Exile
+        | OrderAction::Servitude
+        | OrderAction::Dissolution => None,
+    }
+}
+
 fn legal_stage_order(stage: CaseStage) -> u8 {
     match stage {
         CaseStage::Investigating => 0,
@@ -349,6 +370,14 @@ fn competency_for_transition(
             | CaseStage::InsufficientEvidence,
         ) => Ok(Competency::Judge),
         (CaseStage::Appeal, CaseStage::Convicted | CaseStage::Acquitted) => Ok(Competency::Appeal),
+        (
+            CaseStage::Lapsed,
+            CaseStage::Observed
+            | CaseStage::Reported
+            | CaseStage::Investigating
+            | CaseStage::Accused
+            | CaseStage::Hearing,
+        ) => Ok(Competency::Judge),
         _ => Err(WorldError::InvalidCase),
     }
 }
@@ -513,7 +542,8 @@ impl World {
                     )
                     .map_err(WorldError::Institution)?;
             }
-            CaseOfficeChange::Innocent { release_input } => {
+            CaseOfficeChange::Innocent { release_input }
+            | CaseOfficeChange::Lapsed { release_input } => {
                 if row.end.is_some() || !row.suspended {
                     return Err(WorldError::InvalidCase);
                 }
@@ -617,30 +647,44 @@ impl World {
                 event.split_receipts_before,
                 event.at,
             )?;
-            let finding = if matches!(event.change, CaseOfficeChange::Guilty) {
-                Finding::Guilty
-            } else {
-                Finding::Innocent
-            };
-            let Some(JusticeEffect::LegalFinding {
-                case_id,
-                subject,
-                finding: actual_finding,
-                tick,
-                ..
-            }) = self.justice.effects.get(event.effect_index)
-            else {
-                return Err(WorldError::InvalidCase);
-            };
+            let (case_id, subject, tick) =
+                match (&event.change, self.justice.effects.get(event.effect_index)) {
+                    (
+                        CaseOfficeChange::Lapsed { .. },
+                        Some(JusticeEffect::CaseLapsed {
+                            case_id,
+                            subject,
+                            tick,
+                        }),
+                    ) => (case_id, subject, tick),
+                    (
+                        change,
+                        Some(JusticeEffect::LegalFinding {
+                            case_id,
+                            subject,
+                            finding,
+                            tick,
+                            ..
+                        }),
+                    ) if !matches!(change, CaseOfficeChange::Lapsed { .. })
+                        && (*finding == Finding::Guilty)
+                            == matches!(change, CaseOfficeChange::Guilty) =>
+                    {
+                        (case_id, subject, tick)
+                    }
+                    _ => return Err(WorldError::InvalidCase),
+                };
             if case_id != &event.case_id
                 || *subject != event.subject
-                || *actual_finding != finding
                 || *tick > event.at
                 || self.rule_snapshot(event.rules_revision)?.captured_at > event.at
             {
                 return Err(WorldError::InvalidCase);
             }
             if let CaseOfficeChange::Innocent {
+                release_input: Some(input),
+            }
+            | CaseOfficeChange::Lapsed {
                 release_input: Some(input),
             } = &event.change
             {
@@ -674,7 +718,7 @@ impl World {
                         .ok_or(WorldError::InvalidCase)?;
                     let other: CaseOfficeEvent =
                         serde_json::from_str(payload).map_err(|_| WorldError::InvalidCase)?;
-                    if !matches!(&other.change, CaseOfficeChange::Innocent { release_input: Some(other) } if other == input)
+                    if !matches!(&other.change, CaseOfficeChange::Innocent { release_input: Some(other) } | CaseOfficeChange::Lapsed { release_input: Some(other) } if other == input)
                     {
                         return Err(WorldError::InvalidCase);
                     }
@@ -724,6 +768,16 @@ impl World {
                     CaseOfficeChange::Innocent { release_input } => {
                         if link.restoration.as_ref().is_none_or(|r| {
                             r.kind != RestorationKind::InitialInnocence
+                                || r.effect_index != event.effect_index
+                                || r.at != event.at
+                                || &r.input_id != release_input
+                        }) {
+                            return Err(WorldError::InvalidCase);
+                        }
+                    }
+                    CaseOfficeChange::Lapsed { release_input } => {
+                        if link.restoration.as_ref().is_none_or(|r| {
+                            r.kind != RestorationKind::Lapse
                                 || r.effect_index != event.effect_index
                                 || r.at != event.at
                                 || &r.input_id != release_input
@@ -1656,11 +1710,7 @@ impl World {
                 .flat_map(|events| events.iter().map(|event| event.sequence))
                 .max()
                 .unwrap_or(0);
-            let ledger_boundary = candidate
-                .economy
-                .ledger
-                .last()
-                .map_or(0, |entry| entry.id.0);
+            let ledger_boundary = candidate.economy.last_ledger_id().0;
             let has_scope = candidate.has_current_competency_authority(authority, competency);
             if economic_account.owner != AccountOwner::Organization(authority)
                 || candidate
@@ -1854,55 +1904,69 @@ impl World {
         to: CaseStage,
         authority: OrganizationId,
     ) -> Result<(), WorldError> {
-        self.transaction(|candidate| {
-            let case = candidate
-                .justice
-                .cases
-                .get(case_id)
-                .ok_or(WorldError::InvalidCase)?;
-            if case.opened > candidate.tick {
-                return Err(WorldError::InvalidCase);
-            }
-            let from = case.stage;
-            let jurisdiction = case.jurisdiction.clone();
-            let competency = competency_for_transition(from, to)?;
-            let lifecycle_sequence = candidate.current_authority_sequence();
-            if !candidate.has_current_operational_authority(authority, competency, &jurisdiction) {
-                return Err(WorldError::InvalidCase);
-            }
-            if to == CaseStage::Investigating || to == CaseStage::Hearing {
-                candidate.require_legal_staff(authority, to, case_id)?;
-            }
-            candidate
-                .justice
-                .transition(case_id, to, authority, candidate.tick)
-                .map_err(|_| WorldError::InvalidCase)?;
-            let filing_index = candidate.justice.cases[case_id]
-                .filings
-                .len()
-                .checked_sub(1)
-                .ok_or(WorldError::InvalidCase)?;
-            let authority_use = CaseAuthorityUse {
-                key: CaseAuthorityUseKey::Filing {
-                    case_id: case_id.to_owned(),
-                    index: filing_index,
-                },
-                authority,
-                competency,
-                jurisdiction,
-                lifecycle_sequence,
-            };
-            candidate.justice.history.push(encode_world_event(
-                "world_case_authority_use",
-                &authority_use,
-            )?);
-            candidate.cases.case_authority_uses.push(authority_use);
-            candidate
-                .cases
-                .case_authority_uses
-                .sort_by(|a, b| a.key.cmp(&b.key));
-            candidate.apply_case_effects()
-        })
+        self.transaction(|candidate| candidate.advance_case(case_id, to, authority, None))
+    }
+
+    /// The transition itself, inside the caller's transaction.
+    pub(super) fn advance_case(
+        &mut self,
+        case_id: &str,
+        to: CaseStage,
+        authority: OrganizationId,
+        named: Option<PersonId>,
+    ) -> Result<(), WorldError> {
+        let case = self
+            .justice
+            .cases
+            .get(case_id)
+            .ok_or(WorldError::InvalidCase)?;
+        if case.opened > self.tick {
+            return Err(WorldError::InvalidCase);
+        }
+        let from = case.stage;
+        let jurisdiction = case.jurisdiction.clone();
+        let competency = competency_for_transition(from, to)?;
+        let lifecycle_sequence = self.current_authority_sequence();
+        if !self.has_current_operational_authority(authority, competency, &jurisdiction) {
+            return Err(WorldError::InvalidCase);
+        }
+        if to == CaseStage::Investigating || to == CaseStage::Hearing {
+            self.require_legal_staff(authority, to, case_id, named)?;
+        }
+        // Whoever worked on it brings it: lost, somebody else must.
+        if to == CaseStage::Accused
+            && self.justice.investigator_of(case_id).is_some()
+            && !self.investigator_able(case_id)
+        {
+            return Err(WorldError::InvalidCase);
+        }
+        self.justice
+            .transition(case_id, to, authority, self.tick)
+            .map_err(|_| WorldError::InvalidCase)?;
+        let filing_index = self.justice.cases[case_id]
+            .filings
+            .len()
+            .checked_sub(1)
+            .ok_or(WorldError::InvalidCase)?;
+        let authority_use = CaseAuthorityUse {
+            key: CaseAuthorityUseKey::Filing {
+                case_id: case_id.to_owned(),
+                index: filing_index,
+            },
+            authority,
+            competency,
+            jurisdiction,
+            lifecycle_sequence,
+        };
+        self.justice.history.push(encode_world_event(
+            "world_case_authority_use",
+            &authority_use,
+        )?);
+        self.cases.case_authority_uses.push(authority_use);
+        self.cases
+            .case_authority_uses
+            .sort_by(|a, b| a.key.cmp(&b.key));
+        self.apply_case_effects()
     }
 
     pub fn record_case_finding(
@@ -1912,7 +1976,7 @@ impl World {
         finding: Finding,
     ) -> Result<(), WorldError> {
         self.transaction(|candidate| {
-            candidate.require_legal_staff(authority, CaseStage::Hearing, case_id)?;
+            candidate.require_legal_staff(authority, CaseStage::Hearing, case_id, None)?;
             let case = candidate
                 .justice
                 .cases
@@ -2109,6 +2173,8 @@ impl World {
         authority: OrganizationId,
         stage: CaseStage,
         case_id: &str,
+        // Who takes the case, where somebody is named.
+        named: Option<PersonId>,
     ) -> Result<(), WorldError> {
         let organization = self
             .institutions
@@ -2121,17 +2187,24 @@ impl World {
             .find(|(name, _)| name == "legal_staff")
             .map_or(0, |(_, capacity)| *capacity);
         // Stage caps remain separate; all stages draw on the same people.
-        let raw_idle = self.idle_personnel(authority);
         let same_stage = self.legal_slots(authority, Some(stage), Some(case_id));
-        let other_held = self.legal_slots(authority, None, Some(case_id));
-        if declared == 0 || same_stage >= declared || other_held >= raw_idle {
+        let covered = match named {
+            Some(person) => self.can_spare(authority, person),
+            None => {
+                self.legal_slots(authority, None, Some(case_id)) < self.idle_personnel(authority)
+            }
+        };
+        if declared == 0 || same_stage >= declared || !covered {
             return Err(WorldError::InvalidCase);
         }
         Ok(())
     }
 
-    /// One anonymous slot per ongoing Investigating/Hearing case. Other stages
-    /// reserve nothing; excluding the advancing case prevents double counting.
+    /// One slot per ongoing Investigating/Hearing case. Other stages reserve
+    /// nothing; excluding the advancing case prevents double counting. Of one
+    /// stage, every case of it, against its declared cap; of all stages, only
+    /// those unnamed staff hold: a named investigator is their own case's.
+    /// One whose named investigator is done with it holds no place.
     pub(super) fn legal_slots(
         &self,
         authority: OrganizationId,
@@ -2142,6 +2215,11 @@ impl World {
             .cases
             .values()
             .filter(|case| except.is_none_or(|id| case.id != id))
+            .filter(|case| {
+                self.justice
+                    .investigator_of(&case.id)
+                    .is_none_or(|row| stage.is_some() && self.tick < row.until)
+            })
             .filter(|case| {
                 matches!(case.stage, CaseStage::Investigating | CaseStage::Hearing)
                     && stage.is_none_or(|wanted| case.stage == wanted)
@@ -2251,6 +2329,19 @@ impl World {
                 } => {
                     self.apply_finding_to_offices(&case_id, subject, finding, index, None)?;
                 }
+                // No verdict: the offices the case held are let go as for
+                // innocence.
+                JusticeEffect::CaseLapsed {
+                    case_id, subject, ..
+                } => {
+                    self.apply_finding_to_offices(
+                        &case_id,
+                        subject,
+                        Finding::Innocent,
+                        index,
+                        None,
+                    )?;
+                }
                 _ => {}
             }
             self.cases.effect_cursor = index + 1;
@@ -2279,7 +2370,12 @@ impl World {
             // this exact finding effect. Pre-existing suspended service must
             // have been explicitly associated by associate_case_offices.
             for organization in self.institutions.organizations.values() {
-                for office in &organization.offices {
+                // A seat held even in custody is no court's to take.
+                for office in organization
+                    .offices
+                    .iter()
+                    .filter(|office| !office.held_in_custody)
+                {
                     if office
                         .titular
                         .iter()
@@ -2414,6 +2510,12 @@ impl World {
                 )?;
             }
         } else {
+            // An innocent finding, or the lapse of the case: either lets go
+            // of the office, and the record says which.
+            let lapsed = matches!(
+                self.justice.effects.get(effect_index),
+                Some(JusticeEffect::CaseLapsed { .. })
+            );
             let mut linked_orgs = BTreeMap::<OrganizationId, Vec<fde_types::OfficeId>>::new();
             for link in self.cases.assignments.iter().filter(|link| {
                 link.case_id == case_id
@@ -2494,7 +2596,11 @@ impl World {
                     link.restoration = Some(AssignmentRestoration {
                         effect_index,
                         at: self.tick,
-                        kind: RestorationKind::InitialInnocence,
+                        kind: if lapsed {
+                            RestorationKind::Lapse
+                        } else {
+                            RestorationKind::InitialInnocence
+                        },
                         input_id: release_input.map(str::to_owned),
                         replacement_started: None,
                         replacement_occurrence: None,
@@ -2512,8 +2618,14 @@ impl World {
                     subject,
                     effect_index,
                     org_id,
-                    CaseOfficeChange::Innocent {
-                        release_input: release_input.map(str::to_owned),
+                    if lapsed {
+                        CaseOfficeChange::Lapsed {
+                            release_input: release_input.map(str::to_owned),
+                        }
+                    } else {
+                        CaseOfficeChange::Innocent {
+                            release_input: release_input.map(str::to_owned),
+                        }
                     },
                     resolved_links,
                 )?;
@@ -2540,6 +2652,33 @@ impl World {
         Ok(())
     }
 
+    /// Whether effect `index` let go of what `case_id` held over `person`
+    /// by `by`: `Some(false)` for an innocent finding, `Some(true)` for the
+    /// lapse of the case.
+    fn clears_office(
+        &self,
+        index: usize,
+        case_id: &str,
+        person: PersonId,
+        by: Tick,
+    ) -> Option<bool> {
+        match self.justice.effects.get(index)? {
+            JusticeEffect::LegalFinding {
+                case_id: found,
+                subject,
+                finding: Finding::Innocent,
+                tick,
+                ..
+            } if found == case_id && *subject == person && *tick <= by => Some(false),
+            JusticeEffect::CaseLapsed {
+                case_id: found,
+                subject,
+                tick,
+            } if found == case_id && *subject == person && *tick <= by => Some(true),
+            _ => None,
+        }
+    }
+
     pub(super) fn restore_pending_case_assignments(
         &mut self,
         subject: PersonId,
@@ -2551,7 +2690,9 @@ impl World {
             .iter()
             .filter(|key| {
                 self.justice.cases.get(&key.case_id).is_some_and(|case| {
-                    case.subject == subject && case.outcome == Some(Finding::Innocent)
+                    case.subject == subject
+                        && (case.outcome == Some(Finding::Innocent)
+                            || case.stage == CaseStage::Lapsed)
                 })
             })
             .cloned()
@@ -2618,9 +2759,81 @@ impl World {
         jurisdiction: &str,
         expiry: Option<Tick>,
     ) -> Result<u64, WorldError> {
+        self.issue_order_inner(issuer, target, action, jurisdiction, expiry, None)
+    }
+
+    /// A seizure order against an organization: it reaches the accounts of
+    /// `organization`. It is served on `served_on`, a living member, whose
+    /// own accounts it does not reach.
+    pub fn issue_seizure_order_against(
+        &mut self,
+        issuer: OrganizationId,
+        organization: OrganizationId,
+        served_on: PersonId,
+        jurisdiction: &str,
+        expiry: Option<Tick>,
+    ) -> Result<u64, WorldError> {
+        self.issue_order_inner(
+            issuer,
+            served_on,
+            OrderAction::Seizure,
+            jurisdiction,
+            expiry,
+            Some(organization),
+        )
+    }
+
+    /// A court's order to dissolve `organization`, served on `served_on`, a
+    /// living member. It lets `dissolve_organization` proceed without the
+    /// organization's own authorization.
+    pub fn issue_dissolution_order(
+        &mut self,
+        issuer: OrganizationId,
+        organization: OrganizationId,
+        served_on: PersonId,
+        jurisdiction: &str,
+        expiry: Option<Tick>,
+    ) -> Result<u64, WorldError> {
+        self.issue_order_inner(
+            issuer,
+            served_on,
+            OrderAction::Dissolution,
+            jurisdiction,
+            expiry,
+            Some(organization),
+        )
+    }
+
+    fn issue_order_inner(
+        &mut self,
+        issuer: OrganizationId,
+        target: PersonId,
+        action: OrderAction,
+        jurisdiction: &str,
+        expiry: Option<Tick>,
+        against: Option<OrganizationId>,
+    ) -> Result<u64, WorldError> {
         self.transaction(|candidate| {
             if !candidate.people.contains_key(&target) {
                 return Err(WorldError::MissingPerson(target));
+            }
+            if action == OrderAction::Dissolution && against.is_none() {
+                return Err(WorldError::InvalidLegalOrder);
+            }
+            if let Some(organization) = against {
+                let served = candidate
+                    .institutions
+                    .organizations
+                    .get(&organization)
+                    .ok_or(WorldError::MissingOrganization(organization))?;
+                let member = candidate.people[&target].life == LifeState::Alive
+                    && served
+                        .members
+                        .iter()
+                        .any(|row| row.person == target && row.left.is_none());
+                if served.dissolved || !member {
+                    return Err(WorldError::InvalidLegalOrder);
+                }
             }
             let lifecycle_sequence = candidate.current_authority_sequence();
             if !candidate.has_current_operational_authority(
@@ -2630,10 +2843,26 @@ impl World {
             ) {
                 return Err(WorldError::InvalidLegalOrder);
             }
-            let order = candidate
-                .justice
-                .issue_order(issuer, target, action, jurisdiction, candidate.tick, expiry)
-                .map_err(|_| WorldError::InvalidLegalOrder)?;
+            let order = match against {
+                Some(organization) => candidate.justice.issue_order_against(
+                    issuer,
+                    organization,
+                    target,
+                    action,
+                    jurisdiction,
+                    candidate.tick,
+                    expiry,
+                ),
+                None => candidate.justice.issue_order(
+                    issuer,
+                    target,
+                    action,
+                    jurisdiction,
+                    candidate.tick,
+                    expiry,
+                ),
+            }
+            .map_err(|_| WorldError::InvalidLegalOrder)?;
             candidate
                 .cases
                 .order_authority_sequences
@@ -2689,9 +2918,11 @@ impl World {
                 .find(|order| order.id == input.order_id)
                 .cloned()
                 .ok_or(WorldError::InvalidLegalOrder)?;
+            // A dissolution order is carried out by dissolving, not here.
             if order.target != input.target
                 || order.action != input.action
                 || order.issued > input.observed_at
+                || order.action == OrderAction::Dissolution
             {
                 return Err(WorldError::InvalidLegalOrder);
             }
@@ -2732,6 +2963,18 @@ impl World {
                     .sort_by(|a, b| a.input_id.cmp(&b.input_id));
                 return Ok(false);
             }
+            // Only a member can be expelled.
+            let expelled_from = if order.action == OrderAction::Exile {
+                Some(
+                    candidate
+                        .people
+                        .get(&order.target)
+                        .and_then(|person| person.relations.membership)
+                        .ok_or(WorldError::InvalidLegalOrder)?,
+                )
+            } else {
+                None
+            };
             let capability = CapabilityConfirmation::verified(
                 order.id,
                 order.target,
@@ -2750,15 +2993,30 @@ impl World {
                     Some(&capability),
                 )
                 .map_err(|_| WorldError::InvalidLegalOrder)?;
-            if order.action == OrderAction::Custody {
+            if let Some(change) = order_status_change(order.action) {
                 candidate.apply_status_inner(StatusObservation {
                     input_id: format!("legal-order:{}", input.input_id),
                     subject: order.target,
                     observed_at: candidate.tick,
-                    change: LifeChange::Detained,
+                    change,
                     source: input.source.clone(),
                     proof: input.proof.clone(),
                 })?;
+            }
+            if let Some(organization) = expelled_from {
+                candidate
+                    .record_departure_in(super::DepartureInput {
+                        input_id: format!("legal-order:{}", input.input_id),
+                        subject: order.target,
+                        organization,
+                        observed_at: candidate.tick,
+                        source: input.source.clone(),
+                        proof: input.proof.clone(),
+                    })
+                    .map_err(|error| match error {
+                        WorldError::Overflow => error,
+                        _ => WorldError::InvalidLegalOrder,
+                    })?;
             }
             candidate.cases.order_inputs.insert(
                 input.input_id.clone(),
@@ -2791,6 +3049,7 @@ impl World {
     }
 
     pub(super) fn validate_cases(&self) -> Result<(), WorldError> {
+        self.validate_investigations()?;
         if self.cases.effect_cursor != self.justice.effects.len()
             || self
                 .cases
@@ -2875,8 +3134,7 @@ impl World {
                         .flat_map(|events| events.iter().map(|event| event.sequence))
                         .max()
                         .unwrap_or(0)
-                || binding.ledger_boundary
-                    > self.economy.ledger.last().map_or(0, |entry| entry.id.0)
+                || binding.ledger_boundary > self.economy.last_ledger_id().0
                 || self.owner_at_sequence(binding.account, binding.ownership_sequence)?
                     != AccountOwner::Organization(binding.authority)
                 || {
@@ -2884,7 +3142,7 @@ impl World {
                         .economy
                         .account(binding.account)
                         .map_err(WorldError::Economy)?;
-                    let boundary = self.economy.ledger.last().map_or(0, |entry| entry.id.0);
+                    let boundary = self.economy.last_ledger_id().0;
                     account.owner != AccountOwner::Organization(binding.authority)
                         && !self.lifecycle_novation_allows(
                             binding.account,
@@ -3498,7 +3756,11 @@ impl World {
                         Finding::Innocent
                     }
                 };
-                if !matches!(self.justice.effects.get(effect_index), Some(JusticeEffect::LegalFinding { case_id: effect_case, subject, finding, tick, .. })
+                let lapse = expected_finding == Finding::Innocent
+                    && self.clears_office(effect_index, &link.case_id, link.person, self.tick)
+                        == Some(true);
+                if !lapse
+                    && !matches!(self.justice.effects.get(effect_index), Some(JusticeEffect::LegalFinding { case_id: effect_case, subject, finding, tick, .. })
                     if effect_case == &link.case_id && *subject == link.person && *finding == expected_finding && *tick <= self.tick)
                 {
                     return Err(WorldError::InvalidCase);
@@ -3507,7 +3769,7 @@ impl World {
             let valid = match link.state {
                 AssignmentLinkState::Suspended => {
                     assignment.person == link.person
-                        && link.finding_effect_index.is_none_or(|index| matches!(self.justice.effects.get(index), Some(JusticeEffect::LegalFinding { case_id, subject, finding: Finding::Innocent, .. }) if case_id == &link.case_id && *subject == link.person))
+                        && link.finding_effect_index.is_none_or(|index| self.clears_office(index, &link.case_id, link.person, self.tick).is_some())
                 }
                 AssignmentLinkState::GuiltyEnded => {
                     assignment.end_reason == Some(AssignmentEndReason::GuiltyFinding)
@@ -3516,7 +3778,7 @@ impl World {
                 }
                 AssignmentLinkState::Restored => {
                     let Some(restoration) = &link.restoration else { return Err(WorldError::InvalidCase) };
-                    let exact_finding = matches!(self.justice.effects.get(restoration.effect_index), Some(JusticeEffect::LegalFinding { case_id, subject, finding: Finding::Innocent, tick, .. }) if case_id == &link.case_id && *subject == link.person && *tick <= restoration.at);
+                    let exact_finding = self.clears_office(restoration.effect_index, &link.case_id, link.person, restoration.at).is_some_and(|lapsed| lapsed == (restoration.kind == RestorationKind::Lapse));
                     let appeal_valid = restoration.kind != RestorationKind::AppealReversal || (assignment.end_reason == Some(AssignmentEndReason::GuiltyFinding)
                         && case.filings.iter().position(|filing| filing.stage == CaseStage::Appeal).is_some_and(|appeal_at| case.filings.iter().enumerate().any(|(i, filing)| i < appeal_at && filing.stage == CaseStage::Convicted)));
                     let release_valid = restoration.input_id.as_ref().is_none_or(|input_id| self.status_observation(input_id).is_some_and(|observation| observation.subject == link.person && observation.change == LifeChange::Released && observation.observed_at == restoration.at));
@@ -3546,7 +3808,9 @@ impl World {
                 .justice
                 .cases
                 .get(&pending.case_id)
-                .is_some_and(|case| case.outcome == Some(Finding::Innocent))
+                .is_some_and(|case| {
+                    case.outcome == Some(Finding::Innocent) || case.stage == CaseStage::Lapsed
+                })
             {
                 return Err(WorldError::InvalidCase);
             }
@@ -3640,13 +3904,26 @@ impl World {
                 if !effect_matches {
                     return Err(WorldError::InvalidLegalOrder);
                 }
-                if input.action == OrderAction::Custody {
+                if input.action == OrderAction::Exile {
+                    let wanted = format!("legal-order:{id}");
+                    let departed = self.departure_receipts().iter().any(|receipt| {
+                        receipt.input.input_id == wanted
+                            && receipt.input.subject == input.target
+                            && receipt.input.observed_at == input.observed_at
+                            && receipt.input.source == input.source
+                            && receipt.input.proof == input.proof
+                    });
+                    if !departed {
+                        return Err(WorldError::InvalidLegalOrder);
+                    }
+                }
+                if let Some(change) = order_status_change(input.action) {
                     let status = self
                         .status_observation(&format!("legal-order:{id}"))
                         .ok_or(WorldError::InvalidLegalOrder)?;
                     if status.subject != input.target
                         || status.observed_at != input.observed_at
-                        || status.change != LifeChange::Detained
+                        || status.change != change
                         || status.source != input.source
                         || status.proof != input.proof
                     {

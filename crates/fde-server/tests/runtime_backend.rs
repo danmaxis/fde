@@ -81,8 +81,14 @@ async fn population_reset_is_atomic_and_rotates_instance_identity() {
 #[test]
 fn backend_host_limits_block_resizing_without_changing_the_snapshot() {
     use fde_runtime::{ExecutionLimits, LaboratoryOptions};
-    let scenario =
-        Scenario::laboratory_with_options(42, LaboratoryOptions { population: 1 }).unwrap();
+    let scenario = Scenario::laboratory_with_options(
+        42,
+        LaboratoryOptions {
+            population: 1,
+            household_size: 0,
+        },
+    )
+    .unwrap();
     let mut backend = RuntimeBackend::new_with_limits(
         scenario,
         ExecutionLimits {
@@ -110,8 +116,14 @@ fn backend_host_limits_block_resizing_without_changing_the_snapshot() {
 #[test]
 fn backend_seed_reset_respects_an_explicit_automated_actor_subset() {
     use fde_runtime::{ExecutionLimits, LaboratoryOptions};
-    let mut scenario =
-        Scenario::laboratory_with_options(42, LaboratoryOptions { population: 3 }).unwrap();
+    let mut scenario = Scenario::laboratory_with_options(
+        42,
+        LaboratoryOptions {
+            population: 3,
+            household_size: 0,
+        },
+    )
+    .unwrap();
     scenario.config.actors.truncate(1);
     let mut backend = RuntimeBackend::new_with_limits(
         scenario,
@@ -202,8 +214,14 @@ fn server_help_usage_lists_every_accepted_option_and_current_scheduling() {
 #[test]
 fn laboratory_geometry_is_an_optional_addon_and_tracks_resets() {
     use fde_runtime::LaboratoryOptions;
-    let scenario =
-        Scenario::laboratory_with_options(42, LaboratoryOptions { population: 1 }).unwrap();
+    let scenario = Scenario::laboratory_with_options(
+        42,
+        LaboratoryOptions {
+            population: 1,
+            household_size: 0,
+        },
+    )
+    .unwrap();
     let expected = Runtime::new(scenario.clone()).unwrap();
     let mut backend = RuntimeBackend::new(scenario).unwrap();
     let snapshot = backend.snapshot().unwrap();
@@ -230,8 +248,14 @@ fn laboratory_geometry_is_an_optional_addon_and_tracks_resets() {
 fn imported_geometry_preserves_authored_data_across_seed_reset() {
     use fde_environment::laboratory::LabWorld;
     use fde_runtime::LaboratoryOptions;
-    let scenario =
-        Scenario::laboratory_with_options(42, LaboratoryOptions { population: 1 }).unwrap();
+    let scenario = Scenario::laboratory_with_options(
+        42,
+        LaboratoryOptions {
+            population: 1,
+            household_size: 0,
+        },
+    )
+    .unwrap();
     let map =
         LabWorld::from_tiled_json(include_str!("../../../scenarios/laboratory/tiled-demo.tmj"))
             .unwrap();
@@ -265,7 +289,10 @@ fn connected_fde15_backend_keeps_places_facilities_and_identities_across_resets(
     let map = LabWorld::generate_fde15(1517, 8).unwrap();
     let scenario = RuntimeBackend::scenario_for_kind(
         1517,
-        LaboratoryOptions { population: 8 },
+        LaboratoryOptions {
+            population: 8,
+            household_size: 0,
+        },
         LaboratoryKind::Fde15,
         &map,
     )
@@ -349,7 +376,14 @@ fn connected_fde15_backend_keeps_places_facilities_and_identities_across_resets(
 fn switching_a_logical_laboratory_to_fde15_derives_the_connected_space() {
     use fde_runtime::{LaboratoryKind, LaboratoryOptions};
     let mut backend = RuntimeBackend::new(
-        Scenario::laboratory_with_options(5, LaboratoryOptions { population: 5 }).unwrap(),
+        Scenario::laboratory_with_options(
+            5,
+            LaboratoryOptions {
+                population: 5,
+                household_size: 0,
+            },
+        )
+        .unwrap(),
     )
     .unwrap();
     backend
@@ -386,7 +420,10 @@ fn a_foreign_connected_map_is_refused_without_mutating_the_backend() {
     let map = LabWorld::generate_fde15(1517, 8).unwrap();
     let scenario = RuntimeBackend::scenario_for_kind(
         1517,
-        LaboratoryOptions { population: 8 },
+        LaboratoryOptions {
+            population: 8,
+            household_size: 0,
+        },
         LaboratoryKind::Fde15,
         &map,
     )
@@ -403,7 +440,10 @@ fn a_foreign_connected_map_is_refused_without_mutating_the_backend() {
     assert_eq!(
         RuntimeBackend::scenario_for_kind(
             1517,
-            LaboratoryOptions { population: 8 },
+            LaboratoryOptions {
+                population: 8,
+                household_size: 0
+            },
             LaboratoryKind::Fde15,
             &foreign
         )
@@ -416,7 +456,10 @@ fn a_foreign_connected_map_is_refused_without_mutating_the_backend() {
         RuntimeBackend::new(
             RuntimeBackend::scenario_for_kind(
                 1517,
-                LaboratoryOptions { population: 8 },
+                LaboratoryOptions {
+                    population: 8,
+                    household_size: 0
+                },
                 LaboratoryKind::Fde15,
                 &map
             )
@@ -815,4 +858,306 @@ async fn http_profiler_controls_both_collectors_without_canonical_mutation() {
         assert_eq!(snapshot["tick"], 0);
         assert_eq!(snapshot["instance_id"], initial["instance_id"]);
     }
+}
+
+#[test]
+fn the_planner_daily_life_kind_starts_up_to_binding() {
+    let binary = env!("CARGO_BIN_EXE_fde-server");
+    let help = std::process::Command::new(binary)
+        .arg("--help")
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8(help.stdout)
+            .unwrap()
+            .contains("daily_life_planner")
+    );
+    // Hold a port so construction succeeds and only the bind fails.
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port_number = port.local_addr().unwrap().port().to_string();
+    let output = std::process::Command::new(binary)
+        .args([
+            "--laboratory-kind",
+            "daily_life_planner",
+            "--population",
+            "8",
+            "--port",
+            &port_number,
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success());
+    assert!(stderr.contains("BIND_ERROR"), "{stderr}");
+}
+
+#[test]
+fn the_regional_daily_life_kind_starts_up_to_binding() {
+    let binary = env!("CARGO_BIN_EXE_fde-server");
+    let help = std::process::Command::new(binary)
+        .arg("--help")
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8(help.stdout)
+            .unwrap()
+            .contains("daily_life_regional")
+    );
+    // Hold a port so construction succeeds and only the bind fails.
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port_number = port.local_addr().unwrap().port().to_string();
+    let output = std::process::Command::new(binary)
+        .args([
+            "--laboratory-kind",
+            "daily_life_regional",
+            "--population",
+            "8",
+            "--port",
+            &port_number,
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success());
+    assert!(stderr.contains("BIND_ERROR"), "{stderr}");
+}
+
+#[test]
+fn the_regime_kinds_start_up_to_binding() {
+    let binary = env!("CARGO_BIN_EXE_fde-server");
+    let help = std::process::Command::new(binary)
+        .arg("--help")
+        .output()
+        .unwrap();
+    let help = String::from_utf8(help.stdout).unwrap();
+    for kind in [
+        "daily_life_regional_flexible",
+        "daily_life_regional_resolute",
+        "daily_life_circulation_flexible",
+        "daily_life_circulation_resolute",
+    ] {
+        assert!(help.contains(kind), "{help}");
+        let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port_number = port.local_addr().unwrap().port().to_string();
+        let output = std::process::Command::new(binary)
+            .args([
+                "--laboratory-kind",
+                kind,
+                "--population",
+                "8",
+                "--port",
+                &port_number,
+            ])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(!output.status.success());
+        assert!(stderr.contains("BIND_ERROR"), "{kind}: {stderr}");
+    }
+}
+
+#[test]
+fn retention_cli_flags_validation_and_help() {
+    let binary = env!("CARGO_BIN_EXE_fde-server");
+    let help_output = std::process::Command::new(binary)
+        .arg("--help")
+        .output()
+        .unwrap();
+    let help = String::from_utf8(help_output.stdout).unwrap();
+    assert!(help.contains("--seal-every"), "{help}");
+    assert!(help.contains("--keep-ticks"), "{help}");
+
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port_str = port.local_addr().unwrap().port().to_string();
+
+    // Both or neither
+    for args in [
+        vec!["--seal-every", "8", "--port", &port_str],
+        vec!["--keep-ticks", "4", "--port", &port_str],
+        vec![
+            "--seal-every",
+            "0",
+            "--keep-ticks",
+            "4",
+            "--port",
+            &port_str,
+        ],
+        vec![
+            "--seal-every",
+            "10001",
+            "--keep-ticks",
+            "4",
+            "--port",
+            &port_str,
+        ],
+        vec![
+            "--seal-every",
+            "8",
+            "--keep-ticks",
+            "0",
+            "--port",
+            &port_str,
+        ],
+        vec![
+            "--seal-every",
+            "8",
+            "--keep-ticks",
+            "10001",
+            "--port",
+            &port_str,
+        ],
+    ] {
+        let output = std::process::Command::new(binary)
+            .args(&args)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(!output.status.success());
+        assert!(stderr.contains("INVALID_ARGUMENT"), "{stderr}");
+    }
+}
+
+#[test]
+fn reset_reseed_and_resize_clear_archive_and_preserve_retention() {
+    let mut scenario = Scenario::laboratory(42011).unwrap();
+    scenario.config.retention = Some(fde_runtime::Retention {
+        seal_every_ticks: 8,
+        keep_ticks: 4,
+        fold_world: false,
+    });
+    let mut backend = RuntimeBackend::new(scenario).unwrap();
+
+    // Step 24 ticks to accumulate segments
+    backend.apply_control(Control::Step { ticks: 24 }).unwrap();
+    assert_eq!(backend.event_archive().segments().len(), 3);
+
+    // Reseed (reset with new seed)
+    backend
+        .apply_control(Control::Reset {
+            seed: 99999,
+            population: None,
+            kind: None,
+        })
+        .unwrap();
+    assert!(
+        backend.event_archive().segments().len() == 0,
+        "archive cleared on reseed"
+    );
+
+    // Stepping in new epoch produces new segments
+    backend.apply_control(Control::Step { ticks: 16 }).unwrap();
+    assert_eq!(
+        backend.event_archive().segments().len(),
+        2,
+        "new epoch accumulates segments"
+    );
+
+    // Resize (reset with new population)
+    backend
+        .apply_control(Control::Reset {
+            seed: 99999,
+            population: Some(10),
+            kind: None,
+        })
+        .unwrap();
+    assert!(
+        backend.event_archive().segments().len() == 0,
+        "archive cleared on resize"
+    );
+
+    // Reset (reset to initial)
+    backend.apply_control(Control::Step { ticks: 8 }).unwrap();
+    assert_eq!(backend.event_archive().segments().len(), 1);
+    backend
+        .apply_control(Control::Reset {
+            seed: 42011,
+            population: None,
+            kind: None,
+        })
+        .unwrap();
+    assert!(
+        backend.event_archive().segments().len() == 0,
+        "archive cleared on reset"
+    );
+}
+
+/// Coordinator review: retention is a host setting, so a reset that changes
+/// the laboratory kind keeps it too.
+#[test]
+fn a_kind_change_keeps_retention() {
+    let mut scenario = Scenario::laboratory(42011).unwrap();
+    scenario.config.retention = Some(fde_runtime::Retention {
+        seal_every_ticks: 8,
+        keep_ticks: 4,
+        fold_world: false,
+    });
+    let mut backend = RuntimeBackend::new(scenario).unwrap();
+    backend
+        .apply_control(Control::Reset {
+            seed: 7,
+            population: None,
+            kind: Some(fde_runtime::LaboratoryKind::FuelShortage),
+        })
+        .unwrap();
+    backend.apply_control(Control::Step { ticks: 16 }).unwrap();
+    assert_eq!(backend.event_archive().segments().len(), 2);
+}
+
+/// Where each of the cast lives is the world's to say, and the server's map
+/// places them there: the run it serves is the one the world declares.
+#[test]
+fn the_map_places_the_cast_where_the_world_says() {
+    use fde_environment::laboratory::LabWorld;
+    use fde_runtime::{LaboratoryKind, LaboratoryOptions};
+    for (kind, population, household_size, away) in [
+        // The market's outpost is at the court's site.
+        (LaboratoryKind::DailyLifeFactions, 27, 0, (6, 3)),
+        // The supplier's people are at the generator's.
+        (LaboratoryKind::DailyLifeLendingServitude, 16, 3, (6, 1)),
+    ] {
+        let options = LaboratoryOptions {
+            population,
+            household_size,
+        };
+        let map = RuntimeBackend::map_for_kind(kind, 11, population).unwrap();
+        let served = RuntimeBackend::scenario_for_kind(11, options, kind, &map).unwrap();
+        let declared = Scenario::laboratory_of_kind(kind, 11, options, None).unwrap();
+        let places = |scenario: &Scenario| {
+            serde_json::to_value(&scenario.laboratory_space.as_ref().unwrap().locations).unwrap()
+        };
+        assert_eq!(places(&served), places(&declared));
+        let (person, site): (u64, u64) = away;
+        assert_eq!(places(&served)[person.to_string()], json!(site), "{kind:?}");
+        // Run alike, they are the same world.
+        let ticks = 40;
+        let mut served = Runtime::new(served).unwrap();
+        let mut declared = Runtime::new(declared).unwrap();
+        served.step_n(ticks).unwrap();
+        declared.step_n(ticks).unwrap();
+        // Only what names the placement's origin differs: the host's map
+        // on one side, the world's own declaration on the other.
+        let told = |runtime: &Runtime| {
+            let mut world = serde_json::to_value(runtime.world()).unwrap();
+            for placed in world["movement"]["relocations"]
+                .as_object_mut()
+                .unwrap()
+                .values_mut()
+            {
+                let input = placed["input"].as_object_mut().unwrap();
+                input.remove("source").unwrap();
+                input.remove("proof").unwrap();
+            }
+            world
+        };
+        assert!(told(&served) == told(&declared), "{kind:?} differs");
+        // A map that places them elsewhere is not this world's.
+        let plain = LabWorld::generate_fde15(11, population).unwrap();
+        assert!(RuntimeBackend::scenario_for_kind(11, options, kind, &plain).is_err());
+    }
+    // A world that says nothing more keeps the plain map.
+    let plain = LabWorld::generate_fde15(11, 8).unwrap();
+    assert_eq!(
+        RuntimeBackend::map_for_kind(LaboratoryKind::DailyLife, 11, 8).unwrap(),
+        plain
+    );
 }

@@ -1,5 +1,10 @@
 # Laboratory tiles and Tiled authoring
 
+> Note (2026-12-17): some statements below are older than the code. The recorded
+> replay now has a Map tab too. The server also derives local positions and
+> presentation paths; see "Local maps" and "Local positions" in
+> [the live protocol](g07-live-protocol.md).
+
 The optional laboratory addon lives in `fde-environment::laboratory`. It
 generates a deterministic 24x24 world with 32x32 quadrants, or converts a
 finite orthogonal Tiled JSON map into validated `LabWorld` data. Neither the

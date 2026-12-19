@@ -593,6 +593,196 @@ export function replayMapFixture(): Record<string, unknown> {
   }
 }
 
+/**
+ * The Stage 2 `scenario.configuration` member as the server serializes it: the
+ * live travel policy, planner and price configurations beside the runtime's
+ * descriptor of every revisable scalar. Test-only, like the replay fixture.
+ */
+export function liveConfigurationFixture(): Record<string, unknown> {
+  return {
+    pipeline_version: 2,
+    travel: {
+      revision: 0,
+      policy: {
+        version: 1,
+        urgency_threshold: 30,
+        recovery_target: 60,
+        destination_cooldown_ticks: 4,
+        emergency_threshold: 10,
+        emergency_override: true,
+      },
+    },
+    planner: {
+      revision: 1,
+      config: {
+        version: 1,
+        period_ticks: 4,
+        reorder_periods: 4,
+        target_periods: 8,
+        blocked_cooldown_ticks: 2,
+        max_orders_per_run: 8,
+        max_orders_per_org: 4,
+        lanes: [{
+          id: 'food',
+          customer: 2,
+          provider: 1,
+          escrow: 3,
+          resource: 5,
+          payment_resource: 1,
+          quantity_per_period: 4_000,
+          price_per_period: 4_000,
+          burn_per_period: 4_000,
+          price_per_unit: 1_000,
+          tier: 'essentials',
+          funding: { reserve: 0 },
+        }],
+      },
+    },
+    prices: {
+      revision: 2,
+      config: {
+        version: 1,
+        period_ticks: 4,
+        markets: [
+          {
+            id: 'court',
+            stock: 4,
+            resource: 5,
+            burn_per_period: 2_000,
+            buy_action: 11,
+            base_price: 1_000,
+            work_action: 12,
+            base_wage: 1_000,
+            bands: [{ below_periods: 4, multiplier_percent: 300 }],
+          },
+          {
+            id: 'market',
+            stock: 2,
+            resource: 5,
+            burn_per_period: 16_000,
+            buy_action: 2,
+            base_price: 1_000,
+            work_action: 3,
+            base_wage: 1_000,
+            bands: [
+              { below_periods: 4, multiplier_percent: 300 },
+              { below_periods: 16, multiplier_percent: 200 },
+            ],
+          },
+        ],
+      },
+      multipliers: { market: 300 },
+    },
+    metadata: {
+      schema_version: 1,
+      sections: [
+        {
+          id: 'travel',
+          command: 'set_travel_policy',
+          body: 'policy',
+          revision: 0,
+          declared: true,
+          parameters: [
+            { pointer: '/urgency_threshold', group: 'thresholds', type: 'integer', unit: 'need points',
+              min: 2, max: 99, value: 30, default: 30 },
+            { pointer: '/recovery_target', group: 'thresholds', type: 'integer', unit: 'need points',
+              min: 3, max: 100, value: 60, default: 60 },
+            { pointer: '/destination_cooldown_ticks', group: 'cooldown', type: 'integer', unit: 'ticks',
+              min: 1, max: 64, value: 4, default: 4 },
+            { pointer: '/emergency_threshold', group: 'thresholds', type: 'integer', unit: 'need points',
+              min: 1, max: 98, value: 10, default: 10 },
+            { pointer: '/emergency_override', group: 'thresholds', type: 'boolean', unit: '',
+              value: true, default: true },
+          ],
+          rules: ['0 < emergency_threshold < urgency_threshold < recovery_target <= 100.'],
+        },
+        {
+          id: 'planner',
+          command: 'set_planner',
+          body: 'config',
+          revision: 1,
+          declared: true,
+          parameters: [
+            { pointer: '/period_ticks', group: 'cadence', type: 'integer', unit: 'ticks',
+              min: 1, max: 64, value: 4, default: 4 },
+            { pointer: '/max_orders_per_run', group: 'orders', type: 'integer', unit: 'orders',
+              min: 1, max: 32, value: 8, default: 8 },
+            { pointer: '/max_orders_per_org', group: 'orders', type: 'integer', unit: 'orders',
+              min: 1, max: 32, value: 4, default: 4 },
+            { pointer: '/lanes/0/quantity_per_period', group: 'lane food', type: 'quantity',
+              unit: 'scaled 1/1000', min: 1, value: 4_000, default: 4_000 },
+            { pointer: '/lanes/0/price_per_period', group: 'lane food', type: 'quantity',
+              unit: 'scaled 1/1000', min: 1, value: 4_000, default: 4_000 },
+            { pointer: '/lanes/0/burn_per_period', group: 'lane food', type: 'quantity',
+              unit: 'scaled 1/1000', min: 1, value: 4_000, default: 4_000 },
+            { pointer: '/lanes/0/price_per_unit', group: 'lane food', type: 'quantity',
+              unit: 'scaled 1/1000', min: 1, value: 1_000, default: 1_000 },
+            { pointer: '/lanes/0/tier', group: 'lane food', type: 'choice', unit: '',
+              choices: ['essentials', 'obligations', 'replenishment'], value: 'essentials',
+              default: 'essentials' },
+            { pointer: '/lanes/0/funding/reserve', group: 'lane food', type: 'quantity',
+              unit: 'scaled 1/1000', min: 0, value: 0, default: 0 },
+          ],
+          rules: ['max_orders_per_org <= max_orders_per_run.'],
+        },
+        {
+          id: 'prices',
+          command: 'set_prices',
+          body: 'config',
+          revision: 2,
+          declared: true,
+          parameters: [
+            { pointer: '/period_ticks', group: 'cadence', type: 'integer', unit: 'ticks',
+              min: 1, max: 64, value: 4, default: 4 },
+            { pointer: '/markets/0/burn_per_period', group: 'market court', type: 'quantity',
+              unit: 'scaled 1/1000', min: 1, value: 2_000, default: 2_000 },
+            { pointer: '/markets/0/base_price', group: 'market court', type: 'quantity',
+              unit: 'scaled 1/1000', min: 1, value: 1_000, default: 1_000 },
+            { pointer: '/markets/0/base_wage', group: 'market court', type: 'quantity',
+              unit: 'scaled 1/1000', min: 1, value: 1_000, default: 1_000 },
+            { pointer: '/markets/0/bands/0/below_periods', group: 'market court', type: 'integer',
+              unit: 'periods', min: 1, max: 64, value: 4, default: 4 },
+            { pointer: '/markets/0/bands/0/multiplier_percent', group: 'market court', type: 'integer',
+              unit: 'percent', min: 101, max: 1_000, value: 300, default: 300 },
+            { pointer: '/markets/1/burn_per_period', group: 'market market', type: 'quantity',
+              unit: 'scaled 1/1000', min: 1, value: 16_000, default: 16_000 },
+            { pointer: '/markets/1/base_price', group: 'market market', type: 'quantity',
+              unit: 'scaled 1/1000', min: 1, value: 1_000, default: 1_000 },
+            { pointer: '/markets/1/base_wage', group: 'market market', type: 'quantity',
+              unit: 'scaled 1/1000', min: 1, value: 1_000, default: 1_000 },
+            { pointer: '/markets/1/bands/0/below_periods', group: 'market market', type: 'integer',
+              unit: 'periods', min: 1, max: 64, value: 4, default: 4 },
+            { pointer: '/markets/1/bands/0/multiplier_percent', group: 'market market', type: 'integer',
+              unit: 'percent', min: 101, max: 1_000, value: 300, default: 300 },
+          ],
+          rules: ['Within a market, bands are ordered by strictly rising below_periods and strictly falling multiplier_percent.'],
+        },
+      ],
+    },
+  }
+}
+
+/** A run that declared none of the three configurations: no inputs, not zeroes. */
+export function undeclaredLiveConfigurationFixture(): Record<string, unknown> {
+  return {
+    pipeline_version: 1,
+    travel: { revision: 0, policy: null },
+    planner: { revision: 0, config: null },
+    prices: { revision: 0, config: null, multipliers: {} },
+    metadata: {
+      schema_version: 1,
+      sections: [
+        { id: 'travel', command: 'set_travel_policy', body: 'policy', revision: 0,
+          declared: false, parameters: [], rules: ['A run that declared no travel policy cannot adopt one.'] },
+        { id: 'planner', command: 'set_planner', body: 'config', revision: 0,
+          declared: false, parameters: [], rules: ['A run that declared no planner cannot adopt one.'] },
+        { id: 'prices', command: 'set_prices', body: 'config', revision: 0,
+          declared: false, parameters: [], rules: ['A run that declared no prices cannot adopt one.'] },
+      ],
+    },
+  }
+}
+
 /** A valid replay document with four frames, including a duplicate tick. */
 export function createFixture(): Record<string, unknown> {
   return {

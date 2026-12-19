@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import {
-  LAB_KINDS, contractPayload, injectPayload, isLabKind, justicePayload, parseContractInput,
-  parseJusticeInput, parseRouteObservation, resolveHostCommands, routePayload, startTravelPayload,
-  statusPayload, summarizeHostPayload,
+  LAB_KINDS, contractPayload, injectPayload, isLabKind, isConfigurationCommandKind, justicePayload,
+  parseContractInput, parseJusticeInput, parseRouteObservation, resolveHostCommands, routePayload,
+  collectorStancePayload, destroyLocationPayload, fleeServitudePayload, leaveServitudePayload, loseCourtRecordsPayload, plantAgentPayload,
+  loseRecordsPayload, robPayload,
+  startTravelPayload, statusPayload, summarizeHostPayload, validateHostPayload,
 } from './hostCommands'
 import { LiveClient } from './liveClient'
 import { parseWholeUnits } from './quantity'
@@ -287,5 +289,167 @@ describe('input helpers', () => {
     expect(parseWholeUnits('12.5', 1000)).toBe(12500)
     for (const text of ['', '-1', '1.0005', 'abc', '1e3', ' 2', '9007199254741'])
       expect(parseWholeUnits(text, 1000)).toBeNull()
+  })
+})
+
+describe('audited configuration revisions', () => {
+  const revisions = [
+    { kind: 'set_travel_policy', revision: 1, policy: { version: 1, urgency_threshold: 30 } },
+    { kind: 'set_planner', revision: 2, config: { version: 1, period_ticks: 4 } },
+    { kind: 'set_prices', revision: 3, config: { version: 1, period_ticks: 4 } },
+    { kind: 'set_regime', revision: 4, config: { version: 1, period_ticks: 4, employers: [] } },
+  ] as const
+
+  it('advertises the planner and regional laboratory kinds', () => {
+    expect(LAB_KINDS).toContain('daily_life_planner')
+    expect(LAB_KINDS).toContain('daily_life_regional')
+    expect(isLabKind('daily_life_planner')).toBe(true)
+    expect(isLabKind('daily_life_regional')).toBe(true)
+    expect(isLabKind('daily_life-regional')).toBe(false)
+  })
+
+  it('advertises the two regime laboratory kinds', () => {
+    expect(isLabKind('daily_life_regional_flexible')).toBe(true)
+    expect(isLabKind('daily_life_regional_resolute')).toBe(true)
+    expect(isLabKind('daily_life_circulation_flexible')).toBe(true)
+    expect(isLabKind('daily_life_circulation_resolute')).toBe(true)
+    expect(isLabKind('daily_life_lending_bank')).toBe(true)
+    expect(isLabKind('daily_life_lending_shark')).toBe(true)
+    expect(isLabKind('daily_life_lending_servitude')).toBe(true)
+    expect(isLabKind('daily_life_two_voices')).toBe(true)
+    expect(isLabKind('daily_life_one_at_the_table')).toBe(true)
+    expect(isLabKind('daily_life_for_gain')).toBe(true)
+    expect(isLabKind('daily_life_factions')).toBe(true)
+  })
+
+  it('recognizes only the four configuration commands for the configuration view', () => {
+    for (const payload of revisions) expect(isConfigurationCommandKind(payload.kind)).toBe(true)
+    for (const kind of ['inject', 'status', 'justice', 'route', 'start_travel', 'contract', 'tuning'])
+      expect(isConfigurationCommandKind(kind)).toBe(false)
+  })
+
+  it('accepts the four typed payloads and summarizes the requested revision', () => {
+    for (const payload of revisions) expect(() => validateHostPayload(payload)).not.toThrow()
+    expect(summarizeHostPayload(revisions[0])).toBe('travel policy revision 1')
+    expect(summarizeHostPayload(revisions[1])).toBe('planner revision 2')
+    expect(summarizeHostPayload(revisions[2])).toBe('prices revision 3')
+    expect(summarizeHostPayload(revisions[3])).toBe('regime revision 4')
+  })
+
+  it.each([
+    { kind: 'set_planner', revision: 0, config: {} },
+    { kind: 'set_planner', revision: 1.5, config: {} },
+    { kind: 'set_planner', revision: 1 },
+    { kind: 'set_planner', revision: 1, config: [] },
+    { kind: 'set_planner', revision: 1, config: { period_ticks: 1.5 } },
+    { kind: 'set_travel_policy', revision: 1, config: {} },
+    { kind: 'set_travel_policy', revision: 1, policy: [] },
+    { kind: 'set_travel_policy', revision: 1, policy: {}, config: {} },
+    { kind: 'set_prices', revision: 1, config: {}, policy: {} },
+    { kind: 'set_regime', revision: 1, policy: {} },
+    { kind: 'set_regime', revision: 0, config: {} },
+    { kind: 'set_prices', revision: 1, config: { multipliers: { market: -1 } } },
+  ])('refuses a malformed revision before any POST: %j', async (payload) => {
+    const { client, fetcher } = await ready()
+    await expect(client.command(payload as never)).rejects.toThrow()
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    expect(client.commands).toEqual([])
+    client.dispose()
+  })
+
+  it('sends a configuration revision through the existing command route', async () => {
+    const { client, fetcher } = await ready(respond(snapshot(1)))
+    await client.command({ kind: 'set_planner', revision: 2, config: { version: 1, period_ticks: 8 } })
+    expect(fetcher.mock.calls[1]?.[0]).toBe('/api/v1/simulation/command')
+    expect(postBody(fetcher)).toBe(`{${envelope('r1')},"payload":{"kind":"set_planner","revision":2,"config":{"version":1,"period_ticks":8}}}`)
+    expect(client.commands[0]).toMatchObject({ kind: 'set_planner', summary: 'planner revision 2' })
+    client.dispose()
+  })
+})
+
+describe('outside-hand commands of the lending worlds', () => {
+  const rob = robPayload({ robber: 8, from: 2, to: 14, resource: 1, amount: 250_000 })
+
+  it('builds the wire form the server admits', () => {
+    expect(rob).toEqual({ kind: 'rob', robber: 8, from: 2, to: 14, resource: 1, amount: 250_000 })
+    expect(collectorStancePayload({ profile: 'shark', collector: 3, stance: 'refuse' }))
+      .toEqual({ kind: 'collector_stance', profile: 'shark', collector: 3, stance: 'refuse' })
+    expect(collectorStancePayload({ profile: 'shark', collector: 3, stance: 'carry_out' }).stance).toBe('carry_out')
+    expect(collectorStancePayload({ profile: 'shark', collector: 3, stance: 'delay', until: 40 }).stance)
+      .toEqual({ delay: { until: 40 } })
+  })
+
+  it('accepts well-formed requests and refuses malformed ones before sending', () => {
+    expect(() => validateHostPayload(rob)).not.toThrow()
+    expect(() => validateHostPayload(collectorStancePayload({ profile: 'shark', collector: 3, stance: 'delay', until: 40 }))).not.toThrow()
+    for (const payload of [
+      { ...rob, amount: 0 }, { ...rob, amount: 1.5 }, { ...rob, robber: -1 }, { ...rob, to: 2 },
+      { kind: 'collector_stance', profile: ' ', collector: 3, stance: 'refuse' },
+      { kind: 'collector_stance', profile: 'shark', collector: 3, stance: 'ignore' },
+      { kind: 'collector_stance', profile: 'shark', collector: 3, stance: { delay: { until: 0 } } },
+      { kind: 'collector_stance', profile: 'shark', collector: 3, stance: { delay: { until: 9 }, refuse: {} } },
+    ]) expect(() => validateHostPayload(payload)).toThrow()
+  })
+
+  it('summarizes the request without predicting the outcome', () => {
+    expect(summarizeHostPayload(rob))
+      .toBe('robbery by person 8: up to 250000 scaled of resource 1 from account 2 into account 14')
+    expect(summarizeHostPayload(collectorStancePayload({ profile: 'shark', collector: 3, stance: 'carry_out' })))
+      .toBe('collector 3 of profile shark: carry out')
+    expect(summarizeHostPayload(collectorStancePayload({ profile: 'shark', collector: 3, stance: 'delay', until: 40 })))
+      .toBe('collector 3 of profile shark: delay until tick 40')
+  })
+
+  it('builds, checks and summarizes a lender losing its credit records', () => {
+    const lose = loseRecordsPayload({ lender: 'market-loans' })
+    expect(lose).toEqual({ kind: 'lose_records', lender: 'market-loans' })
+    expect(() => validateHostPayload(lose)).not.toThrow()
+    expect(() => validateHostPayload({ kind: 'lose_records', lender: ' ' })).toThrow()
+    expect(() => validateHostPayload({ kind: 'lose_records', lender: 4 })).toThrow()
+    expect(summarizeHostPayload(lose)).toBe('lender market-loans loses its credit records')
+  })
+
+  it('builds, checks and summarizes planting an agent', () => {
+    const plant = plantAgentPayload({ person: 2, organization: 5, secret: true, loyalty: 70 })
+    expect(plant).toEqual({ kind: 'plant_agent', person: 2, organization: 5, secret: true, loyalty: 70 })
+    expect(() => validateHostPayload(plant)).not.toThrow()
+    expect(() => validateHostPayload({ ...plant, loyalty: 101 })).toThrow()
+    expect(() => validateHostPayload({ ...plant, loyalty: -1 })).toThrow()
+    expect(() => validateHostPayload({ ...plant, person: 'x' })).toThrow()
+    expect(() => validateHostPayload({ ...plant, organization: -1 })).toThrow()
+    expect(() => validateHostPayload({ ...plant, secret: 'yes' })).toThrow()
+    expect(summarizeHostPayload(plant)).toBe('person 2 secretly joins organization 5 besides their own, loyalty 70')
+    expect(summarizeHostPayload({ ...plant, secret: false })).toBe('person 2 openly joins organization 5 besides their own, loyalty 70')
+  })
+
+  it('builds, checks and summarizes a court losing its records and a place destroyed', () => {
+    const court = loseCourtRecordsPayload({ court: 3 })
+    expect(court).toEqual({ kind: 'lose_court_records', court: 3 })
+    expect(() => validateHostPayload(court)).not.toThrow()
+    expect(() => validateHostPayload({ kind: 'lose_court_records', court: -1 })).toThrow()
+    expect(() => validateHostPayload({ kind: 'lose_court_records', court: 'x' })).toThrow()
+    expect(summarizeHostPayload(court)).toBe('court 3 loses its records')
+    const place = destroyLocationPayload({ location: 2 })
+    expect(place).toEqual({ kind: 'destroy_location', location: 2 })
+    expect(() => validateHostPayload(place)).not.toThrow()
+    expect(() => validateHostPayload({ kind: 'destroy_location', location: 1.5 })).toThrow()
+    expect(summarizeHostPayload(place)).toBe('location 2 is destroyed')
+  })
+
+  it('builds, checks and summarizes a person leaving voluntary servitude', () => {
+    const leave = leaveServitudePayload({ person: 6, obligation: 3 })
+    expect(leave).toEqual({ kind: 'leave_servitude', person: 6, obligation: 3 })
+    expect(() => validateHostPayload(leave)).not.toThrow()
+    expect(() => validateHostPayload({ kind: 'leave_servitude', person: -1, obligation: 3 })).toThrow()
+    expect(() => validateHostPayload({ kind: 'leave_servitude', person: 6, obligation: 0 })).toThrow()
+    expect(summarizeHostPayload(leave)).toBe('person 6 leaves the servitude for debt 3')
+  })
+
+  it('builds, checks and summarizes a person fleeing a court-ordered servitude', () => {
+    const flee = fleeServitudePayload({ person: 6, obligation: 3 })
+    expect(flee).toEqual({ kind: 'flee_servitude', person: 6, obligation: 3 })
+    expect(() => validateHostPayload(flee)).not.toThrow()
+    expect(() => validateHostPayload({ kind: 'flee_servitude', person: 6, obligation: 0 })).toThrow()
+    expect(summarizeHostPayload(flee)).toBe('person 6 flees the servitude ordered for debt 3')
   })
 })

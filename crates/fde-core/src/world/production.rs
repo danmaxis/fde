@@ -24,6 +24,7 @@ use fde_types::{Quantity, Tick};
 use serde::{Deserialize, Serialize};
 
 use super::logistics::{ensure, max_ownership_sequence, well_formed};
+use super::split::AvailableSweep;
 use super::{World, WorldError};
 use crate::economy::{
     AccountId, AccountOwner, Economy, EconomyError, LedgerId, LedgerMovement, ProductionPlan,
@@ -251,24 +252,60 @@ pub(super) struct ProductionBootstrap {
     pub(super) recipes: BTreeMap<RecipeId, ProductionRecipe>,
 }
 
+/// ADR-0007: where the receipt replay resumes once the oldest receipts have
+/// been folded out. The imported bootstrap itself is never rewritten.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ProductionOpening {
+    /// Receipts folded so far; the next sequence is one more.
+    receipts: u64,
+    /// The last folded receipt's position in every replayed order.
+    tick: Tick,
+    rules_revision: u64,
+    ledger: u64,
+    ownership_sequence: u64,
+    last_phase: usize,
+    /// Every recipe known at the boundary: imported or registered since.
+    #[serde(deserialize_with = "strict_recipes")]
+    recipes: BTreeMap<RecipeId, ProductionRecipe>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ProductionStore {
     pub(super) bootstrap: ProductionBootstrap,
     pub(super) receipts: Vec<ProductionReceipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    opening: Option<ProductionOpening>,
 }
 
 impl ProductionStore {
+    pub(super) fn is_folded(&self) -> bool {
+        self.opening.is_some()
+    }
+
+    pub(super) fn folded(&self) -> u64 {
+        self.opening.as_ref().map_or(0, |opening| opening.receipts)
+    }
+
+    /// Receipts ever written, kept or folded.
+    fn written(&self) -> Option<u64> {
+        u64::try_from(self.receipts.len())
+            .ok()?
+            .checked_add(self.opening.as_ref().map_or(0, |opening| opening.receipts))
+    }
+
     pub(super) fn bootstrap(economy: &Economy, tick: Tick, rules_revision: u64) -> Self {
         Self {
             bootstrap: ProductionBootstrap {
                 tick,
                 rules_revision,
-                ledger_boundary: economy.ledger.iter().map(|e| e.id.0).max().unwrap_or(0),
+                ledger_boundary: economy.max_ledger_id().0,
                 ownership_sequence: max_ownership_sequence(economy),
                 recipes: economy.recipes.clone(),
             },
             receipts: Vec::new(),
+            opening: None,
         }
     }
 }
@@ -542,6 +579,8 @@ fn foreign_ledger_ids(world: &World) -> BTreeSet<u64> {
     for receipt in world.contract_receipts() {
         ids.extend(receipt.ledger_ids.iter().map(|id| id.0));
     }
+    ids.extend(world.obligation_journal.ledger_ids());
+    ids.extend(world.issuer_journal.ledger_ids());
     ids
 }
 
@@ -591,6 +630,15 @@ impl World {
                 Err(WorldError::ConflictingInput)
             };
         }
+        // ADR-0007: a resend from before the checkpoint boundary can no
+        // longer be answered from its receipt, so it is refused, never redone.
+        if self
+            .checkpoint
+            .as_ref()
+            .is_some_and(|record| input.observed_at <= record.through_tick)
+        {
+            return Err(WorldError::ConflictingInput);
+        }
         self.transaction(|world| world.apply_production_inner(input))
     }
 
@@ -606,17 +654,12 @@ impl World {
             WorldError::InvalidObservation,
         )?;
         let tick = self.tick;
-        let sequence = u64::try_from(self.production_journal.receipts.len())
-            .ok()
-            .and_then(|len| len.checked_add(1))
+        let sequence = self
+            .production_journal
+            .written()
+            .and_then(|written| written.checked_add(1))
             .ok_or(WorldError::Overflow)?;
-        let ledger_before = self
-            .economy
-            .ledger
-            .iter()
-            .map(|e| e.id.0)
-            .max()
-            .unwrap_or(0);
+        let ledger_before = self.economy.max_ledger_id().0;
         let ownership_sequence = max_ownership_sequence(&self.economy);
         let ledger_len = self.economy.ledger.len();
         let (outcome, recipe, owner, ledger_ids, usage_before) =
@@ -798,6 +841,44 @@ impl World {
         Ok(receipt)
     }
 
+    /// ADR-0007: move every receipt at or before `through` out of the journal
+    /// and record where the replay resumes.
+    pub(super) fn fold_production_receipts(
+        &mut self,
+        through: Tick,
+    ) -> Result<Vec<ProductionReceipt>, WorldError> {
+        let journal = &mut self.production_journal;
+        let count = journal
+            .receipts
+            .partition_point(|receipt| receipt.tick <= through);
+        let receipts: Vec<ProductionReceipt> = journal.receipts.drain(..count).collect();
+        let Some(last) = receipts.last() else {
+            return Ok(receipts);
+        };
+        let (folded, mut recipes) = match journal.opening.take() {
+            Some(opening) => (opening.receipts, opening.recipes),
+            None => (0, journal.bootstrap.recipes.clone()),
+        };
+        for receipt in &receipts {
+            if let ProductionOutcome::Registered(id) = receipt.outcome {
+                recipes.insert(id, receipt.recipe_snapshot.clone());
+            }
+        }
+        journal.opening = Some(ProductionOpening {
+            receipts: u64::try_from(count)
+                .ok()
+                .and_then(|count| folded.checked_add(count))
+                .ok_or(WorldError::Overflow)?,
+            tick: last.tick,
+            rules_revision: last.rules_revision,
+            ledger: last.ledger_ids.last().map_or(last.ledger_before, |id| id.0),
+            ownership_sequence: last.ownership_sequence,
+            last_phase: last.phase_history_index,
+            recipes,
+        });
+        Ok(receipts)
+    }
+
     pub(super) fn validate_production(&self) -> Result<(), WorldError> {
         self.validate_production_bootstrap()?;
         let mut replay = ProductionReplay::new(self)?;
@@ -810,7 +891,7 @@ impl World {
     fn validate_production_bootstrap(&self) -> Result<(), WorldError> {
         let boot = &self.production_journal.bootstrap;
         let economy = &self.economy;
-        let tail = economy.ledger.iter().map(|e| e.id.0).max().unwrap_or(0);
+        let tail = economy.max_ledger_id().0;
         ensure(
             boot.tick <= self.tick
                 && (1..=self.rules_revision).contains(&boot.rules_revision)
@@ -846,6 +927,8 @@ struct ProductionReplay<'a> {
     usage: BTreeMap<(RecipeId, Tick), (Quantity, Quantity)>,
     claimed: BTreeSet<u64>,
     foreign: BTreeSet<u64>,
+    /// Input stock at each receipt's ledger boundary, read in one pass.
+    available: AvailableSweep,
     phases: BTreeSet<usize>,
     /// Retry keys must be journal-unique, or a retry cannot be resolved.
     input_ids: BTreeSet<String>,
@@ -863,27 +946,55 @@ struct ProductionReplay<'a> {
 impl<'a> ProductionReplay<'a> {
     fn new(world: &'a World) -> Result<Self, WorldError> {
         let boot = &world.production_journal.bootstrap;
+        // After a checkpoint the replay resumes at the last folded receipt.
+        let opening = world.production_journal.opening.as_ref();
+        if let Some(opening) = opening {
+            let record = world
+                .checkpoint
+                .as_ref()
+                .ok_or(WorldError::InvalidReceipt)?;
+            ensure(
+                opening.receipts > 0
+                    && (boot.tick..=record.through_tick).contains(&opening.tick)
+                    && (boot.rules_revision..=world.rules_revision)
+                        .contains(&opening.rules_revision)
+                    && (boot.ledger_boundary..=world.economy.max_ledger_id().0)
+                        .contains(&opening.ledger)
+                    && (boot.ownership_sequence..=max_ownership_sequence(&world.economy))
+                        .contains(&opening.ownership_sequence)
+                    && world
+                        .institutions
+                        .history
+                        .get(opening.last_phase)
+                        .is_some_and(|entry| entry.starts_with(PRODUCTION_PHASE_PREFIX))
+                    && boot
+                        .recipes
+                        .iter()
+                        .all(|(id, recipe)| opening.recipes.get(id) == Some(recipe))
+                    && world
+                        .production_journal
+                        .receipts
+                        .first()
+                        .is_none_or(|receipt| receipt.tick > record.through_tick),
+                WorldError::InvalidReceipt,
+            )?;
+        }
         Ok(Self {
             world,
-            recipes: boot.recipes.clone(),
+            recipes: opening.map_or_else(|| boot.recipes.clone(), |o| o.recipes.clone()),
             usage: BTreeMap::new(),
             claimed: BTreeSet::new(),
             foreign: foreign_ledger_ids(world),
+            available: AvailableSweep::new(world),
             phases: BTreeSet::new(),
             input_ids: BTreeSet::new(),
             next_recipe: None,
-            last_phase: None,
-            last_tick: boot.tick,
-            last_ledger: boot.ledger_boundary,
-            last_ownership: boot.ownership_sequence,
-            last_rules: boot.rules_revision,
-            ledger_tail: world
-                .economy
-                .ledger
-                .iter()
-                .map(|e| e.id.0)
-                .max()
-                .unwrap_or(0),
+            last_phase: opening.map(|o| o.last_phase),
+            last_tick: opening.map_or(boot.tick, |o| o.tick),
+            last_ledger: opening.map_or(boot.ledger_boundary, |o| o.ledger),
+            last_ownership: opening.map_or(boot.ownership_sequence, |o| o.ownership_sequence),
+            last_rules: opening.map_or(boot.rules_revision, |o| o.rules_revision),
+            ledger_tail: world.economy.max_ledger_id().0,
         })
     }
 
@@ -905,7 +1016,13 @@ impl<'a> ProductionReplay<'a> {
                 )
             })
             .count();
-        let boot = &self.world.production_journal.bootstrap;
+        // The recipes the replay starts from: imported, or known at the
+        // checkpoint boundary.
+        let journal = &self.world.production_journal;
+        let known = journal
+            .opening
+            .as_ref()
+            .map_or(&journal.bootstrap.recipes, |opening| &opening.recipes);
         let start = u64::try_from(registrations)
             .ok()
             .and_then(|count| {
@@ -915,12 +1032,7 @@ impl<'a> ProductionReplay<'a> {
             })
             .ok_or(WorldError::InvalidReceipt)?;
         ensure(
-            start >= 1
-                && boot
-                    .recipes
-                    .keys()
-                    .next_back()
-                    .is_none_or(|id| start > id.0),
+            start >= 1 && known.keys().next_back().is_none_or(|id| start > id.0),
             WorldError::InvalidReceipt,
         )?;
         Ok(start)
@@ -947,7 +1059,15 @@ impl<'a> ProductionReplay<'a> {
             .checked_add(1)
             .and_then(|next| world.rule_snapshot(next).ok())
             .map(|next| next.captured_at);
-        let sequence = u64::try_from(index).ok().and_then(|n| n.checked_add(1));
+        let folded = world
+            .production_journal
+            .opening
+            .as_ref()
+            .map_or(0, |opening| opening.receipts);
+        let sequence = u64::try_from(index)
+            .ok()
+            .and_then(|n| n.checked_add(1))
+            .and_then(|n| n.checked_add(folded));
         // A retry is resolved by `input_id`, so the journal must hold each one
         // at most once; two canonical-marker-coherent receipts sharing an id
         // would make that retry ambiguous.
@@ -1115,8 +1235,8 @@ impl<'a> ProductionReplay<'a> {
         )?;
         let mut bottlenecks = requirement_bottlenecks(&recipe, evidence);
         let available = self
-            .world
-            .ledger_available_at(&[plan.account], r.ledger_before)?;
+            .available
+            .available_at(self.world, plan.account, r.ledger_before)?;
         bottlenecks.extend(
             input_shortages(&recipe, plan, &available).map_err(|_| WorldError::InvalidReceipt)?,
         );
@@ -1223,6 +1343,14 @@ impl<'a> ProductionReplay<'a> {
                     .all(|(index, entry)| {
                         !entry.starts_with(PRODUCTION_PHASE_PREFIX)
                             || self.phases.contains(&index)
+                            // Markers of folded receipts were matched when
+                            // those receipts left.
+                            || self
+                                .world
+                                .production_journal
+                                .opening
+                                .as_ref()
+                                .is_some_and(|opening| index <= opening.last_phase)
                     }),
             WorldError::InvalidReceipt,
         )

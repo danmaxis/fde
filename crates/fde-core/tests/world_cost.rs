@@ -287,3 +287,30 @@ fn receipt_scans_happen_only_at_validation_boundaries() {
     world.validate().unwrap();
     assert_eq!(cost::snapshot().receipt_rows_scanned, 1);
 }
+
+/// Validation resolves the historical owner of every receipted ledger row.
+/// With the ledger in id order that is a search, never a scan of the whole
+/// ledger per receipt (which made every validation quadratic in history).
+#[test]
+fn historical_owner_lookups_do_not_scan_the_ledger() {
+    let mut world = working_world();
+    world.progress_actions(&PEOPLE).unwrap();
+    assert_eq!(world.receipts().len(), PEOPLE.len());
+    let ledger = world.economy().ledger.clone();
+    assert!(ledger.windows(2).all(|pair| pair[0].id < pair[1].id));
+    cost::reset();
+    world.validate().unwrap();
+    assert_eq!(cost::snapshot().ledger_rows_scanned, 0);
+    // The lookup itself still answers as before, including for an unknown row.
+    let wallet = world.receipts()[0].account;
+    let known = world.receipts()[0].ledger_ids[0];
+    assert_eq!(
+        world.economy().owner_at_ledger(wallet, known).unwrap(),
+        AccountOwner::Person(PEOPLE[0])
+    );
+    let unknown = fde_core::economy::LedgerId(ledger.last().unwrap().id.0 + 1);
+    assert_eq!(
+        world.economy().owner_at_ledger(wallet, unknown),
+        Err(fde_core::economy::EconomyError::UnknownLedger)
+    );
+}

@@ -257,6 +257,7 @@ fn remote_contract() -> ContractInput {
             wage_per_period: q(10_000),
             period_ticks: 10,
             evidence: pattern(direct()),
+            late: None,
         },
     )
 }
@@ -281,6 +282,7 @@ fn wage_contract(
             quantity_per_period: Quantity::ZERO,
             wage_per_period: q(wage),
             period_ticks: 10,
+            late: None,
         },
     )
 }
@@ -2448,4 +2450,251 @@ fn forged_org_total(
         resources.push(json!([resource.0, extra.scaled()]));
         resources.sort_by_key(|entry| entry[0].as_u64());
     }
+}
+
+/// Only accounts at one site can pay each other. A remote contract's money
+/// is the customer's payment account at the provider's site, so the money
+/// a side owes for falling short is owed to or from that account and can be
+/// paid there.
+#[test]
+fn a_remote_contract_owes_its_penalty_where_its_money_is_and_it_can_be_paid() {
+    use fde_core::economy::{LateTerms, Penalties, PenaltyDue};
+    use fde_core::world::{ObligationCommand, ObligationInput, ObligationStatus};
+    let Fixture { mut world, .. } = fixture();
+    let mut input = remote_contract();
+    let ContractCommand::CreateRemote { late, .. } = &mut input.command else {
+        unreachable!()
+    };
+    *late = Some(LateTerms {
+        due_after_ticks: 0,
+        rate_ppm: 0,
+        interest_period_ticks: 0,
+        grace_ticks: 0,
+        late_fee: Quantity::ZERO,
+        compound: false,
+        missed_limit: 0,
+        penalties: Some(Penalties {
+            shortage: Quantity::ZERO,
+            deferral: Quantity::ZERO,
+            lost_shipment: q(4_000),
+            failure: Quantity::ZERO,
+            due: PenaltyDue::AtFault,
+        }),
+    });
+    let created = world
+        .apply_contract(input)
+        .expect("create remote supply")
+        .contract
+        .expect("remote contract id");
+    at(&mut world, 10);
+    let shipment = world
+        .apply_contract(contract(
+            "period one",
+            10,
+            ContractCommand::DispatchPeriod {
+                contract: created,
+                evidence: pattern(direct()),
+            },
+        ))
+        .expect("dispatch period one")
+        .shipment
+        .expect("a real shipment");
+    at(&mut world, 11);
+    world
+        .apply_contract(contract(
+            "lose period one",
+            11,
+            ContractCommand::Lose {
+                shipment,
+                cause: "storm".into(),
+            },
+        ))
+        .expect("record the loss");
+    let [debt] = world.obligations() else {
+        panic!("{:?}", world.obligations());
+    };
+    assert_eq!(debt.terms.cause, "contract_penalty");
+    assert_eq!(
+        (debt.terms.debtor, debt.terms.creditor, debt.terms.principal),
+        (SUPPLY, ESCROW, q(4_000))
+    );
+    let (id, supplier, escrow) = (
+        debt.id,
+        balance(&world, SUPPLY, CREDITS).available,
+        balance(&world, ESCROW, CREDITS).available,
+    );
+    world
+        .apply_obligation(ObligationInput {
+            input_id: "pay the penalty".into(),
+            observed_at: Tick::new(11),
+            source: "host".into(),
+            proof: "seen".into(),
+            command: ObligationCommand::Pay {
+                by: owner(SUPPLIER),
+                obligation: id,
+                amount: q(4_000),
+            },
+        })
+        .expect("the penalty is paid at the provider's site");
+    assert_eq!(world.obligations()[0].status, ObligationStatus::Settled);
+    assert_eq!(
+        balance(&world, SUPPLY, CREDITS).available,
+        supplier.checked_sub(q(4_000)).unwrap()
+    );
+    assert_eq!(
+        balance(&world, ESCROW, CREDITS).available,
+        escrow.checked_add(q(4_000)).unwrap()
+    );
+    world.validate().expect("final world is valid");
+    roundtrip(&world);
+}
+
+/// Goods a provider still owes when a remote contract ends cannot be paid
+/// from where they are: the customer is at the far site. The provider ships
+/// them to an account of its own there and delivers the debt from that
+/// account.
+#[test]
+fn goods_owed_on_a_remote_contract_are_delivered_from_the_providers_account_at_the_far_site() {
+    use fde_core::world::{ObligationCommand, ObligationInput, ObligationStatus};
+    let Fixture { mut world, .. } = fixture();
+    let created = world
+        .apply_contract(remote_contract())
+        .expect("create remote supply")
+        .contract
+        .expect("remote contract id");
+    at(&mut world, 10);
+    let shipment = world
+        .apply_contract(contract(
+            "period one",
+            10,
+            ContractCommand::DispatchPeriod {
+                contract: created,
+                evidence: pattern(direct()),
+            },
+        ))
+        .expect("dispatch period one")
+        .shipment
+        .expect("a real shipment");
+    at(&mut world, 11);
+    world
+        .apply_contract(contract(
+            "lose period one",
+            11,
+            ContractCommand::Lose {
+                shipment,
+                cause: "storm".into(),
+            },
+        ))
+        .expect("record the loss");
+    world
+        .apply_contract(contract(
+            "give up",
+            11,
+            ContractCommand::Fail {
+                by: owner(SUPPLIER),
+                contract: created,
+                cause: "storm".into(),
+            },
+        ))
+        .expect("the contract ends");
+    let [debt] = world.obligations() else {
+        panic!("{:?}", world.obligations());
+    };
+    assert_eq!(debt.terms.cause, "contract_arrears");
+    assert_eq!(
+        (
+            debt.terms.debtor,
+            debt.terms.creditor,
+            debt.terms.resource,
+            debt.terms.principal
+        ),
+        (SUPPLY, DEPOT, FUEL, q(30_000))
+    );
+    let id = debt.id;
+    let pay = |by, command: fn(AccountOwner, ObligationId, Quantity) -> ObligationCommand, n| {
+        ObligationInput {
+            input_id: format!("settle {n}"),
+            observed_at: Tick::new(16),
+            source: "host".into(),
+            proof: "seen".into(),
+            command: command(by, id, q(30_000)),
+        }
+    };
+    use fde_core::world::ObligationId;
+    // The goods travel to the provider's own account at the far site.
+    let sent = world
+        .apply_logistics(dispatch("make good", 11, PAYROLL, 30_000, free()))
+        .expect("ship what is owed")
+        .shipment;
+    at(&mut world, 16);
+    // Not from where the provider is, and not before they arrive.
+    assert!(
+        world
+            .clone()
+            .apply_obligation(pay(
+                owner(SUPPLIER),
+                |by, obligation, amount| ObligationCommand::Pay {
+                    by,
+                    obligation,
+                    amount
+                },
+                1
+            ))
+            .is_err()
+    );
+    let deliver = |by, obligation, amount| ObligationCommand::Deliver {
+        by,
+        from: PAYROLL,
+        obligation,
+        amount,
+    };
+    // Before the goods arrive there is nothing to deliver: the debt stands.
+    let mut early = world.clone();
+    let _ = early.apply_obligation(pay(owner(SUPPLIER), deliver, 2));
+    assert_eq!(early.obligations()[0].status, ObligationStatus::Open);
+    assert_eq!(
+        early.obligations()[0].principal_outstanding,
+        q(30_000),
+        "nothing has arrived"
+    );
+    step(
+        &mut world,
+        "landed",
+        16,
+        LogisticsCommand::Arrive { shipment: sent },
+    );
+    // Only the debtor delivers, and only from an account of its own.
+    assert!(
+        world
+            .clone()
+            .apply_obligation(pay(owner(GUARD), deliver, 3))
+            .is_err()
+    );
+    assert!(
+        world
+            .clone()
+            .apply_obligation(pay(
+                owner(SUPPLIER),
+                |by, obligation, amount| ObligationCommand::Deliver {
+                    by,
+                    from: HAULER_ACCOUNT,
+                    obligation,
+                    amount
+                },
+                4
+            ))
+            .is_err()
+    );
+    let depot = balance(&world, DEPOT, FUEL).available;
+    world
+        .apply_obligation(pay(owner(SUPPLIER), deliver, 5))
+        .expect("the goods are delivered");
+    assert_eq!(world.obligations()[0].status, ObligationStatus::Settled);
+    assert_eq!(
+        balance(&world, DEPOT, FUEL).available,
+        depot.checked_add(q(30_000)).unwrap()
+    );
+    assert_eq!(balance(&world, PAYROLL, FUEL).available, Quantity::ZERO);
+    world.validate().expect("final world is valid");
+    roundtrip(&world);
 }

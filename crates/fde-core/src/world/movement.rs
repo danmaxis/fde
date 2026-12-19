@@ -8,7 +8,7 @@ use fde_types::{LocationId, PersonId, Quantity, ResourceId, Tick};
 use serde::{Deserialize, Serialize};
 
 use super::{World, WorldError};
-use crate::economy::{AccountId, AccountOwner, LedgerId, LedgerMovement};
+use crate::economy::{AccountId, AccountOwner, CargoStatus, LedgerId, LedgerMovement};
 use crate::people::{LegalStatus, LifeState};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -230,6 +230,14 @@ impl MovementStore {
             .copied()
             .unwrap_or(CurrentPosition::Unknown)
     }
+
+    pub(super) fn journey(&self, id: u64) -> Result<&TravelJourney, WorldError> {
+        self.journeys.get(&id).ok_or(WorldError::InvalidMovement)
+    }
+
+    pub(super) fn relocation(&self, input_id: &str) -> Option<&RelocationObservation> {
+        self.relocations.get(input_id).map(|record| &record.input)
+    }
 }
 
 impl World {
@@ -260,6 +268,14 @@ impl World {
         Ok(self)
     }
 
+    pub(super) fn movement_authority(&self, actor: PersonId) -> MovementAuthority {
+        self.movement.authority(actor)
+    }
+
+    pub(super) fn movement_position(&self, actor: PersonId) -> CurrentPosition {
+        self.movement.position(actor)
+    }
+
     pub(super) fn has_native_travel_request(&self, actor: PersonId) -> bool {
         self.movement.native_requests.contains_key(&actor)
     }
@@ -274,6 +290,21 @@ impl World {
     pub(super) fn movement_engages(&self, person: PersonId) -> bool {
         self.movement.active_journeys.contains_key(&person)
             || self.movement.native_requests.contains_key(&person)
+    }
+
+    /// The currently observed route with this id, if any.
+    pub fn route_observation(&self, route_id: &str) -> Option<&RouteObservation> {
+        self.movement.routes.get(route_id)
+    }
+
+    /// Every currently observed route, by id.
+    pub fn route_observations(&self) -> impl Iterator<Item = &RouteObservation> {
+        self.movement.routes.values()
+    }
+
+    /// Destination of the currently observed route, if any.
+    pub(super) fn movement_route_target(&self, route_id: &str) -> Option<LocationId> {
+        self.movement.routes.get(route_id).map(|route| route.to)
     }
 
     pub fn journeys(&self) -> &BTreeMap<u64, TravelJourney> {
@@ -494,6 +525,7 @@ impl World {
                     input_id: observation.input_id.clone(),
                 },
             });
+            self.settle_journey_cargo(journey_id, CargoStatus::Stranded)?;
         }
         self.movement.native_requests.remove(&observation.subject);
         self.movement
@@ -541,7 +573,7 @@ impl World {
         self.transaction(|candidate| candidate.start_travel_inner(actor, route_id, Some(account)))
     }
 
-    fn start_travel_inner(
+    pub(super) fn start_travel_inner(
         &mut self,
         actor: PersonId,
         route_id: &str,
@@ -560,6 +592,10 @@ impl World {
             || self.movement.native_requests.contains_key(&actor)
             || self.is_operating(actor)
             || self.is_claimed_service_staff(actor)
+            // The bound do not leave.
+            || self.bound_employer(actor).is_some()
+            // Nor does a hostage.
+            || self.hostage_of(actor).is_some()
         {
             return Err(WorldError::Busy);
         }
@@ -778,6 +814,7 @@ impl World {
             position: CurrentPosition::KnownAt(journey.to),
             cause: PositionEventKind::JourneyArrived { journey_id },
         });
+        self.settle_journey_cargo(journey_id, CargoStatus::Credited)?;
         Ok(TravelOutcome::Arrived {
             journey_id,
             at: self.tick,
@@ -809,6 +846,7 @@ impl World {
                     input_id: input_id.to_owned(),
                 },
             });
+            self.settle_journey_cargo(journey_id, CargoStatus::Inaccessible)?;
         }
         self.movement.native_requests.remove(&actor);
         Ok(())

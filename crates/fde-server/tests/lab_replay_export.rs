@@ -20,7 +20,6 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
-use fde_environment::laboratory::LabWorld;
 use fde_runtime::{LaboratoryKind, LaboratoryOptions};
 use fde_server::{RuntimeBackend, ServerConfig, build_app};
 use serde_json::{Map, Value, json};
@@ -36,18 +35,109 @@ const INSTANCE: &str = "lab-replay-export";
 /// World snapshot is already ~460 KiB at tick 0 and grows with every settlement.
 const FRAME_TICKS: [u64; 4] = [0, 1, 4, 8];
 const MAX_DOCUMENT_BYTES: usize = 3 * 1024 * 1024;
+/// The second recorded run is longer; its budget is its own.
+const MAX_SERVITUDE_BYTES: usize = 8 * 1024 * 1024;
 
-fn daily_life_app() -> axum::Router {
+/// One recorded run: which laboratory, and which ticks are kept.
+#[derive(Clone, Copy)]
+struct Recording {
+    kind: LaboratoryKind,
+    seed: u64,
+    population: usize,
+    household_size: u32,
+    scenario: &'static str,
+    frames: &'static [u64],
+    /// Ticks a step.
+    stride: u64,
+    file: &'static str,
+}
+
+/// The daily-life run shipped as `replay-lab.json`.
+const LAB: Recording = Recording {
+    kind: LaboratoryKind::DailyLife,
+    seed: SEED,
+    population: POPULATION,
+    household_size: 0,
+    scenario: "laboratory-daily-life",
+    frames: &FRAME_TICKS,
+    stride: 1,
+    file: "replay-lab.json",
+};
+
+/// The world where servitude for a debt is lawful, with households of
+/// three, for 240 ticks: the run that shows each rule of its jail.
+const SERVITUDE: Recording = Recording {
+    kind: LaboratoryKind::DailyLifeLendingServitude,
+    seed: 679,
+    population: 16,
+    household_size: 3,
+    scenario: "laboratory-daily-life-lending-servitude",
+    frames: &[0, 120, 240],
+    stride: 4,
+    file: "replay-servitude.json",
+};
+
+/// The band on the run whose leader hears two lieutenants, until a faction
+/// puts him out.
+const TWO_VOICES: Recording = Recording {
+    kind: LaboratoryKind::DailyLifeTwoVoices,
+    seed: 3,
+    population: 20,
+    household_size: 0,
+    scenario: "laboratory-daily-life-two-voices",
+    frames: &[0, 48, 96],
+    // Four ticks of this world can hold more events than one window shows.
+    stride: 2,
+    file: "replay-two-voices.json",
+};
+
+/// The family whose leader accuses an innocent at his table, and then finds
+/// the one who betrays him.
+const ONE_AT_THE_TABLE: Recording = Recording {
+    kind: LaboratoryKind::DailyLifeOneAtTheTable,
+    seed: 35,
+    scenario: "laboratory-daily-life-one-at-the-table",
+    file: "replay-one-at-the-table.json",
+    ..TWO_VOICES
+};
+
+/// The crew run for gain, whose leader is put out for those the court took.
+const FOR_GAIN: Recording = Recording {
+    kind: LaboratoryKind::DailyLifeForGain,
+    seed: 13,
+    scenario: "laboratory-daily-life-for-gain",
+    file: "replay-for-gain.json",
+    ..TWO_VOICES
+};
+
+/// The ring that takes three organizations from inside, and the crew that
+/// groups within a fourth and takes it.
+const FACTIONS: Recording = Recording {
+    kind: LaboratoryKind::DailyLifeFactions,
+    seed: 11,
+    population: 27,
+    household_size: 0,
+    scenario: "laboratory-daily-life-factions",
+    frames: &[0, 62, 124],
+    // Four ticks of this world can hold more events than one window shows,
+    // and one instance may ask for 63 steps: two ticks a step, to tick 124.
+    stride: 2,
+    file: "replay-factions.json",
+};
+
+fn app_of(recording: Recording) -> axum::Router {
     // The daily-life laboratory is the connected FDE-15 fixture: the same map
     // and logical space the server binary builds for `--laboratory-kind
     // daily_life`, so the exported frames are the ones the shipped server runs.
-    let map = LabWorld::generate_fde15(SEED, POPULATION).expect("connected laboratory geometry");
+    let map = RuntimeBackend::map_for_kind(recording.kind, recording.seed, recording.population)
+        .expect("connected laboratory geometry");
     let scenario = RuntimeBackend::scenario_for_kind(
-        SEED,
+        recording.seed,
         LaboratoryOptions {
-            population: POPULATION,
+            population: recording.population,
+            household_size: recording.household_size,
         },
-        LaboratoryKind::DailyLife,
+        recording.kind,
         &map,
     )
     .expect("daily-life scenario");
@@ -57,7 +147,14 @@ fn daily_life_app() -> axum::Router {
         .expect("laboratory map attaches");
     build_app(
         backend,
-        ServerConfig::new(8080, INSTANCE, None).expect("server config"),
+        // A long run keeps more retry history than the server's default.
+        ServerConfig::new(8080, INSTANCE, None)
+            .expect("server config")
+            .with_export_limits(
+                8 * 1024 * 1024,
+                64 * 1024 * 1024 * recording.stride as usize,
+            )
+            .expect("export limits"),
     )
     .expect("router")
     .0
@@ -252,7 +349,11 @@ fn labels(snapshot: &Value) -> Value {
 
 /// Builds the replay document exactly as the viewer contract requires.
 async fn lab_replay_document() -> Value {
-    let app = daily_life_app();
+    replay_document(LAB).await
+}
+
+async fn replay_document(recording: Recording) -> Value {
+    let app = app_of(recording);
     let mut current = snapshot(&app).await;
     assert_eq!(current["tick"].as_u64(), Some(0), "the run opens at tick 0");
 
@@ -260,7 +361,7 @@ async fn lab_replay_document() -> Value {
         .as_str()
         .expect("the snapshot names its scenario")
         .to_string();
-    assert_eq!(scenario_id, "laboratory-daily-life");
+    assert_eq!(scenario_id, recording.scenario);
     // The top-level map is the snapshot's own `scenario.map`, unchanged and
     // identical at every frame: the document never re-derives geometry.
     let recorded_map = current["scenario"]["map"].clone();
@@ -271,9 +372,49 @@ async fn lab_replay_document() -> Value {
 
     let mut frames: Vec<Value> = Vec::new();
     let mut previous_world: Option<Value> = None;
-    for target in FRAME_TICKS {
-        if target != current["tick"].as_u64().expect("tick") {
-            step_to(&app, &mut current, target).await;
+    let mut events_seen = 0u64;
+    for target in recording.frames.iter().copied() {
+        // One tick at a time: the snapshot shows only a recent window of
+        // events, and a whole stretch between frames does not fit in it.
+        let mut events: Vec<Value> = Vec::new();
+        loop {
+            let window = current["events"].as_array().expect("event window");
+            let total = current["scenario"]["event_window"]["total"]
+                .as_u64()
+                .expect("event total");
+            let fresh = usize::try_from(total - events_seen).expect("event count");
+            assert!(
+                fresh <= window.len(),
+                "{fresh} events in one step, but the window holds {}",
+                window.len()
+            );
+            // What the debts view reads: what the regime did to recover
+            // debts and try offences, what it told of people of several
+            // organizations, and shipments lost.
+            events.extend(
+                window[window.len() - fresh..]
+                    .iter()
+                    .filter(|event| {
+                        matches!(
+                            event["kind"].as_str(),
+                            Some(
+                                "regime_recovery"
+                                    | "regime_offences"
+                                    | "regime_allegiance"
+                                    | "contract_shipment_lost"
+                            )
+                        )
+                    })
+                    .cloned(),
+            );
+            events_seen = total;
+            let tick = current["tick"].as_u64().expect("tick");
+            if tick == target {
+                break;
+            }
+            // The server keeps a bounded history of control requests for
+            // one instance, so a long run takes several ticks a step.
+            step_to(&app, &mut current, (tick + recording.stride).min(target)).await;
         }
         assert_eq!(
             current["scenario"]["map"], recorded_map,
@@ -337,6 +478,12 @@ async fn lab_replay_document() -> Value {
             "description": description,
             "tick": target,
             "world": world,
+            // What the regime keeps beside the world at this tick: each
+            // custody under way, who used up their escapes, what was lost.
+            "regime_state": current["scenario"]["regime_state"],
+            // The events since the previous frame that tell of debts,
+            // courts and custody; an empty list is a known nothing.
+            "events": events,
             "assessment": assessment(&current["world"]),
             "evidence": { "ledger_ids": ledger_ids, "receipts": receipts },
         }));
@@ -406,6 +553,9 @@ async fn export_lab_replay() {
         assert!(frame["tick"].as_u64().is_some());
         assert!(frame["id"].as_str().is_some_and(|id| !id.trim().is_empty()));
         assert!(frame["world"].is_object());
+        assert!(frame["regime_state"]["custody"].is_object());
+        assert!(frame["regime_state"]["escapers"].is_array());
+        assert!(frame["events"].is_array());
         assert!(frame["assessment"]["potential"].as_u64().is_some());
         assert!(frame["assessment"]["binding"].is_array());
         assert!(frame["evidence"]["ledger_ids"].is_array());
@@ -456,4 +606,343 @@ async fn shipped_lab_replay_matches_the_server_export() {
         serde_json::from_slice::<Value>(&shipped).expect("shipped replay is JSON"),
         document
     );
+}
+
+/// How often each act of the regime shows in a recorded document.
+fn acts_of(document: &Value) -> std::collections::BTreeMap<String, usize> {
+    let mut seen = std::collections::BTreeMap::new();
+    for frame in document["frames"].as_array().into_iter().flatten() {
+        for event in frame["events"].as_array().into_iter().flatten() {
+            for list in ["prosecuted", "flight", "acts"] {
+                for row in event["inputs"][list].as_array().into_iter().flatten() {
+                    if let Some(act) = row["act"].as_str() {
+                        // A smuggled thing by its kind, a second
+                        // membership apart from a first.
+                        let act = match act {
+                            "contraband" => {
+                                format!("contraband:{}", row["kind"].as_str().unwrap_or("tool"))
+                            }
+                            "joined_gang" if row["second"] == true => "joined_gang:second".into(),
+                            act => act.to_string(),
+                        };
+                        *seen.entry(act).or_default() += 1;
+                    }
+                }
+            }
+        }
+    }
+    seen
+}
+
+/// Explicit opt-in export of the second recorded run, as `export_lab_replay`.
+#[tokio::test]
+#[ignore = "writes the servitude replay export; run explicitly with FDE_REPLAY_OUTPUT set"]
+async fn export_servitude_replay() {
+    let output = std::path::PathBuf::from(
+        std::env::var_os("FDE_REPLAY_OUTPUT")
+            .expect("set FDE_REPLAY_OUTPUT to the absolute replay-servitude.json path"),
+    );
+    assert!(output.is_absolute());
+    let seed = std::env::var("FDE_TUNE_SEED")
+        .ok()
+        .and_then(|seed| seed.parse().ok());
+    let document = replay_document(Recording {
+        seed: seed.unwrap_or(SERVITUDE.seed),
+        ..SERVITUDE
+    })
+    .await;
+    // Compact: the worlds of a long run are large.
+    let encoded = serde_json::to_vec(&document).expect("the replay document encodes");
+    println!(
+        "SEED {seed:?} {} bytes; acts {:?}",
+        encoded.len(),
+        acts_of(&document)
+    );
+    std::fs::write(&output, &encoded).expect("write the replay export");
+}
+
+/// One line per rule of the servitude world's jail and of its people of
+/// several organizations; any act of a line shows it. The same lines as
+/// the runtime's own test of the kind.
+const SERVITUDE_RULES: &[&[&str]] = &[
+    &["resisted", "got_away", "hurt_resisting"],
+    &["misconduct"],
+    &["escaped", "escape_failed"],
+    &["housed"],
+    &["contraband:tool"],
+    &["contraband_found", "tunnel_found", "bribed"],
+    &["tunnelled", "tunnel_found"],
+    &["solitary"],
+    &["worked"],
+    &["riot"],
+    &["riot_damage", "places_wrecked", "riot_hurt", "riot_killed"],
+    &["fight"],
+    &["joined_gang", "gang_formed"],
+    &["paroled", "parole_denied"],
+    &["joined_gang:second"],
+    &["recruited", "approach_reported"],
+    &["found_out", "reported"],
+    &["expelled", "distrusted"],
+    &["dropped", "retaliated", "silenced_by_own"],
+    &[
+        "beaten",
+        "marked",
+        "mark_killed",
+        "price_part",
+        "price_paid",
+        "price_unpaid",
+    ],
+    &["held_back"],
+    &["planted"],
+    &["cooled"],
+    &["contraband:weapon"],
+    &["weapon_found", "weapon_taken", "weapon_passed"],
+    &["riot_looted"],
+    // What happens to a member moves what they feel for their own.
+    &["loyalty_moved"],
+];
+
+/// Owed: of 16 seeds tried through the server once those beside somebody
+/// are the ones at the same place (A14, step 4), none shows every line.
+/// Until the last step of A14 chooses the seed again, the recorded run is
+/// held to exactly what it is known not to show (user, 2026-12-16: "proceed
+/// with partial seeds and leave the complete seed search to the final
+/// step"). That search was made over seeds 1 to 3200 and found none that
+/// shows every line. The recorded seed is one of the two that owe a single
+/// line; the server's map places everybody where the world says, so it owes
+/// here what it owes in the runtime's tests.
+const SERVITUDE_OWED: &[&[&str]] = &[&["joined_gang:second"]];
+
+fn not_shown(seen: &std::collections::BTreeMap<String, usize>) -> Vec<&'static [&'static str]> {
+    SERVITUDE_RULES
+        .iter()
+        .copied()
+        .filter(|acts| !acts.iter().any(|act| seen.contains_key(*act)))
+        .collect()
+}
+
+/// Not a check: prints what the server's run of each seed shows, for
+/// choosing the recorded run.
+/// `FDE_TUNE_SEEDS=1,2,3 cargo test --release ... -- --ignored tune_ --nocapture`
+#[tokio::test]
+#[ignore = "prints what each seed shows through the server; for tuning"]
+async fn tune_the_servitude_export() {
+    let seeds = std::env::var("FDE_TUNE_SEEDS").unwrap_or_else(|_| SERVITUDE.seed.to_string());
+    for seed in seeds.split(',').map(|seed| seed.parse::<u64>().unwrap()) {
+        let document = replay_document(Recording { seed, ..SERVITUDE }).await;
+        let seen = acts_of(&document);
+        let missing = not_shown(&seen);
+        println!("MISSING {seed}: {} {missing:?}", missing.len());
+        println!("SEED {seed}: {seen:?}");
+    }
+}
+
+/// The second recorded run is the servitude world's: the shipped file is
+/// what the server exports, it stays within the budget, and it shows each
+/// rule of the jail and of its people of several organizations at least
+/// once.
+#[tokio::test]
+async fn shipped_servitude_replay_matches_the_server_export() {
+    let document = replay_document(SERVITUDE).await;
+    let encoded = serde_json::to_vec(&document).expect("the replay document encodes");
+    assert!(
+        encoded.len() < MAX_SERVITUDE_BYTES,
+        "{} bytes",
+        encoded.len()
+    );
+    assert_eq!(document["source"]["scenario"], SERVITUDE.scenario);
+    assert_eq!(document["frames"].as_array().map(Vec::len), Some(3));
+    let seen = acts_of(&document);
+    let missing = not_shown(&seen);
+    assert_eq!(
+        missing,
+        SERVITUDE_OWED.to_vec(),
+        "not shown: {missing:?}\nseen: {seen:?}"
+    );
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../lab/replay/public")
+        .join(SERVITUDE.file);
+    let shipped = std::fs::read(&path).unwrap_or_else(|error| {
+        panic!(
+            "read the committed replay at {}: {error}; run the ignored \
+             `export_servitude_replay` test with FDE_REPLAY_OUTPUT first",
+            path.display()
+        )
+    });
+    assert!(
+        shipped == encoded,
+        "lab/replay/public/{} drifted from the server export; regenerate it with the \
+         ignored `export_servitude_replay` test",
+        SERVITUDE.file
+    );
+}
+
+/// Not a check: how a world told around one dynamic goes through the server
+/// for each seed of `FDE_TUNE_SEEDS`, and the file of the last one, written
+/// where `FDE_REPLAY_OUTPUT` says.
+async fn tell(recording: Recording) {
+    let seeds = std::env::var("FDE_TUNE_SEEDS").unwrap_or_else(|_| recording.seed.to_string());
+    for seed in seeds.split(',').map(|seed| seed.parse::<u64>().unwrap()) {
+        let document = replay_document(Recording { seed, ..recording }).await;
+        println!("SEED {seed}: {:?}", acts_of(&document));
+        for row in rows_of(&document, "leader_deposed") {
+            println!("  {row}");
+        }
+        if let Some(output) = std::env::var_os("FDE_REPLAY_OUTPUT") {
+            let encoded = serde_json::to_vec(&document).expect("the replay document encodes");
+            println!("{} bytes", encoded.len());
+            std::fs::write(output, encoded).expect("write the replay export");
+        }
+    }
+}
+
+/// Every row of one act of the trust rules in a recorded document.
+fn rows_of(document: &Value, act: &str) -> Vec<Value> {
+    document["frames"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|frame| frame["events"].as_array().into_iter().flatten())
+        .flat_map(|event| event["inputs"]["acts"].as_array().into_iter().flatten())
+        .filter(|row| row["act"] == act)
+        .cloned()
+        .collect()
+}
+
+/// The shipped file of `recording` is what the server exports.
+async fn shipped(recording: Recording) -> Value {
+    let document = replay_document(recording).await;
+    let encoded = serde_json::to_vec(&document).expect("the replay document encodes");
+    assert!(encoded.len() < MAX_SERVITUDE_BYTES, "{}", encoded.len());
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../lab/replay/public")
+        .join(recording.file);
+    let shipped = std::fs::read(&path)
+        .unwrap_or_else(|error| panic!("read {}: {error}; export it first", path.display()));
+    assert!(
+        shipped == encoded,
+        "{} drifted from the server export; regenerate it with its ignored `export_` test",
+        recording.file
+    );
+    document
+}
+
+#[tokio::test]
+#[ignore = "writes the recorded run where FDE_REPLAY_OUTPUT says"]
+async fn export_two_voices_replay() {
+    tell(TWO_VOICES).await;
+}
+
+/// The recorded band: its leader hears both lieutenants and is put out in
+/// the end.
+#[tokio::test]
+async fn shipped_two_voices_replay_matches_the_server_export() {
+    let document = shipped(TWO_VOICES).await;
+    let heard: BTreeSet<u64> = ["planted", "protection_taken"]
+        .iter()
+        .flat_map(|act| rows_of(&document, act))
+        .filter_map(|row| row["swayed_by"].as_u64())
+        .collect();
+    assert_eq!(heard, BTreeSet::from([6, 7]));
+    assert!(
+        rows_of(&document, "leader_deposed")
+            .iter()
+            .any(|row| row["person"] == 5 && row["backed_by"].is_array())
+    );
+}
+
+#[tokio::test]
+#[ignore = "writes the recorded run where FDE_REPLAY_OUTPUT says"]
+async fn export_one_at_the_table_replay() {
+    tell(ONE_AT_THE_TABLE).await;
+}
+
+/// The recorded family: its leader accuses one wrongly, then finds the one
+/// who tells the ring of his orders, and still leads.
+#[tokio::test]
+async fn shipped_one_at_the_table_replay_matches_the_server_export() {
+    let document = shipped(ONE_AT_THE_TABLE).await;
+    assert!(!rows_of(&document, "order_betrayed").is_empty());
+    let proven: Vec<bool> = rows_of(&document, "accused")
+        .iter()
+        .filter_map(|row| row["proven"].as_bool())
+        .collect();
+    assert_eq!(proven, [false, true]);
+    assert!(
+        rows_of(&document, "leader_deposed")
+            .iter()
+            .all(|row| row["person"] != 5)
+    );
+}
+
+#[tokio::test]
+#[ignore = "writes the recorded run where FDE_REPLAY_OUTPUT says"]
+async fn export_for_gain_replay() {
+    tell(FOR_GAIN).await;
+}
+
+/// The recorded crew: money comes in, those who paid tell, the court finds
+/// whoever asked guilty, and the leader is put out.
+#[tokio::test]
+async fn shipped_for_gain_replay_matches_the_server_export() {
+    let document = shipped(FOR_GAIN).await;
+    for act in ["protection_taken", "gain_shared", "protection_reported"] {
+        assert!(!rows_of(&document, act).is_empty(), "{act}");
+    }
+    let answered = rows_of(&document, "leader_answers");
+    for cause in ["earned", "dominant", "convicted"] {
+        assert!(answered.iter().any(|row| row["cause"] == cause), "{cause}");
+    }
+    assert!(
+        rows_of(&document, "leader_deposed")
+            .iter()
+            .any(|row| row["person"] == 5)
+    );
+}
+
+#[tokio::test]
+#[ignore = "writes the recorded run where FDE_REPLAY_OUTPUT says"]
+async fn export_factions_replay() {
+    tell(FACTIONS).await;
+}
+
+/// The recorded factions: the ring holds what it took, a firm ends inside
+/// it, an outpost leaves, and a crew that may found nothing groups within
+/// and takes its own organization. The outpost comes back as well: the
+/// server's map places everybody where the world says, so this is the run
+/// the runtime's tests read.
+#[tokio::test]
+async fn shipped_factions_replay_matches_the_server_export() {
+    let document = shipped(FACTIONS).await;
+    for act in [
+        "office_captured",
+        "recruited",
+        "merged_back",
+        "coup_succeeded",
+        "leaked",
+        "relation_bent",
+        "favoured",
+        "merged_openly",
+        "broke_away",
+        "inner_group_formed",
+    ] {
+        assert!(!rows_of(&document, act).is_empty(), "{act}");
+    }
+    // The group within the generator has its hidden side, which takes it.
+    let group = &rows_of(&document, "inner_group_formed")[0];
+    assert_eq!(group["origin"], 1);
+    assert!(
+        rows_of(&document, "coup_succeeded")
+            .iter()
+            .any(|row| row["organization"] == 1 && row["for"] == group["organization"])
+    );
+    // What stands at the end says who holds what.
+    let state = &document["frames"].as_array().unwrap().last().unwrap()["regime_state"];
+    for key in ["holds", "coups", "breakaways", "bent"] {
+        assert!(
+            state[key].as_object().is_some_and(|rows| !rows.is_empty()),
+            "{key}: {}",
+            state[key]
+        );
+    }
 }

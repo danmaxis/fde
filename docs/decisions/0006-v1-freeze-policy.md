@@ -2,6 +2,11 @@
 
 Status: proposed; no byte-for-byte freeze has been approved.
 
+Note (2026-12-18): asked whether the freeze had been approved, the user
+answered "Dont freeze". This policy is not in force. The pinned-output check
+(`scripts/check-v1-freeze.py`) stays as a guard against unintended change
+and promises no compatibility.
+
 ## Activation
 
 The first supported sequential v1 baseline will be one exact integrated Git

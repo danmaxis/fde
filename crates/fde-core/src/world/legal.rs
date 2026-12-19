@@ -72,7 +72,7 @@ pub(super) fn status_phase_marker(
 struct StatusEvent {
     input_id: String,
     changed: bool,
-    #[serde(default, deserialize_with = "super::explicit_group_ids")]
+    #[serde(default, deserialize_with = "super::wire::explicit")]
     existing_internal_group_ids: Option<BTreeSet<u64>>,
     /// World split receipts already recorded before this observation. Absent
     /// in legacy snapshots, which predate splits and therefore read as zero.
@@ -320,6 +320,15 @@ impl World {
 
     pub(super) fn status_observation(&self, input_id: &str) -> Option<&StatusObservation> {
         self.status.observations.get(input_id)
+    }
+
+    /// Position of a status observation that changed life or custody, in the
+    /// append-only status history. Unchanged (no-op) observations have none.
+    pub(super) fn changed_status_index(&self, input_id: &str) -> Option<usize> {
+        self.status
+            .events
+            .iter()
+            .position(|event| event.input_id == input_id && event.changed)
     }
 
     /// Was `person` alive when a receipt marked at `offer_phase` was recorded at

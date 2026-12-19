@@ -112,13 +112,79 @@ pub enum LegalStatus {
     },
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Relations {
     pub membership: Option<OrganizationId>,
     pub employment: Option<OrganizationId>,
     pub residence: Option<LocationId>,
     pub protection: Option<OrganizationId>,
     pub supplied_by: Vec<OrganizationId>,
+    /// What this person makes of other people, where it is anything.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub regard: BTreeMap<PersonId, Regard>,
+    /// Organizations they belong to besides the main one, past ones kept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub affiliations: Vec<Affiliation>,
+    /// What they feel for the main organization, 0 to 100; full unless
+    /// something moved it.
+    #[serde(default = "full_loyalty", skip_serializing_if = "is_full_loyalty")]
+    pub loyalty: u8,
+    /// How loyal to the main organization each observer takes them to be,
+    /// where that is not the ordinary full.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub seen: BTreeMap<PersonId, u8>,
+}
+
+pub const FULL_LOYALTY: u8 = 100;
+fn full_loyalty() -> u8 {
+    FULL_LOYALTY
+}
+fn is_full_loyalty(value: &u8) -> bool {
+    *value == FULL_LOYALTY
+}
+
+impl Default for Relations {
+    fn default() -> Self {
+        Self {
+            membership: None,
+            employment: None,
+            residence: None,
+            protection: None,
+            supplied_by: Vec::new(),
+            regard: BTreeMap::new(),
+            affiliations: Vec::new(),
+            loyalty: FULL_LOYALTY,
+            seen: BTreeMap::new(),
+        }
+    }
+}
+
+/// A membership besides the main one. Open, or secret and known only to
+/// the people named. Ended, it stays on record.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Affiliation {
+    pub organization: OrganizationId,
+    pub since: Tick,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<Tick>,
+    #[serde(default)]
+    pub secret: bool,
+    /// What they feel for it, 0 to 100.
+    pub loyalty: u8,
+    /// Who found the secret out, and when.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub known_to: BTreeMap<PersonId, Tick>,
+}
+
+/// What one person makes of another, each from 0 to 100.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Regard {
+    #[serde(default)]
+    pub trust: i16,
+    #[serde(default)]
+    pub hostility: i16,
 }
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ReferenceSummary {
@@ -189,6 +255,10 @@ impl NeedRelief {
             Need::Comfort => self.comfort,
             Need::Wellbeing => self.wellbeing,
         }
+    }
+    /// The relief this template grants to one need.
+    pub fn amount(self, need: Need) -> i16 {
+        self.get(need)
     }
     fn valid(self) -> bool {
         Need::ALL
@@ -587,6 +657,9 @@ impl ActionTemplateConfig {
 }
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct DecisionContext {
+    /// How many ticks past due and grace the actor's latest debt is.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub debt_late_ticks: u64,
     pub available_by_resource: BTreeMap<ResourceId, Quantity>,
     pub payout_available: BTreeMap<OrganizationId, BTreeMap<ResourceId, Quantity>>,
     pub capabilities: Vec<ActionCapability>,
@@ -647,6 +720,9 @@ pub struct ActionCandidate {
     /// Immutable feasibility snapshot keyed by resource, never a cross-resource total.
     pub available: BTreeMap<ResourceId, Quantity>,
     pub payout_available: BTreeMap<OrganizationId, BTreeMap<ResourceId, Quantity>>,
+    /// How many ticks past due and grace the actor's latest debt is.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub debt_late_ticks: u64,
     pub economic_value: i32,
     pub commitment: i32,
     pub affinity: i32,
@@ -667,6 +743,7 @@ impl ActionCandidate {
             payouts: Vec::new(),
             available: BTreeMap::new(),
             payout_available: BTreeMap::new(),
+            debt_late_ticks: 0,
             economic_value: 0,
             commitment: 0,
             affinity: 0,
@@ -710,6 +787,9 @@ impl ActionCandidate {
         self
     }
 }
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
+}
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct DecisionInput {
     pub tick: Tick,
@@ -726,6 +806,75 @@ pub struct DecisionWeights {
     pub principles: i32,
     /// Converts each resource's fixed-point amount into comparable utility units.
     pub resource_cost: BTreeMap<ResourceId, i32>,
+    /// How an actor's own holding of one resource eases earning and
+    /// spending. Omitted while undeclared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wealth: Option<WealthRule>,
+    /// How a debt past due presses on earning and spending. Omitted while
+    /// undeclared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub debt: Option<DebtRule>,
+}
+
+/// While the actor has a debt past due, the pull of paid work rises by up to
+/// `earning_boost_percent` and the weight of optional spending (comfort,
+/// wellbeing, socializing) by up to `spending_penalty_percent`, linearly in
+/// how late the debt is, reaching the full effect at `full_after_ticks`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DebtRule {
+    pub full_after_ticks: u64,
+    pub earning_boost_percent: u16,
+    pub spending_penalty_percent: u16,
+}
+
+impl DebtRule {
+    fn is_valid(&self) -> bool {
+        self.full_after_ticks > 0
+            && self.earning_boost_percent <= 1_000
+            && self.spending_penalty_percent <= 1_000
+    }
+
+    /// `amount` raised by `percent` in proportion to the delay. Exact
+    /// integer arithmetic, rounded toward zero.
+    fn pressed(&self, amount: i64, late: u64, percent: u16) -> Option<i64> {
+        let full = i128::from(self.full_after_ticks);
+        let late = i128::from(late).min(full);
+        let whole = full.checked_mul(100)?;
+        let raised = whole.checked_add(late.checked_mul(i128::from(percent))?)?;
+        i64::try_from(i128::from(amount).checked_mul(raised)? / whole).ok()
+    }
+}
+
+/// As the actor's known holding of `resource` rises from nothing to
+/// `comfortable`, the pull of being paid in it falls by up to
+/// `earning_relief_percent` and the weight of paying in it falls by up to
+/// `cost_relief_percent`, linearly. An unknown holding changes nothing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WealthRule {
+    pub resource: ResourceId,
+    pub comfortable: Quantity,
+    pub earning_relief_percent: u8,
+    pub cost_relief_percent: u8,
+}
+
+impl WealthRule {
+    fn is_valid(&self) -> bool {
+        self.comfortable > Quantity::ZERO
+            && self.earning_relief_percent <= 100
+            && self.cost_relief_percent <= 100
+    }
+
+    /// `amount` eased by `relief_percent` in proportion to how full the
+    /// holding is. Exact integer arithmetic, rounded toward zero.
+    fn eased(&self, amount: i64, held: Quantity, relief_percent: u8) -> Option<i64> {
+        let comfortable = i128::from(self.comfortable.scaled());
+        let held = i128::from(held.scaled()).clamp(0, comfortable);
+        let whole = comfortable.checked_mul(100)?;
+        let kept = whole.checked_sub(held.checked_mul(i128::from(relief_percent))?)?;
+        i64::try_from(i128::from(amount).checked_mul(kept)? / whole).ok()
+    }
 }
 impl Default for DecisionWeights {
     fn default() -> Self {
@@ -738,6 +887,8 @@ impl Default for DecisionWeights {
             risk: 1,
             principles: 1,
             resource_cost: BTreeMap::new(),
+            wealth: None,
+            debt: None,
         }
     }
 }
@@ -770,6 +921,8 @@ impl DecisionConfig {
             .into_iter()
             .any(|x| x.unsigned_abs() > 10_000)
             || w.resource_cost.values().any(|v| !(0..=10_000).contains(v))
+            || w.wealth.is_some_and(|rule| !rule.is_valid())
+            || w.debt.is_some_and(|rule| !rule.is_valid())
         {
             Err(PeopleError::InvalidConfig)
         } else {
@@ -799,6 +952,7 @@ pub enum RejectionReason {
     ExpiredBelief,
     KnownUnavailable,
     NeedExternallyManaged,
+    Injured,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Decision {
@@ -835,6 +989,9 @@ pub struct Individual {
     pub desertion_history: Vec<Tick>,
     pub last_need_update: Option<Tick>,
     pub last_event_tick: Option<Tick>,
+    /// The tick an injury heals at. While set, the person does no work.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub injured_until: Option<Tick>,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub struct CommittedIntent {
@@ -868,6 +1025,8 @@ struct IndividualWire {
     desertion_history: Vec<Tick>,
     last_need_update: Option<Tick>,
     last_event_tick: Option<Tick>,
+    #[serde(default)]
+    injured_until: Option<Tick>,
 }
 impl<'de> Deserialize<'de> for Individual {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -898,6 +1057,7 @@ impl<'de> Deserialize<'de> for Individual {
             desertion_history: w.desertion_history,
             last_need_update: w.last_need_update,
             last_event_tick: w.last_event_tick,
+            injured_until: w.injured_until,
         };
         value
             .validate()
@@ -939,6 +1099,7 @@ impl Individual {
             desertion_history: Vec::new(),
             last_need_update: None,
             last_event_tick: None,
+            injured_until: None,
         }
     }
     pub fn validate(&self) -> Result<(), PeopleError> {
@@ -1036,6 +1197,9 @@ impl Individual {
                 | Health::Critical(0)
                 | Health::Critical(101..=u16::MAX)
         ) {
+            return Err(PeopleError::InvalidState);
+        }
+        if self.injured_until.is_some() && self.health == Health::Healthy {
             return Err(PeopleError::InvalidState);
         }
         if let Some(latest) = self.latest_recorded_tick()
@@ -1553,6 +1717,32 @@ impl Individual {
             Ok(Vec::new())
         }
     }
+    /// An injury of `severity` that heals at `until`. A lighter or shorter
+    /// one never softens what is already there.
+    pub fn injure(&mut self, severity: u16, until: Tick) -> Result<(), PeopleError> {
+        if !matches!(self.life, LifeState::Alive) {
+            return Err(PeopleError::Dead);
+        }
+        if !(1..=100).contains(&severity) {
+            return Err(PeopleError::InvalidState);
+        }
+        self.health = match self.health {
+            Health::Healthy => Health::Injured(severity),
+            Health::Injured(now) => Health::Injured(now.max(severity)),
+            critical @ Health::Critical(_) => critical,
+        };
+        self.injured_until = Some(self.injured_until.map_or(until, |now| now.max(until)));
+        Ok(())
+    }
+
+    /// Heal an injury whose time has come.
+    pub fn recover(&mut self, tick: Tick) {
+        if self.injured_until.is_some_and(|until| until <= tick) {
+            self.injured_until = None;
+            self.health = Health::Healthy;
+        }
+    }
+
     pub fn start_activity(&mut self, activity: Activity) -> Result<(), PeopleError> {
         self.validate()?;
         self.check_event_tick(activity.started)?;
@@ -1844,6 +2034,13 @@ impl Individual {
                 });
                 continue;
             }
+            if self.injured_until.is_some() && template.kind == ActionKind::Work {
+                rejected.push(RejectedCandidate {
+                    action_id: template.action_id,
+                    reason: RejectionReason::Injured,
+                });
+                continue;
+            }
             if matches!(self.legal_status, LegalStatus::Detained { .. })
                 && template.requires_freedom
             {
@@ -1941,6 +2138,7 @@ impl Individual {
             candidate.perceived_risk = template.perceived_risk;
             candidate.principle_penalty = template.principle_penalty;
             candidate.requires_freedom = template.requires_freedom;
+            candidate.debt_late_ticks = context.debt_late_ticks;
             candidate.belief_subject = template.belief_subject.clone();
             if let Some(b) = belief {
                 let confidence = i64::from(b.reliability);
@@ -2056,6 +2254,13 @@ impl Individual {
             if c.duration == 0 {
                 return Err(PeopleError::InvalidCandidate);
             }
+            if self.injured_until.is_some() && c.kind == ActionKind::Work {
+                rejected.push(RejectedCandidate {
+                    action_id: c.action_id,
+                    reason: RejectionReason::Injured,
+                });
+                continue;
+            }
             if matches!(self.legal_status, LegalStatus::Detained { .. }) && c.requires_freedom {
                 rejected.push(RejectedCandidate {
                     action_id: c.action_id,
@@ -2107,28 +2312,65 @@ impl Individual {
                 });
                 continue;
             }
+            // The actor's known holding of the wealth rule's resource.
+            let wealth = w
+                .wealth
+                .and_then(|rule| Some((rule, *c.available.get(&rule.resource)?)));
             let cost_score = cost_by_resource
                 .iter()
                 .try_fold(0i64, |sum, (resource, amount)| {
-                    sum.checked_add(amount.checked_mul(i64::from(
+                    let weighed = amount.checked_mul(i64::from(
                         w.resource_cost.get(resource).copied().unwrap_or(1),
-                    ))?)
+                    ))?;
+                    sum.checked_add(match wealth {
+                        Some((rule, held)) if rule.resource == *resource => {
+                            rule.eased(weighed, held, rule.cost_relief_percent)?
+                        }
+                        _ => weighed,
+                    })
                 })
                 .ok_or(PeopleError::ArithmeticOverflow)?;
+            // A debt past due presses on optional spending and on paid work.
+            let pressure = w.debt.filter(|_| c.debt_late_ticks > 0);
+            let cost_score = match pressure {
+                Some(rule)
+                    if matches!(
+                        c.kind,
+                        ActionKind::Comfort | ActionKind::Wellbeing | ActionKind::Socialize
+                    ) =>
+                {
+                    rule.pressed(cost_score, c.debt_late_ticks, rule.spending_penalty_percent)
+                        .ok_or(PeopleError::ArithmeticOverflow)?
+                }
+                _ => cost_score,
+            };
+            let economic = i64::from(c.economic_value)
+                * i64::from(w.economic)
+                * i64::from(100 + self.traits.opportunism)
+                / 100;
+            // Only a good prospect paid in that resource is eased.
+            let economic = match wealth {
+                Some((rule, held))
+                    if economic > 0 && c.payouts.iter().any(|p| p.resource == rule.resource) =>
+                {
+                    rule.eased(economic, held, rule.earning_relief_percent)
+                        .ok_or(PeopleError::ArithmeticOverflow)?
+                }
+                _ => economic,
+            };
+            let economic = match pressure {
+                Some(rule) if economic > 0 && !c.payouts.is_empty() => rule
+                    .pressed(economic, c.debt_late_ticks, rule.earning_boost_percent)
+                    .ok_or(PeopleError::ArithmeticOverflow)?,
+                _ => economic,
+            };
             let need_gain = Need::ALL
                 .into_iter()
                 .map(|n| i64::from(c.relief.get(n)) * i64::from(100 - self.needs[&n].get()))
                 .sum::<i64>();
             let score = need_gain
                 .checked_mul(i64::from(w.need))
-                .and_then(|x| {
-                    x.checked_add(
-                        i64::from(c.economic_value)
-                            * i64::from(w.economic)
-                            * i64::from(100 + self.traits.opportunism)
-                            / 100,
-                    )
-                })
+                .and_then(|x| x.checked_add(economic))
                 .and_then(|x| {
                     x.checked_add(
                         i64::from(c.commitment)

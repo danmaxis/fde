@@ -7,6 +7,7 @@
         "potential": 0
       },
       "description": "Opening canonical World snapshot at tick 0: 30 people, 70 ledger rows from the scenario's opening supply (all cited), and 0 completed settlements. Nothing outside this snapshot is described.",
+      "events": [],
       "evidence": {
         "ledger_ids": [
           1,
@@ -83,6 +84,24 @@
         "receipts": []
       },
       "id": "tick-000",
+      "regime_state": {
+        "bent": {},
+        "breakaway_denials": {},
+        "breakaways": {},
+        "captives": {},
+        "coups": {},
+        "court_records_lost": {},
+        "custody": {},
+        "death_marks": {},
+        "escapers": [],
+        "expelled": {},
+        "feuds": {},
+        "holds": {},
+        "jails": {},
+        "loyalty_tests": {},
+        "paroles": {},
+        "razed": []
+      },
       "tick": 0,
       "title": "Opening of the daily-life run",
       "world": {
@@ -19202,6 +19221,7 @@
         "potential": 0
       },
       "description": "Canonical World snapshot at tick 1, read with GET /api/v1/simulation/state after the public step control: 30 people, 81 ledger rows (11 new since the previous frame), 30 completed settlements, and 1 new journal receipts cited.",
+      "events": [],
       "evidence": {
         "ledger_ids": [
           71,
@@ -19224,6 +19244,24 @@
         ]
       },
       "id": "tick-001",
+      "regime_state": {
+        "bent": {},
+        "breakaway_denials": {},
+        "breakaways": {},
+        "captives": {},
+        "coups": {},
+        "court_records_lost": {},
+        "custody": {},
+        "death_marks": {},
+        "escapers": [],
+        "expelled": {},
+        "feuds": {},
+        "holds": {},
+        "jails": {},
+        "loyalty_tests": {},
+        "paroles": {},
+        "razed": []
+      },
       "tick": 1,
       "title": "Daily life at tick 1",
       "world": {
@@ -40416,6 +40454,7 @@
         "potential": 0
       },
       "description": "Canonical World snapshot at tick 4, read with GET /api/v1/simulation/state after the public step control: 30 people, 136 ledger rows (55 new since the previous frame), 120 completed settlements, and 0 new journal receipts cited.",
+      "events": [],
       "evidence": {
         "ledger_ids": [
           82,
@@ -40477,6 +40516,24 @@
         "receipts": []
       },
       "id": "tick-004",
+      "regime_state": {
+        "bent": {},
+        "breakaway_denials": {},
+        "breakaways": {},
+        "captives": {},
+        "coups": {},
+        "court_records_lost": {},
+        "custody": {},
+        "death_marks": {},
+        "escapers": [],
+        "expelled": {},
+        "feuds": {},
+        "holds": {},
+        "jails": {},
+        "loyalty_tests": {},
+        "paroles": {},
+        "razed": []
+      },
       "tick": 4,
       "title": "Daily life at tick 4",
       "world": {
@@ -67106,6 +67163,7 @@
         "potential": 0
       },
       "description": "Canonical World snapshot at tick 8, read with GET /api/v1/simulation/state after the public step control: 30 people, 196 ledger rows (60 new since the previous frame), 240 completed settlements, and 1 new journal receipts cited.",
+      "events": [],
       "evidence": {
         "ledger_ids": [
           137,
@@ -67177,6 +67235,24 @@
         ]
       },
       "id": "tick-008",
+      "regime_state": {
+        "bent": {},
+        "breakaway_denials": {},
+        "breakaways": {},
+        "captives": {},
+        "coups": {},
+        "court_records_lost": {},
+        "custody": {},
+        "death_marks": {},
+        "escapers": [],
+        "expelled": {},
+        "feuds": {},
+        "holds": {},
+        "jails": {},
+        "loyalty_tests": {},
+        "paroles": {},
+        "razed": []
+      },
       "tick": 8,
       "title": "Daily life at tick 8",
       "world": {

@@ -33,6 +33,7 @@ fn daily_life() -> Scenario {
         29_102,
         LaboratoryOptions {
             population: POPULATION,
+            household_size: 0,
         },
         Some(daily_life_space(None)),
     )
@@ -46,6 +47,7 @@ fn daily_life_without_host_space_gets_canonical_local_services() {
         29_102,
         LaboratoryOptions {
             population: POPULATION,
+            household_size: 0,
         },
         None,
     )
@@ -129,6 +131,7 @@ fn services_are_available_at_each_site_and_refuse_an_actor_without_a_local_bindi
         29_102,
         LaboratoryOptions {
             population: POPULATION,
+            household_size: 0,
         },
         Some(daily_life_space(Some(30))),
     )

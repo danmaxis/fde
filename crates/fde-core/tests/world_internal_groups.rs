@@ -690,3 +690,126 @@ fn groups_created_before_and_after_same_tick_merge_and_dissolution_follow_parent
     let restored: World = serde_json::from_value(serde_json::to_value(&world).unwrap()).unwrap();
     assert_eq!(restored, world);
 }
+
+fn join(organization: OrganizationId) -> fde_core::world::JoinInput {
+    fde_core::world::JoinInput {
+        input_id: "join:9".into(),
+        subject: CHIEF,
+        organization,
+        observed_at: Tick::ZERO,
+        source: "test".into(),
+        proof: "rule".into(),
+        loyalty: None,
+    }
+}
+
+fn bridge(group: u64) -> fde_core::world::BridgeInput {
+    fde_core::world::BridgeInput {
+        input_id: format!("bridge:{group}"),
+        group,
+        name: "Reform caucus, within".into(),
+        loyalty: 70,
+        observed_at: Tick::ZERO,
+        source: "test".into(),
+        proof: "rule".into(),
+    }
+}
+
+#[test]
+fn a_group_gets_a_hidden_organization_its_members_belong_to_besides() {
+    let mut world = fixture(LifecycleMode::InternalOnly);
+    world.create_internal_group(request(PARENT, 71)).unwrap();
+    let organizations = world.institutions().organizations.len();
+
+    let receipt = world.bridge_internal_group(bridge(71)).unwrap();
+
+    let hidden = receipt.organization;
+    assert_eq!(world.institutions().organizations.len(), organizations + 1);
+    assert_eq!(receipt.members, [LEADER, MEMBER]);
+    assert_eq!(world.bridge_of(71), Some(hidden));
+    assert_eq!(world.bound_to(hidden), Some(PARENT));
+    assert_eq!(world.bound_to(PARENT), None);
+    let made = &world.institutions().organizations[&hidden];
+    assert!(made.members.is_empty() && made.offices.is_empty());
+    assert_eq!(made.lifecycle_mode, LifecycleMode::Fixed);
+    // They stay of the parent, and are of it besides, in secret, each
+    // knowing of the other and nobody else of either.
+    for (person, other) in [(LEADER, MEMBER), (MEMBER, LEADER)] {
+        assert_eq!(world.people()[&person].relations.membership, Some(PARENT));
+        let row = world.affiliation(person, hidden).unwrap();
+        assert!(row.secret && row.ended.is_none());
+        assert_eq!(row.loyalty, 70);
+        assert!(world.knows_affiliation(other, person, hidden));
+        assert!(!world.knows_affiliation(CHIEF, person, hidden));
+    }
+    assert!(world.affiliation(CHIEF, hidden).is_none());
+    // An exact retry is the same receipt; the same id for another is not.
+    assert_eq!(world.bridge_internal_group(bridge(71)).unwrap(), receipt);
+    let mut other = bridge(71);
+    other.loyalty = 60;
+    assert!(world.bridge_internal_group(other).is_err());
+    // It is saved and read back whole.
+    let saved = serde_json::to_string(&world).unwrap();
+    let loaded: World = serde_json::from_str(&saved).unwrap();
+    assert_eq!(loaded, world);
+    assert_eq!(loaded.bridges(), [receipt]);
+}
+
+#[test]
+fn a_bridge_is_refused_where_it_cannot_be_and_nobody_joins_one_openly() {
+    let mut world = fixture(LifecycleMode::InternalOnly);
+    world.create_internal_group(request(PARENT, 71)).unwrap();
+    let before = world.clone();
+    // No such group; too loyal to be a number; no name; another tick.
+    let mut wrong = vec![bridge(72), bridge(71), bridge(71), bridge(71)];
+    wrong[1].loyalty = 101;
+    wrong[2].name = " ".into();
+    wrong[3].observed_at = Tick::new(3);
+    for input in wrong {
+        assert!(world.bridge_internal_group(input).is_err());
+        assert_eq!(world, before);
+    }
+    // A group of one has nobody to plot with.
+    let mut alone = request(PARENT, 73);
+    alone.members = vec![LEADER];
+    world.create_internal_group(alone).unwrap();
+    let before = world.clone();
+    assert!(world.bridge_internal_group(bridge(73)).is_err());
+    assert_eq!(world, before);
+
+    let hidden = world
+        .bridge_internal_group(bridge(71))
+        .unwrap()
+        .organization;
+    // One bridge for a group.
+    let mut second = bridge(71);
+    second.input_id = "bridge:71:again".into();
+    assert!(world.bridge_internal_group(second).is_err());
+    // Nobody who belongs nowhere joins it as their own.
+    world
+        .record_departure(fde_core::world::DepartureInput {
+            input_id: "leave:9".into(),
+            subject: CHIEF,
+            organization: PARENT,
+            observed_at: Tick::ZERO,
+            source: "test".into(),
+            proof: "rule".into(),
+        })
+        .unwrap();
+    let mut open = world.clone();
+    let mut elsewhere = join(OTHER);
+    elsewhere.input_id = "join:elsewhere".into();
+    open.record_joining(elsewhere).unwrap();
+    let before = world.clone();
+    let joined = world.record_joining(join(hidden));
+    // It is refused as what it is, not found out afterwards.
+    assert!(matches!(
+        joined,
+        Err(fde_core::world::WorldError::InvalidReference)
+    ));
+    assert_eq!(world, before);
+    // A saved world whose bound organization has a member is not read.
+    let mut wire = serde_json::to_value(&world).unwrap();
+    wire["bridge_journal"]["receipts"][0]["organization"] = serde_json::json!(PARENT);
+    assert!(serde_json::from_value::<World>(wire).is_err());
+}

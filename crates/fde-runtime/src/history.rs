@@ -54,7 +54,10 @@ impl<T: Clone> History<T> {
             .chain(self.tail.iter())
     }
     pub(crate) fn as_slice(&self) -> &[T] {
-        self.flat.get_or_init(|| self.iter().cloned().collect())
+        self.flat.get_or_init(|| {
+            crate::cost::record_history_copy(self.length);
+            self.iter().cloned().collect()
+        })
     }
     pub(crate) fn get(&self, index: usize) -> Option<&T> {
         if index >= self.length {
@@ -74,6 +77,13 @@ impl<T: Clone> History<T> {
         (start..self.length)
             .map(|index| self.get(index).cloned())
             .collect()
+    }
+    /// Remove and return the first `count` values (all of them when fewer).
+    pub(crate) fn drain_front(&mut self, count: usize) -> Vec<T> {
+        let mut front: Vec<T> = self.iter().cloned().collect();
+        let rest = front.split_off(count.min(front.len()));
+        *self = Self::from(rest);
+        front
     }
     pub(crate) fn push(&mut self, value: T) -> Result<(), ()> {
         let next = self.length.checked_add(1).ok_or(())?;

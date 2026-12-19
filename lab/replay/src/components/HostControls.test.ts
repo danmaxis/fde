@@ -34,6 +34,21 @@ describe('HostControls', () => {
     expect(html).toContain('Person 2')
   })
 
+  it('offers a robbery and the collector stance as audited requests', async () => {
+    const html = await render()
+    for (const text of ['Robbery', 'Robber (person ID)', 'Account robbed (ID)', 'Robber&#39;s account (ID)',
+      'Robbery resource', 'Robbery amount, at most', 'Queue robbery',
+      'Collector of a private recovery profile', 'Recovery profile ID', 'Collector (person ID)',
+      'Lender loses its credit records', 'Lender ID', 'Queue the loss',
+      'Court loses its records', 'Court (organization ID)', 'Queue the court&#39;s loss',
+      'Plant an agent', 'Agent (person ID)', 'Organization joined besides (ID)', 'Loyalty to it, 0 to 100',
+      'In secret', 'Queue the plant',
+      'Destroy a place', 'Location ID', 'Queue the destruction',
+      'Leave voluntary servitude', 'Debt ID', 'Queue leaving', 'Queue flight',
+      'Delay until tick', 'Queue carry out', 'Queue delay', 'Queue refusal'])
+      expect(html).toContain(text)
+  })
+
   it('shows an accepted command as queued and never as applied', async () => {
     const html = await render({ commands: [view('accepted', 'Queued, not yet applied')] })
     expect(html).toContain('data-state="accepted"')
@@ -64,7 +79,7 @@ describe('HostControls', () => {
 
   it('disables every submit control while controls are unavailable', async () => {
     const html = await render({ canControl: false })
-    expect(html.match(/<button[^>]*disabled/g)?.length).toBe(9)
+    expect(html.match(/<button[^>]*disabled/g)?.length).toBe(19)
   })
 
   it('keeps expert route and contract inputs clearly separated from accepted runtime outcomes', async () => {
