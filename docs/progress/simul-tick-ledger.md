@@ -92,3 +92,46 @@ entries go at the end.
   "Exato com teto de segurança".
 - The reviewer did not read draft 4; see the entry above for what was and
   was not checked.
+
+### M0: the baseline measured (2026-12-19)
+
+- **Worker:** Amazon Ergo (opencode, Synthetic), worktree
+  `simul-m0-baseline` from `e864fed`. Report, unchanged except the worktree's
+  path: `docs/handoffs/2026-12-19-worker-simul-m0-baseline.md`. Delivered
+  `scripts/bench-pipeline.py`; no Rust source changed.
+- **Where measured:** this VM (8 cores, about 11 GiB of RAM, shared; the load
+  before each run is in the report, and was high before the small
+  `daily_life` runs). Not Zordon.
+- **Numbers** (24 ticks, seed 1, release build, sequential tick):
+
+  | People | `standard` s/tick | `daily_life` s/tick | Peak memory, `standard` |
+  |---:|---:|---:|---:|
+  | 30 | 0.017 | 0.026 | 62 MiB |
+  | 100 | 0.058 | 0.088 | 178 MiB |
+  | 300 | 0.20 | 0.31 | 504 MiB |
+  | 1,000 | 0.92 | 1.70 | 1.6 GiB |
+  | 3,000 | 5.3 | 11.3 | 4.9 GiB |
+  | 10,000 | did not fit | did not fit | about 9.7 GiB when killed |
+
+- **10,000 did not fit here.** `standard` was killed by signal 9 after 1,078 s
+  at about 9.7 GiB (consistent with the system running out of memory; not
+  proven from the kernel log). `daily_life` reached the 30-minute limit.
+- **What the numbers say:**
+  - Time a tick grows faster than the population: 100 times the people cost
+    about 320 times (`standard`) and 430 times (`daily_life`).
+  - Validation, hash and diff are the largest share at small sizes (about
+    57% at 30) and fall to 33% and 23% at 3,000, where decisions, needs and
+    prior activities grow.
+  - Memory is about 1.6 GiB for each 1,000 people over 24 ticks.
+- **ID bias, `standard`, 30 people, seeds 1 to 200:** none seen. Lowest five
+  IDs against highest five: ratio 0.9975. No rejection for a contested
+  thing in 144,000 actor-ticks: that world has no scarcity, so it cannot show
+  the bias. The worlds of scarcity (node S3) are needed for it.
+- **Gaps:** neither kind configures the regime, the planner, prices or travel
+  policy, so their share of a tick is unknown, not zero. A regime world must
+  be measured before the regime's families are converted. The command line
+  prints nothing until the last tick, so how far a failed run got is unknown.
+- **Checked by the coordinator:** the report's tables against its text; the
+  script's `--help`; the Python script tests pass after the merge. The runs
+  were not repeated by the coordinator. Raw results are kept, git-ignored,
+  in `target/bench/m0/`.
