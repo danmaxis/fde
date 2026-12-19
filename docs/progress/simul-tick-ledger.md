@@ -162,3 +162,35 @@ entries go at the end.
   measured.
 - The user's decision is in the plan ("Beside the waves"): O1 to O3 by
   workers now; O4 and O5 a stage of their own by an Opus 5.5 subagent.
+
+### S1: a batch admitted in the order given (2026-12-19)
+
+- **What:** core `admit_bound_actions_in_order` admits the actors in the
+  order the host gives (one transaction, each on the writes of the one
+  before; a repeated actor is refused). `admit_bound_actions` keeps its rule
+  (ascending IDs) and its bytes; both share one body.
+- **Test first:** `crates/fde-runtime/tests/admission_ordered_batch.rs`, four
+  tests. Seen failing to compile (no method), then passing, with the four
+  existing `admission_batch` tests.
+- Commit `5bfa7e6`. By the coordinator. Edits by script, not the patch tool.
+
+### O1 to O3: three changes that keep every byte (2026-12-19)
+
+| Node | Worker | What | Work count, before → after | Commit, merge |
+|---|---|---|---|---|
+| O1 | DeepSeek V4.1 Flash | historical binding found by binary search (`actions.rs`, five places) | 510 probes → at most 12 | `44a2d2f`, `66a88d0` |
+| O2 | Amazon Ergo | ledger totals reconciled by the range of each account (`economy.rs`) | 256 visits → 32 | `da7a5a6`, `50837f0` |
+| O3 | Sonnet 5.5 | the World view written into the hash as it is, no second tree (`fde-runtime/src/lib.rs`) | 2 trees → 1 | `cc2e167`, merged |
+
+- Reports: `docs/handoffs/2026-12-19-worker-perf-o1-binding-search.md`,
+  `…-o2-ledger-reconcile.md`, `…-o3-hash-world.md`.
+- **Checked by the coordinator:** each diff read. O1: `rules.rs` keeps the
+  bindings in strict `(actor, action_id)` order and the rules history is
+  validated before the actions. O2: same checks in the same order, same
+  errors. O3: no crate enables `preserve_order`, so copying a `Value` and
+  writing it give the same bytes; `state_hash_oracle` unchanged; digests of
+  three worlds pinned from the code before the change
+  (`tests/hash_view_bytes.rs`).
+- **Weak point, O3:** its work-count test counts by hand at one place and
+  cannot fail again after the change; the pinned digests are the real guard.
+- **Savings:** inferred until the sizes are measured again (VO1, below).
