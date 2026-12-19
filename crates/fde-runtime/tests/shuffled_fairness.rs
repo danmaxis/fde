@@ -321,23 +321,27 @@ fn shuffled_is_fair_over_4096_seeds() {
 
 /// One long run of 700 ticks with seed 1. Every tick offers one position and
 /// Work lasts two ticks, so the previous winner is busy on the next tick.
-/// During a drought a person is eligible every tick: on tick 1 one of 30
-/// (avoid probability 29/30), on every later tick one of 29 (avoid 28/29).
-/// For one person the tail of the wait after a tick is the geometric sum
-///   P(W > K) = sum_{j=K+1}^{inf} (1/29)(28/29)^(j-1) = (28/29)^K,
-/// and a stretch that includes tick 1 is bounded by
-/// (29/30)*(28/29)^(K-1) >= (28/29)^K.
-/// Over 30 people and at most 700 starting ticks of length K, the union bound
-/// is
-///   30 * 700 * (29/30)*(28/29)^(K-1) = 700 * 29 * (28/29)^(K-1).
-/// At K = 678 this is 9.77e-7 < 1e-6 (equivalently
-/// 700*29*28^677 < 29^677 * 1_000_000). A fair draw should see nobody miss
-/// 678 consecutive ticks.
+///
+/// The wait counted is consecutive ticks without the position, the busy tick
+/// after one's own win included. A wait of K ticks starts either at tick 1
+/// or right after a win (corrected at review V2):
+/// - at tick 1 the person is one of 30 (misses with 29/30), then one of 29
+///   on each later tick (28/29): (29/30)(28/29)^(K-1); over 30 people that
+///   is 29(28/29)^(K-1);
+/// - after a win the first miss is certain (busy), then K-1 misses at 28/29
+///   each: (28/29)^(K-1); at most 700-K wins leave room for K more ticks.
+///
+/// Union bound: (29 + 700 - K)(28/29)^(K-1). At K = 544 it is
+/// 185 * (28/29)^543 = 9.8e-7 < 1e-6, so under an even draw a wait of 544
+/// ticks or more is a false alarm less than once in a million. This is a
+/// bound for the model of an even draw; it is wide because the alarm is
+/// rare, and it catches only somebody served almost never.
 #[test]
 #[ignore = "700 ticks are slow in debug; run in release with -- --ignored"]
 fn nobody_starves_in_a_long_shuffled_run() {
     const TICKS: u64 = 700;
-    const WAIT_BOUND: usize = 678;
+    /// A wait this long fails the test.
+    const WAIT_BOUND: usize = 544;
     let template = base_scenario(Pipeline::Shuffled);
     let mut scenario = template.clone();
     scenario.seed = 1;
@@ -360,7 +364,6 @@ fn nobody_starves_in_a_long_shuffled_run() {
             }
         }
     }
-    assert_eq!(order.len(), TICKS as usize);
     assert_eq!(wins.iter().sum::<usize>(), TICKS as usize);
     assert!(
         wins.iter().all(|&count| count > 0),
@@ -368,7 +371,7 @@ fn nobody_starves_in_a_long_shuffled_run() {
     );
     let longest = longest_miss.iter().copied().max().unwrap();
     assert!(
-        longest <= WAIT_BOUND,
+        longest < WAIT_BOUND,
         "someone went {longest} ticks without the position; bound {WAIT_BOUND}"
     );
     println!(

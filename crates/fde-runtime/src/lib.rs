@@ -1911,8 +1911,8 @@ impl Runtime {
             })
             .collect();
         // A declared hiring queue asks the workers who waited longest first;
-        // each part is still admitted in ascending id against the earlier
-        // actors' actual writes.
+        // each part is still admitted in the tick's order (ascending id, or
+        // the drawn order) against the earlier actors' actual writes.
         // The bound are offered work before anyone else.
         let (bonded, eligible): (Vec<_>, Vec<_>) = eligible
             .into_iter()
@@ -4403,12 +4403,213 @@ mod shuffled_tests {
     #[test]
     fn sequential_parts_stay_ascending() {
         for (name, scenario) in worlds() {
+            let mut people = 0;
             for (parts, _) in parts_by_tick(scenario, Pipeline::Sequential, 24) {
                 for part in parts {
+                    people += part.len();
                     assert!(part.windows(2).all(|pair| pair[0] < pair[1]), "{name}");
                 }
             }
+            assert!(people > 0, "{name}: nothing was seen");
         }
+    }
+
+    /// In the plain world there are no tiers: each tick core gets one part,
+    /// and it is exactly the tick's deciders in the order core's own draw
+    /// gives (computed here from `fde_core::draw`, not with the runtime's
+    /// helper), for the run's seed and that tick.
+    #[test]
+    fn the_plain_world_hands_core_exactly_the_drawn_order() {
+        let mut scenario = worlds().remove(0).1;
+        scenario.config.pipeline = Pipeline::Shuffled;
+        let seed = scenario.seed;
+        let ids: Vec<u64> = scenario.config.actors.iter().map(|actor| actor.0).collect();
+        let mut runtime = Runtime::new(scenario).unwrap();
+        for _ in 0..24 {
+            admitted_parts::take();
+            let result = runtime.step().unwrap();
+            let deciders: BTreeSet<PersonId> = result
+                .events
+                .iter()
+                .filter(|event| event.kind == "decision")
+                .filter_map(|event| event.actor)
+                .collect();
+            let expected: Vec<PersonId> = fde_core::draw::drawn_order(
+                seed,
+                result.tick.get(),
+                fde_core::draw::domain::ORDER,
+                0,
+                &ids,
+            )
+            .unwrap()
+            .into_iter()
+            .map(PersonId)
+            .filter(|person| deciders.contains(person))
+            .collect();
+            assert!(expected.len() > 1);
+            assert_eq!(admitted_parts::take(), vec![expected], "{:?}", result.tick);
+        }
+    }
+
+    /// The bound are asked before everybody else whatever the draw: the
+    /// first part of a tick with bound deciders holds only bound people, the
+    /// parts after it none, and some bound person drawn later than a free
+    /// one is still asked first.
+    #[test]
+    fn the_bound_are_asked_first_whatever_the_draw() {
+        let mut scenario = Scenario::laboratory_of_kind(
+            LaboratoryKind::DailyLifeLendingServitude,
+            42,
+            LaboratoryOptions::default(),
+            None,
+        )
+        .unwrap();
+        scenario.config.pipeline = Pipeline::Shuffled;
+        let mut runtime = Runtime::new(scenario).unwrap();
+        let mut ahead_of_an_earlier_draw = 0;
+        for _ in 0..240 {
+            let bound_before: BTreeSet<PersonId> = runtime
+                .canonical
+                .config
+                .actors
+                .iter()
+                .copied()
+                .filter(|actor| runtime.world().bound_employer(*actor).is_some())
+                .collect();
+            admitted_parts::take();
+            let result = runtime.step().unwrap();
+            let parts = admitted_parts::take();
+            let c = &runtime.canonical;
+            let places = drawn_places(c.seed, result.tick, &c.config.actors).unwrap();
+            // The regime binds and frees before the decisions of the same
+            // tick: who is bound after the tick was bound when it decided
+            // (the first part); who was bound before and after was so too.
+            let after = |person: &PersonId| c.world.bound_employer(*person).is_some();
+            let bound = |person: &PersonId| bound_before.contains(person) && after(person);
+            let Some(first) = parts.first().filter(|part| part.iter().any(&bound)) else {
+                continue;
+            };
+            assert!(first.iter().all(&after), "{:?}: {first:?}", result.tick);
+            for part in &parts[1..] {
+                assert!(!part.iter().any(&bound), "{:?}: {part:?}", result.tick);
+                ahead_of_an_earlier_draw += first
+                    .iter()
+                    .filter(|held| part.iter().any(|free| places[free] < places[*held]))
+                    .count();
+            }
+            if ahead_of_an_earlier_draw > 0 && result.tick.get() >= 48 {
+                break;
+            }
+        }
+        assert!(
+            ahead_of_an_earlier_draw > 0,
+            "no bound person was asked before a free one drawn earlier"
+        );
+    }
+
+    /// The hiring queue under a drawn order: those after the last hired in
+    /// the draw are asked first, then the rest, each part in the draw; the
+    /// last hired keeps a place when not deciding; one with no place puts
+    /// everybody first. By id the split would be another.
+    #[test]
+    fn the_queue_splits_after_the_last_hired_in_the_draw() {
+        let mut scenario = Scenario::laboratory_of_kind(
+            LaboratoryKind::DailyLifeRegional,
+            1517,
+            LaboratoryOptions {
+                population: 8,
+                household_size: 0,
+            },
+            None,
+        )
+        .unwrap();
+        let market = scenario
+            .config
+            .prices
+            .as_ref()
+            .unwrap()
+            .markets
+            .iter()
+            .find(|market| market.id == "market")
+            .unwrap()
+            .stock;
+        let q = |scaled| Quantity::from_scaled(scaled).unwrap();
+        scenario.config.regime = Some(RegimeConfig {
+            version: 1,
+            period_ticks: 4,
+            employers: vec![Employer {
+                id: "market".into(),
+                account: market,
+                resource: ResourceId(1),
+                payroll_per_period: q(2_000),
+                leader: None,
+                measures: vec![],
+                work_bound: Some(WorkBound {
+                    positions: 1,
+                    reserve_draw_per_period: q(50_000),
+                    reserve_floor: q(0),
+                    over_limit: OverLimit::Refuse,
+                    vacancies: Vacancies::LongestWaiting,
+                    retained_share_ppm: 0,
+                }),
+            }],
+            tax: None,
+            lenders: vec![],
+            recovery: vec![],
+            offences: None,
+            disregard: Vec::new(),
+            allegiance: None,
+            investigators: vec![],
+        });
+        let mut c = Runtime::new(scenario).unwrap().canonical;
+        let actors = c.config.actors.clone();
+        // Who is in the market's queue: by id, with a last hired above all,
+        // exactly they are asked after.
+        c.regime_queue.insert("market".into(), PersonId(u64::MAX));
+        let (outside, members) = regime::admission_order(&c, &actors, None);
+        assert!(members.len() >= 4, "{members:?}");
+
+        // A draw that is the ids reversed; the last hired is in the middle
+        // of the members and is not deciding this tick.
+        let places: DrawnPlaces = actors
+            .iter()
+            .rev()
+            .enumerate()
+            .map(|(place, actor)| (*actor, place))
+            .collect();
+        let last = members[members.len() / 2];
+        c.regime_queue.insert("market".into(), last);
+        let deciding: Vec<PersonId> = in_tick_order(
+            Some(&places),
+            actors
+                .iter()
+                .copied()
+                .filter(|actor| *actor != last)
+                .collect(),
+        );
+        let (first, after) = regime::admission_order(&c, &deciding, Some(&places));
+        // In a reversed draw "after the last hired" are the lower ids.
+        let expected_first: Vec<PersonId> = deciding
+            .iter()
+            .copied()
+            .filter(|actor| outside.contains(actor) || *actor < last)
+            .collect();
+        let expected_after: Vec<PersonId> = deciding
+            .iter()
+            .copied()
+            .filter(|actor| members.contains(actor) && *actor > last)
+            .collect();
+        assert!(!expected_after.is_empty() && expected_first.iter().any(|a| members.contains(a)));
+        assert_eq!((first, after), (expected_first, expected_after.clone()));
+        // By id the same people split the other way round.
+        let (_, after_by_id) = regime::admission_order(&c, &deciding, None);
+        assert!(after_by_id.iter().all(|actor| *actor < last));
+        assert_ne!(after_by_id, expected_after);
+
+        // A last hired with no place in the draw: everybody is asked first.
+        c.regime_queue.insert("market".into(), PersonId(99));
+        let (first, after) = regime::admission_order(&c, &deciding, Some(&places));
+        assert_eq!((first, after), (deciding, Vec::new()));
     }
 
     /// The permutation covers every actor once and changes from tick to tick.

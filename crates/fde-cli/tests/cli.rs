@@ -1347,10 +1347,9 @@ fn a_shuffled_run_resumes_in_a_separate_process() {
     same(&first, &second);
     assert_eq!(first["tick"], json!(12));
     assert_eq!(first["state_hash"], json!(straight.state_hash().unwrap()));
-    let saved: Value = serde_json::from_slice(&fs::read(&after).unwrap()).unwrap();
+    // The file the other process wrote, byte for byte.
+    let written = fs::read(&after).unwrap();
+    assert_eq!(written, straight.save_json().unwrap().as_bytes());
+    let saved: Value = serde_json::from_slice(&written).unwrap();
     assert_eq!(saved["canonical"]["config"]["pipeline"], json!("shuffled"));
-    assert_eq!(
-        saved,
-        serde_json::from_str::<Value>(&straight.save_json().unwrap()).unwrap()
-    );
 }

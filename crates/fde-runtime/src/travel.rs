@@ -299,8 +299,9 @@ fn lowest_need(world: &World, actor: PersonId) -> Option<(Need, u16)> {
         .min_by_key(|(_, value)| *value)
 }
 
-/// Run the v2 destination phase for `idle` actors (ascending, already free,
-/// alive and without an admission this tick). Returns the number considered.
+/// Run the v2 destination phase for `idle` actors (in the tick's order as
+/// given: ascending, or drawn under `shuffled`; already free, alive and
+/// without an admission this tick). Returns the number considered.
 pub(crate) fn run_policy(
     c: &mut Canonical,
     idle: &[PersonId],

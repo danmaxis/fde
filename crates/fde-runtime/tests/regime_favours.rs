@@ -146,6 +146,50 @@ fn the_controllers_people_are_hired_before_others() {
     assert!(seen(&runtime) < 100);
 }
 
+/// simul-tick S2: under `shuffled` the controller's people are still asked
+/// before the rest, whatever the tick's drawn order, and who was passed over
+/// is told by the same drawn order without the favour.
+#[test]
+fn under_shuffled_the_controllers_people_are_still_hired_before_others() {
+    let shuffled = |favours| {
+        let mut scenario = opening(favours, false);
+        scenario.config.pipeline = fde_runtime::Pipeline::Shuffled;
+        run(scenario)
+    };
+    let plain = shuffled(None);
+    assert!(favoured(&plain, "hire").is_empty());
+    let runtime = shuffled(Some(HIRES));
+    let rows = favoured(&runtime, "hire");
+    assert!(!rows.is_empty());
+    for row in &rows {
+        assert_eq!(row["organization"], json!(MARKET));
+        assert_eq!(row["for"], json!(RING));
+        let people = |field: &str| -> BTreeSet<PersonId> {
+            serde_json::from_value(row[field].clone()).unwrap()
+        };
+        let (hired, passed) = (people("people"), people("passed_over"));
+        assert!(!hired.is_empty() && !passed.is_empty());
+        assert!(hired.iter().all(|person| is_the_rings(&runtime, *person)));
+        assert!(passed.iter().all(|person| !is_the_rings(&runtime, *person)));
+    }
+    assert!(paid_to_the_ring(&runtime) > paid_to_the_ring(&plain));
+    // The draw alone does not serve the ring first: somebody passed over
+    // has a lower id than somebody favoured, and somebody a higher one.
+    let pairs: Vec<(PersonId, PersonId)> = rows
+        .iter()
+        .flat_map(|row| {
+            let people = |field: &str| -> Vec<PersonId> {
+                serde_json::from_value(row[field].clone()).unwrap()
+            };
+            let passed = people("passed_over");
+            people("people")
+                .into_iter()
+                .flat_map(move |hired| passed.clone().into_iter().map(move |over| (hired, over)))
+        })
+        .collect();
+    assert!(pairs.iter().any(|(hired, over)| hired > over), "{pairs:?}");
+}
+
 #[test]
 fn nobody_is_favoured_where_those_who_decide_are_not_the_controllers() {
     let honest = run(opening(Some(HIRES), true));

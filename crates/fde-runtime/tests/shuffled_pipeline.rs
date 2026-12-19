@@ -1,9 +1,9 @@
 //! simul-tick S2: the `shuffled` pipeline. The tick is the present one; only
 //! the order of people in the decision phase and in idle travel is drawn each
 //! tick (contract K4). Sequential worlds are untouched (their own tests).
-//! That each part of deciders and the idle travellers reach their rules in
-//! the drawn order is checked inside the crate (`shuffled_tests` in `lib.rs`),
-//! where the order handed over can be seen.
+//! That each part of deciders reaches core in the drawn order is checked
+//! inside the crate (`shuffled_tests` in `lib.rs`), where the order handed
+//! over can be seen. The order of idle travellers is not seen by any run.
 use fde_runtime::{LaboratoryKind, LaboratoryOptions, Pipeline, Runtime, Scenario, TravelPolicy};
 use fde_types::PersonId;
 use serde_json::{Value, json};

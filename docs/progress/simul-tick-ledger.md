@@ -275,3 +275,43 @@ entries go at the end.
   700) is so wide that it catches only a person almost never served. The
   wait of 234 ticks is inside what the draw gives by chance according to the
   worker's sum, but that sum was not checked independently here.
+
+### V2: `shuffled` reviewed and accepted by the coordinator (2026-12-19)
+
+- Reviewer: Codex gpt-6.3-astra, independent, on S1, S2 and S3. Report,
+  unchanged: `docs/handoffs/2026-12-19-review-simul-tick-v2-shuffled.md`.
+  Verdict: accept after the listed changes. No blocker, no reachable
+  departure from K4, no changed byte found in sequential mode. The reviewer
+  reproduced the fairness numbers of S3 with a separate calculation.
+- **Changes made after the review (tests and comments; no behaviour):**
+  - The queue boundary is tested directly
+    (`the_queue_splits_after_the_last_hired_in_the_draw`, a unit test in
+    `fde-runtime/src/lib.rs`): reversed places, a last hired who is not
+    deciding, and a last hired with no place.
+  - The order handed to core is compared with `fde_core::draw::drawn_order`
+    called directly, not with the production helper; the sequential
+    observation must be non-empty.
+  - The bound are asked first whatever the draw
+    (`the_bound_are_asked_first_whatever_the_draw`), and the controller's
+    people are still hired first under `shuffled`
+    (`tests/regime_favours.rs`).
+  - The command-line test compares the bytes of the save, not parsed JSON.
+  - The starvation sum was rewritten as the reviewer derived it; the bound
+    is now 544 ticks, not 678, and the assertion with no content is gone.
+  - Comments on the order of travel say "in the tick's order", and the
+    header of `tests/shuffled_pipeline.rs` no longer claims a run sees it.
+- **Seen failing:** the test of the bound first failed as first written
+  because the regime binds people earlier in the same tick; the test was
+  wrong, not the code, and now asks that the first part be all bound after
+  the tick. With the queue compared by id, the queue test fails.
+- **Asked by the review and not done:** a fixture with two idle people
+  travelling in one tick (no laboratory world gives one; left for node T2),
+  and a worker whose chosen action pays from a different queue than their
+  first binding. Left for later, as the reviewer allowed:
+  `tests/admission_ordered_batch.rs` and
+  `the_drawn_order_changes_who_is_served` compared by recipient; the rule
+  "a last hired absent from the draw puts everybody first" written down
+  before the roster can change while running.
+- **Verification:** `bash scripts/verify.sh` on the tree with these changes:
+  exit 0; 3344 passed, 0 failed, 32 ignored. Not run: viewer and Python
+  tests, `scripts/check-v1-freeze.py`.
