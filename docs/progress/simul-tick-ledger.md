@@ -81,3 +81,14 @@ entries go at the end.
   references are the reviewer's and are checked again at nodes G1 to G4.
 - **Open:** ten decisions for the user, at the end of the document.
 - Edits were made by script, not the patch tool.
+
+### V1: the contracts approved (2026-12-19)
+
+- The user answered the ten decisions as interactive questions, chose the
+  proposed option in each, and approved the document and the push. The
+  answers are recorded word for word at the end of
+  `docs/simul-tick-contract.md`.
+- Decision 6 (one pass in one order, no ceiling) replaces the plan's answer
+  "Exato com teto de segurança".
+- The reviewer did not read draft 4; see the entry above for what was and
+  was not checked.

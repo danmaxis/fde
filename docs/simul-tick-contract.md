@@ -1,8 +1,9 @@
-# simul-tick contracts (draft 4)
+# simul-tick contracts
 
-Status: **draft, not approved.** Nodes K1 to K4 of
-[the simul-tick plan](plans/2026-12-19-simul-tick.md). No code of the
-simultaneous tick is written before the user approves this document.
+Status: **approved by the user on 2026-12-19** (validation V1), as draft 4
+with the ten answers recorded at the end. Nodes K1 to K4 of
+[the simul-tick plan](plans/2026-12-19-simul-tick.md). Where a passage says
+"proposed" or "Decision n", the answer at the end settles it.
 
 It rests on the four inventories in
 `docs/handoffs/2026-12-19-inventory-simul-*.md`. Line numbers are of commit
@@ -18,7 +19,8 @@ answered it; its review,
 guarantee and the arithmetic of shares sound and the document ready after
 listed changes. This draft makes them.
 
-Questions for the user are marked **Decision** and gathered at the end.
+Questions for the user are marked **Decision** and gathered at the end, with
+the answers.
 
 ## Words
 
@@ -592,6 +594,27 @@ Travel emits while it iterates, so its events follow the permutation.
     on what is then owed (proposed). Or the court judges on the frame and may
     convict a debt just paid, which needs a rule for review, custody,
     succession and history afterwards.
+
+### The user's answers (2026-12-19)
+
+Asked as interactive questions; the option chosen, word for word.
+
+| Decision | Answer |
+|---|---|
+| 1 Authority | "Autoridade antes (Recomendado)" |
+| 2 Acts that each stop the other | "Vale o primeiro na ordem (Recomendado)" |
+| 3 Follow-ups | "Aceito os atrasos (Recomendado)" |
+| 4 Creditors of one date | "Rateio pelo valor devido (Recomendado)" |
+| 5 Caps | "Manter, pela ordem do tick (Recomendado)" |
+| 6 Arbitration | "Passada única (Recomendado)" |
+| 7 Order between kinds of rule | "Fases de hoje + 2 mudanças (Recomendado)" |
+| 8 The seat | "Manter como hoje (Recomendado)" |
+| 9 Injection | "Injeção gasta no mesmo tick (Recomendado)" |
+| 10 A debt paid when it would be judged | "Pagamento suspende o julgamento (Recomendado)" |
+| Approval | "Aprovar e fazer push (Recomendado)" |
+
+Decision 6 replaces the answer of the same day in the plan, "Exato com teto
+de segurança".
 
 ## Departures from earlier approved text
 

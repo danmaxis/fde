@@ -49,7 +49,7 @@ Asked as questions with options; the option chosen is quoted.
 | What is guaranteed for the sequential mode | "Nada muda um byte" |
 | Which parts of the tick change | "Tudo, inclusive o regime" |
 | Default arbitration | "Por tipo de recurso" |
-| Fallback | "Admissões provisórias", then, when the review showed it cannot hold within bounded rounds: "Exato com teto de segurança" |
+| Fallback | "Admissões provisórias", then, when the review showed it cannot hold within bounded rounds: "Exato com teto de segurança"; replaced on 2026-12-19 by "Passada única" ([contracts](../simul-tick-contract.md), Decision 6) |
 | Population sizes | "30, 100, 300, 1.000, 3.000, 10.000" |
 | Herding | "Medir primeiro, decidir depois" |
 | Order of the regime | "Depois das decisões, por família" |
