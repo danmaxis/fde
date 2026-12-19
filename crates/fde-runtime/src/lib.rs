@@ -2230,6 +2230,8 @@ impl Runtime {
     pub fn state_hash(&self) -> Result<String, RuntimeError> {
         cost::record_world_view();
         let world = serde_json::to_value(&self.canonical.world)?;
+        #[cfg(test)]
+        world_trees::count();
         hash(&self.original, &self.canonical, &world, None)
     }
     pub fn save_json(&self) -> Result<String, RuntimeError> {
@@ -3883,6 +3885,19 @@ fn hash(
             serde_json::to_writer(&mut out, &serde_json::to_value($value)?)?;
         }};
     }
+    // For a value that already is a `Value`: write it as it is. `to_value` of
+    // a `Value` is a deep copy with the same bytes, so none is made.
+    macro_rules! field_value {
+        ($name:literal, $value:expr) => {{
+            let value: &Value = $value;
+            if !empty {
+                out.put(b",");
+            }
+            empty = false;
+            out.put(concat!("\"", $name, "\":").as_bytes());
+            serde_json::to_writer(&mut out, value)?;
+        }};
+    }
 
     field!("action_causes", &canonical.action_causes);
     if !canonical.bars.is_empty() {
@@ -4042,7 +4057,7 @@ fn hash(
     if canonical.travel_revision != 0 {
         field!("travel_revision", canonical.travel_revision);
     }
-    field!("world", world);
+    field_value!("world", world);
     debug_assert!(!empty);
     out.put(b"}");
     Ok(format!("{:x}", out.0.finalize()))
@@ -4079,6 +4094,40 @@ fn changes(path: &str, before: &Value, after: &Value) -> Vec<StateChange> {
             before: before.clone(),
             after: after.clone(),
         }]
+    }
+}
+
+/// Test-only count of whole-World JSON trees built on the hashing path.
+#[cfg(test)]
+mod world_trees {
+    use std::cell::Cell;
+
+    thread_local! {
+        static BUILT: Cell<u64> = const { Cell::new(0) };
+    }
+
+    pub(super) fn count() {
+        BUILT.with(|built| built.set(built.get() + 1));
+    }
+
+    pub(super) fn take() -> u64 {
+        BUILT.with(|built| built.replace(0))
+    }
+}
+
+#[cfg(test)]
+mod hash_view_tests {
+    use super::*;
+
+    /// One `state_hash()` builds the World tree once (the view it must hash);
+    /// writing it into the hash view must not build a second.
+    #[test]
+    fn state_hash_builds_the_world_tree_once() {
+        let mut runtime = Runtime::new(Scenario::laboratory(42).unwrap()).unwrap();
+        runtime.step_n(3).unwrap();
+        world_trees::take();
+        runtime.state_hash().unwrap();
+        assert_eq!(world_trees::take(), 1, "World trees built by state_hash()");
     }
 }
 
