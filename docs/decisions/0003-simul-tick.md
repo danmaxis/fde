@@ -2,6 +2,14 @@
 
 Status: proposed. Build after Gate 17 is accepted. Not part of G07/G17 acceptance.
 
+Note (2026-12-19): building started under
+[the plan of 2026-12-19](../plans/2026-12-19-simul-tick.md), which holds the
+user's answers of that day. Where this ADR disagrees with them, they win: the
+pipeline is a named field apart from `pipeline_version`; nothing is frozen,
+and sequential output is protected byte for byte instead; arbitration is by
+kind of resource by default; fallback is an exact resolver with a ceiling;
+a drawn-order mode is added; the regime is in scope.
+
 ## Context
 
 Pipeline-v1 (`fde-runtime` `Runtime::step`) evaluates actors one at a time in

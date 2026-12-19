@@ -49,8 +49,9 @@ Information as of 2026-12-19.
 
 - **Gates:** 11, 12, 13, 08, 07 and 17 are accepted (07 by the user on
   2026-12-18). There is no v1 freeze. See the table in `IMPLEMENTATION.md`.
-- **Last plan:** `docs/plans/2026-12-02-arrears-and-debt-recovery.md`,
-  section "A14". It is built and verified; nothing of it remains.
+- **Current plan:** `docs/plans/2026-12-19-simul-tick.md` (branch
+  `simul-tick`); its ledger is `docs/progress/simul-tick-ledger.md`. The plan
+  before it, `docs/plans/2026-12-02-arrears-and-debt-recovery.md`, is built.
 - **Current ledger:** `docs/progress/stage2-ledger.md`. New entries go at the end.
 - **Contracts beside the specification:** `docs/world-execution-contract.md`
   (core World), `docs/g07-live-protocol.md` (HTTP API),
