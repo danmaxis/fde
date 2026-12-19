@@ -449,11 +449,15 @@ impl LabBackend for RuntimeBackend {
                         (metric, position)
                     })
                     .map_err(runtime_error)?;
-                for sealed in batch.sealed {
-                    archive.append(sealed);
-                }
-                for folded in batch.folded {
-                    world_archive.append(folded);
+                // Tick by tick, sealed events and then folded rows, the
+                // order the full tick results were written in.
+                for tick in batch.ticks {
+                    if let Some(sealed) = tick.sealed {
+                        archive.append(sealed);
+                    }
+                    if let Some(folded) = tick.folded {
+                        world_archive.append(folded);
+                    }
                 }
                 for (metric, position) in samples {
                     metrics.push(metric);

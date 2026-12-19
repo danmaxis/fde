@@ -864,12 +864,21 @@ pub struct StepResult {
     pub folded: Option<FoldedSegment>,
 }
 
-/// What an atomic batch sealed and folded, in tick order, for a caller that
-/// keeps only the archives ([`Runtime::step_n_atomic_archived`]).
+/// What one tick of an atomic batch sealed and folded. A host that writes
+/// both archives appends `sealed` and then `folded` before the next tick's,
+/// as it did with the full tick results.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct TickArchives {
+    pub sealed: Option<SealedSegment>,
+    pub folded: Option<FoldedSegment>,
+}
+
+/// What an atomic batch sealed and folded, for a caller that keeps only the
+/// archives ([`Runtime::step_n_atomic_archived`]): one entry, in tick order,
+/// for each tick that archived something.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct BatchArchives {
-    pub sealed: Vec<SealedSegment>,
-    pub folded: Vec<FoldedSegment>,
+    pub ticks: Vec<TickArchives>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -1653,8 +1662,8 @@ impl Runtime {
         self.step_n_atomic_each(count, |result, world| {
             samples.push(sample(world));
             results.push(result);
-            cost::record_step_results_held(results.len());
         })?;
+        let results = results.into_iter().map(cost::Held::into_inner).collect();
         Ok((results, samples))
     }
 
@@ -1672,13 +1681,13 @@ impl Runtime {
     fn step_n_atomic_each(
         &mut self,
         count: u32,
-        mut each: impl FnMut(StepResult, &World),
+        mut each: impl FnMut(cost::Held<StepResult>, &World),
     ) -> Result<(), RuntimeError> {
         self.check_batch_count(count)?;
         let before = self.canonical.clone();
         for _ in 0..count {
             match self.step() {
-                Ok(result) => each(result, &self.canonical.world),
+                Ok(result) => each(cost::Held::new(result), &self.canonical.world),
                 Err(error) => {
                     self.canonical = before;
                     // Restored history can predate the noncanonical views: drop
@@ -1709,11 +1718,11 @@ impl Runtime {
         let mut archives = BatchArchives::default();
         let mut samples = Vec::with_capacity(count as usize);
         self.step_n_atomic_each(count, |result, world| {
-            cost::record_step_results_held(1);
             samples.push(sample(world));
-            let StepResult { sealed, folded, .. } = result;
-            archives.sealed.extend(sealed);
-            archives.folded.extend(folded);
+            let StepResult { sealed, folded, .. } = result.into_inner();
+            if sealed.is_some() || folded.is_some() {
+                archives.ticks.push(TickArchives { sealed, folded });
+            }
         })?;
         Ok((archives, samples))
     }

@@ -256,9 +256,9 @@ fn progress_copies_no_account_it_does_not_touch() {
         crowded, alone,
         "forty untouched accounts must not be copied for each actor"
     );
-    assert!(
-        alone <= touched as u64,
-        "at most one copy per touched account, got {alone} for {touched}"
+    assert_eq!(
+        alone, touched as u64,
+        "exactly one copy per touched account"
     );
 }
 
@@ -318,4 +318,33 @@ fn a_failing_actor_rolls_the_whole_batch_back_with_the_same_error() {
     let got = batched(&mut batch, &actors).unwrap_err();
     assert_eq!(got, expected);
     assert_eq!(batch, before);
+}
+
+#[test]
+fn an_actor_that_settled_is_undone_when_a_later_actor_fails() {
+    let mut base = working_world(3);
+    // Only person 2 completes beforehand; person 1 still has work to settle.
+    batched(&mut base, &[PersonId(2)]).unwrap();
+    let before = serde_json::to_string(&base).unwrap();
+    let actors = [PersonId(1), PersonId(2)];
+
+    // One at a time, person 1 settles (accounts and ledger move) and then
+    // person 2 fails for having nothing pending.
+    let mut sequential = base.clone();
+    let settled = one_at_a_time(&mut sequential, &actors[..1]).unwrap();
+    assert!(!settled[0].6.is_empty(), "person 1 moved the ledger");
+    assert_ne!(settled[0].4, settled[0].5, "person 1 wrote accounts");
+    let expected = one_at_a_time(&mut sequential, &actors[1..]).unwrap_err();
+    assert!(
+        matches!(expected, WorldError::MissingPendingAction),
+        "{expected:?}"
+    );
+
+    // The batch fails with that error and leaves every byte as it was,
+    // person 1's settlement included.
+    let mut batch = base.clone();
+    let got = batched(&mut batch, &actors).unwrap_err();
+    assert_eq!(got, expected);
+    assert_eq!(serde_json::to_string(&batch).unwrap(), before);
+    assert_eq!(batch, base);
 }

@@ -49,9 +49,52 @@ fn full(runtime: &mut Runtime, ticks: u32) -> Result<Kept, RuntimeError> {
 }
 
 fn archived(runtime: &mut Runtime, ticks: u32) -> Result<Kept, RuntimeError> {
-    let (BatchArchives { sealed, folded }, samples) =
+    let (BatchArchives { ticks: by_tick }, samples) =
         runtime.step_n_atomic_archived(ticks, sample)?;
+    let mut sealed = Vec::new();
+    let mut folded = Vec::new();
+    for tick in by_tick {
+        sealed.extend(tick.sealed);
+        folded.extend(tick.folded);
+    }
     Ok((sealed, folded, samples))
+}
+
+#[test]
+fn the_archives_come_tick_by_tick_as_the_full_batch_wrote_them() {
+    // A host appends a tick's sealed events and then its folded rows before
+    // the next tick's: the archived batch must keep that pairing, and must
+    // not hand back a tick that archived nothing.
+    // With folding a checkpoint gives both segments; without it, sealed
+    // events alone.
+    let sealing_only = Retention {
+        fold_world: false,
+        ..FOLDING
+    };
+    for (retention, folds) in [(FOLDING, true), (sealing_only, false)] {
+        let mut by_full = Runtime::new(scenario(Some(retention), 8)).unwrap();
+        let mut by_archive = Runtime::new(scenario(Some(retention), 8)).unwrap();
+        let (results, _) = by_full.step_n_atomic_sampled(40, sample).unwrap();
+        let expected: Vec<(Option<SealedSegment>, Option<FoldedSegment>)> = results
+            .into_iter()
+            .map(|result| (result.sealed, result.folded))
+            .filter(|(sealed, folded)| sealed.is_some() || folded.is_some())
+            .collect();
+        let (archives, _) = by_archive.step_n_atomic_archived(40, sample).unwrap();
+        let got: Vec<_> = archives
+            .ticks
+            .into_iter()
+            .map(|tick| (tick.sealed, tick.folded))
+            .collect();
+        assert!(expected.len() > 1, "several checkpoints");
+        assert!(expected.len() < 40, "most ticks archive nothing");
+        assert_eq!(
+            expected.iter().any(|(_, folded)| folded.is_some()),
+            folds,
+            "folded rows only when the window folds"
+        );
+        assert_eq!(got, expected);
+    }
 }
 
 #[test]
@@ -142,5 +185,12 @@ fn an_archived_batch_keeps_the_batch_limits() {
         runtime.step_n_atomic_archived(0, |_| ()),
         Err(RuntimeError::LimitExceeded)
     ));
+    let mut sampled = 0;
+    let above = runtime.config().max_step_n + 1;
+    assert!(matches!(
+        runtime.step_n_atomic_archived(above, |_| sampled += 1),
+        Err(RuntimeError::LimitExceeded)
+    ));
+    assert_eq!(sampled, 0, "a refused batch samples nothing");
     assert_eq!(runtime.save_json().unwrap(), before);
 }

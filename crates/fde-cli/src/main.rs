@@ -796,8 +796,10 @@ fn execute(options: Options) -> Result<(), CliError> {
         let (archives, _) = runtime
             .step_n_atomic_archived(options.ticks, |_| ())
             .map_err(|e| CliError::Runtime(e.to_string()))?;
-        sealed_segments = archives.sealed;
-        folded_segments = archives.folded;
+        for tick in archives.ticks {
+            sealed_segments.extend(tick.sealed);
+            folded_segments.extend(tick.folded);
+        }
     }
     let state_hash = runtime
         .state_hash()

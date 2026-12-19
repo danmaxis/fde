@@ -102,8 +102,39 @@ pub(crate) fn record_progress_transaction() {
     update(|cost| cost.progress_transactions = cost.progress_transactions.saturating_add(1));
 }
 
-pub(crate) fn record_step_results_held(held: usize) {
-    update(|cost| {
-        cost.step_results_held_peak = cost.step_results_held_peak.max(held as u64);
-    });
+thread_local! {
+    /// Tick results an atomic batch holds right now on this thread.
+    static RESULTS_HELD: Cell<u64> = const { Cell::new(0) };
+}
+
+/// A tick result while an atomic batch holds it. Every result of a batch is
+/// wrapped by the shared batch loop, counted from then until it is taken out
+/// or dropped, so `step_results_held_peak` observes what a batch really keeps
+/// and not what it says it keeps.
+pub(crate) struct Held<T>(Option<T>);
+
+impl<T> Held<T> {
+    pub(crate) fn new(value: T) -> Self {
+        let held = RESULTS_HELD.with(|held| {
+            let now = held.get().saturating_add(1);
+            held.set(now);
+            now
+        });
+        update(|cost| cost.step_results_held_peak = cost.step_results_held_peak.max(held));
+        Self(Some(value))
+    }
+
+    /// The result itself; it stops being counted.
+    pub(crate) fn into_inner(mut self) -> T {
+        match self.0.take() {
+            Some(value) => value,
+            None => unreachable!("a held result is taken once, by value"),
+        }
+    }
+}
+
+impl<T> Drop for Held<T> {
+    fn drop(&mut self) {
+        RESULTS_HELD.with(|held| held.set(held.get().saturating_sub(1)));
+    }
 }
