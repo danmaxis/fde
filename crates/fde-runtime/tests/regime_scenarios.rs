@@ -1354,8 +1354,8 @@ fn not_shown(seen: &std::collections::BTreeMap<String, usize>) -> Vec<&'static [
 /// One run of the servitude kind shows each rule of its jail and of its
 /// people of several organizations at least once within 240 ticks: asked
 /// on 2026-12-14 ("Tune until each shows", then "Declare and tune to
-/// show" and "More than one seed"). These are the seeds found to show all
-/// of it; most others show less.
+/// show" and "More than one seed"). These are the seeds found to show the
+/// most of it; most others show less.
 #[test]
 fn one_run_of_the_servitude_kind_shows_each_rule_first_seed() {
     one_run_shows_each_rule(SERVITUDE_SEEDS[0], SERVITUDE_OWED[0]);
@@ -1371,32 +1371,67 @@ fn one_run_of_the_servitude_kind_shows_each_rule_third_seed() {
     one_run_shows_each_rule(SERVITUDE_SEEDS[2], SERVITUDE_OWED[2]);
 }
 
-/// Between them the three show every line.
 #[test]
-fn no_rule_is_owed_by_every_seed() {
-    for rule in SERVITUDE_OWED[0] {
-        assert!(
-            SERVITUDE_OWED[1..].iter().any(|owed| !owed.contains(rule)),
-            "{rule:?} is shown by none"
-        );
-    }
+fn one_run_of_the_servitude_kind_shows_each_rule_fourth_seed() {
+    one_run_shows_each_rule(SERVITUDE_SEEDS[3], SERVITUDE_OWED[3]);
 }
 
-const SERVITUDE_SEEDS: [u64; 3] = [328, 679, 352];
+#[test]
+fn one_run_of_the_servitude_kind_shows_each_rule_fifth_seed() {
+    one_run_shows_each_rule(SERVITUDE_SEEDS[4], SERVITUDE_OWED[4]);
+}
 
-/// What each seed does not show yet. Owed: of seeds 1 to 400, tried once
-/// those beside somebody are the ones at the same place (A14, step 4), none
-/// shows every line. Until the last step of A14 chooses seeds again each
-/// run is held to exactly what it is known not to show (user, 2026-12-16:
-/// "proceed with partial seeds and leave the complete seed search to the
-/// final step"). That search was made on 2026-12-18 over seeds 1 to 1600:
-/// none shows every line. One seed owes a single line (679), five owe two.
-/// The lists stay until a seed that shows all of it is found or the world
-/// is changed.
-const SERVITUDE_OWED: [&[&[&str]]; 3] = [
-    &[&["worked"], &["loyalty_moved"]],
+/// No seed found shows every line, so the seeds are held to this instead
+/// (user, 2026-12-18: "be satified with seeds that cover at least half of
+/// the rules. But collect plenty in a way that at one rule get in touch
+/// with every other at least once"): each seed shows at least half of the
+/// lines, and any two lines show together in some seed.
+#[test]
+fn any_two_rules_show_together_in_some_seed() {
+    let apart = rules_never_together(&SERVITUDE_OWED);
+    assert!(apart.is_empty(), "never in one run: {apart:?}");
+    for (seed, owed) in SERVITUDE_SEEDS.iter().zip(SERVITUDE_OWED) {
+        assert!(owed.len() * 2 <= SERVITUDE_RULES.len(), "seed {seed}");
+        assert!(owed.iter().all(|rule| SERVITUDE_RULES.contains(rule)));
+    }
+    // The check itself tells: two seeds that both lack a line leave it
+    // beside nothing.
+    assert_eq!(
+        rules_never_together(&SERVITUDE_OWED[..1]).len(),
+        SERVITUDE_OWED[0].len() * (2 * SERVITUDE_RULES.len() - SERVITUDE_OWED[0].len() - 1) / 2
+    );
+}
+
+/// The pairs of lines that no seed shows in one run, given what each owes.
+fn rules_never_together(
+    owed: &[&[&'static [&'static str]]],
+) -> Vec<(&'static [&'static str], &'static [&'static str])> {
+    let mut apart = Vec::new();
+    for (index, first) in SERVITUDE_RULES.iter().enumerate() {
+        for second in &SERVITUDE_RULES[index + 1..] {
+            if !owed
+                .iter()
+                .any(|owed| !owed.contains(first) && !owed.contains(second))
+            {
+                apart.push((*first, *second));
+            }
+        }
+    }
+    apart
+}
+
+const SERVITUDE_SEEDS: [u64; 5] = [2523, 679, 352, 328, 2741];
+
+/// What each seed does not show. Seeds 1 to 3200 were searched (1 to 1600
+/// on 2026-12-17, 1601 to 3200 on 2026-12-18): none shows every line. Two
+/// owe a single line (679 and 2523), eleven owe two. Each run is held to
+/// exactly what it is known not to show.
+const SERVITUDE_OWED: [&[&[&str]]; 5] = [
+    &[&["worked"]],
     &[&["joined_gang:second"]],
     &[&["dropped", "retaliated", "silenced_by_own"], &["planted"]],
+    &[&["worked"], &["loyalty_moved"]],
+    &[&["tunnelled", "tunnel_found"], &["loyalty_moved"]],
 ];
 
 fn one_run_shows_each_rule(seed: u64, owed: &[&'static [&'static str]]) {

@@ -523,6 +523,12 @@ FDE-15 map with stable generator, market and court sites, declared corridors
 and a remote supply contract. `fuel_shortage` accepts `--tiled-map`; an authored
 FDE-15 map must match the fixture's logical sites and facility identities,
 otherwise startup or reset returns `LAB_MAP_MISMATCH` without changing state.
+Since 2026-12-18 the generated map places each person at the site the selected
+kind says they live at (`LaboratoryKind::home_site`): the commander and deputy
+at the generator's, the judge at the court's, whoever the kind's story puts
+elsewhere there, everybody else at the market's. A map that places somebody
+elsewhere is refused with `LAB_MAP_MISMATCH`. For kinds whose story moves
+nobody this is the placement as it was.
 The headless FDE-15 constructor retains its existing nonspatial local contract.
 
 The daily-life profile is opt-in and uses the same three logical faction sites

@@ -20,7 +20,6 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
-use fde_environment::laboratory::LabWorld;
 use fde_runtime::{LaboratoryKind, LaboratoryOptions};
 use fde_server::{RuntimeBackend, ServerConfig, build_app};
 use serde_json::{Map, Value, json};
@@ -69,7 +68,7 @@ const LAB: Recording = Recording {
 /// three, for 240 ticks: the run that shows each rule of its jail.
 const SERVITUDE: Recording = Recording {
     kind: LaboratoryKind::DailyLifeLendingServitude,
-    seed: 397,
+    seed: 679,
     population: 16,
     household_size: 3,
     scenario: "laboratory-daily-life-lending-servitude",
@@ -130,7 +129,7 @@ fn app_of(recording: Recording) -> axum::Router {
     // The daily-life laboratory is the connected FDE-15 fixture: the same map
     // and logical space the server binary builds for `--laboratory-kind
     // daily_life`, so the exported frames are the ones the shipped server runs.
-    let map = LabWorld::generate_fde15(recording.seed, recording.population)
+    let map = RuntimeBackend::map_for_kind(recording.kind, recording.seed, recording.population)
         .expect("connected laboratory geometry");
     let scenario = RuntimeBackend::scenario_for_kind(
         recording.seed,
@@ -708,14 +707,11 @@ const SERVITUDE_RULES: &[&[&str]] = &[
 /// Until the last step of A14 chooses the seed again, the recorded run is
 /// held to exactly what it is known not to show (user, 2026-12-16: "proceed
 /// with partial seeds and leave the complete seed search to the final
-/// step"). That search was made on 2026-12-18: none of seeds 1 to 1600
-/// shows every line in the runtime, and of the eight best there none does
-/// better through the server than this one. The list stays until a seed
-/// that shows all of it is found or the world is changed.
-const SERVITUDE_OWED: &[&[&str]] = &[
-    &["dropped", "retaliated", "silenced_by_own"],
-    &["loyalty_moved"],
-];
+/// step"). That search was made over seeds 1 to 3200 and found none that
+/// shows every line. The recorded seed is one of the two that owe a single
+/// line; the server's map places everybody where the world says, so it owes
+/// here what it owes in the runtime's tests.
+const SERVITUDE_OWED: &[&[&str]] = &[&["joined_gang:second"]];
 
 fn not_shown(seen: &std::collections::BTreeMap<String, usize>) -> Vec<&'static [&'static str]> {
     SERVITUDE_RULES
@@ -912,16 +908,16 @@ async fn export_factions_replay() {
 
 /// The recorded factions: the ring holds what it took, a firm ends inside
 /// it, an outpost leaves, and a crew that may found nothing groups within
-/// and takes its own organization. The outpost does not come back within
-/// the 124 ticks one instance can record: through the server it has word
-/// from the market for longer and leaves later than in the runtime's tests,
-/// which show the return.
+/// and takes its own organization. The outpost comes back as well: the
+/// server's map places everybody where the world says, so this is the run
+/// the runtime's tests read.
 #[tokio::test]
 async fn shipped_factions_replay_matches_the_server_export() {
     let document = shipped(FACTIONS).await;
     for act in [
         "office_captured",
         "recruited",
+        "merged_back",
         "coup_succeeded",
         "leaked",
         "relation_bent",

@@ -94,6 +94,21 @@ impl RuntimeBackend {
         }
     }
 
+    /// The map this host draws for a kind: its generated geometry, with each
+    /// of the cast placed where the kind says they live.
+    pub fn map_for_kind(
+        kind: LaboratoryKind,
+        seed: u64,
+        population: usize,
+    ) -> Result<LabWorld, BackendError> {
+        generate_map(kind, seed, population).map_err(|_| {
+            BackendError::new(
+                "LAB_MAP_ERROR",
+                "Laboratory geometry could not be constructed",
+            )
+        })
+    }
+
     pub fn scenario_for_map(
         seed: u64,
         options: LaboratoryOptions,
@@ -110,7 +125,7 @@ impl RuntimeBackend {
     ) -> Result<Scenario, BackendError> {
         map.validate()
             .map_err(|_| BackendError::new("LAB_MAP_ERROR", "Invalid laboratory map"))?;
-        if kind.is_fde15_family() && !is_connected_fde15_map(map) {
+        if kind.is_fde15_family() && !is_connected_fde15_map(kind, map) {
             return Err(BackendError::new(
                 "LAB_MAP_MISMATCH",
                 "FDE-15 map must declare its generator, market and court at the fixture places",
@@ -242,7 +257,7 @@ impl RuntimeBackend {
             ));
         }
         if self.runtime.scenario().laboratory_kind.is_fde15_family()
-            && (!is_connected_fde15_map(&map)
+            && (!is_connected_fde15_map(self.runtime.scenario().laboratory_kind, &map)
                 || self.runtime.scenario().laboratory_space.as_ref()
                     != Some(&Self::space_for_map(&map)))
         {
@@ -271,13 +286,21 @@ fn generate_map(
     population: usize,
 ) -> Result<LabWorld, fde_environment::laboratory::LabWorldError> {
     if kind.is_fde15_family() {
-        LabWorld::generate_fde15(seed, population)
+        let mut map = LabWorld::generate_fde15(seed, population)?;
+        // Where each lives is the world's to say, not the map's.
+        for spawn in &mut map.spawns {
+            if let Some(site) = kind.home_site(spawn.person) {
+                spawn.region = site;
+            }
+        }
+        map.validate()?;
+        Ok(map)
     } else {
         LabWorld::generate(seed, population)
     }
 }
 
-fn is_connected_fde15_map(map: &LabWorld) -> bool {
+fn is_connected_fde15_map(kind: LaboratoryKind, map: &LabWorld) -> bool {
     map.width == 24
         && map.height == 24
         && map.quadrant_size == 32
@@ -300,14 +323,10 @@ fn is_connected_fde15_map(map: &LabWorld) -> bool {
                 && facility.region.0 == 3
                 && (facility.x, facility.y) == (24, 24)
         })
-        && map.spawns.iter().all(|spawn| {
-            spawn.region.0
-                == match spawn.person.0 {
-                    1 | 2 => 1,
-                    4 => 3,
-                    _ => 2,
-                }
-        })
+        && map
+            .spawns
+            .iter()
+            .all(|spawn| Some(spawn.region) == kind.home_site(spawn.person))
 }
 
 impl LabBackend for RuntimeBackend {
@@ -549,7 +568,7 @@ impl LabBackend for RuntimeBackend {
                             "Connected FDE-15 needs its declared map",
                         )
                     })?;
-                    if !is_connected_fde15_map(map) {
+                    if !is_connected_fde15_map(target, map) {
                         return Err(BackendError::new(
                             "LAB_MAP_MISMATCH",
                             "FDE-15 map must declare its generator, market and court at the fixture places",

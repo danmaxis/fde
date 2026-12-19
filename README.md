@@ -221,13 +221,16 @@ From section A14 of the
 - **Step 8, final world** (the factions world declares the rest of step 7 and
   has its recording) is built and verified.
 
+- **Step 8, the seed search:** 3,200 seeds of the servitude world were
+  searched and none shows every rule in one run. Its tests use five seeds
+  instead: each shows nearly all, and any two rules show together in one of
+  them.
+- The server's map places everybody where the world says they live, so a
+  run through the server is the run the runtime's tests read.
+
 ### Planned
 
-The remaining A14 steps, in order:
-
-1. **Step 8, the rest:** the seed search for the servitude world was made
-   over 1,600 seeds and found none that shows every line. What to do about
-   it is open.
+The A14 plan is built. Nothing of it remains.
 
 Further out:
 

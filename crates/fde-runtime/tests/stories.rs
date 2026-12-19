@@ -957,3 +957,32 @@ mod for_gain {
         scenario.world = serde_json::from_value(raw).unwrap();
     }
 }
+
+/// Where somebody of the cast lives, as the kind says it.
+#[test]
+fn a_kind_says_where_its_cast_lives() {
+    use fde_types::LocationId;
+    let site = |kind: LaboratoryKind, person: u64| kind.home_site(PersonId(person));
+    assert_eq!(
+        site(LaboratoryKind::DailyLifeFactions, 6),
+        Some(LocationId(3))
+    );
+    assert_eq!(
+        site(LaboratoryKind::DailyLifeFactions, 9),
+        Some(LocationId(2))
+    );
+    assert_eq!(
+        site(LaboratoryKind::DailyLifeLendingServitude, 6),
+        Some(LocationId(1))
+    );
+    assert_eq!(site(LaboratoryKind::DailyLife, 6), Some(LocationId(2)));
+    assert_eq!(site(LaboratoryKind::DailyLife, 4), Some(LocationId(3)));
+    assert_eq!(site(LaboratoryKind::Standard, 6), None);
+    let scenario = build(LaboratoryKind::DailyLifeFactions, 9, 27).unwrap();
+    for (person, place) in scenario.laboratory_space.unwrap().locations {
+        assert_eq!(
+            site(LaboratoryKind::DailyLifeFactions, person.0),
+            Some(place)
+        );
+    }
+}

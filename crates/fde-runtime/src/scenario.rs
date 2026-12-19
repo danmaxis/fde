@@ -240,6 +240,26 @@ impl LaboratoryKind {
         }
     }
 
+    /// Where `person` lives as the world opens, where the kind has the
+    /// three logical sites: the commander and deputy at the generator's, the
+    /// judge at the court's, whoever the kind's own story puts elsewhere
+    /// there, and everybody else at the market's. A host that draws a map
+    /// places each where this says.
+    pub fn home_site(self, person: PersonId) -> Option<LocationId> {
+        if !self.is_fde15_family() {
+            return None;
+        }
+        Some(match person.0 {
+            1 | 2 => FDE15_GENERATOR_SITE,
+            // The firm that owns the generator site's store has people of
+            // its own.
+            6 | 7 if self.servitude() => FDE15_GENERATOR_SITE,
+            4 => FDE15_COURT_SITE,
+            _ if stories::away(self, person) => FDE15_COURT_SITE,
+            _ => FDE15_MARKET_SITE,
+        })
+    }
+
     /// The connected FDE-15 family: the three-faction graph, stable cast and
     /// logical sites (FDE-15, daily life and its planner variant).
     pub fn is_fde15_family(self) -> bool {
@@ -2446,18 +2466,7 @@ impl Scenario {
                     source: "scenario.daily_life.v1".into(),
                     market: Some(FDE15_MARKET_SITE),
                     locations: (1..=population)
-                        .map(|id| {
-                            let site = match id {
-                                1 | 2 => FDE15_GENERATOR_SITE,
-                                // The firm that owns the generator
-                                // site's store has people of its own.
-                                6 | 7 if kind.servitude() => FDE15_GENERATOR_SITE,
-                                4 => FDE15_COURT_SITE,
-                                _ if stories::away(kind, PersonId(id)) => FDE15_COURT_SITE,
-                                _ => FDE15_MARKET_SITE,
-                            };
-                            (PersonId(id), site)
-                        })
+                        .filter_map(|id| Some((PersonId(id), kind.home_site(PersonId(id))?)))
                         .collect(),
                 })
             }

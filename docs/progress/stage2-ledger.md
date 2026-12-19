@@ -6475,3 +6475,47 @@ tests seen failing.
 - **Verified:** `bash scripts/verify.sh` on `d6c9950`: exit 0, 3269 passed, 0
   failed, 30 ignored.
 
+### The user's answers of 2026-12-18, and what was done
+
+- **Answers, verbatim.** On the seeds: "Search a bit further, another 1x
+  amount of seeds. If you dont find, through your searches, be satified with
+  seeds that cover at least half of the rules. But collect plenty in a way
+  that at one rule get in touch with every other at least once." On running
+  the story tests with a map: "If it is good and not very limiting, do it."
+  On pushing: "Yes, push it." On gate 07: "After G07 complete? Then, yes."
+  On the v1 freeze: "Dont freeze."
+- **Pushed:** `g07-integration` at `126935f`, after a scan of the new commits
+  for private details that found none.
+- **Gate 07 and the freeze** are recorded in `01e3069` (gate ledger,
+  `IMPLEMENTATION.md`, README, ADR-0006). `IMPLEMENTATION.md` was edited for
+  this one row, on the user's answer.
+- **Second search:** seeds 1601 to 3200, eight processes. No seed shows every
+  line. One owes a single line (2523: work inside), six owe two.
+- **Seeds, as asked.** The runtime tests use 2523, 679, 352, 328 and 2741.
+  Each shows at least 31 of the 33 lines. The test
+  `any_two_rules_show_together_in_some_seed` replaces
+  `no_rule_is_owed_by_every_seed` and asks more: every pair of lines shows
+  in one run of some seed, and each seed shows at least half. Mine, open to
+  correction: I read "at one rule get in touch with every other" as every
+  pair of rules together in one run, and "plenty" as five seeds.
+- **The map follows the world** (the second answer). The difference between
+  the server and the runtime tests was not the map as such: the generated
+  map placed everybody but persons 1, 2 and 4 at the market, and the world's
+  own declaration placed some elsewhere (the outpost at the court, the
+  supplier's people at the generator). Now `LaboratoryKind::home_site` says
+  where each lives, the runtime's declaration and the server's map both read
+  it, and a map that disagrees is refused. Test first:
+  `the_map_places_the_cast_where_the_world_says` (seen failing: no such map;
+  then, with the placement taken out, `LAB_MAP_MISMATCH`). The served and
+  the declared world are equal over 40 ticks apart from the label of who
+  placed people.
+- **Not limiting:** kinds whose story moves nobody get the map they had, and
+  the recordings of those kinds are unchanged byte for byte. An authored
+  (Tiled) map of such a kind is accepted as before.
+- **Recordings:** `replay-servitude.json` is seed 679 and owes one line, as
+  in the runtime. `replay-factions.json` now shows the outpost's return,
+  which its test requires.
+- **Still different on purpose:** the runtime story tests pass no map at all;
+  they read the world's declaration, which is now what the map says too.
+- **Process:** edits were made by script, not the patch tool.
+

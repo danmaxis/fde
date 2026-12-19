@@ -239,13 +239,32 @@ This replaces what the sections above say on these points.
   generator's crew, who may found nothing, form a group within it at tick 24,
   win over the third and take the generator; later the deposed form a group
   of their own.
-- **What it does not show:** the outpost coming back. Through the server it
-  has word from the market for longer, leaves at tick 76, and the wages the
-  market then owes keep it away. The runtime's tests show the return. Of
-  seeds 1 to 40 none shows it through the server by tick 120.
+- **The outpost comes back** (since 2026-12-18). Before, the server's map
+  placed the outpost's people at the market, so they left late and did not
+  return within the recording. The map now places everybody where the world
+  says they live, and the recording is the run the runtime's tests read.
 - **Why 124 ticks, two a step:** four ticks of this world can hold more than
   the 256 events one snapshot shows (three reach 258), and one instance may
   ask for 63 steps.
 - In its last frame `holds`, `coups`, `breakaways` and `bent` are not empty.
 - Written by `export_factions_replay` and compared byte for byte by
   `shipped_factions_replay_matches_the_server_export`.
+
+## Addition (2026-12-18): the map follows the world, and new seeds
+
+This replaces what the sections above say on these points.
+
+- **The server's generated map places each person where the world says they
+  live.** Before, it placed everybody but the commander, the deputy and the
+  judge at the market, whatever the world's story said. A recording is now
+  the run the runtime's tests read for the same seed.
+- **`replay-servitude.json` is seed 679 now**, about 6.0 MB. It does not show
+  one line of the coverage list: a second membership of a gang.
+- **`replay-factions.json`** keeps seed 11 and was regenerated. It shows the
+  outpost coming back.
+- **No seed shows every line of the servitude world.** Seeds 1 to 3200 were
+  searched. The runtime tests use 2523, 679, 352, 328 and 2741, each held to
+  the one or two lines it misses. Any two lines show together in one of
+  them (user, 2026-12-18).
+- The other recordings are unchanged, byte for byte.
+

@@ -1102,3 +1102,62 @@ fn a_kind_change_keeps_retention() {
     backend.apply_control(Control::Step { ticks: 16 }).unwrap();
     assert_eq!(backend.event_archive().segments().len(), 2);
 }
+
+/// Where each of the cast lives is the world's to say, and the server's map
+/// places them there: the run it serves is the one the world declares.
+#[test]
+fn the_map_places_the_cast_where_the_world_says() {
+    use fde_environment::laboratory::LabWorld;
+    use fde_runtime::{LaboratoryKind, LaboratoryOptions};
+    for (kind, population, household_size, away) in [
+        // The market's outpost is at the court's site.
+        (LaboratoryKind::DailyLifeFactions, 27, 0, (6, 3)),
+        // The supplier's people are at the generator's.
+        (LaboratoryKind::DailyLifeLendingServitude, 16, 3, (6, 1)),
+    ] {
+        let options = LaboratoryOptions {
+            population,
+            household_size,
+        };
+        let map = RuntimeBackend::map_for_kind(kind, 11, population).unwrap();
+        let served = RuntimeBackend::scenario_for_kind(11, options, kind, &map).unwrap();
+        let declared = Scenario::laboratory_of_kind(kind, 11, options, None).unwrap();
+        let places = |scenario: &Scenario| {
+            serde_json::to_value(&scenario.laboratory_space.as_ref().unwrap().locations).unwrap()
+        };
+        assert_eq!(places(&served), places(&declared));
+        let (person, site): (u64, u64) = away;
+        assert_eq!(places(&served)[person.to_string()], json!(site), "{kind:?}");
+        // Run alike, they are the same world.
+        let ticks = 40;
+        let mut served = Runtime::new(served).unwrap();
+        let mut declared = Runtime::new(declared).unwrap();
+        served.step_n(ticks).unwrap();
+        declared.step_n(ticks).unwrap();
+        // Only what names the placement's origin differs: the host's map
+        // on one side, the world's own declaration on the other.
+        let told = |runtime: &Runtime| {
+            let mut world = serde_json::to_value(runtime.world()).unwrap();
+            for placed in world["movement"]["relocations"]
+                .as_object_mut()
+                .unwrap()
+                .values_mut()
+            {
+                let input = placed["input"].as_object_mut().unwrap();
+                input.remove("source").unwrap();
+                input.remove("proof").unwrap();
+            }
+            world
+        };
+        assert!(told(&served) == told(&declared), "{kind:?} differs");
+        // A map that places them elsewhere is not this world's.
+        let plain = LabWorld::generate_fde15(11, population).unwrap();
+        assert!(RuntimeBackend::scenario_for_kind(11, options, kind, &plain).is_err());
+    }
+    // A world that says nothing more keeps the plain map.
+    let plain = LabWorld::generate_fde15(11, 8).unwrap();
+    assert_eq!(
+        RuntimeBackend::map_for_kind(LaboratoryKind::DailyLife, 11, 8).unwrap(),
+        plain
+    );
+}
