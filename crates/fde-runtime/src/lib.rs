@@ -1300,6 +1300,11 @@ impl Runtime {
             &self.canonical.config,
         )?)
     }
+    /// The retained events in order, read in place. Unlike
+    /// [`Runtime::events`] it never builds a contiguous copy of the history.
+    pub fn events_iter(&self) -> impl DoubleEndedIterator<Item = &CausalEvent> + '_ {
+        self.canonical.events.iter()
+    }
     pub fn input_log(&self) -> &[InputRecord] {
         &self.canonical.inputs
     }
