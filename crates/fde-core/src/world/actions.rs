@@ -17,6 +17,36 @@ use crate::{
     resources::ResourceKind,
 };
 
+#[cfg(test)]
+thread_local! {
+    static BINDING_LOOKUP_PROBES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[inline]
+fn probe_binding_lookup() {
+    #[cfg(test)]
+    BINDING_LOOKUP_PROBES.with(|probes| probes.set(probes.get() + 1));
+}
+
+/// A historical snapshot's bindings are strictly ordered by
+/// `(actor, action_id)` (enforced in `rules.rs`), so a key lookup must not
+/// scan the whole binding list.
+fn binding_in_snapshot(
+    snapshot: &super::RulesSnapshot,
+    actor: PersonId,
+    action_id: u64,
+) -> Result<&ActionBinding, WorldError> {
+    snapshot
+        .bindings
+        .binary_search_by_key(&(actor, action_id), |binding| {
+            probe_binding_lookup();
+            (binding.actor, binding.action_id)
+        })
+        .ok()
+        .map(|index| &snapshot.bindings[index])
+        .ok_or(WorldError::InvalidBinding)
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ActorBinding {
     pub person: PersonId,
@@ -656,13 +686,7 @@ impl World {
                 continue;
             }
             let snapshot = self.rule_snapshot(revision)?;
-            let binding = snapshot
-                .bindings
-                .iter()
-                .find(|binding| {
-                    binding.actor == intent.actor && binding.action_id == intent.action_id
-                })
-                .ok_or(WorldError::InvalidBinding)?;
+            let binding = binding_in_snapshot(snapshot, intent.actor, intent.action_id)?;
             for (index, (payout, payer)) in intent
                 .payouts
                 .iter()
@@ -745,11 +769,7 @@ impl World {
         deferred: &[DeferredPayout],
     ) -> Result<Vec<Movement>, WorldError> {
         let snapshot = self.rule_snapshot(revision)?;
-        let binding = snapshot
-            .bindings
-            .iter()
-            .find(|binding| binding.actor == intent.actor && binding.action_id == intent.action_id)
-            .ok_or(WorldError::InvalidBinding)?;
+        let binding = binding_in_snapshot(snapshot, intent.actor, intent.action_id)?;
         let mut holds = Vec::new();
         for cost in &intent.costs {
             holds.push(Movement {
@@ -794,11 +814,7 @@ impl World {
         deferred: &[DeferredPayout],
     ) -> Result<Vec<Movement>, WorldError> {
         let snapshot = self.rule_snapshot(revision)?;
-        let binding = snapshot
-            .bindings
-            .iter()
-            .find(|binding| binding.actor == intent.actor && binding.action_id == intent.action_id)
-            .ok_or(WorldError::InvalidBinding)?;
+        let binding = binding_in_snapshot(snapshot, intent.actor, intent.action_id)?;
         let mut moves = Vec::new();
         for (cost, destination) in intent.costs.iter().zip(&binding.cost_destinations) {
             moves.push(Movement {
@@ -852,9 +868,7 @@ impl World {
         entry: &DeferredPayout,
     ) -> Option<super::obligations::DeferredWage> {
         let snapshot = self.rule_snapshot(revision).ok()?;
-        let binding = snapshot.bindings.iter().find(|binding| {
-            binding.actor == intent.actor && binding.action_id == intent.action_id
-        })?;
+        let binding = binding_in_snapshot(snapshot, intent.actor, intent.action_id).ok()?;
         let payout = intent.payouts.get(entry.payout)?;
         let payer = *binding.payout_accounts.get(entry.payout)?;
         let deferral = self.wage_deferral_in_force(entry.policy, payer, intent.intent_id.tick)?;
@@ -1760,13 +1774,7 @@ impl World {
             // The wages of this work are never paid: they go back to the
             // allowance they were counted against when it started.
             let snapshot = self.rule_snapshot(pending.rules_revision)?;
-            let payers = snapshot
-                .bindings
-                .iter()
-                .find(|binding| {
-                    binding.actor == actor && binding.action_id == pending.intent.action_id
-                })
-                .ok_or(WorldError::InvalidBinding)?
+            let payers = binding_in_snapshot(snapshot, actor, pending.intent.action_id)?
                 .payout_accounts
                 .clone();
             let started = pending.intent.intent_id.tick;
@@ -1982,5 +1990,132 @@ impl World {
             completed: true,
             transaction_id: Some(transaction_id),
         })
+    }
+}
+
+#[cfg(test)]
+mod binding_lookup_tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use super::*;
+    use crate::people::{ActionTemplateConfig, DecisionConfig};
+    use crate::world::{LifecyclePolicy, OperationalConfig, RulesSnapshot};
+
+    fn binding(actor: u64, action_id: u64) -> ActionBinding {
+        ActionBinding {
+            actor: PersonId(actor),
+            action_id,
+            cost_destinations: vec![],
+            provisions: vec![],
+            payout_accounts: vec![],
+        }
+    }
+
+    fn snapshot_with(bindings: Vec<ActionBinding>) -> RulesSnapshot {
+        RulesSnapshot {
+            revision: 1,
+            captured_at: Tick::ZERO,
+            ledger_boundary: 0,
+            ownership_sequence: 0,
+            actions: ActionTemplateConfig {
+                version: 1,
+                templates: vec![],
+            },
+            decisions: DecisionConfig::default(),
+            actors: BTreeMap::new(),
+            bindings,
+            lifecycle_policy: LifecyclePolicy::default(),
+            existing_internal_group_ids: BTreeSet::new(),
+            operations: OperationalConfig::default(),
+            service_definitions: vec![],
+            service_bindings: vec![],
+        }
+    }
+
+    fn reset_probes() {
+        BINDING_LOOKUP_PROBES.with(|probes| probes.set(0));
+    }
+
+    fn probes() -> u64 {
+        BINDING_LOOKUP_PROBES.with(std::cell::Cell::get)
+    }
+
+    #[test]
+    fn snapshot_lookup_matches_the_linear_search() {
+        let mut keys = Vec::new();
+        for actor in [1u64, 2, 3, 5, 8] {
+            for action_id in [1u64, 2, 4, 7, 11] {
+                if (actor + action_id) % 3 != 0 {
+                    keys.push((actor, action_id));
+                }
+            }
+        }
+        keys.sort_unstable();
+        keys.dedup();
+        let snapshot = snapshot_with(
+            keys.iter()
+                .map(|&(actor, action_id)| binding(actor, action_id))
+                .collect(),
+        );
+
+        let mut candidates = keys.clone();
+        for actor in [0u64, 1, 3, 4, 6, 8, 9, 999] {
+            for action_id in [0u64, 1, 3, 5, 11, 12, 999] {
+                candidates.push((actor, action_id));
+            }
+        }
+        for (actor, action_id) in candidates {
+            let actor = PersonId(actor);
+            let linear = snapshot
+                .bindings
+                .iter()
+                .find(|binding| binding.actor == actor && binding.action_id == action_id);
+            let mut expected = Ok(());
+            let actual = binding_in_snapshot(&snapshot, actor, action_id);
+            if linear.is_none() {
+                expected = Err(WorldError::InvalidBinding);
+            }
+            match (linear, actual) {
+                (Some(linear), Ok(actual)) => assert_eq!(actual, linear),
+                (None, Err(error)) => assert_eq!(error, expected.unwrap_err()),
+                (linear, actual) => panic!(
+                    "lookup ({} , {}) disagreed: linear={linear:?} lookup={actual:?}",
+                    actor.0, action_id
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn snapshot_lookup_probes_are_logarithmic() {
+        let count = 1024usize;
+        let bindings = (0..count)
+            .map(|index| {
+                let actor = (index / 4 + 1) as u64;
+                let action_id = (index % 4 + 1) as u64;
+                binding(actor, action_id)
+            })
+            .collect::<Vec<_>>();
+        let snapshot = snapshot_with(bindings);
+        assert!(snapshot.bindings.windows(2).all(|pair| {
+            (pair[0].actor, pair[0].action_id) < (pair[1].actor, pair[1].action_id)
+        }));
+
+        let bound = (count as f64).log2().ceil() as u64 + 2;
+        let lookups = [(1u64, 1u64), (128, 2), (256, 4), (0, 0), (100, 5), (257, 1)];
+        for (actor, action_id) in lookups {
+            reset_probes();
+            let result = binding_in_snapshot(&snapshot, PersonId(actor), action_id);
+            let seen = probes();
+            if (1..=256).contains(&actor) && (1..=4).contains(&action_id) {
+                assert!(result.is_ok());
+            } else {
+                assert_eq!(result, Err(WorldError::InvalidBinding));
+            }
+            assert!(
+                seen >= 1 && seen <= bound,
+                "lookup ({actor}, {action_id}) in {count} bindings took {seen} probes, bound {bound}"
+            );
+        }
     }
 }
