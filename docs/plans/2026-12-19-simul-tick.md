@@ -163,6 +163,28 @@ cross-family tests pass. V5: Astra reviews the whole regime under `simul`.
 The path that cannot be done in parallel: I0, K1–K3, V1, P1, P2, P3, A2, V3,
 T1, V4, G1, G2, G3, G4, V5, Y1, V6.
 
+### Beside the waves: time and memory (asked on 2026-12-19)
+
+The user asked for an investigation of time and memory "sem perder
+features"; it is
+`docs/handoffs/2026-12-19-investigation-time-and-memory.md`. Asked whether to
+do its first three changes now beside `shuffled` and leave the fourth and
+fifth for after a memory profile, the user answered: "Sim, a 4 e 5 poderiam
+ganhar um estágio exclusivo feito por um subagente Opus 5.5".
+
+Every change keeps saved bytes, hashes, events and recordings as they are.
+The one that would not (a rolling digest of history) is not in this work.
+
+| Node | Who | Needs | What |
+|---|---|---|---|
+| O1 | W | C0 | A historical binding found by binary search |
+| O2 | W | C0 | Ledger totals reconciled by the range of each account |
+| O3 | W | C0 | The state hashed without a second JSON tree |
+| VO1 | C | O1–O3 | Review, merge, full verification, the sizes measured again |
+| O4 | Opus 5.5 | VO1 | A stage of its own: a memory profile first; then a batch that keeps only what was asked |
+| O5 | Opus 5.5 | O4 | Only the accounts touched are copied when actions progress |
+| VO2 | C, Astra | O4, O5 | Review, full verification, the sizes measured again, 10,000 tried |
+
 ## Rules of work
 
 - A failing test first, seen failing. A commit a node, after full

@@ -135,3 +135,30 @@ entries go at the end.
   script's `--help`; the Python script tests pass after the merge. The runs
   were not repeated by the coordinator. Raw results are kept, git-ignored,
   in `target/bench/m0/`.
+
+### C0: the `pipeline` field (2026-12-19)
+
+- **What:** `RuntimeConfig.pipeline` (`sequential`, `shuffled`, `simul`),
+  apart from `pipeline_version`. Absent means sequential; sequential is never
+  written. `shuffled` and `simul` are refused with
+  `RuntimeError::UnsupportedPipeline` until they are built (server code
+  `RUNTIME_UNSUPPORTED_PIPELINE`). An unknown word is an error.
+  `Runtime::pipeline()` reads it.
+- **Test first:** `crates/fde-runtime/tests/pipeline_field.rs`, four tests
+  over one world of each rules version (1, 2, 3). Seen failing to compile
+  (no `Pipeline`, no field, no error variant), then passing.
+- **Verification:** `bash scripts/verify.sh` exit 0; 3301 passed, 0 failed,
+  30 ignored. It includes the comparison of the recordings byte for byte.
+- **Not run:** the viewer and Python tests (nothing of theirs changed);
+  `scripts/check-v1-freeze.py`; a resume in a separate process (there is no
+  non-sequential mode to resume yet; it belongs to S2).
+- Edits were made by script, not the patch tool.
+
+### Time and memory: investigation and stage (2026-12-19)
+
+- Asked by the user. Read-only investigation by Codex (GPT-6.3-Astra):
+  `docs/handoffs/2026-12-19-investigation-time-and-memory.md`. Three of its
+  code claims checked by the coordinator. Its savings are inferred, not
+  measured.
+- The user's decision is in the plan ("Beside the waves"): O1 to O3 by
+  workers now; O4 and O5 a stage of their own by an Opus 5.5 subagent.
