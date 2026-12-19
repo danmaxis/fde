@@ -775,6 +775,9 @@ pub struct Economy {
     /// economy that never folded keeps its exact bytes.
     #[serde(skip_serializing_if = "Option::is_none")]
     opening: Option<LedgerOpening>,
+    /// Not state: see [`AccountJournal`].
+    #[serde(skip)]
+    account_journal: AccountJournal,
     next_account: u64,
     next_reservation: u64,
     next_shipment: u64,
@@ -852,6 +855,24 @@ struct EconomyWire {
 fn one() -> u64 {
     1
 }
+
+/// Each account's value just before its first write since the journal began,
+/// or `None` for an account created since. Active only while
+/// `World::progress_actions` gathers one actor's before evidence, so that only
+/// the accounts actually written are copied. It is not state: it is never
+/// serialized, saved or hashed, it is excluded from equality, and it is empty
+/// and inactive outside that gathering. Every write to an account goes through
+/// `Economy::note_account_write`, and an attempt cloned from the economy
+/// carries the journal with it, so a committed attempt keeps its notes and a
+/// discarded one drops them with its writes.
+#[derive(Clone, Debug, Default)]
+struct AccountJournal(Option<BTreeMap<AccountId, Option<Account>>>);
+impl PartialEq for AccountJournal {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+impl Eq for AccountJournal {}
 impl<'de> Deserialize<'de> for Economy {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let w = EconomyWire::deserialize(d)?;
@@ -873,6 +894,7 @@ impl<'de> Deserialize<'de> for Economy {
             ownership_history: w.ownership_history,
             travel_cargo: w.travel_cargo,
             opening: w.opening,
+            account_journal: AccountJournal::default(),
             next_account: w.next_account,
             next_reservation: w.next_reservation,
             next_shipment: w.next_shipment,
@@ -957,6 +979,7 @@ impl Economy {
             ownership_history: BTreeMap::new(),
             travel_cargo: BTreeMap::new(),
             opening: None,
+            account_journal: AccountJournal::default(),
             next_account: 1,
             next_reservation: 1,
             next_shipment: 1,
@@ -1146,6 +1169,7 @@ impl Economy {
             }
         }
         for remap in remaps {
+            candidate.note_account_write(remap.account);
             let account = candidate
                 .accounts
                 .get_mut(&remap.account)
@@ -2323,6 +2347,7 @@ impl Economy {
             .next_account
             .checked_add(1)
             .ok_or(EconomyError::Overflow)?;
+        self.note_account_write(id);
         self.accounts.insert(
             id,
             Account {
@@ -2487,7 +2512,30 @@ impl Economy {
     pub(crate) fn next_offer(&self) -> OfferId {
         OfferId(self.next_offer)
     }
+    /// Record `id` as it is now, before a write, if the journal is active and
+    /// has not seen it yet.
+    fn note_account_write(&mut self, id: AccountId) {
+        if let Some(journal) = &mut self.account_journal.0
+            && let std::collections::btree_map::Entry::Vacant(slot) = journal.entry(id)
+        {
+            let before = self.accounts.get(&id).cloned();
+            if before.is_some() {
+                crate::cost::record_progress_accounts(1);
+            }
+            slot.insert(before);
+        }
+    }
+    /// Start an empty journal of first writes (see [`AccountJournal`]).
+    pub(crate) fn begin_account_journal(&mut self) {
+        self.account_journal.0 = Some(BTreeMap::new());
+    }
+    /// Stop the journal and return what it noted; `None` when no journal was
+    /// active, which means the economy was replaced since it began.
+    pub(crate) fn take_account_journal(&mut self) -> Option<BTreeMap<AccountId, Option<Account>>> {
+        self.account_journal.0.take()
+    }
     fn balance_mut(&mut self, a: AccountId, r: ResourceId) -> Result<&mut Balance, EconomyError> {
+        self.note_account_write(a);
         let x = self
             .accounts
             .get_mut(&a)

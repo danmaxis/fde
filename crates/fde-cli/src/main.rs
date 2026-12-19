@@ -791,15 +791,13 @@ fn execute(options: Options) -> Result<(), CliError> {
     let mut sealed_segments = Vec::new();
     let mut folded_segments = Vec::new();
     if !replay && options.ticks > 0 {
-        let results = runtime
-            .step_n_atomic(options.ticks)
+        // Only the archives are kept: each tick's events and changes are
+        // dropped inside the batch, which still commits or rolls back whole.
+        let (archives, _) = runtime
+            .step_n_atomic_archived(options.ticks, |_| ())
             .map_err(|e| CliError::Runtime(e.to_string()))?;
-        for result in results {
-            if let Some(sealed) = result.sealed {
-                sealed_segments.push(sealed);
-            }
-            folded_segments.extend(result.folded);
-        }
+        sealed_segments = archives.sealed;
+        folded_segments = archives.folded;
     }
     let state_hash = runtime
         .state_hash()
@@ -825,11 +823,8 @@ fn execute(options: Options) -> Result<(), CliError> {
         })
         .transpose()
         .map_err(|e| CliError::Output(e.to_string()))?;
-    let output = serde_json::to_vec(&serde_json::json!({
-        "schema_version": 1, "tick": runtime.world().tick(), "state_version": runtime.state_version(),
-        "state_hash": state_hash, "events": runtime.events(), "input_log": runtime.input_log(),
-        "profiler": options.profile.then(|| runtime.profile_snapshot()),
-    })).map_err(|e| CliError::Output(e.to_string()))?;
+    let output = run_output(&runtime, &state_hash, options.profile)
+        .map_err(|e| CliError::Output(e.to_string()))?;
     if let (Some(path), Some(save)) = (options.save, save) {
         create_output(&path, save.as_bytes())?;
     }
@@ -864,6 +859,45 @@ fn execute(options: Options) -> Result<(), CliError> {
         .and_then(|()| stdout.flush())
         .map_err(|e| CliError::Output(e.to_string()))
 }
+/// The run document written to stdout: byte for byte what `serde_json::to_vec`
+/// gives for a `json!` object of these fields (keys in the object's order,
+/// every value in its `Value` form), but the events are written one at a time
+/// from the retained history. Neither a contiguous copy of the history nor a
+/// JSON tree of all its events is built; only one event's tree at a time.
+fn run_output(runtime: &Runtime, state_hash: &str, profile: bool) -> serde_json::Result<Vec<u8>> {
+    // The events are a placeholder here, so the object orders the keys
+    // exactly as the whole document would.
+    let fields = serde_json::json!({
+        "schema_version": 1, "tick": runtime.world().tick(), "state_version": runtime.state_version(),
+        "state_hash": state_hash, "events": serde_json::Value::Null, "input_log": runtime.input_log(),
+        "profiler": profile.then(|| runtime.profile_snapshot()),
+    });
+    let serde_json::Value::Object(fields) = fields else {
+        unreachable!("a json! object")
+    };
+    let mut out = vec![b'{'];
+    for (index, (key, value)) in fields.iter().enumerate() {
+        if index > 0 {
+            out.push(b',');
+        }
+        serde_json::to_writer(&mut out, key)?;
+        out.push(b':');
+        if key == "events" {
+            out.push(b'[');
+            for (index, event) in runtime.events_iter().enumerate() {
+                if index > 0 {
+                    out.push(b',');
+                }
+                serde_json::to_writer(&mut out, &serde_json::to_value(event)?)?;
+            }
+            out.push(b']');
+        } else {
+            serde_json::to_writer(&mut out, value)?;
+        }
+    }
+    out.push(b'}');
+    Ok(out)
+}
 fn main() -> ExitCode {
     let result = parse(std::env::args_os().skip(1).collect()).and_then(|options| match options {
         Some(options) => execute(options),
@@ -882,6 +916,80 @@ fn main() -> ExitCode {
             };
             let _ = writeln!(std::io::stderr().lock(), "{error}");
             ExitCode::from(code)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::run_output;
+    use fde_runtime::{LaboratoryKind, LaboratoryOptions, Retention, Runtime, Scenario, cost};
+
+    fn stepped(kind: LaboratoryKind, retention: Option<Retention>, profile: bool) -> Runtime {
+        let mut scenario = Scenario::laboratory_of_kind(
+            kind,
+            7,
+            LaboratoryOptions {
+                population: 12,
+                household_size: 0,
+            },
+            None,
+        )
+        .unwrap();
+        scenario.config.retention = retention;
+        let mut runtime = Runtime::new(scenario).unwrap();
+        runtime
+            .configure_profiler(fde_profiler::ProfilerConfig {
+                enabled: profile,
+                ..fde_profiler::ProfilerConfig::default()
+            })
+            .unwrap();
+        runtime.step_n_atomic_archived(10, |_| ()).unwrap();
+        runtime
+    }
+
+    /// The document as the CLI wrote it before: a `json!` tree of the whole
+    /// run, events read through the contiguous history view.
+    fn whole_tree(runtime: &Runtime, state_hash: &str, profile: bool) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+            "schema_version": 1, "tick": runtime.world().tick(), "state_version": runtime.state_version(),
+            "state_hash": state_hash, "events": runtime.events(), "input_log": runtime.input_log(),
+            "profiler": profile.then(|| runtime.profile_snapshot()),
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_run_document_copies_no_history() {
+        let runtime = stepped(LaboratoryKind::Standard, None, false);
+        let hash = runtime.state_hash().unwrap();
+        assert!(runtime.state_version() > 0);
+        cost::reset();
+        run_output(&runtime, &hash, false).unwrap();
+        assert_eq!(
+            cost::snapshot().history_events_copied,
+            0,
+            "the events are written from the retained chunks in place"
+        );
+    }
+
+    #[test]
+    fn the_run_document_is_byte_for_byte_the_whole_tree() {
+        let window = Retention {
+            seal_every_ticks: 4,
+            keep_ticks: 2,
+            fold_world: false,
+        };
+        for (kind, retention, profile) in [
+            (LaboratoryKind::Standard, None, false),
+            (LaboratoryKind::Standard, None, true),
+            (LaboratoryKind::DailyLife, None, false),
+            (LaboratoryKind::DailyLifeRegional, Some(window), true),
+        ] {
+            let runtime = stepped(kind, retention, profile);
+            let hash = runtime.state_hash().unwrap();
+            let streamed = run_output(&runtime, &hash, profile).unwrap();
+            assert_eq!(streamed, whole_tree(&runtime, &hash, profile), "{kind:?}");
         }
     }
 }

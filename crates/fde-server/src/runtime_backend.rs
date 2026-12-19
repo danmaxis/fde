@@ -437,8 +437,10 @@ impl LabBackend for RuntimeBackend {
                 } = self;
                 let cache = local_maps.get_mut().map_err(|_| Self::cache_error())?;
                 let mut previous = positions.last().cloned();
-                let (results, samples) = runtime
-                    .step_n_atomic_sampled(ticks, |world| {
+                // Only the archives and samples are kept: each tick's events
+                // and changes are dropped inside the batch.
+                let (batch, samples) = runtime
+                    .step_n_atomic_archived(ticks, |world| {
                         let metric = MetricSample::from_world(world);
                         let position = laboratory_map.as_ref().map(|map| {
                             LocalPositionTick::from_world(world, map, cache, previous.as_ref())
@@ -447,13 +449,11 @@ impl LabBackend for RuntimeBackend {
                         (metric, position)
                     })
                     .map_err(runtime_error)?;
-                for result in results {
-                    if let Some(sealed) = result.sealed {
-                        archive.append(sealed);
-                    }
-                    if let Some(folded) = result.folded {
-                        world_archive.append(folded);
-                    }
+                for sealed in batch.sealed {
+                    archive.append(sealed);
+                }
+                for folded in batch.folded {
+                    world_archive.append(folded);
                 }
                 for (metric, position) in samples {
                     metrics.push(metric);

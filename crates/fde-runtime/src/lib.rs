@@ -864,6 +864,14 @@ pub struct StepResult {
     pub folded: Option<FoldedSegment>,
 }
 
+/// What an atomic batch sealed and folded, in tick order, for a caller that
+/// keeps only the archives ([`Runtime::step_n_atomic_archived`]).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct BatchArchives {
+    pub sealed: Vec<SealedSegment>,
+    pub folded: Vec<FoldedSegment>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 struct Canonical {
     schema_version: u32,
@@ -1336,6 +1344,11 @@ impl Runtime {
             &self.canonical.config,
         )?)
     }
+    /// The retained events in order, read in place. Unlike
+    /// [`Runtime::events`] it never builds a contiguous copy of the history.
+    pub fn events_iter(&self) -> impl DoubleEndedIterator<Item = &CausalEvent> + '_ {
+        self.canonical.events.iter()
+    }
     pub fn input_log(&self) -> &[InputRecord] {
         &self.canonical.inputs
     }
@@ -1634,18 +1647,38 @@ impl Runtime {
         count: u32,
         mut sample: impl FnMut(&World) -> T,
     ) -> Result<(Vec<StepResult>, Vec<T>), RuntimeError> {
+        self.check_batch_count(count)?;
+        let mut samples = Vec::with_capacity(count as usize);
+        let mut results = Vec::with_capacity(count as usize);
+        self.step_n_atomic_each(count, |result, world| {
+            samples.push(sample(world));
+            results.push(result);
+            cost::record_step_results_held(results.len());
+        })?;
+        Ok((results, samples))
+    }
+
+    fn check_batch_count(&self, count: u32) -> Result<(), RuntimeError> {
         if count == 0 || count > self.canonical.config.max_step_n {
             return Err(RuntimeError::LimitExceeded);
         }
+        Ok(())
+    }
+
+    /// The atomic batch loop: `each` receives every committed tick's result
+    /// and post-tick `World` in ascending tick order, and decides what to
+    /// keep. On error the canonical state is restored; the caller must drop
+    /// whatever `each` gathered.
+    fn step_n_atomic_each(
+        &mut self,
+        count: u32,
+        mut each: impl FnMut(StepResult, &World),
+    ) -> Result<(), RuntimeError> {
+        self.check_batch_count(count)?;
         let before = self.canonical.clone();
-        let mut samples = Vec::with_capacity(count as usize);
-        let mut results = Vec::with_capacity(count as usize);
         for _ in 0..count {
             match self.step() {
-                Ok(result) => {
-                    samples.push(sample(&self.canonical.world));
-                    results.push(result);
-                }
+                Ok(result) => each(result, &self.canonical.world),
                 Err(error) => {
                     self.canonical = before;
                     // Restored history can predate the noncanonical views: drop
@@ -1658,7 +1691,31 @@ impl Runtime {
                 }
             }
         }
-        Ok((results, samples))
+        Ok(())
+    }
+
+    /// [`Runtime::step_n_atomic_sampled`] for a caller that keeps only what
+    /// retention sealed and folded, plus the samples. Each tick's events and
+    /// changes are dropped as soon as its segments are taken, so the batch
+    /// holds one tick's result at a time instead of all of them. Commit,
+    /// rollback, limits and samples are those of the full-result batch: on
+    /// error nothing gathered is returned.
+    pub fn step_n_atomic_archived<T>(
+        &mut self,
+        count: u32,
+        mut sample: impl FnMut(&World) -> T,
+    ) -> Result<(BatchArchives, Vec<T>), RuntimeError> {
+        self.check_batch_count(count)?;
+        let mut archives = BatchArchives::default();
+        let mut samples = Vec::with_capacity(count as usize);
+        self.step_n_atomic_each(count, |result, world| {
+            cost::record_step_results_held(1);
+            samples.push(sample(world));
+            let StepResult { sealed, folded, .. } = result;
+            archives.sealed.extend(sealed);
+            archives.folded.extend(folded);
+        })?;
+        Ok((archives, samples))
     }
 
     /// [`Runtime::step_n_atomic`] plus a read-only per-tick observer, called

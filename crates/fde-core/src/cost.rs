@@ -34,6 +34,8 @@ pub struct CostSnapshot {
     pub ledger_rows_scanned: u64,
     /// Ledger rows read to re-derive a historical available balance.
     pub availability_rows_scanned: u64,
+    /// Accounts copied to give progressing actions their before evidence.
+    pub progress_accounts_copied: u64,
 }
 
 impl CostSnapshot {
@@ -59,6 +61,9 @@ impl CostSnapshot {
             availability_rows_scanned: self
                 .availability_rows_scanned
                 .saturating_sub(earlier.availability_rows_scanned),
+            progress_accounts_copied: self
+                .progress_accounts_copied
+                .saturating_sub(earlier.progress_accounts_copied),
         }
     }
 }
@@ -74,6 +79,7 @@ thread_local! {
         index_rebuilds: 0,
         ledger_rows_scanned: 0,
         availability_rows_scanned: 0,
+        progress_accounts_copied: 0,
     }) };
 }
 
@@ -139,4 +145,10 @@ pub(crate) fn record_receipt_rows(scanned: u64) {
 
 pub(crate) fn record_index_rebuild() {
     update(|cost| cost.index_rebuilds = cost.index_rebuilds.saturating_add(1));
+}
+
+pub(crate) fn record_progress_accounts(copied: usize) {
+    update(|cost| {
+        cost.progress_accounts_copied = cost.progress_accounts_copied.saturating_add(copied as u64);
+    });
 }
