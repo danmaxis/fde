@@ -194,3 +194,28 @@ entries go at the end.
 - **Weak point, O3:** its work-count test counts by hand at one place and
   cannot fail again after the change; the pinned digests are the real guard.
 - **Savings:** inferred until the sizes are measured again (VO1, below).
+
+### VO1: O1 to O3 and S1 integrated, verified and measured (2026-12-19)
+
+- **Verification:** `bash scripts/verify.sh` on the integrated tree
+  (`92783ee`): exit 0; 3329 passed, 0 failed, 30 ignored. It includes the
+  recordings compared byte for byte. Not run: viewer and Python tests,
+  `scripts/check-v1-freeze.py`.
+- **Measured again:** this VM (8 cores, about 11 GiB), release, 24 ticks,
+  seed and command as in M0; sizes up to 1,000 are the median of three runs.
+  Seconds per tick, M0 → now:
+
+| People | `standard` | `daily_life` | Peak memory, MiB (`standard`, `daily_life`) |
+|---:|---|---|---|
+| 30 | 0.0167 → 0.0138 (−17%) | 0.0258 → 0.0213 (−18%) | 61, 69 (same) |
+| 100 | 0.0579 → 0.0475 (−18%) | 0.0875 → 0.0717 (−18%) | 178, 198 (same) |
+| 300 | 0.201 → 0.158 (−21%) | 0.313 → 0.248 (−21%) | 504, 557 (same) |
+| 1,000 | 0.918 → 0.691 (−25%) | 1.70 → 1.28 (−25%) | 1,646, 1,822 (same) |
+| 3,000 | 5.35 → 3.69 (−31%) | 11.27 → 8.01 (−29%) | 4,935, 5,453 (same) |
+
+- The output has the same size in bytes at every size. Peak memory did not
+  move: O1 to O3 save time, not memory. Memory is the work of O4 and O5.
+- 10,000 people was not tried again here; it is tried at VO2.
+- Raw results: `target/bench/vo1/` (git-ignored). The GNU `time` used was a
+  copy under `/tmp/opencode/time-pkg`; the one M0 used left with its worktree.
+- Worktrees of O1, O2, O3 removed with `scripts/worktree.sh remove --reviewed`.
