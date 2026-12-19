@@ -254,3 +254,24 @@ entries go at the end.
   a run. No command-line or server switch selects the mode yet (node U1); a
   world declares it in its configuration.
 - Edits were made by script, not the patch tool.
+
+### S3: fairness of `shuffled` measured (2026-12-19)
+
+- Worker: DeepSeek V4.1 Flash. Commit `94f3e1a`, merged. Report:
+  `docs/handoffs/2026-12-19-worker-simul-s3-fairness.md`. Tests only
+  (`crates/fde-runtime/tests/shuffled_fairness.rs`); no source changed.
+- **World:** 30 people equal in all but id and name, one funded position a
+  tick; who is asked first takes it.
+- **Numbers (run again by the coordinator, release, passing):**
+  - Fixed order, 256 seeds: person 1 takes the position every time (256 of
+    256; about 86 standard deviations from an even share).
+  - `shuffled`, 4,096 seeds, first tick: each person between 117 and 168
+    times, expected 136.5; the worst is 2.7 standard deviations away, the
+    bound is five.
+  - One run of 700 ticks: everybody is served; the longest wait is 234
+    ticks (person 19, served 9 times, expected about 23).
+- **Limits, by the coordinator's reading:** the fairness count is of the
+  first tick only. The starvation bound (678 ticks without the position, of
+  700) is so wide that it catches only a person almost never served. The
+  wait of 234 ticks is inside what the draw gives by chance according to the
+  worker's sum, but that sum was not checked independently here.
