@@ -214,6 +214,24 @@ impl World {
         if actors.windows(2).any(|pair| pair[0] >= pair[1]) {
             return Err(WorldError::InvalidConfiguration);
         }
+        self.admit_batch(actors)
+    }
+
+    /// The same admission for a worklist in the order the caller gives, which
+    /// need not be ascending: each actor decides against the writes of those
+    /// before it in that order. No actor may appear twice. The caller owns
+    /// the order and how it was drawn; core only applies it.
+    pub fn admit_bound_actions_in_order(
+        &mut self,
+        actors: &[PersonId],
+    ) -> Result<Vec<BoundActionResult>, WorldError> {
+        if actors.iter().collect::<BTreeSet<_>>().len() != actors.len() {
+            return Err(WorldError::InvalidConfiguration);
+        }
+        self.admit_batch(actors)
+    }
+
+    fn admit_batch(&mut self, actors: &[PersonId]) -> Result<Vec<BoundActionResult>, WorldError> {
         self.transaction(|candidate| {
             let mut results = Vec::new();
             for &actor in actors {
