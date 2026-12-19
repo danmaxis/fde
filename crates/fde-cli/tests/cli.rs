@@ -1310,3 +1310,47 @@ fn a_folding_run_archives_the_folded_rows_and_changes_no_outcome() {
         40
     );
 }
+
+/// simul-tick S2: a `shuffled` run saved in one process continues in another
+/// exactly as it would have run on, and two such processes agree.
+#[test]
+fn a_shuffled_run_resumes_in_a_separate_process() {
+    let mut scenario = fde_runtime::Scenario::laboratory_with_options(
+        42011,
+        fde_runtime::LaboratoryOptions {
+            population: 30,
+            household_size: 0,
+        },
+    )
+    .unwrap();
+    scenario.config.pipeline = fde_runtime::Pipeline::Shuffled;
+    let mut straight = fde_runtime::Runtime::new(scenario).unwrap();
+    straight.step_n(6).unwrap();
+    let (snapshot, after) = (path("shuffled-snapshot"), path("shuffled-after"));
+    fs::write(&snapshot, straight.save_json().unwrap()).unwrap();
+    straight.step_n(6).unwrap();
+
+    let resume = |save: Option<&PathBuf>| {
+        let mut args = vec![
+            "resume",
+            "--snapshot",
+            snapshot.to_str().unwrap(),
+            "--ticks",
+            "6",
+        ];
+        if let Some(save) = save {
+            args.extend(["--save", save.to_str().unwrap()]);
+        }
+        success(&args)
+    };
+    let (first, second) = (resume(Some(&after)), resume(None));
+    same(&first, &second);
+    assert_eq!(first["tick"], json!(12));
+    assert_eq!(first["state_hash"], json!(straight.state_hash().unwrap()));
+    let saved: Value = serde_json::from_slice(&fs::read(&after).unwrap()).unwrap();
+    assert_eq!(saved["canonical"]["config"]["pipeline"], json!("shuffled"));
+    assert_eq!(
+        saved,
+        serde_json::from_str::<Value>(&straight.save_json().unwrap()).unwrap()
+    );
+}

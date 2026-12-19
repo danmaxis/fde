@@ -122,19 +122,20 @@ fn payers(
 }
 
 /// Admits the actions of those deciding, in the order given: each part in
-/// ascending id. Where an employer favours its controller's people they come
+/// ascending id, or in the tick's drawn order when `places` holds one. Where an employer favours its controller's people they come
 /// first, and whoever is not paid at once for that is passed over: the same
 /// tick is tried in the ordinary order to tell who that is.
 pub(crate) fn admit(
     c: &mut Canonical,
     tick: Tick,
     order: [Vec<PersonId>; 2],
+    places: Option<&crate::DrawnPlaces>,
 ) -> Result<Vec<BoundActionResult>, RuntimeError> {
     let in_order = |world: &mut World, parts: &[Vec<PersonId>]| {
         let mut admitted = Vec::new();
         for (index, part) in parts.iter().enumerate() {
             if index == 0 || !part.is_empty() {
-                admitted.extend(world.admit_bound_actions(part)?);
+                admitted.extend(crate::admit_part(world, part, places.is_some())?);
             }
         }
         Ok::<_, RuntimeError>(admitted)
@@ -170,18 +171,16 @@ pub(crate) fn admit(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
+    let among = |person: &PersonId| favoured.binary_search(person).is_ok();
     if favoured.is_empty() {
         return in_order(&mut c.world, &order);
     }
     let mut trial = c.world.clone();
     let usual = in_order(&mut trial, &order)?;
     let usual = paid(&trial, &accounts, &usual);
-    let mut parts = vec![favoured.clone()];
-    parts.extend(order.map(|part| {
-        part.into_iter()
-            .filter(|person| favoured.binary_search(person).is_err())
-            .collect()
-    }));
+    // Who is favoured is looked up by id; they are asked in the tick's order.
+    let mut parts = vec![crate::in_tick_order(places, favoured.clone())];
+    parts.extend(order.map(|part| part.into_iter().filter(|person| !among(person)).collect()));
     let admitted = in_order(&mut c.world, &parts)?;
     let now = paid(&c.world, &accounts, &admitted);
     let mut acts = Vec::new();

@@ -219,3 +219,38 @@ entries go at the end.
 - Raw results: `target/bench/vo1/` (git-ignored). The GNU `time` used was a
   copy under `/tmp/opencode/time-pkg`; the one M0 used left with its worktree.
 - Worktrees of O1, O2, O3 removed with `scripts/worktree.sh remove --reviewed`.
+
+### S2: `shuffled` in the runtime (2026-12-19)
+
+- **What:** `Pipeline::Shuffled` is built. Each tick one permutation of the
+  configured actors is drawn (`drawn_order`, domain `ORDER`, round 0, the
+  run's seed). As contract K4 has it, it orders: the bound; the two parts of
+  the hiring queue ("after the last hired" read in the permutation); the
+  favoured, and the copy that tells who was passed over; the idle handed to
+  travel. Core is asked through `admit_bound_actions_in_order`. Decision
+  events keep the configured order. `sequential` takes the same code with no
+  permutation and the ascending path. `simul` is still refused.
+- **Files:** `crates/fde-runtime/src/lib.rs`, `regime.rs`,
+  `regime/allegiance/favours.rs`.
+- **Tests:** `tests/shuffled_pipeline.rs` (4), three unit tests in `lib.rs`
+  (`shuffled_tests`: every part handed to core is in the drawn order, in
+  four kinds of world, seen through a test-only record), one in
+  `tests/regime_phase.rs` (the one vacancy and the queue), one in
+  `fde-cli/tests/cli.rs` (a save continued by a separate process equals the
+  straight run, bytes of the save included). `tests/pipeline_field.rs`
+  changed with the behaviour: `shuffled` is no longer refused; a save whose
+  mode was edited to `shuffled` is refused as an invalid snapshot.
+- **Order of work, as it was:** the code was written before the tests were
+  run. The tests were then seen failing with the mode still switched off
+  (`UnsupportedPipeline`), and two deliberate mutations were each caught:
+  the order left ascending (2 tests failed), and the queue compared by id
+  under the permutation (1 test failed). Both mutations were undone.
+- **Verification:** `bash scripts/verify.sh` exit 0; 3338 passed, 0 failed,
+  30 ignored; recordings compared byte for byte. Not run: viewer and Python
+  tests, `scripts/check-v1-freeze.py`.
+- **Gaps:** no laboratory world leaves two people idle in one tick, and
+  none travels by policy with thirty people, so the order of idle travel is
+  covered by the unit test of the ordering function and by reading, not by
+  a run. No command-line or server switch selects the mode yet (node U1); a
+  world declares it in its configuration.
+- Edits were made by script, not the patch tool.

@@ -240,7 +240,7 @@ impl Pipeline {
     /// Whether this build can run the mode. A mode that cannot be run is
     /// refused by name, never run as another.
     fn is_built(self) -> bool {
-        self == Self::Sequential
+        matches!(self, Self::Sequential | Self::Shuffled)
     }
 }
 
@@ -255,6 +255,50 @@ pub struct RouteLoss {
     pub from: fde_core::economy::StockLocation,
     pub to: fde_core::economy::StockLocation,
     pub loss_ppm: u32,
+}
+
+/// Each actor's place in the tick's drawn order (`shuffled`).
+pub(crate) type DrawnPlaces = BTreeMap<PersonId, usize>;
+
+/// The permutation of `actors` for `tick`: the indexed draw's order, domain
+/// `ORDER`, round 0. It depends on the seed, the tick and who the actors are.
+fn drawn_places(seed: u64, tick: Tick, actors: &[PersonId]) -> Result<DrawnPlaces, RuntimeError> {
+    let ids: Vec<u64> = actors.iter().map(|actor| actor.0).collect();
+    let order =
+        fde_core::draw::drawn_order(seed, tick.get(), fde_core::draw::domain::ORDER, 0, &ids)
+            .map_err(|_| RuntimeError::InvalidConfig)?;
+    Ok(order
+        .into_iter()
+        .enumerate()
+        .map(|(place, id)| (PersonId(id), place))
+        .collect())
+}
+
+/// `people` in the tick's order: as given without a drawn order, else by
+/// place in it (somebody without a place last, by id).
+pub(crate) fn in_tick_order(
+    places: Option<&DrawnPlaces>,
+    mut people: Vec<PersonId>,
+) -> Vec<PersonId> {
+    if let Some(places) = places {
+        people.sort_by_key(|person| (places.get(person).copied().unwrap_or(usize::MAX), *person));
+    }
+    people
+}
+
+/// Admit one part of the tick's deciders: ascending ids, or the drawn order.
+pub(crate) fn admit_part(
+    world: &mut World,
+    part: &[PersonId],
+    drawn: bool,
+) -> Result<Vec<fde_core::world::BoundActionResult>, fde_core::world::WorldError> {
+    #[cfg(test)]
+    admitted_parts::note(part);
+    if drawn {
+        world.admit_bound_actions_in_order(part)
+    } else {
+        world.admit_bound_actions(part)
+    }
 }
 
 /// A number in 0..1,000,000 fixed by the run's seed and the shipment
@@ -1758,6 +1802,13 @@ impl Runtime {
         }
 
         let actors = candidate.config.actors.clone();
+        // `shuffled`: one permutation of the configured actors each tick; the
+        // decision phase and idle travel follow it inside each group.
+        let places = match candidate.config.pipeline {
+            Pipeline::Shuffled => Some(drawn_places(candidate.seed, next, &actors)?),
+            Pipeline::Sequential | Pipeline::Simul => None,
+        };
+        let places = places.as_ref();
         // Freeze the preexisting busy worklist; completed duration-one actions
         // and prior activities cannot select a second action this tick.
         let busy: BTreeSet<_> = actors
@@ -1866,16 +1917,21 @@ impl Runtime {
         let (bonded, eligible): (Vec<_>, Vec<_>) = eligible
             .into_iter()
             .partition(|actor| candidate.world.bound_employer(*actor).is_some());
+        let (bonded, eligible) = (
+            in_tick_order(places, bonded),
+            in_tick_order(places, eligible),
+        );
         let mut admitted = if bonded.is_empty() {
             Vec::new()
         } else {
-            candidate.world.admit_bound_actions(&bonded)?
+            admit_part(&mut candidate.world, &bonded, places.is_some())?
         };
-        let (first, after) = regime::admission_order(&candidate, &eligible);
+        let (first, after) = regime::admission_order(&candidate, &eligible, places);
         admitted.extend(regime::allegiance::favours::admit(
             &mut candidate,
             next,
             [first, after],
+            places,
         )?);
         let hired: Vec<_> = admitted
             .iter()
@@ -1968,6 +2024,8 @@ impl Runtime {
             start,
             decisions_processed,
         );
+        // Travel asks the idle in the order given and emits as it goes.
+        let idle = in_tick_order(places, idle);
         if candidate.pipeline_version >= TRAVEL_PIPELINE_VERSION
             && candidate.config.travel.is_some()
         {
@@ -4247,6 +4305,132 @@ mod seal_tests {
                 change("/economy/ledgers/3", serde_json::json!(9)),
                 change("/tick", serde_json::json!(9)),
             ]
+        );
+    }
+}
+
+/// Test-only record of each part of deciders handed to core, in order.
+#[cfg(test)]
+mod admitted_parts {
+    use super::PersonId;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static PARTS: RefCell<Vec<Vec<PersonId>>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn note(part: &[PersonId]) {
+        PARTS.with(|parts| parts.borrow_mut().push(part.to_vec()));
+    }
+
+    pub(super) fn take() -> Vec<Vec<PersonId>> {
+        PARTS.with(|parts| std::mem::take(&mut *parts.borrow_mut()))
+    }
+}
+
+#[cfg(test)]
+mod shuffled_tests {
+    use super::*;
+
+    fn worlds() -> Vec<(&'static str, Scenario)> {
+        let options = LaboratoryOptions {
+            population: 30,
+            household_size: 0,
+        };
+        let plain = Scenario::laboratory_with_options(42, options).unwrap();
+        let mut travel = plain.clone();
+        travel.config.travel = Some(TravelPolicy::default());
+        let mut all = vec![("plain", plain), ("travel", travel)];
+        for (name, kind) in [
+            ("servitude", LaboratoryKind::DailyLifeLendingServitude),
+            ("factions", LaboratoryKind::DailyLifeFactions),
+        ] {
+            let scenario =
+                Scenario::laboratory_of_kind(kind, 42, LaboratoryOptions::default(), None).unwrap();
+            all.push((name, scenario));
+        }
+        all
+    }
+
+    /// Runs `ticks` and returns, for each tick, the parts handed to core and
+    /// that tick's drawn places.
+    fn parts_by_tick(
+        mut scenario: Scenario,
+        pipeline: Pipeline,
+        ticks: u64,
+    ) -> Vec<(Vec<Vec<PersonId>>, DrawnPlaces)> {
+        scenario.config.pipeline = pipeline;
+        let mut runtime = Runtime::new(scenario).unwrap();
+        let mut seen = Vec::new();
+        for _ in 0..ticks {
+            admitted_parts::take();
+            let result = runtime.step().unwrap();
+            let c = &runtime.canonical;
+            let places = drawn_places(c.seed, result.tick, &c.config.actors).unwrap();
+            seen.push((admitted_parts::take(), places));
+        }
+        seen
+    }
+
+    /// Under `shuffled` every part of deciders reaches core in the tick's
+    /// drawn order, in each kind of world; and that order is not ascending.
+    #[test]
+    fn every_part_reaches_core_in_the_drawn_order() {
+        for (name, scenario) in worlds() {
+            let mut out_of_id_order = 0;
+            let mut people = 0;
+            for (tick, (parts, places)) in parts_by_tick(scenario, Pipeline::Shuffled, 48)
+                .into_iter()
+                .enumerate()
+            {
+                for part in parts {
+                    people += part.len();
+                    for pair in part.windows(2) {
+                        assert!(
+                            places[&pair[0]] < places[&pair[1]],
+                            "{name}, step {tick}: {pair:?} against the drawn order"
+                        );
+                        out_of_id_order += usize::from(pair[0] > pair[1]);
+                    }
+                }
+            }
+            assert!(people > 0, "{name}: nobody decided");
+            assert!(out_of_id_order > 0, "{name}: the order was ascending");
+        }
+    }
+
+    /// `sequential` hands every part in ascending id, as before.
+    #[test]
+    fn sequential_parts_stay_ascending() {
+        for (name, scenario) in worlds() {
+            for (parts, _) in parts_by_tick(scenario, Pipeline::Sequential, 24) {
+                for part in parts {
+                    assert!(part.windows(2).all(|pair| pair[0] < pair[1]), "{name}");
+                }
+            }
+        }
+    }
+
+    /// The permutation covers every actor once and changes from tick to tick.
+    #[test]
+    fn the_drawn_order_is_a_permutation_that_changes_each_tick() {
+        let actors: Vec<PersonId> = (1..=30).map(PersonId).collect();
+        let at = |tick: u64| drawn_places(7, Tick::new(tick), &actors).unwrap();
+        let (one, two) = (at(1), at(2));
+        for places in [&one, &two] {
+            let mut seen: Vec<usize> = places.values().copied().collect();
+            seen.sort_unstable();
+            assert_eq!(seen, (0..30).collect::<Vec<_>>());
+        }
+        assert_ne!(one, two);
+        assert_eq!(one, at(1));
+        assert_ne!(one, drawn_places(8, Tick::new(1), &actors).unwrap());
+        // Somebody without a place goes last; without places nothing moves.
+        let given = vec![PersonId(99), PersonId(3), PersonId(1)];
+        assert_eq!(in_tick_order(None, given.clone()), given);
+        assert_eq!(
+            *in_tick_order(Some(&one), given).last().unwrap(),
+            PersonId(99)
         );
     }
 }

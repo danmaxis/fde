@@ -633,6 +633,64 @@ fn a_queued_run_resumes_from_a_save() {
     assert_eq!(hired(&straight, &f), hired(&resumed, &f));
 }
 
+/// simul-tick S2: under `shuffled` the one vacancy goes to whoever comes
+/// first in the tick's drawn order, so stable order no longer favours the
+/// lowest id; the declared queue still gives it to whoever waited longest,
+/// "after the last hired" being read in the drawn order.
+#[test]
+fn under_shuffled_the_vacancy_follows_the_drawn_order_and_the_queue_still_rotates() {
+    let f = fixture();
+    let one = bound(1, 50_000, 0, OverLimit::Refuse);
+    let run = |bound: WorkBound, pipeline: fde_runtime::Pipeline| {
+        let mut scenario = f.scenario.clone();
+        scenario.config.pipeline = pipeline;
+        let mut market = employer("market", f.market, 2_000, vec![]);
+        market.work_bound = Some(bound);
+        scenario.config.regime = Some(regime(vec![market]));
+        let mut runtime = Runtime::new(scenario).unwrap();
+        runtime.step_n(120).unwrap();
+        runtime
+    };
+    let queue = WorkBound {
+        vacancies: Vacancies::LongestWaiting,
+        ..one
+    };
+    let spread = |jobs: &std::collections::BTreeMap<PersonId, usize>| {
+        jobs.values().max().unwrap() - jobs.values().min().unwrap()
+    };
+    let sequential = jobs_per_worker(&hired(&run(one, fde_runtime::Pipeline::Sequential), &f));
+    let drawn = run(one, fde_runtime::Pipeline::Shuffled);
+    let drawn_jobs = jobs_per_worker(&hired(&drawn, &f));
+    // Stable order: more people get the vacancy than by ascending id.
+    assert!(
+        drawn_jobs.len() > sequential.len(),
+        "sequential {sequential:?}, shuffled {drawn_jobs:?}"
+    );
+
+    let queued = run(queue, fde_runtime::Pipeline::Shuffled);
+    let queued_jobs = jobs_per_worker(&hired(&queued, &f));
+    assert!(queued_jobs.values().sum::<usize>() >= 10, "{queued_jobs:?}");
+    assert!(queued_jobs.len() >= 4, "{queued_jobs:?}");
+    // The queue evens the jobs out more than the draw alone does.
+    assert!(
+        spread(&queued_jobs) <= spread(&drawn_jobs),
+        "queued {queued_jobs:?}, drawn {drawn_jobs:?}"
+    );
+    // It resumes from a save exactly.
+    let mut scenario = f.scenario.clone();
+    scenario.config.pipeline = fde_runtime::Pipeline::Shuffled;
+    let mut market = employer("market", f.market, 2_000, vec![]);
+    market.work_bound = Some(queue);
+    scenario.config.regime = Some(regime(vec![market]));
+    let mut straight = Runtime::new(scenario).unwrap();
+    straight.step_n(40).unwrap();
+    let mut resumed = Runtime::load_json(&straight.save_json().unwrap()).unwrap();
+    straight.step_n(80).unwrap();
+    resumed.step_n(80).unwrap();
+    assert_eq!(resumed.save_json().unwrap(), straight.save_json().unwrap());
+    assert_eq!(hired(&straight, &f), hired(&queued, &f));
+}
+
 /// An employer that lost its cash keeps the declared share of each period's
 /// revenue out of its wage allowance until it holds its payroll and what it
 /// owes; then the allowance is the whole revenue again.

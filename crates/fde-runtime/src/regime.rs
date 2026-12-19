@@ -2815,11 +2815,13 @@ fn queue_of<'a>(
 }
 
 /// Split the tick's deciding actors into those asked first and those asked
-/// after them, each in ascending id. Without a declared queue everyone is in
-/// the first part, in the order given.
+/// after them, each in the order given (ascending id, or the tick's drawn
+/// order). Without a declared queue everyone is in the first part. "After
+/// the last hired" is by id, or by place in the drawn order when there is one.
 pub(crate) fn admission_order(
     c: &Canonical,
     eligible: &[PersonId],
+    places: Option<&crate::DrawnPlaces>,
 ) -> (Vec<PersonId>, Vec<PersonId>) {
     let queues = queues(c);
     if queues.is_empty() {
@@ -2828,7 +2830,11 @@ pub(crate) fn admission_order(
     eligible.iter().partition(|actor| {
         queue_of(&c.world, &queues, **actor, None)
             .and_then(|employer| c.regime_queue.get(employer))
-            .is_none_or(|last| **actor > *last)
+            .is_none_or(|last| match places {
+                None => **actor > *last,
+                // The last hired keeps a place even when not deciding now.
+                Some(places) => places.get(*actor) > places.get(last),
+            })
     })
 }
 
