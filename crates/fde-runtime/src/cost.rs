@@ -22,6 +22,9 @@ pub struct RuntimeCostSnapshot {
     pub progress_transactions: u64,
     /// Retained events copied into a contiguous read view of the whole history.
     pub history_events_copied: u64,
+    /// The most tick results an atomic batch held at once. A peak, not a sum:
+    /// [`RuntimeCostSnapshot::since`] keeps the later value.
+    pub step_results_held_peak: u64,
 }
 
 impl RuntimeCostSnapshot {
@@ -43,6 +46,7 @@ impl RuntimeCostSnapshot {
             history_events_copied: self
                 .history_events_copied
                 .saturating_sub(earlier.history_events_copied),
+            step_results_held_peak: self.step_results_held_peak,
         }
     }
 }
@@ -54,6 +58,7 @@ thread_local! {
         event_views_built: 0,
         progress_transactions: 0,
         history_events_copied: 0,
+        step_results_held_peak: 0,
     }) };
 }
 
@@ -95,4 +100,10 @@ pub(crate) fn record_history_copy(events: usize) {
 
 pub(crate) fn record_progress_transaction() {
     update(|cost| cost.progress_transactions = cost.progress_transactions.saturating_add(1));
+}
+
+pub(crate) fn record_step_results_held(held: usize) {
+    update(|cost| {
+        cost.step_results_held_peak = cost.step_results_held_peak.max(held as u64);
+    });
 }

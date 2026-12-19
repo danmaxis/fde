@@ -791,15 +791,13 @@ fn execute(options: Options) -> Result<(), CliError> {
     let mut sealed_segments = Vec::new();
     let mut folded_segments = Vec::new();
     if !replay && options.ticks > 0 {
-        let results = runtime
-            .step_n_atomic(options.ticks)
+        // Only the archives are kept: each tick's events and changes are
+        // dropped inside the batch, which still commits or rolls back whole.
+        let (archives, _) = runtime
+            .step_n_atomic_archived(options.ticks, |_| ())
             .map_err(|e| CliError::Runtime(e.to_string()))?;
-        for result in results {
-            if let Some(sealed) = result.sealed {
-                sealed_segments.push(sealed);
-            }
-            folded_segments.extend(result.folded);
-        }
+        sealed_segments = archives.sealed;
+        folded_segments = archives.folded;
     }
     let state_hash = runtime
         .state_hash()
