@@ -1660,10 +1660,18 @@ impl World {
             let mut results = Vec::with_capacity(actors.len());
             for &actor in actors {
                 let person_before = candidate.people.get(&actor).cloned();
-                let accounts_before_all = candidate.economy.accounts.clone();
                 let ledger_start = candidate.economy.ledger.len();
-                let outcome = candidate.progress_action_inner(actor)?;
+                // Only the accounts this actor writes are copied, each just
+                // before its first write, instead of every account in the
+                // World for each actor.
+                candidate.economy.begin_account_journal();
+                let outcome = candidate.progress_action_inner(actor);
+                let first_writes = candidate.economy.take_account_journal();
+                let outcome = outcome?;
                 let person_before = person_before.ok_or(WorldError::MissingPerson(actor))?;
+                // A journal lost to a replaced economy cannot vouch for the
+                // accounts it did not note: fail rather than guess.
+                let mut first_writes = first_writes.ok_or(WorldError::InvalidEconomy)?;
                 let ledger = candidate.economy.ledger[ledger_start..].to_vec();
                 // Every account mutation during progress is a ledger movement;
                 // the entries name the exact accounts the caller must diff.
@@ -1671,9 +1679,18 @@ impl World {
                     .iter()
                     .flat_map(|entry| entry.from.into_iter().chain(entry.to))
                     .collect();
+                // An account the journal did not note was not written, so its
+                // value now is its value before this actor; one it noted as
+                // absent was created by this actor.
                 let accounts_before = touched
                     .iter()
-                    .filter_map(|id| accounts_before_all.get(id).cloned().map(|a| (*id, a)))
+                    .filter_map(|id| match first_writes.remove(id) {
+                        Some(before) => before.map(|account| (*id, account)),
+                        None => candidate.economy.accounts.get(id).cloned().map(|account| {
+                            crate::cost::record_progress_accounts(1);
+                            (*id, account)
+                        }),
+                    })
                     .collect();
                 let accounts_after = touched
                     .iter()
