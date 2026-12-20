@@ -1302,3 +1302,160 @@ fn a_planned_service_action_is_served_by_the_staff_the_plan_names() {
     );
     assert_eq!(taken, before);
 }
+
+/// V3: a batch of plans is checked against the state read. A place or a
+/// staff member freed by a stay that ends at once is not there for a later
+/// plan of the same tick.
+#[test]
+fn a_batch_cannot_reuse_a_place_or_staff_freed_in_the_same_tick() {
+    use fde_core::world::{PlannedAction, WorldError};
+
+    let plan = |world: &World, customer: u64, staff: Vec<PersonId>| {
+        let proposal = world.propose_bound_actions(PersonId(customer)).unwrap();
+        let alternative = proposal
+            .alternatives
+            .iter()
+            .find(|alternative| alternative.intent.action_id == 10)
+            .unwrap();
+        PlannedAction {
+            intent: alternative.intent.clone(),
+            deferred: alternative.deferred.clone(),
+            staff,
+        }
+    };
+    let capacity = ServiceCapacity {
+        concurrent: 2,
+        per_tick: 2,
+    };
+
+    // The same staff member twice; somebody who acts (the staff member's
+    // own action is not a service) and then serves.
+    let world = fixture_with(1, capacity);
+    for (first, second) in [
+        (
+            plan(&world, 1, vec![PersonId(2)]),
+            plan(&world, 3, vec![PersonId(2)]),
+        ),
+        (plan(&world, 2, vec![]), plan(&world, 1, vec![PersonId(2)])),
+    ] {
+        let mut tried = world.clone();
+        assert_eq!(
+            tried.admit_planned_actions(world.frame(), &[first.clone(), second]),
+            Err(WorldError::InfeasibleAction)
+        );
+        assert_eq!(tried, world);
+        tried
+            .admit_planned_actions(world.frame(), &[first])
+            .unwrap();
+    }
+    // One place, two self-service stays that each end at once.
+    let world = fixture_configured(
+        1,
+        ServiceCapacity {
+            concurrent: 1,
+            per_tick: 2,
+        },
+        ServiceStaffing {
+            minimum: 0,
+            eligible_staff: vec![PersonId(2)],
+        },
+        true,
+    );
+    let mut tried = world.clone();
+    assert_eq!(
+        tried.admit_planned_actions(
+            world.frame(),
+            &[plan(&world, 1, vec![]), plan(&world, 3, vec![])]
+        ),
+        Err(WorldError::InfeasibleAction)
+    );
+    assert_eq!(tried, world);
+}
+
+#[test]
+fn the_staff_of_a_plan_are_named_in_the_configured_order() {
+    use fde_core::world::{PlannedAction, WorldError};
+
+    let world = fixture_configured(
+        2,
+        ServiceCapacity {
+            concurrent: 2,
+            per_tick: 2,
+        },
+        ServiceStaffing {
+            minimum: 2,
+            eligible_staff: vec![PersonId(2), PersonId(3)],
+        },
+        true,
+    );
+    let proposal = world.propose_bound_actions(PersonId(1)).unwrap();
+    let alternative = proposal
+        .alternatives
+        .iter()
+        .find(|alternative| alternative.intent.action_id == 10)
+        .unwrap();
+    let plan = |staff: Vec<PersonId>| PlannedAction {
+        intent: alternative.intent.clone(),
+        deferred: alternative.deferred.clone(),
+        staff,
+    };
+    let mut tried = world.clone();
+    assert_eq!(
+        tried.admit_planned_actions(world.frame(), &[plan(vec![PersonId(3), PersonId(2)])]),
+        Err(WorldError::InfeasibleAction)
+    );
+    assert_eq!(tried, world);
+    tried
+        .admit_planned_actions(world.frame(), &[plan(vec![PersonId(2), PersonId(3)])])
+        .unwrap();
+}
+
+/// V3: somebody whose action was cancelled in this tick cannot start another
+/// in it, so nothing is proposed for them.
+#[test]
+fn nothing_is_proposed_for_somebody_cancelled_in_this_tick() {
+    let mut world = fixture_with(
+        2,
+        ServiceCapacity {
+            concurrent: 2,
+            per_tick: 2,
+        },
+    );
+    world.start_action(PersonId(1), 10).unwrap();
+    world
+        .apply_relocation(RelocationObservation {
+            input_id: "away-now".into(),
+            subject: PersonId(1),
+            observed_at: Tick::ZERO,
+            position: CurrentPosition::Unknown,
+            source: "host".into(),
+            proof: "left".into(),
+        })
+        .unwrap();
+    assert!(world.cancel_suspended_action(PersonId(1)).unwrap());
+    world
+        .apply_relocation(RelocationObservation {
+            input_id: "back-now".into(),
+            subject: PersonId(1),
+            observed_at: Tick::ZERO,
+            position: CurrentPosition::KnownAt(LocationId(9)),
+            source: "host".into(),
+            proof: "returned".into(),
+        })
+        .unwrap();
+    assert!(world.start_action(PersonId(1), 10).is_err());
+    assert_eq!(
+        world.propose_bound_actions(PersonId(1)),
+        Err(fde_core::world::WorldError::Busy)
+    );
+    // The evaluation of the sequential tick is as it was.
+    assert!(world.evaluate_bound_actions(PersonId(1)).is_ok());
+    world.set_tick(Tick::new(1)).unwrap();
+    assert!(
+        !world
+            .propose_bound_actions(PersonId(1))
+            .unwrap()
+            .alternatives
+            .is_empty()
+    );
+}

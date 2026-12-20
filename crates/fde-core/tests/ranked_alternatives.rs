@@ -54,6 +54,12 @@ fn template(action_id: u64, kind: ActionKind, relief: NeedRelief) -> ActionTempl
 /// everything the score reads), or rest. Person 1 holds provisions; person 2
 /// holds none, so eating is not open to them.
 fn fixture() -> World {
+    fixture_where(false)
+}
+
+/// The same, and where `eating_pays_the_other` the provisions somebody eats
+/// go to the other person's wallet instead of leaving the world.
+fn fixture_where(eating_pays_the_other: bool) -> World {
     let mut catalogue = Catalogue::new(1);
     for (id, name) in [(1, "credits"), (2, "provisions")] {
         let mut resource = ResourceDefinition::stock(ResourceId(id), name, name, name);
@@ -97,7 +103,13 @@ fn fixture() -> World {
             resource: ResourceId(2),
             amount: q(1_000),
         }],
-        ..template(EAT, ActionKind::Eat, NeedRelief::one(Need::Satiety, 20))
+        // Eating may not pay anybody: where it pays the other, the action is
+        // a paid comfort instead, with the same id and cost.
+        ..if eating_pays_the_other {
+            template(EAT, ActionKind::Rest, NeedRelief::one(Need::Wellbeing, 20))
+        } else {
+            template(EAT, ActionKind::Eat, NeedRelief::one(Need::Satiety, 20))
+        }
     };
     let work = ActionTemplate {
         payouts: vec![PaymentFlow {
@@ -133,7 +145,9 @@ fn fixture() -> World {
         DecisionConfig::default(),
     )
     .unwrap();
+    let all: Vec<_> = wallets.iter().map(|(_, wallet)| *wallet).collect();
     for (person, wallet) in wallets {
+        let other = all.iter().copied().find(|other| *other != wallet);
         world
             .bind_actor(ActorBinding {
                 person,
@@ -144,7 +158,7 @@ fn fixture() -> World {
             })
             .unwrap();
         for (action_id, cost_destinations, payout_accounts) in [
-            (EAT, vec![None], vec![]),
+            (EAT, vec![other.filter(|_| eating_pays_the_other)], vec![]),
             (WORK, vec![], vec![shop]),
             (LONG_WORK, vec![], vec![shop]),
             (REST, vec![], vec![]),
@@ -556,4 +570,93 @@ fn a_person_who_may_not_do_the_action_is_refused_without_scoring() {
     tried
         .admit_planned_actions(injured.frame(), &[rest])
         .unwrap();
+}
+
+/// V3: the plans of one tick are checked together against the state they
+/// were made from. What arrives in a wallet during the commit is not there to
+/// spend in the same tick.
+#[test]
+fn a_plan_cannot_spend_what_arrived_in_this_tick() {
+    use fde_core::world::WorldError;
+
+    let world = fixture_where(true);
+    let first = plan_of(&world, PersonId(1), EAT);
+    // Person 2 holds no provisions in the state read: nothing proposes this.
+    assert!(
+        world
+            .propose_bound_actions(PersonId(2))
+            .unwrap()
+            .alternatives
+            .iter()
+            .all(|alternative| alternative.intent.action_id != EAT)
+    );
+    let mut second = first.clone();
+    second.intent.actor = PersonId(2);
+    second.intent.intent_id.actor = PersonId(2);
+    // One after the other, as two separate steps, the second could eat what
+    // the first paid: that is the sequential tick, not this one.
+    let mut serial = world.clone();
+    serial.start_action(PersonId(1), EAT).unwrap();
+    serial.start_action(PersonId(2), EAT).unwrap();
+
+    let mut planned = world.clone();
+    assert_eq!(
+        planned.admit_planned_actions(world.frame(), &[first.clone(), second]),
+        Err(WorldError::InfeasibleAction)
+    );
+    assert_eq!(planned, world);
+    planned
+        .admit_planned_actions(world.frame(), &[first])
+        .unwrap();
+}
+
+#[test]
+fn what_is_free_in_the_state_read_is_told_by_thing() {
+    use fde_core::arbitration::Thing;
+    use fde_core::economy::AccountId;
+
+    let world = fixture();
+    for (thing, free) in [
+        (
+            Thing::Balance {
+                account: AccountId(2),
+                resource: ResourceId(2),
+            },
+            1_000,
+        ),
+        (
+            Thing::Balance {
+                account: AccountId(3),
+                resource: ResourceId(2),
+            },
+            0,
+        ),
+        (
+            Thing::PersonTime {
+                person: PersonId(1),
+            },
+            1,
+        ),
+        (
+            Thing::PersonalAction {
+                person: PersonId(1),
+            },
+            1,
+        ),
+    ] {
+        assert_eq!(world.free_of(&thing).unwrap(), free, "{thing:?}");
+    }
+    // Somebody who started something has no time and no action left.
+    let mut busy = world.clone();
+    busy.start_action(PersonId(1), WORK).unwrap();
+    for thing in [
+        Thing::PersonTime {
+            person: PersonId(1),
+        },
+        Thing::PersonalAction {
+            person: PersonId(1),
+        },
+    ] {
+        assert_eq!(busy.free_of(&thing).unwrap(), 0, "{thing:?}");
+    }
 }

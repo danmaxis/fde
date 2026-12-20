@@ -530,3 +530,68 @@ entries go at the end.
   source and undone from a copy.
 - **Verification:** `bash scripts/verify.sh`: exit 0; 3485 passed, 0 failed,
   32 ignored. Not run: viewer and Python tests, `scripts/check-v1-freeze.py`.
+
+### V3: the review of wave 3 and its fixes (2026-12-20)
+
+- **Review:** Codex gpt-6.3-astra read P1, A1, P2, A2 and P3 against the
+  contract. It ran no test. Verdict: rework. It found no change in the
+  order of the checks of the sequential path. It accepted the literal
+  readings of the six questions A1 left open, one of them with a scope too
+  narrow (finding 6).
+- **Findings:**
+  1. (blocker) the resolver added with saturation, so a sum that overflowed
+     could spend below a floor or charge too little;
+  2. (blocker) the executor applied the plans one after another and trusted
+     the state as it changed: a plan could spend what another had paid in
+     the same tick, or reuse the place or the staff another had released;
+  3. the executor skipped the budget of the decision over all payouts;
+  4. the resolver could report a contention that nobody caused;
+  5. a share group was charged under the keys of its members, its private
+     claims were checked twice, and an empty group was accepted;
+  6. the rank of the host was validated in one class and subphase only;
+  7. a plan could name a form the proposal never offered, and the order of
+     the staff named was normalized;
+  8. an action was proposed to somebody whose action was cancelled in this
+     tick.
+- **Fixed by a worker (Sonnet 5.5, worktree `simul-v3-arbitration`, commits
+  `b171d20` and `40cdf29`):** findings 1, 4, 5 and 6, and pools with a
+  repeated candidate. Report:
+  `docs/handoffs/2026-12-20-worker-simul-v3-arbitration.md`. Its report says
+  each fix had a test seen failing first. One expectation of an earlier
+  test changed with finding 5: a group is charged under the key of the
+  group's unit, `key(2)`, where the test said `key(100)`. Left open by the
+  worker: the supply of a group still subtracts the floor with
+  `saturating_sub`; the checked counters of the limits have no test; one
+  branch of finding 5 cannot be observed by a test; pool candidates that
+  take more than one are documented only.
+- **Fixed by the coordinator:** findings 2, 3, 7 and 8. Every plan is now
+  checked against the state read, before anything is applied, and what the
+  plans take is counted together: balances, wage allowances, the time of
+  people, one action a person, uses and places of services, places of
+  facilities. `World::free_of` tells how much of a thing is free;
+  `forms_of` tells the forms an intent may start in; a plan must name one
+  of them. The budget of the decision is `ActionCandidate::within_budget`,
+  taken out of `Individual::decide` without changing it. The staff of a
+  plan must be those the service would choose, in its order.
+  `propose_bound_actions` returns `Busy` for somebody cancelled in this
+  tick.
+- **Tests:** added to `ranked_alternatives.rs` (2), `world_services.rs` (3)
+  and `world_wage_allowance.rs` (two cases in an existing test). Five
+  mutations of the fix were tried and all were caught: no check against
+  the state read (four tests fail; this is the code as it was before, so
+  the new tests were red against it), no joint count, a proposal for the
+  cancelled, any form accepted, no budget check. The test of the order of
+  the staff was not seen failing: the code that normalized the order was
+  already gone when it was written.
+- **Order of work, as it was:** the first tests of this round were appended
+  with a script, not with the patch tool; the mutations were made with
+  `sed` and undone from a copy.
+- **Not done, recorded:** binding a plan to the admitted unit and to the
+  hash of the state read (T1); exact remainders of a share in the
+  resolution (T1); the things and caps of the families (wave 5); floors
+  per debit and overlapping pools; the further tests the review asked for
+  P1 (pinned decisions), A1 (forced equal draws) and P2 (aggregated
+  provisions, repeated wages).
+- **Verification:** `bash scripts/verify.sh` on the merged tree with all
+  fixes: exit 0; 3523 passed, 0 failed, 32 ignored. Not run: viewer and
+  Python tests, `scripts/check-v1-freeze.py`.

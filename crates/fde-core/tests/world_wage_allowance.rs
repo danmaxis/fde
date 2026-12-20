@@ -26,6 +26,7 @@ const CREDITS: ResourceId = ResourceId(1);
 const EMPLOYER: OrganizationId = OrganizationId(2);
 const SHOP: AccountId = AccountId(1);
 const WALLET: AccountId = AccountId(2);
+const SECOND: AccountId = AccountId(3);
 const WORKER: PersonId = PersonId(1);
 const WORK: u64 = 11;
 
@@ -36,6 +37,12 @@ fn q(n: i64) -> Quantity {
 /// One employer holding `shop_credits`, one worker, one two-tick work action
 /// paying 1 credit.
 fn fixture(shop_credits: i64) -> World {
+    fixture_with(shop_credits, None)
+}
+
+/// The same; with `second`, the employer has a second account holding that
+/// much and the work pays 1 credit from each.
+fn fixture_with(shop_credits: i64, second: Option<i64>) -> World {
     let mut catalogue = Catalogue::new(1);
     let mut credits = ResourceDefinition::stock(CREDITS, "credits", "currency", "credit");
     credits.transferable = true;
@@ -55,6 +62,22 @@ fn fixture(shop_credits: i64) -> World {
     economy
         .initialize(WALLET, CREDITS, q(5_000), "initial")
         .unwrap();
+    if let Some(credits) = second {
+        let account = economy
+            .create_account(AccountOwner::Organization(EMPLOYER), None)
+            .unwrap();
+        assert_eq!(account, SECOND);
+        if credits > 0 {
+            economy
+                .initialize(SECOND, CREDITS, q(credits), "initial")
+                .unwrap();
+        }
+    }
+    let payout = PaymentFlow {
+        payer: EMPLOYER,
+        resource: CREDITS,
+        amount: q(1_000),
+    };
     let mut worker = Individual::new(WORKER, "Worker");
     worker
         .needs
@@ -64,11 +87,7 @@ fn fixture(shop_credits: i64) -> World {
         kind: ActionKind::Work,
         relief: NeedRelief::one(Need::Wellbeing, 5),
         costs: vec![],
-        payouts: vec![PaymentFlow {
-            payer: EMPLOYER,
-            resource: CREDITS,
-            amount: q(1_000),
-        }],
+        payouts: vec![payout; if second.is_some() { 2 } else { 1 }],
         duration: 2,
         economic_value: 0,
         affinity: 0,
@@ -113,7 +132,11 @@ fn fixture(shop_credits: i64) -> World {
             action_id: WORK,
             cost_destinations: vec![],
             provisions: vec![],
-            payout_accounts: vec![SHOP],
+            payout_accounts: if second.is_some() {
+                vec![SHOP, SECOND]
+            } else {
+                vec![SHOP]
+            },
         })
         .unwrap();
     world
@@ -597,6 +620,67 @@ fn a_plan_cannot_owe_without_a_deferral_or_pay_beyond_the_allowance() {
             Err(WorldError::InfeasibleAction)
         );
         assert_eq!(tried, w);
+    }
+
+    // Two payouts of one employer from two accounts that hold one wage
+    // each: the decision refuses it (the employer is judged by its poorest
+    // account against the sum), so a plan cannot start it either.
+    let rich = fixture_with(10_000, Some(10_000));
+    let plan = planned(&rich.propose_bound_actions(WORKER).unwrap().alternatives[0]);
+    let mut poor = fixture_with(1_000, Some(1_000));
+    assert!(poor.clone().start_action(WORKER, WORK).is_err());
+    assert!(
+        poor.propose_bound_actions(WORKER)
+            .unwrap()
+            .alternatives
+            .is_empty()
+    );
+    let before = poor.clone();
+    assert_eq!(
+        poor.admit_planned_actions(before.frame(), std::slice::from_ref(&plan)),
+        Err(WorldError::InfeasibleAction)
+    );
+    assert_eq!(poor, before);
+
+    // Two payers with a deferral each and the cash to pay: the forms are
+    // all paid or all owed, not one of each.
+    let mut w = fixture_with(10_000, Some(10_000));
+    let first = declare(&mut w, "d1", Some(terms())).unwrap();
+    let second = w
+        .set_wage_deferral(WageDeferralInput {
+            input_id: "d2".into(),
+            observed_at: w.tick(),
+            source: "host".into(),
+            proof: "proof-d2".into(),
+            by: AccountOwner::Organization(EMPLOYER),
+            account: SECOND,
+            terms: Some(terms()),
+        })
+        .unwrap()
+        .sequence;
+    let proposal = w.propose_bound_actions(WORKER).unwrap();
+    assert_eq!(proposal.alternatives.len(), 2);
+    assert!(proposal.alternatives[0].deferred.is_empty());
+    assert_eq!(proposal.alternatives[1].deferred.len(), 2);
+    let owe = |payout: usize, policy: u64| DeferredPayout {
+        payout,
+        policy,
+        obligation: None,
+    };
+    for deferred in [vec![owe(0, first)], vec![owe(1, second)]] {
+        let mut plan = planned(&proposal.alternatives[0]);
+        plan.deferred = deferred;
+        let mut tried = w.clone();
+        assert_eq!(
+            tried.admit_planned_actions(w.frame(), &[plan]),
+            Err(WorldError::InfeasibleAction)
+        );
+        assert_eq!(tried, w);
+    }
+    for alternative in &proposal.alternatives {
+        w.clone()
+            .admit_planned_actions(w.frame(), &[planned(alternative)])
+            .unwrap();
     }
 
     // Paid, after the allowance of the frame was replaced by none.

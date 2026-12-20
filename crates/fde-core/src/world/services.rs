@@ -675,6 +675,57 @@ impl World {
             .any(|claim| claim.active && claim.staff.contains(&person))
     }
 
+    /// What is left of `service` in the present state: uses of this tick and
+    /// concurrent places.
+    pub(super) fn service_free(&self, service: ServiceId) -> Result<(u64, u64), WorldError> {
+        let definition = self
+            .service_store
+            .definition(service)
+            .ok_or(WorldError::InvalidBinding)?;
+        let used = self
+            .service_store
+            .tick_use
+            .binary_search_by_key(&(service, self.tick), |entry| {
+                (entry.service_id, entry.tick)
+            })
+            .ok()
+            .map_or(0, |index| self.service_store.tick_use[index].used);
+        let active = self
+            .service_store
+            .claims
+            .values()
+            .filter(|claim| claim.service_id == service && claim.active)
+            .count() as u64;
+        Ok((
+            u64::from(definition.capacity.per_tick).saturating_sub(u64::from(used)),
+            u64::from(definition.capacity.concurrent).saturating_sub(active),
+        ))
+    }
+
+    /// The places of `facility` no active service claim holds.
+    pub(super) fn facility_free(&self, facility: &AssetId) -> Result<u64, WorldError> {
+        let capacity = self
+            .operations
+            .asset_roles
+            .iter()
+            .find(|(id, role, _)| id == facility && *role == AssetRole::Facility)
+            .map(|(_, _, capacity)| *capacity)
+            .ok_or(WorldError::InvalidReference)?;
+        let claims = self
+            .service_store
+            .claims
+            .values()
+            .filter(|claim| {
+                claim.active
+                    && self
+                        .service_store
+                        .definition(claim.service_id)
+                        .is_some_and(|service| &service.facility == facility)
+            })
+            .count() as u64;
+        Ok(u64::from(capacity).saturating_sub(claims))
+    }
+
     /// Admit `actor` to the service of the action. With `named`, those staff
     /// serve, as a plan says; without it, the first who stand free.
     pub(super) fn admit_service(
@@ -703,7 +754,7 @@ impl World {
         let staff = match named {
             None => staff,
             Some(named) => {
-                // As many as the service needs, each eligible and free, kept
+                // As many as the service needs, each eligible and free, named
                 // in the configured order.
                 let chosen: Vec<PersonId> = definition
                     .staffing
@@ -715,11 +766,7 @@ impl World {
                             && self.staff_is_free_for(*candidate, actor, &definition)
                     })
                     .collect();
-                let distinct: BTreeSet<PersonId> = named.iter().copied().collect();
-                if named.len() != usize::from(definition.staffing.minimum)
-                    || distinct.len() != named.len()
-                    || chosen.len() != named.len()
-                {
+                if named.len() != usize::from(definition.staffing.minimum) || chosen != named {
                     return Err(WorldError::InfeasibleAction);
                 }
                 chosen

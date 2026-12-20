@@ -734,6 +734,32 @@ pub struct ActionCandidate {
     pub schedule_priority: i16,
 }
 impl ActionCandidate {
+    /// Whether what the candidate was told is available covers its costs,
+    /// summed by resource, and its payouts, summed by payer and resource.
+    /// No score enters.
+    pub fn within_budget(&self) -> bool {
+        self.costs_by_resource()
+            .is_some_and(|costs| self.budget_covers(&costs))
+    }
+
+    /// The costs summed by resource; `None` where a sum overflows.
+    fn costs_by_resource(&self) -> Option<BTreeMap<ResourceId, i64>> {
+        let mut cost_by_resource = BTreeMap::<ResourceId, i64>::new();
+        for item in &self.costs {
+            let old = cost_by_resource.get(&item.resource).copied().unwrap_or(0);
+            cost_by_resource.insert(item.resource, old.checked_add(item.amount.scaled())?);
+        }
+        Some(cost_by_resource)
+    }
+
+    fn budget_covers(&self, cost_by_resource: &BTreeMap<ResourceId, i64>) -> bool {
+        cost_by_resource.iter().all(|(resource, cost)| {
+            self.available
+                .get(resource)
+                .is_some_and(|amount| amount.scaled() >= *cost)
+        }) && payouts_feasible(&self.payouts, &self.payout_available)
+    }
+
     pub fn new(action_id: u64, kind: ActionKind) -> Self {
         Self {
             action_id,
@@ -2287,31 +2313,15 @@ impl Individual {
                 });
                 continue;
             }
-            let mut cost_by_resource = BTreeMap::<ResourceId, i64>::new();
-            let mut costs_valid = true;
-            for item in &c.costs {
-                let old = cost_by_resource.get(&item.resource).copied().unwrap_or(0);
-                if let Some(next) = old.checked_add(item.amount.scaled()) {
-                    cost_by_resource.insert(item.resource, next);
-                } else {
-                    costs_valid = false;
-                    break;
-                }
-            }
-            let feasible = costs_valid
-                && cost_by_resource.iter().all(|(resource, cost)| {
-                    c.available
-                        .get(resource)
-                        .is_some_and(|amount| amount.scaled() >= *cost)
-                })
-                && payouts_feasible(&c.payouts, &c.payout_available);
-            if !feasible {
+            let Some(cost_by_resource) =
+                c.costs_by_resource().filter(|costs| c.budget_covers(costs))
+            else {
                 rejected.push(RejectedCandidate {
                     action_id: c.action_id,
                     reason: RejectionReason::OverBudget,
                 });
                 continue;
-            }
+            };
             // The actor's known holding of the wealth rule's resource.
             let wealth = w
                 .wealth

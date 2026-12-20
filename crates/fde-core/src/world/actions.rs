@@ -1331,13 +1331,30 @@ impl World {
             }
             return Err(error);
         }
-        let profile = self.actor_binding(actor)?;
         let binding = self.binding(actor, action)?.clone();
         self.binding_available_at(&binding, account)?;
         let template = self.template(action)?.clone();
         if self.work_is_barred(actor, &binding, &template) {
             return Err(WorldError::InfeasibleAction);
         }
+        let context = self.decision_context(actor, account, &binding, &template)?;
+        self.people
+            .get(&actor)
+            .ok_or(WorldError::MissingPerson(actor))?
+            .decide_from_templates(self.tick, &[template], &context, &self.decisions)
+            .map_err(WorldError::People)
+    }
+
+    /// What the decision is told about `actor` and one action: capabilities,
+    /// skills, place, and what is available for its costs and its payouts.
+    fn decision_context(
+        &self,
+        actor: PersonId,
+        account: AccountId,
+        binding: &ActionBinding,
+        template: &ActionTemplate,
+    ) -> Result<DecisionContext, WorldError> {
+        let profile = self.actor_binding(actor)?;
         let mut context = DecisionContext {
             capabilities: profile.capabilities.clone(),
             skills: profile.skills.clone(),
@@ -1393,11 +1410,7 @@ impl World {
                 .and_modify(|old| *old = (*old).min(available))
                 .or_insert(available);
         }
-        self.people
-            .get(&actor)
-            .ok_or(WorldError::MissingPerson(actor))?
-            .decide_from_templates(self.tick, &[template], &context, &self.decisions)
-            .map_err(WorldError::People)
+        Ok(context)
     }
 
     /// Validate an admission without cloning or mutating World/history.
@@ -1623,8 +1636,12 @@ impl World {
     /// would take, read from the present state alone. Where a payer declared
     /// a wage deferral, the form in which its payouts are owed stands right
     /// behind the form that would start now, with the same score; it takes
-    /// nothing of that payer. Read-only.
+    /// nothing of that payer. Somebody whose action was cancelled in this
+    /// tick is busy: they could start nothing. Read-only.
     pub fn propose_bound_actions(&self, actor: PersonId) -> Result<ActionProposal, WorldError> {
+        if self.cancelled_this_tick(actor) {
+            return Err(WorldError::Busy);
+        }
         let RankedAlternatives {
             alternatives: ranked,
             rejected,
@@ -1633,23 +1650,7 @@ impl World {
         let account = self.actor_binding(actor)?.account;
         let mut alternatives = Vec::new();
         for RankedAlternative { intent, score } in ranked {
-            let now = self.deferred_now(&intent)?;
-            let payers = &self.binding(actor, intent.action_id)?.payout_accounts;
-            let owed: Vec<DeferredPayout> = payers
-                .iter()
-                .enumerate()
-                .filter_map(|(payout, payer)| {
-                    self.active_wage_deferral(*payer)
-                        .map(|(policy, _)| DeferredPayout {
-                            payout,
-                            policy,
-                            obligation: None,
-                        })
-                })
-                .collect();
-            let behind = (owed != now && self.preflight_form(&intent, account, &owed).is_ok())
-                .then_some(owed);
-            for deferred in std::iter::once(now).chain(behind) {
+            for deferred in self.forms_of(&intent, account)? {
                 let bundle = self.bundle_of(&intent, account, &deferred)?;
                 alternatives.push(ProposedAlternative {
                     intent: intent.clone(),
@@ -1845,6 +1846,12 @@ impl World {
         }) {
             return Err(WorldError::StaleFrame);
         }
+        // All of them against the state read, counted together, before any
+        // is applied.
+        let mut left = BTreeMap::new();
+        for plan in plans {
+            self.check_plan(plan, &mut left)?;
+        }
         self.transaction(|candidate| {
             plans
                 .iter()
@@ -1872,16 +1879,116 @@ impl World {
             }
     }
 
-    /// Every admission check of [`World::start_action`] that is not the
-    /// choice itself, for the form and the staff the plan names.
-    fn start_planned(&mut self, plan: &PlannedAction) -> Result<ActionOutcome, WorldError> {
-        let intent = &plan.intent;
-        let (actor, action) = (intent.actor, intent.action_id);
-        if self.people.get(&actor).is_some_and(|person| {
+    /// Whether an action of `actor` was cancelled in this tick: they cannot
+    /// start another in it.
+    fn cancelled_this_tick(&self, actor: PersonId) -> bool {
+        self.people.get(&actor).is_some_and(|person| {
             person.activity_history.iter().any(|event| {
                 event.tick == self.tick && event.kind == crate::people::ActivityEventKind::Cancelled
             })
-        }) {
+        })
+    }
+
+    /// How much of `thing` is free in the present state: what the claims of a
+    /// tick are counted against (contract K1, the budget of the tick).
+    pub fn free_of(&self, thing: &Thing) -> Result<u64, WorldError> {
+        Ok(match thing {
+            Thing::Balance { account, resource } => u64::try_from(
+                self.economy
+                    .try_available(*account, *resource)
+                    .map_err(WorldError::Economy)?
+                    .scaled(),
+            )
+            .unwrap_or(0),
+            Thing::WageAmount { payer, resource } => {
+                match self.wage_allowance_room(*payer, *resource) {
+                    Some((amount, _)) => u64::try_from(amount.scaled()).unwrap_or(0),
+                    None => u64::MAX,
+                }
+            }
+            Thing::WagePayouts { payer, resource } => {
+                match self.wage_allowance_room(*payer, *resource) {
+                    Some((_, payouts)) => u64::from(payouts),
+                    None => u64::MAX,
+                }
+            }
+            // Free to act or to serve: not at something already.
+            Thing::PersonTime { person } => u64::from(
+                self.people.contains_key(person)
+                    && !(self.pending.contains_key(person)
+                        || self.is_operating(*person)
+                        || self.has_native_travel_request(*person)
+                        || self.is_claimed_service_staff(*person)),
+            ),
+            // One action started in a tick, and none after one was settled
+            // or cancelled in it.
+            Thing::PersonalAction { person } => u64::from(
+                self.people.contains_key(person)
+                    && !(self.pending.contains_key(person)
+                        || self.last_action_settlement.get(person) == Some(&self.tick)
+                        || self.cancelled_this_tick(*person)),
+            ),
+            Thing::ServiceUse { service } => self.service_free(*service)?.0,
+            Thing::ServiceConcurrent { service } => self.service_free(*service)?.1,
+            Thing::FacilityPlace { facility } => self.facility_free(facility)?,
+        })
+    }
+
+    /// The forms `intent` may start in, read from the present state: the one
+    /// that would start now and, where it differs and can start, the one in
+    /// which every payout of a payer with a declared deferral is owed. That
+    /// second form defers a payer that could pay, too: it is what remains
+    /// when the cash went to somebody else, and it takes nothing.
+    fn forms_of(
+        &self,
+        intent: &CostedIntent,
+        account: AccountId,
+    ) -> Result<Vec<Vec<DeferredPayout>>, WorldError> {
+        let now = self.deferred_now(intent)?;
+        let payers = &self
+            .binding(intent.actor, intent.action_id)?
+            .payout_accounts;
+        let owed: Vec<DeferredPayout> = payers
+            .iter()
+            .enumerate()
+            .filter_map(|(payout, payer)| {
+                self.active_wage_deferral(*payer)
+                    .map(|(policy, _)| DeferredPayout {
+                        payout,
+                        policy,
+                        obligation: None,
+                    })
+            })
+            .collect();
+        if owed == now {
+            return Ok(vec![now]);
+        }
+        match self.preflight_form(intent, account, &owed) {
+            Ok(()) => Ok(vec![now, owed]),
+            // What it would hold is not there: this form is not open.
+            Err(WorldError::Economy(_)) => Ok(vec![now]),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// One plan against the state the tick read, before anything is applied:
+    /// every admission check of [`World::start_action`] that is not the
+    /// choice itself, the form and the staff the plan names, and what it
+    /// takes, counted in `left` together with the plans before it. So what a
+    /// plan pays, frees or finishes during the commit is not there for a
+    /// later plan of the same tick.
+    fn check_plan(
+        &self,
+        plan: &PlannedAction,
+        left: &mut BTreeMap<Thing, u64>,
+    ) -> Result<(), WorldError> {
+        let intent = &plan.intent;
+        let (actor, action) = (intent.actor, intent.action_id);
+        // Cancelled in this tick, or already given an action by a plan
+        // before this one.
+        if self.cancelled_this_tick(actor)
+            || left.get(&Thing::PersonalAction { person: actor }) == Some(&0)
+        {
             return Err(WorldError::Busy);
         }
         let account = self.actor_binding(actor)?.account;
@@ -1893,77 +2000,83 @@ impl World {
             return Err(error);
         }
         self.intent_matches_template(intent, self.rules_revision)?;
-        let profile = self.actor_binding(actor)?;
         let binding = self.binding(actor, action)?.clone();
         self.binding_available_at(&binding, account)?;
         let template = self.template(action)?.clone();
         if self.work_is_barred(actor, &binding, &template) {
             return Err(WorldError::InfeasibleAction);
         }
-        // Whether the person may do this at all: the refusals of the
-        // decision that do not come from a score or a budget.
-        let context = DecisionContext {
-            capabilities: profile.capabilities.clone(),
-            skills: profile.skills.clone(),
-            location: match self.current_position(actor) {
-                Some(super::CurrentPosition::KnownAt(location)) => Some(location),
-                _ => None,
-            },
-            ..DecisionContext::default()
-        };
+        // The refusals of the decision that are not a score: whether the
+        // person may do this at all, and its budget.
+        let context = self.decision_context(actor, account, &binding, &template)?;
         let generation = self
             .people
             .get(&actor)
             .ok_or(WorldError::MissingPerson(actor))?
             .generate_candidates(self.tick, &[template], &context)
             .map_err(WorldError::People)?;
-        if generation.candidates.len() != 1 || !generation.rejected.is_empty() {
+        match generation.candidates.as_slice() {
+            [candidate] if generation.rejected.is_empty() && candidate.within_budget() => {}
+            _ => return Err(WorldError::InfeasibleAction),
+        }
+        if !self.forms_of(intent, account)?.contains(&plan.deferred) {
             return Err(WorldError::InfeasibleAction);
         }
-        // The form: each payout owed stands under the deferral in force of
-        // its payer; each payout paid now has room in a declared allowance.
-        if plan
-            .deferred
-            .windows(2)
-            .any(|pair| pair[0].payout >= pair[1].payout)
-        {
-            return Err(WorldError::InfeasibleAction);
+        let bundle = self.bundle_of(intent, account, &plan.deferred)?;
+        // The staff named: as many as the pool asks, from it, in its order.
+        let named: Vec<Thing> = plan
+            .staff
+            .iter()
+            .map(|person| Thing::PersonTime { person: *person })
+            .collect();
+        match bundle.pools.as_slice() {
+            [] if named.is_empty() => {}
+            [] => return Err(WorldError::InvalidBinding),
+            [pool] => {
+                let chosen: Vec<&Thing> = pool
+                    .candidates
+                    .iter()
+                    .filter(|candidate| named.contains(candidate))
+                    .collect();
+                if named.len() != pool.count as usize
+                    || chosen.len() != named.len()
+                    || chosen.iter().zip(&named).any(|(a, b)| *a != b)
+                {
+                    return Err(WorldError::InfeasibleAction);
+                }
+            }
+            _ => return Err(WorldError::InvalidBinding),
         }
-        let mut room = BTreeMap::<(AccountId, ResourceId), Option<(Quantity, u32)>>::new();
-        for entry in &plan.deferred {
-            let payer = binding
-                .payout_accounts
-                .get(entry.payout)
-                .ok_or(WorldError::InfeasibleAction)?;
-            if entry.obligation.is_some()
-                || self
-                    .active_wage_deferral(*payer)
-                    .is_none_or(|(policy, _)| policy != entry.policy)
+        let taken = bundle
+            .claims
+            .into_iter()
+            .map(|claim| (claim.thing, claim.amount))
+            .chain(named.into_iter().map(|thing| (thing, 1)));
+        for (thing, amount) in taken {
+            let free = match left.get(&thing) {
+                Some(free) => *free,
+                None => self.free_of(&thing)?,
+            };
+            left.insert(
+                thing,
+                free.checked_sub(amount)
+                    .ok_or(WorldError::InfeasibleAction)?,
+            );
+        }
+        Ok(())
+    }
+
+    /// Start a plan [`World::check_plan`] accepted.
+    fn start_planned(&mut self, plan: &PlannedAction) -> Result<ActionOutcome, WorldError> {
+        let intent = &plan.intent;
+        let (actor, action) = (intent.actor, intent.action_id);
+        let account = self.actor_binding(actor)?.account;
+        if let Err(error) = self.check_action_actor(actor, account) {
+            if self.is_service_bound(actor, action) && matches!(error, WorldError::InvalidMovement)
             {
                 return Err(WorldError::InfeasibleAction);
             }
-        }
-        for (index, (payout, payer)) in intent
-            .payouts
-            .iter()
-            .zip(&binding.payout_accounts)
-            .enumerate()
-        {
-            if plan.deferred.iter().any(|entry| entry.payout == index) {
-                continue;
-            }
-            let allowance = room
-                .entry((*payer, payout.resource))
-                .or_insert_with(|| self.wage_allowance_room(*payer, payout.resource));
-            if let Some((amount, payouts)) = allowance {
-                if *payouts == 0 || *amount < payout.amount {
-                    return Err(WorldError::InfeasibleAction);
-                }
-                *amount = amount
-                    .checked_sub(payout.amount)
-                    .ok_or(WorldError::Overflow)?;
-                *payouts -= 1;
-            }
+            return Err(error);
         }
         self.begin_intent(
             actor,
