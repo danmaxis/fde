@@ -724,3 +724,33 @@ entries go at the end.
   that part of a `simul` tick is not diagnosed yet.
 - **Verification:** the worker's targeted run (31 tests, fmt, clippy of
   the crate). The full verification comes with T2.
+
+### T2: worlds of scarcity (2026-12-20)
+
+- **Worker:** Sonnet 5.5, worktree `simul-t2-scarcity`, commit `8916312`;
+  report in `docs/handoffs/2026-12-20-worker-simul-t2-scarcity.md`.
+- **What:** `scarcity.rs`: `two_shops(seed, population)` and
+  `two_employers(seed, population)`, custom scenarios with no regime,
+  planner, prices or travel, no new `LaboratoryKind`. Supply arrives each
+  tick by native production: shops 40% and 50% of the people, employers
+  40% and 40%. A person has only the two actions; every proposal is
+  [first, second]. `scarcity_worlds.rs`, nine tests at 30, 100 and 300.
+- **Assumptions to know:** a place at an employer is a wage its account can
+  reserve, refilled each tick by a production of credits: money made by a
+  schedule. Rest and socializing are not offered, or nobody would lose
+  every alternative.
+- **What the worlds show (30 people, 24 ticks):** the number served a tick
+  is the same in the three modes (shops 12 / 15 / 3 unserved, employers
+  12 / 12 / 6). Who is served differs: sequential never serves persons 28
+  to 30; shuffled and simul spread it (fewest served ticks 19 and 18 in the
+  shops, 16 and 14 at the employers).
+- **Finding, for V4:** the reason `Contended` lists every unit that took
+  the thing, as the contract says. The arbitration event of a loser grows
+  with the people and the events of a tick with their square; the test
+  file takes about ten minutes in a debug build because of the worlds of
+  300. Not changed: it is the contract's wording.
+- **Tests:** two seen failing against a stub, others against real causes
+  while the worlds were built (the report says which). At 300, repeat and
+  resume are checked under `simul` only.
+- **Review by the coordinator:** the source diff was read whole; the test
+  file was read by its list of tests only. Nothing changed.
