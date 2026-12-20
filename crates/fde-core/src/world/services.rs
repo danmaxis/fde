@@ -702,8 +702,16 @@ impl World {
         ))
     }
 
-    /// The places of `facility` no active service claim holds.
+    /// The places of `facility` no active service claim holds; none while
+    /// an operation uses the facility.
     pub(super) fn facility_free(&self, facility: &AssetId) -> Result<u64, WorldError> {
+        if self.operation_receipts.iter().any(|receipt| {
+            receipt.request.tick <= self.tick
+                && self.tick < receipt.effective_end()
+                && receipt.request.assets.contains(facility)
+        }) {
+            return Ok(0);
+        }
         let capacity = self
             .operations
             .asset_roles

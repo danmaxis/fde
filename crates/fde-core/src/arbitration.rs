@@ -213,6 +213,10 @@ pub enum ArbitrationError {
     /// A member of a share group has a private claim on the thing the group
     /// divides. Not supported: the group alone spends that thing.
     GroupPrivateClaimOnSharedThing,
+    /// Two members of a share group have a private claim on one thing. Not
+    /// supported: units that take of one thing belong in the order of the
+    /// tick, each on its own.
+    GroupPrivateOverlap,
     /// A member of a share group has a private pool. Not supported yet.
     GroupPrivatePools,
     /// A pool names one candidate twice. A pool's candidates are distinct

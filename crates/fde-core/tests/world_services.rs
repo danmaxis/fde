@@ -1443,7 +1443,10 @@ fn nothing_is_proposed_for_somebody_cancelled_in_this_tick() {
             proof: "returned".into(),
         })
         .unwrap();
-    assert!(world.start_action(PersonId(1), 10).is_err());
+    assert_eq!(
+        world.start_action(PersonId(1), 10).map(|_| ()),
+        Err(fde_core::world::WorldError::Busy)
+    );
     assert_eq!(
         world.propose_bound_actions(PersonId(1)),
         Err(fde_core::world::WorldError::Busy)

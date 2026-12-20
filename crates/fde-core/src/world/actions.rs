@@ -1912,14 +1912,16 @@ impl World {
                     None => u64::MAX,
                 }
             }
-            // Free to act or to serve: not at something already.
-            Thing::PersonTime { person } => u64::from(
-                self.people.contains_key(person)
+            // Free to act or to serve: not at something already, on the
+            // way somewhere, or at an activity.
+            Thing::PersonTime { person } => u64::from(self.people.get(person).is_some_and(|who| {
+                who.activity.is_none()
                     && !(self.pending.contains_key(person)
                         || self.is_operating(*person)
                         || self.has_native_travel_request(*person)
-                        || self.is_claimed_service_staff(*person)),
-            ),
+                        || self.movement_engages(*person)
+                        || self.is_claimed_service_staff(*person))
+            })),
             // One action started in a tick, and none after one was settled
             // or cancelled in it.
             Thing::PersonalAction { person } => u64::from(
@@ -1965,8 +1967,11 @@ impl World {
         }
         match self.preflight_form(intent, account, &owed) {
             Ok(()) => Ok(vec![now, owed]),
-            // What it would hold is not there: this form is not open.
-            Err(WorldError::Economy(_)) => Ok(vec![now]),
+            // What it would hold is not there: this form is not open. Any
+            // other failure is not scarcity and is not hidden.
+            Err(WorldError::Economy(crate::economy::EconomyError::InsufficientAvailable)) => {
+                Ok(vec![now])
+            }
             Err(error) => Err(error),
         }
     }
@@ -2006,6 +2011,9 @@ impl World {
         if self.work_is_barred(actor, &binding, &template) {
             return Err(WorldError::InfeasibleAction);
         }
+        // The service of the action stands open in the state read: its
+        // facility, its site, its capacity and its staff.
+        self.service_assessment_for_action(actor, action)?;
         // The refusals of the decision that are not a score: whether the
         // person may do this at all, and its budget.
         let context = self.decision_context(actor, account, &binding, &template)?;

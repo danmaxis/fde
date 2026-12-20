@@ -312,7 +312,8 @@ fn a_pool_takes_the_first_free_candidates_in_their_order() {
                 0,
                 Reason::PoolContended {
                     pool: 0,
-                    by: vec![key(1), key(2)]
+                    by: vec![key(1), key(2)],
+                    unable: vec![]
                 }
             )]
         }
@@ -916,7 +917,8 @@ fn pool_contention_names_only_who_took_what_was_there() {
                 0,
                 Reason::PoolContended {
                     pool: 0,
-                    by: vec![key(2)]
+                    by: vec![key(2)],
+                    unable: vec![]
                 }
             )]
         }
@@ -939,7 +941,8 @@ fn pool_contention_names_only_who_took_what_was_there() {
                 0,
                 Reason::PoolContended {
                     pool: 0,
-                    by: vec![key(2)]
+                    by: vec![key(2)],
+                    unable: vec![]
                 }
             )]
         }
@@ -970,9 +973,126 @@ fn pool_contention_does_not_name_who_forbade_a_candidate_that_was_never_there() 
         Outcome::NotAdmitted {
             skipped: vec![(
                 0,
+                Reason::PoolUnable {
+                    pool: 0,
+                    unable: vec![(PersonId(2), key(2))]
+                }
+            )]
+        }
+    );
+}
+
+/// Unit 3 asks for the pools given; units 1 and 2 are `first` and `second`.
+fn third_asks(
+    start: &BTreeMap<Thing, u64>,
+    first: Entry,
+    second: Entry,
+    pools: Vec<Pool>,
+) -> Outcome {
+    let entries = [first, second, proposal(3, vec![pools_alt(pools)])];
+    run(start, &entries).outcomes[2].clone()
+}
+
+fn forbidding(subject: u64, person: u64) -> Entry {
+    let mut alternative = alt(&[]);
+    alternative.forbids = vec![PersonId(person)];
+    proposal(subject, vec![alternative])
+}
+
+fn taking(subject: u64, thing: Thing) -> Entry {
+    proposal(subject, vec![alt(&[(thing, 1)])])
+}
+
+#[test]
+fn a_pool_blames_only_who_took_the_candidates_of_the_pool_that_failed() {
+    // Unit 1 takes person 2, unit 2 takes person 3. The first pool still
+    // has person 1; the second lost its only candidate to unit 2 alone.
+    let start = free(&[(time(1), 1), (time(2), 1), (time(3), 1)]);
+    assert_eq!(
+        third_asks(
+            &start,
+            taking(1, time(2)),
+            taking(2, time(3)),
+            vec![pool(vec![time(1), time(2)], 1), pool(vec![time(3)], 1)],
+        ),
+        Outcome::NotAdmitted {
+            skipped: vec![(
+                0,
+                Reason::PoolContended {
+                    pool: 1,
+                    by: vec![key(2)],
+                    unable: vec![]
+                }
+            )]
+        }
+    );
+}
+
+#[test]
+fn a_candidate_taken_is_not_blamed_on_who_forbade_the_person_afterwards() {
+    let start = free(&[(time(2), 1)]);
+    assert_eq!(
+        third_asks(
+            &start,
+            taking(1, time(2)),
+            forbidding(2, 2),
+            vec![pool(vec![time(2)], 1)],
+        ),
+        Outcome::NotAdmitted {
+            skipped: vec![(
+                0,
                 Reason::PoolContended {
                     pool: 0,
-                    by: vec![key(2)]
+                    by: vec![key(1)],
+                    unable: vec![]
+                }
+            )]
+        }
+    );
+}
+
+#[test]
+fn a_pool_that_lost_to_a_taker_and_to_a_ban_says_both_apart() {
+    let start = free(&[(time(1), 1), (time(2), 1)]);
+    assert_eq!(
+        third_asks(
+            &start,
+            taking(1, time(1)),
+            forbidding(2, 2),
+            vec![pool(vec![time(1), time(2)], 1)],
+        ),
+        Outcome::NotAdmitted {
+            skipped: vec![(
+                0,
+                Reason::PoolContended {
+                    pool: 0,
+                    by: vec![key(1)],
+                    unable: vec![(PersonId(2), key(2))]
+                }
+            )]
+        }
+    );
+}
+
+#[test]
+fn a_pool_whose_candidate_went_to_an_earlier_pool_names_what_that_pool_lost() {
+    // Unit 1 takes person 1. The first pool then takes person 2, the only
+    // candidate of the second, which lost nothing itself.
+    let start = free(&[(time(1), 1), (time(2), 1), (cash(1), 1)]);
+    assert_eq!(
+        third_asks(
+            &start,
+            taking(1, time(1)),
+            taking(2, cash(1)),
+            vec![pool(vec![time(1), time(2)], 1), pool(vec![time(2)], 1)],
+        ),
+        Outcome::NotAdmitted {
+            skipped: vec![(
+                0,
+                Reason::PoolContended {
+                    pool: 1,
+                    by: vec![key(1)],
+                    unable: vec![]
                 }
             )]
         }
@@ -1094,4 +1214,39 @@ fn an_empty_group_is_refused() {
         run_groups(&free(&[(cash(1), 5)]), &[group(1, 1, vec![])]),
         Err(ArbitrationError::EmptyGroup)
     );
+}
+
+#[test]
+fn two_members_of_a_group_cannot_claim_one_private_thing() {
+    // Each would fit alone; together they would take person 9 twice.
+    let with = |subject: u64, claims: &[(Thing, u64)]| {
+        let mut one = member(subject, 1);
+        one.private = bundle(claims);
+        one
+    };
+    for there in [1, 2] {
+        assert_eq!(
+            run_groups(
+                &free(&[(cash(1), 2), (cash(2), there)]),
+                &[group(
+                    1,
+                    1,
+                    vec![with(100, &[(cash(2), 1)]), with(101, &[(cash(2), 1)])]
+                )]
+            ),
+            Err(ArbitrationError::GroupPrivateOverlap),
+            "{there} free"
+        );
+    }
+    // One member may claim a thing of its own twice.
+    let resolution = run_groups(
+        &free(&[(cash(1), 2), (cash(2), 2)]),
+        &[group(
+            1,
+            1,
+            vec![with(100, &[(cash(2), 1), (cash(2), 1)]), member(101, 1)],
+        )],
+    )
+    .unwrap();
+    assert_eq!(resolution.free[&cash(2)], 0);
 }

@@ -106,8 +106,19 @@ pub enum Reason {
     PoolContended {
         /// The pool's place in the bundle.
         pool: usize,
-        /// The units that took its candidates or made them unable.
+        /// The units that took its candidates, in the order of the tick.
         by: Vec<UnitKey>,
+        /// The candidates who were not taken and were made unable to act,
+        /// each with the admission that made it so.
+        unable: Vec<(PersonId, UnitKey)>,
+    },
+    /// The pool had enough at the start and nobody took them: candidates
+    /// were made unable to act. Not contention.
+    PoolUnable {
+        /// The pool's place in the bundle.
+        pool: usize,
+        /// Who, each with the admission that made it so.
+        unable: Vec<(PersonId, UnitKey)>,
     },
     /// Somebody the alternative needs cannot act.
     RequirementFalse {
@@ -302,23 +313,27 @@ impl Pass<'_> {
                     by: self.takers.get(&thing).cloned().unwrap_or_default(),
                     thing,
                 }),
-                Err(Miss::Pool(pool)) => Err(Reason::PoolContended {
-                    pool,
-                    by: self.pool_cause(bundle, pool)?,
-                }),
+                Err(Miss::Pool(pool)) => Err(self.pool_cause(bundle, pool)?),
             },
         )
     }
 
-    /// The units that made a candidate of the pools up to `last` unusable
-    /// after it was usable at the start: those that took it, or made the
-    /// person unable. A candidate is usable when more is free of it than the
-    /// bundle's own claims use. In the order of the tick.
-    fn pool_cause(&self, bundle: &Bundle, last: usize) -> Result<Vec<UnitKey>, ArbitrationError> {
+    /// Why the pool at `failed` has too few candidates now, when it had
+    /// enough at the start. A candidate is lost when it was usable at the
+    /// start (more free of it than the bundle's own claims use, and the
+    /// person able) and is not now: taken, which names the units that took
+    /// of it, or else its person made unable, which names that admission.
+    /// One taken is not also blamed on who forbade the person afterwards.
+    ///
+    /// The losses of the failed pool are named. If it has none, its
+    /// candidates went to the earlier pools of the same bundle, which lost
+    /// theirs: then the losses of the pools up to it are named.
+    fn pool_cause(&self, bundle: &Bundle, failed: usize) -> Result<Reason, ArbitrationError> {
         let claims = claimed(bundle)?;
-        let mut by = Vec::<UnitKey>::new();
-        for pool in &bundle.pools[..=last] {
-            for candidate in &pool.candidates {
+        let losses = |pools: &[super::Pool]| {
+            let mut by = Vec::<UnitKey>::new();
+            let mut unable = Vec::<(PersonId, UnitKey)>::new();
+            for candidate in pools.iter().flat_map(|pool| &pool.candidates) {
                 let used = claims.get(candidate).copied().unwrap_or(0);
                 let person = match candidate {
                     Thing::PersonTime { person } => Some(person),
@@ -331,15 +346,34 @@ impl Pass<'_> {
                 }
                 if self.free.get(candidate).copied().unwrap_or(0) <= used {
                     by.extend(self.takers.get(candidate).into_iter().flatten().cloned());
-                }
-                if let Some(Some(key)) = person.and_then(|p| self.unable.get(p)) {
-                    by.push(key.clone());
+                } else if let Some(person) = person
+                    && let Some(Some(key)) = self.unable.get(person)
+                {
+                    unable.push((*person, key.clone()));
                 }
             }
+            by.sort_by_key(|key| self.position.get(key).copied());
+            by.dedup();
+            unable.sort();
+            unable.dedup();
+            (by, unable)
+        };
+        let (mut by, mut unable) = losses(&bundle.pools[failed..=failed]);
+        if by.is_empty() && unable.is_empty() {
+            (by, unable) = losses(&bundle.pools[..=failed]);
         }
-        by.sort_by_key(|key| self.position.get(key).copied());
-        by.dedup();
-        Ok(by)
+        Ok(if by.is_empty() && !unable.is_empty() {
+            Reason::PoolUnable {
+                pool: failed,
+                unable,
+            }
+        } else {
+            Reason::PoolContended {
+                pool: failed,
+                by,
+                unable,
+            }
+        })
     }
 
     /// Subtract what `key` takes. `debits` has one entry a thing.
@@ -517,7 +551,13 @@ pub fn resolve(
                 if group.members.is_empty() {
                     return Err(ArbitrationError::EmptyGroup);
                 }
+                let mut owners = BTreeMap::<&Thing, &UnitKey>::new();
                 for member in &group.members {
+                    for claim in &member.private.claims {
+                        if *owners.entry(&claim.thing).or_insert(&member.key) != &member.key {
+                            return Err(ArbitrationError::GroupPrivateOverlap);
+                        }
+                    }
                     if !member.private.pools.is_empty() {
                         return Err(ArbitrationError::GroupPrivatePools);
                     }

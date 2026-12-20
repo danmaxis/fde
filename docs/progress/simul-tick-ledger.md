@@ -595,3 +595,59 @@ entries go at the end.
 - **Verification:** `bash scripts/verify.sh` on the merged tree with all
   fixes: exit 0; 3523 passed, 0 failed, 32 ignored. Not run: viewer and
   Python tests, `scripts/check-v1-freeze.py`.
+
+### V3, second read (2026-12-20)
+
+- **Review:** Codex gpt-6.3-astra read the two ranges of fixes and ran the
+  five test files they touch (118 passed). Verdict: rework, for two defects
+  of the resolver. Findings 1 and 3 closed; finding 2 closed for one batch;
+  no change of the sequential path found by reading (bytes not compared).
+- **A correction to the entry above:** the staff of a plan need not be
+  those the service would choose first. They must be as many as it needs,
+  each eligible and free, named in the configured order; a later candidate
+  is accepted, as when earlier units took the first.
+- **Fixed (coordinator):**
+  - a pool that lost its candidates named everybody who took a candidate of
+    any pool up to it, and called a ban of a person contention. Now the
+    losses of the pool that failed are named; taking and banning are kept
+    apart (`PoolContended { by, unable }`); a pool that lost only to bans
+    is `PoolUnable`, not contention; one taken is not also blamed on who
+    banned the person afterwards. Where the failed pool lost nothing
+    itself, its candidates went to earlier pools of the same bundle, and
+    the losses of the pools up to it are named;
+  - two members of a share group with a private claim on one thing are
+    refused (`GroupPrivateOverlap`);
+  - `forms_of` treats only `InsufficientAvailable` as "this form is not
+    open"; any other error is returned;
+  - `check_plan` assesses the service of the action whole in the state
+    read;
+  - `free_of`: a person on the way somewhere or at an activity has no time
+    free; a facility an operation uses has no place free.
+- **Tests:** five tests of the resolver were seen failing before the fix
+  (three new on pools, one on groups, and one earlier test whose
+  expectation changed: it pinned contention where nobody took anything,
+  which the contract does not call contention). A sixth, on a candidate
+  that went to an earlier pool, was written after the fix and not seen
+  failing. The test of the cancelled actor now pins `Busy` where it only
+  asserted an error. The three changes of the executor have no test that
+  fails without them: the reviewer found no ordinary proposal that reaches
+  them, and a plan that passes the count and fails in the commit gives the
+  same error.
+- **Order of work, as it was:** the shapes of the new reason and error, and
+  the three changes of the executor, were written with a script, not with
+  the patch tool.
+- **Left to T1, as the reviewer asked:** T1 may not publish a tick without
+  binding each plan to the exact result of the arbitration (actor, unit,
+  alternative, order, each pool choice) and to the inputs of K1; the frame
+  of tick and revision does not detect a change of state within the tick.
+  The rank of the host is to be validated against the declared set of
+  phases, with a test of a named phase whose ranks are all absent. Share
+  groups stay off in the runtime until eligibility and exact remainders
+  exist; decisions are limited to one binary pool of staff. The count of
+  `check_plan` does not reserve room for credits at a destination; an
+  overflow there fails the commit whole.
+- **Not asked again:** no third read was requested before the push; the
+  two defects are local and have tests.
+- **Verification:** `bash scripts/verify.sh`: exit 0; 3533 passed, 0
+  failed, 32 ignored. Not run: viewer and Python tests,
+  `scripts/check-v1-freeze.py`.
