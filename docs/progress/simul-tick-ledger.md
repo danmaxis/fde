@@ -381,3 +381,47 @@ entries go at the end.
   Standard: fits; 23 min 1 s (57.5 s/tick), peak 9,288 MiB, output 531 MiB.
   Daily life: did not fit the 30 minutes. Times on Zordon are not comparable
   with the VM's.
+
+### P1: every open action of a person, ranked (2026-12-20)
+
+- **Built (coordinator, `533e396`):** `World::rank_bound_actions` returns
+  every bound action that passes preflight with its score, best first (score
+  descending, then action id), with the refused ones and the weights.
+  `evaluate_bound_actions` now derives from it: the selected action is the
+  first alternative. Read-only.
+- **Test first:** `crates/fde-core/tests/ranked_alternatives.rs` (5 tests)
+  failed to compile before the code (no method `rank_bound_actions`). After
+  the code one test still failed because the fixture's score order was its id
+  order, which proved nothing; the actions were renumbered so the ranking is
+  out of id order. That is a change to the fixture, not to what is asserted.
+- **Verification:** `bash scripts/verify.sh`: exit 0; 3373 passed, 0 failed,
+  32 ignored. Not run: viewer and Python tests, `scripts/check-v1-freeze.py`.
+
+### A1: the four arbitration rules as pure functions (2026-12-20)
+
+- **Built (worker, Claude Sonnet 5.5, `6b3864b`, merged `97d20ee`):**
+  `crates/fde-core/src/arbitration.rs` with `order_units` (the one strict
+  total order of contract K2) and `divide_shares` (pro rata by the amount
+  owed, largest remainder, ties by the `REMAINDER` draw and then the key);
+  30 tests in `crates/fde-core/tests/arbitration_rules.rs`. Nothing calls the
+  module yet. Report:
+  [`2026-12-19-worker-simul-a1-arbitration.md`](../handoffs/2026-12-19-worker-simul-a1-arbitration.md).
+- **Coordinator:** read the module against the contract and found no
+  difference; after the merge `arbitration_rules` 30 passed,
+  `ranked_alternatives` 5 passed, clippy and fmt clean on `fde-core`. The full
+  verification of the merged tree is left to the next node.
+- **Six questions of the worker about the contract.** The literal reading
+  was taken in each; they go to the review at V3:
+  1. the host rank or the draw is compared only after the rule's priority;
+  2. host ranks are validated per (phase, subphase, class), not per priority;
+  3. under `StableIdOrder` part 4 compares subjects and then origin, and the
+     rule only in part 5;
+  4. the granularity of "every unit of the phases it names";
+  5. the remainder draw uses alternative 0;
+  6. a member that asks for nothing is accepted and receives nothing.
+- **Gaps the worker states:** serde formats are derived and not pinned; the
+  fairness bounds (1,800 to 2,200 of 10,000) were chosen by eye; the vectors
+  of the drawn order were pinned from the implementation alone (the entity
+  vectors were checked against a separate Python implementation); most tests
+  passed on their first run once the module compiled, so they were seen red
+  only by the missing module.
