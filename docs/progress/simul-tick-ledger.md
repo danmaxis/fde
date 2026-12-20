@@ -425,3 +425,38 @@ entries go at the end.
   vectors were checked against a separate Python implementation); most tests
   passed on their first run once the module compiled, so they were seen red
   only by the missing module.
+
+### P2: what each alternative claims (2026-12-20)
+
+- **Built (coordinator):** `World::propose_bound_actions` gives the ranking
+  of P1 with, for each alternative, its bundle (`arbitration::Bundle`): every
+  hold on a balance, a declared wage allowance by amount and by payout, the
+  actor's time and their one action of the tick, and for a service action a
+  use of the tick, a concurrent place, a place of the facility and a pool of
+  staff. The types `Thing`, `Claim`, `Pool` and `Bundle` are in
+  `arbitration.rs`; only the things an action needs are there yet. The
+  evaluation and the ranking of the sequential tick are not touched: the
+  preflight was split in two without changing what it does, and the staff
+  test of a service was moved into one helper.
+- **Two choices the contract does not spell out; they go to the review at
+  V3:**
+  1. An action whose payer declared a wage deferral has two forms: the one
+     that would start now, and right behind it, with the same score, the one
+     where every such payout is owed and nothing of that payer is claimed. So
+     a worker who loses the payer's cash to an earlier unit works on credit
+     instead of falling to another action, as in the sequential tick. K1 says
+     "the action's deferred-payout alternative applies where one is declared".
+  2. Staff of a service are claimed as a pool: any N of the eligible staff
+     who are free in the state read, taken in the configured order. Claiming
+     the first free one by name would refuse a second customer of the tick
+     while another staff member stood free. The actor claims their own time
+     too, so somebody admitted to act cannot also serve in that tick; today
+     that depends on who came first.
+- **Test first:** tests added to `ranked_alternatives.rs`,
+  `world_wage_allowance.rs` and `world_services.rs`; they failed to compile
+  before the code (no `propose_bound_actions`, no `Claim` or `Thing`) and all
+  passed on the first run after it. No mutation was tried.
+- **Order of work, as it was:** the new tests were appended by a shell
+  script, not the patch tool.
+- **Verification:** `bash scripts/verify.sh`: exit 0; 3445 passed, 0 failed,
+  32 ignored. Not run: viewer and Python tests, `scripts/check-v1-freeze.py`.

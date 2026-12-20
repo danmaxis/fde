@@ -410,3 +410,100 @@ fn a_wage_never_paid_because_the_worker_died_returns_to_the_allowance() {
         save["obligation_journal"]["allowances"][0]["used_payouts"] = json!(2);
     });
 }
+
+// P2 of the simul-tick plan: what a paid work claims of its payer, and the
+// owed form that stands behind the paid one where a deferral is declared.
+
+fn shop_claims(alternative: &fde_core::world::ProposedAlternative) -> Vec<(String, u64)> {
+    use fde_core::arbitration::Thing;
+    alternative
+        .bundle
+        .claims
+        .iter()
+        .filter_map(|claim| match &claim.thing {
+            Thing::Balance { account, resource } if *account == SHOP && *resource == CREDITS => {
+                Some(("balance".to_string(), claim.amount))
+            }
+            Thing::WageAmount { payer, resource } if *payer == SHOP && *resource == CREDITS => {
+                Some(("wage_amount".to_string(), claim.amount))
+            }
+            Thing::WagePayouts { payer, resource } if *payer == SHOP && *resource == CREDITS => {
+                Some(("wage_payouts".to_string(), claim.amount))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn paid_work_claims_the_balance_and_a_declared_allowance() {
+    let mut w = fixture(10_000);
+    let proposal = w.propose_bound_actions(WORKER).unwrap();
+    assert_eq!(proposal.alternatives.len(), 1);
+    assert_eq!(
+        shop_claims(&proposal.alternatives[0]),
+        vec![("balance".to_string(), 1_000)],
+        "no allowance declared: no limit, nothing of it to claim"
+    );
+    allow(&mut w, "a1", allowance(3_000, 2)).unwrap();
+    let proposal = w.propose_bound_actions(WORKER).unwrap();
+    assert_eq!(proposal.alternatives.len(), 1);
+    assert_eq!(
+        shop_claims(&proposal.alternatives[0]),
+        vec![
+            ("balance".to_string(), 1_000),
+            ("wage_amount".to_string(), 1_000),
+            ("wage_payouts".to_string(), 1),
+        ]
+    );
+    assert!(proposal.alternatives[0].deferred.is_empty());
+}
+
+#[test]
+fn with_a_deferral_the_paid_form_comes_first_and_the_owed_form_behind_it() {
+    let mut w = fixture(10_000);
+    allow(&mut w, "a1", allowance(1_000, 1)).unwrap();
+    let policy = declare(&mut w, "d1", Some(terms())).unwrap();
+    let proposal = w.propose_bound_actions(WORKER).unwrap();
+    assert_eq!(proposal.alternatives.len(), 2, "one action, two forms");
+    let (paid, owed) = (&proposal.alternatives[0], &proposal.alternatives[1]);
+    assert_eq!(paid.intent, owed.intent);
+    assert_eq!(paid.score, owed.score);
+    assert!(paid.deferred.is_empty());
+    assert_eq!(shop_claims(paid).len(), 3);
+    assert_eq!(owed.deferred.len(), 1);
+    assert_eq!(
+        (owed.deferred[0].payout, owed.deferred[0].policy),
+        (0, policy)
+    );
+    assert_eq!(owed.deferred[0].obligation, None);
+    assert!(shop_claims(owed).is_empty(), "owed work takes nothing now");
+    // The evaluation of today is the paid form.
+    assert_eq!(
+        w.evaluate_bound_actions(WORKER).unwrap().selected,
+        Some(paid.intent.clone())
+    );
+}
+
+#[test]
+fn where_nothing_can_be_paid_only_the_owed_form_is_proposed() {
+    // No room in the allowance.
+    let mut w = fixture(10_000);
+    allow(&mut w, "a1", allowance(0, 0)).unwrap();
+    let proposal = w.propose_bound_actions(WORKER).unwrap();
+    assert!(proposal.alternatives.is_empty(), "no deferral: no work");
+    assert_eq!(proposal.rejected.len(), 1);
+    declare(&mut w, "d1", Some(terms())).unwrap();
+    let proposal = w.propose_bound_actions(WORKER).unwrap();
+    assert_eq!(proposal.alternatives.len(), 1);
+    assert_eq!(proposal.alternatives[0].deferred.len(), 1);
+    assert!(shop_claims(&proposal.alternatives[0]).is_empty());
+
+    // No cash.
+    let mut w = fixture(0);
+    declare(&mut w, "d1", Some(terms())).unwrap();
+    let proposal = w.propose_bound_actions(WORKER).unwrap();
+    assert_eq!(proposal.alternatives.len(), 1);
+    assert_eq!(proposal.alternatives[0].deferred.len(), 1);
+    assert!(shop_claims(&proposal.alternatives[0]).is_empty());
+}

@@ -293,3 +293,93 @@ fn a_person_who_cannot_act_has_no_alternative_and_the_same_errors() {
         world.evaluate_bound_actions(PersonId(99)).unwrap_err()
     );
 }
+
+/// P2: what each alternative would take if it started, from the state read.
+#[test]
+fn each_alternative_claims_what_starting_it_would_hold() {
+    use fde_core::arbitration::{Claim, Thing};
+    use fde_core::economy::AccountId;
+
+    let world = fixture();
+    let proposal = world.propose_bound_actions(PersonId(1)).unwrap();
+    let ranked = world.rank_bound_actions(PersonId(1)).unwrap();
+    // The same actions in the same order with the same scores.
+    assert_eq!(
+        proposal
+            .alternatives
+            .iter()
+            .map(|a| (a.intent.clone(), a.score))
+            .collect::<Vec<_>>(),
+        ranked
+            .alternatives
+            .iter()
+            .map(|a| (a.intent.clone(), a.score))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(proposal.actor, PersonId(1));
+    assert_eq!(proposal.rejected, ranked.rejected);
+    assert_eq!(proposal.weights, ranked.weights);
+
+    let shop = AccountId(1);
+    let wallet = AccountId(2);
+    let person = [
+        Claim {
+            thing: Thing::PersonTime {
+                person: PersonId(1),
+            },
+            amount: 1,
+        },
+        Claim {
+            thing: Thing::PersonalAction {
+                person: PersonId(1),
+            },
+            amount: 1,
+        },
+    ];
+    let with = |first: Option<Claim>| -> Vec<Claim> {
+        first.into_iter().chain(person.iter().cloned()).collect()
+    };
+    for alternative in &proposal.alternatives {
+        let expected = match alternative.intent.action_id {
+            EAT => with(Some(Claim {
+                thing: Thing::Balance {
+                    account: wallet,
+                    resource: ResourceId(2),
+                },
+                amount: 1_000,
+            })),
+            WORK | LONG_WORK => with(Some(Claim {
+                thing: Thing::Balance {
+                    account: shop,
+                    resource: ResourceId(1),
+                },
+                amount: 1_000,
+            })),
+            REST => with(None),
+            other => panic!("unexpected action {other}"),
+        };
+        assert_eq!(
+            alternative.bundle.claims, expected,
+            "action {}",
+            alternative.intent.action_id
+        );
+        assert!(alternative.bundle.pools.is_empty());
+        assert_eq!(alternative.bundle.requires, vec![PersonId(1)]);
+        assert!(alternative.deferred.is_empty());
+    }
+    assert_eq!(proposal.alternatives.len(), 4);
+}
+
+#[test]
+fn proposing_reads_and_changes_nothing() {
+    let world = fixture();
+    let before = serde_json::to_string(&world).unwrap();
+    let first = world.propose_bound_actions(PersonId(1)).unwrap();
+    let second = world.propose_bound_actions(PersonId(1)).unwrap();
+    assert_eq!(first, second);
+    assert_eq!(serde_json::to_string(&world).unwrap(), before);
+    assert_eq!(
+        world.propose_bound_actions(PersonId(99)).unwrap_err(),
+        world.rank_bound_actions(PersonId(99)).unwrap_err()
+    );
+}

@@ -1158,3 +1158,72 @@ fn a_checkpoint_carries_a_service_stay_in_progress() {
     assert_eq!(closed["checkpoint"]["services"]["events"], 2);
     serde_json::from_value::<World>(closed).unwrap();
 }
+
+/// P2 of the simul-tick plan: a service action claims a use of the tick, a
+/// concurrent place, a place of the facility, and as many of the staff who
+/// are free as it needs, taken from them in the configured order.
+#[test]
+fn a_service_action_claims_its_use_its_places_and_a_pool_of_staff() {
+    use fde_core::arbitration::{Claim, Pool, Thing};
+
+    let world = fixture_with(
+        2,
+        ServiceCapacity {
+            concurrent: 2,
+            per_tick: 2,
+        },
+    );
+    let facility = world.service_definitions()[0].facility.clone();
+    let proposal = world.propose_bound_actions(PersonId(1)).unwrap();
+    let alternative = proposal
+        .alternatives
+        .iter()
+        .find(|alternative| alternative.intent.action_id == 10)
+        .unwrap();
+    for thing in [
+        Thing::ServiceUse {
+            service: ServiceId(1),
+        },
+        Thing::ServiceConcurrent {
+            service: ServiceId(1),
+        },
+        Thing::FacilityPlace { facility },
+        Thing::PersonTime {
+            person: PersonId(1),
+        },
+        Thing::PersonalAction {
+            person: PersonId(1),
+        },
+    ] {
+        assert!(
+            alternative.bundle.claims.contains(&Claim {
+                thing: thing.clone(),
+                amount: 1
+            }),
+            "{thing:?} in {:?}",
+            alternative.bundle.claims
+        );
+    }
+    assert_eq!(alternative.bundle.claims.len(), 5);
+    assert_eq!(
+        alternative.bundle.pools,
+        vec![Pool {
+            candidates: vec![
+                Thing::PersonTime {
+                    person: PersonId(2)
+                },
+                Thing::PersonTime {
+                    person: PersonId(3)
+                },
+            ],
+            count: 1,
+        }]
+    );
+    // The staff member the present admission takes is the first of the pool.
+    let mut started = world.clone();
+    started.start_action(PersonId(1), 10).unwrap();
+    assert_eq!(
+        serde_json::to_value(&started).unwrap()["service_store"]["claims"]["1"]["staff"],
+        serde_json::json!([2])
+    );
+}

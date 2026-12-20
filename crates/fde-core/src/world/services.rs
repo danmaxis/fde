@@ -14,6 +14,10 @@ use crate::{assets::AssetId, people::ActionKind};
 #[serde(transparent)]
 pub struct ServiceId(pub u64);
 
+/// The service, its facility, every eligible staff member who is free now in
+/// the configured order, and how many are needed.
+pub(super) type ServiceClaimParts = (ServiceId, AssetId, Vec<PersonId>, u16);
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ServiceCapacity {
     pub concurrent: u32,
@@ -486,23 +490,7 @@ impl World {
         }
         let mut staff = Vec::new();
         for candidate in &definition.staffing.eligible_staff {
-            if *candidate == actor
-                || !self.people.get(candidate).is_some_and(|person| {
-                    person.life == crate::people::LifeState::Alive
-                        && !matches!(
-                            person.legal_status,
-                            crate::people::LegalStatus::Detained { .. }
-                        )
-                })
-            {
-                continue;
-            }
-            if self.current_position(*candidate)
-                != Some(super::CurrentPosition::KnownAt(definition.site))
-            {
-                continue;
-            }
-            if self.staff_is_occupied(*candidate, actor) {
+            if !self.staff_is_free_for(*candidate, actor, definition) {
                 continue;
             }
             staff.push(*candidate);
@@ -514,6 +502,56 @@ impl World {
             return Err(ServiceUnavailableReason::StaffUnavailable);
         }
         Ok(staff)
+    }
+
+    /// Whether `candidate` may serve `actor` at the service now: alive, not
+    /// detained, at the site and not occupied.
+    fn staff_is_free_for(
+        &self,
+        candidate: PersonId,
+        actor: PersonId,
+        definition: &ServiceDefinition,
+    ) -> bool {
+        candidate != actor
+            && self.people.get(&candidate).is_some_and(|person| {
+                person.life == crate::people::LifeState::Alive
+                    && !matches!(
+                        person.legal_status,
+                        crate::people::LegalStatus::Detained { .. }
+                    )
+            })
+            && self.current_position(candidate)
+                == Some(super::CurrentPosition::KnownAt(definition.site))
+            && !self.staff_is_occupied(candidate, actor)
+    }
+
+    /// What a service action of `actor` would take; `None` for an action
+    /// that is not bound to a service.
+    pub(super) fn service_claim_parts(
+        &self,
+        actor: PersonId,
+        action_id: u64,
+    ) -> Result<Option<ServiceClaimParts>, WorldError> {
+        let Some(binding) = self.service_store.binding(actor, action_id) else {
+            return Ok(None);
+        };
+        let definition = self
+            .service_store
+            .definition(binding.service_id)
+            .ok_or(WorldError::InvalidBinding)?;
+        let free = definition
+            .staffing
+            .eligible_staff
+            .iter()
+            .copied()
+            .filter(|candidate| self.staff_is_free_for(*candidate, actor, definition))
+            .collect();
+        Ok(Some((
+            definition.id,
+            definition.facility.clone(),
+            free,
+            definition.staffing.minimum,
+        )))
     }
 
     fn validate_service_bootstrap(&self) -> Result<(), WorldError> {

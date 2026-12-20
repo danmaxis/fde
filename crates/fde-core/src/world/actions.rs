@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{World, WorldError};
 use crate::{
+    arbitration::{Bundle, Claim, Pool, Thing},
     economy::{
         Account, AccountId, AccountOwner, LedgerEntry, LedgerId, LedgerMovement, ReservationId,
     },
@@ -137,6 +138,29 @@ pub struct RankedAlternative {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RankedAlternatives {
     pub alternatives: Vec<RankedAlternative>,
+    pub rejected: Vec<RejectedCandidate>,
+    pub weights: DecisionWeights,
+}
+
+/// One form of one action an actor could start, with all it would take. An
+/// action whose payer declared a wage deferral has two forms: the one that
+/// would start now, and behind it the one where every such payout is owed.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProposedAlternative {
+    pub intent: CostedIntent,
+    pub score: i64,
+    /// The payouts this form leaves owed under a declared deferral.
+    pub deferred: Vec<DeferredPayout>,
+    /// What starting this form takes (contract K2).
+    pub bundle: Bundle,
+}
+
+/// What [`World::propose_bound_actions`] gives: the actor's ranked
+/// alternatives with their claims, read from the present state alone.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ActionProposal {
+    pub actor: PersonId,
+    pub alternatives: Vec<ProposedAlternative>,
     pub rejected: Vec<RejectedCandidate>,
     pub weights: DecisionWeights,
 }
@@ -1388,13 +1412,24 @@ impl World {
             .checked_add(u64::from(intent.duration - 1))
             .ok_or(WorldError::Overflow)?;
         let deferred = self.deferred_now(intent)?;
+        self.preflight_form(intent, account, &deferred)
+    }
+
+    /// The preflight of one form of an intent: the payouts in `deferred` are
+    /// owed and hold nothing.
+    fn preflight_form(
+        &self,
+        intent: &CostedIntent,
+        account: AccountId,
+        deferred: &[DeferredPayout],
+    ) -> Result<(), WorldError> {
         let holds: Vec<_> = self
-            .holds(intent, account, self.rules_revision, &deferred)?
+            .holds(intent, account, self.rules_revision, deferred)?
             .into_iter()
             .map(|hold| (hold.from, hold.resource, hold.amount))
             .collect();
         let movements: Vec<_> = if intent.duration == 1 {
-            self.movements(intent, account, self.rules_revision, &deferred)?
+            self.movements(intent, account, self.rules_revision, deferred)?
                 .into_iter()
                 .map(|movement| {
                     (
@@ -1570,6 +1605,144 @@ impl World {
             alternatives,
             rejected: result.rejected,
             weights: result.weights,
+        })
+    }
+
+    /// The actor's proposal for a simultaneous tick: the ranking of
+    /// [`World::rank_bound_actions`], each alternative with what starting it
+    /// would take, read from the present state alone. Where a payer declared
+    /// a wage deferral, the form in which its payouts are owed stands right
+    /// behind the form that would start now, with the same score; it takes
+    /// nothing of that payer. Read-only.
+    pub fn propose_bound_actions(&self, actor: PersonId) -> Result<ActionProposal, WorldError> {
+        let RankedAlternatives {
+            alternatives: ranked,
+            rejected,
+            weights,
+        } = self.rank_bound_actions(actor)?;
+        let account = self.actor_binding(actor)?.account;
+        let mut alternatives = Vec::new();
+        for RankedAlternative { intent, score } in ranked {
+            let now = self.deferred_now(&intent)?;
+            let payers = &self.binding(actor, intent.action_id)?.payout_accounts;
+            let owed: Vec<DeferredPayout> = payers
+                .iter()
+                .enumerate()
+                .filter_map(|(payout, payer)| {
+                    self.active_wage_deferral(*payer)
+                        .map(|(policy, _)| DeferredPayout {
+                            payout,
+                            policy,
+                            obligation: None,
+                        })
+                })
+                .collect();
+            let behind = (owed != now && self.preflight_form(&intent, account, &owed).is_ok())
+                .then_some(owed);
+            for deferred in std::iter::once(now).chain(behind) {
+                let bundle = self.bundle_of(&intent, account, &deferred)?;
+                alternatives.push(ProposedAlternative {
+                    intent: intent.clone(),
+                    score,
+                    deferred,
+                    bundle,
+                });
+            }
+        }
+        Ok(ActionProposal {
+            actor,
+            alternatives,
+            rejected,
+            weights,
+        })
+    }
+
+    /// What starting one form of `intent` takes: every hold on a balance, a
+    /// declared wage allowance for each payout paid now, the actor's time and
+    /// their one action of the tick, and for a service action its use, its
+    /// places and a pool of the staff who are free.
+    fn bundle_of(
+        &self,
+        intent: &CostedIntent,
+        account: AccountId,
+        deferred: &[DeferredPayout],
+    ) -> Result<Bundle, WorldError> {
+        fn add(
+            claims: &mut BTreeMap<Thing, u64>,
+            thing: Thing,
+            amount: u64,
+        ) -> Result<(), WorldError> {
+            if amount > 0 {
+                let total = claims.entry(thing).or_default();
+                *total = total.checked_add(amount).ok_or(WorldError::Overflow)?;
+            }
+            Ok(())
+        }
+        fn units(amount: Quantity) -> Result<u64, WorldError> {
+            u64::try_from(amount.scaled()).map_err(|_| WorldError::Overflow)
+        }
+        let actor = intent.actor;
+        let mut claims = BTreeMap::new();
+        for hold in self.holds(intent, account, self.rules_revision, deferred)? {
+            add(
+                &mut claims,
+                Thing::Balance {
+                    account: hold.from,
+                    resource: hold.resource,
+                },
+                units(hold.amount)?,
+            )?;
+        }
+        let payers = &self.binding(actor, intent.action_id)?.payout_accounts;
+        for (index, (payout, payer)) in intent.payouts.iter().zip(payers).enumerate() {
+            if deferred.iter().any(|entry| entry.payout == index)
+                || self.wage_allowance_room(*payer, payout.resource).is_none()
+            {
+                continue;
+            }
+            add(
+                &mut claims,
+                Thing::WageAmount {
+                    payer: *payer,
+                    resource: payout.resource,
+                },
+                units(payout.amount)?,
+            )?;
+            add(
+                &mut claims,
+                Thing::WagePayouts {
+                    payer: *payer,
+                    resource: payout.resource,
+                },
+                1,
+            )?;
+        }
+        add(&mut claims, Thing::PersonTime { person: actor }, 1)?;
+        add(&mut claims, Thing::PersonalAction { person: actor }, 1)?;
+        let mut pools = Vec::new();
+        if let Some((service, facility, free, minimum)) =
+            self.service_claim_parts(actor, intent.action_id)?
+        {
+            add(&mut claims, Thing::ServiceUse { service }, 1)?;
+            add(&mut claims, Thing::ServiceConcurrent { service }, 1)?;
+            add(&mut claims, Thing::FacilityPlace { facility }, 1)?;
+            if minimum > 0 {
+                pools.push(Pool {
+                    candidates: free
+                        .into_iter()
+                        .map(|person| Thing::PersonTime { person })
+                        .collect(),
+                    count: u32::from(minimum),
+                });
+            }
+        }
+        Ok(Bundle {
+            claims: claims
+                .into_iter()
+                .map(|(thing, amount)| Claim { thing, amount })
+                .collect(),
+            pools,
+            requires: vec![actor],
         })
     }
 

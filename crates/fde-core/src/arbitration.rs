@@ -5,7 +5,11 @@
 //! Nothing here holds state, reads input order, uses floats, hashing or I/O.
 //! Arithmetic is checked; an overflow is a typed [`ArbitrationError`].
 
+use crate::assets::AssetId;
 use crate::draw::{DrawKey, domain, draw};
+use crate::economy::AccountId;
+use crate::world::ServiceId;
+use fde_types::{PersonId, ResourceId};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 
@@ -68,6 +72,91 @@ pub struct Member {
     pub key: UnitKey,
     /// What it is owed, in lots.
     pub demand_lots: u64,
+}
+
+/// One scarce thing that can be claimed (the table of contract K2). Only the
+/// things an action needs are here yet; the regime's are added with its
+/// families.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Thing {
+    /// Balance of a resource in an account, in scaled units.
+    Balance {
+        /// The account debited.
+        account: AccountId,
+        /// The resource.
+        resource: ResourceId,
+    },
+    /// The amount left of a payer's declared wage allowance, in scaled units.
+    WageAmount {
+        /// The payer's account.
+        payer: AccountId,
+        /// The resource.
+        resource: ResourceId,
+    },
+    /// The payouts left of a payer's declared wage allowance.
+    WagePayouts {
+        /// The payer's account.
+        payer: AccountId,
+        /// The resource.
+        resource: ResourceId,
+    },
+    /// A named person's time from this tick on: one use.
+    PersonTime {
+        /// The person.
+        person: PersonId,
+    },
+    /// The one personal action a person has in a tick.
+    PersonalAction {
+        /// The person.
+        person: PersonId,
+    },
+    /// One use of a service's quota of the tick.
+    ServiceUse {
+        /// The service.
+        service: ServiceId,
+    },
+    /// One of the places a service has at the same time.
+    ServiceConcurrent {
+        /// The service.
+        service: ServiceId,
+    },
+    /// One place of a facility, shared by the services that use it.
+    FacilityPlace {
+        /// The facility.
+        facility: AssetId,
+    },
+}
+
+/// An amount of one thing an alternative needs.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Claim {
+    /// The thing.
+    pub thing: Thing,
+    /// How much of it, in the thing's own unit.
+    pub amount: u64,
+}
+
+/// A claim on any `count` of the candidates that are free, taken in the
+/// order given. Which were taken is part of the admission.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pool {
+    /// The things that may serve, in the order of preference.
+    pub candidates: Vec<Thing>,
+    /// How many are needed, one use of each.
+    pub count: u32,
+}
+
+/// All that one alternative needs. It is admitted with the whole of it or
+/// not at all.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bundle {
+    /// The claims, one a thing, in the order of the things.
+    pub claims: Vec<Claim>,
+    /// The pools.
+    pub pools: Vec<Pool>,
+    /// The people who must still be able to act when the unit is reached.
+    pub requires: Vec<PersonId>,
 }
 
 /// A reason arbitration could not produce a result.
