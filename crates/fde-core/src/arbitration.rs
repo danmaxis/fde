@@ -143,7 +143,10 @@ pub struct Claim {
 }
 
 /// A claim on any `count` of the candidates that are free, taken in the
-/// order given. Which were taken is part of the admission.
+/// order given. Which were taken is part of the admission. The candidates are
+/// distinct binary things (a person's time, a place): each is taken at most
+/// once, one use of each, and a pool that repeats a candidate is refused. The
+/// greedy choice in the configured order is the rule; nothing is searched.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pool {
     /// The things that may serve, in the order of preference.
@@ -169,19 +172,20 @@ pub struct Bundle {
 pub enum ArbitrationError {
     /// Two units (or members) have the same key.
     DuplicateKey,
-    /// In one (phase, subphase, class) some units have a host rank and some
-    /// do not.
+    /// In one phase some units have a host rank and some do not, whatever
+    /// their class or subphase.
     MixedHostRank {
         /// The phase.
         phase: u16,
-        /// The subphase.
+        /// The subphase of the first unit without a rank.
         subphase: u16,
     },
-    /// Two units of one (phase, subphase, class) have the same host rank.
+    /// Two units of one phase have the same host rank, in whatever class or
+    /// subphase.
     RepeatedHostRank {
         /// The phase.
         phase: u16,
-        /// The subphase.
+        /// The subphase of the second unit with this rank.
         subphase: u16,
         /// The repeated rank.
         rank: u64,
@@ -203,6 +207,17 @@ pub enum ArbitrationError {
         /// The mode.
         mode: Mode,
     },
+    /// A share group has no member. It would count for nothing against the
+    /// host's limits, so it is refused.
+    EmptyGroup,
+    /// A member of a share group has a private claim on the thing the group
+    /// divides. Not supported: the group alone spends that thing.
+    GroupPrivateClaimOnSharedThing,
+    /// A member of a share group has a private pool. Not supported yet.
+    GroupPrivatePools,
+    /// A pool names one candidate twice. A pool's candidates are distinct
+    /// binary things, each taken at most once.
+    RepeatedPoolCandidate,
     /// The tick has more proposals or alternatives than the host's limit.
     /// Nothing is cut short: the tick is refused.
     OverLimit {
@@ -286,8 +301,8 @@ fn has_duplicates<T: Ord>(mut v: Vec<T>) -> bool {
 /// priority (lexicographic, lower first); part 4 by `mode`; the key
 /// (rule, origin, subjects, occurrence). Part 4 under `StableIdOrder`
 /// compares subjects, then origin; under `HostPriority` and `ByKindOfResource`
-/// the host rank where every unit of the (phase, subphase, class) has one and
-/// the draw where none has; under the other modes the draw. Equal draws fall
+/// the host rank where every unit of the phase has one and the draw where none
+/// has; under the other modes the draw. Equal draws fall
 /// to the key. The result does not depend on the order of `units`.
 pub fn order_units(
     mode: Mode,
@@ -303,37 +318,41 @@ pub fn order_units(
         return Err(ArbitrationError::HostRankNotUsed { mode });
     }
     if uses_rank {
-        // Validate per (phase, subphase, class).
-        let mut groups: Vec<(u16, u16, bool, Option<u64>)> = units
+        // Contract K2: the rank is required for every unit of the phases it
+        // names, complete and without repeats, across classes, subphases
+        // and priorities. A phase where no unit has a rank is drawn.
+        let mut rows: Vec<(u16, u16, Option<u64>)> = units
             .iter()
-            .map(|u| (u.phase, u.subphase, u.follow_up, u.host_rank))
+            .map(|u| (u.phase, u.subphase, u.host_rank))
             .collect();
-        groups.sort_unstable();
-        let mut i = 0;
-        while i < groups.len() {
-            let (p, s, c, _) = groups[i];
-            let mut j = i;
-            while j < groups.len() && (groups[j].0, groups[j].1, groups[j].2) == (p, s, c) {
-                j += 1;
-            }
-            let slice = &groups[i..j];
-            let given = slice.iter().filter(|g| g.3.is_some()).count();
-            if given != 0 && given != slice.len() {
+        rows.sort_unstable();
+        for phase_rows in rows.chunk_by(|a, b| a.0 == b.0) {
+            let given = phase_rows.iter().filter(|r| r.2.is_some()).count();
+            if given != 0 && given != phase_rows.len() {
+                // The first unit without a rank names the subphase.
+                let subphase = phase_rows
+                    .iter()
+                    .find(|r| r.2.is_none())
+                    .map_or(phase_rows[0].1, |r| r.1);
                 return Err(ArbitrationError::MixedHostRank {
-                    phase: p,
-                    subphase: s,
+                    phase: phase_rows[0].0,
+                    subphase,
                 });
             }
-            for w in slice.windows(2) {
-                if given != 0 && w[0].3 == w[1].3 {
-                    return Err(ArbitrationError::RepeatedHostRank {
-                        phase: p,
-                        subphase: s,
-                        rank: w[0].3.unwrap_or(0),
-                    });
-                }
+        }
+        let mut ranked: Vec<(u16, u64, u16)> = rows
+            .iter()
+            .filter_map(|r| r.2.map(|rank| (r.0, rank, r.1)))
+            .collect();
+        ranked.sort_unstable();
+        for w in ranked.windows(2) {
+            if (w[0].0, w[0].1) == (w[1].0, w[1].1) {
+                return Err(ArbitrationError::RepeatedHostRank {
+                    phase: w[1].0,
+                    subphase: w[1].2,
+                    rank: w[1].1,
+                });
             }
-            i = j;
         }
     }
     let draws: Vec<u64> = units
@@ -367,7 +386,7 @@ fn part4(mode: Mode, a: &Unit, b: &Unit, da: u64, db: u64) -> Ordering {
             .then(a.key.origin.cmp(&b.key.origin)),
         Mode::HostPriority | Mode::ByKindOfResource => match (a.host_rank, b.host_rank) {
             (Some(x), Some(y)) => x.cmp(&y),
-            // Validated: a mix cannot occur inside one (phase, subphase, class).
+            // Validated: a mix cannot occur inside one phase.
             _ => da.cmp(&db),
         },
         Mode::SeededPriority | Mode::ProRata => da.cmp(&db),

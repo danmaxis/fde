@@ -592,8 +592,8 @@ fn a_member_left_out_or_given_nothing_says_why() {
             ]
         }
     );
-    // What the group took is contention for a later unit, by the members
-    // that were granted something.
+    // What the group took is contention for a later unit, by the unit of the
+    // group: the key in the order of the tick, not a member's.
     assert_eq!(
         resolution.outcomes[2],
         Outcome::NotAdmitted {
@@ -601,7 +601,7 @@ fn a_member_left_out_or_given_nothing_says_why() {
                 0,
                 Reason::Contended {
                     thing: cash(1),
-                    by: vec![key(100)]
+                    by: vec![key(2)]
                 }
             )]
         }
@@ -725,4 +725,373 @@ fn it_ends_after_one_visit_of_each_alternative() {
             vec![0, 1, 2, 3, 4]
         );
     }
+}
+
+// ---- F1: the arithmetic of the resolver is checked ----
+
+fn resolve_with_floor(
+    start: &BTreeMap<Thing, u64>,
+    floor: u64,
+    entries: &[Entry],
+) -> Result<Resolution, ArbitrationError> {
+    resolve(
+        Mode::StableIdOrder,
+        SEED,
+        TICK,
+        start,
+        &free(&[(cash(1), floor)]),
+        &BTreeSet::new(),
+        Limits::default(),
+        entries,
+    )
+}
+
+fn floored(claims: &[(Thing, u64)]) -> Alternative {
+    let mut alternative = alt(claims);
+    alternative.floored = vec![cash(1)];
+    alternative
+}
+
+#[test]
+fn a_claim_with_its_floor_that_overflows_is_refused_not_spent() {
+    let start = free(&[(cash(1), u64::MAX)]);
+    let entries = [proposal(1, vec![floored(&[(cash(1), u64::MAX)])])];
+    assert_eq!(
+        resolve_with_floor(&start, 1, &entries),
+        Err(ArbitrationError::Overflow)
+    );
+}
+
+#[test]
+fn two_claims_on_one_thing_that_overflow_are_refused_not_undercharged() {
+    let start = free(&[(cash(1), u64::MAX)]);
+    let entries = [proposal(1, vec![alt(&[(cash(1), u64::MAX), (cash(1), 1)])])];
+    assert_eq!(
+        resolve_with_floor(&start, 0, &entries),
+        Err(ArbitrationError::Overflow)
+    );
+}
+
+#[test]
+fn exact_equality_at_the_top_of_the_range_is_admitted_and_charged_whole() {
+    let start = free(&[(cash(1), u64::MAX)]);
+    // All of it, no floor.
+    let resolution =
+        resolve_with_floor(&start, 0, &[proposal(1, vec![alt(&[(cash(1), u64::MAX)])])]).unwrap();
+    assert_eq!(admitted(&resolution.outcomes[0]), Some(0));
+    assert_eq!(resolution.free[&cash(1)], 0);
+    // All but the floor.
+    let resolution = resolve_with_floor(
+        &start,
+        1,
+        &[proposal(1, vec![floored(&[(cash(1), u64::MAX - 1)])])],
+    )
+    .unwrap();
+    assert_eq!(admitted(&resolution.outcomes[0]), Some(0));
+    assert_eq!(resolution.free[&cash(1)], 1);
+    // Two claims that sum to exactly all of it.
+    let resolution = resolve_with_floor(
+        &start,
+        0,
+        &[proposal(
+            1,
+            vec![alt(&[(cash(1), u64::MAX - 1), (cash(1), 1)])],
+        )],
+    )
+    .unwrap();
+    assert_eq!(admitted(&resolution.outcomes[0]), Some(0));
+    assert_eq!(resolution.free[&cash(1)], 0);
+    // One more than there is: refused as short, not as an overflow.
+    let resolution = resolve_with_floor(
+        &free(&[(cash(1), u64::MAX - 1)]),
+        1,
+        &[proposal(1, vec![floored(&[(cash(1), u64::MAX - 1)])])],
+    )
+    .unwrap();
+    assert_eq!(
+        resolution.outcomes[0],
+        Outcome::NotAdmitted {
+            skipped: vec![(0, Reason::ShortFromStart { thing: cash(1) })]
+        }
+    );
+}
+
+// ---- F4: contention is never invented ----
+
+#[test]
+fn a_bundle_short_from_the_start_is_never_contended() {
+    // A has one, B has none. Unit 1 takes A; unit 2 needs one of each. The
+    // bundle never fitted: B was short from the start, whatever unit 1 did.
+    let start = free(&[(cash(1), 1), (cash(2), 0)]);
+    let entries = [
+        proposal(1, vec![alt(&[(cash(1), 1)])]),
+        proposal(2, vec![alt(&[(cash(1), 1), (cash(2), 1)])]),
+    ];
+    let resolution = run(&start, &entries);
+    assert_eq!(
+        resolution.outcomes[1],
+        Outcome::NotAdmitted {
+            skipped: vec![(0, Reason::ShortFromStart { thing: cash(2) })]
+        }
+    );
+}
+
+#[test]
+fn a_requirement_made_false_does_not_hide_a_shortage_from_the_start() {
+    let mut detains = alt(&[]);
+    detains.forbids = vec![PersonId(5)];
+    let mut needs = alt(&[(cash(1), 9)]);
+    needs.bundle.requires = vec![PersonId(5)];
+    let entries = [proposal(1, vec![detains]), proposal(2, vec![needs])];
+    let resolution = run(&free(&[(cash(1), 1)]), &entries);
+    assert_eq!(
+        resolution.outcomes[1],
+        Outcome::NotAdmitted {
+            skipped: vec![(0, Reason::ShortFromStart { thing: cash(1) })]
+        }
+    );
+}
+
+fn pools_alt(pools: Vec<Pool>) -> Alternative {
+    Alternative {
+        bundle: Bundle {
+            claims: vec![],
+            pools,
+            requires: vec![],
+        },
+        floored: vec![],
+        forbids: vec![],
+    }
+}
+
+fn pool(candidates: Vec<Thing>, count: u32) -> Pool {
+    Pool { candidates, count }
+}
+
+#[test]
+fn a_pool_counts_what_the_bundle_itself_uses_before_it_is_contended() {
+    // A direct claim on the only person, then a pool needing that same
+    // person: the bundle never fitted, and nobody took anything.
+    let mut alternative = pools_alt(vec![pool(vec![time(5)], 1)]);
+    alternative.bundle.claims = vec![Claim {
+        thing: time(5),
+        amount: 1,
+    }];
+    let resolution = run(&free(&[(time(5), 1)]), &[proposal(1, vec![alternative])]);
+    assert_eq!(
+        resolution.outcomes[0],
+        Outcome::NotAdmitted {
+            skipped: vec![(0, Reason::PoolShortFromStart { pool: 0 })]
+        }
+    );
+    // Two pools of one bundle that need the same single candidate.
+    let alternative = pools_alt(vec![pool(vec![time(5)], 1), pool(vec![time(5)], 1)]);
+    let resolution = run(&free(&[(time(5), 1)]), &[proposal(1, vec![alternative])]);
+    assert_eq!(
+        resolution.outcomes[0],
+        Outcome::NotAdmitted {
+            skipped: vec![(0, Reason::PoolShortFromStart { pool: 1 })]
+        }
+    );
+}
+
+#[test]
+fn pool_contention_names_only_who_took_what_was_there() {
+    // Two of three candidates are needed. Unit 1 takes one cash of five
+    // (still available afterwards) and unit 2 takes the person.
+    let start = free(&[(cash(1), 5), (time(2), 1), (time(3), 1)]);
+    let entries = [
+        proposal(1, vec![alt(&[(cash(1), 1)])]),
+        proposal(2, vec![alt(&[(time(2), 1)])]),
+        proposal(
+            3,
+            vec![pools_alt(vec![pool(vec![time(2), time(3), time(4)], 2)])],
+        ),
+    ];
+    let resolution = run(&start, &entries);
+    assert_eq!(
+        resolution.outcomes[2],
+        Outcome::NotAdmitted {
+            skipped: vec![(
+                0,
+                Reason::PoolContended {
+                    pool: 0,
+                    by: vec![key(2)]
+                }
+            )]
+        }
+    );
+    // A candidate still free is not blamed: cash(1) is a candidate with
+    // four left after unit 1.
+    let entries = [
+        proposal(1, vec![alt(&[(cash(1), 1)])]),
+        proposal(2, vec![alt(&[(time(2), 1)])]),
+        proposal(
+            3,
+            vec![pools_alt(vec![pool(vec![cash(1), time(2), time(3)], 3)])],
+        ),
+    ];
+    let resolution = run(&start, &entries);
+    assert_eq!(
+        resolution.outcomes[2],
+        Outcome::NotAdmitted {
+            skipped: vec![(
+                0,
+                Reason::PoolContended {
+                    pool: 0,
+                    by: vec![key(2)]
+                }
+            )]
+        }
+    );
+}
+
+#[test]
+fn pool_contention_does_not_name_who_forbade_a_candidate_that_was_never_there() {
+    // Candidates 1 and 2 are there, 3 never was. Unit 1 forbids person 3,
+    // who was not there anyway; unit 2 forbids person 2, who was.
+    let forbids = |subject: u64, person: u64| {
+        let mut alternative = alt(&[]);
+        alternative.forbids = vec![PersonId(person)];
+        proposal(subject, vec![alternative])
+    };
+    let start = free(&[(time(1), 1), (time(2), 1), (time(3), 0)]);
+    let entries = [
+        forbids(1, 3),
+        forbids(2, 2),
+        proposal(
+            3,
+            vec![pools_alt(vec![pool(vec![time(1), time(2), time(3)], 2)])],
+        ),
+    ];
+    let resolution = run(&start, &entries);
+    assert_eq!(
+        resolution.outcomes[2],
+        Outcome::NotAdmitted {
+            skipped: vec![(
+                0,
+                Reason::PoolContended {
+                    pool: 0,
+                    by: vec![key(2)]
+                }
+            )]
+        }
+    );
+}
+
+#[test]
+fn a_pool_that_repeats_a_candidate_is_refused() {
+    let alternative = pools_alt(vec![pool(vec![time(1), time(1)], 2)]);
+    let result = resolve(
+        Mode::StableIdOrder,
+        SEED,
+        TICK,
+        &free(&[(time(1), 2)]),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        Limits::default(),
+        &[proposal(1, vec![alternative])],
+    );
+    assert_eq!(result, Err(ArbitrationError::RepeatedPoolCandidate));
+}
+
+// ---- F5: groups ----
+
+fn run_groups(
+    start: &BTreeMap<Thing, u64>,
+    entries: &[Entry],
+) -> Result<Resolution, ArbitrationError> {
+    let ranked: Vec<Entry> = entries
+        .iter()
+        .cloned()
+        .map(|mut entry| {
+            entry.unit.host_rank = Some(entry.unit.key.subjects[0]);
+            entry
+        })
+        .collect();
+    resolve(
+        Mode::ByKindOfResource,
+        SEED,
+        TICK,
+        start,
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        Limits::default(),
+        &ranked,
+    )
+}
+
+#[test]
+fn a_group_is_charged_once_under_the_key_of_its_unit() {
+    // Ten free, split 9 and 1. A later unit finds nothing and is told that
+    // the group unit took it, once.
+    let entries = [
+        group(1, 1, vec![member(100, 100), member(101, 10)]),
+        proposal(2, vec![alt(&[(cash(1), 1)])]),
+    ];
+    let resolution = run_groups(&free(&[(cash(1), 10)]), &entries).unwrap();
+    assert_eq!(
+        resolution.outcomes[1],
+        Outcome::NotAdmitted {
+            skipped: vec![(
+                0,
+                Reason::Contended {
+                    thing: cash(1),
+                    by: vec![key(1)]
+                }
+            )]
+        }
+    );
+}
+
+#[test]
+fn only_members_with_a_positive_grant_are_charged_for_their_private_claims() {
+    let mut big = member(100, 9);
+    big.private = bundle(&[(time(9), 1)]);
+    let mut small = member(101, 1);
+    small.private = bundle(&[(time(8), 1)]);
+    let resolution = run_groups(
+        &free(&[(cash(1), 1), (time(9), 1), (time(8), 1)]),
+        &[group(1, 1, vec![big, small])],
+    )
+    .unwrap();
+    assert_eq!(
+        resolution.outcomes[0],
+        Outcome::Group {
+            members: vec![(key(100), Ok(1)), (key(101), Err(Reason::ZeroShare))]
+        }
+    );
+    assert_eq!(resolution.free[&time(9)], 0, "charged");
+    assert_eq!(resolution.free[&time(8)], 1, "a zero share is not charged");
+}
+
+#[test]
+fn a_group_with_a_private_claim_on_the_shared_thing_is_refused() {
+    let mut greedy = member(100, 1);
+    greedy.private = bundle(&[(cash(1), 1)]);
+    assert_eq!(
+        run_groups(&free(&[(cash(1), 5)]), &[group(1, 1, vec![greedy])]),
+        Err(ArbitrationError::GroupPrivateClaimOnSharedThing)
+    );
+}
+
+#[test]
+fn a_group_with_private_pools_is_refused() {
+    let mut pooled = member(100, 1);
+    pooled.private = pools_alt(vec![pool(vec![time(1)], 1)]).bundle;
+    assert_eq!(
+        run_groups(
+            &free(&[(cash(1), 5), (time(1), 1)]),
+            &[group(1, 1, vec![pooled])]
+        ),
+        Err(ArbitrationError::GroupPrivatePools)
+    );
+}
+
+#[test]
+fn an_empty_group_is_refused() {
+    assert_eq!(
+        run_groups(&free(&[(cash(1), 5)]), &[group(1, 1, vec![])]),
+        Err(ArbitrationError::EmptyGroup)
+    );
 }
