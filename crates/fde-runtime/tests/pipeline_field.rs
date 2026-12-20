@@ -58,8 +58,13 @@ fn absent_means_sequential_and_sequential_is_never_written() {
 
 #[test]
 fn a_mode_not_built_yet_is_refused_by_name() {
-    for (_, scenario) in worlds() {
-        // `shuffled` is built since S2 (`tests/shuffled_pipeline.rs`).
+    for (version, scenario) in worlds() {
+        // `shuffled` is built since S2 (`tests/shuffled_pipeline.rs`), and
+        // `simul` since T1 for a world where only people decide
+        // (`tests/simul_pipeline.rs`): the world of rules version 1 here.
+        if version == 1 {
+            continue;
+        }
         let (word, pipeline) = ("simul", Pipeline::Simul);
         {
             let mut declared = value(&scenario);
@@ -95,18 +100,23 @@ fn an_unknown_mode_is_an_error_and_not_sequential() {
 
 #[test]
 fn a_save_cannot_switch_mode() {
-    for (_, scenario) in worlds() {
+    for (version, scenario) in worlds() {
         let mut runtime = Runtime::new(scenario).unwrap();
         runtime.step_n(2).unwrap();
         let save: Value = serde_json::from_str(&runtime.save_json().unwrap()).unwrap();
         assert!(Runtime::load_json(&save.to_string()).is_ok());
 
-        // The scenario it is replayed from says another mode.
+        // The scenario it is replayed from says another mode: one this world
+        // cannot run, or one it can and was not run under.
         let mut edited = save.clone();
         edited["scenario"]["config"]["pipeline"] = json!("simul");
         assert_eq!(
             Runtime::load_json(&edited.to_string()).err(),
-            Some(RuntimeError::UnsupportedPipeline(Pipeline::Simul))
+            Some(if version == 1 {
+                RuntimeError::InvalidSnapshot
+            } else {
+                RuntimeError::UnsupportedPipeline(Pipeline::Simul)
+            })
         );
         // A mode that is built, but not the one the state was run under.
         let mut edited = save.clone();

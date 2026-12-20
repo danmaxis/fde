@@ -298,64 +298,11 @@ impl World {
             let mut results = Vec::new();
             for &actor in actors {
                 let decision = candidate.evaluate_bound_actions(actor)?;
-                let transition = if let Some(intent) = &decision.selected {
-                    let account = candidate.actor_binding(actor)?.account;
-                    let mut touched = BTreeSet::from([account]);
-                    for movement in
-                        candidate.movements(intent, account, candidate.rules_revision, &[])?
-                    {
-                        touched.insert(movement.from);
-                        touched.extend(movement.to);
-                    }
-                    let accounts_before = touched
-                        .iter()
-                        .map(|id| {
-                            candidate
-                                .economy
-                                .account(*id)
-                                .cloned()
-                                .map(|account| (*id, account))
-                                .map_err(WorldError::Economy)
-                        })
-                        .collect::<Result<BTreeMap<_, _>, _>>()?;
-                    let person_before = candidate.people[&actor].clone();
-                    let ledger_start = candidate.economy.ledger.len();
-                    let outcome = candidate.start_action_inner(actor, intent.action_id, account)?;
-                    let accounts_after = touched
-                        .into_iter()
-                        .map(|id| {
-                            candidate
-                                .economy
-                                .account(id)
-                                .cloned()
-                                .map(|account| (id, account))
-                                .map_err(WorldError::Economy)
-                        })
-                        .collect::<Result<BTreeMap<_, _>, _>>()?;
-                    // Under way it is pending; done at once, it is the last
-                    // receipt.
-                    let deferred = if outcome.completed {
-                        candidate
-                            .receipts
-                            .last()
-                            .is_some_and(|receipt| !receipt.deferred.is_empty())
-                    } else {
-                        candidate
-                            .pending
-                            .get(&actor)
-                            .is_some_and(|pending| !pending.deferred.is_empty())
-                    };
-                    Some(ActionTransition {
-                        outcome,
-                        deferred,
-                        person_before,
-                        person_after: candidate.people[&actor].clone(),
-                        accounts_before,
-                        accounts_after,
-                        ledger: candidate.economy.ledger[ledger_start..].to_vec(),
-                    })
-                } else {
-                    None
+                let transition = match &decision.selected {
+                    Some(intent) => Some(candidate.recorded(intent, |world, account| {
+                        world.start_action_inner(actor, intent.action_id, account)
+                    })?),
+                    None => None,
                 };
                 results.push(BoundActionResult {
                     actor,
@@ -364,6 +311,59 @@ impl World {
                 });
             }
             Ok(results)
+        })
+    }
+
+    /// Start `intent` with `start` and tell what it touched: the person and
+    /// the accounts of its movements before and after, and the ledger rows.
+    fn recorded(
+        &mut self,
+        intent: &CostedIntent,
+        start: impl FnOnce(&mut Self, AccountId) -> Result<ActionOutcome, WorldError>,
+    ) -> Result<ActionTransition, WorldError> {
+        let actor = intent.actor;
+        let account = self.actor_binding(actor)?.account;
+        let mut touched = BTreeSet::from([account]);
+        for movement in self.movements(intent, account, self.rules_revision, &[])? {
+            touched.insert(movement.from);
+            touched.extend(movement.to);
+        }
+        let accounts_of = |world: &Self| {
+            touched
+                .iter()
+                .map(|id| {
+                    world
+                        .economy
+                        .account(*id)
+                        .cloned()
+                        .map(|account| (*id, account))
+                        .map_err(WorldError::Economy)
+                })
+                .collect::<Result<BTreeMap<_, _>, _>>()
+        };
+        let accounts_before = accounts_of(self)?;
+        let person_before = self.people[&actor].clone();
+        let ledger_start = self.economy.ledger.len();
+        let outcome = start(self, account)?;
+        let accounts_after = accounts_of(self)?;
+        // Under way it is pending; done at once, it is the last receipt.
+        let deferred = if outcome.completed {
+            self.receipts
+                .last()
+                .is_some_and(|receipt| !receipt.deferred.is_empty())
+        } else {
+            self.pending
+                .get(&actor)
+                .is_some_and(|pending| !pending.deferred.is_empty())
+        };
+        Ok(ActionTransition {
+            outcome,
+            deferred,
+            person_before,
+            person_after: self.people[&actor].clone(),
+            accounts_before,
+            accounts_after,
+            ledger: self.economy.ledger[ledger_start..].to_vec(),
         })
     }
 
@@ -1837,6 +1837,19 @@ impl World {
         frame: Frame,
         plans: &[PlannedAction],
     ) -> Result<Vec<ActionOutcome>, WorldError> {
+        Ok(self
+            .admit_planned_actions_recorded(frame, plans)?
+            .into_iter()
+            .map(|transition| transition.outcome)
+            .collect())
+    }
+
+    /// [`World::admit_planned_actions`], telling what each plan touched.
+    pub fn admit_planned_actions_recorded(
+        &mut self,
+        frame: Frame,
+        plans: &[PlannedAction],
+    ) -> Result<Vec<ActionTransition>, WorldError> {
         if frame != self.frame() {
             return Err(WorldError::StaleFrame);
         }
@@ -1855,7 +1868,7 @@ impl World {
         self.transaction(|candidate| {
             plans
                 .iter()
-                .map(|plan| candidate.start_planned(plan))
+                .map(|plan| candidate.recorded(&plan.intent, |world, _| world.start_planned(plan)))
                 .collect()
         })
     }

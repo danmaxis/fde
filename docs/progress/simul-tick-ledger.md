@@ -651,3 +651,53 @@ entries go at the end.
 - **Verification:** `bash scripts/verify.sh`: exit 0; 3533 passed, 0
   failed, 32 ignored. Not run: viewer and Python tests,
   `scripts/check-v1-freeze.py`.
+
+### T1: `simul` for the decisions of people (2026-12-20)
+
+- **Where it runs:** `Pipeline::Simul` is built only for a world with no
+  regime, planner, prices or travel (`Pipeline::is_built`). Any other
+  configuration is still refused by name until wave 5.
+- **Order of the tick under `simul`:** operations, justice and institutions
+  that are due; the frame; every configured person proposes from the frame
+  (needs read before their update); one pass of arbitration in core; one
+  writer applies what was admitted; needs advance; progress. The sequential
+  and shuffled orders are as they were.
+- **Core:** `admit_planned_actions_recorded` returns the transition of each
+  plan; the capture of a transition was extracted from `admit_batch` into
+  one private function that both paths call, so the sequential path runs
+  through moved code. `Reason` and `Outcome` of the arbitration serialize.
+- **Runtime:** `simul.rs` (`decide`): a `proposal` event a proposer
+  (`people.proposal.v1`), an `arbitration` event a unit in the order of the
+  tick (`world.arbitration.v1`, caused by the proposal), then
+  `action_started` / `action_settled` caused by both. The bound of events
+  of the decisions phase is three an actor under `simul`, two otherwise.
+- **Diagnosis:** `set_phase_hashes(true)` makes the runtime tell a hash of
+  the World after the frame, the commit, the needs and the progress. Off by
+  default; under `simul` only.
+- **Tests:** `simul_pipeline.rs`, seven tests. The first five were seen
+  failing (the mode refused), the one of the bound was seen failing (60
+  against 90). The one of the phase hashes and the core test of the
+  recorded transitions were red only because the function did not exist.
+- **Expectations changed:** two tests of `pipeline_field.rs` expected
+  `simul` refused in the plain world of rules version 1. It is built there
+  now; they expect the refusal where it still holds. This follows the
+  plan, it does not hide a failure.
+- **Order of work, as it was:** the extraction in `actions.rs` was written
+  with a script, not with the patch tool. Again.
+- **Open, on purpose:**
+  - plans are bound to the frame by construction (nothing writes between
+    the first proposal and the commit); no hash of the arbitration result
+    is kept with the plan, as the second read of V3 asked;
+  - no rank of the host, so no validation of it against declared phases;
+    the order among people is that of the draw;
+  - share groups, floors of accounts and more than one pool of staff are
+    off (more than one pool is `InvalidSnapshot`);
+  - the limits of the arbitration are `Limits::default()`, not a
+    declaration of the host; the mode is the constant `ByKindOfResource`;
+  - `decision_skipped` and `proposal` carry no causes;
+  - no test with operations or justice due under `simul`, and none that
+    forces two people to dispute one thing: the worlds of T2 do that;
+  - travel under `simul` is G1.
+- **Verification:** `cargo fmt --all --check` clean; `bash
+  scripts/verify.sh`: exit 0; 3542 passed, 0 failed, 32 ignored. Not run:
+  viewer and Python tests, `scripts/check-v1-freeze.py`.

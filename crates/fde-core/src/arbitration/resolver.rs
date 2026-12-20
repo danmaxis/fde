@@ -7,6 +7,7 @@ use super::{
     order_units, shares_enabled,
 };
 use fde_types::PersonId;
+use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// One alternative of a proposal, as the resolver reads it.
@@ -83,7 +84,8 @@ impl Default for Limits {
 }
 
 /// Why an alternative, or a group member, was not admitted.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Reason {
     /// What was free at the start never covered the claim on this thing.
     ShortFromStart {
@@ -132,7 +134,8 @@ pub enum Reason {
 }
 
 /// What became of one unit.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Outcome {
     /// A proposal admitted with one alternative.
     Admitted {

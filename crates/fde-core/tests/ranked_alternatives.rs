@@ -660,3 +660,22 @@ fn what_is_free_in_the_state_read_is_told_by_thing() {
         assert_eq!(busy.free_of(&thing).unwrap(), 0, "{thing:?}");
     }
 }
+
+#[test]
+fn a_plan_tells_the_same_transition_as_the_admission_of_today() {
+    let world = fixture();
+    let mut serial = world.clone();
+    let result = serial
+        .admit_bound_actions(&[PersonId(1)])
+        .unwrap()
+        .remove(0);
+    let transition = result.transition.unwrap();
+    let action = result.decision.selected.unwrap().action_id;
+
+    let mut planned = world.clone();
+    let told = planned
+        .admit_planned_actions_recorded(world.frame(), &[plan_of(&world, PersonId(1), action)])
+        .unwrap();
+    assert_eq!(told, vec![transition]);
+    assert_eq!(planned, serial);
+}

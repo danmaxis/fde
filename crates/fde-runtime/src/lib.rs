@@ -42,6 +42,7 @@ mod prices;
 mod prison;
 mod regime;
 mod scenario;
+mod simul;
 mod travel;
 pub mod tuning;
 pub use budget::{
@@ -239,8 +240,18 @@ impl Pipeline {
 
     /// Whether this build can run the mode. A mode that cannot be run is
     /// refused by name, never run as another.
-    fn is_built(self) -> bool {
-        matches!(self, Self::Sequential | Self::Shuffled)
+    fn is_built(self, config: &RuntimeConfig) -> bool {
+        match self {
+            Self::Sequential | Self::Shuffled => true,
+            // The decisions of people only, until each family of rules is
+            // done (plan, waves 4 and 5).
+            Self::Simul => {
+                config.regime.is_none()
+                    && config.planner.is_none()
+                    && config.prices.is_none()
+                    && config.travel.is_none()
+            }
+        }
     }
 }
 
@@ -1062,9 +1073,41 @@ pub struct Runtime {
     world_view: Option<Value>,
     event_json: Vec<u8>,
     event_json_count: usize,
+    /// Diagnosis under `simul`, off unless asked: the hash of the World after
+    /// each phase of the last tick. Never canonical.
+    phase_hashes_on: bool,
+    phase_hashes: Vec<(&'static str, String)>,
 }
 
 impl Runtime {
+    /// Ask for the hash of the World after each phase of a `simul` tick
+    /// (diagnosis; it costs one rendering of the World a phase).
+    pub fn set_phase_hashes(&mut self, on: bool) {
+        self.phase_hashes_on = on;
+        self.phase_hashes.clear();
+    }
+
+    /// The hashes of the last `simul` tick, if asked for: after the frame was
+    /// built, after the commit, after needs advanced, and after activities
+    /// and journeys progressed.
+    pub fn phase_hashes(&self) -> &[(&'static str, String)] {
+        &self.phase_hashes
+    }
+
+    fn note_phase(
+        &self,
+        told: &mut Vec<(&'static str, String)>,
+        phase: &'static str,
+        candidate: &Canonical,
+    ) -> Result<(), RuntimeError> {
+        if self.phase_hashes_on && candidate.config.pipeline == Pipeline::Simul {
+            let mut out = HashWriter(Sha256::new());
+            serde_json::to_writer(&mut out, &candidate.world)?;
+            told.push((phase, format!("{:x}", out.0.finalize())));
+        }
+        Ok(())
+    }
+
     pub fn new(scenario: Scenario) -> Result<Self, RuntimeError> {
         Self::new_epoch(scenario, 0)
     }
@@ -1124,7 +1167,7 @@ impl Runtime {
     }
 
     fn new_epoch(scenario: Scenario, epoch: u64) -> Result<Self, RuntimeError> {
-        if !scenario.config.pipeline.is_built() {
+        if !scenario.config.pipeline.is_built(&scenario.config) {
             return Err(RuntimeError::UnsupportedPipeline(scenario.config.pipeline));
         }
         scenario.validate()?;
@@ -1195,6 +1238,8 @@ impl Runtime {
             world_view: None,
             event_json: Vec::new(),
             event_json_count: 0,
+            phase_hashes_on: false,
+            phase_hashes: Vec::new(),
         })
     }
 
@@ -1867,6 +1912,18 @@ impl Runtime {
             self.profiler.finish("regime", next.get(), start, examined);
         }
 
+        let simul = candidate.config.pipeline == Pipeline::Simul;
+        if simul {
+            // The due work of authority comes before the frame (contract K1,
+            // decision 1): operations, then justice, then institutions.
+            let start = self.profiler.start();
+            operations::run_due(&mut candidate, next)?;
+            justice::run_due(&mut candidate, next)?;
+            institutions::run_due(&mut candidate, next)?;
+            self.profiler.extend("scheduled_work", next.get(), start, 0);
+        }
+        let mut phases = Vec::new();
+        self.note_phase(&mut phases, "frame", &candidate)?;
         let actors = candidate.config.actors.clone();
         // `shuffled`: one permutation of the configured actors each tick; the
         // decision phase and idle travel follow it inside each group.
@@ -1891,196 +1948,141 @@ impl Runtime {
                     || p.committed_intents.iter().any(|i| i.id.tick == next)
             })
             .collect();
+        // What each person is at, for the needs of this tick. Under `simul`
+        // it is read here, on the frame, and applied after the commit.
         let start = self.profiler.start();
-        let mut need_causes = BTreeMap::new();
-        let need_actors: Vec<_> = candidate.world.people().keys().copied().collect();
-        let mut needs_work = Vec::new();
-        let mut needs_before = BTreeMap::new();
-        for &actor in &need_actors {
-            let p = &candidate.world.people()[&actor];
-            if matches!(p.life, LifeState::Dead { .. }) {
-                continue;
-            }
-            let activity = match p.activity.as_ref() {
-                Some(a) => *candidate
-                    .config
-                    .activity_mapping
-                    .get(&a.kind)
-                    .ok_or(RuntimeError::InvalidConfig)?,
-                None if matches!(
-                    candidate.world.current_position(actor),
-                    Some(CurrentPosition::InTransit { .. })
-                ) =>
-                {
-                    ActivityKind::Traveling
-                }
-                None => ActivityKind::Idle,
-            };
-            needs_before.insert(actor, serde_json::to_value(p)?);
-            needs_work.push((actor, activity));
+        let needs_work = needs_work(&candidate)?;
+        let mut need_causes = if simul {
+            BTreeMap::new()
+        } else {
+            advance_needs(&mut candidate, next, &needs_work)?
+        };
+        if !simul {
+            self.profiler
+                .finish("needs", next.get(), start, need_causes.len() as u64);
         }
-        candidate
-            .world
-            .advance_needs_batch(&needs_work, &candidate.config.needs)?;
-        // This tick's events are the tail of the history, and the events this
-        // loop emits are not command applications, so one read serves everyone.
-        let mut command_causes: Vec<u64> = candidate
-            .events
-            .iter()
-            .rev()
-            .take_while(|e| e.tick == next)
-            .filter(|e| e.rule_id == "runtime.command.apply.v1")
-            .map(|e| e.id)
-            .collect();
-        command_causes.reverse();
-        for (actor, activity) in needs_work {
-            let before = &needs_before[&actor];
-            let effects = changes(
-                &format!("/people/{}", actor.0),
-                before,
-                &serde_json::to_value(&candidate.world.people()[&actor])?,
-            );
-            let mut causes = command_causes.clone();
-            if activity == ActivityKind::Traveling {
-                causes.extend(candidate.travel_causes.get(&actor).copied());
-                causes.sort_unstable();
-                causes.dedup();
-            }
-            let id = emit(
-                &mut candidate,
-                EventSpec {
-                    kind: "needs_advanced",
-                    actor: Some(actor),
-                    causes,
-                    rule: "people.needs.v1",
-                    inputs: serde_json::json!({"activity":activity}),
-                    effects,
-                    reason: ReasonCode::Applied,
-                    message: "Advanced core-managed needs once".into(),
-                },
-            )?;
-            need_causes.insert(actor, id);
-        }
-        self.profiler
-            .finish("needs", next.get(), start, need_causes.len() as u64);
 
         let start = self.profiler.start();
         let mut decisions_processed = 0;
-        let eligible: Vec<_> = actors
-            .iter()
-            .copied()
-            .filter(|actor| {
-                let person = &candidate.world.people()[actor];
-                person.life == LifeState::Alive
-                    && !matches!(person.legal_status, LegalStatus::Detained { .. })
-                    && !busy.contains(actor)
-            })
-            .collect();
-        // A declared hiring queue asks the workers who waited longest first;
-        // each part is still admitted in the tick's order (ascending id, or
-        // the drawn order) against the earlier actors' actual writes.
-        // The bound are offered work before anyone else.
-        let (bonded, eligible): (Vec<_>, Vec<_>) = eligible
-            .into_iter()
-            .partition(|actor| candidate.world.bound_employer(*actor).is_some());
-        let (bonded, eligible) = (
-            in_tick_order(places, bonded),
-            in_tick_order(places, eligible),
-        );
-        let mut admitted = if bonded.is_empty() {
-            Vec::new()
-        } else {
-            admit_part(&mut candidate.world, &bonded, places.is_some())?
-        };
-        let (first, after) = regime::admission_order(&candidate, &eligible, places);
-        admitted.extend(regime::allegiance::favours::admit(
-            &mut candidate,
-            next,
-            [first, after],
-            places,
-        )?);
-        let hired: Vec<_> = admitted
-            .iter()
-            .filter(|record| record.transition.is_some())
-            .filter_map(|record| record.decision.selected.as_ref())
-            .filter(|intent| intent.kind == fde_core::people::ActionKind::Work)
-            .map(|intent| (intent.actor, intent.action_id))
-            .collect();
-        regime::note_hired(&mut candidate, &hired);
-        let admissions: BTreeMap<_, _> = admitted
-            .into_iter()
-            .map(|record| (record.actor, record))
-            .collect();
         let mut idle = Vec::new();
-        for &actor in &actors {
-            let p = &candidate.world.people()[&actor];
-            if p.life != LifeState::Alive
-                || matches!(p.legal_status, LegalStatus::Detained { .. })
-                || busy.contains(&actor)
-            {
-                emit(
+        if simul {
+            decisions_processed = simul::decide(&mut candidate, next, &actors, &busy)?;
+        } else {
+            let eligible: Vec<_> = actors
+                .iter()
+                .copied()
+                .filter(|actor| {
+                    let person = &candidate.world.people()[actor];
+                    person.life == LifeState::Alive
+                        && !matches!(person.legal_status, LegalStatus::Detained { .. })
+                        && !busy.contains(actor)
+                })
+                .collect();
+            // A declared hiring queue asks the workers who waited longest first;
+            // each part is still admitted in the tick's order (ascending id, or
+            // the drawn order) against the earlier actors' actual writes.
+            // The bound are offered work before anyone else.
+            let (bonded, eligible): (Vec<_>, Vec<_>) = eligible
+                .into_iter()
+                .partition(|actor| candidate.world.bound_employer(*actor).is_some());
+            let (bonded, eligible) = (
+                in_tick_order(places, bonded),
+                in_tick_order(places, eligible),
+            );
+            let mut admitted = if bonded.is_empty() {
+                Vec::new()
+            } else {
+                admit_part(&mut candidate.world, &bonded, places.is_some())?
+            };
+            let (first, after) = regime::admission_order(&candidate, &eligible, places);
+            admitted.extend(regime::allegiance::favours::admit(
+                &mut candidate,
+                next,
+                [first, after],
+                places,
+            )?);
+            let hired: Vec<_> = admitted
+                .iter()
+                .filter(|record| record.transition.is_some())
+                .filter_map(|record| record.decision.selected.as_ref())
+                .filter(|intent| intent.kind == fde_core::people::ActionKind::Work)
+                .map(|intent| (intent.actor, intent.action_id))
+                .collect();
+            regime::note_hired(&mut candidate, &hired);
+            let admissions: BTreeMap<_, _> = admitted
+                .into_iter()
+                .map(|record| (record.actor, record))
+                .collect();
+            for &actor in &actors {
+                let p = &candidate.world.people()[&actor];
+                if p.life != LifeState::Alive
+                    || matches!(p.legal_status, LegalStatus::Detained { .. })
+                    || busy.contains(&actor)
+                {
+                    emit(
+                        &mut candidate,
+                        EventSpec {
+                            kind: "decision_skipped",
+                            actor: Some(actor),
+                            causes: need_causes.get(&actor).copied().into_iter().collect(),
+                            rule: "runtime.eligibility.v1",
+                            inputs: Value::Null,
+                            effects: vec![],
+                            reason: if busy.contains(&actor) {
+                                ReasonCode::Busy
+                            } else {
+                                ReasonCode::Ineligible
+                            },
+                            message: "Actor unavailable or already engaged this tick".into(),
+                        },
+                    )?;
+                    continue;
+                }
+                let record = admissions
+                    .get(&actor)
+                    .ok_or(RuntimeError::InvalidSnapshot)?;
+                let decision = &record.decision;
+                decisions_processed += 1;
+                let selected = decision.selected.as_ref().map(|i| i.action_id);
+                let id = emit(
                     &mut candidate,
                     EventSpec {
-                        kind: "decision_skipped",
+                        kind: "decision",
                         actor: Some(actor),
-                        causes: need_causes.get(&actor).copied().into_iter().collect(),
-                        rule: "runtime.eligibility.v1",
-                        inputs: Value::Null,
+                        causes: vec![need_causes[&actor]],
+                        rule: "people.bound_decision.v1",
+                        inputs: serde_json::to_value(decision)?,
                         effects: vec![],
-                        reason: if busy.contains(&actor) {
-                            ReasonCode::Busy
+                        reason: if selected.is_some() {
+                            ReasonCode::Selected
                         } else {
-                            ReasonCode::Ineligible
+                            ReasonCode::NoCandidate
                         },
-                        message: "Actor unavailable or already engaged this tick".into(),
+                        message: "Core scored all bound candidates".into(),
                     },
                 )?;
-                continue;
-            }
-            let record = admissions
-                .get(&actor)
-                .ok_or(RuntimeError::InvalidSnapshot)?;
-            let decision = &record.decision;
-            decisions_processed += 1;
-            let selected = decision.selected.as_ref().map(|i| i.action_id);
-            let id = emit(
-                &mut candidate,
-                EventSpec {
-                    kind: "decision",
-                    actor: Some(actor),
-                    causes: vec![need_causes[&actor]],
-                    rule: "people.bound_decision.v1",
-                    inputs: serde_json::to_value(decision)?,
-                    effects: vec![],
-                    reason: if selected.is_some() {
-                        ReasonCode::Selected
-                    } else {
-                        ReasonCode::NoCandidate
-                    },
-                    message: "Core scored all bound candidates".into(),
-                },
-            )?;
-            if record.transition.is_none() {
-                idle.push(actor);
-            }
-            if let Some(transition) = &record.transition {
-                let outcome = &transition.outcome;
-                let mut effects = changes(
-                    &format!("/people/{}", actor.0),
-                    &serde_json::to_value(&transition.person_before)?,
-                    &serde_json::to_value(&transition.person_after)?,
-                );
-                effects.extend(changes(
-                    "/economy/accounts",
-                    &serde_json::to_value(&transition.accounts_before)?,
-                    &serde_json::to_value(&transition.accounts_after)?,
-                ));
-                let facts = serde_json::json!({"outcome":outcome,"ledger":transition.ledger});
-                let admission = emit(&mut candidate, EventSpec { kind: if outcome.completed { "action_settled" } else { "action_started" }, actor: Some(actor), causes: vec![id],
+                if record.transition.is_none() {
+                    idle.push(actor);
+                }
+                if let Some(transition) = &record.transition {
+                    let outcome = &transition.outcome;
+                    let mut effects = changes(
+                        &format!("/people/{}", actor.0),
+                        &serde_json::to_value(&transition.person_before)?,
+                        &serde_json::to_value(&transition.person_after)?,
+                    );
+                    effects.extend(changes(
+                        "/economy/accounts",
+                        &serde_json::to_value(&transition.accounts_before)?,
+                        &serde_json::to_value(&transition.accounts_after)?,
+                    ));
+                    let facts = serde_json::json!({"outcome":outcome,"ledger":transition.ledger});
+                    let admission = emit(&mut candidate, EventSpec { kind: if outcome.completed { "action_settled" } else { "action_started" }, actor: Some(actor), causes: vec![id],
                     rule: "world.action.v1", inputs: facts, effects, reason: ReasonCode::Applied,
                     message: "Actual World admission/settlement result; receipts identify real ledger movements".into() })?;
-                if !outcome.completed {
-                    candidate.action_causes.insert(actor, admission);
+                    if !outcome.completed {
+                        candidate.action_causes.insert(actor, admission);
+                    }
                 }
             }
         }
@@ -2090,6 +2092,15 @@ impl Runtime {
             start,
             decisions_processed,
         );
+        if simul {
+            self.note_phase(&mut phases, "commit", &candidate)?;
+            // Needs advance after the commit, by what each was at on the frame.
+            let start = self.profiler.start();
+            need_causes = advance_needs(&mut candidate, next, &needs_work)?;
+            self.profiler
+                .finish("needs", next.get(), start, need_causes.len() as u64);
+            self.note_phase(&mut phases, "needs", &candidate)?;
+        }
         // Travel asks the idle in the order given and emits as it goes.
         let idle = in_tick_order(places, idle);
         if candidate.pipeline_version >= TRAVEL_PIPELINE_VERSION
@@ -2235,16 +2246,19 @@ impl Runtime {
         // Step 7: due operations, after activities and journeys progressed. Like
         // step 8, the count is in the `scheduled_work` sample closed above and
         // the wall time extends it, so the window keeps one sample per phase.
-        let start = self.profiler.start();
-        operations::run_due(&mut candidate, next)?;
-        self.profiler.extend("scheduled_work", next.get(), start, 0);
-        // Step 8: due justice work, then due institutional work (formation,
-        // split, merge, dissolution, departure and its succession), so legal
-        // facts such as suspension or removal precede structural change.
-        let start = self.profiler.start();
-        justice::run_due(&mut candidate, next)?;
-        institutions::run_due(&mut candidate, next)?;
-        self.profiler.extend("scheduled_work", next.get(), start, 0);
+        self.note_phase(&mut phases, "progress", &candidate)?;
+        if !simul {
+            let start = self.profiler.start();
+            operations::run_due(&mut candidate, next)?;
+            self.profiler.extend("scheduled_work", next.get(), start, 0);
+            // Step 8: due justice work, then due institutional work (formation,
+            // split, merge, dissolution, departure and its succession), so legal
+            // facts such as suspension or removal precede structural change.
+            let start = self.profiler.start();
+            justice::run_due(&mut candidate, next)?;
+            institutions::run_due(&mut candidate, next)?;
+            self.profiler.extend("scheduled_work", next.get(), start, 0);
+        }
         let start = self.profiler.start();
         candidate.world.validate()?;
         candidate.state_version = candidate
@@ -2311,6 +2325,7 @@ impl Runtime {
         let previous = std::mem::replace(&mut self.canonical, candidate);
         self.spare_canonical = Some(previous);
         self.world_view = Some(after_world);
+        self.phase_hashes = phases;
         self.profiler
             .finish("whole_tick", next.get(), whole, actors.len() as u64);
         self.profiler.sample_process();
@@ -2419,6 +2434,88 @@ impl Runtime {
 }
 
 /// Whether `account` is kept at a place a host destroyed.
+/// What each living person is at now, for the needs of the tick.
+fn needs_work(c: &Canonical) -> Result<Vec<(PersonId, ActivityKind)>, RuntimeError> {
+    let mut work = Vec::new();
+    for (&actor, p) in c.world.people() {
+        if matches!(p.life, LifeState::Dead { .. }) {
+            continue;
+        }
+        let activity = match p.activity.as_ref() {
+            Some(a) => *c
+                .config
+                .activity_mapping
+                .get(&a.kind)
+                .ok_or(RuntimeError::InvalidConfig)?,
+            None if matches!(
+                c.world.current_position(actor),
+                Some(CurrentPosition::InTransit { .. })
+            ) =>
+            {
+                ActivityKind::Traveling
+            }
+            None => ActivityKind::Idle,
+        };
+        work.push((actor, activity));
+    }
+    Ok(work)
+}
+
+/// Advance the needs of everybody in `work` once and tell it, one event a
+/// person. Gives the event of each.
+fn advance_needs(
+    c: &mut Canonical,
+    next: Tick,
+    work: &[(PersonId, ActivityKind)],
+) -> Result<BTreeMap<PersonId, u64>, RuntimeError> {
+    let mut need_causes = BTreeMap::new();
+    let mut needs_before = BTreeMap::new();
+    for (actor, _) in work {
+        needs_before.insert(*actor, serde_json::to_value(&c.world.people()[actor])?);
+    }
+    c.world.advance_needs_batch(work, &c.config.needs)?;
+    // This tick's events are the tail of the history, and the events this
+    // loop emits are not command applications, so one read serves everyone.
+    let mut command_causes: Vec<u64> = c
+        .events
+        .iter()
+        .rev()
+        .take_while(|e| e.tick == next)
+        .filter(|e| e.rule_id == "runtime.command.apply.v1")
+        .map(|e| e.id)
+        .collect();
+    command_causes.reverse();
+    for &(actor, activity) in work {
+        let before = &needs_before[&actor];
+        let effects = changes(
+            &format!("/people/{}", actor.0),
+            before,
+            &serde_json::to_value(&c.world.people()[&actor])?,
+        );
+        let mut causes = command_causes.clone();
+        if activity == ActivityKind::Traveling {
+            causes.extend(c.travel_causes.get(&actor).copied());
+            causes.sort_unstable();
+            causes.dedup();
+        }
+        let id = emit(
+            c,
+            EventSpec {
+                kind: "needs_advanced",
+                actor: Some(actor),
+                causes,
+                rule: "people.needs.v1",
+                inputs: serde_json::json!({"activity":activity}),
+                effects,
+                reason: ReasonCode::Applied,
+                message: "Advanced core-managed needs once".into(),
+            },
+        )?;
+        need_causes.insert(actor, id);
+    }
+    Ok(need_causes)
+}
+
 pub(crate) fn is_razed(c: &Canonical, account: fde_core::economy::AccountId) -> bool {
     !c.razed.is_empty()
         && c.world

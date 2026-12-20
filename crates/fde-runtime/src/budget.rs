@@ -64,6 +64,10 @@ pub struct BudgetInputs {
     pub price_markets: usize,
     /// Employers the pipeline v2 regime phase examines (zero without one).
     pub regime_employers: usize,
+    /// Whether decisions are proposed and arbitrated (`simul`): a proposal,
+    /// an arbitration and an admission an actor, where the sequential tick
+    /// has a decision and an admission.
+    pub simul: bool,
 }
 
 impl BudgetInputs {
@@ -89,6 +93,7 @@ impl BudgetInputs {
             }),
             price_markets: config.prices.as_ref().map_or(0, |p| p.markets.len()),
             regime_employers: config.regime.as_ref().map_or(0, |r| r.employers.len()),
+            simul: config.pipeline == crate::Pipeline::Simul,
         }
     }
 }
@@ -149,7 +154,11 @@ impl TickBudget {
             phase("commands", pending, pending),
             phase("scheduled_work", scheduled, scheduled),
             phase("needs", people, people),
-            phase("decisions_and_admissions", mul(2, actors)?, actors),
+            phase(
+                "decisions_and_admissions",
+                mul(if i.simul { 3 } else { 2 }, actors)?,
+                actors,
+            ),
             phase("prior_activities", actors, actors),
             phase("prior_journeys", people, people),
             phase("justice", commands, commands),
