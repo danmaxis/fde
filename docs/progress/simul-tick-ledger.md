@@ -701,3 +701,26 @@ entries go at the end.
 - **Verification:** `cargo fmt --all --check` clean; `bash
   scripts/verify.sh`: exit 0; 3542 passed, 0 failed, 32 ignored. Not run:
   viewer and Python tests, `scripts/check-v1-freeze.py`.
+
+### T4: diagnosis of `simul` (2026-12-20)
+
+- **Worker:** DeepSeek V4.1 Flash (opencode, Synthetic), worktree
+  `simul-t4-diagnosis`, commit `8acb935`; report in
+  `docs/handoffs/2026-12-20-worker-simul-t4-diagnosis.md`.
+- **What:** `Runtime::set_evaluation_order` (`Normal`, `Reversed`,
+  `Shuffled(n)`), never saved or hashed: `simul::decide` asks people in
+  that order, keeps what each said, and records the events in the order of
+  the configured actors as before. `simul_diagnosis.rs`, four tests at 30
+  and 100 people over 24 ticks: save and reload each tick, reversed and
+  three shuffled orders, the setting absent from the save, no effect under
+  the other two modes. No difference found in 528 comparisons of a tick.
+- **Tests:** red only because the setting did not exist. The worker showed
+  the measure biting with a temporary change (a proposal depending on the
+  order of asking): the reversed run differed at tick 1. Not kept as a
+  test.
+- **Review by the coordinator:** the diff was read whole; nothing changed.
+  The file takes about five minutes in a debug build.
+- **Gap:** the worlds have no operation, justice or institution due, so
+  that part of a `simul` tick is not diagnosed yet.
+- **Verification:** the worker's targeted run (31 tests, fmt, clippy of
+  the crate). The full verification comes with T2.
