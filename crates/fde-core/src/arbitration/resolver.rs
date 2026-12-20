@@ -27,11 +27,14 @@ pub struct GroupMember {
     pub key: UnitKey,
     /// What it is owed, in lots.
     pub demand_lots: u64,
-    /// Its own claims and requirements, which touch no other member's.
+    /// Its own claims and requirements, which touch no other member's and
+    /// not the thing the group divides. Its claims are not floored. It has
+    /// no pools: a group with a private pool is refused, for now.
     pub private: Bundle,
 }
 
-/// A share group: its members divide the free lots of one thing.
+/// A share group: its members divide the free lots of one thing. It has at
+/// least one member. It is charged once, under the key of its unit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Group {
     /// The thing divided. Its floor always applies.
@@ -159,6 +162,101 @@ struct Take {
     pools: Vec<Vec<Thing>>,
 }
 
+/// The first part of a bundle that does not fit.
+enum Miss {
+    /// A required person, or a claimed person's time, cannot act.
+    Unable(PersonId),
+    /// A claimed thing, with its floor, is not there.
+    Short(Thing),
+    /// A pool has too few candidates.
+    Pool(usize),
+}
+
+/// The amounts a bundle claims, summed per thing (two claims of one
+/// alternative on one thing are summed). Checked.
+fn claimed(bundle: &Bundle) -> Result<BTreeMap<&Thing, u64>, ArbitrationError> {
+    let mut sums = BTreeMap::<&Thing, u64>::new();
+    for claim in &bundle.claims {
+        let total = sums.entry(&claim.thing).or_default();
+        *total = total
+            .checked_add(claim.amount)
+            .ok_or(ArbitrationError::Overflow)?;
+    }
+    Ok(sums)
+}
+
+/// Whether `bundle` fits `free` when the people for whom `unable` is true
+/// cannot act, with the bundle's own use of each thing counted: the claims
+/// first, then each pool in turn, which takes the first candidates that are
+/// still free and able, one use of each.
+fn examine(
+    bundle: &Bundle,
+    floored: &[Thing],
+    floors: &BTreeMap<Thing, u64>,
+    free: &BTreeMap<Thing, u64>,
+    unable: &dyn Fn(PersonId) -> bool,
+) -> Result<Result<Take, Miss>, ArbitrationError> {
+    for person in &bundle.requires {
+        if unable(*person) {
+            return Ok(Err(Miss::Unable(*person)));
+        }
+    }
+    let mut taken = BTreeMap::<&Thing, u64>::new();
+    for claim in &bundle.claims {
+        if let Thing::PersonTime { person } = &claim.thing
+            && unable(*person)
+        {
+            return Ok(Err(Miss::Unable(*person)));
+        }
+        let floor = if floored.contains(&claim.thing) {
+            floors.get(&claim.thing).copied().unwrap_or(0)
+        } else {
+            0
+        };
+        let total = taken.entry(&claim.thing).or_default();
+        *total = total
+            .checked_add(claim.amount)
+            .ok_or(ArbitrationError::Overflow)?;
+        let needed = total.checked_add(floor).ok_or(ArbitrationError::Overflow)?;
+        if free.get(&claim.thing).copied().unwrap_or(0) < needed {
+            return Ok(Err(Miss::Short(claim.thing.clone())));
+        }
+    }
+    let mut pools = Vec::new();
+    for (index, pool) in bundle.pools.iter().enumerate() {
+        let count = pool.count as usize;
+        let mut picked = Vec::new();
+        for candidate in &pool.candidates {
+            if picked.len() == count {
+                break;
+            }
+            if let Thing::PersonTime { person } = candidate
+                && unable(*person)
+            {
+                continue;
+            }
+            let used = taken.get(candidate).copied().unwrap_or(0);
+            if free.get(candidate).copied().unwrap_or(0) > used {
+                *taken.entry(candidate).or_default() =
+                    used.checked_add(1).ok_or(ArbitrationError::Overflow)?;
+                picked.push(candidate.clone());
+            }
+        }
+        if picked.len() < count {
+            return Ok(Err(Miss::Pool(index)));
+        }
+        pools.push(picked);
+    }
+    Ok(Ok(Take {
+        debits: taken
+            .into_iter()
+            .filter(|(_, amount)| *amount > 0)
+            .map(|(thing, amount)| (thing.clone(), amount))
+            .collect(),
+        pools,
+    }))
+}
+
 /// The state of one pass.
 struct Pass<'a> {
     start: &'a BTreeMap<Thing, u64>,
@@ -169,118 +267,82 @@ struct Pass<'a> {
     unable: BTreeMap<PersonId, Option<UnitKey>>,
     /// The units that took of each thing, in the order of the tick.
     takers: BTreeMap<Thing, Vec<UnitKey>>,
+    /// The place of each unit in the order of the tick.
+    position: BTreeMap<UnitKey, usize>,
 }
 
 impl Pass<'_> {
-    fn unable(&self, person: PersonId) -> Option<Reason> {
-        self.unable.get(&person).map(|by| Reason::RequirementFalse {
-            person,
-            by: by.clone(),
-        })
+    /// Whether `bundle` fits what is free now, and what it would take.
+    ///
+    /// The whole bundle is judged against the start first, with its own use
+    /// counted: only a bundle that fitted the start can have lost to what
+    /// earlier units did.
+    fn fit(
+        &self,
+        bundle: &Bundle,
+        floored: &[Thing],
+    ) -> Result<Result<Take, Reason>, ArbitrationError> {
+        let at_start = |person| self.unable_at_start.contains(&person);
+        if let Err(miss) = examine(bundle, floored, self.floors, self.start, &at_start)? {
+            return Ok(Err(match miss {
+                Miss::Unable(person) => Reason::RequirementFalse { person, by: None },
+                Miss::Short(thing) => Reason::ShortFromStart { thing },
+                Miss::Pool(pool) => Reason::PoolShortFromStart { pool },
+            }));
+        }
+        let now = |person| self.unable.contains_key(&person);
+        Ok(
+            match examine(bundle, floored, self.floors, &self.free, &now)? {
+                Ok(take) => Ok(take),
+                Err(Miss::Unable(person)) => Err(Reason::RequirementFalse {
+                    person,
+                    by: self.unable.get(&person).cloned().flatten(),
+                }),
+                Err(Miss::Short(thing)) => Err(Reason::Contended {
+                    by: self.takers.get(&thing).cloned().unwrap_or_default(),
+                    thing,
+                }),
+                Err(Miss::Pool(pool)) => Err(Reason::PoolContended {
+                    pool,
+                    by: self.pool_cause(bundle, pool)?,
+                }),
+            },
+        )
     }
 
-    /// Whether `bundle` fits what is free now, and what it would take.
-    fn fit(&self, bundle: &Bundle, floored: &[Thing]) -> Result<Take, Reason> {
-        for person in &bundle.requires {
-            if let Some(reason) = self.unable(*person) {
-                return Err(reason);
-            }
-        }
-        let mut taken = BTreeMap::<&Thing, u64>::new();
-        for claim in &bundle.claims {
-            if let Thing::PersonTime { person } = &claim.thing
-                && let Some(reason) = self.unable(*person)
-            {
-                return Err(reason);
-            }
-            let floor = if floored.contains(&claim.thing) {
-                self.floors.get(&claim.thing).copied().unwrap_or(0)
-            } else {
-                0
-            };
-            let total = taken.entry(&claim.thing).or_default();
-            *total = total.saturating_add(claim.amount);
-            let needed = total.saturating_add(floor);
-            if self.free.get(&claim.thing).copied().unwrap_or(0) < needed {
-                let thing = claim.thing.clone();
-                return Err(
-                    if self.start.get(&claim.thing).copied().unwrap_or(0) < needed {
-                        Reason::ShortFromStart { thing }
-                    } else {
-                        Reason::Contended {
-                            by: self.takers.get(&thing).cloned().unwrap_or_default(),
-                            thing,
-                        }
-                    },
-                );
-            }
-        }
-        let mut pools = Vec::new();
-        for (index, pool) in bundle.pools.iter().enumerate() {
-            let count = pool.count as usize;
-            let mut picked = Vec::new();
+    /// The units that made a candidate of the pools up to `last` unusable
+    /// after it was usable at the start: those that took it, or made the
+    /// person unable. A candidate is usable when more is free of it than the
+    /// bundle's own claims use. In the order of the tick.
+    fn pool_cause(&self, bundle: &Bundle, last: usize) -> Result<Vec<UnitKey>, ArbitrationError> {
+        let claims = claimed(bundle)?;
+        let mut by = Vec::<UnitKey>::new();
+        for pool in &bundle.pools[..=last] {
             for candidate in &pool.candidates {
-                if picked.len() == count {
-                    break;
-                }
-                if let Thing::PersonTime { person } = candidate
-                    && self.unable.contains_key(person)
-                {
+                let used = claims.get(candidate).copied().unwrap_or(0);
+                let person = match candidate {
+                    Thing::PersonTime { person } => Some(person),
+                    _ => None,
+                };
+                let there_at_start = self.start.get(candidate).copied().unwrap_or(0) > used
+                    && !person.is_some_and(|p| self.unable_at_start.contains(p));
+                if !there_at_start {
                     continue;
                 }
-                let used = taken.get(candidate).copied().unwrap_or(0);
-                if self.free.get(candidate).copied().unwrap_or(0) > used {
-                    *taken.entry(candidate).or_default() = used + 1;
-                    picked.push(candidate.clone());
+                if self.free.get(candidate).copied().unwrap_or(0) <= used {
+                    by.extend(self.takers.get(candidate).into_iter().flatten().cloned());
+                }
+                if let Some(Some(key)) = person.and_then(|p| self.unable.get(p)) {
+                    by.push(key.clone());
                 }
             }
-            if picked.len() < count {
-                let at_start = pool
-                    .candidates
-                    .iter()
-                    .filter(|candidate| {
-                        self.start.get(*candidate).copied().unwrap_or(0) > 0
-                            && !matches!(candidate, Thing::PersonTime { person }
-                                if self.unable_at_start.contains(person))
-                    })
-                    .count();
-                if at_start < count {
-                    return Err(Reason::PoolShortFromStart { pool: index });
-                }
-                let mut by = Vec::<UnitKey>::new();
-                for candidate in &pool.candidates {
-                    let made_unable = match candidate {
-                        Thing::PersonTime { person } => self.unable.get(person).cloned().flatten(),
-                        _ => None,
-                    };
-                    for key in self
-                        .takers
-                        .get(candidate)
-                        .into_iter()
-                        .flatten()
-                        .cloned()
-                        .chain(made_unable)
-                    {
-                        if !by.contains(&key) {
-                            by.push(key);
-                        }
-                    }
-                }
-                return Err(Reason::PoolContended { pool: index, by });
-            }
-            pools.push(picked);
         }
-        Ok(Take {
-            debits: taken
-                .into_iter()
-                .filter(|(_, amount)| *amount > 0)
-                .map(|(thing, amount)| (thing.clone(), amount))
-                .collect(),
-            pools,
-        })
+        by.sort_by_key(|key| self.position.get(key).copied());
+        by.dedup();
+        Ok(by)
     }
 
-    /// Subtract what `key` takes.
+    /// Subtract what `key` takes. `debits` has one entry a thing.
     fn charge(&mut self, key: &UnitKey, debits: &[(Thing, u64)]) -> Result<(), ArbitrationError> {
         for (thing, amount) in debits {
             let free = self
@@ -305,7 +367,7 @@ impl Pass<'_> {
     ) -> Result<Outcome, ArbitrationError> {
         let mut skipped = Vec::new();
         for (index, alternative) in alternatives.iter().enumerate() {
-            match self.fit(&alternative.bundle, &alternative.floored) {
+            match self.fit(&alternative.bundle, &alternative.floored)? {
                 Ok(take) => {
                     self.charge(key, &take.debits)?;
                     for person in &alternative.forbids {
@@ -325,19 +387,30 @@ impl Pass<'_> {
         Ok(Outcome::NotAdmitted { skipped })
     }
 
-    fn group(&mut self, seed: u64, tick: u64, group: &Group) -> Result<Outcome, ArbitrationError> {
+    /// A share group, charged once under the key of its unit. The detail per
+    /// member stays in the outcome.
+    fn group(
+        &mut self,
+        key: &UnitKey,
+        seed: u64,
+        tick: u64,
+        group: &Group,
+    ) -> Result<Outcome, ArbitrationError> {
         let mut members: Vec<&GroupMember> = group.members.iter().collect();
         members.sort_by(|a, b| a.key.cmp(&b.key));
-        // Step 1: who is left out, each against what is free now.
+        // Step 1: who is left out, each against what is free now. The private
+        // claims of each who stays are evaluated here, once.
         let mut results: Vec<(UnitKey, Result<u64, Reason>)> = Vec::new();
         let mut dividing = Vec::new();
+        let mut takes = Vec::new();
         for member in &members {
-            match self.fit(&member.private, &[]) {
-                Ok(_) => {
+            match self.fit(&member.private, &[])? {
+                Ok(take) => {
                     dividing.push(Member {
                         key: member.key.clone(),
                         demand_lots: member.demand_lots,
                     });
+                    takes.push(take);
                     results.push((member.key.clone(), Ok(0)));
                 }
                 Err(reason) => results.push((member.key.clone(), Err(reason))),
@@ -350,33 +423,53 @@ impl Pass<'_> {
             .get(&group.thing)
             .copied()
             .unwrap_or(0)
+            // Below the floor nothing is above it: a clamp, never a wrong amount.
             .saturating_sub(floor)
             / group.lot;
         let grants = divide_shares(seed, tick, supply, &dividing)?;
-        // Step 6: the grants and the private claims, deducted once.
-        let mut grants = dividing.iter().zip(grants);
-        for (member, (key, result)) in members.iter().zip(&mut results) {
+        // Step 6: only members with a grant are charged, all together.
+        let mut debits = BTreeMap::<Thing, u64>::new();
+        let mut add = |thing: &Thing, amount: u64| -> Result<(), ArbitrationError> {
+            let total = debits.entry(thing.clone()).or_default();
+            *total = total
+                .checked_add(amount)
+                .ok_or(ArbitrationError::Overflow)?;
+            Ok(())
+        };
+        let mut granted = grants.into_iter().zip(takes);
+        for (_, result) in &mut results {
             if result.is_err() {
                 continue;
             }
-            let (_, lots) = grants.next().ok_or(ArbitrationError::Inconsistent)?;
+            let (lots, take) = granted.next().ok_or(ArbitrationError::Inconsistent)?;
             if lots == 0 {
                 *result = Err(Reason::ZeroShare);
                 continue;
             }
-            // The private claims may not have been taken by another member.
-            let take = self
-                .fit(&member.private, &[])
-                .map_err(|_| ArbitrationError::Inconsistent)?;
-            self.charge(key, &take.debits)?;
-            let amount = lots
-                .checked_mul(group.lot)
-                .ok_or(ArbitrationError::Overflow)?;
-            self.charge(key, &[(group.thing.clone(), amount)])?;
+            for (thing, amount) in &take.debits {
+                add(thing, *amount)?;
+            }
+            add(
+                &group.thing,
+                lots.checked_mul(group.lot)
+                    .ok_or(ArbitrationError::Overflow)?,
+            )?;
             *result = Ok(lots);
         }
+        let debits: Vec<(Thing, u64)> = debits.into_iter().filter(|(_, a)| *a > 0).collect();
+        self.charge(key, &debits)?;
         Ok(Outcome::Group { members: results })
     }
+}
+
+/// Refuse a bundle with a pool that names one candidate twice.
+fn distinct_candidates(bundle: &Bundle) -> Result<(), ArbitrationError> {
+    for pool in &bundle.pools {
+        if has_duplicates(pool.candidates.iter().collect()) {
+            return Err(ArbitrationError::RepeatedPoolCandidate);
+        }
+    }
+    Ok(())
 }
 
 /// Arbitrate the units of a tick (contract K3): one pass in the order of the
@@ -402,12 +495,17 @@ pub fn resolve(
 ) -> Result<Resolution, ArbitrationError> {
     let mut keys = Vec::new();
     let (mut proposals, mut alternatives) = (0usize, 0usize);
+    let count =
+        |total: usize, more: usize| total.checked_add(more).ok_or(ArbitrationError::Overflow);
     for entry in entries {
         keys.push(&entry.unit.key);
         match &entry.body {
             Body::Proposal(list) => {
-                proposals = proposals.saturating_add(1);
-                alternatives = alternatives.saturating_add(list.len());
+                proposals = count(proposals, 1)?;
+                alternatives = count(alternatives, list.len())?;
+                for alternative in list {
+                    distinct_candidates(&alternative.bundle)?;
+                }
             }
             Body::Group(group) => {
                 if !shares_enabled(mode) {
@@ -416,9 +514,25 @@ pub fn resolve(
                 if group.lot == 0 {
                     return Err(ArbitrationError::Inconsistent);
                 }
+                if group.members.is_empty() {
+                    return Err(ArbitrationError::EmptyGroup);
+                }
+                for member in &group.members {
+                    if !member.private.pools.is_empty() {
+                        return Err(ArbitrationError::GroupPrivatePools);
+                    }
+                    if member
+                        .private
+                        .claims
+                        .iter()
+                        .any(|claim| claim.thing == group.thing)
+                    {
+                        return Err(ArbitrationError::GroupPrivateClaimOnSharedThing);
+                    }
+                }
                 keys.extend(group.members.iter().map(|member| &member.key));
-                proposals = proposals.saturating_add(group.members.len());
-                alternatives = alternatives.saturating_add(group.members.len());
+                proposals = count(proposals, group.members.len())?;
+                alternatives = count(alternatives, group.members.len())?;
             }
         }
     }
@@ -440,13 +554,18 @@ pub fn resolve(
         free: start.clone(),
         unable: unable.iter().map(|person| (*person, None)).collect(),
         takers: BTreeMap::new(),
+        position: order
+            .iter()
+            .enumerate()
+            .map(|(place, &index)| (entries[index].unit.key.clone(), place))
+            .collect(),
     };
     let mut outcomes: Vec<Option<Outcome>> = vec![None; entries.len()];
     for &index in &order {
         let entry = &entries[index];
         outcomes[index] = Some(match &entry.body {
             Body::Proposal(alternatives) => pass.proposal(&entry.unit.key, alternatives)?,
-            Body::Group(group) => pass.group(seed, tick, group)?,
+            Body::Group(group) => pass.group(&entry.unit.key, seed, tick, group)?,
         });
     }
     Ok(Resolution {

@@ -195,8 +195,8 @@ fn part4_host_rank_where_given_draw_elsewhere() {
         assert_eq!(order_units(mode, 1, 1, &units).unwrap(), vec![1, 2, 0]);
         assert_eq!(order_units(mode, 2, 9, &units).unwrap(), vec![1, 2, 0]);
     }
-    // A subphase with no ranks is drawn; a ranked one elsewhere stays ranked.
-    let mut u2: Vec<Unit> = (0..6).map(|i| unit(1, 2, key(2, i, &[i], 0))).collect();
+    // A phase with no ranks is drawn; a ranked one elsewhere stays ranked.
+    let mut u2: Vec<Unit> = (0..6).map(|i| unit(2, 1, key(2, i, &[i], 0))).collect();
     u2.extend(units.iter().cloned());
     let o = order_units(Mode::HostPriority, 4, 4, &u2).unwrap();
     let ranked: Vec<usize> = o.iter().copied().filter(|i| *i >= 6).collect();
@@ -206,7 +206,7 @@ fn part4_host_rank_where_given_draw_elsewhere() {
     let expect = order_units(Mode::SeededPriority, 4, 4, &drawn_only).unwrap();
     let got: Vec<usize> = o.iter().copied().filter(|i| *i < 6).collect();
     assert_eq!(got, expect);
-    // Subphase 1 comes first: ranked ones before the subphase 2.
+    // Phase 1 comes first: the ranked ones before phase 2.
     assert_eq!(&o[..3], &[7, 8, 6]);
 }
 
@@ -241,14 +241,60 @@ fn host_rank_errors() {
             Err(ArbitrationError::HostRankNotUsed { .. })
         ));
     }
-    // Different classes may mix: follow-up ranked, regular not.
+    // The rule is per phase, across classes: a ranked follow-up and an
+    // unranked regular unit of one phase are mixed.
     let mut f = mk(Some(1), 1);
     f.follow_up = true;
-    assert!(order_units(Mode::HostPriority, 0, 0, &[f, mk(None, 2)]).is_ok());
-    // Same rank in different subphases is fine.
-    let mut other = mk(Some(4), 2);
+    assert!(matches!(
+        order_units(Mode::HostPriority, 0, 0, &[f.clone(), mk(None, 2)]),
+        Err(ArbitrationError::MixedHostRank { phase: 1, .. })
+    ));
+    // ... and so are two subphases of one phase.
+    let mut other = mk(None, 2);
     other.subphase = 2;
-    assert!(order_units(Mode::HostPriority, 0, 0, &[mk(Some(4), 1), other]).is_ok());
+    assert!(matches!(
+        order_units(Mode::HostPriority, 0, 0, &[mk(Some(1), 1), other.clone()]),
+        Err(ArbitrationError::MixedHostRank { phase: 1, .. })
+    ));
+    // The same rank in another class or subphase of one phase is a repeat.
+    let mut f4 = mk(Some(4), 2);
+    f4.follow_up = true;
+    assert!(matches!(
+        order_units(Mode::HostPriority, 0, 0, &[mk(Some(4), 1), f4]),
+        Err(ArbitrationError::RepeatedHostRank {
+            phase: 1,
+            rank: 4,
+            ..
+        })
+    ));
+    let mut other4 = mk(Some(4), 2);
+    other4.subphase = 2;
+    assert!(matches!(
+        order_units(Mode::HostPriority, 0, 0, &[mk(Some(4), 1), other4]),
+        Err(ArbitrationError::RepeatedHostRank {
+            phase: 1,
+            rank: 4,
+            ..
+        })
+    ));
+    // Different phases are independent: a rank may repeat, and a phase may
+    // be ranked while another is drawn.
+    let mut p2 = mk(Some(4), 2);
+    p2.phase = 2;
+    assert!(order_units(Mode::HostPriority, 0, 0, &[mk(Some(4), 1), p2]).is_ok());
+    let mut p3 = mk(None, 2);
+    p3.phase = 3;
+    assert!(order_units(Mode::HostPriority, 0, 0, &[mk(Some(4), 1), p3]).is_ok());
+    // Ranks across the classes and subphases of one phase, all distinct and
+    // complete, are accepted.
+    let mut c = mk(Some(2), 2);
+    c.follow_up = true;
+    let mut d = mk(Some(3), 3);
+    d.subphase = 2;
+    assert_eq!(
+        order_units(Mode::HostPriority, 0, 0, &[mk(Some(1), 1), c, d]).unwrap(),
+        vec![1, 0, 2]
+    );
 }
 
 #[test]
