@@ -43,6 +43,7 @@ mod prison;
 mod regime;
 mod scenario;
 mod simul;
+pub use simul::EvaluationOrder;
 mod travel;
 pub mod tuning;
 pub use budget::{
@@ -1077,6 +1078,10 @@ pub struct Runtime {
     /// each phase of the last tick. Never canonical.
     phase_hashes_on: bool,
     phase_hashes: Vec<(&'static str, String)>,
+    /// Diagnosis under `simul`, off unless asked: the order in which the
+    /// decisions phase asks people for their proposals. Never saved, never
+    /// part of the scenario, never hashed.
+    evaluation_order: EvaluationOrder,
 }
 
 impl Runtime {
@@ -1085,6 +1090,15 @@ impl Runtime {
     pub fn set_phase_hashes(&mut self, on: bool) {
         self.phase_hashes_on = on;
         self.phase_hashes.clear();
+    }
+
+    /// Choose the order in which a `simul` tick asks people for their
+    /// proposals (diagnosis; off by default, not saved, not part of the
+    /// scenario, and ignored outside `simul`). Only the order of asking
+    /// changes: the arbitration, the order of the tick, the events and the
+    /// commit stay as they are.
+    pub fn set_evaluation_order(&mut self, order: EvaluationOrder) {
+        self.evaluation_order = order;
     }
 
     /// The hashes of the last `simul` tick, if asked for: after the frame was
@@ -1240,6 +1254,7 @@ impl Runtime {
             event_json_count: 0,
             phase_hashes_on: false,
             phase_hashes: Vec::new(),
+            evaluation_order: EvaluationOrder::Normal,
         })
     }
 
@@ -1966,7 +1981,8 @@ impl Runtime {
         let mut decisions_processed = 0;
         let mut idle = Vec::new();
         if simul {
-            decisions_processed = simul::decide(&mut candidate, next, &actors, &busy)?;
+            decisions_processed =
+                simul::decide(&mut candidate, next, &actors, &busy, self.evaluation_order)?;
         } else {
             let eligible: Vec<_> = actors
                 .iter()

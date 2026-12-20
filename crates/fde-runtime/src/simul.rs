@@ -32,6 +32,44 @@ const BOUND: u16 = 0;
 const FREE: u16 = 1;
 /// The rule that makes these units: an action of a person.
 const RULE: u32 = 1;
+
+/// The order in which the decisions phase asks people for their proposals.
+/// Diagnosis only, off by default, never canonical: only the order of asking
+/// changes; the arbitration, the order of the tick, the events and the commit
+/// stay as they are.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum EvaluationOrder {
+    /// The configured actors in their canonical order.
+    #[default]
+    Normal,
+    /// The configured actors in reverse order.
+    Reversed,
+    /// The configured actors drawn by the number given (and the tick).
+    Shuffled(u64),
+}
+
+fn asking_order(
+    actors: &[PersonId],
+    next: Tick,
+    order: EvaluationOrder,
+) -> Result<Vec<PersonId>, RuntimeError> {
+    match order {
+        EvaluationOrder::Normal => Ok(actors.to_vec()),
+        EvaluationOrder::Reversed => Ok(actors.iter().rev().copied().collect()),
+        EvaluationOrder::Shuffled(number) => {
+            let entities: Vec<u64> = actors.iter().map(|actor| actor.0).collect();
+            let drawn = fde_core::draw::drawn_order(
+                number,
+                next.get(),
+                fde_core::draw::domain::ORDER,
+                0,
+                &entities,
+            )
+            .map_err(|_| RuntimeError::InvalidSnapshot)?;
+            Ok(drawn.into_iter().map(PersonId).collect())
+        }
+    }
+}
 /// How the units of the tick are ordered: the default, by kind of resource.
 /// With no rank from the host and no share group, the draw orders them.
 const MODE: Mode = Mode::ByKindOfResource;
@@ -85,33 +123,31 @@ pub(crate) fn decide(
     next: Tick,
     actors: &[PersonId],
     busy: &BTreeSet<PersonId>,
+    evaluation_order: EvaluationOrder,
 ) -> Result<u64, RuntimeError> {
     let frame = c.world.frame();
-    // 1. Everybody proposes, from the frame alone.
-    let mut proposed = Vec::new();
-    for &actor in actors {
+    // 1. Everybody proposes, from the frame alone, in the order the diagnosis
+    // setting asks for. Nothing is recorded yet: the events keep the canonical
+    // order of the configured actors whatever the order of asking.
+    enum Asked {
+        Skipped(ReasonCode),
+        Proposed(Option<ActionProposal>),
+    }
+    let mut asked = BTreeMap::new();
+    for actor in asking_order(actors, next, evaluation_order)? {
         let person = &c.world.people()[&actor];
         if person.life != LifeState::Alive
             || matches!(person.legal_status, LegalStatus::Detained { .. })
             || busy.contains(&actor)
         {
-            emit(
-                c,
-                EventSpec {
-                    kind: "decision_skipped",
-                    actor: Some(actor),
-                    causes: vec![],
-                    rule: "runtime.eligibility.v1",
-                    inputs: Value::Null,
-                    effects: vec![],
-                    reason: if busy.contains(&actor) {
-                        ReasonCode::Busy
-                    } else {
-                        ReasonCode::Ineligible
-                    },
-                    message: "Actor unavailable or already engaged this tick".into(),
-                },
-            )?;
+            asked.insert(
+                actor,
+                Asked::Skipped(if busy.contains(&actor) {
+                    ReasonCode::Busy
+                } else {
+                    ReasonCode::Ineligible
+                }),
+            );
             continue;
         }
         let proposal = match c.world.propose_bound_actions(actor) {
@@ -120,31 +156,54 @@ pub(crate) fn decide(
             Err(WorldError::Busy) => None,
             Err(error) => return Err(error.into()),
         };
-        let event = emit(
-            c,
-            EventSpec {
-                kind: "proposal",
-                actor: Some(actor),
-                causes: vec![],
-                rule: "people.proposal.v1",
-                inputs: proposal_inputs(c, proposal.as_ref())?,
-                effects: vec![],
-                reason: if proposal
-                    .as_ref()
-                    .is_some_and(|proposal| !proposal.alternatives.is_empty())
-                {
-                    ReasonCode::Selected
-                } else {
-                    ReasonCode::NoCandidate
-                },
-                message: "Core ranked the bound candidates on the frame of the tick".into(),
-            },
-        )?;
-        proposed.push(Proposed {
-            actor,
-            proposal,
-            event,
-        });
+        asked.insert(actor, Asked::Proposed(proposal));
+    }
+    let mut proposed = Vec::new();
+    for &actor in actors {
+        match asked.remove(&actor).ok_or(RuntimeError::InvalidSnapshot)? {
+            Asked::Skipped(reason) => {
+                emit(
+                    c,
+                    EventSpec {
+                        kind: "decision_skipped",
+                        actor: Some(actor),
+                        causes: vec![],
+                        rule: "runtime.eligibility.v1",
+                        inputs: Value::Null,
+                        effects: vec![],
+                        reason,
+                        message: "Actor unavailable or already engaged this tick".into(),
+                    },
+                )?;
+            }
+            Asked::Proposed(proposal) => {
+                let event = emit(
+                    c,
+                    EventSpec {
+                        kind: "proposal",
+                        actor: Some(actor),
+                        causes: vec![],
+                        rule: "people.proposal.v1",
+                        inputs: proposal_inputs(c, proposal.as_ref())?,
+                        effects: vec![],
+                        reason: if proposal
+                            .as_ref()
+                            .is_some_and(|proposal| !proposal.alternatives.is_empty())
+                        {
+                            ReasonCode::Selected
+                        } else {
+                            ReasonCode::NoCandidate
+                        },
+                        message: "Core ranked the bound candidates on the frame of the tick".into(),
+                    },
+                )?;
+                proposed.push(Proposed {
+                    actor,
+                    proposal,
+                    event,
+                });
+            }
+        }
     }
 
     // 2. Arbitration: one pass in the order of the tick, against what is
