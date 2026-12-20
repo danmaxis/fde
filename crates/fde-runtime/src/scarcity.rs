@@ -138,12 +138,34 @@ enum Kind {
 /// feeds only the order that `shuffled` and `simul` draw; the people do not
 /// depend on it.
 pub fn two_shops(seed: u64, population: usize) -> Result<Scenario, RuntimeError> {
-    build(Kind::Shops, seed, population)
+    build(Kind::Shops, seed, population, None)
 }
 
 /// The world of two employers, for `population` people and a `seed`.
 pub fn two_employers(seed: u64, population: usize) -> Result<Scenario, RuntimeError> {
-    build(Kind::Employers, seed, population)
+    build(Kind::Employers, seed, population, None)
+}
+
+/// The world of two shops whose stock a tick is `percent` of the people for
+/// each shop, instead of 40% and 50% (node T3, variant "the second is far").
+/// [`two_shops`] is this with `[40, 50]`.
+pub fn two_shops_with_supply(
+    seed: u64,
+    population: usize,
+    percent: [u64; 2],
+) -> Result<Scenario, RuntimeError> {
+    build(Kind::Shops, seed, population, Some(percent))
+}
+
+/// The world of two employers whose places a tick are `percent` of the people
+/// for each employer, instead of 40% each (node T3, variant "the second is
+/// far"). [`two_employers`] is this with `[40, 40]`.
+pub fn two_employers_with_supply(
+    seed: u64,
+    population: usize,
+    percent: [u64; 2],
+) -> Result<Scenario, RuntimeError> {
+    build(Kind::Employers, seed, population, Some(percent))
 }
 
 fn quantity(units: i64) -> Result<Quantity, RuntimeError> {
@@ -153,7 +175,12 @@ fn quantity(units: i64) -> Result<Quantity, RuntimeError> {
         .ok_or(RuntimeError::InvalidScenario)
 }
 
-fn build(kind: Kind, seed: u64, population: usize) -> Result<Scenario, RuntimeError> {
+fn build(
+    kind: Kind,
+    seed: u64,
+    population: usize,
+    percent: Option<[u64; 2]>,
+) -> Result<Scenario, RuntimeError> {
     // The configuration of a plain laboratory of this size is the base: the
     // actors, the mapping of actions to activities, the budget of events.
     let mut scenario = Scenario::laboratory_with_options(
@@ -163,9 +190,12 @@ fn build(kind: Kind, seed: u64, population: usize) -> Result<Scenario, RuntimeEr
             household_size: 0,
         },
     )?;
-    let per_tick = match kind {
-        Kind::Shops => shop_stock_per_tick(population),
-        Kind::Employers => employer_places_per_tick(population),
+    let per_tick = match percent {
+        Some(percent) => share(population, percent),
+        None => match kind {
+            Kind::Shops => shop_stock_per_tick(population),
+            Kind::Employers => employer_places_per_tick(population),
+        },
     };
     let supplied = match kind {
         Kind::Shops => FOOD,
