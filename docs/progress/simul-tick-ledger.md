@@ -460,3 +460,36 @@ entries go at the end.
   script, not the patch tool.
 - **Verification:** `bash scripts/verify.sh`: exit 0; 3445 passed, 0 failed,
   32 ignored. Not run: viewer and Python tests, `scripts/check-v1-freeze.py`.
+
+### A2: the resolver of bundles (2026-12-20)
+
+- **Built (coordinator):** `arbitration::resolve` in
+  `crates/fde-core/src/arbitration/resolver.rs`, a pure function. It takes
+  the start of each thing, the floors, who is unable, the limits of the host
+  and the entries (a proposal with its alternatives in the order of its
+  ranking, or a share group), orders the units with `order_units` and visits
+  each once. A unit gets the first alternative that fits whole in what the
+  earlier units left; nothing of an alternative that does not fit is taken.
+  The reasons of K3 are told apart: short from the start, contended (with
+  who took it), requirement false (with who made it so), zero share. Only an
+  admitted unit makes the requirement of another false. A floor holds for
+  all the debits it applies to, together. A share group divides the free
+  lots above the floor with `divide_shares`. Over the limit of the host the
+  whole tick is refused (`OverLimit`), not cut. A group where the mode does
+  not allow one, a lot of zero and a duplicate key are refused.
+- **Choices the contract does not spell out; they go to the review at V3:**
+  1. Floors are a map by thing, and each alternative names the things whose
+     floor applies to it (`floored`).
+  2. A pool has its own two reasons (`PoolShortFromStart`, `PoolContended`).
+  3. A group counts as its members against the limit of proposals.
+- **Not built here:** the caps on counts (attempts and successes) and the
+  things of K2 that only the regime needs (obligation, seats, court staff,
+  routes); they come with the families of the regime. Binding the plan to
+  the hash of the frame is left to the runtime (T1).
+- **Test first:** `crates/fde-core/tests/arbitration_resolver.rs`, 12 tests;
+  they failed to compile before the code (unresolved imports, missing error
+  variants) and all passed on the first run after it. No mutation was tried.
+- **Order of work, as it was:** the source file of the resolver was created
+  by copying a draft from the scratchpad, not with the patch tool.
+- **Verification:** `bash scripts/verify.sh`: exit 0; 3469 passed, 0 failed,
+  32 ignored. Not run: viewer and Python tests, `scripts/check-v1-freeze.py`.

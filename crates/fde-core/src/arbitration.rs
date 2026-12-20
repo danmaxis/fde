@@ -10,6 +10,11 @@ use crate::draw::{DrawKey, domain, draw};
 use crate::economy::AccountId;
 use crate::world::ServiceId;
 use fde_types::{PersonId, ResourceId};
+
+mod resolver;
+pub use resolver::{
+    Alternative, Body, Entry, Group, GroupMember, Limits, Outcome, Reason, Resolution, resolve,
+};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 
@@ -190,7 +195,22 @@ pub enum ArbitrationError {
     Overflow,
     /// The division of a share group left lots that nobody could take. This
     /// cannot happen for valid input; it is reported rather than hidden.
+    /// Also a share group whose lot is nothing, or whose members' private
+    /// claims touch each other.
     Inconsistent,
+    /// A share group was given under a mode that forms none.
+    GroupNotAllowed {
+        /// The mode.
+        mode: Mode,
+    },
+    /// The tick has more proposals or alternatives than the host's limit.
+    /// Nothing is cut short: the tick is refused.
+    OverLimit {
+        /// The proposals of the tick, a group counting as its members.
+        proposals: usize,
+        /// The alternatives of the tick, one a group member.
+        alternatives: usize,
+    },
 }
 
 impl std::fmt::Display for ArbitrationError {
