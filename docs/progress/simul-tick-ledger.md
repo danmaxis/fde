@@ -796,6 +796,20 @@ entries go at the end.
   were read; the test file of 762 lines and the tables were not checked
   line by line.
 
+### V4: wave 4 verified (2026-12-20)
+
+- **Verification, with T1 to T4 merged:** `cargo fmt --all --check` clean;
+  `bash scripts/verify.sh`: exit 0; 3561 passed, 0 failed, 35 ignored
+  (3555 before T3, plus its 6; its 3 ignored tests print the tables). Not
+  run: viewer and Python tests, `scripts/check-v1-freeze.py`.
+- **No review by Astra in this wave:** the plan gives V4 to the coordinator
+  and the user. The diffs of the three workers were read by the
+  coordinator as each entry says.
+- **The user's reading of the herding numbers** waits for the end of the
+  DAG with the other pending items, as the user asked; wave 5 starts
+  without it.
+- **Pushed** after this entry.
+
 ### Pending for the end of the DAG
 
 The user, 2026-12-20: "Vamos acumular essas pendências pra resolver ao
