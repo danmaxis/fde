@@ -315,3 +315,69 @@ entries go at the end.
 - **Verification:** `bash scripts/verify.sh` on the tree with these changes:
   exit 0; 3344 passed, 0 failed, 32 ignored. Not run: viewer and Python
   tests, `scripts/check-v1-freeze.py`.
+
+### O4, O5 and VO2: the memory stage (2026-12-19)
+
+- Worker: Opus 5.5, an exclusive stage as the user asked, memory profile
+  first. Commits `722fd6e`, `d7a07cd`, `967d633`, merged. Report:
+  `docs/handoffs/2026-12-19-worker-perf-o4-o5-memory.md`.
+- **What was built:**
+  - O4: `Runtime::step_n_atomic_archived`, a batch that keeps only what
+    each tick sealed and folded, plus the samples. The command line and the
+    server's step use it; the batches that return every result are unchanged.
+  - O5: action progress copies only the accounts an actor writes. `Economy`
+    notes each account before its first write while a journal is open.
+  - Not in the brief, kept: the command line writes its run document one
+    event at a time (`Runtime::events_iter`). The profile showed the peak
+    there, not in the batch; O4 and O5 alone do not lower the peak.
+- **Review:** Codex gpt-6.3-astra, independent, by reading only. Report,
+  unchanged: `docs/handoffs/2026-12-19-review-perf-vo2-memory.md`. Verdict:
+  accept after the listed changes; no blocker; no path found that writes an
+  account without noting it; keep the third commit.
+- **Changes made after the review (commit `e67b0b1`):**
+  - The archives come back tick by tick, so the server appends a tick's
+    sealed events and then its folded rows before the next tick's, as
+    before the stage. With the disk nearly full the other order could have
+    changed which write fails.
+  - The count of tick results a batch holds is observed by a counted
+    wrapper made in the shared loop, not declared by the caller. With the
+    batch changed on purpose to keep every result the test fails (24, not 1).
+  - Core test: an actor that settled is undone when a later actor fails,
+    serialized World compared. It passed when first run; it tests behaviour
+    that already existed.
+  - The copy count of the progress test is exact (four); a batch above the
+    limit samples nothing.
+- **Asked by the review and not done:** an error injected in the middle of
+  a settlement; module tests of the journal (creation, a write returned to
+  its first value, trial copies, the ownership remap) and a debug assertion
+  against a journal opened twice; fixtures of the run document with an empty
+  history, non-ASCII text and extreme numbers. The `accounts` field of
+  `Economy` is public: a future direct write to it would pass the journal by,
+  and nothing but reading prevents that.
+- **Order of work, as it was:** two test files were edited by script, not
+  the patch tool.
+- **Verification:** `bash scripts/verify.sh` on `e67b0b1`: exit 0; 3363
+  passed, 0 failed, 32 ignored; recordings compared byte for byte. Not run:
+  viewer and Python tests, `scripts/check-v1-freeze.py`.
+- **Sizes measured again.** This VM (8 cores, about 11 GiB), 24 ticks, the
+  binary of VO1 (`a81bb9b`) and of this stage one after the other in one
+  session, nothing else running on the VM or on its host (load about 1):
+
+  | People | s/tick before, standard / daily life | s/tick now | Peak MiB before | Peak MiB now |
+  |---:|---:|---:|---:|---:|
+  | 30 | 0.0138 / 0.0208 | 0.0125 / 0.0204 | 61 / 69 | 41 / 50 |
+  | 100 | 0.0463 / 0.0717 | 0.0429 / 0.0679 | 179 / 197 | 110 / 134 |
+  | 300 | 0.156 / 0.244 | 0.148 / 0.234 | 504 / 557 | 299 / 371 |
+  | 1,000 | 0.688 / 1.26 | 0.654 / 1.21 | 1,647 / 1,822 | 963 / 1,198 |
+  | 3,000 | 3.51 / 7.96 | 3.37 / 7.55 | 4,940 / 5,455 | 2,863 / 3,562 |
+
+  Peak memory falls 33% to 42% (standard) and 27% to 35% (daily life); time
+  falls 2% to 9%. The size of the output is the same to the byte count.
+  A first measurement of this stage ran while the run below used the same
+  host and showed the standard world 30% slower at 3,000 people; measured
+  again alone, it is not slower. That first measurement is discarded.
+- **10,000 people, tried.** Measured on Zordon, not on this VM: a container
+  limited to 12 GiB and one core, 24 ticks, seed 1, limit 30 minutes.
+  Standard: fits; 23 min 1 s (57.5 s/tick), peak 9,288 MiB, output 531 MiB.
+  Daily life: did not fit the 30 minutes. Times on Zordon are not comparable
+  with the VM's.
