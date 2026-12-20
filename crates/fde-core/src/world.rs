@@ -61,7 +61,8 @@ pub use crate::economy::{CargoLine, CargoStatus, CarriedCargo};
 use actions::PendingAction;
 pub use actions::{
     ActionBinding, ActionOutcome, ActionTransition, ActorBinding, BoundActionResult,
-    DeferredPayout, ProgressedAction, Provision, SettlementReceipt,
+    DeferredPayout, ProgressedAction, Provision, RankedAlternative, RankedAlternatives,
+    SettlementReceipt,
 };
 pub use allegiance::AffiliateInput;
 pub use appointment::{AppointInput, AppointReceipt};

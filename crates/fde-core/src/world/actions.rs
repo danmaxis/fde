@@ -10,9 +10,9 @@ use crate::{
         Account, AccountId, AccountOwner, LedgerEntry, LedgerId, LedgerMovement, ReservationId,
     },
     people::{
-        ActionCapability, ActionKind, ActionTemplate, Activity, ActivityProgress, CostedIntent,
-        Decision, DecisionContext, Individual, IntentId, LifeState, PaymentProof,
-        RejectedCandidate, RejectionReason,
+        ActionCapability, ActionKind, ActionTemplate, Activity, ActivityProgress, CandidateScore,
+        CostedIntent, Decision, DecisionContext, DecisionWeights, Individual, IntentId, LifeState,
+        PaymentProof, RejectedCandidate, RejectionReason,
     },
     resources::ResourceKind,
 };
@@ -122,6 +122,23 @@ pub struct ActionTransition {
     pub accounts_before: BTreeMap<AccountId, Account>,
     pub accounts_after: BTreeMap<AccountId, Account>,
     pub ledger: Vec<LedgerEntry>,
+}
+
+/// One action an actor could start, whole, with the score that ranks it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RankedAlternative {
+    pub intent: CostedIntent,
+    pub score: i64,
+}
+
+/// What [`World::rank_bound_actions`] gives: every open action best first,
+/// the actions refused with their reasons in action-ID order, and the
+/// weights the scores were made with.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RankedAlternatives {
+    pub alternatives: Vec<RankedAlternative>,
+    pub rejected: Vec<RejectedCandidate>,
+    pub weights: DecisionWeights,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1441,12 +1458,48 @@ impl World {
     /// batch. `start_action` and `progress_action` keep their strict location
     /// guard, so the wallet never moves and no stock is teleported.
     pub fn evaluate_bound_actions(&self, actor: PersonId) -> Result<Decision, WorldError> {
+        let RankedAlternatives {
+            alternatives,
+            rejected,
+            weights,
+        } = self.rank_bound_actions(actor)?;
+        // The scores in action-ID order, as each binding's decision gave them.
+        let mut scores: Vec<CandidateScore> = alternatives
+            .iter()
+            .map(|alternative| CandidateScore {
+                action_id: alternative.intent.action_id,
+                score: alternative.score,
+            })
+            .collect();
+        scores.sort_by_key(|score| score.action_id);
+        Ok(Decision {
+            selected: alternatives
+                .into_iter()
+                .next()
+                .map(|alternative| alternative.intent),
+            scores,
+            rejected,
+            weights,
+        })
+    }
+
+    /// Every bound action the actor could start now, best first: the higher
+    /// score, and between equal scores the lower action ID. The first is what
+    /// [`World::evaluate_bound_actions`] selects; the rest are what the actor
+    /// would take if that one were not to be had. Read-only, and the same
+    /// refusals and errors as the evaluation.
+    pub fn rank_bound_actions(&self, actor: PersonId) -> Result<RankedAlternatives, WorldError> {
         let account = self.actor_binding(actor)?.account;
         if let Err(error) = self.check_action_actor(actor, account) {
             if matches!(error, WorldError::InvalidMovement)
                 && self.bound_wallet_is_elsewhere(actor, account)
             {
-                return self.unavailable_decision(actor);
+                let decision = self.unavailable_decision(actor)?;
+                return Ok(RankedAlternatives {
+                    alternatives: Vec::new(),
+                    rejected: decision.rejected,
+                    weights: decision.weights,
+                });
             }
             return Err(error);
         }
@@ -1454,10 +1507,12 @@ impl World {
             .people
             .get(&actor)
             .ok_or(WorldError::MissingPerson(actor))?;
+        // The empty decision carries the configured weights and any error of
+        // the person or the configuration.
         let mut result = person
             .decide_from_templates(self.tick, &[], &DecisionContext::default(), &self.decisions)
             .map_err(WorldError::People)?;
-        let mut best = None;
+        let mut alternatives = Vec::new();
         for binding in self.bindings_for(actor) {
             let decision = match self.bound_action_decision(actor, binding.action_id, account) {
                 Ok(decision) => decision,
@@ -1502,18 +1557,20 @@ impl World {
                     continue;
                 }
                 let score = decision.scores[0].score;
-                if best.is_none_or(|(old_score, old_id)| {
-                    score > old_score || (score == old_score && intent.action_id < old_id)
-                }) {
-                    best = Some((score, intent.action_id));
-                    result.selected = Some(intent);
-                }
-                result.scores.extend(decision.scores);
+                alternatives.push(RankedAlternative { intent, score });
             }
         }
-        result.scores.sort_by_key(|score| score.action_id);
+        alternatives.sort_by(|a, b| {
+            b.score
+                .cmp(&a.score)
+                .then_with(|| a.intent.action_id.cmp(&b.intent.action_id))
+        });
         result.rejected.sort_by_key(|rejected| rejected.action_id);
-        Ok(result)
+        Ok(RankedAlternatives {
+            alternatives,
+            rejected: result.rejected,
+            weights: result.weights,
+        })
     }
 
     /// True only for the specific, legitimate case: the actor has a known
