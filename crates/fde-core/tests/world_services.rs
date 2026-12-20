@@ -1227,3 +1227,78 @@ fn a_service_action_claims_its_use_its_places_and_a_pool_of_staff() {
         serde_json::json!([2])
     );
 }
+
+/// P3 of the simul-tick plan: the staff who serve are those the plan names,
+/// not the first who stand free.
+#[test]
+fn a_planned_service_action_is_served_by_the_staff_the_plan_names() {
+    use fde_core::world::{PlannedAction, WorldError};
+
+    let world = fixture_with(
+        2,
+        ServiceCapacity {
+            concurrent: 2,
+            per_tick: 2,
+        },
+    );
+    let proposal = world.propose_bound_actions(PersonId(1)).unwrap();
+    let alternative = proposal
+        .alternatives
+        .iter()
+        .find(|alternative| alternative.intent.action_id == 10)
+        .unwrap();
+    let plan = |staff: Vec<PersonId>| PlannedAction {
+        intent: alternative.intent.clone(),
+        deferred: alternative.deferred.clone(),
+        staff,
+    };
+
+    // The first of the pool: the same world as the admission of today.
+    let mut first = world.clone();
+    first
+        .admit_planned_actions(world.frame(), &[plan(vec![PersonId(2)])])
+        .unwrap();
+    let mut today = world.clone();
+    today.start_action(PersonId(1), 10).unwrap();
+    assert_eq!(first, today);
+
+    // The second of the pool.
+    let mut second = world.clone();
+    second
+        .admit_planned_actions(world.frame(), &[plan(vec![PersonId(3)])])
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&second).unwrap()["service_store"]["claims"]["1"]["staff"],
+        serde_json::json!([3])
+    );
+    let decoded: World = serde_json::from_value(serde_json::to_value(&second).unwrap()).unwrap();
+    assert_eq!(decoded, second);
+
+    // Nobody named, too many, somebody who is not staff, the customer.
+    for staff in [
+        vec![],
+        vec![PersonId(2), PersonId(3)],
+        vec![PersonId(4)],
+        vec![PersonId(1)],
+    ] {
+        let mut tried = world.clone();
+        assert_eq!(
+            tried.admit_planned_actions(world.frame(), &[plan(staff.clone())]),
+            Err(WorldError::InfeasibleAction),
+            "{staff:?}"
+        );
+        assert_eq!(tried, world);
+    }
+
+    // Somebody who serves another customer already.
+    let mut taken = world.clone();
+    taken.start_action(PersonId(3), 10).unwrap();
+    let before = taken.clone();
+    let late = taken.propose_bound_actions(PersonId(1));
+    assert!(late.is_ok());
+    assert_eq!(
+        taken.admit_planned_actions(taken.frame(), &[plan(vec![PersonId(2)])]),
+        Err(WorldError::InfeasibleAction)
+    );
+    assert_eq!(taken, before);
+}

@@ -61,8 +61,8 @@ pub use crate::economy::{CargoLine, CargoStatus, CarriedCargo};
 use actions::PendingAction;
 pub use actions::{
     ActionBinding, ActionOutcome, ActionProposal, ActionTransition, ActorBinding,
-    BoundActionResult, DeferredPayout, ProgressedAction, ProposedAlternative, Provision,
-    RankedAlternative, RankedAlternatives, SettlementReceipt,
+    BoundActionResult, DeferredPayout, Frame, PlannedAction, ProgressedAction, ProposedAlternative,
+    Provision, RankedAlternative, RankedAlternatives, SettlementReceipt,
 };
 pub use allegiance::AffiliateInput;
 pub use appointment::{AppointInput, AppointReceipt};
@@ -183,6 +183,8 @@ pub enum WorldError {
     InvalidRoute,
     InvalidRelocation,
     MissingJourney,
+    /// A plan made for another frame than the present one.
+    StaleFrame,
 }
 
 impl std::fmt::Display for WorldError {

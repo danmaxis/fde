@@ -493,3 +493,40 @@ entries go at the end.
   by copying a draft from the scratchpad, not with the patch tool.
 - **Verification:** `bash scripts/verify.sh`: exit 0; 3469 passed, 0 failed,
   32 ignored. Not run: viewer and Python tests, `scripts/check-v1-freeze.py`.
+
+### P3: the executor bound to the frame (2026-12-20)
+
+- **Built (coordinator):** `World::frame` (the tick and the revision of the
+  rules) and `World::admit_planned_actions(frame, plans)`. A `PlannedAction`
+  is an intent, the form it starts in (which payouts are owed) and, for a
+  service action, who serves. The plans are applied in the order given in
+  one transaction; nothing is scored and nothing is chosen. A plan of
+  another frame is refused with the new `WorldError::StaleFrame`; a plan
+  that does not fit refuses them all and the World is unchanged. Each plan
+  passes every admission check of `start_action` that is not the choice
+  itself: the actor is free and at their wallet, the intent is the
+  configured action, the binding is at the site, the bound-labour rule, the
+  refusals of the decision that are not a score (through
+  `generate_candidates`), a payout owed only under the deferral in force of
+  its payer, a payout paid only within a declared allowance, and staff who
+  are eligible and free, as many as the service needs. What it takes is
+  then held as today, so a budget that does not cover it fails there.
+- **The sequential path:** the tail of `start_action_inner` moved into
+  `begin_intent`, the bound-labour rule into `work_is_barred`, and
+  `admit_service` takes the staff named or, as before, the first who stand
+  free. The tests compare a World started by a plan with one started by
+  `start_action`: they are equal.
+- **Left to the runtime (T1):** binding a plan to the hash of the state
+  read, the inputs and the configuration; turning the pools an arbitration
+  outcome chose into the staff of a plan.
+- **Test first:** tests added to `ranked_alternatives.rs` (5),
+  `world_wage_allowance.rs` (2) and `world_services.rs` (1); they failed to
+  compile before the code and all passed on the first run after it. Four
+  mutations were then tried: staff ignored, the frame not checked, the form
+  of the plan ignored (all three caught), and the person's eligibility not
+  checked, which no test caught. A test of an injured person planned to
+  work was added; it fails under that mutation.
+- **Order of work, as it was:** the mutations were made with `sed` on the
+  source and undone from a copy.
+- **Verification:** `bash scripts/verify.sh`: exit 0; 3485 passed, 0 failed,
+  32 ignored. Not run: viewer and Python tests, `scripts/check-v1-freeze.py`.

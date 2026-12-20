@@ -165,6 +165,27 @@ pub struct ActionProposal {
     pub weights: DecisionWeights,
 }
 
+/// What a plan is bound to within core: the tick and the revision of the
+/// rules it was made for. The host binds the rest (the hash of the state
+/// read, the inputs, the configuration).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Frame {
+    pub tick: Tick,
+    pub rules_revision: u64,
+}
+
+/// One action arbitration admitted: the intent, the form it starts in, and
+/// for a service action who serves. [`World::admit_planned_actions`] applies
+/// it as it is and chooses nothing.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PlannedAction {
+    pub intent: CostedIntent,
+    /// The payouts left owed under a declared deferral.
+    pub deferred: Vec<DeferredPayout>,
+    /// The staff who serve, for a service action; empty otherwise.
+    pub staff: Vec<PersonId>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BoundActionResult {
     pub actor: PersonId,
@@ -1314,18 +1335,7 @@ impl World {
         let binding = self.binding(actor, action)?.clone();
         self.binding_available_at(&binding, account)?;
         let template = self.template(action)?.clone();
-        // The bound work for the employer they are bound to and nobody else.
-        // A hostage works for nobody.
-        if template.kind == crate::people::ActionKind::Work
-            && match self.bound_employer(actor) {
-                Some(employer) => binding
-                    .payout_accounts
-                    .iter()
-                    .any(|payer| *payer != employer),
-                // Unless the holder put them to work.
-                None => self.hostage_of(actor).is_some(),
-            }
-        {
+        if self.work_is_barred(actor, &binding, &template) {
             return Err(WorldError::InfeasibleAction);
         }
         let mut context = DecisionContext {
@@ -1806,6 +1816,177 @@ impl World {
             .checked_add(u64::from(intent.duration - 1))
             .ok_or(WorldError::Overflow)?;
         let deferred = self.deferred_now(&intent)?;
+        self.begin_intent(actor, account, intent, deferred, None)
+    }
+
+    /// The frame a plan made now is bound to.
+    pub const fn frame(&self) -> Frame {
+        Frame {
+            tick: self.tick,
+            rules_revision: self.rules_revision,
+        }
+    }
+
+    /// Apply the actions arbitration admitted, in the order given, in one
+    /// transaction. Nothing is scored and nothing is chosen: each plan is
+    /// checked against the present state and started as it is. A plan of
+    /// another frame, or one that does not fit, refuses them all.
+    pub fn admit_planned_actions(
+        &mut self,
+        frame: Frame,
+        plans: &[PlannedAction],
+    ) -> Result<Vec<ActionOutcome>, WorldError> {
+        if frame != self.frame() {
+            return Err(WorldError::StaleFrame);
+        }
+        if plans.iter().any(|plan| {
+            plan.intent.intent_id.tick != frame.tick
+                || plan.intent.actor != plan.intent.intent_id.actor
+        }) {
+            return Err(WorldError::StaleFrame);
+        }
+        self.transaction(|candidate| {
+            plans
+                .iter()
+                .map(|plan| candidate.start_planned(plan))
+                .collect()
+        })
+    }
+
+    /// Whether the bound-labour rule bars `actor` from this work: the bound
+    /// work for the employer they are bound to and nobody else, and a hostage
+    /// works for nobody unless the holder put them to work.
+    fn work_is_barred(
+        &self,
+        actor: PersonId,
+        binding: &ActionBinding,
+        template: &ActionTemplate,
+    ) -> bool {
+        template.kind == crate::people::ActionKind::Work
+            && match self.bound_employer(actor) {
+                Some(employer) => binding
+                    .payout_accounts
+                    .iter()
+                    .any(|payer| *payer != employer),
+                None => self.hostage_of(actor).is_some(),
+            }
+    }
+
+    /// Every admission check of [`World::start_action`] that is not the
+    /// choice itself, for the form and the staff the plan names.
+    fn start_planned(&mut self, plan: &PlannedAction) -> Result<ActionOutcome, WorldError> {
+        let intent = &plan.intent;
+        let (actor, action) = (intent.actor, intent.action_id);
+        if self.people.get(&actor).is_some_and(|person| {
+            person.activity_history.iter().any(|event| {
+                event.tick == self.tick && event.kind == crate::people::ActivityEventKind::Cancelled
+            })
+        }) {
+            return Err(WorldError::Busy);
+        }
+        let account = self.actor_binding(actor)?.account;
+        if let Err(error) = self.check_action_actor(actor, account) {
+            if self.is_service_bound(actor, action) && matches!(error, WorldError::InvalidMovement)
+            {
+                return Err(WorldError::InfeasibleAction);
+            }
+            return Err(error);
+        }
+        self.intent_matches_template(intent, self.rules_revision)?;
+        let profile = self.actor_binding(actor)?;
+        let binding = self.binding(actor, action)?.clone();
+        self.binding_available_at(&binding, account)?;
+        let template = self.template(action)?.clone();
+        if self.work_is_barred(actor, &binding, &template) {
+            return Err(WorldError::InfeasibleAction);
+        }
+        // Whether the person may do this at all: the refusals of the
+        // decision that do not come from a score or a budget.
+        let context = DecisionContext {
+            capabilities: profile.capabilities.clone(),
+            skills: profile.skills.clone(),
+            location: match self.current_position(actor) {
+                Some(super::CurrentPosition::KnownAt(location)) => Some(location),
+                _ => None,
+            },
+            ..DecisionContext::default()
+        };
+        let generation = self
+            .people
+            .get(&actor)
+            .ok_or(WorldError::MissingPerson(actor))?
+            .generate_candidates(self.tick, &[template], &context)
+            .map_err(WorldError::People)?;
+        if generation.candidates.len() != 1 || !generation.rejected.is_empty() {
+            return Err(WorldError::InfeasibleAction);
+        }
+        // The form: each payout owed stands under the deferral in force of
+        // its payer; each payout paid now has room in a declared allowance.
+        if plan
+            .deferred
+            .windows(2)
+            .any(|pair| pair[0].payout >= pair[1].payout)
+        {
+            return Err(WorldError::InfeasibleAction);
+        }
+        let mut room = BTreeMap::<(AccountId, ResourceId), Option<(Quantity, u32)>>::new();
+        for entry in &plan.deferred {
+            let payer = binding
+                .payout_accounts
+                .get(entry.payout)
+                .ok_or(WorldError::InfeasibleAction)?;
+            if entry.obligation.is_some()
+                || self
+                    .active_wage_deferral(*payer)
+                    .is_none_or(|(policy, _)| policy != entry.policy)
+            {
+                return Err(WorldError::InfeasibleAction);
+            }
+        }
+        for (index, (payout, payer)) in intent
+            .payouts
+            .iter()
+            .zip(&binding.payout_accounts)
+            .enumerate()
+        {
+            if plan.deferred.iter().any(|entry| entry.payout == index) {
+                continue;
+            }
+            let allowance = room
+                .entry((*payer, payout.resource))
+                .or_insert_with(|| self.wage_allowance_room(*payer, payout.resource));
+            if let Some((amount, payouts)) = allowance {
+                if *payouts == 0 || *amount < payout.amount {
+                    return Err(WorldError::InfeasibleAction);
+                }
+                *amount = amount
+                    .checked_sub(payout.amount)
+                    .ok_or(WorldError::Overflow)?;
+                *payouts -= 1;
+            }
+        }
+        self.begin_intent(
+            actor,
+            account,
+            intent.clone(),
+            plan.deferred.clone(),
+            Some(&plan.staff),
+        )
+    }
+
+    /// Start `intent` in the form given: hold what it takes, admit it to its
+    /// service, count the wages paid now against the allowance, and settle it
+    /// at once when it lasts one tick. `staff` names who serves; without it
+    /// the service takes the first who stand free.
+    fn begin_intent(
+        &mut self,
+        actor: PersonId,
+        account: AccountId,
+        intent: CostedIntent,
+        deferred: Vec<DeferredPayout>,
+        staff: Option<&[PersonId]>,
+    ) -> Result<ActionOutcome, WorldError> {
+        let action = intent.action_id;
         let mut reservations = Vec::new();
         for hold in self.holds(&intent, account, self.rules_revision, &deferred)? {
             reservations.push(
@@ -1820,7 +2001,7 @@ impl World {
                     .map_err(WorldError::Economy)?,
             );
         }
-        self.admit_service(actor, &intent, self.rules_revision)?;
+        self.admit_service(actor, &intent, self.rules_revision, staff)?;
         let payers = self.binding(actor, action)?.payout_accounts.clone();
         for (index, (payout, payer)) in intent.payouts.iter().zip(&payers).enumerate() {
             if deferred.iter().all(|entry| entry.payout != index) {

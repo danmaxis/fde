@@ -507,3 +507,108 @@ fn where_nothing_can_be_paid_only_the_owed_form_is_proposed() {
     assert_eq!(proposal.alternatives[0].deferred.len(), 1);
     assert!(shop_claims(&proposal.alternatives[0]).is_empty());
 }
+
+fn planned(alternative: &fde_core::world::ProposedAlternative) -> fde_core::world::PlannedAction {
+    fde_core::world::PlannedAction {
+        intent: alternative.intent.clone(),
+        deferred: alternative.deferred.clone(),
+        staff: vec![],
+    }
+}
+
+/// P3: the plan says which form starts; the executor does not choose it.
+#[test]
+fn a_plan_starts_the_form_it_names() {
+    let mut w = fixture(10_000);
+    allow(&mut w, "a1", allowance(1_000, 1)).unwrap();
+    declare(&mut w, "d1", Some(terms())).unwrap();
+    let proposal = w.propose_bound_actions(WORKER).unwrap();
+    let (paid, owed) = (&proposal.alternatives[0], &proposal.alternatives[1]);
+
+    // The paid form is what starting the action does today.
+    let mut by_plan = w.clone();
+    by_plan
+        .admit_planned_actions(w.frame(), &[planned(paid)])
+        .unwrap();
+    let mut today = w.clone();
+    today.start_action(WORKER, WORK).unwrap();
+    assert_eq!(by_plan, today);
+    assert_eq!(balance(&by_plan, SHOP), 9_000, "the wage is held");
+
+    // The owed form holds nothing of the shop and uses no allowance, though
+    // the shop could pay: arbitration gave its cash to somebody else.
+    let mut on_credit = w.clone();
+    on_credit
+        .admit_planned_actions(w.frame(), &[planned(owed)])
+        .unwrap();
+    assert_eq!(balance(&on_credit, SHOP), 10_000);
+    let state = serde_json::to_value(&on_credit).unwrap();
+    assert_eq!(state["pending"]["1"]["deferred"][0]["payout"], json!(0));
+    roundtrip(&on_credit);
+    // The allowance is still whole: a second worker could be paid.
+    assert_eq!(
+        state["obligation_journal"]["allowances"][0]["used_payouts"],
+        json!(0)
+    );
+}
+
+#[test]
+fn a_plan_cannot_owe_without_a_deferral_or_pay_beyond_the_allowance() {
+    use fde_core::world::DeferredPayout;
+
+    // Owed, with no deferral declared.
+    let w = fixture(10_000);
+    let proposal = w.propose_bound_actions(WORKER).unwrap();
+    let mut plan = planned(&proposal.alternatives[0]);
+    plan.deferred = vec![DeferredPayout {
+        payout: 0,
+        policy: 1,
+        obligation: None,
+    }];
+    let mut tried = w.clone();
+    assert_eq!(
+        tried.admit_planned_actions(w.frame(), &[plan]),
+        Err(WorldError::InfeasibleAction)
+    );
+    assert_eq!(tried, w);
+
+    // Owed under a policy that is not the one in force, a payout that does
+    // not exist, a debt already named.
+    let mut w = fixture(10_000);
+    let policy = declare(&mut w, "d1", Some(terms())).unwrap();
+    let proposal = w.propose_bound_actions(WORKER).unwrap();
+    for entry in [
+        DeferredPayout {
+            payout: 0,
+            policy: policy + 1,
+            obligation: None,
+        },
+        DeferredPayout {
+            payout: 1,
+            policy,
+            obligation: None,
+        },
+    ] {
+        let mut plan = planned(&proposal.alternatives[0]);
+        plan.deferred = vec![entry];
+        let mut tried = w.clone();
+        assert_eq!(
+            tried.admit_planned_actions(w.frame(), &[plan]),
+            Err(WorldError::InfeasibleAction)
+        );
+        assert_eq!(tried, w);
+    }
+
+    // Paid, after the allowance of the frame was replaced by none.
+    let mut w = fixture(10_000);
+    allow(&mut w, "a1", allowance(1_000, 1)).unwrap();
+    let proposal = w.propose_bound_actions(WORKER).unwrap();
+    let plan = planned(&proposal.alternatives[0]);
+    allow(&mut w, "a2", allowance(0, 0)).unwrap();
+    let before = w.clone();
+    assert_eq!(
+        w.admit_planned_actions(before.frame(), &[plan]),
+        Err(WorldError::InfeasibleAction)
+    );
+    assert_eq!(w, before);
+}

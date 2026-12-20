@@ -675,15 +675,22 @@ impl World {
             .any(|claim| claim.active && claim.staff.contains(&person))
     }
 
+    /// Admit `actor` to the service of the action. With `named`, those staff
+    /// serve, as a plan says; without it, the first who stand free.
     pub(super) fn admit_service(
         &mut self,
         actor: PersonId,
         intent: &crate::people::CostedIntent,
         rules_revision: u64,
+        named: Option<&[PersonId]>,
     ) -> Result<(), WorldError> {
         let action_id = intent.action_id;
         let Some(binding) = self.service_store.binding(actor, action_id).cloned() else {
-            return Ok(());
+            // Staff named for an action no service is bound to.
+            return match named {
+                Some(staff) if !staff.is_empty() => Err(WorldError::InvalidBinding),
+                _ => Ok(()),
+            };
         };
         let definition = self
             .service_store
@@ -693,6 +700,31 @@ impl World {
         let staff = self
             .assess_service_for(actor, action_id, &definition, false)
             .map_err(|_| WorldError::InfeasibleAction)?;
+        let staff = match named {
+            None => staff,
+            Some(named) => {
+                // As many as the service needs, each eligible and free, kept
+                // in the configured order.
+                let chosen: Vec<PersonId> = definition
+                    .staffing
+                    .eligible_staff
+                    .iter()
+                    .copied()
+                    .filter(|candidate| {
+                        named.contains(candidate)
+                            && self.staff_is_free_for(*candidate, actor, &definition)
+                    })
+                    .collect();
+                let distinct: BTreeSet<PersonId> = named.iter().copied().collect();
+                if named.len() != usize::from(definition.staffing.minimum)
+                    || distinct.len() != named.len()
+                    || chosen.len() != named.len()
+                {
+                    return Err(WorldError::InfeasibleAction);
+                }
+                chosen
+            }
+        };
         self.consume_service_tick_quota(definition.id)?;
         self.service_store.claims.insert(
             actor,

@@ -383,3 +383,177 @@ fn proposing_reads_and_changes_nothing() {
         world.rank_bound_actions(PersonId(99)).unwrap_err()
     );
 }
+
+/// P3: a plan is what arbitration admitted for one actor, bound to the frame
+/// it was made for. Applying it starts exactly that, without choosing again.
+fn plan_of(world: &World, person: PersonId, action: u64) -> fde_core::world::PlannedAction {
+    let proposal = world.propose_bound_actions(person).unwrap();
+    let alternative = proposal
+        .alternatives
+        .iter()
+        .find(|alternative| alternative.intent.action_id == action)
+        .unwrap();
+    fde_core::world::PlannedAction {
+        intent: alternative.intent.clone(),
+        deferred: alternative.deferred.clone(),
+        staff: vec![],
+    }
+}
+
+#[test]
+fn a_plan_starts_what_was_admitted_even_when_it_is_not_the_best() {
+    let world = fixture();
+    let ranked = world.rank_bound_actions(PersonId(1)).unwrap();
+    let best = ranked.alternatives.first().unwrap().intent.action_id;
+    let last = ranked.alternatives.last().unwrap().intent.action_id;
+    assert_ne!(best, last);
+    // The same world as starting that very action today.
+    for action in [best, last, LONG_WORK] {
+        let mut planned = world.clone();
+        let outcomes = planned
+            .admit_planned_actions(world.frame(), &[plan_of(&world, PersonId(1), action)])
+            .unwrap();
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(outcomes[0].intent_id.action_id, action);
+        let mut started = world.clone();
+        let outcome = started.start_action(PersonId(1), action).unwrap();
+        assert_eq!(outcomes[0], outcome);
+        assert_eq!(planned, started, "action {action}");
+    }
+}
+
+#[test]
+fn plans_apply_in_the_order_given_in_one_step() {
+    let world = fixture();
+    let plans = [
+        plan_of(&world, PersonId(2), WORK),
+        plan_of(&world, PersonId(1), EAT),
+    ];
+    let mut planned = world.clone();
+    let outcomes = planned
+        .admit_planned_actions(world.frame(), &plans)
+        .unwrap();
+    assert_eq!(
+        outcomes
+            .iter()
+            .map(|outcome| (outcome.intent_id.actor, outcome.intent_id.action_id))
+            .collect::<Vec<_>>(),
+        vec![(PersonId(2), WORK), (PersonId(1), EAT)]
+    );
+    let mut started = world.clone();
+    started.start_action(PersonId(2), WORK).unwrap();
+    started.start_action(PersonId(1), EAT).unwrap();
+    assert_eq!(planned, started);
+}
+
+#[test]
+fn a_plan_of_another_frame_is_refused_whole() {
+    use fde_core::world::{Frame, WorldError};
+
+    let world = fixture();
+    let plans = [plan_of(&world, PersonId(1), WORK)];
+    // Another tick.
+    let mut later = world.clone();
+    later.set_tick(Tick::new(1)).unwrap();
+    let before = later.clone();
+    assert_eq!(
+        later.admit_planned_actions(world.frame(), &plans),
+        Err(WorldError::StaleFrame)
+    );
+    assert_eq!(later, before);
+    // The frame of now with a plan made for the tick before.
+    assert_eq!(
+        later.admit_planned_actions(later.frame(), &plans),
+        Err(WorldError::StaleFrame)
+    );
+    assert_eq!(later, before);
+    // Another revision of the rules.
+    let mut same = world.clone();
+    let frame = Frame {
+        rules_revision: world.rules_revision() + 1,
+        ..world.frame()
+    };
+    assert_eq!(
+        same.admit_planned_actions(frame, &plans),
+        Err(WorldError::StaleFrame)
+    );
+    assert_eq!(same, world);
+}
+
+#[test]
+fn a_plan_that_does_not_fit_fails_whole() {
+    use fde_core::world::WorldError;
+
+    let world = fixture();
+    let good = plan_of(&world, PersonId(1), WORK);
+    // An intent that is not the configured action.
+    let mut forged = plan_of(&world, PersonId(2), WORK);
+    forged.intent.payouts[0].amount = q(50_000);
+    // An action that is not open to the person: person 2 has no provisions.
+    let mut closed = plan_of(&world, PersonId(1), EAT);
+    closed.intent.actor = PersonId(2);
+    closed.intent.intent_id.actor = PersonId(2);
+    // The same person twice.
+    let twice = plan_of(&world, PersonId(1), REST);
+    // Staff named for an action that is not a service.
+    let mut staffed = plan_of(&world, PersonId(2), REST);
+    staffed.staff = vec![PersonId(1)];
+    for (bad, error) in [
+        (forged, Some(WorldError::InvalidReceipt)),
+        (closed, None),
+        (twice, Some(WorldError::Busy)),
+        (staffed, Some(WorldError::InvalidBinding)),
+    ] {
+        let mut planned = world.clone();
+        let result = planned.admit_planned_actions(world.frame(), &[good.clone(), bad.clone()]);
+        match error {
+            Some(error) => assert_eq!(result, Err(error), "{bad:?}"),
+            None => assert!(result.is_err(), "{bad:?}"),
+        }
+        assert_eq!(planned, world, "nothing of the first plan stays");
+    }
+}
+
+#[test]
+fn a_person_who_may_not_do_the_action_is_refused_without_scoring() {
+    use fde_core::world::WorldError;
+
+    // Somebody who already started something this tick.
+    let world = fixture();
+    let plan = plan_of(&world, PersonId(1), REST);
+    let mut busy = world.clone();
+    busy.start_action(PersonId(1), WORK).unwrap();
+    let before = busy.clone();
+    assert_eq!(
+        busy.admit_planned_actions(busy.frame(), &[plan]),
+        Err(WorldError::Busy)
+    );
+    assert_eq!(busy, before);
+
+    // Somebody injured may not work, whatever the plan says; they may rest.
+    let work = plan_of(&world, PersonId(1), WORK);
+    let rest = plan_of(&world, PersonId(1), REST);
+    let mut state = serde_json::to_value(&world).unwrap();
+    state["people"]["1"]["injured_until"] = serde_json::json!(5);
+    state["people"]["1"]["health"] =
+        serde_json::to_value(fde_core::people::Health::Injured(10)).unwrap();
+    let injured: World = serde_json::from_value(state).unwrap();
+    assert!(
+        injured
+            .rank_bound_actions(PersonId(1))
+            .unwrap()
+            .alternatives
+            .iter()
+            .all(|alternative| alternative.intent.kind != ActionKind::Work),
+        "the fixture: an injured person is not offered work"
+    );
+    let mut tried = injured.clone();
+    assert_eq!(
+        tried.admit_planned_actions(injured.frame(), &[work]),
+        Err(WorldError::InfeasibleAction)
+    );
+    assert_eq!(tried, injured);
+    tried
+        .admit_planned_actions(injured.frame(), &[rest])
+        .unwrap();
+}
