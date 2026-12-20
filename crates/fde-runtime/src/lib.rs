@@ -41,6 +41,7 @@ mod planner;
 mod prices;
 mod prison;
 mod regime;
+mod scarcity;
 mod scenario;
 mod simul;
 mod travel;
@@ -93,6 +94,9 @@ pub use regime::{
     REGIME_VERSION, Reckoning, RecordLoss, RecoveryKind, RecoveryProfile, RecoveryStep, Refusal,
     RegimeConfig, Relation, RelationTerms, Resistance, Restitution, Strain, TaxRule, TaxSpending,
     Vacancies, Violence, WorkBound,
+};
+pub use scarcity::{
+    SCARCITY_POPULATION, employer_places_per_tick, shop_stock_per_tick, two_employers, two_shops,
 };
 pub use scenario::{LaboratoryKind, LaboratoryOptions, LaboratorySpace, Scenario};
 pub use travel::{MAX_DESTINATION_COOLDOWN, TRAVEL_POLICY_VERSION, TravelPolicy, TravelWallet};
