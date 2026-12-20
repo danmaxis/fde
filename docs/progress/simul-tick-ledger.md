@@ -754,3 +754,28 @@ entries go at the end.
   resume are checked under `simul` only.
 - **Review by the coordinator:** the source diff was read whole; the test
   file was read by its list of tests only. Nothing changed.
+- **Verification, with T4 and T2 merged:** `cargo fmt --all --check`
+  clean; `bash scripts/verify.sh`: exit 0; 3555 passed, 0 failed, 32
+  ignored (3542 of T1, plus 4 of T4 and 9 of T2). Not run: viewer and
+  Python tests, `scripts/check-v1-freeze.py`.
+
+### Pending for the end of the DAG
+
+The user, 2026-12-20: "Vamos acumular essas pendências pra resolver ao
+final da DAG planejada". Findings and open questions are listed here and
+brought together after the last node; a validation stage does not stop for
+them. Each item says what it costs to leave it.
+
+1. **The reason `Contended` lists every taker** (T2). The events of a tick
+   grow with the square of the people. Cost: slow runs and large
+   recordings from some hundreds of people on; the benchmarks of M1 at
+   1,000 and more will show it. A count with a short list would fix it; it
+   changes the wording of the contract.
+2. **The damper for herding**, with the numbers of T3.
+3. **Plans are bound to the frame by construction only** (T1): no hash of
+   the arbitration result is kept with the plan, as the second read of V3
+   asked.
+4. **Limits and mode of the arbitration are constants of the runtime**
+   (T1), not a declaration of the host.
+5. **A place at an employer is money made by a schedule** in the worlds of
+   scarcity (T2); a real place needs a regime.
