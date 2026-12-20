@@ -759,6 +759,43 @@ entries go at the end.
   ignored (3542 of T1, plus 4 of T4 and 9 of T2). Not run: viewer and
   Python tests, `scripts/check-v1-freeze.py`.
 
+### T3: herding measured (2026-12-20)
+
+- **Worker:** Amazon Ergo (opencode, Synthetic), worktree
+  `simul-t3-herding`, commit `29b5e90`; the tables are in
+  `docs/handoffs/2026-12-20-worker-simul-t3-herding.md`.
+- **What:** `herding_measure.rs`: five measures (concentration of first
+  choices, lost first choice, waste, swing between ticks, who is served)
+  in the two worlds, three modes, 30 and 100 people over 16 seeds and 300
+  over 4. Six always-run tests at 30, three ignored that print the tables.
+  `scarcity.rs` gained `two_shops_with_supply` and
+  `two_employers_with_supply`; the two constructors of T2 give the same
+  scenarios, and a test compares them whole.
+- **What the numbers say:**
+  - under `simul` everybody names the first seller (concentration 1.00),
+    and no supply is left unused in any mode: the one pass with a second
+    choice fills the second seller exactly. The number served a tick is
+    the same in the three modes at every size;
+  - who is served differs: `sequential` never serves the last ids (longest
+    wait 24 of 24 ticks); under `shuffled` and `simul` the longest wait is
+    between 2 and 5 ticks;
+  - with no second choice, supply is stranded in every mode alike (18 go
+    without while 15 units sit at the second shop, at 30 people): the cost
+    of naming one seller, not of `simul`;
+  - with unequal supply (70/20, 60/20) fewer lose their first choice and
+    nothing else moves; no load swings between ticks anywhere.
+- **What could not be built:** a ranking that follows the state of a
+  seller. A score reads the person's own needs, wallet, debts and beliefs,
+  not a seller's stock or load. So herding that swings from tick to tick
+  cannot appear in a world without prices; it has to be measured again
+  when prices come under `simul` (G1).
+- **Order of work, as the worker told it:** the measures and the tests
+  were written together after a scratch run; the pinned values for who is
+  served were read from a first run. Not seen failing.
+- **Review by the coordinator:** the source diff and the worker's reading
+  were read; the test file of 762 lines and the tables were not checked
+  line by line.
+
 ### Pending for the end of the DAG
 
 The user, 2026-12-20: "Vamos acumular essas pendências pra resolver ao
@@ -771,7 +808,13 @@ them. Each item says what it costs to leave it.
    recordings from some hundreds of people on; the benchmarks of M1 at
    1,000 and more will show it. A count with a short list would fix it; it
    changes the wording of the contract.
-2. **The damper for herding**, with the numbers of T3.
+2. **The damper for herding**, with the numbers of T3: no cost of herding
+   was measured in the worlds of scarcity, and the kind that swings cannot
+   appear before prices. To measure again in G1 before deciding.
+6. **Three test files of wave 4 are slow in a debug build**
+   (`scarcity_worlds` about ten minutes, `simul_diagnosis` five,
+   `herding_measure` four). Cost: a longer full verification. Item 1 is
+   most of it.
 3. **Plans are bound to the frame by construction only** (T1): no hash of
    the arbitration result is kept with the plan, as the second read of V3
    asked.
