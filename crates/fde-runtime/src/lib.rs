@@ -97,7 +97,8 @@ pub use regime::{
     Vacancies, Violence, WorkBound,
 };
 pub use scarcity::{
-    SCARCITY_POPULATION, employer_places_per_tick, shop_stock_per_tick, two_employers, two_shops,
+    SCARCITY_POPULATION, employer_places_per_tick, shop_stock_per_tick, two_employers,
+    two_employers_with_supply, two_shops, two_shops_with_supply,
 };
 pub use scenario::{LaboratoryKind, LaboratoryOptions, LaboratorySpace, Scenario};
 pub use travel::{MAX_DESTINATION_COOLDOWN, TRAVEL_POLICY_VERSION, TravelPolicy, TravelWallet};
